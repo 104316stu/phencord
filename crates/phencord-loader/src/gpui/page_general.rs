@@ -130,7 +130,7 @@ pub(super) fn render_general_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
         b.switch_row(
             "pc-sw-safemode",
             "Safe Mode (Next Launch)",
-            "Load only the access gate on the next startup without themes or plugins",
+            "Load only the access gate on the next startup without themes or plugins, then turn off again",
             cfg.safe_mode,
             Action::ToggleSafeMode,
         ),
