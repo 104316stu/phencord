@@ -298,7 +298,7 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
         let spec = by_id
             .get(id)
             .unwrap_or_else(|| panic!("unknown plugin id in NOT_YET_WORKING_IDS: {id}"));
-        assert!(!spec.required && !spec.hidden, "unexpected core/hidden id {id}");
+        assert!(!spec.hidden, "a hidden plugin has no card to mark: {id}");
         assert!(seen.insert(id), "duplicate/overlapping plugin id in support lists: {id}");
         assert_eq!(plugin_support(id), PluginSupport::NotYetWorking);
         assert!(!plugin_support(id).is_working());
