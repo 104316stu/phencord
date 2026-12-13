@@ -255,6 +255,31 @@ fn windows_registry_rule_matches_the_posix_rule() {
     );
 }
 
+#[test]
+fn windows_zone_database_entries() {
+    // "Russian Standard Time" exactly as Wine stores it: bias -180, daylight bias -60, no dates.
+    let mut moscow = vec![0x4c, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0xc4, 0xff, 0xff, 0xff];
+    moscow.resize(44, 0);
+    assert_eq!(
+        rule_from_tzi(&moscow),
+        Some(PosixRule {
+            std_offset: 10_800,
+            dst: None
+        })
+    );
+    // "Eastern Standard Time": standard time from the first Sunday of November 02:00,
+    // daylight time from the second Sunday of March 02:00.
+    let mut eastern: Vec<u8> = [300i32, 0, -60]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    eastern.extend(systemtime(11, 0, 1, 2));
+    eastern.extend(systemtime(3, 0, 2, 2));
+    let posix = LocalZone::from_posix_tz("EST5EDT,M3.2.0,M11.1.0").unwrap();
+    assert_eq!(rule_from_tzi(&eastern), posix.rule);
+    assert_eq!(rule_from_tzi(&eastern[..43]), None);
+}
+
 #[cfg(unix)]
 #[test]
 fn real_zone_files_when_present() {

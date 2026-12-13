@@ -420,34 +420,31 @@ fn rule_from_windows(
     PosixRule { std_offset, dst }
 }
 
-#[cfg(target_os = "windows")]
-fn load_system_zone() -> Option<LocalZone> {
-    use winreg::enums::HKEY_LOCAL_MACHINE;
-    use winreg::RegKey;
-
-    let key = RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey("SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation")
-        .ok()?;
-    let dword = |name: &str| key.get_value::<u32, _>(name).ok().map(|v| v as i32);
-    let raw = |name: &str| {
-        key.get_raw_value(name)
-            .map(|v| v.bytes.into_owned())
-            .unwrap_or_default()
+/// A zone's `TZI` value from the Windows zone database: three biases, then the standard and
+/// daylight start dates.
+#[cfg(any(target_os = "windows", test))]
+fn rule_from_tzi(tzi: &[u8]) -> Option<PosixRule> {
+    let long = |i: usize| {
+        Some(i32::from_le_bytes(
+            tzi.get(4 * i..4 * i + 4)?.try_into().ok()?,
+        ))
     };
-    let rule = rule_from_windows(
-        dword("Bias")?,
-        dword("StandardBias").unwrap_or(0),
-        dword("DaylightBias").unwrap_or(0),
-        &raw("StandardStart"),
-        &raw("DaylightStart"),
-        dword("DynamicDaylightTimeDisabled").unwrap_or(0) != 0,
-    );
-    Some(LocalZone {
-        transitions: Vec::new(),
-        initial_offset: rule.std_offset,
-        rule: Some(rule),
-    })
+    let (std_date, dst_date) = (tzi.get(12..28)?, tzi.get(28..44)?);
+    Some(rule_from_windows(
+        long(0)?,
+        long(1)?,
+        long(2)?,
+        std_date,
+        dst_date,
+        false,
+    ))
 }
+
+#[cfg(target_os = "windows")]
+#[path = "local_time_windows.rs"]
+mod windows;
+#[cfg(target_os = "windows")]
+use windows::load_system_zone;
 
 #[cfg(not(target_os = "windows"))]
 fn read_small_file(path: &std::path::Path) -> Option<Vec<u8>> {
