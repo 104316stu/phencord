@@ -4,10 +4,11 @@ use std::sync::atomic::Ordering;
 
 use super::state::{
     BOOT_HOOKED, CURRENT_CHAT_HAS_EMBED_PERM, ChatEmojiCtx, DISABLE_EMBED_CHECK, EMOJI_BYPASS,
-    EMOJI_SIZE, EMOJI_TRACKER, EmojiInfo, HYPERLINK_TEXT, MASTER_ENABLED, REAL_CAN_ANIMATED_EMOJIS,
-    REAL_CAN_CUSTOM_STICKERS, REAL_CAN_EXTERNAL_EMOJIS, STICKER_BYPASS, STICKER_SIZE,
-    USE_HYPERLINKS,
+    EMOJI_SIZE, EMOJI_TRACKER, HYPERLINK_TEXT, MASTER_ENABLED, ORIG_STICKER_SEND_REASON,
+    REAL_CAN_ANIMATED_EMOJIS, REAL_CAN_CUSTOM_STICKERS, REAL_MAX_MESSAGE_LEN, STICKER_BYPASS,
+    STICKER_SIZE, STICKER_TRACKER, StickerVerdict, USE_HYPERLINKS,
 };
+use super::verdict::sticker_link_url;
 
 /// Entry point invoked by `plugin_bus` on outgoing `CreateMessage` / `ScheduledMessage` JSON.
 pub fn rewrite_outgoing_bytes(raw: &[u8]) -> Option<Vec<u8>> {
@@ -55,11 +56,13 @@ pub(super) struct RewriteContext {
     pub(super) disable_embed_check: bool,
     pub(super) has_embed_perm: bool,
     pub(super) real_can_animated: bool,
-    pub(super) real_can_external: bool,
     pub(super) real_can_stickers: bool,
+    pub(super) max_len: u32,
     pub(super) last_ctx: ChatEmojiCtx,
-    pub(super) known_emojis: HashMap<u64, EmojiInfo>,
     pub(super) bypassed_emojis: HashSet<u64>,
+    /// Discord's sticker check is hooked, so `sticker_verdicts` is authoritative.
+    pub(super) sticker_check_hooked: bool,
+    pub(super) sticker_verdicts: HashMap<u64, StickerVerdict>,
 }
 
 fn collect_referenced_emoji_ids(text: &str) -> Vec<u64> {
@@ -84,7 +87,7 @@ fn collect_referenced_emoji_ids(text: &str) -> Vec<u64> {
     ids
 }
 
-fn snapshot_rewrite_ctx_for_ids(referenced_ids: &[u64]) -> Option<RewriteContext> {
+fn snapshot_rewrite_ctx_for_ids(referenced_ids: &[u64], with_stickers: bool) -> Option<RewriteContext> {
     if !MASTER_ENABLED.load(Ordering::Relaxed) {
         return None;
     }
@@ -97,21 +100,17 @@ fn snapshot_rewrite_ctx_for_ids(referenced_ids: &[u64]) -> Option<RewriteContext
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    let (last_ctx, known_emojis, bypassed_emojis) = {
+    let (last_ctx, bypassed_emojis) = {
         let tr = EMOJI_TRACKER
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let mut known = HashMap::with_capacity(referenced_ids.len());
         let mut bypassed = HashSet::with_capacity(referenced_ids.len());
         for &id in referenced_ids {
-            if let Some(&info) = tr.known.get(&id) {
-                known.insert(id, info);
-            }
             if tr.bypassed.contains(&id) {
                 bypassed.insert(id);
             }
         }
-        (tr.last_ctx, known, bypassed)
+        (tr.last_ctx, bypassed)
     };
     Some(RewriteContext {
         emoji_bypass,
@@ -123,16 +122,38 @@ fn snapshot_rewrite_ctx_for_ids(referenced_ids: &[u64]) -> Option<RewriteContext
         disable_embed_check: DISABLE_EMBED_CHECK.load(Ordering::Relaxed),
         has_embed_perm: CURRENT_CHAT_HAS_EMBED_PERM.load(Ordering::Relaxed),
         real_can_animated: REAL_CAN_ANIMATED_EMOJIS.load(Ordering::Relaxed),
-        real_can_external: REAL_CAN_EXTERNAL_EMOJIS.load(Ordering::Relaxed),
         real_can_stickers: REAL_CAN_CUSTOM_STICKERS.load(Ordering::Relaxed),
+        max_len: REAL_MAX_MESSAGE_LEN.load(Ordering::Relaxed),
         last_ctx,
-        known_emojis,
         bypassed_emojis,
+        sticker_check_hooked: ORIG_STICKER_SEND_REASON.load(Ordering::Relaxed) != 0,
+        sticker_verdicts: if with_stickers {
+            STICKER_TRACKER
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        } else {
+            HashMap::new()
+        },
     })
 }
 
-fn can_embed_links(ctx: &RewriteContext) -> bool {
+/// `false` when the links will not embed (guild channel without `EMBED_LINKS`) and the user
+/// asked to be told about it ("Disable Embed Permission Check" off).
+pub(super) fn can_embed_links(ctx: &RewriteContext) -> bool {
     ctx.disable_embed_check || !ctx.last_ctx.is_guild_channel || ctx.has_embed_perm
+}
+
+/// Discord cannot ask before sending, so the links are sent anyway (a raw locked emoji or sticker
+/// would be refused by the server) and the user is told afterwards.
+fn warn_if_links_cannot_embed(ctx: &RewriteContext) {
+    if can_embed_links(ctx) {
+        return;
+    }
+    phencord_backdrop::toast::show_update_toast(
+        "FakeNitro",
+        "You cannot embed links in this channel, so your emojis and stickers were sent as plain links.",
+    );
 }
 
 fn rewrite_outgoing_message_json(raw: &[u8]) -> Option<Vec<u8>> {
@@ -142,8 +163,10 @@ fn rewrite_outgoing_message_json(raw: &[u8]) -> Option<Vec<u8>> {
     if ids.is_empty() && !maybe_sticker {
         return None;
     }
-    let ctx = snapshot_rewrite_ctx_for_ids(&ids)?;
-    rewrite_message_json_with_ctx(raw, &ctx)
+    let ctx = snapshot_rewrite_ctx_for_ids(&ids, maybe_sticker)?;
+    let out = rewrite_message_json_with_ctx(raw, &ctx)?;
+    warn_if_links_cannot_embed(&ctx);
+    Some(out)
 }
 
 fn rewrite_current_message_content(content: &str) -> Option<String> {
@@ -151,31 +174,45 @@ fn rewrite_current_message_content(content: &str) -> Option<String> {
     if ids.is_empty() {
         return None;
     }
-    let ctx = snapshot_rewrite_ctx_for_ids(&ids)?;
-    if !ctx.emoji_bypass || !can_embed_links(&ctx) {
+    let ctx = snapshot_rewrite_ctx_for_ids(&ids, false)?;
+    if !ctx.emoji_bypass {
         return None;
     }
-    rewrite_emojis_in_text(content, &ctx)
+    let out = rewrite_emojis_within_limit(content, &ctx)?;
+    warn_if_links_cannot_embed(&ctx);
+    Some(out)
 }
 
+/// `bypassed_emojis` holds Discord's own answer for the real account (refreshed by the send
+/// validation for the target channel right before the message is serialized).
 fn is_emoji_unusable(id: u64, animated: bool, ctx: &RewriteContext) -> bool {
     if animated && !ctx.real_can_animated {
         return true;
     }
-    if let Some(info) = ctx.known_emojis.get(&id) {
-        if ctx.last_ctx.valid {
-            let same_guild = ctx.last_ctx.has_channel_guild
-                && info.guild_id != 0
-                && info.guild_id == ctx.last_ctx.channel_guild_id;
-            let anim = animated || info.animated;
-            let usable = (!anim || ctx.real_can_animated)
-                && (same_guild
-                    || (ctx.real_can_external
-                        && (!ctx.last_ctx.is_guild_channel || ctx.last_ctx.has_ext_perm)));
-            return !usable;
+    ctx.bypassed_emojis.contains(&id)
+}
+
+/// Length in UTF-16 units, never shorter than Discord's own count.
+fn message_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// Like [`rewrite_emojis_in_text`], but never longer than the account's message limit: masked
+/// links fall back to plain links, and if even those do not fit the text stays as Discord wrote it
+/// (the server then shows the emojis as `:name:`, which is better than refusing the message).
+pub(super) fn rewrite_emojis_within_limit(content: &str, ctx: &RewriteContext) -> Option<String> {
+    let max = ctx.max_len as usize;
+    let out = rewrite_emojis_in_text(content, ctx)?;
+    if message_len(&out) <= max {
+        return Some(out);
+    }
+    if ctx.use_hyperlinks {
+        let plain = rewrite_emojis_inner(content, ctx, false)?;
+        if message_len(&plain) <= max {
+            return Some(plain);
         }
     }
-    ctx.bypassed_emojis.contains(&id)
+    None
 }
 
 fn format_fake_link(url: &str, name: &str, use_hyperlinks: bool, template: &str) -> String {
@@ -244,6 +281,10 @@ pub(super) fn is_escaped_at(s: &str, byte_idx: usize) -> bool {
 /// Rewrites unusable custom emojis in `content` using Vencord's exact CDN URL and word-boundary
 /// spacing rules. Returns `None` if no changes are needed.
 pub(super) fn rewrite_emojis_in_text(content: &str, ctx: &RewriteContext) -> Option<String> {
+    rewrite_emojis_inner(content, ctx, ctx.use_hyperlinks)
+}
+
+fn rewrite_emojis_inner(content: &str, ctx: &RewriteContext, use_hyperlinks: bool) -> Option<String> {
     if !content.contains("<:") && !content.contains("<a:") {
         return None;
     }
@@ -290,7 +331,7 @@ pub(super) fn rewrite_emojis_in_text(content: &str, ctx: &RewriteContext) -> Opt
                     out.push_str(&format_fake_link(
                         &url,
                         name,
-                        ctx.use_hyperlinks,
+                        use_hyperlinks,
                         &ctx.hyperlink_text,
                     ));
 
@@ -324,14 +365,10 @@ pub(super) fn rewrite_emojis_in_text(content: &str, ctx: &RewriteContext) -> Opt
 }
 
 pub(super) fn rewrite_message_json_with_ctx(raw: &[u8], ctx: &RewriteContext) -> Option<Vec<u8>> {
-    if !can_embed_links(ctx) {
-        return None;
-    }
     let raw_str = std::str::from_utf8(raw).ok()?;
     let might_have_emoji =
         ctx.emoji_bypass && (raw_str.contains("<:") || raw_str.contains("<a:"));
-    let might_have_sticker =
-        ctx.sticker_bypass && !ctx.real_can_stickers && raw_str.contains("\"sticker_ids\"");
+    let might_have_sticker = ctx.sticker_bypass && raw_str.contains("\"sticker_ids\"");
     if !might_have_emoji && !might_have_sticker {
         return None;
     }
@@ -342,55 +379,84 @@ pub(super) fn rewrite_message_json_with_ctx(raw: &[u8], ctx: &RewriteContext) ->
 
     if might_have_emoji {
         if let Some(content_str) = obj.get("content").and_then(|v| v.as_str()) {
-            if let Some(rewritten) = rewrite_emojis_in_text(content_str, ctx) {
+            if let Some(rewritten) = rewrite_emojis_within_limit(content_str, ctx) {
                 obj.insert("content".to_owned(), serde_json::Value::String(rewritten));
                 modified = true;
             }
         }
     }
 
-    if might_have_sticker {
-        let sticker_id = obj
-            .get("sticker_ids")
-            .and_then(|v| v.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(|item| {
-                item.as_str()
-                    .map(str::to_owned)
-                    .or_else(|| item.as_u64().map(|n| n.to_string()))
-            })
-            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
-
-        if let Some(sid) = sticker_id {
-            let url = format!(
-                "https://media.discordapp.net/stickers/{sid}.png?size={}&lossless=true",
-                ctx.sticker_size
-            );
-            let link = format_fake_link(&url, "sticker", ctx.use_hyperlinks, &ctx.hyperlink_text);
-
-            let existing = obj
-                .get("content")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let next_content = if existing.is_empty() {
-                link
-            } else if existing.chars().next_back().is_some_and(char::is_whitespace) {
-                format!("{existing}{link}")
-            } else {
-                format!("{existing} {link}")
-            };
-
-            obj.insert(
-                "content".to_owned(),
-                serde_json::Value::String(next_content),
-            );
-            obj.remove("sticker_ids");
-            modified = true;
-        }
+    if might_have_sticker && rewrite_stickers(obj, ctx) {
+        modified = true;
     }
 
     if !modified {
         return None;
     }
     serde_json::to_vec(&val).ok()
+}
+
+/// `Some(format_type)` if the sticker has to be sent as a link.
+fn sticker_link_format(id: u64, ctx: &RewriteContext) -> Option<u8> {
+    match ctx.sticker_verdicts.get(&id) {
+        Some(v) => v.needs_link.then_some(v.format),
+        // Without Discord's answer every sticker of an account without Nitro becomes a link.
+        None if !ctx.sticker_check_hooked && !ctx.real_can_stickers => Some(1),
+        None => None,
+    }
+}
+
+/// Replaces the stickers this account may not send with links appended to `content`. Stickers it
+/// may send stay in `sticker_ids`. A link that would push the message over the length limit is
+/// dropped together with its sticker, because the server would refuse the whole message.
+fn rewrite_stickers(obj: &mut serde_json::Map<String, serde_json::Value>, ctx: &RewriteContext) -> bool {
+    let Some(items) = obj.get("sticker_ids").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    let mut kept = Vec::new();
+    let mut urls = Vec::new();
+    for item in items {
+        let id = item
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| item.as_u64().map(|n| n.to_string()))
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+        match id.as_deref().and_then(|s| Some((s, sticker_link_format(s.parse().ok()?, ctx)?))) {
+            Some((s, format)) => urls.push(sticker_link_url(s, format, ctx.sticker_size)),
+            None => kept.push(item.clone()),
+        }
+    }
+    if urls.is_empty() {
+        return false;
+    }
+
+    let mut content = obj
+        .get("content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_owned();
+    let max = ctx.max_len as usize;
+    for url in &urls {
+        let masked = format_fake_link(url, "sticker", ctx.use_hyperlinks, &ctx.hyperlink_text);
+        let plain = format_fake_link(url, "sticker", false, &ctx.hyperlink_text);
+        for link in [masked, plain] {
+            let sep = if content.is_empty() || content.ends_with(char::is_whitespace) {
+                ""
+            } else {
+                " "
+            };
+            let next = format!("{content}{sep}{link}");
+            if message_len(&next) <= max {
+                content = next;
+                break;
+            }
+        }
+    }
+    obj.insert("content".to_owned(), serde_json::Value::String(content));
+    if kept.is_empty() {
+        obj.remove("sticker_ids");
+    } else {
+        obj.insert("sticker_ids".to_owned(), serde_json::Value::Array(kept));
+    }
+    true
 }
