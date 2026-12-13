@@ -86,48 +86,25 @@ fn ilove_spam_strips_spam_collapse_and_spammer_flags() {
         "author": { "id": "500", "username": "suspect", "public_flags": USER_FLAG_SPAMMER }
     });
     assert!(plugin.on_incoming_message(&mut msg, &ctx));
-    assert_eq!(msg["flags"].as_u64(), Some(MSG_FLAG_SUPPRESS_EMBEDS));
+    // 1 << 10 is SHOULD_SHOW_LINK_NOT_DISCORD_WARNING in Phoenix, not a spam mark: kept.
+    assert_eq!(
+        msg["flags"].as_u64(),
+        Some(MSG_FLAG_SPAM_COLLAPSE | MSG_FLAG_SUPPRESS_EMBEDS)
+    );
     assert_eq!(msg["spam"], Value::Bool(false));
     assert_eq!(msg["author"]["public_flags"].as_u64(), Some(0));
 }
 
 #[test]
 fn no_blocked_messages_and_no_unblock_to_jump_work_as_configured() {
+    // NoBlockedMessages no longer blanks messages: Discord's own collapsed row stays until a row hook exists.
     let blocker = NoBlockedMessagesPlugin::new();
-    blocker.add_blocked_id("666");
-    blocker.add_ignored_id("777");
-
-    let mut cfg = PhencordConfig::default();
-    cfg.set_plugin_setting("noBlockedMessages", "ignoreMessages", Value::Bool(true));
-    cfg.set_plugin_setting("noBlockedMessages", "applyToIgnoredUsers", Value::Bool(false));
+    let cfg = PhencordConfig::default();
     let ctx = PluginContext::new(blocker.spec(), &cfg);
-
-    // Blocked user message redacted completely.
-    let mut blocked = json!({
-        "id": "1",
-        "author": { "id": "666", "username": "troll" },
-        "content": "annoying spam",
-        "embeds": [{ "title": "x" }]
-    });
-    assert!(blocker.on_incoming_message(&mut blocked, &ctx));
-    assert_eq!(blocked["content"], "");
-    assert_eq!(blocked["embeds"].as_array().map(Vec::len), Some(0));
-    assert!(blocked.get("_phencord_blocked_hidden").is_none());
-
-    // Ignored user passes when applyToIgnoredUsers = false.
-    let mut ignored = json!({
-        "id": "2",
-        "author": { "id": "777", "username": "quiet" },
-        "content": "hello"
-    });
-    assert!(!blocker.on_incoming_message(&mut ignored, &ctx));
-    assert_eq!(ignored["content"], "hello");
-
-    // Ignored user redacted when applyToIgnoredUsers = true.
-    cfg.set_plugin_setting("noBlockedMessages", "applyToIgnoredUsers", Value::Bool(true));
-    let ctx2 = PluginContext::new(blocker.spec(), &cfg);
-    assert!(blocker.on_incoming_message(&mut ignored, &ctx2));
-    assert_eq!(ignored["content"], "");
+    let mut blocked = json!({ "id": "1", "author": { "id": "666" }, "content": "x", "blocked": true });
+    assert!(!blocker.on_incoming_message(&mut blocked, &ctx));
+    assert_eq!(blocked["content"], "x");
+    assert!(!blocker.spec().capabilities.contains(crate::plugins::api::HookCaps::INCOMING_MESSAGE));
 
     // NoUnblockToJump clears jump gates and validates snowflakes in direct jump URLs.
     let jump = NoUnblockToJumpPlugin;
@@ -200,7 +177,8 @@ fn message_link_embeds_valid_reply_valid_user_and_helpers() {
         "content": "See https://discord.com/channels/111111111111111111/987654321098765432/123456789012345678"
     });
     assert!(mle.on_incoming_message(&mut linker, &mle_ctx));
-    assert_eq!(linker["embeds"][0]["type"], "auto_moderation_message");
+    // Discord does not draw automod embeds in chat; the old setting value is ignored.
+    assert_eq!(linker["embeds"][0]["type"], "rich");
     assert_eq!(linker["embeds"][0]["description"], "Pinned announcement");
     assert_eq!(linker["embeds"][0]["color"], 0x313338);
 
@@ -234,114 +212,23 @@ fn message_link_embeds_valid_reply_valid_user_and_helpers() {
     );
     mle.on_disable(&mle_ctx_clear);
 
-    // ValidReply: hydrates ONLY absent `referenced_message` from genuine cached messages,
-    // never overwrites explicit `referenced_message: null` (deleted message), and never
-    // fabricates fake stubs.
+    // ValidReply / ValidUser: nothing to fetch with, so they never change a message.
     let vr = ValidReplyPlugin::new();
     let vr_ctx = PluginContext::new(vr.spec(), &cfg);
-    vr.on_incoming_message(&mut target, &vr_ctx);
     let mut orphan_reply = json!({
-        "id": "123456789012345680",
+        "id": "123456789012345679",
         "channel_id": "987654321098765432",
-        "author": { "id": "430000000000000043", "username": "Carol", "avatar": null },
-        "content": "Agree!",
-        "timestamp": "2026-05-01T12:01:00.000Z",
-        "tts": false,
-        "mention_everyone": false,
-        "pinned": false,
-        "message_reference": {
-            "channel_id": "987654321098765432",
-            "message_id": "123456789012345678"
-        }
+        "content": "Agree! <@222222222222222222>",
+        "mentions": [],
+        "message_reference": { "channel_id": "987654321098765432", "message_id": "123456789012345678" }
     });
-    assert!(vr.on_incoming_message(&mut orphan_reply, &vr_ctx));
-    assert_eq!(
-        orphan_reply["referenced_message"]["content"],
-        "Pinned announcement"
-    );
-    assert_eq!(orphan_reply["referenced_message"]["tts"], Value::Bool(false));
-    assert_eq!(
-        orphan_reply["referenced_message"]["mention_everyone"],
-        Value::Bool(false)
-    );
-    assert_eq!(orphan_reply["referenced_message"]["pinned"], Value::Bool(true));
-
-    // Explicit `referenced_message: null` (deleted original message) must NOT be overwritten.
-    let mut deleted_ref_reply = json!({
-        "id": "123456789012345684",
-        "channel_id": "987654321098765432",
-        "author": { "id": "430000000000000043", "username": "Carol", "avatar": null },
-        "content": "Replied to deleted",
-        "timestamp": "2026-05-01T12:01:30.000Z",
-        "tts": false,
-        "mention_everyone": false,
-        "pinned": false,
-        "message_reference": {
-            "channel_id": "987654321098765432",
-            "message_id": "123456789012345678"
-        },
-        "referenced_message": null
-    });
-    assert!(!vr.on_incoming_message(&mut deleted_ref_reply, &vr_ctx));
-    assert!(deleted_ref_reply["referenced_message"].is_null());
-
-    let mut uncached_orphan = json!({
-        "id": "123456789012345683",
-        "channel_id": "987654321098765432",
-        "author": { "id": "430000000000000043", "username": "Carol", "avatar": null },
-        "content": "Missing ref",
-        "timestamp": "2026-05-01T12:02:00.000Z",
-        "tts": false,
-        "mention_everyone": false,
-        "pinned": false,
-        "message_reference": {
-            "channel_id": "987654321098765432",
-            "message_id": "999999999999999999"
-        },
-        "referenced_message": null
-    });
-    assert!(!vr.on_incoming_message(&mut uncached_orphan, &vr_ctx));
-    assert!(uncached_orphan["referenced_message"].is_null());
-    vr.on_disable(&vr_ctx);
-    assert!(vr.cache.lock().unwrap_or_else(PoisonError::into_inner).messages.is_empty());
-
-    // ValidUser: hydrates ONLY from genuine cached users, never fabricates incomplete fakes.
+    let before = orphan_reply.clone();
+    assert!(!vr.on_incoming_message(&mut orphan_reply, &vr_ctx));
     let vu = ValidUserPlugin::new();
     let vu_ctx = PluginContext::new(vu.spec(), &cfg);
-    let mut msg_uncached_mention = json!({
-        "id": "200",
-        "author": { "id": "111111111111111111", "username": "Alice", "avatar": null },
-        "content": "Hey <@222222222222222222>!",
-        "mentions": []
-    });
-    assert!(!vu.on_incoming_message(&mut msg_uncached_mention, &vu_ctx));
-    assert_eq!(msg_uncached_mention["mentions"].as_array().map(Vec::len), Some(0));
-
-    // Seed genuine user 222222222222222222 into ValidUser cache.
-    let mut real_user_msg = json!({
-        "id": "201",
-        "author": {
-            "id": "222222222222222222",
-            "username": "BobReal",
-            "discriminator": "0",
-            "avatar": "hash_abc"
-        },
-        "content": "I am real"
-    });
-    assert!(!vu.on_incoming_message(&mut real_user_msg, &vu_ctx));
-
-    let mut msg_with_mention = json!({
-        "id": "202",
-        "author": { "id": "111111111111111111", "username": "Alice", "avatar": null },
-        "content": "Hey <@222222222222222222>!",
-        "mentions": []
-    });
-    assert!(vu.on_incoming_message(&mut msg_with_mention, &vu_ctx));
-    assert_eq!(msg_with_mention["mentions"][0]["id"], "222222222222222222");
-    assert_eq!(msg_with_mention["mentions"][0]["username"], "BobReal");
-    assert_eq!(msg_with_mention["mentions"][0]["avatar"], "hash_abc");
-    vu.on_disable(&vu_ctx);
-    assert!(vu.cache.lock().unwrap_or_else(PoisonError::into_inner).users.is_empty());
+    assert!(!vu.on_incoming_message(&mut orphan_reply, &vu_ctx));
+    assert_eq!(orphan_reply, before);
+    assert!(vr.spec().capabilities.is_empty() && vu.spec().capabilities.is_empty());
 
     // MessageClickActions
     let mca = MessageClickActionsPlugin;
@@ -435,12 +322,4 @@ fn message_link_embeds_valid_reply_valid_user_and_helpers() {
     wr.on_disable(&wr_ctx);
     assert!(wr.cache.lock().unwrap_or_else(PoisonError::into_inner).reactors.is_empty());
 
-    let nb = NoBlockedMessagesPlugin::new();
-    let nb_ctx = PluginContext::new(nb.spec(), &cfg);
-    nb.add_blocked_id("666");
-    nb.add_ignored_id("777");
-    nb.on_disable(&nb_ctx);
-    let nb_st = nb.store.lock().unwrap_or_else(PoisonError::into_inner);
-    assert!(nb_st.blocked_ids.is_empty());
-    assert!(nb_st.ignored_ids.is_empty());
 }

@@ -163,12 +163,19 @@ pub(super) fn is_msg_self(msg: &Value, self_user_id: Option<&str>) -> bool {
         .get("current_user_id")
         .and_then(json_str_id)
         .or_else(|| self_user_id.map(str::to_owned))
+        .or_else(|| crate::plugins::api::current_user_id().map(|id| id.to_string()))
     {
         if !cur.is_empty() && msg_author_id(msg).as_deref() == Some(cur.as_str()) {
             return true;
         }
     }
     false
+}
+
+/// `true` only when the author is known and is not the logged-in user (own id from READY).
+pub(super) fn is_foreign_author(msg: &Value) -> bool {
+    let author = msg_author_id(msg).and_then(|id| id.parse::<u64>().ok());
+    matches!((author, crate::plugins::api::current_user_id()), (Some(a), Some(o)) if a != o)
 }
 
 pub(super) fn clear_u64_flag_field(obj: &mut Map<String, Value>, key: &str, mask: u64) -> bool {

@@ -1,13 +1,10 @@
-use serde_json::{Map, Value, json};
+use serde_json::json;
 
 use crate::plugins::api::{
     HookCaps, NativePlugin, PluginContext, PluginSpec, SettingDef, SettingKind,
 };
 
-use super::gif_and_media_helpers::{
-    is_gif_attachment, is_gif_embed, is_gif_url_or_name, percent_decode, strip_query_and_fragment,
-    url_filename_segment,
-};
+use super::gif_and_media_helpers::{percent_decode, url_filename_segment};
 
 // ---------------------------------------------------------------------------
 // 11. ImageFilename
@@ -32,39 +29,16 @@ pub const IMAGE_FILENAME_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
+    // The tooltip needs a hook on the media tile. Titles written into the message JSON were drawn as
+    // headings over image links and bot cards instead, so the plugin changes no message.
+    capabilities: HookCaps(HookCaps::DYNAMIC_THEME.0),
     settings: IMAGE_FILENAME_SETTINGS,
 };
 
 pub struct ImageFilenamePlugin;
 
-fn is_image_url_or_name(s: &str) -> bool {
-    if is_gif_url_or_name(s) {
-        return true;
-    }
-    let lower = strip_query_and_fragment(s).to_ascii_lowercase();
-    [".png", ".jpg", ".jpeg", ".webp", ".avif", ".bmp", ".svg", ".ico"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
-}
-
-fn is_image_or_gif_attachment(att: &Map<String, Value>) -> bool {
-    if let Some(ct) = att.get("content_type").and_then(Value::as_str) {
-        if ct.to_ascii_lowercase().starts_with("image/") {
-            return true;
-        }
-    }
-    for key in ["filename", "url", "proxy_url"] {
-        if let Some(s) = att.get(key).and_then(Value::as_str) {
-            if is_image_url_or_name(s) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Computes the hover tooltip label for an image or GIF media item.
+/// Computes the hover tooltip label for an image or GIF media item (for the future media tile hook).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn compute_image_filename_label(
     filename: Option<&str>,
     url: Option<&str>,
@@ -117,89 +91,6 @@ impl NativePlugin for ImageFilenamePlugin {
              }}\n",
             u8::from(show_full_url),
         ))
-    }
-
-    fn on_incoming_message(&self, msg: &mut Value, ctx: &PluginContext<'_>) -> bool {
-        let show_full_url = ctx.bool("showFullUrl");
-        let mut modified = false;
-
-        if let Some(attachments) = msg.get_mut("attachments").and_then(Value::as_array_mut) {
-            for att in attachments {
-                let Some(att_obj) = att.as_object_mut() else {
-                    continue;
-                };
-                if !is_image_or_gif_attachment(att_obj) {
-                    continue;
-                }
-                let is_gif = is_gif_attachment(att_obj);
-                let filename = att_obj.get("filename").and_then(Value::as_str).map(str::to_owned);
-                let url = att_obj
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .or_else(|| att_obj.get("proxy_url").and_then(Value::as_str))
-                    .map(str::to_owned);
-
-                // Preserve filename if only URL was supplied.
-                if filename.as_deref().is_none_or(|f| f.trim().is_empty()) {
-                    if let Some(derived_name) = url.as_deref().and_then(url_filename_segment) {
-                        att_obj.insert("filename".to_owned(), Value::String(percent_decode(derived_name)));
-                        modified = true;
-                    }
-                }
-
-                if let Some(label) = compute_image_filename_label(
-                    filename.as_deref(),
-                    url.as_deref(),
-                    is_gif,
-                    show_full_url,
-                ) {
-                    if att_obj.get("title").and_then(Value::as_str) != Some(label.as_str()) {
-                        att_obj.insert("title".to_owned(), Value::String(label));
-                        modified = true;
-                    }
-                }
-            }
-        }
-
-        if let Some(embeds) = msg.get_mut("embeds").and_then(Value::as_array_mut) {
-            for embed in embeds {
-                let Some(embed_obj) = embed.as_object_mut() else {
-                    continue;
-                };
-                let is_gif = is_gif_embed(embed_obj);
-                let media_url = embed_obj
-                    .get("image")
-                    .and_then(|v| v.get("url"))
-                    .and_then(Value::as_str)
-                    .or_else(|| {
-                        embed_obj
-                            .get("thumbnail")
-                            .and_then(|v| v.get("url"))
-                            .and_then(Value::as_str)
-                    })
-                    .or_else(|| embed_obj.get("url").and_then(Value::as_str))
-                    .map(str::to_owned);
-
-                let Some(u) = media_url else {
-                    continue;
-                };
-                if !is_gif && !is_image_url_or_name(&u) {
-                    continue;
-                }
-                let has_title = embed_obj
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .is_some_and(|t| !t.trim().is_empty());
-                if !has_title {
-                    if let Some(label) = compute_image_filename_label(None, Some(&u), is_gif, show_full_url) {
-                        embed_obj.insert("title".to_owned(), Value::String(label));
-                        modified = true;
-                    }
-                }
-            }
-        }
-
-        modified
     }
 }
 

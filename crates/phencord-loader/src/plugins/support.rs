@@ -53,6 +53,7 @@ pub const UNSUPPORTED_ON_PHOENIX_IDS: &[&str] = &[
     "consoleJanitor",
     "consoleShortcuts",
     "f8break",
+    "fixCodeblockGap",
     "noDevtoolsWarning",
     "permissionFreeWill",
     "reactErrorDecoder",
@@ -69,9 +70,11 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
     "betterSearch",
     "betterUploadButton",
     "biggerStreamPreview",
+    "dontRoundMyTimestamps",
     "favEmojiFirst",
     "forceOwnerCrown",
     "fullSearchContext",
+    "imageFilename",
     "imageZoom",
     "implicitRelationships",
     "ircColors",
@@ -82,6 +85,7 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
     "moreQuickReactions",
     "mutedServersActivityBadge",
     "newGuildSettings",
+    "noBlockedMessages",
     "noOnboardingDelay",
     "noPendingCount",
     "noServerEmojis",
@@ -102,6 +106,8 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
     "typingIndicator",
     "typingTweaks",
     "unlockedAvatarZoom",
+    "validReply",
+    "validUser",
 ];
 
 /// Returns the current Discord Phoenix native support status for `plugin_id`.

@@ -271,47 +271,48 @@ fn color_sighted_provides_high_contrast_status_tokens() {
 fn blur_nsfw_fix_codeblock_gap_and_role_color_everywhere_behave_accurately() {
     let list = plugins();
 
-    // BlurNSFW respects blurAmount and ignoredChannels
+    // BlurNSFW: NSFW channels come from the gateway; their attachments become spoilers.
+    let _env = crate::plugins::tests_lifecycle::TestEnvGuard::acquire();
+    crate::plugins::api::set_current_user_id(1);
     let blur = find_plugin(&list, "blurNsfw");
     let mut cfg_blur = PhencordConfig::default();
-    cfg_blur.set_plugin_setting("blurNsfw", "blurAmount", serde_json::json!(16));
-    cfg_blur.set_plugin_setting(
-        "blurNsfw",
-        "ignoredChannels",
-        serde_json::json!("111, 222"),
-    );
+    cfg_blur.set_plugin_setting("blurNsfw", "ignoredChannels", serde_json::json!("111, 222"));
     let ctx_blur = PluginContext::new(blur.spec(), &cfg_blur);
-    let blur_css = blur.dynamic_css(&ctx_blur).expect("blur css");
-    assert!(blur_css.contains("blur(16.0px)"));
-    assert!(blur_css.contains("[data-channel-id=\"111\"]"));
-    assert!(blur_css.contains("[data-channel-id=\"222\"]"));
-
-    let mut msg_ignored = serde_json::json!({
-        "channel_id": "111",
-        "nsfw": true,
+    assert!(blur.dynamic_css(&ctx_blur).is_none());
+    assert!(blur.semantic_overrides(&ctx_blur).is_empty(), "spoiler colours stay Discord's");
+    let ready = serde_json::json!({ "guilds": [{ "id": "9", "channels": [
+        { "id": "111", "nsfw": true }, { "id": "999", "nsfw": true }, { "id": "500", "nsfw": false }
+    ], "threads": [{ "id": "998", "parent_id": "999", "thread_metadata": {} }] }] });
+    blur.on_gateway_event("READY", &ready, &ctx_blur);
+    let media = |ch: &str, author: &str| serde_json::json!({
+        "channel_id": ch, "author": { "id": author },
         "attachments": [{ "filename": "photo.png", "content_type": "image/png" }]
     });
-    assert!(!blur.on_incoming_message(&mut msg_ignored, &ctx_blur));
+    for (ch, author) in [("111", "2"), ("500", "2"), ("999", "1")] {
+        let mut m = media(ch, author);
+        assert!(!blur.on_incoming_message(&mut m, &ctx_blur), "{ch} by {author} stays");
+    }
+    for ch in ["999", "998"] {
+        let mut m = media(ch, "2");
+        assert!(blur.on_incoming_message(&mut m, &ctx_blur));
+        assert_eq!(m["attachments"][0]["filename"], "SPOILER_photo.png");
+        assert!(m["attachments"][0].get("phencord_blur_nsfw").is_none());
+    }
+    blur.on_gateway_event("CHANNEL_CREATE", &serde_json::json!({ "id": "777", "nsfw": true }), &ctx_blur);
+    assert!(blur.on_incoming_message(&mut media("777", "2"), &ctx_blur));
+    blur.on_disable(&ctx_blur);
+    assert!(!blur.on_incoming_message(&mut media("777", "2"), &ctx_blur));
 
-    let mut msg_nsfw = serde_json::json!({
-        "channel_id": "999",
-        "nsfw": true,
-        "attachments": [{ "filename": "photo.png", "content_type": "image/png" }]
-    });
-    assert!(blur.on_incoming_message(&mut msg_nsfw, &ctx_blur));
-    assert_eq!(msg_nsfw["attachments"][0]["phencord_blur_nsfw"], true);
-    assert_eq!(msg_nsfw["attachments"][0]["filename"], "SPOILER_photo.png");
-
-    // FixCodeblockGap preserves blank lines inside codeblocks and only collapses trailing gap below fence
+    // FixCodeblockGap: Phoenix draws no gap, so the author's text stays as sent.
     let gap = find_plugin(&list, "fixCodeblockGap");
     let cfg_gap = PhencordConfig::default();
     let ctx_gap = PluginContext::new(gap.spec(), &cfg_gap);
     let mut msg_code = serde_json::json!({
+        "author": { "id": "2" },
         "content": "```rust\n\nfn main() {}\n```\n\nBelow"
     });
-    assert!(gap.on_incoming_message(&mut msg_code, &ctx_gap));
-    assert_eq!(msg_code["content"], "```rust\n\nfn main() {}\n```\nBelow");
-    assert!(clean_codeblock_gaps("```rust\n\nfn main() {}\n```").is_none());
+    assert!(!gap.on_incoming_message(&mut msg_code, &ctx_gap));
+    assert_eq!(msg_code["content"], "```rust\n\nfn main() {}\n```\n\nBelow");
 
     // RoleColorEverywhere honors all 7 settings
     let rce = find_plugin(&list, "roleColorEverywhere");
@@ -389,6 +390,7 @@ fn on_enable_and_on_disable_apply_and_clear_all_theme_overrides_cleanly() {
                     .semantic_colors
                     .is_empty()
             });
+        let expects_entry = plugin.dynamic_css(&ctx).is_some() || expects_tokens;
         plugin.on_enable(&ctx);
         assert_eq!(
             eng.has_active_tokens(),
@@ -398,8 +400,8 @@ fn on_enable_and_on_disable_apply_and_clear_all_theme_overrides_cleanly() {
         );
         assert_eq!(
             eng.plugin_override_count(),
-            1,
-            "{} expected exactly 1 active override entry",
+            usize::from(expects_entry),
+            "{} expected exactly 1 active override entry when it has CSS or colours",
             plugin.spec().id
         );
 
@@ -417,12 +419,12 @@ fn on_enable_and_on_disable_apply_and_clear_all_theme_overrides_cleanly() {
         );
     }
 
-    // Enable all 10 simultaneously, verify palette contains key tokens, then disable all 10.
+    // Enable all 10 simultaneously (blurNsfw has no CSS or colours), verify palette, then disable all.
     for plugin in &list {
         let ctx = PluginContext::new(plugin.spec(), &cfg);
         plugin.on_enable(&ctx);
     }
-    assert_eq!(eng.plugin_override_count(), 10);
+    assert_eq!(eng.plugin_override_count(), 9);
     let pal = eng.effective_palette(None);
     assert!(pal.contains_key("background-base-low"));
     assert!(pal.contains_key("status-positive"));

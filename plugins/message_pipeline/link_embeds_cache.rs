@@ -15,7 +15,6 @@ pub(super) struct CachedLinkTarget {
     pub(super) author_name: String,
     pub(super) content: String,
     pub(super) timestamp: Option<String>,
-    pub(super) has_rich_media: bool,
 }
 
 #[derive(Default)]
@@ -26,8 +25,13 @@ pub(super) struct LinkEmbedCache {
 }
 
 impl LinkEmbedCache {
-    pub(super) fn insert(&mut self, channel_id: String, msg_id: String, target: CachedLinkTarget) {
+    pub(super) fn insert(&mut self, channel_id: String, msg_id: String, mut target: CachedLinkTarget) {
         let key = (channel_id, msg_id);
+        // A later copy without guild_id (history page, reply target, own send answer) must not
+        // forget the guild an earlier copy told us.
+        if target.guild_id.is_none() {
+            target.guild_id = self.map.get(&key).and_then(|old| old.guild_id.clone());
+        }
         if !self.map.contains_key(&key) {
             self.order.push_back(key.clone());
             while self.order.len() > LINK_EMBED_CACHE_CAPACITY {

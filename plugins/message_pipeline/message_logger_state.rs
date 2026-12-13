@@ -2,63 +2,19 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use serde_json::Value;
-
-use crate::plugins::api::{HookCaps, PluginSpec, SelectChoice, SettingDef, SettingKind};
+use crate::plugins::api::{HookCaps, PluginSpec, SettingDef, SettingKind};
 
 // ===========================================================================
 // 5. MessageLogger
 // ===========================================================================
 
-static DELETE_STYLE_CHOICES: &[SelectChoice] = &[
-    SelectChoice {
-        label: "Red text",
-        value: "text",
-    },
-    SelectChoice {
-        label: "Red overlay",
-        value: "overlay",
-    },
-];
-
 static MESSAGE_LOGGER_SETTINGS: &[SettingDef] = &[
-    SettingDef {
-        key: "deleteStyle",
-        label: "Delete Style",
-        description: "The style of deleted messages",
-        kind: SettingKind::Select {
-            default: "text",
-            options: DELETE_STYLE_CHOICES,
-        },
-        requires_restart: false,
-    },
-    SettingDef {
-        key: "logDeletes",
-        label: "Log Deletes",
-        description: "Whether to log deleted messages",
-        kind: SettingKind::Bool { default: true },
-        requires_restart: false,
-    },
-    SettingDef {
-        key: "collapseDeleted",
-        label: "Collapse Deleted",
-        description: "Whether to collapse deleted messages, similar to blocked messages",
-        kind: SettingKind::Bool { default: false },
-        requires_restart: true,
-    },
     SettingDef {
         key: "logEdits",
         label: "Log Edits",
         description: "Whether to log edited messages",
         kind: SettingKind::Bool { default: true },
         requires_restart: false,
-    },
-    SettingDef {
-        key: "logDeletedAttachments",
-        label: "Log Deleted Attachments",
-        description: "Whether to log deleted attachments",
-        kind: SettingKind::Bool { default: true },
-        requires_restart: true,
     },
     SettingDef {
         key: "inlineEdits",
@@ -72,13 +28,6 @@ static MESSAGE_LOGGER_SETTINGS: &[SettingDef] = &[
         label: "Ignore Bots",
         description: "Whether to ignore messages by bots",
         kind: SettingKind::Bool { default: true },
-        requires_restart: false,
-    },
-    SettingDef {
-        key: "ignoreSelf",
-        label: "Ignore Self",
-        description: "Whether to ignore messages by yourself",
-        kind: SettingKind::Bool { default: false },
         requires_restart: false,
     },
     SettingDef {
@@ -116,7 +65,7 @@ static MESSAGE_LOGGER_SETTINGS: &[SettingDef] = &[
 pub(super) static MESSAGE_LOGGER_SPEC: PluginSpec = PluginSpec {
     id: "messageLogger",
     name: "MessageLogger",
-    description: "Temporarily logs deleted and edited messages.",
+    description: "Temporarily logs edited messages of other users.",
     authors: &["aerosstube"],
     tags: &["Chat", "Utility"],
     required: false,
@@ -124,6 +73,7 @@ pub(super) static MESSAGE_LOGGER_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &["_api/messageUpdater"],
+    // GATEWAY: READY gives the own user id that tells other users' messages from own ones.
     capabilities: HookCaps(
         HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0 | HookCaps::GATEWAY.0,
     ),
@@ -156,8 +106,6 @@ pub(super) struct LoggedMessage {
     pub(super) author_name: String,
     pub(super) latest_content: String,
     pub(super) edits: Vec<EditHistoryEntry>,
-    pub(super) attachments: Vec<Value>,
-    pub(super) deleted: bool,
 }
 
 #[derive(Default)]
