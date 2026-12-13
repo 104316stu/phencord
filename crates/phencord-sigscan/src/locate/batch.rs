@@ -194,6 +194,16 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         pl_voice_joins_slots =
             locate_plugins::find_location_slots_by_suffix(img, b"voice/joins.rs");
     }
+    let mut pl_presence_ops_slots =
+        locate_plugins::find_location_slots_by_suffix(img, b"ops\\presence.rs");
+    if pl_presence_ops_slots.is_empty() {
+        pl_presence_ops_slots =
+            locate_plugins::find_location_slots_by_suffix(img, b"ops/presence.rs");
+    }
+    let pl_select_panic_vas: HashSet<u64> = img
+        .find_bytes_in_rodata(b"all branches are disabled and there is no else branch")
+        .into_iter()
+        .collect();
 
     let mut all_targets = HashSet::new();
     all_targets.extend(&access_slots);
@@ -239,6 +249,8 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     all_targets.extend(&pl_embed_audio_hidden_vas);
     all_targets.extend(&pl_user_vol_slots);
     all_targets.extend(&pl_voice_joins_slots);
+    all_targets.extend(&pl_presence_ops_slots);
+    all_targets.extend(&pl_select_panic_vas);
 
     let refs = find_code_refs(img, &all_targets);
 
@@ -390,6 +402,8 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         &pl_typing_dots_leaf_vas,
         &pl_loading_dyk_vas,
         &pl_embed_audio_hidden_vas,
+        &pl_presence_ops_slots,
+        &pl_select_panic_vas,
         dispatch_rvas,
         visibility_guards,
         translate_rva,

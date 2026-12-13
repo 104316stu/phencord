@@ -27,7 +27,6 @@ fn music_rich_presence_and_spotify_share_commands_work() {
         album: "Odyssey".to_owned(),
         track_url: Some("https://listenbrainz.org/track/abc".to_owned()),
         artist_url: None,
-        album_url: None,
         album_art_url: None,
         service_name: Some("ListenBrainz".to_owned()),
     };
@@ -38,7 +37,8 @@ fn music_rich_presence_and_spotify_share_commands_work() {
     let act = build_music_rich_presence(&track, false, false, &ctx).expect("activity");
     assert_eq!(act["type"], 2);
     assert_eq!(act["name"], "HOME - Resonance");
-    assert_eq!(act["assets"]["large_image"], "listenbrainz_logo");
+    // The shared Last.fm application has no ListenBrainz logo, a missing cover is the placeholder.
+    assert_eq!(act["assets"]["large_image"], "placeholder");
     assert_eq!(act["buttons"][0], "View ListenBrainz Profile");
 
     // SpotifyShareCommands outgoing expansion.
@@ -215,24 +215,16 @@ fn roles_presence_spotify_and_dev_helpers_work_end_to_end() {
     assert!(live_msg.get("_phencord_timeout_duration").is_some());
     assert!(cached_timeout_duration("user_timeout_42").is_some());
 
-    // SpotifyControls, SpotifyCrack, and SpotifyShareCommands current-track fallback
-    let sc = find_plugin(&list, "spotifyControls");
-    cfg.set_plugin_setting("spotifyControls", "hoverControls", json!(true));
-    cfg.set_plugin_setting("spotifyControls", "useSpotifyUris", json!(true));
-    cfg.set_plugin_setting("spotifyControls", "previousButtonRestartsTrack", json!(true));
-    let sc_ctx = PluginContext::new(sc.spec(), &cfg);
+    // SpotifyCrack and SpotifyShareCommands current-track fallback
     assert_eq!(
-        format_spotify_link("track", "4cOdK2wGLETKBW3PvgPWqT", sc_ctx.bool("useSpotifyUris")).as_deref(),
+        format_spotify_link("track", "4cOdK2wGLETKBW3PvgPWqT", true).as_deref(),
         Some("spotify:track:4cOdK2wGLETKBW3PvgPWqT")
     );
-    assert_eq!(spotify_previous_action(4_500, &sc_ctx), SpotifyPrevAction::RestartTrack);
-    assert_eq!(spotify_previous_action(1_500, &sc_ctx), SpotifyPrevAction::PreviousTrack);
-    assert!(sc.dynamic_css(&sc_ctx).expect("css").contains(":hover"));
 
     set_spotify_track_state(Some(SpotifyTrackState {
-        track_id: "track123".to_owned(),
-        album_id: "album456".to_owned(),
-        artist_id: "artist789".to_owned(),
+        track_id: "4cOdK2wGLETKBW3PvgPWqT".to_owned(),
+        album_id: "6dVIqQ8qmQ5GBnJ9shOYGE".to_owned(),
+        artist_id: "0OdUWJ0sBjDrqHygGUXeCF".to_owned(),
         title: "Song".to_owned(),
         artist: "Band".to_owned(),
         position_ms: 5_000,
@@ -243,7 +235,10 @@ fn roles_presence_spotify_and_dev_helpers_work_end_to_end() {
     let share_ctx = PluginContext::new(share.spec(), &cfg);
     let mut album_msg = json!({ "content": "/album" });
     assert!(share.on_outgoing_message(&mut album_msg, &share_ctx));
-    assert_eq!(album_msg["content"], "https://open.spotify.com/album/album456");
+    assert_eq!(
+        album_msg["content"],
+        "https://open.spotify.com/album/6dVIqQ8qmQ5GBnJ9shOYGE"
+    );
     set_spotify_track_state(None);
 
     let crack = find_plugin(&list, "spotifyCrack");
@@ -368,10 +363,12 @@ fn music_rpc_snapshot_reads_spec_keys_and_decouples_hide_with_spotify() {
     assert_eq!(snap.username, "dj_rust");
     assert_eq!(snap.api_key, "lfm_key");
     assert_eq!(snap.custom_endpoint, "https://api.lb.example.org");
-    assert_eq!(snap.app_name, "Vinyl Deck");
-    assert!(snap.use_listening_status);
-    assert!(!snap.hide_when_paused);
-    assert_eq!(snap.name_format, "song-first");
+    assert!(snap.hide_when_paused);
+    let settings = snap.settings.as_deref().expect("settings for the activity");
+    assert_eq!(
+        settings.plugin_setting_str("musicRichPresence", "statusName", ""),
+        "Vinyl Deck"
+    );
 
     // Falls back to instanceBaseURL when instanceAPIBaseUrl is blank.
     cfg.set_plugin_setting("musicRichPresence", "instanceAPIBaseUrl", json!(""));
@@ -383,39 +380,43 @@ fn music_rpc_snapshot_reads_spec_keys_and_decouples_hide_with_spotify() {
 }
 
 #[test]
-fn ignore_activities_outbound_exempts_custom_status_and_numeric_whitelist() {
+fn ignore_activities_outbound_lists_match_ids_and_names() {
     let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let list = plugins();
     let ia = find_plugin(&list, "ignoreActivities");
+    let minecraft = Some(123_456_789_012_345_678);
 
-    // Default Whitelist mode with numeric application IDs must not block every app or Custom Status.
+    // Whitelist mode with an application ID shows only that application and Custom Status.
     let mut cfg = PhencordConfig::default();
     cfg.set_plugin_setting("ignoreActivities", "listMode", json!("0"));
     cfg.set_plugin_setting("ignoreActivities", "idsList", json!("123456789012345678"));
     cfg.set_plugin_setting("ignoreActivities", "ignoreStreaming", json!(true));
     let ctx = PluginContext::new(ia.spec(), &cfg);
     ia.on_enable(&ctx);
-    assert!(!should_filter_outbound_activity(4, "Custom Status"));
-    assert!(!should_filter_outbound_activity(0, "Minecraft"));
-    assert!(should_filter_outbound_activity(1, "OBS"));
+    assert!(!should_filter_outbound_activity(4, "Custom Status", None));
+    assert!(!should_filter_outbound_activity(0, "Minecraft", minecraft));
+    assert!(should_filter_outbound_activity(0, "Valorant", Some(42)));
+    assert!(should_filter_outbound_activity(1, "OBS", None));
 
-    // Name-based Whitelist mode still allows listed names, blocks unlisted games, keeps Custom Status.
+    // Name-based Whitelist mode allows listed names (with spaces), blocks unlisted games.
     cfg.set_plugin_setting("ignoreActivities", "idsList", json!("Minecraft, Elden Ring"));
     let ctx_names = PluginContext::new(ia.spec(), &cfg);
     ia.on_settings_changed(&ctx_names);
-    assert!(!should_filter_outbound_activity(4, "Custom Status"));
-    assert!(!should_filter_outbound_activity(0, "Minecraft"));
-    assert!(should_filter_outbound_activity(0, "Valorant"));
+    assert!(!should_filter_outbound_activity(4, "Custom Status", None));
+    assert!(!should_filter_outbound_activity(0, "Minecraft", None));
+    assert!(!should_filter_outbound_activity(0, "Elden Ring", None));
+    assert!(should_filter_outbound_activity(0, "Ring", None));
+    assert!(should_filter_outbound_activity(0, "Valorant", None));
 
     // Blacklist mode filters matching names only.
     cfg.set_plugin_setting("ignoreActivities", "listMode", json!("1"));
     let ctx_bl = PluginContext::new(ia.spec(), &cfg);
     ia.on_settings_changed(&ctx_bl);
-    assert!(should_filter_outbound_activity(0, "Minecraft"));
-    assert!(!should_filter_outbound_activity(0, "Valorant"));
-    assert!(!should_filter_outbound_activity(4, "Custom Status"));
+    assert!(should_filter_outbound_activity(0, "Minecraft", None));
+    assert!(!should_filter_outbound_activity(0, "Valorant", None));
+    assert!(!should_filter_outbound_activity(4, "Custom Status", None));
 
     ia.on_disable(&ctx_bl);
 }

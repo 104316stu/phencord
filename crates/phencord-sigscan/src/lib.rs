@@ -31,5 +31,5 @@ pub use locate::{
 };
 pub use locate_fakenitro::FakeNitroSigs;
 pub use locate_gpui::{GpuiSigs, StyleOffsets};
-pub use locate_plugins::{CodePatch, PluginHookSigs};
+pub use locate_plugins::{CodePatch, PluginHookSigs, PresenceLoopSigs};
 pub use locate_settings::{SettingsIcons, SettingsSigs, VisibilityGuardSig};
