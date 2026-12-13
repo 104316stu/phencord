@@ -353,6 +353,7 @@ pub(crate) fn bootstrap_entry() {
     if let Ok(ph_sigs) = &report.plugin_hooks {
         // SAFETY: `base_live` and `ph_sigs` were verified against the live Discord Phoenix process image.
         unsafe { plugin_bus::init_plugin_hooks(base_live, ph_sigs) };
+        crate::open_in_app::init(base_live, ph_sigs);
     }
 
     // Boot-time lazy activation for all registered native plugins (only enabled/required ones).
