@@ -112,9 +112,9 @@ impl HookCaps {
     /// Disable image attachment mosaic grid packing (`NoMosaic`).
     pub const NO_MOSAIC: Self = Self(1 << 21);
     /// Learn which channel and message an in-app message sound belongs to (`OnePingPerDM`).
-    pub const MESSAGE_ALERT: Self = Self(1 << 22);
+    pub const MESSAGE_ALERT: Self = Self(1 << 23);
     /// Switch Discord's streamer mode from the UI thread (`StreamerModeOnStream`).
-    pub const STREAMER_MODE: Self = Self(1 << 23);
+    pub const STREAMER_MODE: Self = Self(1 << 24);
 
     #[inline]
     pub const fn union(self, other: Self) -> Self {
@@ -220,4 +220,48 @@ pub struct PluginSpec {
     pub capabilities: HookCaps,
     /// Auto-rendered native Discord settings modal controls.
     pub settings: &'static [SettingDef],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HookCaps;
+
+    #[test]
+    fn hook_caps_are_separate_bits_and_leave_bit_22_free() {
+        let caps = [
+            HookCaps::OUTGOING_MESSAGE,
+            HookCaps::EDIT_MESSAGE,
+            HookCaps::INCOMING_MESSAGE,
+            HookCaps::DYNAMIC_THEME,
+            HookCaps::NOTIFICATIONS,
+            HookCaps::LOCAL_STORE,
+            HookCaps::NITRO_CAPABILITIES,
+            HookCaps::TYPING,
+            HookCaps::SOUND,
+            HookCaps::VOICE_VOLUME,
+            HookCaps::CALL_IDLE,
+            HookCaps::GATEWAY,
+            HookCaps::SYSTEM_BADGE,
+            HookCaps::OPEN_URL,
+            HookCaps::VOICE_JOIN,
+            HookCaps::EXPERIMENTS,
+            HookCaps::PRESENCE,
+            HookCaps::RPC_IPC,
+            HookCaps::EXPAND_ROLES,
+            HookCaps::TYPING_ANIMATION,
+            HookCaps::LOADING_QUOTES,
+            HookCaps::NO_MOSAIC,
+            HookCaps::MESSAGE_ALERT,
+            HookCaps::STREAMER_MODE,
+        ];
+        let mut seen = 0u32;
+        for cap in caps {
+            assert_eq!(cap.0.count_ones(), 1, "{cap:?}");
+            assert_eq!(seen & cap.0, 0, "{cap:?} shares a bit");
+            seen |= cap.0;
+        }
+        // Bit 22 is reserved for `HookCaps::UI` (the live UI tap): a second cap on it would switch on
+        // the other's hooks.
+        assert_eq!(seen & (1 << 22), 0);
+    }
 }
