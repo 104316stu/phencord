@@ -73,7 +73,20 @@ fn multi_plugin_pipeline_composes_outgoing_edit_and_incoming_via_plugin_bus() {
 
     // 3. Incoming JSON composition (`plugin_bus::dispatch_incoming_json`): `clearURLs` + `revealAllSpoilers`.
     // Without an explicit UI trigger, spoilers stay intact while `clearURLs` strips tracking params.
-    let incoming_raw = br#"{"id":"77","content":"||top secret|| https://example.com/doc?v=2&utm_campaign=promo","embeds":[{"url":"https://example.com/doc?v=2&fbclid=xyz"}],"attachments":[{"filename":"SPOILER_photo.png","spoiler":true}]}"#;
+    let incoming_raw = br#"{"id":"77","author":{"id":"7"},"content":"||top secret|| https://example.com/doc?v=2&utm_campaign=promo","embeds":[{"url":"https://example.com/doc?v=2&fbclid=xyz"}],"attachments":[{"filename":"SPOILER_photo.png","spoiler":true}]}"#;
+    let own_raw = br#"{"id":"78","author":{"id":"42"},"content":"https://example.com/doc?v=2&utm_campaign=promo","embeds":[{"url":"https://example.com/doc?v=2&fbclid=xyz"}]}"#;
+    let content_of = |out: Option<Vec<u8>>| {
+        out.map(|b| serde_json::from_slice::<serde_json::Value>(&b).unwrap()["content"].clone())
+    };
+    // Until the own user id is known, no message counts as foreign: plugin text could be sent back.
+    let unknown = content_of(crate::plugin_bus::dispatch_incoming_json(incoming_raw));
+    assert!(unknown.is_none_or(|c| c.as_str().is_some_and(|s| s.contains("utm_campaign"))));
+    crate::plugins::api::set_current_user_id(42);
+    // Own message: the edit box is filled from the stored text, so plugins must not change it.
+    let own = crate::plugin_bus::dispatch_incoming_json(own_raw).expect("embed URL is still cleaned");
+    let own: serde_json::Value = serde_json::from_slice(&own).unwrap();
+    assert_eq!(own["content"].as_str(), Some("https://example.com/doc?v=2&utm_campaign=promo"));
+    assert_eq!(own["embeds"][0]["url"].as_str(), Some("https://example.com/doc?v=2"));
     let untrig_in = crate::plugin_bus::dispatch_incoming_json(incoming_raw)
         .expect("clearURLs must rewrite incoming tracking URLs even before spoiler reveal");
     let parsed_untrig: serde_json::Value =

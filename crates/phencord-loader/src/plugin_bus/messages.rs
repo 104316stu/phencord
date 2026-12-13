@@ -17,6 +17,48 @@ use super::{
 thread_local! {
     static IN_MESSAGE_JSON: Cell<bool> = const { Cell::new(false) };
     static IN_EDIT_POLL: Cell<bool> = const { Cell::new(false) };
+    /// Rewritten JSON of the last capturing `from_str_message` call on this thread (see `parse_rewritten_message`).
+    static CAPTURE_SOURCE: Cell<Option<Vec<u8>>> = const { Cell::new(None) };
+}
+
+type FromStrMessageFn =
+    unsafe extern "C" fn(*mut c_void, *const u8, usize, usize, usize, usize) -> *mut c_void;
+
+/// Parses plugin-rewritten Message JSON and keeps the buffer alive as long as Discord may read it.
+///
+/// A call with a capture key (`capture_key != 0`, the key "mentions") stores a raw slice of the parsed
+/// JSON in the capture (6th argument). The caller returns that slice with the Message
+/// (Windows 0xa4d6d50 -> sret+0x2B0, Mac 0x9c664dc / 0x964b0b0) and the MESSAGE_CREATE handler reads it
+/// after this detour returned: right away at 0xa4d6f40 and later at 0xae94d80 (Windows handler 0xaed1520,
+/// Mac 0x95fb200). The handler is a synchronous function from the gateway handler table and the only
+/// path that passes a key, so the next capturing call on the same thread comes after it returned.
+/// One buffer per thread is kept until then; calls without a key free it on return as before.
+///
+/// # Safety
+/// `orig` must be the `from_str_message` trampoline and the other arguments the host's own ones.
+unsafe fn parse_rewritten_message(
+    orig: FromStrMessageFn,
+    sret: *mut c_void,
+    buf: Vec<u8>,
+    capture_key: usize,
+    capture_key_len: usize,
+    capture: usize,
+) {
+    // SAFETY: `buf` stays alive across `orig`; Discord deserializes into its own allocator.
+    unsafe { orig(sret, buf.as_ptr(), buf.len(), capture_key, capture_key_len, capture) };
+    if capture_key != 0 {
+        CAPTURE_SOURCE.with(|slot| drop(slot.replace(Some(buf))));
+    }
+}
+
+#[cfg(test)]
+pub(super) fn capture_source_ptr() -> Option<usize> {
+    CAPTURE_SOURCE.with(|slot| {
+        let held = slot.take();
+        let ptr = held.as_ref().map(|b| b.as_ptr() as usize);
+        slot.set(held);
+        ptr
+    })
 }
 
 struct ThreadFlagGuard {
@@ -195,8 +237,7 @@ pub(super) unsafe extern "C" fn detour_from_str_message(
         return sret;
     }
     // SAFETY: `ORIG_FROM_STR_MESSAGE` was published by `attach_sret_into` for `from_str_message`.
-    let orig: unsafe extern "C" fn(*mut c_void, *const u8, usize, usize, usize, usize) -> *mut c_void =
-        unsafe { std::mem::transmute(tramp) };
+    let orig: FromStrMessageFn = unsafe { std::mem::transmute(tramp) };
 
     if !ACTIVE_INCOMING.load(Ordering::Relaxed) || ptr.is_null() || len < 24 {
         // SAFETY: Forwarding original host arguments to the trampoline.
@@ -212,9 +253,9 @@ pub(super) unsafe extern "C" fn detour_from_str_message(
     .ok()
     .flatten();
 
-    if let Some(ref buf) = rewritten {
-        // SAFETY: `buf` stays alive across `orig`; Discord deserializes into its own allocator.
-        unsafe { orig(sret, buf.as_ptr(), buf.len(), a2, a3, a4) };
+    if let Some(buf) = rewritten {
+        // SAFETY: `orig` is the published trampoline and `a2..a4` are the host's capture arguments.
+        unsafe { parse_rewritten_message(orig, sret, buf, a2, a3, a4) };
     } else {
         // SAFETY: Forwarding original host arguments to the trampoline.
         unsafe { orig(sret, ptr, len, a2, a3, a4) };
@@ -296,10 +337,74 @@ pub fn dispatch_incoming_json(raw: &[u8]) -> Option<Vec<u8>> {
     let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(slice) else {
         return current;
     };
-    if crate::plugins::dispatch_incoming_message(&mut val) {
+    let own_id = crate::plugins::api::current_user_id();
+    if run_keeping_own_text(&mut val, own_id, crate::plugins::dispatch_incoming_message) {
         if let Ok(bytes) = serde_json::to_vec(&val) {
             current = Some(bytes);
         }
     }
     current
 }
+
+/// Runs the incoming plugins, then undoes their changes to text Discord can send back.
+///
+/// The edit box of an own message is filled from the stored `content` (Windows 0x6e6f36e -> 0x6cb4e39
+/// -> 0x6c22990 -> 0xa4d0d70) and sent as it stands, so plugins may change `content` only on messages
+/// known to come from another user. An unknown own id or author keeps the original text. The same
+/// applies to a `referenced_message` that was already in the payload. `FakeNitro` runs before this
+/// and has its own inverse on the edit path.
+fn run_keeping_own_text(
+    msg: &mut serde_json::Value,
+    own_id: Option<u64>,
+    run: impl FnOnce(&mut serde_json::Value) -> bool,
+) -> bool {
+    let top = SentText::of(msg);
+    let reply = msg
+        .get("referenced_message")
+        .filter(|r| r.is_object())
+        .map(SentText::of);
+    if !run(msg) {
+        return false;
+    }
+    top.restore_unless_foreign(msg, own_id);
+    if let (Some(saved), Some(r)) = (reply, msg.get_mut("referenced_message")) {
+        saved.restore_unless_foreign(r, own_id);
+    }
+    true
+}
+
+struct SentText {
+    author: Option<u64>,
+    content: Option<serde_json::Value>,
+}
+
+impl SentText {
+    fn of(msg: &serde_json::Value) -> Self {
+        let id = msg.get("author").and_then(|a| a.get("id"));
+        Self {
+            author: id.and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_u64())),
+            content: msg.get("content").cloned(),
+        }
+    }
+
+    fn restore_unless_foreign(self, msg: &mut serde_json::Value, own_id: Option<u64>) {
+        if matches!((self.author, own_id), (Some(a), Some(o)) if a != o) {
+            return;
+        }
+        let Some(obj) = msg.as_object_mut() else {
+            return;
+        };
+        match self.content {
+            Some(c) => {
+                obj.insert("content".to_owned(), c);
+            }
+            None => {
+                obj.remove("content");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "messages_tests.rs"]
+mod tests;
