@@ -1,4 +1,6 @@
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use serde_json::{Value, json};
 
@@ -182,49 +184,117 @@ static NO_REPLY_MENTION_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::OUTGOING_MESSAGE,
+    capabilities: HookCaps(HookCaps::OUTGOING_MESSAGE.0 | HookCaps::INCOMING_MESSAGE.0),
     settings: NO_REPLY_MENTION_SETTINGS,
 };
 
-fn extract_replied_user_id(msg: &Value) -> Option<&str> {
-    msg.get("message_reference")
-        .and_then(|r| r.get("author_id").or_else(|| r.get("user_id")))
-        .and_then(|v| v.as_str())
-        .or_else(|| {
-            msg.get("referenced_message")
-                .and_then(|rm| rm.get("author"))
-                .and_then(|a| a.get("id"))
-                .and_then(|v| v.as_str())
-        })
-        .or_else(|| msg.get("_replied_user_id").and_then(|v| v.as_str()))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+const MAX_REPLY_TARGETS: usize = 8192;
+
+/// Authors and member roles seen in incoming messages. A reply body names only
+/// `message_reference.message_id`, so the user and role lists are matched through this.
+#[derive(Default)]
+struct ReplyTargets {
+    authors: HashMap<String, String>,
+    author_order: VecDeque<String>,
+    roles: HashMap<(String, String), Vec<String>>,
+    role_order: VecDeque<(String, String)>,
 }
 
-fn extract_replied_role_ids(msg: &Value) -> Vec<&str> {
-    let arr = msg
-        .get("message_reference")
-        .and_then(|r| r.get("role_ids"))
-        .and_then(|v| v.as_array())
-        .or_else(|| {
-            msg.get("referenced_message")
-                .and_then(|rm| rm.get("member"))
-                .and_then(|m| m.get("roles"))
-                .and_then(|v| v.as_array())
-        })
-        .or_else(|| msg.get("_replied_role_ids").and_then(|v| v.as_array()));
-    arr.map(|items| {
-        items
-            .iter()
-            .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
-            .collect()
-    })
-    .unwrap_or_default()
+impl ReplyTargets {
+    fn remember_author(&mut self, message_id: &str, author_id: &str) {
+        if self
+            .authors
+            .insert(message_id.to_owned(), author_id.to_owned())
+            .is_none()
+        {
+            self.author_order.push_back(message_id.to_owned());
+            if self.author_order.len() > MAX_REPLY_TARGETS {
+                if let Some(old) = self.author_order.pop_front() {
+                    self.authors.remove(&old);
+                }
+            }
+        }
+    }
+
+    fn remember_roles(&mut self, guild_id: &str, user_id: &str, member: &Value) {
+        let Some(roles) = member.get("roles").and_then(Value::as_array) else {
+            return;
+        };
+        let roles = roles.iter().filter_map(json_id).collect();
+        let key = (guild_id.to_owned(), user_id.to_owned());
+        if self.roles.insert(key.clone(), roles).is_none() {
+            self.role_order.push_back(key);
+            if self.role_order.len() > MAX_REPLY_TARGETS {
+                if let Some(old) = self.role_order.pop_front() {
+                    self.roles.remove(&old);
+                }
+            }
+        }
+    }
+}
+
+static REPLY_TARGETS: LazyLock<Mutex<ReplyTargets>> =
+    LazyLock::new(|| Mutex::new(ReplyTargets::default()));
+
+fn json_id(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Author id and role ids of the message a reply body points at, as far as they were seen.
+fn replied_author_and_roles(msg: &Value) -> (Option<String>, Vec<String>) {
+    let reference = msg.get("message_reference");
+    let Some(message_id) = reference.and_then(|r| r.get("message_id")).and_then(json_id) else {
+        return (None, Vec::new());
+    };
+    let guild_id = reference.and_then(|r| r.get("guild_id")).and_then(json_id);
+    let targets = REPLY_TARGETS.lock().unwrap_or_else(PoisonError::into_inner);
+    let author = targets.authors.get(&message_id).cloned();
+    let roles = match (&guild_id, &author) {
+        (Some(g), Some(a)) => targets
+            .roles
+            .get(&(g.clone(), a.clone()))
+            .cloned()
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    (author, roles)
 }
 
 impl NativePlugin for NoReplyMention {
     fn spec(&self) -> &'static PluginSpec {
         &NO_REPLY_MENTION_SPEC
+    }
+
+    fn on_disable(&self, ctx: &PluginContext<'_>) {
+        *REPLY_TARGETS.lock().unwrap_or_else(PoisonError::into_inner) = ReplyTargets::default();
+        ctx.clear_css();
+        ctx.clear_semantic_tokens();
+    }
+
+    fn on_incoming_message(&self, msg: &mut Value, _ctx: &PluginContext<'_>) -> bool {
+        let author_id = msg.get("author").and_then(|a| a.get("id")).and_then(json_id);
+        let guild_id = msg.get("guild_id").and_then(json_id);
+        let mut targets = REPLY_TARGETS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(id), Some(author)) = (msg.get("id").and_then(json_id), &author_id) {
+            targets.remember_author(&id, author);
+        }
+        let Some(guild) = guild_id else {
+            return false;
+        };
+        if let (Some(member), Some(author)) = (msg.get("member"), &author_id) {
+            targets.remember_roles(&guild, author, member);
+        }
+        for mention in msg.get("mentions").and_then(Value::as_array).into_iter().flatten() {
+            let id = mention.get("id").and_then(json_id);
+            if let (Some(member), Some(id)) = (mention.get("member"), id) {
+                targets.remember_roles(&guild, &id, member);
+            }
+        }
+        false
     }
 
     fn on_outgoing_message(&self, msg: &mut Value, ctx: &PluginContext<'_>) -> bool {
@@ -241,10 +311,9 @@ impl NativePlugin for NoReplyMention {
         let should_ping_listed = read_setting_bool_tolerant(ctx, "shouldPingListed", true);
         let inverse_shift_reply = ctx.bool("inverseShiftReply");
 
-        let user_listed = extract_replied_user_id(msg).is_some_and(|uid| user_list.contains(&uid));
-        let role_listed = extract_replied_role_ids(msg)
-            .iter()
-            .any(|rid| role_list.contains(rid));
+        let (author, roles) = replied_author_and_roles(msg);
+        let user_listed = author.is_some_and(|uid| user_list.contains(&uid.as_str()));
+        let role_listed = roles.iter().any(|rid| role_list.contains(&rid.as_str()));
         let is_listed = user_listed || role_listed;
 
         let base_should_ping = if should_ping_listed {
@@ -253,6 +322,9 @@ impl NativePlugin for NoReplyMention {
             !is_listed
         };
 
+        // Discord sends no `allowed_mentions` when the reply bar says ON and
+        // `{"parse":["users","roles","everyone"],"replied_user":false}` when it says OFF
+        // (also after a shift-click on Reply).
         let orig_replied_user = msg
             .get("allowed_mentions")
             .and_then(|am| am.get("replied_user"))
@@ -269,24 +341,24 @@ impl NativePlugin for NoReplyMention {
             base_should_ping
         };
 
-        if orig_replied_user == Some(desired) {
-            return false;
-        }
-
         let Some(root) = msg.as_object_mut() else {
             return false;
         };
-        let am = root
-            .entry("allowed_mentions".to_owned())
-            .or_insert_with(|| json!({}));
-        if !am.is_object() {
-            *am = json!({});
-        }
-        if let Some(am_obj) = am.as_object_mut() {
-            am_obj.insert("replied_user".to_owned(), Value::Bool(desired));
-            true
-        } else {
-            false
+        match root.get_mut("allowed_mentions").and_then(Value::as_object_mut) {
+            Some(am) if am.get("replied_user").and_then(Value::as_bool) == Some(desired) => false,
+            Some(am) => {
+                am.insert("replied_user".to_owned(), Value::Bool(desired));
+                true
+            }
+            // No object means the author is pinged and so is everyone mentioned in the text.
+            None if desired => false,
+            None => {
+                root.insert(
+                    "allowed_mentions".to_owned(),
+                    json!({ "parse": ["users", "roles", "everyone"], "replied_user": false }),
+                );
+                true
+            }
         }
     }
 }

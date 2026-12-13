@@ -11,7 +11,7 @@ use crate::plugins::api::{
 };
 
 use super::helpers::truncate_utf8_bytes;
-use super::regex_vm::CompiledRegex;
+use super::regex_vm::{split_regex_spec, CompiledRegex};
 
 pub(super) const MAX_TEXT_REPLACE_OUTPUT_BYTES: usize = 16 * 1024;
 
@@ -20,16 +20,6 @@ pub(super) const MAX_TEXT_REPLACE_OUTPUT_BYTES: usize = 16 * 1024;
 // ===========================================================================
 
 static TEXT_REPLACE_SETTINGS: &[SettingDef] = &[
-    SettingDef {
-        key: "replace",
-        label: "Replace",
-        description: "",
-        kind: SettingKind::String {
-            default: "",
-            placeholder: "",
-        },
-        requires_restart: false,
-    },
     SettingDef {
         key: "stringRules",
         label: "String Rules",
@@ -63,9 +53,9 @@ static TEXT_REPLACE_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(
-        HookCaps::OUTGOING_MESSAGE.0 | HookCaps::EDIT_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0,
-    ),
+    // Like Vencord, rules run on send only: an edit starts from already replaced text, so
+    // running them again would replace the replacements.
+    capabilities: HookCaps(HookCaps::OUTGOING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
     settings: TEXT_REPLACE_SETTINGS,
 };
 
@@ -130,6 +120,13 @@ fn parse_replace_rules(raw: &str) -> Vec<ReplaceRule> {
         let Some((find_part, rest)) = line.split_once("=>") else {
             continue;
         };
+        // The settings field keeps one line, so pasted rules arrive glued together
+        // ("a=>bc=>d"). Such a line has no single meaning and must not reach a chat.
+        if rest.contains("=>") {
+            log::warn!("TextReplace: skipped a rule line with more than one =>");
+            continue;
+        }
+        let find_part = find_part.trim();
         if find_part.is_empty() {
             continue;
         }
@@ -139,8 +136,8 @@ fn parse_replace_rules(raw: &str) -> Vec<ReplaceRule> {
         };
         rules.push(ReplaceRule {
             find: find_part.to_owned(),
-            replace: unescape_replacement(replace_part),
-            only_if_includes: only_if.to_owned(),
+            replace: unescape_replacement(replace_part.trim()),
+            only_if_includes: only_if.trim().to_owned(),
         });
     }
     rules
@@ -172,24 +169,78 @@ pub(super) fn push_str_capped(out: &mut String, s: &str, max_bytes: usize) {
     out.push_str(&s[..cut]);
 }
 
-fn capped_string_replace(chunk: &str, find: &str, replace: &str, max_bytes: usize) -> String {
+/// What a rule may change besides words. A find text without `.`, `/` or `:` is about
+/// words, so links stay as typed; one without `<` leaves Discord tags (mentions, custom
+/// emoji, timestamps, channel and command links) as typed.
+#[derive(Clone, Copy, Debug)]
+struct Reach {
+    links: bool,
+    tags: bool,
+}
+
+impl Reach {
+    fn of(find: &str) -> Self {
+        Self {
+            links: find.contains(['.', '/', ':']),
+            tags: find.contains('<'),
+        }
+    }
+}
+
+const TAG_STARTS: &[&str] = &["<@", "<#", "<:", "<a:", "<t:", "</", "<id:", "<sound:"];
+const MAX_TAG_BYTES: usize = 200;
+
+/// Byte ranges of `text` that a rule with this reach must leave as typed.
+fn protected_ranges(text: &str, reach: Reach) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut i = 0;
+    while let Some(found) = text[i..].find(['h', '<']) {
+        let start = i + found;
+        let rest = &text[start..];
+        let len = if !reach.links && (rest.starts_with("https://") || rest.starts_with("http://")) {
+            rest.find(|c: char| c.is_whitespace() || c == '<' || c == '>')
+                .unwrap_or(rest.len())
+        } else if !reach.tags && TAG_STARTS.iter().any(|p| rest.starts_with(p)) {
+            match rest[1..].find(['>', '<', '\n']) {
+                Some(end) if end < MAX_TAG_BYTES && rest[1 + end..].starts_with('>') => end + 2,
+                _ => 0,
+            }
+        } else {
+            0
+        };
+        if len > 0 {
+            ranges.push((start, start + len));
+        }
+        i = start + len.max(1);
+    }
+    ranges
+}
+
+fn capped_string_replace(
+    chunk: &str,
+    find: &str,
+    replace: &str,
+    max_bytes: usize,
+    protected: &[(usize, usize)],
+) -> String {
     if find.is_empty() || !chunk.contains(find) {
         return truncate_utf8_bytes(chunk, max_bytes);
     }
     let mut out = String::with_capacity(chunk.len().min(max_bytes));
-    let mut rest = chunk;
-    while out.len() < max_bytes {
-        let Some(pos) = rest.find(find) else {
-            push_str_capped(&mut out, rest, max_bytes);
-            break;
-        };
-        push_str_capped(&mut out, &rest[..pos], max_bytes);
+    let mut copied = 0;
+    for (pos, _) in chunk.match_indices(find) {
         if out.len() >= max_bytes {
             break;
         }
+        let end = pos + find.len();
+        if protected.iter().any(|&(p0, p1)| pos < p1 && p0 < end) {
+            continue;
+        }
+        push_str_capped(&mut out, &chunk[copied..pos], max_bytes);
         push_str_capped(&mut out, replace, max_bytes);
-        rest = &rest[pos + find.len()..];
+        copied = end;
     }
+    push_str_capped(&mut out, &chunk[copied..], max_bytes);
     out
 }
 
@@ -251,18 +302,28 @@ fn append_capture(
 struct CompiledTextReplaceRules {
     raw_string_rules: String,
     raw_regex_rules: String,
-    string_rules: Vec<ReplaceRule>,
-    regex_rules: Vec<(ReplaceRule, CompiledRegex)>,
+    string_rules: Vec<(ReplaceRule, Reach)>,
+    regex_rules: Vec<(ReplaceRule, CompiledRegex, Reach)>,
 }
 
 impl CompiledTextReplaceRules {
     fn compile(raw_string_rules: &str, raw_regex_rules: &str) -> Self {
-        let string_rules = parse_replace_rules(raw_string_rules);
+        let string_rules = parse_replace_rules(raw_string_rules)
+            .into_iter()
+            .map(|r| {
+                let reach = Reach::of(&r.find);
+                (r, reach)
+            })
+            .collect();
         let regex_rules = parse_replace_rules(raw_regex_rules)
             .into_iter()
             .filter_map(|r| {
-                let compiled = CompiledRegex::parse_spec(&r.find)?;
-                Some((r, compiled))
+                let Some(compiled) = CompiledRegex::parse_spec(&r.find) else {
+                    log::warn!("TextReplace: skipped a regex rule with unsupported syntax");
+                    return None;
+                };
+                let reach = Reach::of(split_regex_spec(&r.find).0);
+                Some((r, compiled, reach))
             })
             .collect();
         Self {
@@ -310,23 +371,32 @@ impl TextReplacePlugin {
 
         let mut current = content.to_owned();
 
-        for rule in &rules.string_rules {
+        for (rule, reach) in &rules.string_rules {
             if !rule.only_if_includes.is_empty() && !current.contains(&rule.only_if_includes) {
                 continue;
             }
             current = transform_outside_code(&current, |chunk| {
-                capped_string_replace(chunk, &rule.find, &rule.replace, MAX_TEXT_REPLACE_OUTPUT_BYTES)
+                let protected = protected_ranges(chunk, *reach);
+                capped_string_replace(
+                    chunk,
+                    &rule.find,
+                    &rule.replace,
+                    MAX_TEXT_REPLACE_OUTPUT_BYTES,
+                    &protected,
+                )
             });
             if current.len() > MAX_TEXT_REPLACE_OUTPUT_BYTES {
                 current = truncate_utf8_bytes(&current, MAX_TEXT_REPLACE_OUTPUT_BYTES);
             }
         }
 
-        for (rule, re) in &rules.regex_rules {
+        for (rule, re, reach) in &rules.regex_rules {
             if !rule.only_if_includes.is_empty() && !current.contains(&rule.only_if_includes) {
                 continue;
             }
-            current = transform_outside_code(&current, |chunk| re.replace_in(chunk, &rule.replace));
+            current = transform_outside_code(&current, |chunk| {
+                re.replace_in(chunk, &rule.replace, &protected_ranges(chunk, *reach))
+            });
             if current.len() > MAX_TEXT_REPLACE_OUTPUT_BYTES {
                 current = truncate_utf8_bytes(&current, MAX_TEXT_REPLACE_OUTPUT_BYTES);
             }
@@ -368,13 +438,8 @@ impl NativePlugin for TextReplacePlugin {
     fn on_outgoing_message(&self, msg: &mut Value, ctx: &PluginContext<'_>) -> bool {
         mutate_json_content(msg, |c| self.apply_rules(c, ctx))
     }
-
-    fn on_edit_message(&self, content: &mut String, ctx: &PluginContext<'_>) -> bool {
-        if let Some(updated) = self.apply_rules(content, ctx) {
-            *content = updated;
-            true
-        } else {
-            false
-        }
-    }
 }
+
+#[cfg(test)]
+#[path = "tests_text_replace.rs"]
+mod tests;

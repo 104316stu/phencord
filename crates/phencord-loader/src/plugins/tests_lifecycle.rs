@@ -239,7 +239,7 @@ fn hot_reload_enable_disable_updates_runtime_and_cleans_up_without_restart() {
     // Outgoing & incoming message transformations work immediately while enabled.
     let mut out_msg = json!({
         "channel_id": "42",
-        "content": "@silent brb https://example.com/x?a=1&utm_source=ref at 2026-01-15 12:30Z:f",
+        "content": "@silent brb https://example.com/x?a=1&utm_source=ref at /ts 2026-01-15 12:30Z:f",
         "flags": 0
     });
     assert!(dispatch_outgoing_message(&mut out_msg));
@@ -251,20 +251,13 @@ fn hot_reload_enable_disable_updates_runtime_and_cleans_up_without_restart() {
     assert!(out_content.contains("<t:1768480200:f>"));
     assert_eq!(out_msg["flags"].as_u64().unwrap() & 4096, 4096);
 
+    // What others sent is shown as sent: clearURLs only cleans your own links.
     let mut in_msg = json!({
         "id": "9",
         "content": "look https://example.com/y?k=2&fbclid=trackme",
         "embeds": [{"url": "https://example.com/y?k=2&utm_medium=email"}]
     });
-    assert!(dispatch_incoming_message(&mut in_msg));
-    assert_eq!(
-        in_msg["content"].as_str(),
-        Some("look https://example.com/y?k=2")
-    );
-    assert_eq!(
-        in_msg["embeds"][0]["url"].as_str(),
-        Some("https://example.com/y?k=2")
-    );
+    assert!(!dispatch_incoming_message(&mut in_msg));
 
     // Disable all 5 hot-reload plugins and verify immediate cleanup.
     for id in hot_plugins {

@@ -281,54 +281,8 @@ where
     changed
 }
 
-pub(super) fn parse_youtube_timestamp_seconds(raw: &str) -> Option<u64> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Ok(secs) = trimmed.parse::<u64>() {
-        return Some(secs);
-    }
-    let mut total: u64 = 0;
-    let mut num: u64 = 0;
-    let mut saw_unit = false;
-    for ch in trimmed.chars() {
-        if let Some(d) = ch.to_digit(10) {
-            num = num.saturating_mul(10).saturating_add(u64::from(d));
-        } else {
-            match ch.to_ascii_lowercase() {
-                'h' => {
-                    total = total.saturating_add(num.saturating_mul(3600));
-                    num = 0;
-                    saw_unit = true;
-                }
-                'm' => {
-                    total = total.saturating_add(num.saturating_mul(60));
-                    num = 0;
-                    saw_unit = true;
-                }
-                's' => {
-                    total = total.saturating_add(num);
-                    num = 0;
-                    saw_unit = true;
-                }
-                _ => return None,
-            }
-        }
-    }
-    if saw_unit {
-        total = total.saturating_add(num);
-        Some(total)
-    } else {
-        None
-    }
-}
-
 pub(super) struct YouTubeRef {
     pub(super) video_id: String,
-    pub(super) start_seconds: Option<u64>,
-    pub(super) list: Option<String>,
-    pub(super) is_embed_path: bool,
 }
 
 pub(super) fn extract_youtube_ref(url: &str) -> Option<YouTubeRef> {
@@ -340,7 +294,6 @@ pub(super) fn extract_youtube_ref(url: &str) -> Option<YouTubeRef> {
         return None;
     }
 
-    let mut is_embed_path = false;
     let video_id = if is_youtu_be {
         let seg = parts.path.trim_start_matches('/').split('/').next().unwrap_or("");
         if is_valid_id_token(seg) {
@@ -362,7 +315,6 @@ pub(super) fn extract_youtube_ref(url: &str) -> Option<YouTubeRef> {
                 }
             }
             "embed" => {
-                is_embed_path = true;
                 let id = segs.next().unwrap_or("");
                 if is_valid_id_token(id) {
                     id.to_owned()
@@ -382,23 +334,7 @@ pub(super) fn extract_youtube_ref(url: &str) -> Option<YouTubeRef> {
         }
     };
 
-    let start_seconds = parts.query.and_then(|q| {
-        get_query_param(q, "start")
-            .or_else(|| get_query_param(q, "t"))
-            .and_then(parse_youtube_timestamp_seconds)
-    });
-    let list = parts
-        .query
-        .and_then(|q| get_query_param(q, "list"))
-        .filter(|v| is_valid_id_token(v))
-        .map(str::to_owned);
-
-    Some(YouTubeRef {
-        video_id,
-        start_seconds,
-        list,
-        is_embed_path,
-    })
+    Some(YouTubeRef { video_id })
 }
 
 pub(super) fn is_discord_cdn_host(host_lower: &str) -> bool {

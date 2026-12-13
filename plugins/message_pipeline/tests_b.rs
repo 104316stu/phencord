@@ -381,13 +381,22 @@ fn message_link_embeds_valid_reply_valid_user_and_helpers() {
     qr.on_incoming_message(&mut inc2, &qr_ctx);
     assert_eq!(qr.navigate("50", None, true, false).as_deref(), Some("2"));
     assert_eq!(qr.navigate("50", Some("2"), true, false).as_deref(), Some("1"));
-    let mut out_reply = json!({ "content": "yo", "message_reference": { "message_id": "2" } });
-    assert!(qr.on_outgoing_message(&mut out_reply, &qr_ctx));
-    assert_eq!(out_reply["allowed_mentions"]["replied_user"], Value::Bool(false));
-    assert_eq!(
-        out_reply["allowed_mentions"]["parse"],
-        json!(["users", "roles", "everyone"])
-    );
+    // Discord's own replies keep the ping chosen in the reply bar (ping on = no allowed_mentions).
+    let off = json!({ "parse": ["users", "roles", "everyone"], "replied_user": false });
+    for body in [
+        json!({ "content": "yo", "message_reference": { "message_id": "2" } }),
+        json!({ "content": "yo", "message_reference": { "message_id": "2" }, "allowed_mentions": off }),
+    ] {
+        let mut out = body.clone();
+        assert!(!qr.on_outgoing_message(&mut out, &qr_ctx));
+        assert_eq!(out, body);
+    }
+    // `/reply` builds its own reply, so Should Mention decides its ping.
+    let mut cmd = json!({ "channel_id": "50", "content": "/reply yo" });
+    assert!(qr.on_outgoing_message(&mut cmd, &qr_ctx));
+    assert_eq!(cmd["content"], "yo");
+    assert_eq!(cmd["message_reference"], json!({ "channel_id": "50", "message_id": "2" }));
+    assert_eq!(cmd["allowed_mentions"], off);
 
     // PreviewMessage: stores preview locally without stripping `/preview` or broadcasting drafts.
     let pm = PreviewMessagePlugin::new();
