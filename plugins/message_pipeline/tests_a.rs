@@ -6,7 +6,7 @@ use std::sync::PoisonError;
 use phencord_common::PhencordConfig;
 use serde_json::{json, Value};
 
-use crate::plugins::api::{NativePlugin, PluginContext};
+use crate::plugins::api::{HookCaps, NativePlugin, PluginContext};
 
 use super::helpers::{
     DISCORD_EPOCH_MS, MSG_FLAG_SUPPRESS_EMBEDS, MSG_FLAG_SUPPRESS_NOTIFICATIONS,
@@ -210,6 +210,20 @@ fn silent_message_toggle_flags_auto_disable_and_channel_reset() {
 
     let mut m4 = json!({ "channel_id": "200", "content": "other ch" });
     assert!(!plugin.on_outgoing_message(&mut m4, &ctx2));
+    assert!(!plugin.is_armed());
+}
+
+#[test]
+fn silent_message_toggle_state_is_never_stored() {
+    // Nobody can see or switch off a stored toggle without the chat-bar button, so the state
+    // stays in memory: the plugin keeps no data file and enabling it never arms it.
+    let plugin = SilentMessageTogglePlugin::new();
+    assert_eq!(plugin.spec().capabilities.0 & HookCaps::LOCAL_STORE.0, 0);
+    let mut cfg = PhencordConfig::default();
+    cfg.set_plugin_setting("silentMessageToggle", "persistState", Value::Bool(true));
+    let ctx = PluginContext::new(plugin.spec(), &cfg);
+    plugin.set_armed(true, &ctx);
+    plugin.on_enable(&ctx);
     assert!(!plugin.is_armed());
 }
 
