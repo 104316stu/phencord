@@ -33,6 +33,8 @@ fn message_logger_never_changes_own_messages() {
     let mut v2 = msg("900", "42", "own v2");
     assert!(!plugin.on_incoming_message(&mut v2, &ctx));
     assert_eq!(v2["content"], "own v2");
+    let st = plugin.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(st.entries.is_empty(), "own messages are not logged");
 }
 
 #[test]
