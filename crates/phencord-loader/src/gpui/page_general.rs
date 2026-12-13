@@ -169,6 +169,28 @@ pub(super) fn render_general_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
     notif_sec = b.push_div(notif_sec, notif_btns);
     root = b.push_div(root, notif_sec);
 
+    // Support: debug info for a support request, copied instead of being posted to a chat.
+    root = b.push_div(root, b.divider());
+    let mut support_sec = b.v_stack(8.0);
+    support_sec = b.push_div(support_sec, b.section_heading("Support"));
+    support_sec = b.push_div(
+        support_sec,
+        b.muted_text("Copies your platform, Safe Mode state, theme, enabled plugin count and hook status, with your user folder removed, to paste into a support request."),
+    );
+    let mut support_btns = b.h_row(10.0, false, true);
+    support_btns = b.push_button(
+        support_btns,
+        b.button(
+            "pc-support-copy",
+            "Copy Debug Info",
+            BtnVariant::Primary,
+            BtnSize::Md,
+            Action::CopyDebugInfo,
+        ),
+    );
+    support_sec = b.push_div(support_sec, support_btns);
+    root = b.push_div(root, support_sec);
+
     // 4. Optional native Startup Timings diagnostics card (shown only when `startupTimings` is enabled)
     if crate::plugins::is_active("startupTimings") {
         let marks = crate::plugins::permissions_rpc_dev::startup_timings_snapshot();
