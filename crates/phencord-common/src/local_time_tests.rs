@@ -96,6 +96,17 @@ fn local_to_utc_uses_the_offset_of_that_day() {
         berlin.local_to_utc(utc(2026, 12, 1, 12, 0, 0)),
         utc(2026, 12, 1, 11, 0, 0)
     );
+    // Next to a switch the offset of the target instant counts, not that of the same clock
+    // reading taken as UTC.
+    assert_eq!(
+        berlin.local_to_utc(utc(2026, 3, 29, 1, 30, 0)),
+        utc(2026, 3, 29, 0, 30, 0)
+    );
+    let new_york = LocalZone::from_posix_tz("EST5EDT,M3.2.0,M11.1.0").unwrap();
+    assert_eq!(
+        new_york.local_to_utc(utc(2026, 3, 8, 3, 30, 0)),
+        utc(2026, 3, 8, 7, 30, 0)
+    );
     let fixed = LocalZone::fixed(10_800);
     assert_eq!(
         fixed.local_to_utc(utc(2026, 12, 13, 12, 30, 0)),
