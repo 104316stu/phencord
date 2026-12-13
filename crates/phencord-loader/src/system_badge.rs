@@ -2,8 +2,21 @@
 //!
 //! Strictly lazy: attaches zero runtime hooks until `NoSystemBadge` is actually enabled.
 //! - macOS: swizzles `-[NSDockTile setBadgeLabel:]` and clears the current dock tile badge.
-//! - Windows: hooks `user32!FlashWindowEx` via `InlineHook::attach_into` to suppress taskbar
-//!   notification flashes and clears any active flash immediately.
+//! - Windows: two reversible code patches in Discord: the taskbar badge updater passes no overlay
+//!   icon and the tray picks its plain icon instead of the unread one. Both take effect with the
+//!   next badge or tray update.
+
+/// Records the Windows patch sites. Changes nothing.
+pub fn init(base_live: usize, sigs: &phencord_sigscan::PluginHookSigs) {
+    #[cfg(all(target_os = "windows", not(test)))]
+    windows::init(
+        base_live,
+        sigs.taskbar_overlay_patch.clone(),
+        sigs.tray_unread_patch.clone(),
+    );
+    #[cfg(not(all(target_os = "windows", not(test))))]
+    let _ = (base_live, sigs);
+}
 
 /// Synchronizes native system-badge suppression with the current `NoSystemBadge` enabled state.
 #[cfg_attr(test, allow(dead_code))]
@@ -144,116 +157,89 @@ mod macos {
 
 #[cfg(all(target_os = "windows", not(test)))]
 mod windows {
-    use std::ffi::{c_char, c_void};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Mutex, PoisonError};
 
-    use phencord_hook::InlineHook;
+    use phencord_common::health::{self, HookState};
+    use phencord_sigscan::CodePatch;
 
-    const FLASHW_STOP: u32 = 0;
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct FlashwInfo {
-        cb_size: u32,
-        hwnd: *mut c_void,
-        dw_flags: u32,
-        u_count: u32,
-        dw_timeout: u32,
+    struct Site {
+        label: &'static str,
+        patch: CodePatch,
+        applied: bool,
     }
 
-    type FlashWindowExFn = unsafe extern "system" fn(*const FlashwInfo) -> i32;
-
-    static HOOKED: AtomicBool = AtomicBool::new(false);
-    static ATTACH_LOCK: Mutex<()> = Mutex::new(());
-    static ORIG_FLASH_WINDOW_EX: AtomicUsize = AtomicUsize::new(0);
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetModuleHandleA(lp_module_name: *const c_char) -> *mut c_void;
-        fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *const c_void;
+    struct Sites {
+        base_live: usize,
+        list: Vec<Site>,
     }
 
-    unsafe extern "system" fn detour_flash_window_ex(pfwi: *const FlashwInfo) -> i32 {
-        let tramp = ORIG_FLASH_WINDOW_EX.load(Ordering::Acquire);
-        if tramp == 0 {
-            return 0;
-        }
-        // SAFETY: `ORIG_FLASH_WINDOW_EX` was published by `attach_into` for `user32!FlashWindowEx`.
-        let orig: FlashWindowExFn = unsafe { std::mem::transmute(tramp) };
-        if !pfwi.is_null()
-            && crate::plugins::notifications_state::should_suppress_system_badge()
-        {
-            // SAFETY: `pfwi` is a valid non-null `PFLASHWINFO` passed by the caller.
-            let info = unsafe { *pfwi };
-            if info.dw_flags != FLASHW_STOP {
-                let stop = FlashwInfo {
-                    cb_size: std::mem::size_of::<FlashwInfo>() as u32,
-                    hwnd: info.hwnd,
-                    dw_flags: FLASHW_STOP,
-                    u_count: 0,
-                    dw_timeout: 0,
-                };
-                // SAFETY: Calling original `FlashWindowEx` with a valid stack `FlashwInfo`.
-                return unsafe { orig(&stop) };
-            }
-        }
-        // SAFETY: Forwarding original `pfwi` to `FlashWindowEx`.
-        unsafe { orig(pfwi) }
-    }
+    static SITES: Mutex<Sites> = Mutex::new(Sites {
+        base_live: 0,
+        list: Vec::new(),
+    });
 
-    fn ensure_hooked() {
-        if HOOKED.load(Ordering::Acquire) {
-            return;
-        }
-        let _guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        if HOOKED.load(Ordering::Acquire) {
-            return;
-        }
-        // SAFETY: Resolving `user32!FlashWindowEx` and installing an atomic `attach_into` detour.
-        unsafe {
-            let user32 = GetModuleHandleA(c"user32.dll".as_ptr());
-            if user32.is_null() {
-                return;
-            }
-            let addr = GetProcAddress(user32, c"FlashWindowEx".as_ptr()) as usize;
-            if addr == 0 {
-                return;
-            }
-            match InlineHook::attach_into(
-                addr,
-                detour_flash_window_ex as *const () as usize,
-                &ORIG_FLASH_WINDOW_EX,
-            ) {
-                Ok(h) => {
-                    let _ = h.leak();
-                    HOOKED.store(true, Ordering::Release);
-                    log::info!("system_badge: lazily hooked user32!FlashWindowEx");
-                }
-                Err(e) => log::warn!("system_badge: failed to hook FlashWindowEx: {e}"),
-            }
+    pub fn init(base_live: usize, overlay: Option<CodePatch>, tray: Option<CodePatch>) {
+        let mut sites = SITES.lock().unwrap_or_else(PoisonError::into_inner);
+        sites.base_live = base_live;
+        sites.list = [("taskbar badge", overlay), ("tray unread icon", tray)]
+            .into_iter()
+            .filter_map(|(label, patch)| {
+                patch.map(|patch| Site {
+                    label,
+                    patch,
+                    applied: false,
+                })
+            })
+            .collect();
+        if sites.list.len() < 2 {
+            log::info!(
+                "system_badge: {} of 2 patch sites found, NoSystemBadge leaves the rest",
+                sites.list.len()
+            );
         }
     }
 
     pub fn sync_active(enabled: bool) {
-        if !enabled {
-            return;
-        }
-        ensure_hooked();
-        let hwnd = crate::native_input::attached_hwnd();
-        let tramp = ORIG_FLASH_WINDOW_EX.load(Ordering::Acquire);
-        if !hwnd.is_null() && tramp != 0 {
-            // SAFETY: `tramp` is the published `FlashWindowEx` trampoline and `stop` is initialized.
-            let orig: FlashWindowExFn = unsafe { std::mem::transmute(tramp) };
-            let stop = FlashwInfo {
-                cb_size: std::mem::size_of::<FlashwInfo>() as u32,
-                hwnd,
-                dw_flags: FLASHW_STOP,
-                u_count: 0,
-                dw_timeout: 0,
+        let mut sites = SITES.lock().unwrap_or_else(PoisonError::into_inner);
+        let base_live = sites.base_live;
+        for site in sites.list.iter_mut().filter(|s| s.applied != enabled) {
+            let (expected, next) = if enabled {
+                (&site.patch.orig_bytes, &site.patch.patch_bytes)
+            } else {
+                (&site.patch.patch_bytes, &site.patch.orig_bytes)
             };
-            // SAFETY: Invoking `FlashWindowEx` trampoline with valid stack `FlashwInfo`.
-            let _ = unsafe { orig(&stop) };
+            let addr = base_live.wrapping_add(site.patch.rva as usize);
+            // SAFETY: `addr` is a code address the scanner validated in this image, readable for
+            // the length of the patch.
+            let live = unsafe { std::slice::from_raw_parts(addr as *const u8, expected.len()) };
+            if live != expected.as_slice() {
+                log::warn!(
+                    "system_badge: unexpected bytes at the {}, left alone",
+                    site.label
+                );
+                continue;
+            }
+            // SAFETY: The live bytes match, `patch_bytes` handles page protection and the icache.
+            match unsafe { phencord_hook::patch_bytes(addr, next) } {
+                Ok(_) => {
+                    site.applied = enabled;
+                    log::info!(
+                        "system_badge: {} {}",
+                        if enabled { "hid the" } else { "restored the" },
+                        site.label
+                    );
+                }
+                Err(e) => log::warn!("system_badge: could not patch the {}: {e}", site.label),
+            }
+        }
+        let applied = sites.list.iter().filter(|s| s.applied).count();
+        if enabled {
+            let state = if applied == 2 {
+                HookState::Active
+            } else {
+                HookState::Failed
+            };
+            health::set_subsystem("system_badge", state, format!("{applied}/2 patches"));
         }
     }
 }
