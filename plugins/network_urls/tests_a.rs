@@ -76,6 +76,41 @@ fn clear_urls_strips_trackers_and_respects_code_blocks() {
 }
 
 #[test]
+fn clear_urls_keeps_parameters_that_carry_meaning() {
+    let list = plugins();
+    let p = find_plugin(&list, "clearURLs");
+    let cfg = PhencordConfig::default();
+    let ctx = PluginContext::new(p.spec(), &cfg);
+    let cases = [
+        // Spotify's pt is a collaborative playlist invite; si is tracking on Spotify and YouTube.
+        (
+            "https://open.spotify.com/playlist/37i9dQ?si=AAAA&pt=invite",
+            "https://open.spotify.com/playlist/37i9dQ?pt=invite",
+        ),
+        ("https://youtu.be/dQw4w9WgXcQ?si=AAAA&t=42", "https://youtu.be/dQw4w9WgXcQ?t=42"),
+        // Elsewhere si can be part of a signed address, Amazon's psc and smid pick the offer.
+        (
+            "https://acme.blob.core.windows.net/c/a.pdf?sv=2022&si=policy&sig=abc",
+            "https://acme.blob.core.windows.net/c/a.pdf?sv=2022&si=policy&sig=abc",
+        ),
+        (
+            "https://www.amazon.com/dp/B0X?psc=1&smid=A1B2&tag=aff-20",
+            "https://www.amazon.com/dp/B0X?psc=1&smid=A1B2",
+        ),
+        ("https://www.ozon.ru/product/x-1/?asb=A&asb2=B&avtc=1&avte=2&avts=3", "https://www.ozon.ru/product/x-1/"),
+        ("https://market.yandex.ru/product/1?clid=55&sku=2", "https://market.yandex.ru/product/1?sku=2"),
+        ("https://www.twitch.tv/lab?tt_content=x&tt_medium=y", "https://www.twitch.tv/lab"),
+        ("https://www.tiktok.com/@lab/video/1?web_id=9&lang=en", "https://www.tiktok.com/@lab/video/1?lang=en"),
+        ("https://www.google.com/search?q=lab&gs_lp=x&sca_upv=1", "https://www.google.com/search?q=lab"),
+    ];
+    for (sent, want) in cases {
+        let mut msg = serde_json::json!({ "content": format!("see {sent} ok") });
+        p.on_outgoing_message(&mut msg, &ctx);
+        assert_eq!(msg["content"], format!("see {want} ok"), "{sent}");
+    }
+}
+
+#[test]
 fn fix_images_quality_honors_original_images_in_chat() {
     let list = plugins();
     let p = find_plugin(&list, "fixImagesQuality");

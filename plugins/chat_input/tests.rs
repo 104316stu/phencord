@@ -130,6 +130,19 @@ fn no_reply_mention_keeps_text_mentions_and_uses_the_lists() {
 }
 
 #[test]
+fn friend_invites_never_posts_a_made_up_invite() {
+    let plugin = find_plugin("friendInvites");
+    assert_eq!(plugin.spec().capabilities.0, 0, "no hooks until invites can really be made");
+    let cfg = PhencordConfig::default();
+    let ctx = PluginContext::new(plugin.spec(), &cfg);
+    for typed in ["/create friend invite", "/create friend invite minecraft", "/revoke friend invites"] {
+        let mut msg = json!({ "content": typed });
+        assert!(!plugin.on_outgoing_message(&mut msg, &ctx), "{typed}");
+        assert_eq!(msg["content"], typed);
+    }
+}
+
+#[test]
 fn anonymise_file_names_all_three_methods_and_toggle() {
     let plugin = find_plugin("anonymiseFileNames");
 
