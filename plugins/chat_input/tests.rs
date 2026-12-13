@@ -108,14 +108,20 @@ fn no_reply_mention_keeps_text_mentions_and_uses_the_lists() {
         assert!(to_other.get("allowed_mentions").is_none(), "{mid}");
     }
 
-    // `inverseShiftReply`: the OFF body (shift-click) pings, `parse` stays.
+    // OFF in the reply bar never pings, not even someone the lists would ping, and the old
+    // "Inverse Shift Reply" switch, which only a reply bar hook could honour, is gone.
+    let mut off_listed = reply_on("8800000000000000003");
+    off_listed["allowed_mentions"] = off.clone();
+    assert!(!plugin.on_outgoing_message(&mut off_listed, &ctx_exempt));
+    assert_eq!(off_listed["allowed_mentions"], off);
     let mut cfg_inv = PhencordConfig::default();
     cfg_inv.set_plugin_setting("noReplyMention", "inverseShiftReply", json!(true));
     let ctx_inv = PluginContext::new(plugin.spec(), &cfg_inv);
     let mut shift_reply = reply_on("8800000000000000002");
     shift_reply["allowed_mentions"] = off.clone();
-    assert!(plugin.on_outgoing_message(&mut shift_reply, &ctx_inv));
-    assert_eq!(shift_reply["allowed_mentions"], json!({ "parse": all, "replied_user": true }));
+    assert!(!plugin.on_outgoing_message(&mut shift_reply, &ctx_inv));
+    assert_eq!(shift_reply["allowed_mentions"], off);
+    assert!(plugin.spec().settings.iter().all(|s| s.key != "inverseShiftReply"));
 
     // Turning the plugin off forgets what it saw.
     plugin.on_disable(&ctx_exempt);

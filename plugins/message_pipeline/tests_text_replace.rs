@@ -90,3 +90,12 @@ fn rules_run_on_send_only_and_only_real_settings_remain() {
     let keys: Vec<_> = plugin.spec().settings.iter().map(|s| s.key).collect();
     assert_eq!(keys, ["stringRules", "regexRules"]);
 }
+
+#[test]
+fn spaced_json_rules_match_whole_words_at_both_ends_like_vencord() {
+    let rules = r#"[{"find":" u ","replace":" you "},{"find":"lol ","replace":""}]"#;
+    assert_eq!(send(rules, "", "u ok, u?"), "you ok, u?");
+    assert_eq!(send(rules, "", "see u"), "see you");
+    assert_eq!(send(rules, "", "lol that is funny"), "that is funny");
+    assert_eq!(send(rules, "", "  menu  "), "  menu  ");
+}

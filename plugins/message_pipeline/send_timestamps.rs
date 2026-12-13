@@ -394,9 +394,11 @@ pub fn rewrite_timestamps_at(
         |span, ticks| {
             let inner = &span[ticks..span.len() - ticks];
             let time = (ticks == 1).then(|| parse_backtick_time(inner)).flatten();
-            let unix = today
-                .zip(time)
-                .and_then(|(day, secs)| When::Local(day * 86_400 + secs).resolve(zone));
+            // Like Vencord, a time that has already passed today means tomorrow.
+            let unix = today.zip(time).and_then(|(day, secs)| {
+                let on = |day: i64| When::Local(day * 86_400 + secs).resolve(zone);
+                on(day).and_then(|unix| if unix < now_unix { on(day + 1) } else { Some(unix) })
+            });
             match unix {
                 Some(unix) => {
                     changed.set(true);

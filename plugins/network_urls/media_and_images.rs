@@ -47,7 +47,7 @@ impl NativePlugin for DirectFileDownloadPlugin {
 static FIX_IMAGES_QUALITY_SETTINGS: &[SettingDef] = &[SettingDef {
     key: "originalImagesInChat",
     label: "Original Images In Chat",
-    description: "Also load the original image in Chat. WARNING: Read the caveats above",
+    description: "Also load the original image in Chat. Original files are bigger, so chats use more traffic and memory",
     kind: SettingKind::Bool { default: false },
     requires_restart: false,
 }];
@@ -68,6 +68,36 @@ static FIX_IMAGES_QUALITY_SPEC: PluginSpec = PluginSpec {
 };
 
 pub(super) struct FixImagesQualityPlugin;
+
+/// Vencord shows chat images at full resolution up to this many pixels by default. Discord
+/// rebuilds its sized preview addresses for the size on screen, so full resolution here means
+/// the original file.
+const FULL_RESOLUTION_PIXELS: u64 = 2000 * 1200;
+
+/// Whether the preview of this attachment or embed image loads the original file: always with
+/// "Original Images In Chat", otherwise for still images up to [`FULL_RESOLUTION_PIXELS`]
+/// (like Vencord's default, GIFs keep Discord's own preview there).
+fn loads_original(
+    item: &serde_json::Map<String, serde_json::Value>,
+    original_in_chat: bool,
+) -> bool {
+    if original_in_chat {
+        return true;
+    }
+    let size = |key: &str| item.get(key).and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let pixels = size("width").saturating_mul(size("height"));
+    let is_gif = item
+        .get("content_type")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|ct| ct.eq_ignore_ascii_case("image/gif"))
+        || ["url", "proxy_url"].iter().any(|key| {
+            item.get(*key)
+                .and_then(serde_json::Value::as_str)
+                .and_then(parse_http_url)
+                .is_some_and(|p| p.path.to_ascii_lowercase().ends_with(".gif"))
+        });
+    pixels > 0 && pixels <= FULL_RESOLUTION_PIXELS && !is_gif
+}
 
 impl FixImagesQualityPlugin {
     fn is_discord_image_url(parts: &UrlParts<'_>) -> bool {
@@ -172,7 +202,7 @@ impl NativePlugin for FixImagesQualityPlugin {
     // `url` of attachments and embeds and `embed.url` are what people open, copy and see, so they
     // stay as sent.
     fn on_incoming_message(&self, msg: &mut serde_json::Value, ctx: &PluginContext<'_>) -> bool {
-        let original = ctx.bool("originalImagesInChat");
+        let original_in_chat = ctx.bool("originalImagesInChat");
         let mut changed = false;
 
         if let Some(attachments) = msg.get_mut("attachments").and_then(|v| v.as_array_mut()) {
@@ -192,6 +222,7 @@ impl NativePlugin for FixImagesQualityPlugin {
                 if !is_img_type && !url_looks_img {
                     continue;
                 }
+                let original = loads_original(obj, original_in_chat);
                 if mutate_json_string_field(obj, "proxy_url", |u| {
                     Self::rewrite_image_url(u, original)
                 }) {
@@ -207,6 +238,7 @@ impl NativePlugin for FixImagesQualityPlugin {
                 };
                 for sub_key in ["image", "thumbnail"] {
                     if let Some(sub) = obj.get_mut(sub_key).and_then(|v| v.as_object_mut()) {
+                        let original = loads_original(sub, original_in_chat);
                         if mutate_json_string_field(sub, "proxy_url", |u| {
                             Self::rewrite_image_url(u, original)
                         }) {

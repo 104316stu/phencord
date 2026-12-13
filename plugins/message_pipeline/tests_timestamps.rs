@@ -26,18 +26,22 @@ fn rewrite(text: &str) -> Option<String> {
 #[test]
 fn backticked_times_become_local_timestamps() {
     assert_eq!(
-        rewrite("Meet at `12:30`, ok?").as_deref(),
-        Some(format!("Meet at <t:{}:t>, ok?", msk(0, 12, 30)).as_str())
+        rewrite("Meet at `14:30`, ok?").as_deref(),
+        Some(format!("Meet at <t:{}:t>, ok?", msk(0, 14, 30)).as_str())
     );
+    // It is 13:00 in Moscow: a time that has already passed today means tomorrow, like Vencord.
     let cases = [
-        ("`9:05`", msk(0, 9, 5)),
-        ("`0:00`", msk(0, 0, 0)),
+        ("`13:00`", msk(0, 13, 0)),
+        ("`12:59`", msk(1, 12, 59)),
+        ("`9:05`", msk(1, 9, 5)),
+        ("`0:00`", msk(1, 0, 0)),
         ("`23:59`", msk(0, 23, 59)),
         ("`24:00`", msk(1, 0, 0)),
-        ("`12:00 AM`", msk(0, 0, 0)),
-        ("`12:30pm`", msk(0, 12, 30)),
-        ("`0:13PM`", msk(0, 12, 13)),
-        ("`3:51 am`", msk(0, 3, 51)),
+        ("`12:00 AM`", msk(1, 0, 0)),
+        ("`12:30pm`", msk(1, 12, 30)),
+        ("`1:30pm`", msk(0, 13, 30)),
+        ("`0:13PM`", msk(1, 12, 13)),
+        ("`3:51 am`", msk(1, 3, 51)),
         ("`11:15 Pm`", msk(0, 23, 15)),
     ];
     for (input, unix) in cases {
@@ -93,6 +97,16 @@ fn local_date_and_missing_zone() {
         Some(format!(
             "<t:{}:t>",
             days_from_civil(2026, 7, 1) * DAY + 10 * 3600
+        ))
+    );
+    // A passed time moves to the next day with that day's offset: summer time ends on
+    // 2026-10-25, so 09:00 there is 08:00 UTC, asked at 20:00 summer time the day before.
+    let evening = days_from_civil(2026, 10, 24) * DAY + 18 * 3600;
+    assert_eq!(
+        rewrite_timestamps_at("`9:00`", evening, Some(&berlin)),
+        Some(format!(
+            "<t:{}:t>",
+            days_from_civil(2026, 10, 25) * DAY + 8 * 3600
         ))
     );
     // Without a known zone local times are not guessed.

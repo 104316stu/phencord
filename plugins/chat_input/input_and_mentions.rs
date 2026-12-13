@@ -164,13 +164,9 @@ static NO_REPLY_MENTION_SETTINGS: &[SettingDef] = &[
         },
         requires_restart: false,
     },
-    SettingDef {
-        key: "inverseShiftReply",
-        label: "Inverse Shift Reply",
-        description: "Invert Discord's shift replying behaviour (enable to make shift reply mention user)",
-        kind: SettingKind::Bool { default: false },
-        requires_restart: false,
-    },
+    // Vencord's "Inverse Shift Reply" sets the reply bar when a reply starts. The send body only
+    // shows the bar's final state, where a shift-click and a switch turned OFF by hand look the
+    // same, so honouring it here would ping people the bar promised not to ping.
 ];
 
 static NO_REPLY_MENTION_SPEC: PluginSpec = PluginSpec {
@@ -306,59 +302,32 @@ impl NativePlugin for NoReplyMention {
             return false;
         }
 
+        // Discord sends no `allowed_mentions` when the reply bar says ON and
+        // `{"parse":["users","roles","everyone"],"replied_user":false}` when it says OFF
+        // (also after a shift-click on Reply). A body that already says something is the
+        // user's visible choice and stays as it is.
+        if msg.get("allowed_mentions").is_some() {
+            return false;
+        }
         let user_list = parse_id_list(ctx.str("userList"));
         let role_list = parse_id_list(ctx.str("roleList"));
         let should_ping_listed = read_setting_bool_tolerant(ctx, "shouldPingListed", true);
-        let inverse_shift_reply = ctx.bool("inverseShiftReply");
-
         let (author, roles) = replied_author_and_roles(msg);
         let user_listed = author.is_some_and(|uid| user_list.contains(&uid.as_str()));
         let role_listed = roles.iter().any(|rid| role_list.contains(&rid.as_str()));
         let is_listed = user_listed || role_listed;
-
-        let base_should_ping = if should_ping_listed {
-            is_listed
-        } else {
-            !is_listed
-        };
-
-        // Discord sends no `allowed_mentions` when the reply bar says ON and
-        // `{"parse":["users","roles","everyone"],"replied_user":false}` when it says OFF
-        // (also after a shift-click on Reply).
-        let orig_replied_user = msg
-            .get("allowed_mentions")
-            .and_then(|am| am.get("replied_user"))
-            .and_then(|v| v.as_bool());
-        let is_shift_off = orig_replied_user == Some(false);
-
-        let desired = if is_shift_off {
-            if inverse_shift_reply {
-                !base_should_ping
-            } else {
-                false
-            }
-        } else {
-            base_should_ping
-        };
-
+        if is_listed == should_ping_listed {
+            return false;
+        }
+        // Without the object the author is pinged and so is everyone mentioned in the text;
+        // Discord's own OFF body keeps the text mentions.
         let Some(root) = msg.as_object_mut() else {
             return false;
         };
-        match root.get_mut("allowed_mentions").and_then(Value::as_object_mut) {
-            Some(am) if am.get("replied_user").and_then(Value::as_bool) == Some(desired) => false,
-            Some(am) => {
-                am.insert("replied_user".to_owned(), Value::Bool(desired));
-                true
-            }
-            // No object means the author is pinged and so is everyone mentioned in the text.
-            None if desired => false,
-            None => {
-                root.insert(
-                    "allowed_mentions".to_owned(),
-                    json!({ "parse": ["users", "roles", "everyone"], "replied_user": false }),
-                );
-                true
-            }
-        }
+        root.insert(
+            "allowed_mentions".to_owned(),
+            json!({ "parse": ["users", "roles", "everyone"], "replied_user": false }),
+        );
+        true
     }
 }

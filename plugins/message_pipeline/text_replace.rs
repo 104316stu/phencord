@@ -375,7 +375,9 @@ impl TextReplacePlugin {
             if !rule.only_if_includes.is_empty() && !current.contains(&rule.only_if_includes) {
                 continue;
             }
-            current = transform_outside_code(&current, |chunk| {
+            // Like Vencord, the text gets a space on both ends while the rule runs, so a find
+            // text such as " u " also matches the first and the last word.
+            let replaced = transform_outside_code(&format!(" {current} "), |chunk| {
                 let protected = protected_ranges(chunk, *reach);
                 capped_string_replace(
                     chunk,
@@ -385,6 +387,11 @@ impl TextReplacePlugin {
                     &protected,
                 )
             });
+            let unpadded = replaced.strip_prefix(char::is_whitespace).unwrap_or(&replaced);
+            current = unpadded
+                .strip_suffix(char::is_whitespace)
+                .unwrap_or(unpadded)
+                .to_owned();
             if current.len() > MAX_TEXT_REPLACE_OUTPUT_BYTES {
                 current = truncate_utf8_bytes(&current, MAX_TEXT_REPLACE_OUTPUT_BYTES);
             }

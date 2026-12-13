@@ -117,6 +117,33 @@ fn fix_images_quality_honors_original_images_in_chat() {
     // Idempotent on second pass
     assert!(!p.on_incoming_message(&mut msg, &ctx_default));
 
+    // Default mode loads the original of still images up to 2000x1200 pixels, which is
+    // Vencord's full resolution; bigger pictures and GIFs keep Discord's preview.
+    let preview = |name: &str| {
+        format!("https://media.discordapp.net/attachments/1/2/{name}?ex=aa&is=bb&hm=cc&width=400&height=300")
+    };
+    let mut sized = serde_json::json!({
+        "attachments": [
+            { "content_type": "image/jpeg", "width": 1600, "height": 900, "proxy_url": preview("a.jpg") },
+            { "content_type": "image/jpeg", "width": 4000, "height": 3000, "proxy_url": preview("b.jpg") },
+            { "content_type": "image/gif", "width": 400, "height": 300, "proxy_url": preview("c.gif") }
+        ],
+        "embeds": [{ "image": { "width": 2000, "height": 1200, "proxy_url": preview("d.png") } }]
+    });
+    assert!(p.on_incoming_message(&mut sized, &ctx_default));
+    let cdn = |name: &str| format!("https://cdn.discordapp.com/attachments/1/2/{name}?ex=aa&is=bb&hm=cc");
+    let kept = |rest: &str| format!("https://media.discordapp.net/attachments/1/2/{rest}");
+    assert_eq!(sized["attachments"][0]["proxy_url"], cdn("a.jpg"));
+    assert_eq!(
+        sized["attachments"][1]["proxy_url"],
+        kept("b.jpg?ex=aa&is=bb&hm=cc&format=webp&quality=lossless")
+    );
+    assert_eq!(
+        sized["attachments"][2]["proxy_url"],
+        kept("c.gif?ex=aa&is=bb&hm=cc&quality=lossless")
+    );
+    assert_eq!(sized["embeds"][0]["image"]["proxy_url"], cdn("d.png"));
+
     // originalImagesInChat = true: loads the original file from cdn, text still untouched
     let mut cfg_orig = PhencordConfig::default();
     cfg_orig.set_plugin_setting("fixImagesQuality", "originalImagesInChat", serde_json::json!(true));
