@@ -1,0 +1,170 @@
+//! Gateway events of several signed-in accounts, and plugins turned on while Discord runs.
+
+use std::sync::{MutexGuard, PoisonError};
+
+use serde_json::json;
+
+use super::notifications_state::{
+    relationship_notifier_take_notices, RelationshipRemovalEvent, RelationshipRemovalKind,
+};
+use super::tests_lifecycle::{base_config_matching_boot_fakenitro, TestEnvGuard};
+use super::*;
+
+fn ready(user: &str, friend: &str, friend_name: &str) -> serde_json::Value {
+    json!({
+        "user": { "id": user },
+        "users": [{ "id": friend, "username": friend_name.to_lowercase(), "global_name": friend_name }],
+        "relationships": [{ "id": friend, "type": 1, "user_id": friend }],
+    })
+}
+
+/// The notification tests change the same plugin state under this lock.
+fn global_lock() -> MutexGuard<'static, ()> {
+    super::notifications_state::GLOBAL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+fn names(events: &[RelationshipRemovalEvent]) -> Vec<&str> {
+    events.iter().map(|e| e.name.as_str()).collect()
+}
+
+#[test]
+fn each_connection_keeps_its_own_account_and_friends() {
+    let _env = TestEnvGuard::acquire();
+    let _global = global_lock();
+    let mut cfg = base_config_matching_boot_fakenitro();
+    init_at_boot(&cfg);
+    cfg.plugins.insert("relationshipNotifier".to_owned(), true);
+    cfg.set_plugin_setting("relationshipNotifier", "notices", json!(true));
+    apply_config(&cfg);
+
+    // Two accounts connect; outside a dispatch plugins act for the account of the first READY.
+    dispatch_gateway_event_from(1, "READY", &ready("11", "101", "Alice"));
+    dispatch_gateway_event_from(2, "READY", &ready("22", "202", "Bob"));
+    assert!(relationship_notifier_take_notices().is_empty());
+    assert_eq!(api::current_user_id(), Some(11));
+
+    // Bob removes the second account: the name comes from READY's `users`.
+    dispatch_gateway_event_from(2, "RELATIONSHIP_REMOVE", &json!({ "id": "202" }));
+    let notices = relationship_notifier_take_notices();
+    assert_eq!(names(&notices), ["Bob"]);
+    assert_eq!(notices[0].kind, RelationshipRemovalKind::FriendRemoved);
+
+    // The first account's reconnect is compared with its own list, not the second account's.
+    dispatch_gateway_event_from(1, "READY", &ready("11", "101", "Alice"));
+    assert!(relationship_notifier_take_notices().is_empty());
+    dispatch_gateway_event_from(1, "RELATIONSHIP_REMOVE", &json!({ "id": "202" }));
+    assert!(relationship_notifier_take_notices().is_empty());
+
+    // Blocking a friend is the user's own action and is not reported, not even at the next READY.
+    dispatch_gateway_event_from(
+        1,
+        "RELATIONSHIP_ADD",
+        &json!({ "id": "101", "type": 2, "user": { "id": "101", "username": "alice" } }),
+    );
+    assert!(relationship_notifier_take_notices().is_empty());
+    dispatch_gateway_event_from(
+        1,
+        "READY",
+        &json!({ "user": { "id": "11" }, "relationships": [] }),
+    );
+    assert!(relationship_notifier_take_notices().is_empty());
+
+    // A friend of the second account belongs to the second connection only.
+    dispatch_gateway_event_from(
+        2,
+        "RELATIONSHIP_ADD",
+        &json!({ "id": "303", "type": 1,
+        "user": { "id": "303", "username": "carol" } }),
+    );
+    dispatch_gateway_event_from(1, "RELATIONSHIP_REMOVE", &json!({ "id": "303" }));
+    assert!(relationship_notifier_take_notices().is_empty());
+    dispatch_gateway_event_from(2, "RELATIONSHIP_REMOVE", &json!({ "id": "303" }));
+    assert_eq!(names(&relationship_notifier_take_notices()), ["carol"]);
+    assert_eq!(api::current_user_id(), Some(11));
+    apply_config(&base_config_matching_boot_fakenitro());
+}
+
+#[test]
+fn offline_removals_name_friends_and_unnamed_groups() {
+    let _env = TestEnvGuard::acquire();
+    let _global = global_lock();
+    let mut cfg = base_config_matching_boot_fakenitro();
+    init_at_boot(&cfg);
+    cfg.plugins.insert("relationshipNotifier".to_owned(), true);
+    cfg.set_plugin_setting("relationshipNotifier", "notices", json!(true));
+    apply_config(&cfg);
+
+    let friends: Vec<serde_json::Value> = (1..=3)
+        .map(|i| json!({ "id": format!("10{i}"), "type": 1, "user_id": format!("10{i}") }))
+        .collect();
+    let users: Vec<serde_json::Value> = (1..=3)
+        .map(|i| json!({ "id": format!("10{i}"), "username": format!("friend{i}") }))
+        .collect();
+    dispatch_gateway_event_from(
+        1,
+        "READY",
+        &json!({ "user": { "id": "11" }, "users": users, "relationships": friends,
+            "private_channels": [{ "id": "900", "type": 3, "recipient_ids": ["101", "102"] }] }),
+    );
+    assert!(relationship_notifier_take_notices().is_empty());
+    dispatch_gateway_event_from(
+        1,
+        "READY",
+        &json!({ "user": { "id": "11" }, "relationships": [] }),
+    );
+    let mut removed = names(&relationship_notifier_take_notices())
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    removed.sort();
+    // An unnamed group is named after its members.
+    assert_eq!(
+        removed,
+        ["friend1", "friend1, friend2", "friend2", "friend3"]
+    );
+    apply_config(&base_config_matching_boot_fakenitro());
+}
+
+#[test]
+fn gateway_plugins_turned_on_while_running_wait_for_the_next_ready() {
+    let _env = TestEnvGuard::acquire();
+    let _global = global_lock();
+    let mut cfg = base_config_matching_boot_fakenitro();
+    init_at_boot(&cfg);
+    assert!(!dispatch::waiting_for_ready());
+
+    // Plugins that only react to live events have nothing to miss.
+    cfg.plugins.insert("messageLogger".to_owned(), true);
+    apply_config(&cfg);
+    assert!(!dispatch::waiting_for_ready());
+
+    cfg.plugins.insert("memberCount".to_owned(), true);
+    apply_config(&cfg);
+    assert!(dispatch::waiting_for_ready());
+    // Turning it off again means nothing is missing any more.
+    cfg.plugins.insert("memberCount".to_owned(), false);
+    apply_config(&cfg);
+    assert!(!dispatch::waiting_for_ready());
+
+    cfg.plugins.insert("memberCount".to_owned(), true);
+    apply_config(&cfg);
+    dispatch_gateway_event_from(3, "READY", &json!({ "user": { "id": "11" }, "guilds": [] }));
+    assert!(!dispatch::waiting_for_ready());
+
+    for event in [
+        "READY_SUPPLEMENTAL",
+        "CHANNEL_UPDATE",
+        "RELATIONSHIP_UPDATE",
+        "CALL_CREATE",
+        "VOICE_STATE_UPDATE_BATCH",
+        "GUILD_MEMBER_LIST_UPDATE",
+    ] {
+        assert!(
+            crate::plugin_bus::is_observed_gateway_event(event),
+            "{event}"
+        );
+    }
+    apply_config(&base_config_matching_boot_fakenitro());
+}

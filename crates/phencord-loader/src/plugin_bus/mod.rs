@@ -10,10 +10,13 @@
 //! when at least one enabled plugin (including `FakeNitro`) requires that capability.
 
 mod audio_voice;
+mod client_actions;
 mod install;
 mod install_plugin_hooks;
 mod messages;
 mod presence;
+#[cfg(test)]
+mod tests_detours;
 mod wave2_ui;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -64,6 +67,8 @@ pub(super) static ACTIVE_PRESENCE: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_EXPAND_ROLES: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_LOADING_QUOTES: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_NO_MOSAIC: AtomicBool = AtomicBool::new(false);
+pub(super) static ACTIVE_MESSAGE_ALERT: AtomicBool = AtomicBool::new(false);
+pub(super) static ACTIVE_STREAMER_MODE: AtomicBool = AtomicBool::new(false);
 
 // Shared message pipeline & native plugin trampolines.
 pub(super) static ORIG_CREATE_MSG_TO_VALUE: AtomicUsize = AtomicUsize::new(0);
@@ -74,8 +79,14 @@ pub(super) static ORIG_JSON_STR_TO_VALUE: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_FROM_STR_MESSAGE: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_TRIGGER_TYPING: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_SOUND_CMD_SEND: AtomicUsize = AtomicUsize::new(0);
-pub(super) static ORIG_SET_USER_VOLUME: AtomicUsize = AtomicUsize::new(0);
-pub(super) static VOLUME_CLAMP_PATCHED: AtomicBool = AtomicBool::new(false);
+pub(super) static ORIG_REMOTE_VOLUME: AtomicUsize = AtomicUsize::new(0);
+pub(super) static ORIG_MESSAGE_ALERT: AtomicUsize = AtomicUsize::new(0);
+pub(super) static ORIG_AFK_MOVE: AtomicUsize = AtomicUsize::new(0);
+pub(super) static ORIG_AFK_DISCONNECT: AtomicUsize = AtomicUsize::new(0);
+pub(super) static ORIG_SELECT_CHANNEL: AtomicUsize = AtomicUsize::new(0);
+pub(super) static ORIG_VOICE_TICK: AtomicUsize = AtomicUsize::new(0);
+pub(super) static STREAMER_SET_FN: AtomicUsize = AtomicUsize::new(0);
+pub(super) static STREAMER_GET_FN: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_CALL_IDLE_POLL: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_GATEWAY_DISPATCH: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_VOICE_JOIN_GUARD: AtomicUsize = AtomicUsize::new(0);
@@ -140,4 +151,6 @@ pub fn set_active_caps(caps: HookCaps) {
     ACTIVE_EXPAND_ROLES.store(caps.contains(HookCaps::EXPAND_ROLES), Ordering::Release);
     ACTIVE_LOADING_QUOTES.store(caps.contains(HookCaps::LOADING_QUOTES), Ordering::Release);
     ACTIVE_NO_MOSAIC.store(caps.contains(HookCaps::NO_MOSAIC), Ordering::Release);
+    ACTIVE_MESSAGE_ALERT.store(caps.contains(HookCaps::MESSAGE_ALERT), Ordering::Release);
+    ACTIVE_STREAMER_MODE.store(caps.contains(HookCaps::STREAMER_MODE), Ordering::Release);
 }

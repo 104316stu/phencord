@@ -324,7 +324,7 @@ fn crash_handler_panic_hook_is_nonblocking_reentrant_safe_and_loop_limited() {
 }
 
 #[test]
-fn one_ping_per_dm_filters_rest_guild_self_and_historical_messages() {
+fn one_ping_per_dm_mutes_only_repeat_pings_of_unread_dms() {
     let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -332,62 +332,97 @@ fn one_ping_per_dm_filters_rest_guild_self_and_historical_messages() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
 
+    const DM: u64 = 170_000_000_000_000_001;
+    const GROUP: u64 = 170_000_000_000_000_003;
+    const GUILD_CH: u64 = 130_000_000_000_000_002;
     let cfg = PhencordConfig::default();
     let plugin = find_plugin("onePingPerDM");
     let ctx = PluginContext::new(plugin.spec(), &cfg);
     plugin.on_disable(&ctx);
-    crate::plugins::api::set_current_user_id("999111222333");
+    crate::plugins::api::set_current_user_id(999111222333);
 
-    // REST guild messages omit guild_id and channel_type; must NOT be treated as DMs.
-    for mid in ["rest-1", "rest-2"] {
-        let mut guild_rest = json!({
-            "id": mid,
-            "channel_id": "unknown-guild-ch",
-            "author": { "id": "444555666777" }
-        });
-        plugin.on_incoming_message(&mut guild_rest, &ctx);
-    }
-    assert!(!should_suppress_recent_dm_ping_sound());
-
-    // READY registers known private DM channels.
+    // Off: never mutes, even a known DM.
     plugin.on_gateway_event(
         "READY",
-        &json!({ "private_channels": [{ "id": "known-dm-1", "type": 1 }] }),
+        &json!({ "private_channels": [{ "id": DM.to_string(), "type": 1 }] }),
+        &ctx,
+    );
+    assert!(!should_mute_message_ping(DM, 1));
+    assert!(!should_mute_message_ping(DM, 2));
+
+    plugin.on_disable(&ctx);
+    plugin.on_enable(&ctx);
+    plugin.on_gateway_event(
+        "READY",
+        &json!({ "private_channels": [{ "id": DM.to_string(), "type": 1 }] }),
+        &ctx,
+    );
+    // The group DM is known only from the supplemental payload.
+    plugin.on_gateway_event(
+        "READY_SUPPLEMENTAL",
+        &json!({ "lazy_private_channels": [{ "id": GROUP.to_string(), "type": 3 }] }),
         &ctx,
     );
 
-    // Self-authored messages and historical snowflakes (>30s old) must be ignored.
-    let mut self_msg = json!({
-        "id": "m-self",
-        "channel_id": "known-dm-1",
-        "author": { "id": "999111222333" }
-    });
-    plugin.on_incoming_message(&mut self_msg, &ctx);
-    let mut old_msg = json!({
-        "id": "1000000000000000000",
-        "channel_id": "known-dm-1",
-        "author": { "id": "444555666777" }
-    });
-    plugin.on_incoming_message(&mut old_msg, &ctx);
-    assert!(!should_suppress_recent_dm_ping_sound());
+    // First unread message pings, the next ones of the same DM are muted; asking again for the
+    // same message gives the same answer.
+    assert!(!should_mute_message_ping(DM, 10));
+    assert!(should_mute_message_ping(DM, 11));
+    assert!(should_mute_message_ping(DM, 11));
+    assert!(!should_mute_message_ping(DM, 10));
+    assert!(!should_mute_message_ping(GROUP, 20));
+    assert!(should_mute_message_ping(GROUP, 21));
 
-    // First real DM message plays; second unread DM message suppresses ping sound.
-    let mut dm1 = json!({
-        "id": "m-live-1",
-        "channel_id": "known-dm-1",
+    // Server channels are never touched.
+    let mut guild_msg = json!({
+        "id": "30", "channel_id": GUILD_CH.to_string(), "guild_id": "120000000000000001",
         "author": { "id": "444555666777" }
     });
-    plugin.on_incoming_message(&mut dm1, &ctx);
-    assert!(!should_suppress_recent_dm_ping_sound());
+    plugin.on_incoming_message(&mut guild_msg, &ctx);
+    assert!(!should_mute_message_ping(GUILD_CH, 30));
+    assert!(!should_mute_message_ping(GUILD_CH, 31));
 
-    let mut dm2 = json!({
-        "id": "m-live-2",
-        "channel_id": "known-dm-1",
-        "author": { "id": "444555666777" }
+    // Reading the DM resets the limit.
+    plugin.on_gateway_event(
+        "MESSAGE_ACK",
+        &json!({ "channel_id": DM.to_string(), "message_id": "11" }),
+        &ctx,
+    );
+    assert!(!should_mute_message_ping(DM, 12));
+    assert!(should_mute_message_ping(DM, 13));
+
+    // A DM not seen in READY is recognised from the message itself.
+    const NEW_DM: u64 = 170_000_000_000_000_009;
+    for id in ["40", "41"] {
+        let mut msg = json!({
+            "id": id, "channel_id": NEW_DM.to_string(), "channel_type": 1,
+            "author": { "id": "444555666777" }
+        });
+        plugin.on_incoming_message(&mut msg, &ctx);
+    }
+    assert!(!should_mute_message_ping(NEW_DM, 40));
+    assert!(should_mute_message_ping(NEW_DM, 41));
+
+    // With allowMentions a message that mentions me pings even after the first one.
+    let mut cfg_mentions = PhencordConfig::default();
+    cfg_mentions
+        .plugin_settings
+        .entry("onePingPerDM".to_owned())
+        .or_default()
+        .insert("allowMentions".to_owned(), json!(true));
+    let ctx_mentions = PluginContext::new(plugin.spec(), &cfg_mentions);
+    plugin.on_settings_changed(&ctx_mentions);
+    let mut mention = json!({
+        "id": "14", "channel_id": DM.to_string(), "channel_type": 1,
+        "author": { "id": "444555666777" }, "mentions": [{ "id": "999111222333" }]
     });
-    plugin.on_incoming_message(&mut dm2, &ctx);
-    assert!(should_suppress_recent_dm_ping_sound());
+    plugin.on_incoming_message(&mut mention, &ctx_mentions);
+    assert!(!should_mute_message_ping(DM, 14));
+    assert!(should_mute_message_ping(DM, 15));
+
+    // Disabling forgets everything.
+    plugin.on_disable(&ctx);
+    assert!(!should_mute_message_ping(DM, 16));
 
     crate::plugins::api::clear_current_user_id_for_tests();
-    plugin.on_disable(&ctx);
 }

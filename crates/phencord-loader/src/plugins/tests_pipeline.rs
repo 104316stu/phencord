@@ -124,7 +124,7 @@ fn sound_volume_voice_join_open_url_and_experiments_work_lazily_and_hot_reload()
 
     // Disabled baseline: zero rewriting, stock 200% clamp, single-click voice join allowed.
     assert_eq!(
-        crate::plugin_bus::process_sound_play("call_ringing", 1.0),
+        crate::plugin_bus::process_sound_play("call_ringing", 1.0, None),
         (None, 1.0)
     );
     assert_eq!(crate::plugin_bus::apply_volume_booster(200.0), 200.0);
@@ -171,7 +171,7 @@ fn sound_volume_voice_join_open_url_and_experiments_work_lazily_and_hot_reload()
     assert!(has_active_cap(HookCaps::EXPERIMENTS));
 
     // SecretRingToneEnabler + NotificationVolume compose cleanly.
-    let (name, vol) = crate::plugin_bus::process_sound_play("call_ringing", 1.0);
+    let (name, vol) = crate::plugin_bus::process_sound_play("call_ringing", 1.0, None);
     assert_eq!(name, Some("call_ringing_beat"));
     assert!((vol - 0.5).abs() < 1e-4);
 
@@ -181,7 +181,7 @@ fn sound_volume_voice_join_open_url_and_experiments_work_lazily_and_hot_reload()
         std::collections::BTreeMap::from([("onlySnow".to_owned(), serde_json::json!(true))]),
     );
     apply_config(&cfg);
-    let (snow_name, _) = crate::plugin_bus::process_sound_play("call_ringing", 1.0);
+    let (snow_name, _) = crate::plugin_bus::process_sound_play("call_ringing", 1.0, None);
     assert_eq!(snow_name, Some("call_ringing_snow_halation"));
 
     // VolumeBooster 3x keeps <=100% linear and maps 200% -> 600%.
@@ -275,7 +275,7 @@ fn gateway_dispatch_powers_presence_voice_member_count_and_server_indicators() {
         }]
     });
     dispatch_gateway_event("READY", &ready);
-    assert_eq!(crate::plugins::api::current_user_id().as_deref(), Some("42"));
+    assert_eq!(crate::plugins::api::current_user_id(), Some(42));
     assert_eq!(
         crate::plugins::ui_rendering_b::live_server_list_counts(),
         (1, 1)

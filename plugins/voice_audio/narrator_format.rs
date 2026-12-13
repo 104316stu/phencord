@@ -344,18 +344,23 @@ pub fn format_narrator_announcement(
     let (user, display_name, nickname) = if identity.is_self && !cfg.say_own_name {
         (String::new(), String::new(), String::new())
     } else {
+        // The first name that still has characters after cleaning, so `latinOnly` falls back to
+        // the login instead of dropping a non-Latin display name or nickname entirely.
+        let first = |names: &[Option<&str>]| {
+            names
+                .iter()
+                .flatten()
+                .map(|raw| clean(raw))
+                .find(|name| !name.is_empty())
+                .unwrap_or_default()
+        };
         let base_user = clean(identity.username);
-        let raw_display = identity
-            .display_name
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(identity.username);
-        let base_display = clean(raw_display);
-        let raw_nick = identity
-            .nickname
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| identity.display_name.filter(|s| !s.trim().is_empty()))
-            .unwrap_or(identity.username);
-        let base_nick = clean(raw_nick);
+        let base_display = first(&[identity.display_name, Some(identity.username)]);
+        let base_nick = first(&[
+            identity.nickname,
+            identity.display_name,
+            Some(identity.username),
+        ]);
         (base_user, base_display, base_nick)
     };
     let channel = clean(identity.channel_name);

@@ -207,11 +207,13 @@ pub fn apply_config(cfg: &PhencordConfig) {
         let p = &REGISTRY.plugins[idx];
         let ctx = PluginContext::new(p.spec(), cfg);
         p.on_disable(&ctx);
+        super::dispatch::note_disabled(p.spec().id);
     }
     for idx in &to_enable {
         let p = &REGISTRY.plugins[*idx];
         let ctx = PluginContext::new(p.spec(), cfg);
         p.on_enable(&ctx);
+        super::dispatch::note_enabled_at_runtime(p.spec());
     }
     for idx in to_refresh {
         let p = &REGISTRY.plugins[idx];
@@ -249,6 +251,11 @@ pub fn apply_config(cfg: &PhencordConfig) {
 /// Returns `true` if `FakeNitro` or any `requires_restart` native plugin's enabled state differs
 /// from its boot-time state (drives the amber `Restart required!` banner in Plugins UI).
 pub fn needs_restart(cfg: &PhencordConfig) -> bool {
+    if super::dispatch::waiting_for_ready()
+        && crate::plugin_bus::attached_caps().contains(HookCaps::GATEWAY)
+    {
+        return true;
+    }
     if cfg.fake_nitro.enabled != fakenitro::was_hooked_at_boot() {
         return true;
     }
@@ -278,5 +285,6 @@ pub fn reset_for_tests() {
     }
     ACTIVE_CAPS_MASK.store(0, Ordering::Release);
     super::api::clear_current_user_id_for_tests();
+    super::dispatch::reset_gateway_state_for_tests();
     phencord_themes::ThemeEngine::global().clear_plugin_overrides();
 }

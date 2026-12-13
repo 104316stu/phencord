@@ -22,9 +22,9 @@ pub use helpers::{
 };
 #[cfg(test)]
 #[allow(unused_imports)]
-pub use types::{clear_current_user_id_for_tests, THEME_TEST_LOCK};
+pub use types::{clear_current_user_id_for_tests, set_current_user_id, THEME_TEST_LOCK};
 #[allow(unused_imports)]
 pub use types::{
-    current_user_id, set_current_user_id, HookCaps, PluginSpec, SelectChoice, SettingDef,
-    SettingKind, ALL_PLUGIN_TAGS,
+    current_user_id, set_current_user_id_if_unknown, with_dispatch_user_id, HookCaps, PluginSpec,
+    SelectChoice, SettingDef, SettingKind, ALL_PLUGIN_TAGS,
 };

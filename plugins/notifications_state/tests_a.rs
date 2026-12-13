@@ -10,7 +10,7 @@ use crate::plugins::api::{NativePlugin, PluginContext};
 
 use super::*;
 
-pub(super) static GLOBAL_TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+pub(crate) static GLOBAL_TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 pub(super) fn find_plugin(id: &str) -> Box<dyn NativePlugin> {
     plugins()
@@ -325,4 +325,33 @@ fn relationship_notifier_diffs_snapshots_and_honors_all_6_settings() {
     let notices = relationship_notifier_take_notices();
     assert_eq!(notices.len(), 2);
     plugin.on_disable(&ctx_state);
+}
+
+#[test]
+fn relationship_removals_are_notified_one_by_one_up_to_a_limit() {
+    let event = |i: usize| RelationshipRemovalEvent {
+        kind: RelationshipRemovalKind::FriendRemoved,
+        id: i.to_string(),
+        name: format!("friend{i}"),
+        offline: true,
+        show_notice: false,
+        title: "Friend Removed".to_owned(),
+        body: format!("friend{i} removed you as a friend."),
+    };
+    let three: Vec<_> = (1..=3).map(event).collect();
+    let shown = super::relationship_notifier::removal_notifications(&three);
+    assert_eq!(shown.len(), 3);
+    assert_eq!(shown[2].1, "friend3 removed you as a friend.");
+
+    let seven: Vec<_> = (1..=7).map(event).collect();
+    let shown = super::relationship_notifier::removal_notifications(&seven);
+    assert_eq!(shown.len(), 5);
+    assert_eq!(shown[3].1, "friend4 removed you as a friend.");
+    assert_eq!(
+        shown[4],
+        (
+            "RelationshipNotifier".to_owned(),
+            "3 more removals: friend5, friend6, friend7".to_owned()
+        )
+    );
 }

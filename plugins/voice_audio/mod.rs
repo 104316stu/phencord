@@ -33,8 +33,9 @@ use self::voice_messages::VoiceMessagesPlugin;
 
 #[allow(unused_imports)]
 pub use self::call_guards::{
-    CallIdlePolicy, VoiceDoubleClickGate, call_idle_policy, should_disconnect_idle_dm_call,
-    should_join_voice_channel_click, should_move_to_afk_channel, with_vc_double_click_gate,
+    CallIdlePolicy, VoiceDoubleClickGate, call_idle_policy, set_double_click_threshold_ms,
+    should_disconnect_idle_dm_call, should_join_voice_channel_click, should_move_to_afk_channel,
+    with_vc_double_click_gate,
 };
 #[allow(unused_imports)]
 pub use self::call_timer::{
@@ -62,8 +63,9 @@ pub use self::sound_and_volume::{
 };
 #[allow(unused_imports)]
 pub use self::stream_and_pip::{
-    PipState, StreamerModeTracker, enlarged_stream_preview_url, is_bigger_stream_preview_enabled,
-    is_pip_eligible_video, pip_state, set_pip_video, with_streamer_mode_tracker,
+    PipState, StreamerModeTracker, apply_streamer_mode_request, enlarged_stream_preview_url,
+    is_bigger_stream_preview_enabled, is_pip_eligible_video, pip_state, set_pip_video,
+    with_streamer_mode_tracker,
 };
 #[allow(unused_imports)]
 pub use self::user_voice_show::{

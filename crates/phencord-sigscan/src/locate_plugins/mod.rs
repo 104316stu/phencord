@@ -1,11 +1,14 @@
 //! Cross-platform (`aarch64` & `x86_64`) signature locators for native Phencord plugins:
 //! - Sound command dispatcher (`SecretRingToneEnabler`, `NotificationVolume`, `OnePingPerDM`)
-//! - Voice user/stream volume setter & 200% clamp patch (`VolumeBooster`)
+//! - Client functions behind the sound, voice and account plugins (`client_actions`)
 //! - Call idle auto-disconnect future poll (`DisableCallIdle`)
 //! - Wildcard Gateway dispatch observer (`RelationshipNotifier`, `VcNarrator`, `CallTimer`, etc.)
 //! - Wave 2 UI hooks: `AlwaysExpandRoles`, `NoTypingAnimation`, `LoadingQuotes`, `NoMosaic`
 
 mod audio_voice;
+mod client_actions;
+#[cfg(test)]
+mod client_actions_tests;
 #[cfg(test)]
 mod tests;
 mod ui_quotes_mosaic;
@@ -17,6 +20,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::image::{BinaryImage, CodeRef};
 use crate::locate_settings::VisibilityGuardSig;
+
+pub(crate) use client_actions::ClientActionAnchors;
+pub use client_actions::ClientActionSigs;
 
 /// Reversible in-memory code patch located dynamically in the Discord Phoenix binary.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,12 +41,6 @@ pub struct PluginHookSigs {
     /// Sound command channel sender `send_sound_cmd(sret, channel, cmd: *mut SoundCmd) -> sret`.
     /// Powers `SecretRingToneEnabler`, `NotificationVolume`, and `OnePingPerDM`.
     pub sound_cmd_send_rva: Option<u64>,
-    /// Per-user/stream voice volume setter `set_user_volume(this, is_stream, user_id, volume_f32)`.
-    /// Powers `VolumeBooster`.
-    pub set_user_volume_rva: Option<u64>,
-    /// Optional 4-byte clamp patch inside `set_user_volume` lifting the hardcoded `200.0%` ceiling
-    /// so `VolumeBooster` can apply up to `1000.0%` (`5x`).
-    pub volume_clamp_patch: Option<CodePatch>,
     /// Async `Future::poll(self, cx) -> Poll<()>` for `"call_idle_disconnect"`.
     /// Powers `DisableCallIdle`.
     pub call_idle_poll_rva: Option<u64>,
@@ -92,6 +92,9 @@ pub struct PluginHookSigs {
     /// Used by `NoMosaic` to grow the output `Vec<MosaicRow>` using Discord's own allocator.
     #[serde(default)]
     pub mosaic_row_grow_rva: Option<u64>,
+    /// Message alerts, account switches, voice and streamer mode actions.
+    #[serde(default)]
+    pub client: ClientActionSigs,
 }
 
 /// Collects `core::panic::Location` descriptor slots pointing to source files ending in `suffix`.
@@ -178,7 +181,6 @@ pub(crate) fn locate_plugin_hooks_from_refs(
     call_ringing_beat_vas: &HashSet<u64>,
     call_idle_vas: &HashSet<u64>,
     presence_update_vas: &HashSet<u64>,
-    user_volume_slots: &HashSet<u64>,
     voice_joins_slots: &HashSet<u64>,
     roles_list_vas: &HashSet<u64>,
     typing_dots_vas: &HashSet<u64>,
@@ -188,12 +190,12 @@ pub(crate) fn locate_plugin_hooks_from_refs(
     dispatch_observer_rvas: &[u64],
     visibility_guards: &[VisibilityGuardSig],
     translate_rva: Option<u64>,
+    client_anchors: &ClientActionAnchors,
     all_refs: &[CodeRef],
 ) -> Result<PluginHookSigs, String> {
     let mut ringtone_funcs = BTreeSet::new();
     let mut call_idle_funcs = BTreeSet::new();
     let mut presence_update_funcs = BTreeSet::new();
-    let mut user_vol_funcs = BTreeSet::new();
     let mut voice_join_funcs = BTreeSet::new();
     let mut roles_list_funcs = BTreeSet::new();
     let mut typing_dots_funcs = BTreeSet::new();
@@ -213,9 +215,6 @@ pub(crate) fn locate_plugin_hooks_from_refs(
         }
         if presence_update_vas.contains(&r.target_va) {
             presence_update_funcs.insert((range.start, range.end));
-        }
-        if user_volume_slots.contains(&r.target_va) {
-            user_vol_funcs.insert((range.start, range.end));
         }
         if voice_joins_slots.contains(&r.target_va) {
             voice_join_funcs.insert((range.start, range.end));
@@ -238,8 +237,6 @@ pub(crate) fn locate_plugin_hooks_from_refs(
     }
 
     let sound_cmd_send_rva = audio_voice::locate_sound_cmd_send(img, &ringtone_funcs);
-    let (set_user_volume_rva, volume_clamp_patch) =
-        audio_voice::locate_set_user_volume(img, &user_vol_funcs);
     let call_idle_poll_rva = audio_voice::locate_call_idle_poll(img, &call_idle_funcs);
     let gateway_dispatch_rva = audio_voice::locate_gateway_dispatch(img, dispatch_observer_rvas);
     let voice_join_guard_rva = audio_voice::locate_voice_join_guard(img, &voice_join_funcs);
@@ -273,7 +270,6 @@ pub(crate) fn locate_plugin_hooks_from_refs(
         ui_quotes_mosaic::locate_mosaic_hooks(img, &mosaic_parent_funcs);
 
     if sound_cmd_send_rva.is_none()
-        && set_user_volume_rva.is_none()
         && call_idle_poll_rva.is_none()
         && gateway_dispatch_rva.is_none()
         && voice_join_guard_rva.is_none()
@@ -291,8 +287,6 @@ pub(crate) fn locate_plugin_hooks_from_refs(
 
     Ok(PluginHookSigs {
         sound_cmd_send_rva,
-        set_user_volume_rva,
-        volume_clamp_patch,
         call_idle_poll_rva,
         gateway_dispatch_rva,
         voice_join_guard_rva,
@@ -306,5 +300,6 @@ pub(crate) fn locate_plugin_hooks_from_refs(
         mosaic_layout_rva,
         mosaic_single_row_rva,
         mosaic_row_grow_rva,
+        client: client_anchors.locate(img, all_refs),
     })
 }

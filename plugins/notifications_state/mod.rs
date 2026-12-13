@@ -12,6 +12,7 @@ mod console_janitor;
 mod crash_handler;
 mod helpers;
 mod one_ping_per_dm;
+mod one_ping_per_dm_state;
 mod pending_typing_ack;
 mod relationship_notifier;
 mod relationship_notifier_diff;
@@ -20,9 +21,12 @@ mod silent_typing;
 mod typing_display;
 mod xsoverlay;
 mod xsoverlay_payload;
+mod xsoverlay_ws;
 
 #[cfg(test)]
 mod tests_a;
+#[cfg(test)]
+pub(crate) use tests_a::GLOBAL_TEST_LOCK;
 #[cfg(test)]
 mod tests_b;
 #[cfg(test)]
@@ -55,9 +59,8 @@ pub use crash_handler::{
 };
 #[allow(unused_imports)]
 pub use one_ping_per_dm::{
-    mark_dm_ping_suppressed, one_ping_mark_read, one_ping_should_play,
-    should_suppress_recent_dm_ping_sound, DmChannelKind, DmPingChannelState, OnePingTracker,
-    ONE_PING_PER_DM_SPEC,
+    one_ping_mark_read, should_mute_message_ping, DmChannelKind, DmPingChannelState,
+    OnePingTracker, ONE_PING_PER_DM_SPEC,
 };
 #[allow(unused_imports)]
 pub use pending_typing_ack::{

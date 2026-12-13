@@ -168,6 +168,11 @@ pub fn with_vc_double_click_gate<R>(f: impl FnOnce(&mut VoiceDoubleClickGate) ->
 
 /// Evaluates a click on voice channel `channel_id` against the double-click gate.
 /// Invoked natively from `plugin_bus::detour_voice_join_guard`.
+/// Uses the double-click time of the operating system (`100..=2000` ms) for the gate.
+pub fn set_double_click_threshold_ms(ms: u64) {
+    with_vc_double_click_gate(|gate| gate.threshold = Duration::from_millis(ms.clamp(100, 2_000)));
+}
+
 pub fn should_join_voice_channel_click(channel_id: &str) -> bool {
     with_vc_double_click_gate(|gate| gate.register_click_at(channel_id, Instant::now()))
 }

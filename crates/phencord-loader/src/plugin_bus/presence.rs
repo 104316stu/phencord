@@ -266,8 +266,10 @@ pub fn is_observed_gateway_event(event: &str) -> bool {
     matches!(
         event,
         "READY"
+            | "READY_SUPPLEMENTAL"
             | "RELATIONSHIP_ADD"
             | "RELATIONSHIP_REMOVE"
+            | "RELATIONSHIP_UPDATE"
             | "GUILD_CREATE"
             | "GUILD_UPDATE"
             | "GUILD_DELETE"
@@ -275,8 +277,12 @@ pub fn is_observed_gateway_event(event: &str) -> bool {
             | "GUILD_ROLE_UPDATE"
             | "GUILD_ROLE_DELETE"
             | "CHANNEL_CREATE"
+            | "CHANNEL_UPDATE"
             | "CHANNEL_DELETE"
+            | "CALL_CREATE"
             | "VOICE_STATE_UPDATE"
+            | "VOICE_STATE_UPDATE_BATCH"
+            | "GUILD_MEMBER_LIST_UPDATE"
             | "STREAM_CREATE"
             | "STREAM_DELETE"
             | "PRESENCE_UPDATE"
@@ -349,7 +355,7 @@ pub(super) unsafe extern "C" fn detour_gateway_dispatch(
         if !is_observed_gateway_event(event) {
             return;
         }
-        let max_len = if event == "READY" {
+        let max_len = if matches!(event, "READY" | "READY_SUPPLEMENTAL") {
             16 * 1024 * 1024
         } else {
             2 * 1024 * 1024
@@ -360,7 +366,7 @@ pub(super) unsafe extern "C" fn detour_gateway_dispatch(
         // SAFETY: `payload_ptr`/`payload_len` is a valid bounded byte slice borrowed from the caller.
         let raw = unsafe { std::slice::from_raw_parts(payload_ptr, payload_len) };
         if let Ok(val) = serde_json::from_slice::<serde_json::Value>(raw) {
-            crate::plugins::dispatch_gateway_event(event, &val);
+            crate::plugins::dispatch_gateway_event_from(state, event, &val);
         }
     }));
 }

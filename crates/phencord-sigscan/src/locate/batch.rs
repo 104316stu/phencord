@@ -187,13 +187,13 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         .find_bytes_in_rodata(b"embed-audio-hidden")
         .into_iter()
         .collect();
-    let pl_user_vol_slots = locate_plugins::find_location_slots_by_suffix(img, b"user_volume.rs");
     let mut pl_voice_joins_slots =
         locate_plugins::find_location_slots_by_suffix(img, b"voice\\joins.rs");
     if pl_voice_joins_slots.is_empty() {
         pl_voice_joins_slots =
             locate_plugins::find_location_slots_by_suffix(img, b"voice/joins.rs");
     }
+    let pl_client_anchors = locate_plugins::ClientActionAnchors::collect(img);
 
     let mut all_targets = HashSet::new();
     all_targets.extend(&access_slots);
@@ -237,8 +237,8 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     all_targets.extend(&pl_typing_dots_leaf_vas);
     all_targets.extend(&pl_loading_dyk_vas);
     all_targets.extend(&pl_embed_audio_hidden_vas);
-    all_targets.extend(&pl_user_vol_slots);
     all_targets.extend(&pl_voice_joins_slots);
+    pl_client_anchors.extend_targets(&mut all_targets);
 
     let refs = find_code_refs(img, &all_targets);
 
@@ -383,7 +383,6 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         &pl_ringtone_vas,
         &pl_call_idle_vas,
         &pl_presence_vas,
-        &pl_user_vol_slots,
         &pl_voice_joins_slots,
         &pl_roles_list_vas,
         &pl_typing_dots_vas,
@@ -393,6 +392,7 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         dispatch_rvas,
         visibility_guards,
         translate_rva,
+        &pl_client_anchors,
         &refs,
     );
 

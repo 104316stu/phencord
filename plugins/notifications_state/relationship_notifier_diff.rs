@@ -13,14 +13,8 @@ use super::helpers::{cap_btree_len, truncate_chars, MAX_PERSISTED_ENTRIES, MAX_R
 // 14. RelationshipNotifier
 // ---------------------------------------------------------------------------
 
+// Vencord's `notices` is not offered: Phencord has no notice bar at the top of the screen.
 static RELATIONSHIP_NOTIFIER_SETTINGS: &[SettingDef] = &[
-    SettingDef {
-        key: "notices",
-        label: "Notices",
-        description: "Also show a notice at the top of your screen when removed (use this if you don't want to miss any notifications).",
-        kind: SettingKind::Bool { default: false },
-        requires_restart: false,
-    },
     SettingDef {
         key: "offlineRemovals",
         label: "Offline Removals",

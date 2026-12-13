@@ -11,21 +11,9 @@ use crate::plugins::api::{
 // 15. SilentTyping
 // ---------------------------------------------------------------------------
 
+// Vencord's `showIcon` and `contextMenu` are not offered: Phencord adds no chat bar icon and no
+// chat input context menu item.
 static SILENT_TYPING_SETTINGS: &[SettingDef] = &[
-    SettingDef {
-        key: "showIcon",
-        label: "Show Icon",
-        description: "Show an icon for toggling the plugin",
-        kind: SettingKind::Bool { default: false },
-        requires_restart: true,
-    },
-    SettingDef {
-        key: "contextMenu",
-        label: "Context Menu",
-        description: "Add option to toggle the functionality in the chat input context menu",
-        kind: SettingKind::Bool { default: true },
-        requires_restart: false,
-    },
     SettingDef {
         key: "isEnabled",
         label: "Is Enabled",
