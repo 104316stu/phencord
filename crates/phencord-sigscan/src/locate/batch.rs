@@ -239,6 +239,7 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     all_targets.extend(&pl_embed_audio_hidden_vas);
     all_targets.extend(&pl_user_vol_slots);
     all_targets.extend(&pl_voice_joins_slots);
+    all_targets.extend(locate_plugins::taskbar_badge_anchor_vas(img));
 
     let refs = find_code_refs(img, &all_targets);
 

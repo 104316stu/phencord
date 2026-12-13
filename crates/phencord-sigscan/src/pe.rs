@@ -84,6 +84,16 @@ fn parse_pdata_starts(pdata: &[u8], base_va: u64, arch: Arch, text: &Section<'_>
     }
 }
 
+/// The headers are mapped at the image base like a section, so lookups can follow data directories.
+fn header_section(image_base: u64, bytes: &[u8]) -> Section<'_> {
+    Section {
+        name: "header".to_owned(),
+        va: image_base,
+        bytes,
+        executable: false,
+    }
+}
+
 pub fn parse_offline<'a>(bytes: &'a [u8]) -> Result<BinaryImage<'a>, ParseError> {
     if bytes.get(0..2) != Some(b"MZ") {
         return Err(ParseError::UnknownFormat);
@@ -119,6 +129,11 @@ pub fn parse_offline<'a>(bytes: &'a [u8]) -> Result<BinaryImage<'a>, ParseError>
     let mut rodata = Vec::new();
     let mut data = Vec::new();
     let mut pdata_slice: Option<&'a [u8]> = None;
+
+    let header = opt
+        .checked_add(60)
+        .and_then(|off| bytes.get(..rd_u32(bytes, off)? as usize));
+    data.extend(header.map(|bytes| header_section(image_base, bytes)));
 
     let mut soff = opt
         .checked_add(opt_size)
@@ -291,7 +306,7 @@ pub unsafe fn parse_live_main() -> Result<BinaryImage<'static>, ParseError> {
 
     let mut text_sec: Option<Section<'static>> = None;
     let mut rodata = Vec::new();
-    let mut data = Vec::new();
+    let mut data = vec![header_section(base_va, hdr)];
     let mut pdata_slice: Option<&'static [u8]> = None;
 
     let mut soff = sect_table_start;
