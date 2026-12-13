@@ -266,23 +266,17 @@ fn image_filename_honors_show_full_url_and_always_full_for_gifs() {
 }
 
 #[test]
-fn loading_quotes_honors_all_five_settings() {
+fn loading_quotes_honors_all_four_settings() {
     let mut cfg = PhencordConfig::default();
     let plugin = LoadingQuotesPlugin;
+    assert!(plugin.spec().settings.iter().all(|s| s.key != "replaceEvents"));
 
-    // Default: plugin presets enabled, Discord presets disabled, replaceEvents true.
+    // Default: plugin presets enabled, Discord tips disabled.
     let ctx = PluginContext::new(plugin.spec(), &cfg);
-    let default_pool = collect_loading_quotes(&ctx, true);
+    let default_pool = collect_loading_quotes(&ctx);
     assert_eq!(default_pool.len(), PLUGIN_PRESET_QUOTES.len());
 
-    // Event preservation when replaceEvents == false.
-    cfg.set_plugin_setting("loadingQuotes", "replaceEvents", Value::Bool(false));
-    let ctx_evt = PluginContext::new(plugin.spec(), &cfg);
-    assert!(collect_loading_quotes(&ctx_evt, true).is_empty());
-    assert_eq!(select_loading_quote(&ctx_evt, true, 0), None);
-
     // Custom quotes only with custom delimiter.
-    cfg.set_plugin_setting("loadingQuotes", "replaceEvents", Value::Bool(true));
     cfg.set_plugin_setting("loadingQuotes", "enablePluginPresetQuotes", Value::Bool(false));
     cfg.set_plugin_setting("loadingQuotes", "enableDiscordPresetQuotes", Value::Bool(false));
     cfg.set_plugin_setting(
@@ -297,25 +291,22 @@ fn loading_quotes_honors_all_five_settings() {
     );
     let ctx_custom = PluginContext::new(plugin.spec(), &cfg);
     assert_eq!(
-        collect_loading_quotes(&ctx_custom, false),
+        collect_loading_quotes(&ctx_custom),
         vec!["Alpha".to_owned(), "Beta".to_owned(), "Gamma".to_owned()]
     );
-    assert_eq!(
-        select_loading_quote(&ctx_custom, false, 1).as_deref(),
-        Some("Beta")
-    );
+    assert_eq!(select_loading_quote(&ctx_custom, 1).as_deref(), Some("Beta"));
 
-    // Enabling Discord preset quotes adds them to the pool.
+    // Enabling the Discord tips adds them to the pool.
     cfg.set_plugin_setting("loadingQuotes", "enableDiscordPresetQuotes", Value::Bool(true));
     let ctx_both = PluginContext::new(plugin.spec(), &cfg);
     assert_eq!(
-        collect_loading_quotes(&ctx_both, false).len(),
+        collect_loading_quotes(&ctx_both).len(),
         DISCORD_PRESET_QUOTES.len() + 3
     );
 }
 
 #[test]
-fn loading_quotes_interns_lazily_and_honors_replace_events() {
+fn loading_quotes_interns_lazily_and_always_takes_the_connecting_screen_key() {
     let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -323,7 +314,8 @@ fn loading_quotes_interns_lazily_and_honors_replace_events() {
     let mut cfg = PhencordConfig::default();
     cfg.set_plugin_setting("loadingQuotes", "enablePluginPresetQuotes", Value::Bool(false));
     cfg.set_plugin_setting("loadingQuotes", "enableDiscordPresetQuotes", Value::Bool(false));
-    cfg.set_plugin_setting("loadingQuotes", "replaceEvents", Value::Bool(true));
+    // A value left from older versions changes nothing.
+    cfg.set_plugin_setting("loadingQuotes", "replaceEvents", Value::Bool(false));
 
     let plugin = LoadingQuotesPlugin;
     let init_ctx = PluginContext::new(plugin.spec(), &cfg);
@@ -357,21 +349,44 @@ fn loading_quotes_interns_lazily_and_honors_replace_events() {
         interned_before + 1
     );
 
-    // replaceEvents = false stops matching event loading keys while keeping normal loading tips.
+    // The connecting screen only asks for this key, so it is always replaced.
     assert!(is_loading_quote_i18n_key(
-        "POLLS_MARKETING_EASTER_EGG_LOADING_LINE"
-    ));
-    cfg.set_plugin_setting("loadingQuotes", "replaceEvents", Value::Bool(false));
-    let ctx_no_evt = PluginContext::new(plugin.spec(), &cfg);
-    plugin.on_settings_changed(&ctx_no_evt);
-    assert!(!is_loading_quote_i18n_key(
         "POLLS_MARKETING_EASTER_EGG_LOADING_LINE"
     ));
     assert!(is_loading_quote_i18n_key("LOADING_TIP_12"));
 
-    plugin.on_disable(&ctx_no_evt);
+    let ctx = PluginContext::new(plugin.spec(), &cfg);
+    plugin.on_disable(&ctx);
     assert!(active_loading_quote().is_none());
-    assert!(is_loading_quote_i18n_key(
-        "POLLS_MARKETING_EASTER_EGG_LOADING_LINE"
-    ));
+}
+
+#[test]
+fn loading_quotes_picks_a_new_quote_each_time_the_screen_comes_back() {
+    let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let mut cfg = PhencordConfig::default();
+    cfg.set_plugin_setting("loadingQuotes", "enablePluginPresetQuotes", Value::Bool(false));
+    cfg.set_plugin_setting(
+        "loadingQuotes",
+        "additionalQuotes",
+        Value::String("Alpha|Beta".to_owned()),
+    );
+    let plugin = LoadingQuotesPlugin;
+    let ctx = PluginContext::new(plugin.spec(), &cfg);
+    plugin.on_enable(&ctx);
+
+    let t = super::gif_and_media_helpers::current_unix_ms() + 60_000;
+    let first = super::jump_and_quotes::active_loading_quote_at(t).expect("quote");
+    // Frames of one show keep the quote.
+    assert_eq!(super::jump_and_quotes::active_loading_quote_at(t + 16), Some(first));
+    assert_eq!(super::jump_and_quotes::active_loading_quote_at(t + 1_000), Some(first));
+    // The screen comes back after a while with the other quote.
+    let second = super::jump_and_quotes::active_loading_quote_at(t + 60_000).expect("quote");
+    assert_ne!(second, first);
+    assert_eq!(super::jump_and_quotes::active_loading_quote_at(t + 60_016), Some(second));
+
+    plugin.on_disable(&ctx);
+    assert!(super::jump_and_quotes::active_loading_quote_at(t + 120_000).is_none());
 }
