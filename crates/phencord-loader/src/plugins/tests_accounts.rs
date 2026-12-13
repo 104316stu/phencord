@@ -154,7 +154,6 @@ fn gateway_plugins_turned_on_while_running_wait_for_the_next_ready() {
     for event in [
         "READY_SUPPLEMENTAL",
         "CHANNEL_UPDATE",
-        "RELATIONSHIP_UPDATE",
         "CALL_CREATE",
         "VOICE_STATE_UPDATE_BATCH",
         "GUILD_MEMBER_LIST_UPDATE",
@@ -164,5 +163,28 @@ fn gateway_plugins_turned_on_while_running_wait_for_the_next_ready() {
             "{event}"
         );
     }
+    apply_config(&base_config_matching_boot_fakenitro());
+}
+
+#[test]
+fn member_lists_are_parsed_only_while_member_count_is_on() {
+    let _env = TestEnvGuard::acquire();
+    let _global = global_lock();
+    let mut cfg = base_config_matching_boot_fakenitro();
+    init_at_boot(&cfg);
+
+    // Another gateway plugin is on, but none of them reads member lists or relationship updates.
+    cfg.plugins.insert("relationshipNotifier".to_owned(), true);
+    apply_config(&cfg);
+    assert!(crate::plugin_bus::is_observed_gateway_event("RELATIONSHIP_REMOVE"));
+    assert!(!crate::plugin_bus::is_observed_gateway_event("GUILD_MEMBER_LIST_UPDATE"));
+    assert!(!crate::plugin_bus::is_observed_gateway_event("RELATIONSHIP_UPDATE"));
+
+    cfg.plugins.insert("memberCount".to_owned(), true);
+    apply_config(&cfg);
+    assert!(crate::plugin_bus::is_observed_gateway_event("GUILD_MEMBER_LIST_UPDATE"));
+    cfg.plugins.insert("memberCount".to_owned(), false);
+    apply_config(&cfg);
+    assert!(!crate::plugin_bus::is_observed_gateway_event("GUILD_MEMBER_LIST_UPDATE"));
     apply_config(&base_config_matching_boot_fakenitro());
 }
