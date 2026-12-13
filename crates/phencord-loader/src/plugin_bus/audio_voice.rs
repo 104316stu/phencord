@@ -78,29 +78,60 @@ struct SoundCmdScratch([u8; 0x80]);
 
 /// `SoundCmd::SetRinging` (tag 0): name `&'static str` at `+0x08`/`+0x10`, volume `f32` at `+0x18`.
 const TAG_SET_RINGING: u8 = 0;
-/// `SoundCmd::Play` (tag 1, every one-shot in-app sound): volume `f32` at `+0x04`, asset path
-/// `String` `sounds/<name>.mp3` with its pointer at `+0x40` and length at `+0x48`.
+/// `SoundCmd::Play` (tag 1, every one-shot in-app sound), read only where [`ONE_SHOT`] is known.
 const TAG_PLAY_ONE_SHOT: u8 = 1;
 
-/// Reads `(name, volume)` of a ring or one-shot command, `None` for every other command.
+/// Offsets in `SoundCmd::Play` of the volume `f32` and of the pointer and length of the asset path
+/// `String` `sounds/<name>.mp3`.
+struct OneShotLayout {
+    volume: usize,
+    path_ptr: usize,
+    path_len: usize,
+}
+
+/// The one-shot layout on the clients where it was checked (Discord 2.0.101081):
+/// - Windows x64: the constructor (`0x7f9993c`) writes the volume to `+0x04` and moves
+///   `format!("sounds/{}.mp3")` to `+0x38` (capacity, pointer, length); the lab client's message
+///   and join sounds were read and scaled this way.
+/// - macOS arm64, from the disassembly: the constructor (`0x4ab2438`) writes tag 1, the volume to
+///   `+0x04` and the path to `+0x38`; the player's tag 1 arm (`0x4ba2e20`) plays the volume from
+///   `+0x04` with the path `&str` taken from `+0x40`/`+0x48`; its drop (`0x4ba3fe8` -> `0x358cabc`)
+///   frees the pointer at `+0x40` with the capacity at `+0x38`.
+///
+/// Intel Macs, Windows on Arm and Linux were not checked, so their one-shots pass untouched.
+const ONE_SHOT: Option<OneShotLayout> = if cfg!(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)) {
+    Some(OneShotLayout {
+        volume: 0x04,
+        path_ptr: 0x40,
+        path_len: 0x48,
+    })
+} else {
+    None
+};
+
+/// Reads `(tag, name, volume, volume offset)` of a ring, or of a one-shot where its layout is
+/// known, `None` for every other command.
 ///
 /// # Safety
 /// `cmd` must point to a live `SoundCmd` of at least `0x50` bytes.
-unsafe fn read_sound_cmd<'a>(cmd: *const u8) -> Option<(u8, &'a str, f32)> {
+unsafe fn read_sound_cmd<'a>(cmd: *const u8) -> Option<(u8, &'a str, f32, usize)> {
     // SAFETY: The caller guarantees `cmd` is a live `SoundCmd`; every field read below lies inside
     // the variant selected by the tag byte, and slices are bounded and validated before use.
     unsafe {
         let tag = *cmd;
-        let (ptr, len, vol_off) = match tag {
-            TAG_SET_RINGING => (
+        let (ptr, len, vol_off) = match (tag, ONE_SHOT) {
+            (TAG_SET_RINGING, _) => (
                 cmd.add(0x08).cast::<*const u8>().read_unaligned(),
                 cmd.add(0x10).cast::<usize>().read_unaligned(),
                 0x18,
             ),
-            TAG_PLAY_ONE_SHOT => (
-                cmd.add(0x40).cast::<*const u8>().read_unaligned(),
-                cmd.add(0x48).cast::<usize>().read_unaligned(),
-                0x04,
+            (TAG_PLAY_ONE_SHOT, Some(layout)) => (
+                cmd.add(layout.path_ptr).cast::<*const u8>().read_unaligned(),
+                cmd.add(layout.path_len).cast::<usize>().read_unaligned(),
+                layout.volume,
             ),
             _ => return None,
         };
@@ -120,7 +151,7 @@ unsafe fn read_sound_cmd<'a>(cmd: *const u8) -> Option<(u8, &'a str, f32)> {
         } else {
             one_shot_sound_name(bytes)?
         };
-        Some((tag, name, volume))
+        Some((tag, name, volume, vol_off))
     }
 }
 
@@ -145,7 +176,7 @@ pub(super) unsafe extern "C" fn detour_send_sound_cmd(
 
     let rewrite = panic::catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: `cmd` is a non-null `SoundCmd` pointer passed by Discord Phoenix.
-        let (tag, name, orig_vol) = unsafe { read_sound_cmd(cmd) }?;
+        let (tag, name, orig_vol, vol_off) = unsafe { read_sound_cmd(cmd) }?;
         // Every one-shot uses up the alert, so a stale one never reaches a later message sound.
         let alert = if tag == TAG_PLAY_ONE_SHOT {
             take_message_alert()
@@ -157,15 +188,14 @@ pub(super) unsafe extern "C" fn detour_send_sound_cmd(
         // A one-shot command carries asset words besides the path, so only rings are renamed.
         let next_name = next_name.filter(|_| tag == TAG_SET_RINGING);
         let vol_changed = (next_vol - orig_vol).abs() > 1e-4;
-        (next_name.is_some() || vol_changed).then_some((tag, next_name, next_vol))
+        (next_name.is_some() || vol_changed).then_some((next_name, next_vol, vol_off))
     }))
     .ok()
     .flatten();
 
-    if let Some((tag, next_name, next_vol)) = rewrite {
+    if let Some((next_name, next_vol, vol_off)) = rewrite {
         const COPY_LEN: usize = if cfg!(target_os = "macos") { 0x70 } else { 0x80 };
         let mut copy = SoundCmdScratch([0u8; 0x80]);
-        let vol_off = if tag == TAG_SET_RINGING { 0x18 } else { 0x04 };
         // SAFETY: `copy` is 16-byte aligned and sized >= `COPY_LEN`; replacing only the `&'static str`
         // name slice of a ring and the `f32` volume before transferring ownership to `orig`.
         unsafe {

@@ -206,6 +206,13 @@ fn play(cmd: &mut Cmd, alert: Option<(u64, u64)>) -> (u8, f32) {
 }
 
 #[test]
+#[cfg_attr(
+    not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )),
+    ignore = "the one-shot layout of this client was not checked"
+)]
 fn message_sounds_follow_notification_volume_and_one_ping_per_dm() {
     let mut cfg = PhencordConfig::default();
     cfg.set_plugin_setting("notificationVolume", "notificationVolume", json!(50.0));
@@ -265,6 +272,29 @@ fn message_sounds_follow_notification_volume_and_one_ping_per_dm() {
         play(&mut one_shot("sounds/message1.mp3", 1.0), Some((900, 6))),
         (1, 1.0)
     );
+}
+
+#[test]
+#[cfg_attr(
+    any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ),
+    ignore = "the one-shot layout of this client was checked"
+)]
+fn one_shot_sounds_pass_untouched_where_their_layout_was_not_checked() {
+    let mut cfg = PhencordConfig::default();
+    cfg.set_plugin_setting("notificationVolume", "notificationVolume", json!(50.0));
+    let _env = Env::with_plugins(&["notificationVolume", "onePingPerDM"], &mut cfg);
+    publish(&ORIG_SOUND_CMD_SEND, fake_send as *const () as usize);
+    publish(&ORIG_MESSAGE_ALERT, fake_alert as *const () as usize);
+
+    // The one-shot is not read, so Discord gets it as it was; the ring is still scaled.
+    assert_eq!(
+        play(&mut one_shot("sounds/message1.mp3", 1.0), Some((900, 1))),
+        (1, 1.0)
+    );
+    assert_eq!(play(&mut ring("call_ringing", 1.0), None), (0, 0.5));
 }
 
 #[test]
