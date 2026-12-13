@@ -24,19 +24,18 @@ use super::valid_entities::{ValidReplyPlugin, ValidUserPlugin};
 use super::who_reacted::WhoReactedPlugin;
 
 #[test]
-fn message_latency_annotates_slow_messages_and_respects_ignore_self() {
+fn message_latency_annotates_slow_messages_and_skips_own_ones() {
     let plugin = MessageLatencyPlugin;
     let mut cfg = PhencordConfig::default();
     cfg.set_plugin_setting("messageLatency", "latency", Value::from(2.0));
     cfg.set_plugin_setting("messageLatency", "showMillis", Value::Bool(true));
-    cfg.set_plugin_setting("messageLatency", "ignoreSelf", Value::Bool(true));
     let ctx = PluginContext::new(plugin.spec(), &cfg);
 
     let sent_ms = 1_750_000_000_000u64;
     let nonce = make_snowflake_for_ms(sent_ms);
     let id = make_snowflake_for_ms(sent_ms + 3_450);
 
-    // Self message ignored when ignoreSelf = true.
+    // Own message is never annotated.
     let mut self_msg = json!({
         "id": id,
         "nonce": nonce,

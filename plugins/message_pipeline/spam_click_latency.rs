@@ -279,13 +279,6 @@ static MESSAGE_LATENCY_SETTINGS: &[SettingDef] = &[
         kind: SettingKind::Bool { default: false },
         requires_restart: false,
     },
-    SettingDef {
-        key: "ignoreSelf",
-        label: "Ignore Self",
-        description: "Don't add indicator to your own messages",
-        kind: SettingKind::Bool { default: false },
-        requires_restart: false,
-    },
 ];
 
 static MESSAGE_LATENCY_SPEC: PluginSpec = PluginSpec {
@@ -382,7 +375,8 @@ impl NativePlugin for MessageLatencyPlugin {
     }
 
     fn on_incoming_message(&self, msg: &mut Value, ctx: &PluginContext<'_>) -> bool {
-        if ctx.bool("ignoreSelf") && is_msg_self(msg, None) {
+        // Own messages never get the badge: their stored text fills the edit box and would be sent.
+        if is_msg_self(msg, None) {
             return false;
         }
         let detect_kotlin = ctx.bool("detectDiscordKotlin");

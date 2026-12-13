@@ -110,7 +110,6 @@ fn latency_ctx_cfg() -> PhencordConfig {
     let mut cfg = PhencordConfig::default();
     cfg.set_plugin_setting("messageLatency", "latency", Value::from(2.0));
     cfg.set_plugin_setting("messageLatency", "detectDiscordKotlin", Value::Bool(true));
-    cfg.set_plugin_setting("messageLatency", "ignoreSelf", Value::Bool(true));
     cfg
 }
 
