@@ -242,6 +242,7 @@ pub(crate) fn bootstrap_entry() {
     let exe_sha = env::current_exe()
         .ok()
         .and_then(|p| file_sha256(&p).ok());
+    let _ = plugins::permissions_rpc_dev::record_startup_timing("exe_hash:done");
     health::set_binary_info(exe_sha.clone(), safe_mode);
 
     log::info!(
