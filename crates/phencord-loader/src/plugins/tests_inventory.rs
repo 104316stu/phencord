@@ -306,6 +306,26 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
         assert!(plugin_support(id).modal_notice().is_some());
     }
 
+    for &id in super::support::BUILT_INTO_DISCORD_IDS {
+        let spec = by_id
+            .get(id)
+            .unwrap_or_else(|| panic!("unknown plugin id in BUILT_INTO_DISCORD_IDS: {id}"));
+        assert!(
+            !spec.hidden && spec.capabilities.is_empty(),
+            "{id} must have a card and no hooks"
+        );
+        assert!(
+            seen.insert(id),
+            "duplicate/overlapping plugin id in support lists: {id}"
+        );
+        assert_eq!(plugin_support(id), PluginSupport::BuiltIntoDiscord);
+        assert!(!plugin_support(id).is_working());
+        assert_eq!(plugin_support(id).card_badge(), Some("Built into Discord"));
+    }
+    // Discord already saves voice messages; colorSighted has no status dot painter yet.
+    assert_eq!(plugin_support("voiceDownload"), PluginSupport::BuiltIntoDiscord);
+    assert_eq!(plugin_support("colorSighted"), PluginSupport::NotYetWorking);
+
     // Spot-check genuinely working native plugins (Wave 1 + Wave 2 + core hooks).
     for id in [
         "fakeNitro",
