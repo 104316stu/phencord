@@ -16,7 +16,7 @@ pub use batch::locate_all;
 pub use core::{locate_access_gate, locate_gateway, locate_mana_theme};
 
 /// Increment whenever `ScanReport` fields change so stale disk caches auto-refresh.
-pub const SCAN_SCHEMA_VERSION: u32 = 24;
+pub const SCAN_SCHEMA_VERSION: u32 = 25;
 
 pub(super) const ACCESS_EXPERIMENTS: &[&str] = &[
     "2026-11-phoenix-app-access",

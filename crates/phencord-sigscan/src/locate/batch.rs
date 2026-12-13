@@ -240,6 +240,9 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     all_targets.extend(&pl_user_vol_slots);
     all_targets.extend(&pl_voice_joins_slots);
 
+    let pl_telemetry = locate_plugins::TelemetryAnchors::collect(img);
+    all_targets.extend(pl_telemetry.vas());
+
     let refs = find_code_refs(img, &all_targets);
 
     let mut gate_funcs = BTreeSet::new();
@@ -409,6 +412,9 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         settings,
         gpui,
         fake_nitro,
-        plugin_hooks,
+        plugin_hooks: plugin_hooks.map(|mut hooks| {
+            hooks.telemetry = locate_plugins::locate_telemetry(img, &pl_telemetry, &refs);
+            hooks
+        }),
     }
 }

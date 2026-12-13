@@ -4,8 +4,10 @@
 //! - Call idle auto-disconnect future poll (`DisableCallIdle`)
 //! - Wildcard Gateway dispatch observer (`RelationshipNotifier`, `VcNarrator`, `CallTimer`, etc.)
 //! - Wave 2 UI hooks: `AlwaysExpandRoles`, `NoTypingAnimation`, `LoadingQuotes`, `NoMosaic`
+//! - Telemetry upload futures (`NoTrack`)
 
 mod audio_voice;
+mod telemetry;
 #[cfg(test)]
 mod tests;
 mod ui_quotes_mosaic;
@@ -17,6 +19,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::image::{BinaryImage, CodeRef};
 use crate::locate_settings::VisibilityGuardSig;
+
+pub(crate) use telemetry::{locate_telemetry, TelemetryAnchors};
+pub use telemetry::{PollSite, TelemetrySigs};
 
 /// Reversible in-memory code patch located dynamically in the Discord Phoenix binary.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +97,9 @@ pub struct PluginHookSigs {
     /// Used by `NoMosaic` to grow the output `Vec<MosaicRow>` using Discord's own allocator.
     #[serde(default)]
     pub mosaic_row_grow_rva: Option<u64>,
+    /// `/science`, `/beaker` and `/metrics/v2` upload futures. Powers `NoTrack`.
+    #[serde(default)]
+    pub telemetry: TelemetrySigs,
 }
 
 /// Collects `core::panic::Location` descriptor slots pointing to source files ending in `suffix`.
@@ -306,5 +314,6 @@ pub(crate) fn locate_plugin_hooks_from_refs(
         mosaic_layout_rva,
         mosaic_single_row_rva,
         mosaic_row_grow_rva,
+        telemetry: TelemetrySigs::default(),
     })
 }
