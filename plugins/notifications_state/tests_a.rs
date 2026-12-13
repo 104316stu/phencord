@@ -265,12 +265,10 @@ fn relationship_notifier_diffs_snapshots_and_honors_all_6_settings() {
     current.friends.insert("u3".into(), "Charlie".into());
 
     let mut cfg = PhencordConfig::default();
-    cfg.set_plugin_setting("relationshipNotifier", "notices", json!(true));
     let ctx = PluginContext::new(&RELATIONSHIP_NOTIFIER_SPEC, &cfg);
 
     let events = diff_relationship_snapshots(&prev, &current, &HashSet::new(), false, &ctx);
     assert_eq!(events.len(), 4);
-    assert!(events.iter().all(|e| e.show_notice));
     assert!(events
         .iter()
         .any(|e| e.kind == RelationshipRemovalKind::FriendRemoved && e.id == "u1"));
@@ -334,7 +332,6 @@ fn relationship_removals_are_notified_one_by_one_up_to_a_limit() {
         id: i.to_string(),
         name: format!("friend{i}"),
         offline: true,
-        show_notice: false,
         title: "Friend Removed".to_owned(),
         body: format!("friend{i} removed you as a friend."),
     };

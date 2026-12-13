@@ -126,13 +126,12 @@ pub struct RelationshipRemovalEvent {
     pub id: String,
     pub name: String,
     pub offline: bool,
-    pub show_notice: bool,
     pub title: String,
     pub body: String,
 }
 
 /// Computes diff notifications between `prev` and `current` relationship snapshots, respecting
-/// self-initiated removals (`manually_removed`) and all 6 `RelationshipNotifier` settings.
+/// self-initiated removals (`manually_removed`) and all 5 `RelationshipNotifier` settings.
 pub fn diff_relationship_snapshots(
     prev: &RelationshipSnapshot,
     current: &RelationshipSnapshot,
@@ -144,7 +143,6 @@ pub fn diff_relationship_snapshots(
         return Vec::new();
     }
 
-    let show_notice = ctx.bool("notices");
     let mut events = Vec::new();
 
     if ctx.bool("friends") {
@@ -155,7 +153,6 @@ pub fn diff_relationship_snapshots(
                     id: id.clone(),
                     name: name.clone(),
                     offline,
-                    show_notice,
                     title: "Friend Removed".to_owned(),
                     body: format!("{name} removed you as a friend."),
                 });
@@ -178,7 +175,6 @@ pub fn diff_relationship_snapshots(
                     id: id.clone(),
                     name: name.clone(),
                     offline,
-                    show_notice,
                     title: "Friend Request Cancelled".to_owned(),
                     body: format!("A friend request with {name} was cancelled."),
                 });
@@ -194,7 +190,6 @@ pub fn diff_relationship_snapshots(
                     id: id.clone(),
                     name: name.clone(),
                     offline,
-                    show_notice,
                     title: "Removed From Server".to_owned(),
                     body: format!("You were removed from the server {name}."),
                 });
@@ -210,7 +205,6 @@ pub fn diff_relationship_snapshots(
                     id: id.clone(),
                     name: name.clone(),
                     offline,
-                    show_notice,
                     title: "Removed From Group".to_owned(),
                     body: format!("You were removed from the group {name}."),
                 });

@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::plugins::api::{NativePlugin, PluginContext, PluginSpec};
 
-use super::helpers::{MAX_CACHE_ENTRIES, MAX_PERSISTED_ENTRIES};
+use super::helpers::MAX_CACHE_ENTRIES;
 use super::relationship_notifier_diff::{
     diff_relationship_snapshots, RelationshipRemovalEvent, RelationshipSnapshot,
     RELATIONSHIP_NOTIFIER_SPEC,
@@ -24,6 +24,8 @@ struct RelationshipNotifierState {
     snapshots: BTreeMap<u64, RelationshipSnapshot>,
     loaded: bool,
     manually_removed: HashSet<String>,
+    /// Removals recorded for the tests; Phencord has no notice bar to show them in.
+    #[cfg(test)]
     pending_notices: Vec<RelationshipRemovalEvent>,
 }
 
@@ -117,20 +119,20 @@ fn emit_removal_notifications(events: &[RelationshipRemovalEvent], ctx: &PluginC
     }
 }
 
+#[cfg(test)]
 fn queue_pending_notices(st: &mut RelationshipNotifierState, events: &[RelationshipRemovalEvent]) {
+    use super::helpers::MAX_PERSISTED_ENTRIES;
     for ev in events {
-        if ev.show_notice {
-            if st.pending_notices.len() >= MAX_PERSISTED_ENTRIES {
-                let excess = st.pending_notices.len() - MAX_PERSISTED_ENTRIES + 1;
-                st.pending_notices.drain(0..excess);
-            }
-            st.pending_notices.push(ev.clone());
+        if st.pending_notices.len() >= MAX_PERSISTED_ENTRIES {
+            let excess = st.pending_notices.len() - MAX_PERSISTED_ENTRIES + 1;
+            st.pending_notices.drain(0..excess);
         }
+        st.pending_notices.push(ev.clone());
     }
 }
 
 /// Replaces the persisted snapshot, computes removal notifications against the previous snapshot,
-/// saves the updated snapshot to `ctx.save_store()`, and dispatches notifications/notices.
+/// saves the updated snapshot to `ctx.save_store()`, and dispatches notifications.
 pub fn relationship_notifier_sync_snapshot(
     mut current: RelationshipSnapshot,
     offline: bool,
@@ -162,6 +164,7 @@ pub fn relationship_notifier_sync_snapshot(
         };
         st.manually_removed.clear();
         st.put_snapshot(account, current);
+        #[cfg(test)]
         queue_pending_notices(&mut st, &events);
         (events, st.store_json())
     };
@@ -188,6 +191,7 @@ fn sync_gateway_ready_snapshot(mut current: RelationshipSnapshot, ctx: &PluginCo
         let changed = st.snapshots.get(&account) != Some(&current);
         st.put_snapshot(account, current);
         let json = changed.then(|| st.store_json());
+        #[cfg(test)]
         queue_pending_notices(&mut st, &events);
         (events, json)
     };
@@ -219,6 +223,7 @@ fn apply_incremental_gateway_update(
         st.manually_removed.clear();
         st.put_snapshot(account, current);
         let json = changed.then(|| st.store_json());
+        #[cfg(test)]
         queue_pending_notices(&mut st, &events);
         (events, json)
     };
@@ -228,7 +233,8 @@ fn apply_incremental_gateway_update(
     emit_removal_notifications(&events, ctx);
 }
 
-/// Drains queued top-of-screen removal notices (populated when `notices` is enabled).
+/// Drains the removals recorded for the tests.
+#[cfg(test)]
 pub fn relationship_notifier_take_notices() -> Vec<RelationshipRemovalEvent> {
     let mut st = RELATIONSHIP_NOTIFIER_STATE
         .lock()
@@ -259,6 +265,7 @@ impl NativePlugin for RelationshipNotifierPlugin {
         st.snapshots.clear();
         st.loaded = false;
         st.manually_removed.clear();
+        #[cfg(test)]
         st.pending_notices.clear();
     }
 

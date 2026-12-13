@@ -244,8 +244,7 @@ fn relationship_notifier_gateway_incremental_requires_baseline_and_tracks_remova
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
 
-    let mut cfg = PhencordConfig::default();
-    cfg.set_plugin_setting("relationshipNotifier", "notices", json!(true));
+    let cfg = PhencordConfig::default();
     let plugin = find_plugin("relationshipNotifier");
     let ctx = PluginContext::new(plugin.spec(), &cfg);
     plugin.on_disable(&ctx);

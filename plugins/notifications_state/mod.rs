@@ -72,8 +72,9 @@ pub use pending_typing_ack::{
 #[allow(unused_imports)]
 pub use relationship_notifier::{
     relationship_notifier_mark_manual_removal, relationship_notifier_sync_snapshot,
-    relationship_notifier_take_notices,
 };
+#[cfg(test)]
+pub use relationship_notifier::relationship_notifier_take_notices;
 #[allow(unused_imports)]
 pub use relationship_notifier_diff::{
     diff_relationship_snapshots, RelationshipRemovalEvent, RelationshipRemovalKind,

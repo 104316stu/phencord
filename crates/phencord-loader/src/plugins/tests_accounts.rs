@@ -36,7 +36,6 @@ fn each_connection_keeps_its_own_account_and_friends() {
     let mut cfg = base_config_matching_boot_fakenitro();
     init_at_boot(&cfg);
     cfg.plugins.insert("relationshipNotifier".to_owned(), true);
-    cfg.set_plugin_setting("relationshipNotifier", "notices", json!(true));
     apply_config(&cfg);
 
     // Two accounts connect; outside a dispatch plugins act for the account of the first READY.
@@ -93,7 +92,6 @@ fn offline_removals_name_friends_and_unnamed_groups() {
     let mut cfg = base_config_matching_boot_fakenitro();
     init_at_boot(&cfg);
     cfg.plugins.insert("relationshipNotifier".to_owned(), true);
-    cfg.set_plugin_setting("relationshipNotifier", "notices", json!(true));
     apply_config(&cfg);
 
     let friends: Vec<serde_json::Value> = (1..=3)
