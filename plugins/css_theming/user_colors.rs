@@ -1,10 +1,13 @@
+use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::sync::{LazyLock, PoisonError, RwLock};
 
 use phencord_themes::Color;
+use serde_json::Value;
 
 use crate::plugins::api::{
-    HookCaps, NativePlugin, PluginContext, PluginSpec, SettingDef, SettingKind,
-    deterministic_irc_color,
+    HookCaps, NativePlugin, PluginContext, PluginSpec, SettingDef, SettingKind, UiColor, UiTarget,
+    UiText, deterministic_irc_color,
 };
 
 use super::color_helpers::blend_colors;
@@ -84,12 +87,11 @@ const IRC_COLORS_SPEC: PluginSpec = PluginSpec {
     requires_restart: true,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::DYNAMIC_THEME,
+    capabilities: HookCaps(HookCaps::UI.0 | HookCaps::GATEWAY.0),
     settings: IRC_COLORS_SETTINGS,
 };
 
 /// Computes the deterministic IRC username color for `user_id` using current `ircColors` settings.
-#[allow(dead_code)]
 pub fn irc_color_for_user(user_id: &str, ctx: &PluginContext<'_>) -> Color {
     let saturation = ctx.f64("saturation");
     let lightness = ctx.f64("lightness");
@@ -98,7 +100,6 @@ pub fn irc_color_for_user(user_id: &str, ctx: &PluginContext<'_>) -> Color {
 }
 
 /// Evaluates whether an IRC username color should apply in the given chat/member-list context.
-#[allow(dead_code)]
 pub fn should_apply_irc_color(
     is_dm: bool,
     has_role_color: bool,
@@ -117,6 +118,77 @@ pub fn should_apply_irc_color(
     true
 }
 
+/// Messages (`msg#<message id>`) and member list rows (`member#<user id>`).
+const IRC_TEXT_SCOPES: &[UiTarget] = &[UiTarget::Id("msg"), UiTarget::Id("member")];
+/// DM channels remembered at most.
+pub(super) const MAX_DM_CHANNELS: usize = 16_384;
+
+/// Direct and group DM channels, from `READY` and `CHANNEL_CREATE`.
+static DM_CHANNELS: LazyLock<RwLock<HashSet<u64>>> = LazyLock::new(RwLock::default);
+
+/// Where a user name sits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NameIn {
+    /// Message author, in the channel `Some(id)`.
+    Chat(Option<u64>),
+    MemberList,
+}
+
+/// Tells a user name from other texts. A message author name is the text of the element labelled
+/// with that very name; in a member list row the name sits right in the row, whose label holds it,
+/// next to tags such as `APP`.
+pub(super) fn name_in(
+    text: &str,
+    nearest_id: Option<&str>,
+    el_label: Option<&str>,
+    member_label: Option<&str>,
+    message: Option<u64>,
+    channel: Option<u64>,
+) -> Option<NameIn> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    if message.is_some() && el_label == Some(text) {
+        return Some(NameIn::Chat(channel));
+    }
+    let in_row = nearest_id == Some("member") && member_label.is_some_and(|l| l.contains(text));
+    in_row.then_some(NameIn::MemberList)
+}
+
+pub(super) fn is_dm(channel: u64) -> bool {
+    DM_CHANNELS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(&channel)
+}
+
+fn channel_id(value: Option<&Value>) -> Option<u64> {
+    value?.as_str()?.parse().ok()
+}
+
+/// Direct message (1) and group DM (3) channels.
+fn is_dm_type(channel: &Value) -> bool {
+    matches!(channel.get("type").and_then(Value::as_u64), Some(1 | 3))
+}
+
+fn remember_dms<'a>(channels: impl Iterator<Item = &'a Value>, fresh: bool) {
+    let mut set = DM_CHANNELS.write().unwrap_or_else(PoisonError::into_inner);
+    if fresh {
+        set.clear();
+    }
+    for ch in channels.filter(|ch| is_dm_type(ch)) {
+        if let Some(id) = channel_id(ch.get("id")) {
+            if set.len() < MAX_DM_CHANNELS {
+                set.insert(id);
+            }
+        }
+    }
+}
+
+fn rgb(c: Color) -> u32 {
+    (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b)
+}
+
 pub(super) struct IrcColorsPlugin;
 
 impl NativePlugin for IrcColorsPlugin {
@@ -124,47 +196,58 @@ impl NativePlugin for IrcColorsPlugin {
         &IRC_COLORS_SPEC
     }
 
-    fn dynamic_css(&self, ctx: &PluginContext<'_>) -> Option<String> {
-        let lightness = ctx.f64("lightness");
-        let saturation = ctx.f64("saturation");
-        let member_list = ctx.bool("memberListColors");
-        let only_without_color = ctx.bool("applyColorOnlyToUsersWithoutColor");
-        let only_in_dms = ctx.bool("applyColorOnlyInDms");
+    fn on_disable(&self, _ctx: &PluginContext<'_>) {
+        DM_CHANNELS
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
 
-        let mut css = format!(
-            ":root {{\n\
-             \x20   --irc-color-lightness: {lightness:.1}%;\n\
-             \x20   --irc-color-saturation: {saturation:.1}%;\n\
-             }}\n"
-        );
-
-        let scope = if only_in_dms {
-            "[data-channel-type=\"dm\"] "
-        } else {
-            ""
-        };
-        let guard = if only_without_color {
-            ":not([style*=\"color\"])"
-        } else {
-            ""
-        };
-
-        let _ = writeln!(
-            css,
-            "{scope}[class*=\"message\"] [class*=\"username\"]{guard} {{\n\
-             \x20   color: var(--phencord-irc-color, inherit);\n\
-             }}"
-        );
-        if member_list {
-            let _ = writeln!(
-                css,
-                "{scope}[class*=\"members\"] [class*=\"member\"] [class*=\"username\"]{guard} {{\n\
-                 \x20   color: var(--phencord-irc-color, inherit);\n\
-                 }}"
-            );
+    fn on_gateway_event(&self, event: &str, data: &Value, _ctx: &PluginContext<'_>) {
+        match event {
+            "READY" => {
+                if let Some(chs) = data.get("private_channels").and_then(Value::as_array) {
+                    remember_dms(chs.iter(), true);
+                }
+            }
+            "CHANNEL_CREATE" => remember_dms(std::iter::once(data), false),
+            "CHANNEL_DELETE" => {
+                if let Some(id) = channel_id(data.get("id")) {
+                    DM_CHANNELS
+                        .write()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&id);
+                }
+            }
+            _ => {}
         }
+    }
 
-        Some(css)
+    fn ui_text_scopes(&self) -> &'static [UiTarget] {
+        IRC_TEXT_SCOPES
+    }
+
+    fn on_ui_text(&self, text: &mut UiText<'_>, ctx: &PluginContext<'_>) {
+        let Some(place) = name_in(
+            text.text(),
+            text.nearest_id(),
+            text.ancestor_label("el"),
+            text.ancestor_label("member"),
+            text.ancestor_number("msg"),
+            text.ancestor_number("chat-rows"),
+        ) else {
+            return;
+        };
+        let (dm, in_member_list) = match place {
+            NameIn::Chat(channel) => (channel.is_some_and(is_dm), false),
+            NameIn::MemberList => (false, true),
+        };
+        let has_role_color = !text.has_plain_color();
+        if !should_apply_irc_color(dm, has_role_color, in_member_list, ctx) {
+            return;
+        }
+        let color = irc_color_for_user(text.text(), ctx);
+        text.set_color(UiColor::Rgb(rgb(color)));
     }
 }
 

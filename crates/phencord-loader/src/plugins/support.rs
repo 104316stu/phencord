@@ -74,7 +74,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
     "fullSearchContext",
     "imageZoom",
     "implicitRelationships",
-    "ircColors",
     "jumpToTop",
     "keepCurrentChannel",
     "mentionAvatars",

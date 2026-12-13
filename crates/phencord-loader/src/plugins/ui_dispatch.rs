@@ -1,0 +1,64 @@
+//! Calls into active `HookCaps::UI` plugins for the live UI tap (`crate::ui_tap`).
+
+use std::sync::Arc;
+
+use phencord_common::PhencordConfig;
+
+use super::api::{PluginContext, UiAction, UiNode, UiTarget, UiText};
+use super::lifecycle::STATE;
+use super::registry::REGISTRY;
+
+/// An active UI plugin. `index` is its place in the registry, which never changes while Discord
+/// runs, so it can travel inside Discord's elements (button clicks).
+#[derive(Clone, Copy)]
+pub struct UiPlugin {
+    pub index: usize,
+    pub targets: &'static [UiTarget],
+    pub text_scopes: &'static [UiTarget],
+}
+
+/// Active UI plugins in registration order, with the configuration they run under.
+pub fn ui_plugins() -> (Vec<UiPlugin>, Arc<PhencordConfig>) {
+    let Ok(st) = STATE.read() else {
+        return (Vec::new(), Arc::default());
+    };
+    let plugins = st
+        .active_ui
+        .iter()
+        .map(|&index| {
+            let p = &REGISTRY.plugins[index];
+            UiPlugin {
+                index,
+                targets: p.ui_targets(),
+                text_scopes: p.ui_text_scopes(),
+            }
+        })
+        .collect();
+    (plugins, Arc::clone(&st.last_config))
+}
+
+pub fn call_on_ui(index: usize, node: &mut UiNode<'_>, cfg: &PhencordConfig) {
+    let p = &REGISTRY.plugins[index];
+    p.on_ui(node, &PluginContext::new(p.spec(), cfg));
+}
+
+pub fn call_on_ui_text(index: usize, text: &mut UiText<'_>, cfg: &PhencordConfig) {
+    let p = &REGISTRY.plugins[index];
+    p.on_ui_text(text, &PluginContext::new(p.spec(), cfg));
+}
+
+/// A click on a button the plugin inserted. Dropped when the plugin is no longer active, the
+/// button may still be on screen until the next frame.
+pub fn call_on_ui_action(index: usize, action: UiAction) {
+    let cfg = {
+        let Ok(st) = STATE.read() else {
+            return;
+        };
+        if !st.active_ui.contains(&index) {
+            return;
+        }
+        Arc::clone(&st.last_config)
+    };
+    let p = &REGISTRY.plugins[index];
+    p.on_ui_action(action, &PluginContext::new(p.spec(), &cfg));
+}

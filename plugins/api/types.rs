@@ -80,6 +80,8 @@ impl HookCaps {
     pub const LOADING_QUOTES: Self = Self(1 << 20);
     /// Disable image attachment mosaic grid packing (`NoMosaic`).
     pub const NO_MOSAIC: Self = Self(1 << 21);
+    /// See and change Discord's interface while it is laid out (`ui_targets`, `ui_text_scopes`).
+    pub const UI: Self = Self(1 << 22);
 
     #[inline]
     pub const fn union(self, other: Self) -> Self {

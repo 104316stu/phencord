@@ -11,6 +11,8 @@ mod context;
 mod helpers;
 #[path = "api/types.rs"]
 mod types;
+#[path = "api/ui.rs"]
+mod ui;
 
 #[allow(unused_imports)]
 pub use context::{NativePlugin, PluginContext};
@@ -28,3 +30,7 @@ pub use types::{
     current_user_id, set_current_user_id, HookCaps, PluginSpec, SelectChoice, SettingDef,
     SettingKind, ALL_PLUGIN_TAGS,
 };
+#[allow(unused_imports)]
+pub use crate::ui_tap::{UiNode, UiText};
+#[allow(unused_imports)]
+pub use ui::{Ui, UiAction, UiColor, UiTarget};

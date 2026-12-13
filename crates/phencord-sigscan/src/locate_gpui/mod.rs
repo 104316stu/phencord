@@ -6,6 +6,7 @@ mod div_switch;
 mod interactivity;
 mod select_img;
 mod style;
+mod ui_tap;
 
 use std::collections::HashSet;
 
@@ -14,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::func_decode::{self, StepOp};
 use crate::image::{BinaryImage, CodeRef};
 use crate::locate_settings::resolve_real_call;
+
+pub use ui_tap::UiTapSigs;
 
 /// Decoded `gpui::StyleRefinement` field offsets (read by field name from its derived `Debug::fmt`).
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -43,6 +46,10 @@ pub struct StyleOffsets {
     pub align_items: usize,
     pub justify_content: usize,
     pub mouse_cursor: usize,
+    #[serde(default)]
+    pub display: Option<usize>,
+    #[serde(default)]
+    pub flex_direction: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -117,6 +124,8 @@ pub struct GpuiSigs {
     pub select_on_change_off: Option<usize>,
     pub action_row_rva: u64,
     pub style: Option<StyleOffsets>,
+    #[serde(default)]
+    pub ui_tap: Option<UiTapSigs>,
 }
 
 /// Checks if a function is a tiny block copy or glue thunk (`<= 32` bytes).
@@ -272,6 +281,19 @@ pub fn locate_gpui_from_refs(
 
     let style = style::locate_style_offsets(img, style_ref_vas, justify_vas, refs);
 
+    let ui_tap = ui_tap::locate_ui_tap(
+        img,
+        &ui_tap::UiTapAnchors {
+            div_new_va: ds.div_new_va,
+            div_into_any_va: ar.div_into_any_va,
+            stateful_into_any_va,
+            div_child_str_va: ar.div_child_str_va,
+            div_id_va,
+            div_style_mut_va: ar.div_style_mut_va,
+            mouse_down_vec_off,
+        },
+    );
+
     Ok(GpuiSigs {
         caller_loc_rva: img.va_to_rva(ds.caller_loc_va),
         div_new_rva: img.va_to_rva(ds.div_new_va),
@@ -323,5 +345,6 @@ pub fn locate_gpui_from_refs(
         select_on_change_off,
         action_row_rva: img.va_to_rva(btn.action_row_va),
         style,
+        ui_tap,
     })
 }

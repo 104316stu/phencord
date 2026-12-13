@@ -9,6 +9,8 @@ use phencord_common::{PhencordConfig, PhencordPaths};
 use phencord_themes::{Color, ThemeEngine};
 
 use super::types::{PluginSpec, SettingDef, SettingKind};
+use super::ui::{UiAction, UiTarget};
+use super::{UiNode, UiText};
 
 /// Runtime context passed to a [`NativePlugin`] during lifecycle and hook callbacks.
 pub struct PluginContext<'a> {
@@ -92,6 +94,14 @@ impl<'a> PluginContext<'a> {
     /// Removes explicit `ManaTheme` `SemanticColors` overrides for this plugin.
     pub fn clear_semantic_tokens(&self) {
         ThemeEngine::global().remove_plugin_tokens(self.spec.id);
+    }
+
+    /// Asks Discord to lay the whole window out again, so `on_ui` and `on_ui_text` see every
+    /// element once more. Call it when what the plugin inserts or rewrites changes for a reason
+    /// Discord does not know about, such as a setting or data the plugin loaded.
+    pub fn refresh_ui(&self) {
+        #[cfg(not(test))]
+        crate::ui_tap::request_refresh();
     }
 
     /// Emits a native desktop notification / toast when running outside unit tests.
@@ -339,4 +349,25 @@ pub trait NativePlugin: Send + Sync {
     ///
     /// Called strictly lazily ONLY when this plugin declares [`HookCaps::GATEWAY`] and is active.
     fn on_gateway_event(&self, _event: &str, _data: &serde_json::Value, _ctx: &PluginContext<'_>) {}
+
+    /// Elements this plugin wants to see in [`NativePlugin::on_ui`] (needs [`HookCaps::UI`]).
+    fn ui_targets(&self) -> &'static [UiTarget] {
+        &[]
+    }
+
+    /// Called on Discord's UI thread right before a target element is laid out, every time it is.
+    /// Must be quick and must not block: it runs inside Discord's frame.
+    fn on_ui(&self, _node: &mut UiNode<'_>, _ctx: &PluginContext<'_>) {}
+
+    /// Elements whose texts this plugin wants to see in [`NativePlugin::on_ui_text`]
+    /// (any target but `ParentOf`, needs [`HookCaps::UI`]).
+    fn ui_text_scopes(&self) -> &'static [UiTarget] {
+        &[]
+    }
+
+    /// Called for every text laid out inside one of the [`NativePlugin::ui_text_scopes`].
+    fn on_ui_text(&self, _text: &mut UiText<'_>, _ctx: &PluginContext<'_>) {}
+
+    /// Called on Discord's UI thread when the user clicks a button this plugin inserted.
+    fn on_ui_action(&self, _action: UiAction, _ctx: &PluginContext<'_>) {}
 }

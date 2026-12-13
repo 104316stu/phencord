@@ -331,6 +331,21 @@ pub fn schedule_ui_refresh() {
     }
 }
 
+unsafe extern "C" fn ui_tap_main(_ctx: *mut c_void) {
+    let _ = std::panic::catch_unwind(crate::ui_tap::on_ui_thread);
+}
+
+pub fn schedule_ui_tap() {
+    // SAFETY: `dispatch_async_f` on the main queue with a static function and no context.
+    unsafe {
+        dispatch_async_f(
+            &_dispatch_main_q as *const c_void,
+            ptr::null_mut(),
+            ui_tap_main,
+        );
+    }
+}
+
 pub fn install() {
     if INSTALLED.swap(true, Ordering::AcqRel) {
         return;

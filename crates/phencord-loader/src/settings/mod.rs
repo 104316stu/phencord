@@ -22,7 +22,7 @@ pub use install::install;
 pub(crate) use lifecycle::set_open_for_tests;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(unused_imports))]
 pub use lifecycle::refresh_cached_ui;
-pub use lifecycle::{has_overlay_hook, is_open, notify_app, refresh_window};
+pub use lifecycle::{has_overlay_hook, is_open, notify_app, refresh_host_window, refresh_window};
 
 pub(super) const PHOENIX_PAGE: u8 = 24;
 pub(super) const NO_PAGE: u8 = 0xff;

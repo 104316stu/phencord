@@ -38,8 +38,9 @@ fn batch_contains_all_ten_unique_plugins_with_valid_metadata() {
         assert!(seen.insert(spec.id), "duplicate plugin id: {}", spec.id);
         assert!(!spec.default_enabled, "{} must default to disabled", spec.id);
         assert!(
-            spec.capabilities.contains(HookCaps::DYNAMIC_THEME),
-            "{} must declare HookCaps::DYNAMIC_THEME",
+            spec.capabilities.contains(HookCaps::DYNAMIC_THEME)
+                || spec.capabilities.contains(HookCaps::UI),
+            "{} must declare HookCaps::DYNAMIC_THEME or HookCaps::UI",
             spec.id
         );
         for tag in spec.tags {
@@ -230,11 +231,6 @@ fn irc_colors_determinism_seed_sensitivity_and_settings() {
     assert!(!should_apply_irc_color(false, false, false, &ctx_gated));
     assert!(!should_apply_irc_color(true, true, false, &ctx_gated));
     assert!(should_apply_irc_color(true, false, false, &ctx_gated));
-
-    let css = plugin.dynamic_css(&ctx_gated).expect("irc css");
-    assert!(css.contains("[data-channel-type=\"dm\"]"));
-    assert!(css.contains(":not([style*=\"color\"])"));
-    assert!(!css.contains("[class*=\"members\"]"));
 }
 
 #[test]
@@ -378,7 +374,10 @@ fn on_enable_and_on_disable_apply_and_clear_all_theme_overrides_cleanly() {
     let eng = ThemeEngine::global();
     eng.clear_plugin_overrides();
 
-    let list = plugins();
+    // ircColors recolours names through the UI tap and leaves the theme alone.
+    let mut list = plugins();
+    list.retain(|p| p.spec().capabilities.contains(HookCaps::DYNAMIC_THEME));
+    assert_eq!(list.len(), 9);
     let cfg = PhencordConfig::default();
 
     for plugin in &list {
@@ -417,12 +416,12 @@ fn on_enable_and_on_disable_apply_and_clear_all_theme_overrides_cleanly() {
         );
     }
 
-    // Enable all 10 simultaneously, verify palette contains key tokens, then disable all 10.
+    // Enable all 9 simultaneously, verify palette contains key tokens, then disable all 9.
     for plugin in &list {
         let ctx = PluginContext::new(plugin.spec(), &cfg);
         plugin.on_enable(&ctx);
     }
-    assert_eq!(eng.plugin_override_count(), 10);
+    assert_eq!(eng.plugin_override_count(), 9);
     let pal = eng.effective_palette(None);
     assert!(pal.contains_key("background-base-low"));
     assert!(pal.contains_key("status-positive"));

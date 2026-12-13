@@ -68,3 +68,11 @@ pub fn schedule_ui_refresh() {
     #[cfg(target_os = "windows")]
     windows::schedule_ui_refresh();
 }
+
+/// Runs `ui_tap::on_ui_thread` on the app main thread, from any thread.
+pub fn schedule_ui_tap() {
+    #[cfg(target_os = "macos")]
+    macos::schedule_ui_tap();
+    #[cfg(target_os = "windows")]
+    windows::schedule_ui_tap();
+}

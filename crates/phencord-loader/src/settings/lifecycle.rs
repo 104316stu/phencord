@@ -192,6 +192,37 @@ pub fn refresh_window(window: *mut c_void) {
     }
 }
 
+/// Marks any live Discord window dirty with `refreshing` set, so that every view renders and lays
+/// out again, cached ones included (the UI tap uses it for the main window). Must run on the UI
+/// thread. Returns `false` when the window is busy or gone and nothing happened.
+pub fn refresh_host_window(window: *mut c_void) -> bool {
+    if window.is_null() || !is_window_alive() {
+        return false;
+    }
+    let Some(wr) = WINDOW_REFRESH.get() else {
+        return false;
+    };
+    // SAFETY: the caller passes a window Discord laid out and `is_window_alive()` passed; the
+    // invalidator is only touched while its `RefCell` is not borrowed, as in `refresh_window`.
+    unsafe {
+        let inv = window
+            .cast::<u8>()
+            .add(wr.invalidator_off)
+            .cast::<*mut c_void>()
+            .read_unaligned();
+        if inv.is_null() || inv.cast::<u8>().add(0x10).cast::<usize>().read_unaligned() != 0 {
+            return false;
+        }
+        let state = *inv.cast::<u8>().add(0x70);
+        if state == 1 || state == 2 {
+            return false;
+        }
+        *window.cast::<u8>().add(wr.refreshing_off) = 1;
+        (wr.set_dirty)(inv, 1);
+    }
+    true
+}
+
 /// Immediately invalidates Discord's User Settings view from any GPUI click/switch callback.
 pub fn notify_app(app: *mut c_void) {
     if app.is_null() {
