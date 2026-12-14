@@ -1,9 +1,15 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use super::windows_threads::{record_last_park_attempts, ParkedThreads};
 use crate::{HookError, Result};
 
 static PATCH_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+pub(super) fn lock_patch() -> std::sync::MutexGuard<'static, ()> {
+    PATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 const PAGE_EXECUTE_READ: u32 = 0x20;
@@ -39,13 +45,11 @@ pub fn page_size() -> usize {
     4096
 }
 
-/// Writes `bytes` into executable code memory at `target` and flushes the icache.
-///
-/// # Safety
-/// `target` must point to valid mapped executable memory covering `bytes.len()` bytes.
-pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
-    let _guard = PATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+/// Performs the protection flip, byte copy, protection restore, and icache flush with zero
+/// heap allocations or user locks so it is safe to run while sibling threads are suspended.
+unsafe fn write_code_locked(target: usize, bytes: &[u8]) -> Result<()> {
     let mut old = 0u32;
+    // SAFETY: Caller guarantees `target..target+bytes.len()` is mapped executable memory.
     let ok = unsafe {
         VirtualProtect(
             target as *mut std::ffi::c_void,
@@ -76,6 +80,45 @@ pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
         });
     }
     Ok(())
+}
+
+/// Writes `bytes` into executable code memory at `target` and flushes the icache.
+///
+/// # Safety
+/// `target` must point to valid mapped executable memory covering `bytes.len()` bytes.
+pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
+    let _guard = PATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Park all sibling threads and verify none is executing inside `[target, target + bytes.len())`.
+    // SAFETY: `target..target+bytes.len()` is the code range about to be patched.
+    let parked = unsafe { ParkedThreads::suspend_others(target, bytes.len())? };
+    // SAFETY: Sibling threads are suspended outside `[target, target + bytes.len())` and caller
+    // guarantees `target..target+bytes.len()` is mapped executable memory.
+    let res = unsafe { write_code_locked(target, bytes) };
+    let stats = parked.stats();
+    let park_start = parked.park_start();
+    // Resume every suspended thread and release handles BEFORE logging or allocating.
+    drop(parked);
+    record_last_park_attempts(stats.attempts);
+    let stopped_us = park_start.elapsed().as_micros();
+    if res.is_err() || stats.skipped > 0 || stats.unreadable_ctx > 0 {
+        log::warn!(
+            "hook: write_code target={target:#x} len={} ok={} parked={} skipped={} unreadable_ctx={} attempts={} stopped_us={stopped_us}",
+            bytes.len(),
+            res.is_ok(),
+            stats.parked,
+            stats.skipped,
+            stats.unreadable_ctx,
+            stats.attempts
+        );
+    } else {
+        log::info!(
+            "hook: write_code target={target:#x} len={} parked={} attempts={} stopped_us={stopped_us}",
+            bytes.len(),
+            stats.parked,
+            stats.attempts
+        );
+    }
+    res
 }
 
 /// Replaces the pointer at `slot`, also when its page is read-only (import tables and vtables are).

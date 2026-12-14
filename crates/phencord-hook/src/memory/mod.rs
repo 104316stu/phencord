@@ -8,12 +8,25 @@ use macos as os;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod unix;
 #[cfg(all(unix, not(target_os = "macos")))]
+mod unix_threads;
+#[cfg(target_os = "linux")]
+mod unix_threads_sys;
+#[cfg(all(test, target_os = "linux"))]
+mod unix_threads_tests;
+#[cfg(all(unix, not(target_os = "macos")))]
 use unix as os;
 
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
+mod windows_threads;
+#[cfg(all(test, target_os = "windows"))]
+mod windows_threads_tests;
+#[cfg(target_os = "windows")]
 use windows as os;
+
+#[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
+mod tests;
 
 use crate::Result;
 
