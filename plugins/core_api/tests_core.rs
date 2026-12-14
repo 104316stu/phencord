@@ -96,83 +96,23 @@ fn core_api_inventory_count_uniqueness_and_visibility() {
 }
 
 #[test]
-fn settings_plugin_schema_and_runtime_behavior() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+fn settings_plugin_offers_no_switch_without_effect() {
     let list = plugins();
-    let plugin = find_plugin(&list, "_core/settings");
-    let spec = plugin.spec();
-
-    let loc_def = spec
-        .settings
-        .iter()
-        .find(|s| s.key == "settingsLocation")
-        .expect("settingsLocation setting missing");
-    match loc_def.kind {
-        SettingKind::Select { default, options } => {
-            assert_eq!(default, "aboveNitro");
-            assert_eq!(options.len(), 6);
-            let values: Vec<&str> = options.iter().map(|o| o.value).collect();
-            assert_eq!(
-                values,
-                vec![
-                    "top",
-                    "aboveNitro",
-                    "belowNitro",
-                    "aboveActivity",
-                    "belowActivity",
-                    "bottom",
-                ]
-            );
-        }
-        _ => panic!("settingsLocation must be SettingKind::Select"),
-    }
-
-    let quickcss_def = spec
-        .settings
-        .iter()
-        .find(|s| s.key == "useQuickCss")
-        .expect("useQuickCss setting missing");
-    assert!(matches!(
-        quickcss_def.kind,
-        SettingKind::Bool { default: true }
-    ));
-
-    let copy_def = spec
-        .settings
-        .iter()
-        .find(|s| s.key == "includeVencordInfoWhenCopying")
-        .expect("includeVencordInfoWhenCopying setting missing");
-    assert!(matches!(copy_def.kind, SettingKind::Bool { default: true }));
-
-    let mut cfg = PhencordConfig::default();
-    let ctx = PluginContext::new(spec, &cfg);
-    plugin.on_enable(&ctx);
-    let st = settings_state();
-    assert!(st.active);
-    assert_eq!(st.settings_location, SettingsLocation::AboveNitro);
-    assert!(st.use_quick_css);
-    assert!(format_version_copy_info("Phoenix 1.0").contains("Phencord Native"));
-
-    cfg.set_plugin_setting("_core/settings", "settingsLocation", serde_json::json!("bottom"));
-    cfg.set_plugin_setting("_core/settings", "useQuickCss", serde_json::json!(false));
-    cfg.set_plugin_setting(
-        "_core/settings",
-        "includeVencordInfoWhenCopying",
-        serde_json::json!(false),
+    let spec = find_plugin(&list, "_core/settings").spec();
+    assert!(
+        spec.settings.is_empty(),
+        "{:?}",
+        spec.settings.iter().map(|s| s.key).collect::<Vec<_>>()
     );
-    let ctx2 = PluginContext::new(spec, &cfg);
-    plugin.on_settings_changed(&ctx2);
-    let st2 = settings_state();
-    assert_eq!(st2.settings_location, SettingsLocation::Bottom);
-    assert!(!st2.use_quick_css);
-    assert_eq!(format_version_copy_info("Phoenix 1.0"), "Phoenix 1.0");
-
-    plugin.on_disable(&ctx2);
-    assert!(!settings_state().active);
+    assert_eq!(spec.capabilities, HookCaps::NONE);
 }
 
 #[test]
 fn no_track_settings_and_analytics_hygiene() {
+    // Required plugins (including `NoTrack`) are also initialized by `init_at_boot` under `THEME_TEST_LOCK`.
+    let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let list = plugins();
     let plugin = find_plugin(&list, "_core/noTrack");
@@ -186,6 +126,7 @@ fn no_track_settings_and_analytics_hygiene() {
         .find(|s| s.key == "disableAnalytics")
         .expect("disableAnalytics missing");
     assert!(matches!(da.kind, SettingKind::Bool { default: true }));
+    assert!(!da.requires_restart, "analytics blocking applies live");
 
     let es = spec
         .settings
@@ -193,23 +134,19 @@ fn no_track_settings_and_analytics_hygiene() {
         .find(|s| s.key == "enableSentry")
         .expect("enableSentry missing");
     assert!(matches!(es.kind, SettingKind::Bool { default: false }));
-
-    let abt = spec
-        .settings
-        .iter()
-        .find(|s| s.key == "allowBadgeTracking")
-        .expect("allowBadgeTracking missing");
-    assert!(matches!(abt.kind, SettingKind::Bool { default: true }));
+    assert!(es.requires_restart, "crash reports change after a restart");
 
     let mut cfg = PhencordConfig::default();
     let ctx = PluginContext::new(spec, &cfg);
     plugin.on_enable(&ctx);
+    assert!(crate::plugin_bus::telemetry::is_blocking());
+    assert_eq!(crate::plugin_bus::telemetry::crash_reports_block_asked(), Some(true));
 
     assert!(should_block_telemetry_endpoint("https://discord.com/api/v9/science"));
     assert!(should_block_telemetry_endpoint("https://o123.ingest.sentry.io/api/1/envelope/"));
     assert!(!should_block_telemetry_endpoint("https://discord.com/api/v9/channels/123/messages"));
     assert!(should_block_track_event("open_modal"));
-    assert!(!should_block_track_event("running_game_update"));
+    assert!(should_block_track_event("running_game_update"));
 
     let mut msg = serde_json::json!({
         "content": "look https://discord.com/channels/1/2?utm_source=app&tab=chat and https://cdn.discordapp.com/attachments/1/2/a.png?ex=1&is=2&hm=3",
@@ -226,15 +163,48 @@ fn no_track_settings_and_analytics_hygiene() {
 
     // Enabling Sentry stops blocking Sentry endpoints and keeps sentry_trace untouched.
     cfg.set_plugin_setting("_core/noTrack", "enableSentry", serde_json::json!(true));
-    cfg.set_plugin_setting("_core/noTrack", "allowBadgeTracking", serde_json::json!(false));
     let ctx_sentry = PluginContext::new(spec, &cfg);
     plugin.on_settings_changed(&ctx_sentry);
     assert!(!should_block_telemetry_endpoint("https://o123.ingest.sentry.io/api/1/envelope/"));
-    assert!(should_block_track_event("running_game_update"));
+    plugin.on_enable(&ctx_sentry);
+    assert_eq!(crate::plugin_bus::telemetry::crash_reports_block_asked(), Some(false));
 
-    plugin.on_disable(&ctx_sentry);
+    // The analytics switch applies live, both ways.
+    cfg.set_plugin_setting("_core/noTrack", "disableAnalytics", serde_json::json!(false));
+    plugin.on_settings_changed(&PluginContext::new(spec, &cfg));
+    assert!(!crate::plugin_bus::telemetry::is_blocking());
+    assert!(!should_block_track_event("open_modal"));
+    cfg.set_plugin_setting("_core/noTrack", "disableAnalytics", serde_json::json!(true));
+    plugin.on_settings_changed(&PluginContext::new(spec, &cfg));
+    assert!(crate::plugin_bus::telemetry::is_blocking());
+
+    plugin.on_disable(&PluginContext::new(spec, &cfg));
     assert!(!no_track_snapshot().active);
+    assert!(!crate::plugin_bus::telemetry::is_blocking());
     assert!(!should_block_telemetry_endpoint("https://discord.com/api/v9/science"));
+}
+
+#[test]
+fn no_track_page_switch_drives_both_settings() {
+    let setting = |cfg: &PhencordConfig, key, default| {
+        cfg.plugin_setting_bool("_core/noTrack", key, default)
+    };
+    let mut cfg = PhencordConfig::default();
+    assert!(analytics_switch_on(&cfg), "on by default");
+
+    set_analytics_switch(&mut cfg, false);
+    assert!(!setting(&cfg, "disableAnalytics", true));
+    assert!(setting(&cfg, "enableSentry", false));
+    assert!(!analytics_switch_on(&cfg));
+
+    set_analytics_switch(&mut cfg, true);
+    assert!(setting(&cfg, "disableAnalytics", false));
+    assert!(!setting(&cfg, "enableSentry", true));
+    assert!(analytics_switch_on(&cfg));
+
+    // Crash reports allowed on the plugin card: the page no longer claims to block them.
+    cfg.set_plugin_setting("_core/noTrack", "enableSentry", serde_json::json!(true));
+    assert!(!analytics_switch_on(&cfg));
 }
 
 #[test]

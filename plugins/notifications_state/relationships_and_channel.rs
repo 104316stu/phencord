@@ -123,7 +123,7 @@ impl NativePlugin for ImplicitRelationshipsPlugin {
     }
 
     fn on_gateway_event(&self, event: &str, data: &Value, _ctx: &PluginContext<'_>) {
-        let self_id = crate::plugins::api::current_user_id();
+        let self_id = crate::plugins::api::current_user_id().map(|id| id.to_string());
         let mut map = IMPLICIT_AFFINITY_MAP
             .write()
             .unwrap_or_else(PoisonError::into_inner);
@@ -380,7 +380,7 @@ impl NativePlugin for KeepCurrentChannelPlugin {
     }
 
     fn on_gateway_event(&self, event: &str, data: &Value, ctx: &PluginContext<'_>) {
-        let self_id = crate::plugins::api::current_user_id();
+        let self_id = crate::plugins::api::current_user_id().map(|id| id.to_string());
         let should_record = match event {
             "MESSAGE_ACK" => true,
             "TYPING_START" => {

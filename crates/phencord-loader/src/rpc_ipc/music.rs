@@ -3,14 +3,15 @@
 #[cfg(not(test))]
 use std::time::Duration;
 
-#[cfg(not(test))]
-use serde_json::{json, Value};
+use serde_json::Value;
 
-#[cfg(not(test))]
 use super::MusicRpcSnapshot;
+use crate::plugins::permissions_rpc_dev::MusicTrackInfo;
 
 #[cfg(not(test))]
 const MAX_HTTP_RESPONSE_BYTES: usize = 256 * 1024;
+/// Image Last.fm returns for tracks without cover art.
+const LASTFM_PLACEHOLDER_IMAGE: &str = "2a96cbd8b46e442fc41c2b86b821562f";
 
 /// Validates external HTTPS API URLs for `MusicRichPresence` (blocks non-HTTPS, loopback,
 /// private, link-local, CGNAT, ULA, IPv4-mapped IPv6, `.localhost`/`.local`/`.internal`,
@@ -19,11 +20,103 @@ pub fn is_safe_music_api_url(url: &str) -> bool {
     crate::gpui::validate_public_https_url(url.trim()).is_ok()
 }
 
+/// API base for the ListenBrainz backends, or `None` when a self-hosted instance URL is not a
+/// public `https://` address (the user name is then never sent to another server).
+pub fn listenbrainz_api_base(cfg: &MusicRpcSnapshot) -> Option<String> {
+    if cfg.backend != "listenbrainz-compatible" {
+        return Some("https://api.listenbrainz.org".to_owned());
+    }
+    is_safe_music_api_url(&cfg.custom_endpoint)
+        .then(|| cfg.custom_endpoint.trim_end_matches('/').to_owned())
+}
+
+fn text_at<'a>(value: &'a Value, path: &[&str]) -> &'a str {
+    let mut cur = value;
+    for key in path {
+        let Some(next) = cur.get(key) else {
+            return "";
+        };
+        cur = next;
+    }
+    cur.as_str().unwrap_or("").trim()
+}
+
+fn some_url(url: &str) -> Option<String> {
+    (!url.is_empty()).then(|| url.to_owned())
+}
+
+/// Last track of a Last.fm `user.getrecenttracks` reply and whether it is playing now.
+pub fn parse_lastfm_track(reply: &Value) -> Option<(MusicTrackInfo, bool)> {
+    let tracks = reply.get("recenttracks")?.get("track")?;
+    let track = tracks.as_array().map_or(Some(tracks), |all| all.first())?;
+    let now_playing = text_at(track, &["@attr", "nowplaying"]) == "true";
+    let art = track
+        .get("image")
+        .and_then(Value::as_array)
+        .and_then(|images| images.iter().rev().map(|i| text_at(i, &["#text"])).find(|u| !u.is_empty()))
+        .filter(|url| !url.contains(LASTFM_PLACEHOLDER_IMAGE))
+        .unwrap_or("");
+    let info = MusicTrackInfo {
+        title: text_at(track, &["name"]).to_owned(),
+        artist: text_at(track, &["artist", "#text"]).to_owned(),
+        album: text_at(track, &["album", "#text"]).to_owned(),
+        track_url: some_url(text_at(track, &["url"])),
+        album_art_url: some_url(art),
+        service_name: Some("Last.fm".to_owned()),
+        ..MusicTrackInfo::default()
+    };
+    Some((info, now_playing))
+}
+
+/// Track of a ListenBrainz `playing-now` reply (empty while nothing plays).
+pub fn parse_listenbrainz_track(reply: &Value) -> Option<MusicTrackInfo> {
+    let listen = reply.get("payload")?.get("listens")?.as_array()?.first()?;
+    let meta = listen.get("track_metadata")?;
+    let mbid = |key: &str| {
+        let mapped = text_at(meta, &["mbid_mapping", key]);
+        if mapped.is_empty() {
+            text_at(meta, &["additional_info", key])
+        } else {
+            mapped
+        }
+    };
+    let recording = mbid("recording_mbid");
+    let release = mbid("release_mbid");
+    let cover = text_at(meta, &["mbid_mapping", "caa_release_mbid"]);
+    let cover = if cover.is_empty() { release } else { cover };
+    Some(MusicTrackInfo {
+        title: text_at(meta, &["track_name"]).to_owned(),
+        artist: text_at(meta, &["artist_name"]).to_owned(),
+        album: text_at(meta, &["release_name"]).to_owned(),
+        track_url: some_url(text_at(meta, &["additional_info", "origin_url"])).or_else(|| {
+            (!recording.is_empty()).then(|| format!("https://musicbrainz.org/recording/{recording}"))
+        }),
+        album_art_url: (!cover.is_empty())
+            .then(|| format!("https://coverartarchive.org/release/{cover}/front-250")),
+        service_name: Some("ListenBrainz".to_owned()),
+        ..MusicTrackInfo::default()
+    })
+}
+
+/// The activity for a polled track, built from the plugin's own settings.
+pub fn music_activity_for(
+    cfg: &MusicRpcSnapshot,
+    track: &MusicTrackInfo,
+    now_playing: bool,
+) -> Option<Value> {
+    if cfg.hide_when_paused && !now_playing {
+        return None;
+    }
+    let settings = cfg.settings.as_deref()?;
+    let (spotify, other) = crate::plugin_bus::outgoing_activity_flags();
+    crate::plugins::permissions_rpc_dev::music_activity(track, spotify, other, settings)
+}
+
 #[cfg(not(test))]
 pub(super) fn poll_music_now_playing(cfg: &MusicRpcSnapshot) -> Option<Value> {
     let agent = crate::gpui::hardened_http_agent_with_timeout(Duration::from_secs(6));
 
-    let (title, artist, album) = match cfg.backend.as_str() {
+    let (track, now_playing) = match cfg.backend.as_str() {
         "lastfm" => {
             if cfg.api_key.trim().is_empty() {
                 return None;
@@ -33,100 +126,18 @@ pub(super) fn poll_music_now_playing(cfg: &MusicRpcSnapshot) -> Option<Value> {
                 percent_encode(&cfg.username),
                 percent_encode(&cfg.api_key),
             );
-            let val = fetch_json_bounded(&agent, &url)?;
-            let track = val
-                .get("recenttracks")
-                .and_then(|r| r.get("track"))
-                .and_then(|t| t.as_array().and_then(|a| a.first()).or(Some(t)))?;
-            let now_playing = track
-                .get("@attr")
-                .and_then(|a| a.get("nowplaying"))
-                .and_then(Value::as_str)
-                == Some("true");
-            if cfg.hide_when_paused && !now_playing {
-                return None;
-            }
-            let title = track.get("name").and_then(Value::as_str)?.trim().to_owned();
-            let artist = track
-                .get("artist")
-                .and_then(|a| a.get("#text").or(Some(a)))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_owned();
-            let album = track
-                .get("album")
-                .and_then(|a| a.get("#text").or(Some(a)))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_owned();
-            (title, artist, album)
+            parse_lastfm_track(&fetch_json_bounded(&agent, &url)?)?
         }
         _ => {
-            let base = if cfg.backend == "listenbrainz-compatible"
-                && is_safe_music_api_url(&cfg.custom_endpoint)
-            {
-                cfg.custom_endpoint.trim_end_matches('/').to_owned()
-            } else {
-                "https://api.listenbrainz.org".to_owned()
-            };
+            let base = listenbrainz_api_base(cfg)?;
             let url = format!(
                 "{base}/1/user/{}/playing-now",
                 percent_encode(&cfg.username)
             );
-            let val = fetch_json_bounded(&agent, &url)?;
-            let meta = val
-                .get("payload")
-                .and_then(|p| p.get("listens"))
-                .and_then(Value::as_array)
-                .and_then(|a| a.first())
-                .and_then(|l| l.get("track_metadata"))?;
-            let title = meta
-                .get("track_name")
-                .and_then(Value::as_str)?
-                .trim()
-                .to_owned();
-            let artist = meta
-                .get("artist_name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_owned();
-            let album = meta
-                .get("release_name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_owned();
-            (title, artist, album)
+            (parse_listenbrainz_track(&fetch_json_bounded(&agent, &url)?)?, true)
         }
     };
-
-    if title.is_empty() {
-        return None;
-    }
-
-    let name = match cfg.name_format.as_str() {
-        "artist-first" if !artist.is_empty() => format!("{artist} - {title}"),
-        "song-first" if !artist.is_empty() => format!("{title} - {artist}"),
-        "artist" if !artist.is_empty() => artist.clone(),
-        "song" => title.clone(),
-        _ if !cfg.app_name.trim().is_empty() => cfg.app_name.trim().to_owned(),
-        _ => "Music".to_owned(),
-    };
-    let act_type: u64 = if cfg.use_listening_status { 2 } else { 0 };
-    let mut act = serde_json::Map::new();
-    act.insert("name".to_owned(), Value::String(name));
-    act.insert("type".to_owned(), Value::from(act_type));
-    act.insert("details".to_owned(), Value::String(title));
-    if !artist.is_empty() {
-        act.insert("state".to_owned(), Value::String(format!("by {artist}")));
-    }
-    if !album.is_empty() {
-        act.insert("assets".to_owned(), json!({ "large_text": album }));
-    }
-    Some(Value::Object(act))
+    music_activity_for(cfg, &track, now_playing)
 }
 
 #[cfg(not(test))]

@@ -75,19 +75,16 @@ pub use self::api_notices_badges::{
 };
 #[allow(unused_imports)]
 pub use self::core_privacy_css::{
-    NoTrackSnapshot, is_fix_discord_css_active, no_track_snapshot,
-    should_block_telemetry_endpoint, should_block_track_event,
+    NoTrackSnapshot, analytics_switch_on, is_fix_discord_css_active, no_track_snapshot,
+    set_analytics_switch, should_block_telemetry_endpoint, should_block_track_event,
 };
 #[allow(unused_imports)]
-pub use self::core_settings::{
-    SettingsLocation, SettingsStateSnapshot, access_gate_status, format_version_copy_info,
-    is_access_gate_active, settings_state,
-};
+pub use self::core_settings::{access_gate_status, is_access_gate_active};
 #[allow(unused_imports)]
 pub use self::core_support::{
     ExtractedComponent, SupportDiagnosticsSnapshot, format_support_debug_report,
     get_extracted_component, list_extracted_components, redact_local_paths,
-    register_extracted_component, support_diagnostics_snapshot,
+    register_extracted_component, support_debug_report, support_diagnostics_snapshot,
 };
 
 pub fn plugins() -> Vec<Box<dyn NativePlugin>> {

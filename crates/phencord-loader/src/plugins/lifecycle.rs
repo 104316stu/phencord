@@ -6,12 +6,13 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 
 use phencord_common::PhencordConfig;
 
-use super::api::{HookCaps, PluginContext};
+use super::api::{HookCaps, PluginContext, PluginSpec};
 use super::fakenitro;
 use super::registry::{
     canonical_plugin_id, collect_active_indices, compute_desired_active, expand_dependencies,
     is_enabled, FAKENITRO_SPEC, REGISTRY,
 };
+use super::support::plugin_support;
 
 pub(super) struct ManagerState {
     boot_initialized: bool,
@@ -211,11 +212,13 @@ pub fn apply_config(cfg: &PhencordConfig) {
         let p = &REGISTRY.plugins[idx];
         let ctx = PluginContext::new(p.spec(), cfg);
         p.on_disable(&ctx);
+        super::dispatch::note_disabled(p.spec().id);
     }
     for idx in &to_enable {
         let p = &REGISTRY.plugins[*idx];
         let ctx = PluginContext::new(p.spec(), cfg);
         p.on_enable(&ctx);
+        super::dispatch::note_enabled_at_runtime(p.spec());
     }
     for idx in to_refresh {
         let p = &REGISTRY.plugins[idx];
@@ -251,9 +254,22 @@ pub fn apply_config(cfg: &PhencordConfig) {
     }
 }
 
+/// A restart changes nothing for a plugin that cannot work, so such a plugin never asks for one.
+pub(super) fn restart_applies(spec: &PluginSpec) -> bool {
+    spec.requires_restart
+        && !spec.required
+        && !spec.hidden
+        && plugin_support(spec.id).is_working()
+}
+
 /// Returns `true` if `FakeNitro` or any `requires_restart` native plugin's enabled state differs
 /// from its boot-time state (drives the amber `Restart required!` banner in Plugins UI).
 pub fn needs_restart(cfg: &PhencordConfig) -> bool {
+    if super::dispatch::waiting_for_ready()
+        && crate::plugin_bus::attached_caps().contains(HookCaps::GATEWAY)
+    {
+        return true;
+    }
     if cfg.fake_nitro.enabled != fakenitro::was_hooked_at_boot() {
         return true;
     }
@@ -265,7 +281,7 @@ pub fn needs_restart(cfg: &PhencordConfig) -> bool {
     }
     for p in &REGISTRY.plugins {
         let spec = p.spec();
-        if spec.requires_restart && !spec.required && !spec.hidden {
+        if restart_applies(spec) {
             let want = is_enabled(cfg, spec);
             let was = st.boot_enabled.contains(spec.id);
             if want != was {
@@ -283,5 +299,6 @@ pub fn reset_for_tests() {
     }
     ACTIVE_CAPS_MASK.store(0, Ordering::Release);
     super::api::clear_current_user_id_for_tests();
+    super::dispatch::reset_gateway_state_for_tests();
     phencord_themes::ThemeEngine::global().clear_plugin_overrides();
 }

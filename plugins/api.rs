@@ -20,15 +20,16 @@ pub use context::{NativePlugin, PluginContext};
 pub use helpers::{
     deterministic_irc_color, filter_url_query_params, hsl_to_color, mutate_json_content,
     parse_hex_color, parse_id_list, rewrite_urls_in_text, snowflake_timestamp_ms,
-    transform_outside_code,
+    transform_outside_code, transform_segments,
 };
 #[cfg(test)]
 #[allow(unused_imports)]
-pub use types::{clear_current_user_id_for_tests, THEME_TEST_LOCK};
+pub use types::{clear_current_user_id_for_tests, set_current_user_id, THEME_TEST_LOCK};
 #[allow(unused_imports)]
 pub use types::{
-    current_user_id, set_current_user_id, HookCaps, PluginSpec, SelectChoice, SettingDef,
-    SettingKind, ALL_PLUGIN_TAGS,
+    current_user_id, is_foreign_user, is_own_account, set_current_user_id_if_unknown,
+    with_dispatch_user_id, HookCaps, PluginSpec, SelectChoice, SettingDef, SettingKind,
+    ALL_PLUGIN_TAGS,
 };
 #[allow(unused_imports)]
 pub use crate::ui_tap::{TextContext, UiNode, UiText};

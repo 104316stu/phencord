@@ -58,8 +58,7 @@ unsafe extern "C" fn switch_callback(
             }
             Action::ToggleBlockAnalytics => {
                 mutate_config_and_reload(|cfg| {
-                    cfg.plugins.insert("no-telemetry".to_owned(), on);
-                    cfg.plugins.insert("_core/noTrack".to_owned(), on);
+                    crate::plugins::core_api::set_analytics_switch(cfg, on);
                 });
             }
             Action::ToggleSafeMode => {

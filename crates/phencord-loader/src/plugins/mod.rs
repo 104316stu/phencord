@@ -76,6 +76,9 @@ mod support;
 mod ui_dispatch;
 #[cfg(test)]
 #[forbid(unsafe_code)]
+mod tests_accounts;
+#[cfg(test)]
+#[forbid(unsafe_code)]
 mod tests_inventory;
 #[cfg(test)]
 #[forbid(unsafe_code)]
@@ -84,9 +87,10 @@ mod tests_lifecycle;
 #[forbid(unsafe_code)]
 mod tests_pipeline;
 
+#[allow(unused_imports)]
 pub use dispatch::{
-    dispatch_edit_message, dispatch_gateway_event, dispatch_incoming_message,
-    dispatch_outgoing_message,
+    dispatch_edit_message, dispatch_gateway_event, dispatch_gateway_event_from,
+    dispatch_incoming_message, dispatch_outgoing_message, note_ready_account, signed_in_accounts,
 };
 #[cfg(test)]
 pub use lifecycle::reset_for_tests;

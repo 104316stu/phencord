@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, PoisonError};
 
 use phencord_themes::Color;
 
@@ -9,53 +9,84 @@ use crate::plugins::api::{
 };
 
 use super::color_helpers::{
-    DEFAULT_CLIENT_THEME_HEX, rgb_to_hsl, safe_parse_hex_color, sanitize_css_attr, shift_surface,
+    DEFAULT_CLIENT_THEME_HEX, blend_colors, readable_on, rgb_to_hsl, safe_parse_hex_color,
+    shift_surface, wants_dark_text,
 };
 
 // ---------------------------------------------------------------------------
 // 1. BlurNSFW (`blurNsfw`)
 // ---------------------------------------------------------------------------
 
-const BLUR_NSFW_SETTINGS: &[SettingDef] = &[
-    SettingDef {
-        key: "blurAmount",
-        label: "Blur Amount",
-        description: "Blur Amount (in pixels)",
-        kind: SettingKind::Number {
-            default: 10.0,
-            min: 0.0,
-            max: 100.0,
-            step: 1.0,
-            unit: "px",
-        },
-        requires_restart: false,
+const BLUR_NSFW_SETTINGS: &[SettingDef] = &[SettingDef {
+    key: "ignoredChannels",
+    label: "Ignored Channels",
+    description: "List of channel IDs to not hide attachments in, separated by a space or comma",
+    kind: SettingKind::String {
+        default: "",
+        placeholder: "123456789012345678, ...",
     },
-    SettingDef {
-        key: "ignoredChannels",
-        label: "Ignored Channels",
-        description: "List of channel IDs to not blur attachments in, separated by a space or comma",
-        kind: SettingKind::String {
-            default: "",
-            placeholder: "123456789012345678, ...",
-        },
-        requires_restart: false,
-    },
-];
+    requires_restart: false,
+}];
 
+// Phoenix draws no CSS blur and messages do not say whether their channel is NSFW. The plugin learns
+// NSFW channels from READY / GUILD_CREATE / CHANNEL_CREATE and marks attachments there as spoilers, which
+// Discord covers until clicked. CHANNEL_UPDATE is not forwarded, so a later NSFW switch is seen after a restart.
 const BLUR_NSFW_SPEC: PluginSpec = PluginSpec {
     id: "blurNsfw",
     name: "BlurNSFW",
-    description: "Blur attachments in NSFW channels until hovered",
+    description: "Hide attachments in NSFW channels behind a spoiler until clicked",
     authors: &["aerosstube"],
     tags: &["Privacy", "Appearance"],
     required: false,
     hidden: false,
-    requires_restart: false,
+    requires_restart: true,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::DYNAMIC_THEME.union(HookCaps::INCOMING_MESSAGE),
+    capabilities: HookCaps::DYNAMIC_THEME
+        .union(HookCaps::INCOMING_MESSAGE)
+        .union(HookCaps::GATEWAY),
     settings: BLUR_NSFW_SETTINGS,
 };
+
+static NSFW_CHANNELS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn json_id(v: Option<&serde_json::Value>) -> Option<String> {
+    let v = v?;
+    v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string()))
+}
+
+/// Records the NSFW state of every channel in `channels`; threads follow their parent channel.
+fn note_channels(set: &mut BTreeSet<String>, channels: Option<&serde_json::Value>) {
+    for ch in channels.and_then(|c| c.as_array()).into_iter().flatten() {
+        let Some(id) = json_id(ch.get("id")) else {
+            continue;
+        };
+        let parent_nsfw = json_id(ch.get("parent_id")).is_some_and(|p| set.contains(&p))
+            && ch.get("thread_metadata").is_some();
+        if ch.get("nsfw").and_then(|v| v.as_bool()) == Some(true) || parent_nsfw {
+            set.insert(id);
+        } else if ch.get("nsfw").is_some() {
+            set.remove(&id);
+        }
+    }
+}
+
+fn note_guild(set: &mut BTreeSet<String>, guild: &serde_json::Value) {
+    note_channels(set, guild.get("channels"));
+    let partial = guild.get("partial_updates");
+    note_channels(set, partial.and_then(|p| p.get("channels")));
+    note_channels(set, guild.get("threads"));
+    for id in partial
+        .and_then(|p| p.get("deleted_channel_ids"))
+        .and_then(|d| d.as_array())
+        .into_iter()
+        .flatten()
+    {
+        if let Some(id) = json_id(Some(id)) {
+            set.remove(&id);
+        }
+    }
+}
 
 pub(super) struct BlurNsfwPlugin;
 
@@ -88,92 +119,47 @@ impl NativePlugin for BlurNsfwPlugin {
         &BLUR_NSFW_SPEC
     }
 
-    fn dynamic_css(&self, ctx: &PluginContext<'_>) -> Option<String> {
-        let blur_px = ctx.f64("blurAmount").clamp(0.0, 100.0);
-        let ignored = parse_id_list(ctx.str("ignoredChannels"));
-
-        let mut css = format!(
-            ":root {{\n\
-             \x20   --vc-blur-nsfw-amount: {blur_px:.1}px;\n\
-             \x20   --spoiler-hidden-background: #1a1b1e;\n\
-             }}\n\
-             .vc-nsfw-img img,\n\
-             .vc-nsfw-img video,\n\
-             [data-nsfw=\"true\"] [class*=\"imageWrapper\"] img,\n\
-             [data-nsfw=\"true\"] [class*=\"imageWrapper\"] video,\n\
-             [data-nsfw=\"true\"] [class*=\"embedMedia\"] img,\n\
-             [data-nsfw=\"true\"] [class*=\"embedMedia\"] video {{\n\
-             \x20   filter: blur({blur_px:.1}px);\n\
-             \x20   transition: filter 0.15s ease-out;\n\
-             }}\n\
-             .vc-nsfw-img:hover img,\n\
-             .vc-nsfw-img:hover video,\n\
-             [data-nsfw=\"true\"] [class*=\"imageWrapper\"]:hover img,\n\
-             [data-nsfw=\"true\"] [class*=\"imageWrapper\"]:hover video,\n\
-             [data-nsfw=\"true\"] [class*=\"embedMedia\"]:hover img,\n\
-             [data-nsfw=\"true\"] [class*=\"embedMedia\"]:hover video {{\n\
-             \x20   filter: blur(0px);\n\
-             }}\n"
-        );
-
-        for ch in ignored {
-            let safe_ch = sanitize_css_attr(ch);
-            if safe_ch.is_empty() {
-                continue;
-            }
-            let _ = writeln!(
-                css,
-                "[data-channel-id=\"{safe_ch}\"] .vc-nsfw-img img,\n\
-                 [data-channel-id=\"{safe_ch}\"] .vc-nsfw-img video,\n\
-                 [data-channel-id=\"{safe_ch}\"] [class*=\"imageWrapper\"] img,\n\
-                 [data-channel-id=\"{safe_ch}\"] [class*=\"imageWrapper\"] video {{\n\
-                 \x20   filter: none !important;\n\
-                 }}"
-            );
-        }
-
-        Some(css)
+    fn on_disable(&self, ctx: &PluginContext<'_>) {
+        NSFW_CHANNELS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        ctx.clear_css();
+        ctx.clear_semantic_tokens();
     }
 
-    fn semantic_overrides(&self, ctx: &PluginContext<'_>) -> BTreeMap<String, Color> {
-        let mut tokens = BTreeMap::new();
-        let blur_px = ctx.f64("blurAmount").clamp(0.0, 100.0);
-        if blur_px > 0.0 {
-            let alpha = ((blur_px / 100.0) * 90.0 + 150.0).round().clamp(150.0, 240.0) as u8;
-            tokens.insert(
-                "spoiler-hidden-background".to_owned(),
-                Color::rgba(0x1a, 0x1b, 0x1e, alpha),
-            );
+    fn on_gateway_event(&self, event: &str, data: &serde_json::Value, _ctx: &PluginContext<'_>) {
+        let mut set = NSFW_CHANNELS.lock().unwrap_or_else(PoisonError::into_inner);
+        match event {
+            "READY" => {
+                set.clear();
+                for guild in data.get("guilds").and_then(|g| g.as_array()).into_iter().flatten() {
+                    note_guild(&mut set, guild);
+                }
+            }
+            "GUILD_CREATE" => note_guild(&mut set, data),
+            "CHANNEL_CREATE" => note_channels(&mut set, Some(&serde_json::json!([data]))),
+            "CHANNEL_DELETE" => {
+                if let Some(id) = json_id(data.get("id")) {
+                    set.remove(&id);
+                }
+            }
+            _ => {}
         }
-        tokens
     }
 
     fn on_incoming_message(&self, msg: &mut serde_json::Value, ctx: &PluginContext<'_>) -> bool {
-        let blur_px = ctx.f64("blurAmount").clamp(0.0, 100.0);
-        if blur_px <= 0.0 {
+        let Some(channel_id) = json_id(msg.get("channel_id")) else {
+            return false;
+        };
+        let is_nsfw = NSFW_CHANNELS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&channel_id);
+        // Own attachments keep their names: nothing a plugin added may reach an edit of them.
+        if !is_nsfw
+            || parse_id_list(ctx.str("ignoredChannels")).contains(&channel_id.as_str())
+            || !is_foreign_author(msg)
+        {
             return false;
         }
-
-        let is_nsfw = msg
-            .get("nsfw")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-            || msg
-                .get("channel")
-                .and_then(|c| c.get("nsfw"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-        if !is_nsfw {
-            return false;
-        }
-
-        if let Some(channel_id) = msg.get("channel_id").and_then(|v| v.as_str()) {
-            let ignored = parse_id_list(ctx.str("ignoredChannels"));
-            if ignored.contains(&channel_id) {
-                return false;
-            }
-        }
-
         let mut modified = false;
         if let Some(attachments) = msg.get_mut("attachments").and_then(|v| v.as_array_mut()) {
             for att in attachments {
@@ -183,36 +169,26 @@ impl NativePlugin for BlurNsfwPlugin {
                 if !is_media_attachment(obj) {
                     continue;
                 }
-                obj.insert("phencord_blur_nsfw".to_owned(), serde_json::Value::Bool(true));
-                obj.insert("phencord_blur_px".to_owned(), serde_json::json!(blur_px));
                 if let Some(name) = obj.get("filename").and_then(|v| v.as_str()) {
                     if !name.starts_with("SPOILER_") {
                         obj.insert(
                             "filename".to_owned(),
                             serde_json::Value::String(format!("SPOILER_{name}")),
                         );
+                        modified = true;
                     }
-                }
-                modified = true;
-            }
-        }
-        if let Some(embeds) = msg.get_mut("embeds").and_then(|v| v.as_array_mut()) {
-            for embed in embeds {
-                let Some(obj) = embed.as_object_mut() else {
-                    continue;
-                };
-                let has_media = obj.contains_key("image")
-                    || obj.contains_key("video")
-                    || obj.contains_key("thumbnail");
-                if has_media {
-                    obj.insert("phencord_blur_nsfw".to_owned(), serde_json::Value::Bool(true));
-                    obj.insert("phencord_blur_px".to_owned(), serde_json::json!(blur_px));
-                    modified = true;
                 }
             }
         }
         modified
     }
+}
+
+/// `true` only when the author is known and is none of the signed-in accounts (known from READY).
+fn is_foreign_author(msg: &serde_json::Value) -> bool {
+    json_id(msg.get("author").and_then(|a| a.get("id")))
+        .and_then(|a| a.parse::<u64>().ok())
+        .is_some_and(crate::plugins::api::is_foreign_user)
 }
 
 // ---------------------------------------------------------------------------
@@ -263,7 +239,7 @@ pub fn build_client_theme_palette(hex: &str) -> BTreeMap<String, Color> {
         .with_alpha(255);
 
     let (h, s, l) = rgb_to_hsl(base);
-    let is_light = l > 55.0;
+    let is_light = wants_dark_text(base);
     let dir = if is_light { -1.0 } else { 1.0 };
 
     // Core canvas hierarchy derived via luminance offsets around the user's base color.
@@ -282,22 +258,30 @@ pub fn build_client_theme_palette(hex: &str) -> BTreeMap<String, Color> {
     let brand_light = if is_light { 44.0 } else { 56.0 };
     let brand = hsl_to_color(h, brand_sat, brand_light);
 
+    let border_muted = shift_surface(h, s, l, 6.0 * dir, 0.85);
     let border_subtle = shift_surface(h, s, l, 8.0 * dir, 0.85);
     let border_normal = shift_surface(h, s, l, 13.0 * dir, 0.90);
 
-    let (text_strong, text_default, text_muted) = if is_light {
+    // Text and icons sit on the base, on raised surfaces and on selected rows: readable on all.
+    let text_bgs = [base_low, base_lower, surface_higher, mod_normal];
+    let text =
+        |sat: f64, light: f64, ratio: f64| readable_on(&text_bgs, is_light, h, sat, light, ratio);
+    let (text_strong, text_default, interactive, text_muted) = if is_light {
         (
-            hsl_to_color(h, (s * 0.30).min(20.0), 10.0),
-            hsl_to_color(h, (s * 0.28).min(22.0), 20.0),
-            hsl_to_color(h, (s * 0.25).min(24.0), 42.0),
+            text((s * 0.30).min(20.0), 10.0, 7.0),
+            text((s * 0.28).min(22.0), 20.0, 7.0),
+            text((s * 0.26).min(23.0), 31.0, 4.5),
+            text((s * 0.25).min(24.0), 42.0, 4.5),
         )
     } else {
         (
-            hsl_to_color(h, (s * 0.25).min(18.0), 96.0),
-            hsl_to_color(h, (s * 0.25).min(20.0), 86.0),
-            hsl_to_color(h, (s * 0.30).min(22.0), 63.0),
+            text((s * 0.25).min(18.0), 96.0, 7.0),
+            text((s * 0.25).min(20.0), 86.0, 7.0),
+            text((s * 0.28).min(21.0), 75.0, 4.5),
+            text((s * 0.30).min(22.0), 63.0, 4.5),
         )
     };
+    let text_link = text(90.0, if is_light { 40.0 } else { 62.0 }, 4.5);
 
     let mut tokens = BTreeMap::new();
     // Primary Phoenix SemanticColors surface tokens
@@ -339,6 +323,34 @@ pub fn build_client_theme_palette(hex: &str) -> BTreeMap<String, Color> {
     tokens.insert("header-secondary".to_owned(), text_default);
     tokens.insert("text-muted".to_owned(), text_muted);
     tokens.insert("text-subtle".to_owned(), text_muted);
+    tokens.insert("text-link".to_owned(), text_link);
+    tokens.insert("input-text-default".to_owned(), text_default);
+
+    // Icons, inputs and the channel list, which otherwise keep Discord's theme colours. The
+    // interactive-text-default token stays Discord's: it also colours the icons of the message
+    // box, whose background follows Discord's theme and no token.
+    for (name, color) in [
+        ("icon-strong", text_strong),
+        ("icon-default", interactive),
+        ("icon-muted", text_muted),
+        ("icon-subtle", text_muted),
+        ("interactive-text-hover", text_default),
+        ("interactive-text-active", text_strong),
+        ("interactive-icon-default", interactive),
+        ("interactive-icon-hover", text_default),
+        ("interactive-icon-active", text_strong),
+        ("interactive-muted", blend_colors(text_muted, base_low, 0.5)),
+        ("input-background-default", surface_high),
+        ("input-border-default", border_subtle),
+        ("input-placeholder-text-default", text_muted),
+        ("channel-icon", text_muted),
+        ("channels-default", text_muted),
+        ("border-muted", border_muted),
+        ("app-frame-background", base_lowest),
+        ("app-frame-border", border_subtle),
+    ] {
+        tokens.insert(name.to_owned(), color);
+    }
     tokens
 }
 

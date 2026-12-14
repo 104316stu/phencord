@@ -26,8 +26,6 @@ use self::user_colors::{IrcColorsPlugin, RoleColorEverywherePlugin};
 #[allow(unused_imports)]
 pub use self::blur_and_client::build_client_theme_palette;
 #[allow(unused_imports)]
-pub use self::code_and_folders::clean_codeblock_gaps;
-#[allow(unused_imports)]
 pub use self::color_helpers::{blend_colors, rgb_to_hsl, safe_parse_hex_color};
 #[allow(unused_imports)]
 pub use self::profile_and_status::{

@@ -158,7 +158,7 @@ unsafe fn read_clipboard() -> Option<String> {
     unsafe { nsstring_to_rust(ns) }
 }
 
-unsafe fn write_clipboard(text: &str) {
+pub(super) unsafe fn write_clipboard(text: &str) {
     let cls = unsafe { objc_getClass(c"NSPasteboard".as_ptr()) };
     if cls.is_null() {
         return;

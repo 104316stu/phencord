@@ -229,7 +229,7 @@ unsafe fn read_clipboard(hwnd: *mut c_void) -> Option<String> {
     }
 }
 
-unsafe fn write_clipboard(hwnd: *mut c_void, text: &str) {
+pub(super) unsafe fn write_clipboard(hwnd: *mut c_void, text: &str) {
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     let bytes = wide.len().saturating_mul(2);
     // SAFETY: Copies NUL-terminated UTF-16 into `GMEM_MOVEABLE` buffer and transfers ownership to clipboard on success.

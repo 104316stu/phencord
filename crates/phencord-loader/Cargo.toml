@@ -21,3 +21,6 @@ phencord-updater.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+winreg = "0.56"

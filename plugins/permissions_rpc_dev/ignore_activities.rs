@@ -33,7 +33,7 @@ const IGNORE_ACTIVITIES_SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "importCustomRPC",
         label: "Import Custom RPC",
-        description: "",
+        description: "Treat the CustomRPC application ID as if it were in Ids List",
         kind: SettingKind::Bool { default: false },
         requires_restart: false,
     },
@@ -50,10 +50,10 @@ const IGNORE_ACTIVITIES_SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "idsList",
         label: "Ids List",
-        description: "",
+        description: "Application IDs or names, separated by commas. Whitelist: only these are shown. Blacklist: these are hidden",
         kind: SettingKind::String {
             default: "",
-            placeholder: "Comma-separated application IDs",
+            placeholder: "Comma-separated application IDs or names",
         },
         requires_restart: false,
     },
@@ -95,7 +95,7 @@ const IGNORE_ACTIVITIES_SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "ignoredActivities",
         label: "Ignored Activities",
-        description: "",
+        description: "Application IDs or names that are always hidden",
         kind: SettingKind::String {
             default: "[]",
             placeholder: "JSON array of ignored activity IDs or names",
@@ -107,7 +107,7 @@ const IGNORE_ACTIVITIES_SETTINGS: &[SettingDef] = &[
 const IGNORE_ACTIVITIES_SPEC: PluginSpec = PluginSpec {
     id: "ignoreActivities",
     name: "IgnoreActivities",
-    description: "Ignore activities from showing up on your status ONLY. You can configure which ones are specifically ignored from the Registered Games and Activities tabs, or use the general settings below",
+    description: "Hides activities from your status for other people (you still see them yourself). Hide whole activity types, or pick activities by application ID or name with the lists below",
     authors: &["aerosstube"],
     tags: &["Activity", "Privacy", "Customisation"],
     required: false,
@@ -122,6 +122,7 @@ const IGNORE_ACTIVITIES_SPEC: PluginSpec = PluginSpec {
 #[derive(Clone, Default)]
 struct IgnoreActivitiesRuntime {
     enabled: bool,
+    import_custom_rpc: bool,
     ignore_playing: bool,
     ignore_streaming: bool,
     ignore_listening: bool,
@@ -137,7 +138,7 @@ static IGNORE_ACTIVITIES_RUNTIME: LazyLock<RwLock<IgnoreActivitiesRuntime>> =
 
 /// Evaluates `GameActivityToggle` + `IgnoreActivities` for an outbound Gateway `PresenceUpdate`
 /// activity (`kind`: `0=Playing, 1=Streaming, 2=Listening, 3=Watching, 4=Custom, 5=Competing`).
-pub fn should_filter_outbound_activity(kind: u8, name: &str) -> bool {
+pub fn should_filter_outbound_activity(kind: u8, name: &str, app_id: Option<u64>) -> bool {
     if GAME_ACTIVITY_TOGGLE_ENABLED.load(Ordering::Acquire) {
         let st = game_activity_state();
         if kind == 0 && !st.show_current_game {
@@ -171,26 +172,33 @@ pub fn should_filter_outbound_activity(kind: u8, name: &str) -> bool {
         return false;
     }
     let lower = name.trim().to_ascii_lowercase();
-    if !lower.is_empty() && rt.ignored_set.contains(&lower) {
+    let id = app_id.map(|id| id.to_string());
+    let listed_in = |set: &HashSet<String>| {
+        (!lower.is_empty() && set.contains(&lower)) || id.as_ref().is_some_and(|id| set.contains(id))
+    };
+    if listed_in(&rt.ignored_set) {
         return true;
     }
-    if !rt.ids_list.is_empty() {
-        let in_list = !lower.is_empty() && rt.ids_list.contains(&lower);
-        if rt.blacklist_mode {
-            return in_list;
-        }
-        // Whitelist mode: when `idsList` contains numeric application IDs, we only have `name`
-        // here (no `application_id`), so never silently block every app whose name is non-numeric.
-        let has_numeric_ids = rt
-            .ids_list
-            .iter()
-            .any(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
-        if has_numeric_ids {
-            return false;
-        }
-        return !in_list;
+    let imported = rt.import_custom_rpc
+        && app_id.is_some()
+        && app_id == crate::rpc_ipc::own_rpc_app_ids().0;
+    if rt.ids_list.is_empty() && !imported {
+        return false;
     }
-    false
+    let in_list = imported || listed_in(&rt.ids_list);
+    if rt.blacklist_mode {
+        in_list
+    } else {
+        !in_list
+    }
+}
+
+/// Splits a list of application IDs or names (names may contain spaces).
+fn parse_name_list(raw: &str) -> HashSet<String> {
+    raw.split([',', ';', '\n'])
+        .map(|entry| entry.trim().to_ascii_lowercase())
+        .filter(|entry| !entry.is_empty())
+        .collect()
 }
 
 fn parse_ignored_activities_set(ctx: &PluginContext<'_>) -> HashSet<String> {
@@ -217,9 +225,7 @@ fn parse_ignored_activities_set(ctx: &PluginContext<'_>) -> HashSet<String> {
             collect_ignored_entry(&item, &mut set);
         }
     } else {
-        for entry in parse_id_list(raw_str) {
-            set.insert(entry.to_ascii_lowercase());
-        }
+        set.extend(parse_name_list(raw_str));
     }
     set
 }
@@ -314,6 +320,7 @@ impl NativePlugin for IgnoreActivitiesPlugin {
         if let Ok(mut rt) = IGNORE_ACTIVITIES_RUNTIME.write() {
             *rt = IgnoreActivitiesRuntime {
                 enabled: true,
+                import_custom_rpc: ctx.bool("importCustomRPC"),
                 ignore_playing: ctx.bool("ignorePlaying"),
                 ignore_streaming: ctx.bool("ignoreStreaming"),
                 ignore_listening: ctx.bool("ignoreListening"),
@@ -321,16 +328,14 @@ impl NativePlugin for IgnoreActivitiesPlugin {
                 ignore_competing: ctx.bool("ignoreCompeting"),
                 blacklist_mode: mode.trim() == "1",
                 ignored_set: parse_ignored_activities_set(ctx),
-                ids_list: parse_id_list(ctx.str("idsList"))
-                    .into_iter()
-                    .map(|s| s.to_ascii_lowercase())
-                    .collect(),
+                ids_list: parse_name_list(ctx.str("idsList")),
             };
         }
         ctx.save_store(&json!({
             "listMode": mode,
             "importCustomRPC": ctx.bool("importCustomRPC"),
         }));
+        crate::plugin_bus::request_presence_publish();
     }
 
     fn on_settings_changed(&self, ctx: &PluginContext<'_>) {
@@ -341,5 +346,6 @@ impl NativePlugin for IgnoreActivitiesPlugin {
         if let Ok(mut rt) = IGNORE_ACTIVITIES_RUNTIME.write() {
             *rt = IgnoreActivitiesRuntime::default();
         }
+        crate::plugin_bus::request_presence_publish();
     }
 }

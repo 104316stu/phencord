@@ -61,6 +61,26 @@ pub fn attached_hwnd() -> *mut std::ffi::c_void {
     windows::attached_hwnd()
 }
 
+/// Puts `text` on the system clipboard for a button in Phencord's Settings. `false` where
+/// Phencord has no clipboard access (Linux).
+pub fn copy_text(text: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    // SAFETY: `write_clipboard` checks every Objective-C object it gets before using it.
+    unsafe {
+        macos::write_clipboard(text)
+    };
+    #[cfg(all(target_os = "windows", not(test)))]
+    // SAFETY: `write_clipboard` opens the clipboard for Discord's window and checks every call.
+    unsafe {
+        windows::write_clipboard(windows::attached_hwnd(), text)
+    };
+    let _ = text;
+    cfg!(any(
+        target_os = "macos",
+        all(target_os = "windows", not(test))
+    ))
+}
+
 /// Safely dispatches a Settings UI repaint onto the app main thread from any worker thread.
 pub fn schedule_ui_refresh() {
     #[cfg(target_os = "macos")]

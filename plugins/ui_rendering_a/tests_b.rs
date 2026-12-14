@@ -324,3 +324,55 @@ fn always_animate_preserves_attachments_and_hmac_signed_urls() {
     assert!(!aa.on_incoming_message(&mut msg, &ctx));
     assert_eq!(msg["attachments"][0]["url"].as_str(), Some(signed_att));
 }
+
+#[test]
+fn member_count_takes_voice_from_supplemental_and_online_from_member_list() {
+    let _guard = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let plugin = MemberCountPlugin;
+    let cfg = PhencordConfig::default();
+    let ctx = PluginContext::new(plugin.spec(), &cfg);
+    plugin.on_disable(&ctx);
+    let row = || {
+        live_member_counts_snapshot(true)
+            .into_iter()
+            .find(|(name, _)| name == "Lab")
+            .map(|(_, summary)| summary)
+            .expect("guild row")
+    };
+
+    plugin.on_gateway_event(
+        "READY",
+        &json!({ "guilds": [{ "id": "1", "properties": { "name": "Lab" }, "member_count": 100 }] }),
+        &ctx,
+    );
+    plugin.on_gateway_event(
+        "READY_SUPPLEMENTAL",
+        &json!({ "guilds": [{ "id": "1", "voice_states": [
+            { "user_id": "7", "channel_id": "11" },
+            { "user_id": "8", "channel_id": "11" }
+        ] }] }),
+        &ctx,
+    );
+    assert_eq!(row(), "0 Online \u{2022} 100 Members \u{2022} 2 In Voice");
+
+    plugin.on_gateway_event(
+        "GUILD_MEMBER_LIST_UPDATE",
+        &json!({ "guild_id": "1", "id": "everyone", "online_count": 37, "member_count": 120 }),
+        &ctx,
+    );
+    // A channel's own list counts only who can see that channel: it sets online, not the total.
+    plugin.on_gateway_event(
+        "GUILD_MEMBER_LIST_UPDATE",
+        &json!({ "guild_id": "1", "id": "2441256", "online_count": 30, "member_count": 50 }),
+        &ctx,
+    );
+    plugin.on_gateway_event(
+        "VOICE_STATE_UPDATE_BATCH",
+        &json!({ "voice_states": [{ "guild_id": "1", "user_id": "8", "channel_id": null }] }),
+        &ctx,
+    );
+    assert_eq!(row(), "30 Online \u{2022} 120 Members \u{2022} 1 In Voice");
+    plugin.on_disable(&ctx);
+}

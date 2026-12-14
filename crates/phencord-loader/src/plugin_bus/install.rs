@@ -14,7 +14,7 @@ use super::messages::{
     detour_trigger_typing,
 };
 use super::{
-    set_active_caps, ATTACHED_CAPS, ATTACH_LOCK, LOADING_QUOTE_BRANCH_PATCHED,
+    set_active_caps, ACTIVE_ACCOUNTS, ATTACHED_CAPS, ATTACH_LOCK, LOADING_QUOTE_BRANCH_PATCHED,
     ORIG_CREATE_MSG_TO_VALUE, ORIG_EDIT_MSG_POLL, ORIG_FROM_STR_MESSAGE, ORIG_JSON_STR_TO_VALUE,
     ORIG_PARSE_JSON_VALUE, ORIG_SCHED_MSG_TO_VALUE, ORIG_TRIGGER_TYPING, PLUGIN_HOOK_TARGETS,
     TARGETS, TYPING_DOTS_ANIM_PATCHED, TYPING_DOTS_LEAF_ANIM_PATCHED,
@@ -69,6 +69,16 @@ unsafe fn sync_code_patch(
     }
 }
 
+/// Hooks to attach for `needed`. Incoming plugins (`FakeNitro` aside) change only what other users
+/// wrote, so they also get the Gateway observer, which then reads `READY` for the signed-in accounts.
+pub(super) fn hooks_for(needed: HookCaps, incoming_plugins: bool) -> HookCaps {
+    if incoming_plugins {
+        needed.union(HookCaps::GATEWAY)
+    } else {
+        needed
+    }
+}
+
 /// Lazily attaches ONLY the native hooks requested by `needed` that are not already attached.
 ///
 /// Only touches targets previously validated and registered via `unsafe` `init` / `init_plugin_hooks`.
@@ -79,6 +89,9 @@ pub fn ensure_caps(needed: HookCaps) {
         needed
     };
     set_active_caps(effective_needed);
+    // `needed` also carries `FakeNitro`'s message caps; only native incoming plugins need accounts.
+    let incoming_plugins = crate::plugins::has_active_cap(HookCaps::INCOMING_MESSAGE);
+    ACTIVE_ACCOUNTS.store(incoming_plugins, Ordering::Release);
     crate::system_badge::sync_active(effective_needed.contains(HookCaps::SYSTEM_BADGE));
     crate::open_in_app::sync_active(effective_needed.contains(HookCaps::OPEN_URL));
     crate::ui_tap::sync(effective_needed.contains(HookCaps::UI));
@@ -145,7 +158,7 @@ pub fn ensure_caps(needed: HookCaps) {
     }
 
     let already = HookCaps(ATTACHED_CAPS.load(Ordering::Acquire));
-    let missing = HookCaps(effective_needed.0 & !already.0);
+    let missing = HookCaps(hooks_for(effective_needed, incoming_plugins).0 & !already.0);
     if missing.is_empty() {
         return;
     }
@@ -274,13 +287,7 @@ unsafe fn attach_message_and_typing_hooks(
                 if let Some(rva) = sigs.edit_message_poll_rva {
                     let addr = base_live.wrapping_add(rva as usize);
                     // SAFETY: `addr` is a validated `edit_message_poll` entry; trampoline published before patch.
-                    if let Ok(h) = unsafe {
-                        InlineHook::attach_into(
-                            addr,
-                            detour_edit_message_poll as *const () as usize,
-                            &ORIG_EDIT_MSG_POLL,
-                        )
-                    } {
+                    if let Ok(h) = unsafe { attach_edit_message_poll(addr) } {
                         let _ = h.leak();
                     }
                 }
@@ -340,3 +347,25 @@ unsafe fn attach_message_and_typing_hooks(
 
     newly_attached
 }
+
+/// Attaches [`detour_edit_message_poll`] at `addr`. The poll returns `Poll<Result<..>>` through
+/// the indirect-result register (`x8` on arm64, a hidden first argument on x86-64). The `sret`
+/// hook hands `x8` to the detour as its first argument and restores it for the trampoline; a
+/// plain hook would let the Rust detour clobber `x8` before Discord's poll writes its result.
+///
+/// # Safety
+/// `addr` must be the entry of the located `edit_message_poll` function.
+unsafe fn attach_edit_message_poll(addr: usize) -> phencord_hook::Result<InlineHook> {
+    // SAFETY: the caller passes the `edit_message_poll` entry; `attach_sret_into` publishes the
+    // trampoline into `ORIG_EDIT_MSG_POLL` before it patches the prologue.
+    unsafe {
+        InlineHook::attach_sret_into(
+            addr,
+            detour_edit_message_poll as *const () as usize,
+            &ORIG_EDIT_MSG_POLL,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;

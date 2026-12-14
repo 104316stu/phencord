@@ -324,7 +324,8 @@ impl NativePlugin for CallTimerPlugin {
             return;
         };
         let channel_id = json_id_str(data.get("channel_id"));
-        let is_self = crate::plugins::api::current_user_id().as_deref() == Some(user_id.as_str());
+        let is_self = crate::plugins::api::current_user_id().map(|id| id.to_string()).as_deref()
+            == Some(user_id.as_str());
 
         if is_self {
             let ended = with_call_timer(|tracker| match channel_id.as_deref() {

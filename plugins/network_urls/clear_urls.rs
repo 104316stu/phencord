@@ -5,7 +5,7 @@ use crate::plugins::api::{
     PluginContext, PluginSpec,
 };
 
-use super::helpers::{host_matches, mutate_embed_urls, parse_http_url, rebuild_url};
+use super::helpers::{host_matches, parse_http_url, rebuild_url};
 use super::host_matchers::{is_amazon_host, is_google_host};
 
 // ---------------------------------------------------------------------------
@@ -23,9 +23,7 @@ static CLEAR_URLS_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(
-        HookCaps::OUTGOING_MESSAGE.0 | HookCaps::EDIT_MESSAGE.0 | HookCaps::INCOMING_MESSAGE.0,
-    ),
+    capabilities: HookCaps(HookCaps::OUTGOING_MESSAGE.0 | HookCaps::EDIT_MESSAGE.0),
     settings: &[],
 };
 
@@ -68,7 +66,6 @@ impl ClearUrlsPlugin {
                 | "li_fat_id"
                 | "sclid"
                 | "sccid"
-                | "si"
                 | "igshid"
                 | "igsh"
                 | "ref_src"
@@ -140,7 +137,7 @@ impl ClearUrlsPlugin {
         {
             return matches!(
                 key_lower,
-                "feature"
+                "si" | "feature"
                     | "ab_channel"
                     | "kw"
                     | "app"
@@ -164,7 +161,6 @@ impl ClearUrlsPlugin {
                     | "dchild"
                     | "crid"
                     | "sprefix"
-                    | "psc"
                     | "tag"
                     | "linkcode"
                     | "linkid"
@@ -172,7 +168,6 @@ impl ClearUrlsPlugin {
                     | "creative"
                     | "creativeasin"
                     | "ascsubtag"
-                    | "smid"
                     | "content-id"
                     | "rnid"
                     | "_encoding"
@@ -181,7 +176,23 @@ impl ClearUrlsPlugin {
         }
 
         if host_matches(host_lower, "spotify.com") {
-            return matches!(key_lower, "nd" | "pt" | "context" | "dl_branch" | "pi");
+            return matches!(key_lower, "si" | "nd" | "context" | "dl_branch" | "pi");
+        }
+
+        if host_matches(host_lower, "soundcloud.com") {
+            return key_lower == "si";
+        }
+
+        if host_matches(host_lower, "ozon.ru") {
+            return matches!(key_lower, "asb" | "asb2" | "avtc" | "avte" | "avts");
+        }
+
+        if host_lower.contains("yandex.") || host_matches(host_lower, "ya.ru") {
+            return key_lower == "clid";
+        }
+
+        if host_matches(host_lower, "twitch.tv") {
+            return key_lower.starts_with("tt_");
         }
 
         if host_matches(host_lower, "tiktok.com") {
@@ -199,6 +210,7 @@ impl ClearUrlsPlugin {
                     | "sec_user_id"
                     | "tt_from"
                     | "checksum"
+                    | "web_id"
                     | "share_app_id"
                     | "share_item_id"
                     | "share_link_id"
@@ -277,6 +289,8 @@ impl ClearUrlsPlugin {
                     | "rlz"
                     | "iflsig"
                     | "sxsrf"
+                    | "gs_lp"
+                    | "sca_upv"
             );
         }
 
@@ -353,11 +367,5 @@ impl NativePlugin for ClearUrlsPlugin {
         } else {
             false
         }
-    }
-
-    fn on_incoming_message(&self, msg: &mut serde_json::Value, _ctx: &PluginContext<'_>) -> bool {
-        let c1 = mutate_json_content(msg, |text| rewrite_urls_in_text(text, Self::clean_url));
-        let c2 = mutate_embed_urls(msg, Self::clean_url);
-        c1 || c2
     }
 }

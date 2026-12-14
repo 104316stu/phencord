@@ -254,7 +254,9 @@ const STREAMER_MODE_ON_STREAM_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(HookCaps::GATEWAY.0 | HookCaps::NOTIFICATIONS.0),
+    capabilities: HookCaps(
+        HookCaps::GATEWAY.0 | HookCaps::NOTIFICATIONS.0 | HookCaps::STREAMER_MODE.0,
+    ),
     settings: &[],
 };
 
@@ -353,6 +355,54 @@ pub fn with_streamer_mode_tracker<R>(f: impl FnOnce(&mut StreamerModeTracker) ->
     f(&mut guard)
 }
 
+/// Streamer mode change waiting for the UI thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamerModeRequest {
+    /// The own stream started: switch streamer mode on.
+    Enable,
+    /// The last own stream ended: switch it off again if this plugin switched it on.
+    Restore,
+}
+
+#[derive(Debug, Default)]
+struct StreamerModeSwitch {
+    pending: Option<StreamerModeRequest>,
+    switched_on_by_us: bool,
+}
+
+static STREAMER_MODE_SWITCH: Mutex<StreamerModeSwitch> = Mutex::new(StreamerModeSwitch {
+    pending: None,
+    switched_on_by_us: false,
+});
+
+fn request_streamer_mode(request: StreamerModeRequest) {
+    STREAMER_MODE_SWITCH
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .pending = Some(request);
+}
+
+/// Applies a pending streamer mode change from the UI thread. `set(enabled)` switches Discord's
+/// streamer mode when it differs and returns whether it was on before.
+pub fn apply_streamer_mode_request(set: impl FnOnce(bool) -> bool) {
+    let mut sw = STREAMER_MODE_SWITCH
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    match sw.pending.take() {
+        Some(StreamerModeRequest::Enable) => {
+            let was_on = set(true);
+            sw.switched_on_by_us = sw.switched_on_by_us || !was_on;
+            log::info!("streamerModeOnStream: own stream started, streamer mode on (was on: {was_on})");
+        }
+        Some(StreamerModeRequest::Restore) if sw.switched_on_by_us => {
+            sw.switched_on_by_us = false;
+            set(false);
+            log::info!("streamerModeOnStream: own stream ended, streamer mode off");
+        }
+        Some(StreamerModeRequest::Restore) | None => {}
+    }
+}
+
 pub(super) struct StreamerModeOnStreamPlugin;
 
 impl NativePlugin for StreamerModeOnStreamPlugin {
@@ -366,41 +416,34 @@ impl NativePlugin for StreamerModeOnStreamPlugin {
 
     fn on_disable(&self, ctx: &PluginContext<'_>) {
         with_streamer_mode_tracker(|t| t.set_plugin_enabled(false));
+        *STREAMER_MODE_SWITCH
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = StreamerModeSwitch::default();
         ctx.clear_css();
         ctx.clear_semantic_tokens();
     }
 
     fn on_gateway_event(&self, event: &str, data: &Value, _ctx: &PluginContext<'_>) {
+        if !matches!(event, "STREAM_CREATE" | "STREAM_DELETE") {
+            return;
+        }
         let Some(self_id) = crate::plugins::api::current_user_id() else {
             return;
         };
-        match event {
-            "STREAM_CREATE" => {
-                let Some(key) = data.get("stream_key").and_then(Value::as_str) else {
-                    return;
-                };
-                let is_self = key.ends_with(&format!(":{self_id}"));
-                let transition = with_streamer_mode_tracker(|t| {
-                    let cur = t.is_streamer_mode_active();
-                    t.on_stream_create(key, is_self, cur)
-                });
-                if transition == Some(true) {
-                    log::debug!(
-                        "streamerModeOnStream: tracked self stream start ({key}); Discord streamer-mode toggle is not yet wired"
-                    );
-                }
+        let Some(key) = data.get("stream_key").and_then(Value::as_str) else {
+            return;
+        };
+        let is_self = key.ends_with(&format!(":{self_id}"));
+        if event == "STREAM_CREATE" {
+            let started = with_streamer_mode_tracker(|t| {
+                let cur = t.is_streamer_mode_active();
+                t.on_stream_create(key, is_self, cur)
+            });
+            if started.is_some() {
+                request_streamer_mode(StreamerModeRequest::Enable);
             }
-            "STREAM_DELETE" => {
-                let Some(key) = data.get("stream_key").and_then(Value::as_str) else {
-                    return;
-                };
-                let is_self = key.ends_with(&format!(":{self_id}"));
-                let transition = with_streamer_mode_tracker(|t| t.on_stream_delete(key, is_self));
-                if transition == Some(false) {
-                    log::debug!("streamerModeOnStream: tracked self stream end ({key})");
-                }
-            }
-            _ => {}
+        } else if with_streamer_mode_tracker(|t| t.on_stream_delete(key, is_self)).is_some() {
+            request_streamer_mode(StreamerModeRequest::Restore);
         }
     }
 }

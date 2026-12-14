@@ -50,6 +50,10 @@ fn registers_all_16_unique_plugins_with_valid_metadata() {
 
 #[test]
 fn reveal_all_spoilers_strips_delimiters_preserves_code_and_strips_attachment_prefix() {
+    // `on_disable` below clears the revealed messages that the bus tests under this lock rely on.
+    let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _cache_guard = GLOBAL_CACHE_TEST_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -183,15 +187,15 @@ fn show_me_your_name_all_modes_display_names_friend_nicks_and_replies() {
 }
 
 #[test]
-fn no_mosaic_updates_multi_image_and_inline_video_metadata_and_css() {
+fn no_mosaic_has_no_video_setting_and_leaves_message_json_alone() {
     let plugin = NoMosaicPlugin;
+    assert!(plugin.spec().settings.is_empty());
 
-    // Default inlineVideo = true
     let cfg_inline = PhencordConfig::default();
     let ctx_inline = PluginContext::new(plugin.spec(), &cfg_inline);
     let css_inline = plugin.dynamic_css(&ctx_inline).unwrap();
     assert!(css_inline.contains("flex-direction: column"));
-    assert!(css_inline.contains("--phencord-no-mosaic-inline-video: 1"));
+    assert!(!css_inline.contains("inline-video"));
 
     // Must NOT inject unread synthetic JSON fields (`mosaic_disabled`, etc.) on incoming messages.
     let mut msg = json!({
@@ -203,13 +207,6 @@ fn no_mosaic_updates_multi_image_and_inline_video_metadata_and_css() {
     });
     assert!(!plugin.on_incoming_message(&mut msg, &ctx_inline));
     assert!(msg["attachments"][0].get("mosaic_disabled").is_none());
-
-    // inlineVideo = false: CSS flag is 0
-    let mut cfg_carousel = PhencordConfig::default();
-    cfg_carousel.set_plugin_setting("noMosaic", "inlineVideo", json!(false));
-    let ctx_carousel = PluginContext::new(plugin.spec(), &cfg_carousel);
-    let css_carousel = plugin.dynamic_css(&ctx_carousel).unwrap();
-    assert!(css_carousel.contains("--phencord-no-mosaic-inline-video: 0"));
 }
 
 #[test]

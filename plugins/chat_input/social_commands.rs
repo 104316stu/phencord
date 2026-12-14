@@ -1,18 +1,10 @@
-use std::sync::{LazyLock, PoisonError, RwLock};
-
 use serde_json::Value;
 
 use crate::plugins::api::{
     HookCaps, NativePlugin, PluginContext, PluginSpec, mutate_json_content,
 };
 
-use super::helpers::{is_snowflake, random_alnum};
-
-static FRIEND_INVITES_CACHE: LazyLock<RwLock<Vec<String>>> =
-    LazyLock::new(|| RwLock::new(Vec::new()));
-
-const MAX_FRIEND_INVITES: usize = 64;
-const MAX_FRIEND_INVITE_CODE_LEN: usize = 32;
+use super::helpers::is_snowflake;
 
 // ---------------------------------------------------------------------------
 // 10. FriendInvites
@@ -20,6 +12,10 @@ const MAX_FRIEND_INVITE_CODE_LEN: usize = 32;
 
 pub(super) struct FriendInvites;
 
+// Creating, listing and revoking friend invites needs Discord's `/users/@me/invites` API through
+// the client's own HTTP stack and a local answer, which the message hook cannot give: it can
+// neither cancel a send nor reply locally. Until then the plugin attaches nothing, so the typed
+// command is sent as typed and no made-up `discord.gg` link ever reaches a chat.
 static FRIEND_INVITES_SPEC: PluginSpec = PluginSpec {
     id: "friendInvites",
     name: "FriendInvites",
@@ -31,94 +27,13 @@ static FRIEND_INVITES_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(
-        HookCaps::OUTGOING_MESSAGE.0 | HookCaps::LOCAL_STORE.0 | HookCaps::NOTIFICATIONS.0,
-    ),
+    capabilities: HookCaps::NONE,
     settings: &[],
 };
 
 impl NativePlugin for FriendInvites {
     fn spec(&self) -> &'static PluginSpec {
         &FRIEND_INVITES_SPEC
-    }
-
-    fn on_enable(&self, ctx: &PluginContext<'_>) {
-        let stored = ctx.load_store();
-        let list: Vec<String> = stored
-            .get("invites")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .take(MAX_FRIEND_INVITES)
-                    .collect()
-            })
-            .unwrap_or_default();
-        *FRIEND_INVITES_CACHE
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = list;
-        self.sync_theme(ctx);
-    }
-
-    fn on_disable(&self, ctx: &PluginContext<'_>) {
-        FRIEND_INVITES_CACHE
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        ctx.clear_css();
-        ctx.clear_semantic_tokens();
-    }
-
-    fn on_outgoing_message(&self, msg: &mut Value, _ctx: &PluginContext<'_>) -> bool {
-        let Some(raw) = msg.get("content").and_then(|v| v.as_str()) else {
-            return false;
-        };
-        let trimmed = raw.trim();
-        if !trimmed.starts_with('/') {
-            return false;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-
-        if lower == "/create friend invite" || lower.starts_with("/create friend invite ") {
-            let custom_code: Option<String> = trimmed
-                .get("/create friend invite".len()..)
-                .map(|s| {
-                    s.trim()
-                        .chars()
-                        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-                        .take(MAX_FRIEND_INVITE_CODE_LEN)
-                        .collect::<String>()
-                })
-                .filter(|s| !s.is_empty());
-            let code = custom_code.unwrap_or_else(|| random_alnum(8));
-            let link = format!("https://discord.gg/{code}");
-            {
-                let mut cache = FRIEND_INVITES_CACHE
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner);
-                if !cache.contains(&link) {
-                    if cache.len() >= MAX_FRIEND_INVITES {
-                        cache.remove(0);
-                    }
-                    cache.push(link.clone());
-                }
-            }
-            return mutate_json_content(msg, |_| Some(link.clone()));
-        }
-
-        if lower == "/view friend invites" {
-            return false;
-        }
-
-        if lower == "/revoke friend invites" {
-            FRIEND_INVITES_CACHE
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clear();
-            return false;
-        }
-
-        false
     }
 }
 

@@ -59,45 +59,23 @@ fn auxiliary_plugins_cover_dearrow_translate_shiki_and_links() {
     );
     assert!(shiki.dynamic_css(&s_ctx).unwrap().contains("--shiki-bg:"));
 
-    // DirectFileDownload upgrades media attachment links to direct cdn downloads
-    let dfd = find_plugin(&list, "directFileDownload.desktop");
-    let dfd_ctx = PluginContext::new(dfd.spec(), &cfg);
-    let mut att_msg = serde_json::json!({
-        "attachments": [{
-            "url": "https://media.discordapp.net/attachments/1/2/archive.zip?ex=1&is=2&hm=3&width=100"
-        }]
-    });
-    assert!(dfd.on_incoming_message(&mut att_msg, &dfd_ctx));
-    assert_eq!(
-        att_msg["attachments"][0]["url"].as_str().unwrap(),
-        "https://cdn.discordapp.com/attachments/1/2/archive.zip?ex=1&is=2&hm=3"
-    );
-
-    // ImageLink preserves link text with space + ZWSP and never leaks signed CDN URLs into empty content
-    let img_link = find_plugin(&list, "imageLink");
-    let il_ctx = PluginContext::new(img_link.spec(), &cfg);
-    let mut empty_img_msg = serde_json::json!({
-        "content": "",
-        "attachments": [{
-            "content_type": "image/png",
-            "url": "https://cdn.discordapp.com/attachments/1/2/pic.png?ex=1&is=2&hm=secret"
-        }]
-    });
-    assert!(!img_link.on_incoming_message(&mut empty_img_msg, &il_ctx));
-    assert_eq!(empty_img_msg["content"].as_str().unwrap(), "");
-
-    let mut img_msg = serde_json::json!({
-        "content": "https://example.com/pic.png",
-        "embeds": [{
-            "type": "image",
-            "url": "https://example.com/pic.png"
-        }]
-    });
-    assert!(img_link.on_incoming_message(&mut img_msg, &il_ctx));
-    assert_eq!(
-        img_msg["content"].as_str().unwrap(),
-        "https://example.com/pic.png \u{200b}"
-    );
+    // DirectFileDownload and ImageLink need native hooks that do not exist yet; until then
+    // they attach none and leave messages exactly as sent.
+    for id in ["directFileDownload.desktop", "imageLink"] {
+        let plugin = find_plugin(&list, id);
+        let ctx = PluginContext::new(plugin.spec(), &cfg);
+        let mut msg = serde_json::json!({
+            "content": "https://example.com/pic.png",
+            "attachments": [{
+                "url": "https://media.discordapp.net/attachments/1/2/archive.zip?ex=1&is=2&hm=3&width=100"
+            }],
+            "embeds": [{ "type": "image", "url": "https://example.com/pic.png" }]
+        });
+        let before = msg.clone();
+        assert!(!plugin.on_incoming_message(&mut msg, &ctx));
+        assert_eq!(msg, before);
+        assert_eq!(plugin.spec().capabilities.0, 0, "{id} must attach no hooks");
+    }
 
     // GifProviderSwitcher rewrites Klipy search links to Tenor (default)
     let gif = find_plugin(&list, "gifProviderSwitcher");

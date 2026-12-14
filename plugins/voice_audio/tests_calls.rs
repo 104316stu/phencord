@@ -352,3 +352,95 @@ fn vc_narrator_and_user_voice_show_ingest_ready_voice_states_and_classify_self_m
     assert_eq!(msg["author"]["global_name"].as_str(), Some("Alice [🔊 Lobby]"));
     uvs.on_disable(&uvs_ctx);
 }
+
+#[test]
+fn vc_narrator_knows_who_was_in_voice_before_start_and_ignores_my_other_devices() {
+    let _guard = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let plugin = find_plugin("vcNarrator");
+    let cfg = PhencordConfig::default();
+    let ctx = PluginContext::new(plugin.spec(), &cfg);
+    plugin.on_disable(&ctx);
+    plugin.on_enable(&ctx);
+    crate::plugins::api::set_current_user_id(42);
+    let channel =
+        |uid: &str| super::narrator::tracked_voice_state_for_test(uid).and_then(|s| s.channel_id);
+
+    plugin.on_gateway_event(
+        "READY",
+        &json!({ "user": { "id": "42" }, "session_id": "here", "guilds": [] }),
+        &ctx,
+    );
+    plugin.on_gateway_event(
+        "READY_SUPPLEMENTAL",
+        &json!({ "guilds": [{ "id": "1", "voice_states": [
+            { "user_id": "7", "channel_id": "11", "session_id": "x" },
+            { "user_id": "42", "channel_id": "11", "session_id": "phone" }
+        ] }] }),
+        &ctx,
+    );
+    assert_eq!(channel("7").as_deref(), Some("11"));
+    // My account sits in voice on my phone: that is not this client's call.
+    assert_eq!(channel("42"), None);
+
+    plugin.on_gateway_event(
+        "VOICE_STATE_UPDATE_BATCH",
+        &json!({ "voice_states": [{ "user_id": "8", "channel_id": "12" }] }),
+        &ctx,
+    );
+    assert_eq!(channel("8").as_deref(), Some("12"));
+    plugin.on_gateway_event(
+        "VOICE_STATE_UPDATE",
+        &json!({ "user_id": "42", "channel_id": "11", "session_id": "here" }),
+        &ctx,
+    );
+    assert_eq!(channel("42").as_deref(), Some("11"));
+
+    crate::plugins::api::clear_current_user_id_for_tests();
+    plugin.on_disable(&ctx);
+}
+
+#[test]
+fn vc_narrator_latin_only_falls_back_to_the_login_for_names_without_latin_letters() {
+    let plugin = find_plugin("vcNarrator");
+    let mut cfg = PhencordConfig::default();
+    cfg.set_plugin_setting("vcNarrator", "latinOnly", json!(true));
+    cfg.set_plugin_setting(
+        "vcNarrator",
+        "moveMessage",
+        json!("{{NICKNAME}} ({{DISPLAY_NAME}}) moved"),
+    );
+    let ctx = PluginContext::new(plugin.spec(), &cfg);
+    let utt = format_narrator_announcement(
+        &VcNarratorConfig::from_ctx(&ctx),
+        NarratorEvent::Move,
+        NarratorIdentity {
+            username: "alice_dev",
+            display_name: Some("Алиса"),
+            nickname: Some("日本語"),
+            channel_name: "General",
+            is_self: false,
+        },
+    );
+    assert_eq!(
+        utt.map(|u| u.text).as_deref(),
+        Some("alice_dev (alice_dev) moved")
+    );
+}
+
+#[test]
+fn voice_channel_names_are_read_from_partial_ready_guilds_too() {
+    let _guard = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    super::shared::record_gateway_channel_names(
+        "READY",
+        &json!({ "guilds": [{ "id": "1", "data_mode": "partial",
+            "partial_updates": { "channels": [{ "id": "771", "name": "Partial Voice" }] } }] }),
+    );
+    assert_eq!(
+        super::shared::lookup_channel_name("771").as_deref(),
+        Some("Partial Voice")
+    );
+}
