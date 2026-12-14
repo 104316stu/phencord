@@ -175,21 +175,31 @@ unsafe extern "C" fn detour_note_activity(sret: *mut c_void, client: *const usiz
 ///
 /// # Safety
 /// `base_live` must be the live base of the Discord image `sigs` was located in.
-pub(super) unsafe fn attach_presence_loop(base_live: usize, sigs: &PresenceLoopSigs) {
+pub(super) unsafe fn attach_presence_loop(
+    base_live: usize,
+    sigs: &PresenceLoopSigs,
+) -> super::retry::SyncOutcome {
+    let mut outcome = super::retry::SyncOutcome::default();
     if let (Some(rva), Some(stock)) = (sigs.idle_task_poll_rva, sigs.idle_threshold_ms) {
         STOCK_IDLE_MS.store(stock, Ordering::Release);
         if ORIG_IDLE_POLL.load(Ordering::Acquire) == 0 {
             let addr = base_live.wrapping_add(rva as usize);
             // SAFETY: `addr` is the validated idle task `poll(state, cx)`; trampoline published before patch.
-            if let Ok(h) = unsafe {
+            match unsafe {
                 InlineHook::attach_into(
                     addr,
                     detour_idle_task_poll as *const () as usize,
                     &ORIG_IDLE_POLL,
                 )
             } {
-                let _ = h.leak();
-                log::info!("plugin_bus: attached idle task hook (stock threshold {stock} ms)");
+                Ok(h) => {
+                    let _ = h.leak();
+                    log::info!("plugin_bus: attached idle task hook (stock threshold {stock} ms)");
+                }
+                Err(e) => {
+                    outcome.record_hook_error(&e);
+                    log::warn!("plugin_bus: idle task hook failed at rva={rva:#x}: {e}");
+                }
             }
         }
     }
@@ -202,18 +212,27 @@ pub(super) unsafe fn attach_presence_loop(base_live: usize, sigs: &PresenceLoopS
         if ORIG_NOTE_ACTIVITY.load(Ordering::Acquire) == 0 {
             let addr = base_live.wrapping_add(note_rva as usize);
             // SAFETY: `addr` is the validated `note_activity(sret, client)`; trampoline published before patch.
-            if let Ok(h) = unsafe {
+            match unsafe {
                 InlineHook::attach_sret_into(
                     addr,
                     detour_note_activity as *const () as usize,
                     &ORIG_NOTE_ACTIVITY,
                 )
             } {
-                let _ = h.leak();
-                log::info!("plugin_bus: attached activity report hook (forced presence publish)");
+                Ok(h) => {
+                    let _ = h.leak();
+                    log::info!(
+                        "plugin_bus: attached activity report hook (forced presence publish)"
+                    );
+                }
+                Err(e) => {
+                    outcome.record_hook_error(&e);
+                    log::warn!("plugin_bus: activity report hook failed at rva={note_rva:#x}: {e}");
+                }
             }
         }
     }
+    outcome
 }
 
 #[cfg(test)]

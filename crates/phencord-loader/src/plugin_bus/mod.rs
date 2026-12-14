@@ -16,6 +16,8 @@ mod install_plugin_hooks;
 mod messages;
 mod presence;
 mod presence_loop;
+#[forbid(unsafe_code)]
+mod retry;
 pub(crate) mod telemetry;
 #[cfg(test)]
 mod tests_detours;
