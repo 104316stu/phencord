@@ -120,9 +120,27 @@ fn full_fake_addrs() -> ResolvedActions {
     }
 }
 
-struct EnvGuard;
+pub(crate) struct EnvGuard;
 
 impl EnvGuard {
+    pub(crate) fn full() -> Self {
+        Self::new(Some(full_fake_addrs()), 0x20_0000)
+    }
+
+    pub(crate) fn set_visible_channel(&self, ch: Option<u64>) {
+        HOOKS.lock().unwrap_or_else(PoisonError::into_inner).visible_channel = Some(ch);
+    }
+
+    pub(crate) fn drain(&self) {
+        while jobs::pending_len() > 0 {
+            jobs::on_ui_thread();
+        }
+    }
+
+    pub(crate) fn take_calls(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut HOOKS.lock().unwrap_or_else(PoisonError::into_inner).calls)
+    }
+
     fn new(addrs: Option<ResolvedActions>, app_ptr: usize) -> Self {
         jobs::reset_for_tests();
         notice::reset_confirm_slots_for_tests();

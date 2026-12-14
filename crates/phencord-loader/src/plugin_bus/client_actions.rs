@@ -123,6 +123,9 @@ pub(super) unsafe extern "C" fn detour_select_channel(
     // SAFETY: Forwarding the original host arguments to the trampoline.
     unsafe { orig(this, channel_id, join, window, app) };
     ROW_CLICK_JOIN.with(|c| c.set(outer));
+    let _ = panic::catch_unwind(|| {
+        crate::plugins::notifications_state::keep_current_channel_on_select(channel_id);
+    });
 }
 
 /// `check_voice_sounds(app)` runs on the UI thread inside an app update after every voice event,

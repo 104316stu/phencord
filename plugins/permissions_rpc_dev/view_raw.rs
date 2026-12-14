@@ -5,8 +5,10 @@ use std::sync::{LazyLock, PoisonError, RwLock};
 
 use serde_json::{Map, Value};
 
+use crate::plugins::api::actions::{self, ToastKind};
 use crate::plugins::api::{
-    HookCaps, NativePlugin, PluginContext, PluginSpec, SelectChoice, SettingDef, SettingKind,
+    HookCaps, NativePlugin, PluginContext, PluginSpec, SelectChoice, SettingDef, SettingKind, Ui,
+    UiAction, UiNode, UiTarget,
 };
 
 // ============================================================================
@@ -90,7 +92,9 @@ const VIEW_RAW_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::INCOMING_MESSAGE.union(HookCaps::DYNAMIC_THEME),
+    capabilities: HookCaps(
+        HookCaps::INCOMING_MESSAGE.0 | HookCaps::UI.0 | HookCaps::DYNAMIC_THEME.0,
+    ),
     settings: VIEW_RAW_SETTINGS,
 };
 
@@ -102,8 +106,14 @@ pub enum RawInspectKind {
     User,
 }
 
-const MAX_RAW_MESSAGE_CACHE_ENTRIES: usize = 64;
+const MAX_RAW_MESSAGE_CACHE_ENTRIES: usize = 256;
 const MAX_RAW_MESSAGE_COMPACT_BYTES: usize = 64 * 1024;
+
+/// Hover bar around the hidden button-text elements inside a message (same anchor as HideMedia).
+const BAR_TEXT: UiTarget = UiTarget::Id("bar-text-{}-{}");
+pub(super) const HOVER_BAR: UiTarget = UiTarget::ParentOf(&BAR_TEXT);
+const TARGETS: &[UiTarget] = &[HOVER_BAR];
+pub(super) const COPY_RAW: u32 = 1;
 
 #[derive(Clone, Debug)]
 struct CachedRawMessage {
@@ -231,6 +241,42 @@ pub fn cached_raw_message(message_id: &str) -> Option<String> {
     ))
 }
 
+/// Formats the cached raw JSON for `message_id` using the live `sortKeys` and `stripSensitiveData`
+/// settings from `ctx`.
+pub(super) fn cached_raw_message_for_ctx(
+    message_id: &str,
+    ctx: &PluginContext<'_>,
+) -> Option<String> {
+    let compact = RAW_MESSAGE_CACHE
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .rev()
+        .find(|e| e.id == message_id)
+        .map(|e| e.compact_json.clone())?;
+    let parsed: Value = serde_json::from_str(&compact).ok()?;
+    Some(format_raw_json(
+        &parsed,
+        ctx.bool("sortKeys"),
+        ctx.bool("stripSensitiveData"),
+    ))
+}
+
+/// Hover bar button for copying a message's raw JSON; `None` when `showRawMessage` is off.
+pub(super) fn hover_button(msg: u64, show_raw_message: bool) -> Option<Ui> {
+    if !show_raw_message {
+        return None;
+    }
+    Some(Ui::icon_button(
+        "AngleBrackets",
+        "Copy Raw JSON",
+        UiAction {
+            key: COPY_RAW,
+            arg: msg,
+        },
+    ))
+}
+
 pub(super) struct ViewRawPlugin;
 
 impl NativePlugin for ViewRawPlugin {
@@ -278,13 +324,15 @@ impl NativePlugin for ViewRawPlugin {
             return false;
         };
         // Store compact JSON lazily on the hot path; sorting/stripping/pretty-printing happen
-        // only on demand when the user opens View Raw.
+        // only on demand when the user copies raw JSON.
         if let Ok(compact_json) = serde_json::to_string(msg) {
             if compact_json.len() <= MAX_RAW_MESSAGE_COMPACT_BYTES {
                 let mut ring = RAW_MESSAGE_CACHE
                     .write()
                     .unwrap_or_else(PoisonError::into_inner);
-                if ring.len() >= MAX_RAW_MESSAGE_CACHE_ENTRIES {
+                if let Some(pos) = ring.iter().position(|e| e.id == id) {
+                    ring.remove(pos);
+                } else if ring.len() >= MAX_RAW_MESSAGE_CACHE_ENTRIES {
                     ring.pop_front();
                 }
                 ring.push_back(CachedRawMessage {
@@ -296,5 +344,35 @@ impl NativePlugin for ViewRawPlugin {
             }
         }
         false
+    }
+
+    fn ui_targets(&self) -> &'static [UiTarget] {
+        TARGETS
+    }
+
+    fn on_ui(&self, node: &mut UiNode<'_>, ctx: &PluginContext<'_>) {
+        if node.target() != HOVER_BAR {
+            return;
+        }
+        let Some(msg) = node.ancestor_number("msg") else {
+            return;
+        };
+        if let Some(button) = hover_button(msg, ctx.bool("showRawMessage")) {
+            // Before the last button (More), where Vencord places its popover buttons.
+            node.insert(node.len().saturating_sub(1), &button);
+        }
+    }
+
+    fn on_ui_action(&self, action: UiAction, ctx: &PluginContext<'_>) {
+        if action.key != COPY_RAW || !ctx.bool("showRawMessage") {
+            return;
+        }
+        let id = action.arg.to_string();
+        let Some(json) = cached_raw_message_for_ctx(&id, ctx) else {
+            actions::toast("Raw message JSON not cached yet", ToastKind::Error);
+            return;
+        };
+        actions::copy_text(&json);
+        actions::toast("Copied raw message JSON", ToastKind::Success);
     }
 }

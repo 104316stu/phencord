@@ -164,7 +164,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
     "imageZoom",
     "implicitRelationships",
     "jumpToTop",
-    "keepCurrentChannel",
     "mentionAvatars",
     "messageClickActions",
     "moreQuickReactions",

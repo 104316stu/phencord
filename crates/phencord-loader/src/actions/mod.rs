@@ -10,7 +10,7 @@ mod nav;
 mod notice;
 mod notify;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::ffi::c_void;
 
