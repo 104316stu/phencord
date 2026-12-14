@@ -46,7 +46,7 @@ fn text_replace_regex_compiler_rejects_nested_quantifier_oom() {
 
     // Normal bounded regex still compiles and runs accurately.
     let ok = CompiledRegex::parse_spec("/a{3}/g").expect("valid bounded quantifier");
-    assert_eq!(ok.replace_in("aaa bbb aaa", "X"), "X bbb X");
+    assert_eq!(ok.replace_in("aaa bbb aaa", "X", &[]), "X bbb X");
 
     // TextReplacePlugin cleanly skips an OOM-bomb rule without panicking or allocating unboundedly.
     let plugin = TextReplacePlugin::new();
@@ -82,7 +82,7 @@ fn text_replace_enforces_output_cap_shared_step_budget_and_group_cap() {
     // 2. Shared MAX_REGEX_STEPS budget prevents catastrophic backtracking ReDoS.
     let evil = CompiledRegex::parse_spec("/(a+)+b/g").expect("valid syntax");
     let input = format!("{}c", "a".repeat(40));
-    let res = evil.replace_in(&input, "Z");
+    let res = evil.replace_in(&input, "Z", &[]);
     assert_eq!(res, input);
 
     // 3. Capture groups > MAX_REGEX_GROUPS (16) are rejected cleanly.

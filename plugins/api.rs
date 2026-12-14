@@ -18,7 +18,7 @@ pub use context::{NativePlugin, PluginContext};
 pub use helpers::{
     deterministic_irc_color, filter_url_query_params, hsl_to_color, mutate_json_content,
     parse_hex_color, parse_id_list, rewrite_urls_in_text, snowflake_timestamp_ms,
-    transform_outside_code,
+    transform_outside_code, transform_segments,
 };
 #[cfg(test)]
 #[allow(unused_imports)]

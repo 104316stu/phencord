@@ -31,7 +31,7 @@ fn multi_plugin_pipeline_composes_outgoing_edit_and_incoming_via_plugin_bus() {
     apply_config(&cfg);
 
     // 1. Outgoing JSON single-pass composition (`plugin_bus::dispatch_outgoing_json`).
-    let outgoing_raw = br#"{"channel_id":"555","content":"@silent omw check https://example.com/post?id=7&utm_source=ig&fbclid=abc at 2026-01-15 12:30Z:f","flags":0}"#;
+    let outgoing_raw = br#"{"channel_id":"555","content":"@silent omw check https://example.com/post?id=7&utm_source=ig&fbclid=abc at /ts 2026-01-15 12:30Z:f","flags":0}"#;
     let rewritten_out = crate::plugin_bus::dispatch_outgoing_json(outgoing_raw)
         .expect("multi-plugin outgoing bus must produce rewritten JSON");
     let parsed_out: serde_json::Value =
@@ -64,31 +64,22 @@ fn multi_plugin_pipeline_composes_outgoing_edit_and_incoming_via_plugin_bus() {
     );
 
     // 2. Edit message composition (`plugin_bus::dispatch_edit_content`).
-    let edit_in = "omw https://example.com/item?k=1&utm_medium=social at 2026-01-15 12:30Z:f";
+    let edit_in = "omw https://example.com/item?k=1&utm_medium=social at /ts 2026-01-15 12:30Z:f";
     let edited = crate::plugin_bus::dispatch_edit_content(edit_in)
         .expect("multi-plugin edit bus must rewrite content");
-    assert!(edited.contains("on my way") && !edited.contains("omw"));
+    assert!(edited.starts_with("omw "), "textReplace runs on send only, like Vencord");
     assert!(edited.contains("https://example.com/item?k=1") && !edited.contains("utm_medium"));
     assert!(edited.contains("<t:1768480200:f>"));
 
-    // 3. Incoming JSON composition (`plugin_bus::dispatch_incoming_json`): `clearURLs` + `revealAllSpoilers`.
-    // Without an explicit UI trigger, spoilers stay intact while `clearURLs` strips tracking params.
+    // 3. Incoming JSON (`plugin_bus::dispatch_incoming_json`): `clearURLs` leaves what others
+    // sent as sent, and `revealAllSpoilers` acts only after an explicit UI trigger.
     let incoming_raw = br#"{"id":"77","content":"||top secret|| https://example.com/doc?v=2&utm_campaign=promo","embeds":[{"url":"https://example.com/doc?v=2&fbclid=xyz"}],"attachments":[{"filename":"SPOILER_photo.png","spoiler":true}]}"#;
-    let untrig_in = crate::plugin_bus::dispatch_incoming_json(incoming_raw)
-        .expect("clearURLs must rewrite incoming tracking URLs even before spoiler reveal");
-    let parsed_untrig: serde_json::Value =
-        serde_json::from_slice(&untrig_in).expect("incoming output must be valid JSON");
-    assert_eq!(
-        parsed_untrig["content"].as_str(),
-        Some("||top secret|| https://example.com/doc?v=2"),
-        "spoilers must not be stripped without explicit user trigger"
-    );
-    assert_eq!(
-        parsed_untrig["attachments"][0]["spoiler"].as_bool(),
-        Some(true)
+    assert!(
+        crate::plugin_bus::dispatch_incoming_json(incoming_raw).is_none(),
+        "incoming text, links and spoilers must stay as sent without an explicit trigger"
     );
 
-    // After explicit UI trigger for message "77", `revealAllSpoilers` + `clearURLs` both compose.
+    // After explicit UI trigger for message "77", `revealAllSpoilers` reveals; links stay as sent.
     crate::plugins::ui_rendering_b::mark_message_spoilers_revealed("77");
     let rewritten_in = crate::plugin_bus::dispatch_incoming_json(incoming_raw)
         .expect("multi-plugin incoming bus must produce rewritten JSON");
@@ -97,12 +88,12 @@ fn multi_plugin_pipeline_composes_outgoing_edit_and_incoming_via_plugin_bus() {
 
     let content_in = parsed_in["content"].as_str().unwrap();
     assert_eq!(
-        content_in, "top secret https://example.com/doc?v=2",
-        "expected revealAllSpoilers + clearURLs composition on incoming content"
+        content_in, "top secret https://example.com/doc?v=2&utm_campaign=promo",
+        "expected revealAllSpoilers on incoming content with the link as sent"
     );
     assert_eq!(
         parsed_in["embeds"][0]["url"].as_str(),
-        Some("https://example.com/doc?v=2")
+        Some("https://example.com/doc?v=2&fbclid=xyz")
     );
     assert_eq!(
         parsed_in["attachments"][0]["filename"].as_str(),

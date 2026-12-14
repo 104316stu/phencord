@@ -40,14 +40,28 @@ fn is_word_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
+/// One-character case mapping; characters whose mapping is longer stay as they are.
+fn single_case(c: char, mut mapped: impl Iterator<Item = char>) -> char {
+    match (mapped.next(), mapped.next()) {
+        (Some(single), None) => single,
+        _ => c,
+    }
+}
+
+fn case_variants(c: char) -> [char; 2] {
+    [
+        single_case(c, c.to_lowercase()),
+        single_case(c, c.to_uppercase()),
+    ]
+}
+
 fn chars_match(a: char, b: char, ignore_case: bool) -> bool {
     if a == b {
         return true;
     }
-    if ignore_case {
-        a.eq_ignore_ascii_case(&b)
-    } else {
-        false
+    ignore_case && {
+        let (fa, fb) = (case_variants(a), case_variants(b));
+        fa[0] == fb[0] || fa[1] == fb[1]
     }
 }
 
@@ -55,14 +69,8 @@ fn class_item_matches(item: &ClassItem, c: char, ignore_case: bool) -> bool {
     match *item {
         ClassItem::Single(ch) => chars_match(c, ch, ignore_case),
         ClassItem::Range(lo, hi) => {
-            if ignore_case {
-                let cl = c.to_ascii_lowercase();
-                let ll = lo.to_ascii_lowercase();
-                let hl = hi.to_ascii_lowercase();
-                (cl >= ll && cl <= hl) || (c >= lo && c <= hi)
-            } else {
-                c >= lo && c <= hi
-            }
+            (lo..=hi).contains(&c)
+                || (ignore_case && case_variants(c).iter().any(|v| (lo..=hi).contains(v)))
         }
         ClassItem::Digit => c.is_ascii_digit(),
         ClassItem::NonDigit => !c.is_ascii_digit(),
@@ -198,57 +206,35 @@ fn compile_ast(ast: &RegexAst, ops: &mut Vec<RegexOp>, compile_steps: &mut usize
     }
 }
 
+/// Splits a rule the way Vencord's `stringToRegex` does: an optional leading `/`, the
+/// pattern, and `/flags` when everything after the last `/` is a JavaScript flag letter.
+/// Without that suffix the whole rest is the pattern and the flags are `g`.
+pub(super) fn split_regex_spec(spec: &str) -> (&str, Option<&str>) {
+    let body = match spec.strip_prefix('/') {
+        Some(rest) if !rest.is_empty() => rest,
+        _ => spec,
+    };
+    match body.rfind('/') {
+        Some(i) if i > 0 && body[i + 1..].chars().all(|c| "gimsuvy".contains(c)) => {
+            (&body[..i], Some(&body[i + 1..]))
+        }
+        _ => (body, None),
+    }
+}
+
 impl CompiledRegex {
     pub(super) fn parse_spec(spec: &str) -> Option<Self> {
-        let (pattern, flags) = if let Some(rest) = spec.strip_prefix('/') {
-            if let Some(last_slash) = rest.rfind('/') {
-                let pat = &rest[..last_slash];
-                let flag_str = &rest[last_slash + 1..];
-                if flag_str
-                    .chars()
-                    .all(|c| matches!(c, 'g' | 'i' | 'm' | 's' | 'u'))
-                {
-                    (
-                        pat,
-                        RegexFlags {
-                            global: flag_str.contains('g'),
-                            ignore_case: flag_str.contains('i'),
-                            multiline: flag_str.contains('m'),
-                            dot_all: flag_str.contains('s'),
-                        },
-                    )
-                } else {
-                    (
-                        spec,
-                        RegexFlags {
-                            global: true,
-                            ignore_case: false,
-                            multiline: false,
-                            dot_all: false,
-                        },
-                    )
-                }
-            } else {
-                (
-                    spec,
-                    RegexFlags {
-                        global: true,
-                        ignore_case: false,
-                        multiline: false,
-                        dot_all: false,
-                    },
-                )
-            }
-        } else {
-            (
-                spec,
-                RegexFlags {
-                    global: true,
-                    ignore_case: false,
-                    multiline: false,
-                    dot_all: false,
-                },
-            )
+        let (pattern, flag_str) = split_regex_spec(spec);
+        let flag_str = flag_str.unwrap_or("g");
+        if flag_str.contains('u') && flag_str.contains('v') {
+            return None;
+        }
+        let flags = RegexFlags {
+            global: flag_str.contains('g'),
+            ignore_case: flag_str.contains('i'),
+            multiline: flag_str.contains('m'),
+            dot_all: flag_str.contains('s'),
+            sticky: flag_str.contains('y'),
         };
 
         let mut parser = RegexParser::new(pattern);
@@ -384,8 +370,30 @@ impl CompiledRegex {
         None
     }
 
-    pub(super) fn replace_in(&self, input: &str, replacement: &str) -> String {
+    /// Replaces matches in `input`, leaving alone every match that overlaps one of the
+    /// `protected` byte ranges (links and Discord tags the rule may not touch).
+    pub(super) fn replace_in(
+        &self,
+        input: &str,
+        replacement: &str,
+        protected: &[(usize, usize)],
+    ) -> String {
         let chars: Vec<char> = input.chars().collect();
+        let offsets: Vec<usize> = input
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([input.len()])
+            .collect();
+        let allowed = |start: usize, end: usize| {
+            let (b0, b1) = (offsets[start], offsets[end]);
+            !protected.iter().any(|&(p0, p1)| {
+                if b0 == b1 {
+                    p0 < b0 && b0 < p1
+                } else {
+                    b0 < p1 && p0 < b1
+                }
+            })
+        };
         let mut out = String::with_capacity(input.len().min(MAX_TEXT_REPLACE_OUTPUT_BYTES));
         let mut pos = 0usize;
         let mut replaced_any = false;
@@ -400,9 +408,23 @@ impl CompiledRegex {
                 }
                 break;
             }
-            if let Some(slots) = self.match_at(&chars, pos, &mut total_steps) {
-                let m_start = slots.first().copied().flatten().unwrap_or(pos);
-                let m_end = slots.get(1).copied().flatten().unwrap_or(pos);
+            let found = self
+                .match_at(&chars, pos, &mut total_steps)
+                .map(|slots| {
+                    let m_start = slots.first().copied().flatten().unwrap_or(pos);
+                    let m_end = slots.get(1).copied().flatten().unwrap_or(pos);
+                    (slots, m_start, m_end.clamp(m_start, chars.len()))
+                })
+                .filter(|&(_, m_start, m_end)| allowed(m_start, m_end));
+            if found.is_none() && self.flags.sticky {
+                for &c in &chars[pos..] {
+                    if !push_char_capped(&mut out, c, MAX_TEXT_REPLACE_OUTPUT_BYTES) {
+                        break;
+                    }
+                }
+                break;
+            }
+            if let Some((slots, m_start, m_end)) = found {
                 expand_regex_replacement(
                     replacement,
                     &chars,
