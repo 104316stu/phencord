@@ -3,6 +3,8 @@
 //! Cross-platform Desktop injected library for Discord Phoenix (`macos`, `linux`, `windows`
 //! on `aarch64` and `x86_64`).
 
+#[forbid(unsafe_code)]
+mod boot_gate;
 mod bootstrap;
 mod gpui;
 pub(crate) mod narrator;

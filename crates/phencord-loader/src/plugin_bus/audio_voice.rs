@@ -241,6 +241,20 @@ pub(super) unsafe extern "C" fn detour_voice_join_guard(
     0
 }
 
+/// Settings page Phoenix Dev. Its body checks staff again and stays empty on other accounts.
+const PHOENIX_DEV_PAGE: u8 = 24;
+
+/// Flags `is_page_visible` gets for `page`. Bit 0 ("is staff") unlocks Discord's built-in
+/// Experiments, Build Overrides and Developer Options pages while preserving platform checks
+/// for Clips/Overlay/etc. Phoenix Dev keeps the real flags.
+fn experiments_page_flags(page: u8, flags: u64, active: bool) -> u64 {
+    if active && page != PHOENIX_DEV_PAGE {
+        flags | 1
+    } else {
+        flags
+    }
+}
+
 pub(super) unsafe extern "C" fn detour_experiments_page_vis(page: u8, flags: u64) -> u8 {
     let tramp = ORIG_EXPERIMENTS_PAGE_VIS.load(Ordering::Acquire);
     if tramp == 0 {
@@ -248,13 +262,23 @@ pub(super) unsafe extern "C" fn detour_experiments_page_vis(page: u8, flags: u64
     }
     // SAFETY: `ORIG_EXPERIMENTS_PAGE_VIS` was published by `attach_into` for `is_page_visible`.
     let orig: unsafe extern "C" fn(u8, u64) -> u8 = unsafe { std::mem::transmute(tramp) };
-    let effective_flags = if ACTIVE_EXPERIMENTS.load(Ordering::Relaxed) {
-        // Bit 0 unlocks Discord's built-in Experiments, Build Overrides, and Developer Options
-        // settings pages while preserving platform checks for Clips/Overlay/etc.
-        flags | 1
-    } else {
-        flags
-    };
+    let effective_flags =
+        experiments_page_flags(page, flags, ACTIVE_EXPERIMENTS.load(Ordering::Relaxed));
     // SAFETY: Forwarding `page` and updated visibility flags to the trampoline.
     unsafe { orig(page, effective_flags) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn experiments_unlock_staff_pages_but_not_phoenix_dev() {
+        for page in [21, 22, 23] {
+            assert_eq!(experiments_page_flags(page, 0x100, true), 0x101);
+            assert_eq!(experiments_page_flags(page, 0x100, false), 0x100);
+        }
+        assert_eq!(experiments_page_flags(PHOENIX_DEV_PAGE, 0x100, true), 0x100);
+        assert_eq!(experiments_page_flags(PHOENIX_DEV_PAGE, 1 << 32, true), 1 << 32);
+    }
 }

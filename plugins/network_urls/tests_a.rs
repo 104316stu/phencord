@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use phencord_common::PhencordConfig;
 
-use crate::plugins::api::{NativePlugin, PluginContext};
+use crate::plugins::api::{HookCaps, NativePlugin, PluginContext};
 
 use super::{map_url_to_native_app_uri, plugins};
 
@@ -193,9 +193,10 @@ fn better_youtube_embeds_rewrites_to_nocookie_and_cleans_urls() {
 }
 
 #[test]
-fn replace_google_search_rewrites_builtin_and_custom_engines() {
+fn replace_google_search_rewrites_links_when_opened_and_leaves_messages_alone() {
     let list = plugins();
     let p = find_plugin(&list, "replaceGoogleSearch");
+    let link = "https://www.google.com/search?q=rust+lang&hl=en";
 
     let mut cfg = PhencordConfig::default();
     cfg.set_plugin_setting(
@@ -204,14 +205,22 @@ fn replace_google_search_rewrites_builtin_and_custom_engines() {
         serde_json::json!("DuckDuckGo"),
     );
     let ctx = PluginContext::new(p.spec(), &cfg);
-    let mut msg = serde_json::json!({
-        "content": "Look up https://www.google.com/search?q=rust+lang&hl=en"
-    });
-    assert!(p.on_outgoing_message(&mut msg, &ctx));
+    assert_eq!(p.spec().capabilities, HookCaps::OPEN_URL);
+    p.on_enable(&ctx);
     assert_eq!(
-        msg["content"].as_str().unwrap(),
-        "Look up https://duckduckgo.com/?q=rust%20lang"
+        super::rewrite_external_url_if_active(link).as_deref(),
+        Some("https://duckduckgo.com/?q=rust%20lang")
     );
+    assert_eq!(
+        super::rewrite_external_url_if_active("https://example.com/search?q=rust"),
+        None
+    );
+
+    // The message keeps the link the author wrote.
+    let mut msg = serde_json::json!({ "content": format!("Look up {link}") });
+    assert!(!p.on_outgoing_message(&mut msg, &ctx));
+    assert!(!p.on_incoming_message(&mut msg, &ctx));
+    assert_eq!(msg["content"].as_str().unwrap(), format!("Look up {link}"));
 
     // Custom search engine
     let mut cfg_custom = PhencordConfig::default();
@@ -222,18 +231,17 @@ fn replace_google_search_rewrites_builtin_and_custom_engines() {
     );
     cfg_custom.set_plugin_setting(
         "replaceGoogleSearch",
-        "customEngineName",
-        serde_json::json!("SearX"),
-    );
-    cfg_custom.set_plugin_setting(
-        "replaceGoogleSearch",
         "customEngineURL",
         serde_json::json!("https://searx.example/search?q={query}&lang=en"),
     );
-    let ctx_custom = PluginContext::new(p.spec(), &cfg_custom);
-    let mut edited = "https://google.com/search?q=phencord".to_owned();
-    assert!(p.on_edit_message(&mut edited, &ctx_custom));
-    assert_eq!(edited, "https://searx.example/search?q=phencord&lang=en");
+    p.on_settings_changed(&PluginContext::new(p.spec(), &cfg_custom));
+    assert_eq!(
+        super::rewrite_external_url_if_active("https://google.com/search?q=phencord").as_deref(),
+        Some("https://searx.example/search?q=phencord&lang=en")
+    );
+
+    p.on_disable(&ctx);
+    assert_eq!(super::rewrite_external_url_if_active(link), None);
 }
 
 #[test]

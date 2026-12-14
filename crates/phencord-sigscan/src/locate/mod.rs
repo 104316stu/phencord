@@ -50,7 +50,7 @@ pub struct ManaThemeSigs {
     pub semantic_get_mut_rva: Option<u64>,
     /// `SemanticColors::get(&self, name: &str) -> Option<u32>` RVA.
     pub semantic_get_rva: Option<u64>,
-    /// Total byte size of the `SemanticColors` token table (`max_offset + 4`).
+    /// Total byte size of the `SemanticColors` table, its trailing `f32` saturation included.
     pub semantic_table_bytes: usize,
     /// Discovered `SemanticColors` token count inside `get_mut` / `rodata`.
     pub semantic_anchor_count: usize,

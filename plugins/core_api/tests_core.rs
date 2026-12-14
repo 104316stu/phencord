@@ -96,79 +96,15 @@ fn core_api_inventory_count_uniqueness_and_visibility() {
 }
 
 #[test]
-fn settings_plugin_schema_and_runtime_behavior() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+fn settings_plugin_offers_no_switch_without_effect() {
     let list = plugins();
-    let plugin = find_plugin(&list, "_core/settings");
-    let spec = plugin.spec();
-
-    let loc_def = spec
-        .settings
-        .iter()
-        .find(|s| s.key == "settingsLocation")
-        .expect("settingsLocation setting missing");
-    match loc_def.kind {
-        SettingKind::Select { default, options } => {
-            assert_eq!(default, "aboveNitro");
-            assert_eq!(options.len(), 6);
-            let values: Vec<&str> = options.iter().map(|o| o.value).collect();
-            assert_eq!(
-                values,
-                vec![
-                    "top",
-                    "aboveNitro",
-                    "belowNitro",
-                    "aboveActivity",
-                    "belowActivity",
-                    "bottom",
-                ]
-            );
-        }
-        _ => panic!("settingsLocation must be SettingKind::Select"),
-    }
-
-    let quickcss_def = spec
-        .settings
-        .iter()
-        .find(|s| s.key == "useQuickCss")
-        .expect("useQuickCss setting missing");
-    assert!(matches!(
-        quickcss_def.kind,
-        SettingKind::Bool { default: true }
-    ));
-
-    let copy_def = spec
-        .settings
-        .iter()
-        .find(|s| s.key == "includeVencordInfoWhenCopying")
-        .expect("includeVencordInfoWhenCopying setting missing");
-    assert!(matches!(copy_def.kind, SettingKind::Bool { default: true }));
-
-    let mut cfg = PhencordConfig::default();
-    let ctx = PluginContext::new(spec, &cfg);
-    plugin.on_enable(&ctx);
-    let st = settings_state();
-    assert!(st.active);
-    assert_eq!(st.settings_location, SettingsLocation::AboveNitro);
-    assert!(st.use_quick_css);
-    assert!(format_version_copy_info("Phoenix 1.0").contains("Phencord Native"));
-
-    cfg.set_plugin_setting("_core/settings", "settingsLocation", serde_json::json!("bottom"));
-    cfg.set_plugin_setting("_core/settings", "useQuickCss", serde_json::json!(false));
-    cfg.set_plugin_setting(
-        "_core/settings",
-        "includeVencordInfoWhenCopying",
-        serde_json::json!(false),
+    let spec = find_plugin(&list, "_core/settings").spec();
+    assert!(
+        spec.settings.is_empty(),
+        "{:?}",
+        spec.settings.iter().map(|s| s.key).collect::<Vec<_>>()
     );
-    let ctx2 = PluginContext::new(spec, &cfg);
-    plugin.on_settings_changed(&ctx2);
-    let st2 = settings_state();
-    assert_eq!(st2.settings_location, SettingsLocation::Bottom);
-    assert!(!st2.use_quick_css);
-    assert_eq!(format_version_copy_info("Phoenix 1.0"), "Phoenix 1.0");
-
-    plugin.on_disable(&ctx2);
-    assert!(!settings_state().active);
+    assert_eq!(spec.capabilities, HookCaps::NONE);
 }
 
 #[test]
