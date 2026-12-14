@@ -64,7 +64,7 @@ fn decorate(msg: &mut Value) -> bool {
 #[test]
 fn plugin_text_on_own_message_is_undone_but_other_changes_stay() {
     let mut msg = json!({ "id": "1", "author": { "id": "42" }, "content": "mine" });
-    assert!(run_keeping_own_text(&mut msg, Some(42), decorate));
+    assert!(run_keeping_own_text(&mut msg, &[42], decorate));
     assert_eq!(msg["content"], "mine");
     assert_eq!(msg["embeds"][0]["title"], "kept");
 }
@@ -72,21 +72,32 @@ fn plugin_text_on_own_message_is_undone_but_other_changes_stay() {
 #[test]
 fn plugin_text_on_foreign_message_stays() {
     let mut msg = json!({ "id": "1", "author": { "id": "7" }, "content": "theirs" });
-    assert!(run_keeping_own_text(&mut msg, Some(42), decorate));
+    assert!(run_keeping_own_text(&mut msg, &[42], decorate));
     assert_eq!(msg["content"], "added by a plugin");
 }
 
 #[test]
 fn unknown_own_id_or_author_keeps_the_original_text() {
     let mut msg = json!({ "id": "1", "author": { "id": "7" }, "content": "x" });
-    run_keeping_own_text(&mut msg, None, decorate);
+    run_keeping_own_text(&mut msg, &[], decorate);
     assert_eq!(msg["content"], "x");
     let mut no_author = json!({ "id": "1", "content": "y" });
-    run_keeping_own_text(&mut no_author, Some(42), decorate);
+    run_keeping_own_text(&mut no_author, &[42], decorate);
     assert_eq!(no_author["content"], "y");
     let mut no_content = json!({ "id": "1", "author": { "id": "42" } });
-    run_keeping_own_text(&mut no_content, Some(42), decorate);
+    run_keeping_own_text(&mut no_content, &[42], decorate);
     assert!(no_content.get("content").is_none());
+}
+
+#[test]
+fn messages_of_every_signed_in_account_keep_their_text() {
+    // Two accounts are signed in: either may edit what it wrote, whichever connection parsed it.
+    let mut second = json!({ "id": "1", "author": { "id": "43" }, "content": "second account" });
+    run_keeping_own_text(&mut second, &[42, 43], decorate);
+    assert_eq!(second["content"], "second account");
+    let mut other = json!({ "id": "2", "author": { "id": "7" }, "content": "theirs" });
+    run_keeping_own_text(&mut other, &[42, 43], decorate);
+    assert_eq!(other["content"], "added by a plugin");
 }
 
 #[test]
@@ -95,15 +106,15 @@ fn own_reply_target_text_is_undone_foreign_one_stays() {
         "id": "1", "author": { "id": "7" }, "content": "a",
         "referenced_message": { "id": "0", "author": { "id": "42" }, "content": "my old text" }
     });
-    run_keeping_own_text(&mut msg, Some(42), decorate);
+    run_keeping_own_text(&mut msg, &[42], decorate);
     assert_eq!(msg["referenced_message"]["content"], "my old text");
     msg["referenced_message"]["author"]["id"] = json!("8");
-    run_keeping_own_text(&mut msg, Some(42), decorate);
+    run_keeping_own_text(&mut msg, &[42], decorate);
     assert_eq!(msg["referenced_message"]["content"], "reply changed");
 }
 
 #[test]
 fn untouched_message_reports_no_change() {
     let mut msg = json!({ "id": "1", "author": { "id": "42" }, "content": "mine" });
-    assert!(!run_keeping_own_text(&mut msg, Some(42), |_| false));
+    assert!(!run_keeping_own_text(&mut msg, &[42], |_| false));
 }

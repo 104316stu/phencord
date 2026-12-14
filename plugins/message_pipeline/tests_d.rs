@@ -108,6 +108,34 @@ fn message_logger_skips_empty_versions_and_keeps_one_history_embed() {
     assert_eq!(again["content"], "better caption");
 }
 
+#[test]
+fn logger_and_latency_leave_every_signed_in_account_alone() {
+    let _env = TestEnvGuard::acquire();
+    // Two accounts are signed in, each on its own gateway connection.
+    crate::plugins::note_ready_account(1, 42);
+    crate::plugins::note_ready_account(2, 43);
+    let logger = MessageLoggerPlugin::new();
+    let cfg = logger_cfg(true);
+    let ctx = PluginContext::new(logger.spec(), &cfg);
+    logger.on_incoming_message(&mut msg("905", "43", "second v1"), &ctx);
+    let mut v2 = msg("905", "43", "second v2");
+    assert!(!logger.on_incoming_message(&mut v2, &ctx));
+    assert_eq!(v2["content"], "second v2");
+    let st = logger.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(st.entries.is_empty(), "the second account's messages are not logged");
+    drop(st);
+
+    let latency = MessageLatencyPlugin;
+    let cfg = latency_ctx_cfg();
+    let ctx = PluginContext::new(latency.spec(), &cfg);
+    let sent = 1_750_000_000_000u64;
+    let (id, nonce) = (make_snowflake_for_ms(sent + 5_000), make_snowflake_for_ms(sent));
+    let mut own = json!({ "id": id, "nonce": nonce, "author": { "id": "43" }, "content": "x" });
+    assert!(!latency.on_incoming_message(&mut own, &ctx));
+    let mut other = json!({ "id": id, "nonce": nonce, "author": { "id": "7" }, "content": "x" });
+    assert!(latency.on_incoming_message(&mut other, &ctx));
+}
+
 fn latency_ctx_cfg() -> PhencordConfig {
     let mut cfg = PhencordConfig::default();
     cfg.set_plugin_setting("messageLatency", "latency", Value::from(2.0));

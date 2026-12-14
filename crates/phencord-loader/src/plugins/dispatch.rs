@@ -119,7 +119,7 @@ fn connection_account(connection: usize, ready_user: Option<u64>) -> u64 {
 }
 
 /// Records the account of a `READY` that reaches no gateway plugin. The Gateway observer reads it
-/// for the incoming plugins, which change only what other users wrote.
+/// for the incoming plugins, which change only what other users wrote (see [`signed_in_accounts`]).
 pub fn note_ready_account(connection: usize, user: u64) {
     if user == 0 {
         return;
@@ -130,6 +130,27 @@ pub fn note_ready_account(connection: usize, user: u64) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
+}
+
+/// Accounts signed in on this client: the `READY` user of every gateway connection and the account
+/// of the first `READY`. Empty until a `READY` was seen.
+///
+/// A message counts as own when one of them wrote it. The incoming hook cannot tell which
+/// connection parsed a message, so with two accounts signed in the messages of both are own in
+/// both views, and only messages of everybody else are changed.
+pub fn signed_in_accounts() -> Vec<u64> {
+    let mut accounts: Vec<u64> = CONNECTIONS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|&(_, user)| user)
+        .collect();
+    if let Some(first) = api::current_user_id() {
+        if !accounts.contains(&first) {
+            accounts.push(first);
+        }
+    }
+    accounts
 }
 
 /// Dispatches a gateway event of the connection identified by `connection`, so that

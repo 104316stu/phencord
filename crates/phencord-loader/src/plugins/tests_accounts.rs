@@ -197,6 +197,35 @@ fn incoming_plugins_turned_on_while_running_wait_only_while_no_account_is_known(
 }
 
 #[test]
+fn incoming_text_of_every_signed_in_account_stays_as_written() {
+    let _env = TestEnvGuard::acquire();
+    let _global = global_lock();
+    let mut cfg = base_config_matching_boot_fakenitro();
+    init_at_boot(&cfg);
+    cfg.plugins.insert("revealAllSpoilers".to_owned(), true);
+    apply_config(&cfg);
+    for id in ["1", "2", "3"] {
+        ui_rendering_b::mark_message_spoilers_revealed(id);
+    }
+    note_ready_account(1, 11);
+    note_ready_account(2, 22);
+    let content = |id: &str, author: &str| {
+        let raw = json!({ "id": id, "author": { "id": author }, "content": "||hidden||" });
+        let out = crate::plugin_bus::dispatch_incoming_json(raw.to_string().as_bytes())
+            .expect("revealAllSpoilers runs");
+        serde_json::from_slice::<serde_json::Value>(&out).unwrap()["content"].clone()
+    };
+    // Either account may edit what it wrote, whichever connection parsed the message.
+    assert_eq!(content("1", "11"), "||hidden||");
+    assert_eq!(content("2", "22"), "||hidden||");
+    assert_eq!(content("3", "33"), "hidden");
+    // Plugins tell own messages from others' the same way.
+    assert!(api::is_own_account(22) && !api::is_foreign_user(22));
+    assert!(api::is_foreign_user(33) && !api::is_own_account(33));
+    apply_config(&base_config_matching_boot_fakenitro());
+}
+
+#[test]
 fn member_lists_are_parsed_only_while_member_count_is_on() {
     let _env = TestEnvGuard::acquire();
     let _global = global_lock();

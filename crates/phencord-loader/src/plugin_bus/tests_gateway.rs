@@ -123,22 +123,26 @@ fn gateway_observer_keeps_only_ready_accounts_while_only_incoming_plugins_are_on
 
     // Nothing is read while no incoming plugin is on.
     deliver(0x10, "READY", r#"{"user":{"id":"41"}}"#);
-    assert_eq!(crate::plugins::api::current_user_id(), None);
+    assert!(crate::plugins::signed_in_accounts().is_empty());
 
     ACTIVE_ACCOUNTS.store(true, Ordering::Release);
     deliver(0x10, "MESSAGE_CREATE", r#"{"user":{"id":"99"},"author":{"id":"99"}}"#);
     deliver(0x10, "READY_SUPPLEMENTAL", r#"{"user":{"id":"98"}}"#);
-    assert_eq!(crate::plugins::api::current_user_id(), None);
+    assert!(crate::plugins::signed_in_accounts().is_empty());
 
     deliver(
         0x10,
         "READY",
         r#"{"v":9,"user":{"id":"42","username":"me"},"guilds":[{"id":"1","members":[{"user":{"id":"7"}}]}]}"#,
     );
+    assert_eq!(crate::plugins::signed_in_accounts(), [42]);
     assert_eq!(crate::plugins::api::current_user_id(), Some(42));
 
-    // The first `READY` stays the default account when a second account signs in.
+    // A second account on its own connection is own too; the first `READY` stays the default.
     deliver(0x20, "READY", r#"{"user":{"id":"43"}}"#);
+    let mut accounts = crate::plugins::signed_in_accounts();
+    accounts.sort_unstable();
+    assert_eq!(accounts, [42, 43]);
     assert_eq!(crate::plugins::api::current_user_id(), Some(42));
 
     // Discord's own observers always run.

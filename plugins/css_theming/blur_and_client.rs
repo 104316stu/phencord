@@ -183,11 +183,11 @@ impl NativePlugin for BlurNsfwPlugin {
     }
 }
 
-/// `true` only when the author is known and is not the logged-in user (own id from READY).
+/// `true` only when the author is known and is none of the signed-in accounts (known from READY).
 fn is_foreign_author(msg: &serde_json::Value) -> bool {
-    let author = json_id(msg.get("author").and_then(|a| a.get("id")));
-    let own = crate::plugins::api::current_user_id();
-    matches!((author.and_then(|a| a.parse::<u64>().ok()), own), (Some(a), Some(o)) if a != o)
+    json_id(msg.get("author").and_then(|a| a.get("id")))
+        .and_then(|a| a.parse::<u64>().ok())
+        .is_some_and(crate::plugins::api::is_foreign_user)
 }
 
 // ---------------------------------------------------------------------------

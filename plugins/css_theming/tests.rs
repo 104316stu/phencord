@@ -274,6 +274,8 @@ fn blur_nsfw_fix_codeblock_gap_and_role_color_everywhere_behave_accurately() {
     // BlurNSFW: NSFW channels come from the gateway; their attachments become spoilers.
     let _env = crate::plugins::tests_lifecycle::TestEnvGuard::acquire();
     crate::plugins::api::set_current_user_id(1);
+    // A second account signed in on its own connection: its media are own too.
+    crate::plugins::note_ready_account(2, 3);
     let blur = find_plugin(&list, "blurNsfw");
     let mut cfg_blur = PhencordConfig::default();
     cfg_blur.set_plugin_setting("blurNsfw", "ignoredChannels", serde_json::json!("111, 222"));
@@ -288,7 +290,7 @@ fn blur_nsfw_fix_codeblock_gap_and_role_color_everywhere_behave_accurately() {
         "channel_id": ch, "author": { "id": author },
         "attachments": [{ "filename": "photo.png", "content_type": "image/png" }]
     });
-    for (ch, author) in [("111", "2"), ("500", "2"), ("999", "1")] {
+    for (ch, author) in [("111", "2"), ("500", "2"), ("999", "1"), ("999", "3")] {
         let mut m = media(ch, author);
         assert!(!blur.on_incoming_message(&mut m, &ctx_blur), "{ch} by {author} stays");
     }

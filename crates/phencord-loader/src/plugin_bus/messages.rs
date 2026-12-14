@@ -337,8 +337,8 @@ pub fn dispatch_incoming_json(raw: &[u8]) -> Option<Vec<u8>> {
     let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(slice) else {
         return current;
     };
-    let own_id = crate::plugins::api::current_user_id();
-    if run_keeping_own_text(&mut val, own_id, crate::plugins::dispatch_incoming_message) {
+    let own = crate::plugins::signed_in_accounts();
+    if run_keeping_own_text(&mut val, &own, crate::plugins::dispatch_incoming_message) {
         if let Ok(bytes) = serde_json::to_vec(&val) {
             current = Some(bytes);
         }
@@ -350,12 +350,13 @@ pub fn dispatch_incoming_json(raw: &[u8]) -> Option<Vec<u8>> {
 ///
 /// The edit box of an own message is filled from the stored `content` (Windows 0x6e6f36e -> 0x6cb4e39
 /// -> 0x6c22990 -> 0xa4d0d70) and sent as it stands, so plugins may change `content` only on messages
-/// known to come from another user. An unknown own id or author keeps the original text. The same
-/// applies to a `referenced_message` that was already in the payload. `FakeNitro` runs before this
-/// and has its own inverse on the edit path.
+/// known to come from another user: the author is known and none of the signed-in accounts (`own`).
+/// An unknown author, or no account known yet, keeps the original text. The same applies to a
+/// `referenced_message` that was already in the payload. `FakeNitro` runs before this and has its own
+/// inverse on the edit path.
 fn run_keeping_own_text(
     msg: &mut serde_json::Value,
-    own_id: Option<u64>,
+    own: &[u64],
     run: impl FnOnce(&mut serde_json::Value) -> bool,
 ) -> bool {
     let top = SentText::of(msg);
@@ -366,9 +367,9 @@ fn run_keeping_own_text(
     if !run(msg) {
         return false;
     }
-    top.restore_unless_foreign(msg, own_id);
+    top.restore_unless_foreign(msg, own);
     if let (Some(saved), Some(r)) = (reply, msg.get_mut("referenced_message")) {
-        saved.restore_unless_foreign(r, own_id);
+        saved.restore_unless_foreign(r, own);
     }
     true
 }
@@ -387,8 +388,8 @@ impl SentText {
         }
     }
 
-    fn restore_unless_foreign(self, msg: &mut serde_json::Value, own_id: Option<u64>) {
-        if matches!((self.author, own_id), (Some(a), Some(o)) if a != o) {
+    fn restore_unless_foreign(self, msg: &mut serde_json::Value, own: &[u64]) {
+        if self.author.is_some_and(|a| !own.is_empty() && !own.contains(&a)) {
             return;
         }
         let Some(obj) = msg.as_object_mut() else {
