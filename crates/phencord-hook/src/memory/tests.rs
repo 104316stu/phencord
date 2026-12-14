@@ -7,7 +7,7 @@ pub(super) fn test_lock() -> MutexGuard<'static, ()> {
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
-mod retry_tests {
+pub(super) mod retry_tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::thread;
@@ -24,22 +24,22 @@ mod retry_tests {
     ];
 
     #[cfg(all(target_arch = "x86_64", unix))]
-    const SPIN_LOOP_CODE: [u8; 16] = [
+    pub(in super::super) const SPIN_LOOP_CODE: [u8; 16] = [
         0xc6, 0x06, 0x01, 0x80, 0x3f, 0x00, 0x75, 0x04, 0xf3, 0x90, 0xeb, 0xf7, 0xc3, 0x90, 0x90,
         0x90,
     ];
 
     #[cfg(target_arch = "x86_64")]
-    const SAFE_RET_PATCH: [u8; 16] = [0xc3; 16];
+    pub(in super::super) const SAFE_RET_PATCH: [u8; 16] = [0xc3; 16];
 
     #[cfg(target_arch = "aarch64")]
-    const SPIN_LOOP_CODE: [u8; 24] = [
+    pub(in super::super) const SPIN_LOOP_CODE: [u8; 24] = [
         0x22, 0x00, 0x80, 0x52, 0x22, 0xfc, 0x9f, 0x08, 0x02, 0xfc, 0xdf, 0x08, 0x42, 0x00, 0x00,
         0x35, 0xfe, 0xff, 0xff, 0x17, 0xc0, 0x03, 0x5f, 0xd6,
     ];
 
     #[cfg(target_arch = "aarch64")]
-    const SAFE_RET_PATCH: [u8; 24] = [
+    pub(in super::super) const SAFE_RET_PATCH: [u8; 24] = [
         0xc0, 0x03, 0x5f, 0xd6, 0xc0, 0x03, 0x5f, 0xd6, 0xc0, 0x03, 0x5f, 0xd6, 0xc0, 0x03, 0x5f,
         0xd6, 0xc0, 0x03, 0x5f, 0xd6, 0xc0, 0x03, 0x5f, 0xd6,
     ];
@@ -66,7 +66,7 @@ mod retry_tests {
         }
     }
 
-    fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
+    pub(in super::super) fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             if pred() {
@@ -77,7 +77,7 @@ mod retry_tests {
         pred()
     }
 
-    fn spawn_spin_worker(
+    pub(in super::super) fn spawn_spin_worker(
         code_addr: usize,
     ) -> (Arc<AtomicBool>, Arc<AtomicBool>, thread::JoinHandle<()>) {
         let stop = Arc::new(AtomicBool::new(false));

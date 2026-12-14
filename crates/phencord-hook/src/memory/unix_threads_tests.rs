@@ -1,17 +1,44 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::unix_threads::{park_handler_addr, unacked_thread_timeouts, ParkedThreads};
+use super::tests::retry_tests::{spawn_spin_worker, wait_until, SAFE_RET_PATCH, SPIN_LOOP_CODE};
+use super::unix_threads::ParkedThreads;
+use super::unix_threads_proc::{
+    parse_status_masks, parse_syscall_state, NonResponderState, ThreadComm,
+};
+use super::unix_threads_state::{active_park_signal, park_handler_addr};
 use super::unix_threads_sys::{find_and_install_unused_rt_signal, get_errno, set_errno};
+use crate::memory::{write_code, TrampolinePage};
+use crate::HookError;
 
 extern "C" fn dummy_existing_handler(
     _sig: libc::c_int,
     _info: *mut libc::siginfo_t,
     _uctx: *mut c_void,
 ) {
+}
+
+fn block_all_rt_signals() -> libc::sigset_t {
+    // SAFETY: `sigset_t` is POD and initialized by `sigemptyset` before `pthread_sigmask`.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for s in libc::SIGRTMIN()..=libc::SIGRTMAX() {
+            libc::sigaddset(&mut set, s);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        set
+    }
+}
+
+fn unblock_sigset(set: &libc::sigset_t) {
+    // SAFETY: `set` is an initialized `sigset_t`.
+    unsafe {
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, set, std::ptr::null_mut());
+    }
 }
 
 #[test]
@@ -36,13 +63,11 @@ fn signal_handler_acknowledges_waits_and_preserves_errno() {
         }
     });
 
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline && counter.load(Ordering::Relaxed) == 0 {
-        thread::sleep(Duration::from_millis(1));
-    }
+    assert!(wait_until(Duration::from_secs(2), || {
+        counter.load(Ordering::Relaxed) > 0
+    }));
 
-    // SAFETY: `0x1000` is outside worker PC; exercises signal ack, wait, release, and errno.
-    let parked = unsafe { ParkedThreads::suspend_others(0x1000, 16) }.expect("suspend_others");
+    let parked = ParkedThreads::suspend_others(0x1000, 16).expect("suspend_others");
     assert!(
         parked.stats().parked >= 1,
         "expected signal handler to acknowledge worker, got {:?}",
@@ -54,13 +79,10 @@ fn signal_handler_acknowledges_waits_and_preserves_errno() {
     drop(parked);
 
     assert_eq!(frozen, still_frozen, "worker kept executing while parked");
-
-    let resume_deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < resume_deadline && counter.load(Ordering::Relaxed) == still_frozen {
-        thread::sleep(Duration::from_millis(1));
-    }
     assert!(
-        counter.load(Ordering::Relaxed) > still_frozen,
+        wait_until(Duration::from_secs(2), || {
+            counter.load(Ordering::Relaxed) > still_frozen
+        }),
         "worker did not resume after release"
     );
 
@@ -73,64 +95,261 @@ fn signal_handler_acknowledges_waits_and_preserves_errno() {
 }
 
 #[test]
-fn blocked_signal_thread_hits_bounded_timeout_and_records_counter() {
+fn blocked_signal_sleeping_in_syscall_succeeds() {
     let _serial = super::tests::test_lock();
     let _patch = super::unix::lock_patch();
-    let ready = Arc::new(AtomicBool::new(false));
-    let unblock = Arc::new(AtomicBool::new(false));
-    let done = Arc::new(AtomicBool::new(false));
 
+    let mut fds = [-1i32; 2];
+    // SAFETY: `fds` is a valid 2-element array for `pipe`.
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let (rfd, wfd) = (fds[0], fds[1]);
+
+    let ready = Arc::new(AtomicBool::new(false));
     let ready_c = Arc::clone(&ready);
-    let unblock_c = Arc::clone(&unblock);
-    let done_c = Arc::clone(&done);
     let worker = thread::spawn(move || {
-        // SAFETY: Block all RT signals on this worker thread to simulate a signal-blocking thread.
-        unsafe {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            for s in libc::SIGRTMIN()..=libc::SIGRTMAX() {
-                libc::sigaddset(&mut set, s);
-            }
-            libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-            ready_c.store(true, Ordering::Release);
-            while !unblock_c.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(1));
-            }
-            // Unblock RT signals so any pending signal delivers after release; must not crash.
-            libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
-        }
-        done_c.store(true, Ordering::Release);
+        let set = block_all_rt_signals();
+        ready_c.store(true, Ordering::Release);
+        let mut byte = 0u8;
+        // SAFETY: `rfd` is a valid pipe read fd and `byte` is a writable stack buffer.
+        let _ = unsafe { libc::read(rfd, (&mut byte as *mut u8).cast::<c_void>(), 1) };
+        unblock_sigset(&set);
     });
 
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline && !ready.load(Ordering::Acquire) {
-        thread::sleep(Duration::from_millis(1));
-    }
-    assert!(ready.load(Ordering::Acquire));
+    assert!(wait_until(Duration::from_secs(2), || {
+        ready.load(Ordering::Acquire)
+    }));
+    thread::sleep(Duration::from_millis(5));
 
-    let before_timeouts = unacked_thread_timeouts();
     let t0 = Instant::now();
-    // SAFETY: `0x1000` is outside worker PC; blocked worker must time out cleanly.
-    let parked = unsafe { ParkedThreads::suspend_others(0x1000, 16) }.expect("suspend_others");
+    let parked = ParkedThreads::suspend_others(0x1000, 16).expect("syscall-blocked thread is safe");
     let elapsed = t0.elapsed();
     let stats = parked.stats();
     drop(parked);
 
-    unblock.store(true, Ordering::Release);
+    let wake = 1u8;
+    // SAFETY: `wfd`/`rfd` are valid pipe fds closed once here.
+    unsafe {
+        let _ = libc::write(wfd, (&wake as *const u8).cast::<c_void>(), 1);
+        libc::close(wfd);
+        libc::close(rfd);
+    }
     worker.join().expect("join blocked worker");
-    assert!(done.load(Ordering::Acquire));
 
     assert!(
-        stats.timed_out >= 1,
-        "expected >= 1 timed_out thread, got {stats:?}"
-    );
-    assert!(
-        unacked_thread_timeouts() > before_timeouts,
-        "expected UNACKED_THREAD_TIMEOUTS counter to increment"
+        stats.blocked_in_syscall >= 1,
+        "expected >= 1 blocked_in_syscall thread, got {stats:?}"
     );
     assert!(
         elapsed < Duration::from_millis(500),
-        "timeout wait was not properly bounded: {elapsed:?}"
+        "blocked-syscall classification took too long: {elapsed:?}"
+    );
+}
+
+#[test]
+fn blocked_signal_running_in_userspace_fails_closed() {
+    let _serial = super::tests::test_lock();
+    let page = TrampolinePage::from_code(&SPIN_LOOP_CODE).expect("alloc page");
+    let addr = page.as_ptr() as usize;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let ready = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    let ready_c = Arc::clone(&ready);
+    let worker = thread::spawn(move || {
+        let set = block_all_rt_signals();
+        ready_c.store(true, Ordering::Release);
+        while !stop_c.load(Ordering::Acquire) {
+            std::hint::spin_loop();
+        }
+        unblock_sigset(&set);
+    });
+
+    assert!(wait_until(Duration::from_secs(2), || {
+        ready.load(Ordering::Acquire)
+    }));
+
+    // SAFETY: `addr` points to a mapped executable page.
+    let res = unsafe { write_code(addr, &SAFE_RET_PATCH) };
+    stop.store(true, Ordering::Release);
+    worker.join().expect("join running blocked worker");
+
+    assert!(
+        matches!(res, Err(HookError::Busy { addr: a }) if a == addr),
+        "running signal-blocking thread must fail closed with Busy, got {res:?}"
+    );
+    // SAFETY: `addr` is still mapped; verify bytes were NOT overwritten.
+    let current = unsafe { std::slice::from_raw_parts(addr as *const u8, SPIN_LOOP_CODE.len()) };
+    assert_eq!(current, &SPIN_LOOP_CODE, "bytes were torn on fail-closed");
+}
+
+#[test]
+fn proc_status_and_syscall_parsers_cover_blocked_states() {
+    let status = b"Name:\tpulse-mainloop\nState:\tS (sleeping)\nSigBlk:\tfffffffe7ffbfeff\nSigIgn:\t0000000000001000\n";
+    let (comm, blk, ign) = parse_status_masks(status).expect("parse status");
+    assert_eq!(comm.as_str(), "pulse-mainloop");
+    assert_eq!(blk, 0xfffffffe_7ffbfeff);
+    assert_eq!(ign, 0x1000);
+
+    assert_eq!(
+        parse_syscall_state(b"running\n", comm),
+        NonResponderState::BlockedRunning
+    );
+    assert_eq!(
+        parse_syscall_state(
+            b"63 0x3 0xffffac61a0c0 0x1 0x0 0x0 0x0 0xffffac562500 0x7f0012345678\n",
+            comm
+        ),
+        NonResponderState::BlockedInSyscall {
+            pc: 0x7f00_1234_5678
+        }
+    );
+    let mut expected_comm = ThreadComm::default();
+    expected_comm.bytes[..14].copy_from_slice(b"pulse-mainloop");
+    expected_comm.len = 14;
+    assert_eq!(
+        parse_syscall_state(b"-1 0x0 0x0\n", comm),
+        NonResponderState::BlockedUnknown {
+            comm: expected_comm
+        }
+    );
+}
+
+#[test]
+fn many_idle_threads_and_spinner_fail_closed_fast() {
+    let _serial = super::tests::test_lock();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let mut sleepers = Vec::with_capacity(60);
+    for _ in 0..60 {
+        let gate_c = Arc::clone(&gate);
+        sleepers.push(thread::spawn(move || {
+            let (lock, cv) = &*gate_c;
+            let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !*done {
+                done = cv.wait(done).unwrap_or_else(|e| e.into_inner());
+            }
+        }));
+    }
+    thread::sleep(Duration::from_millis(20));
+
+    let page = TrampolinePage::from_code(&SPIN_LOOP_CODE).expect("alloc spin page");
+    let addr = page.as_ptr() as usize;
+    let (stop, exited, spinner) = spawn_spin_worker(addr);
+
+    let t0 = Instant::now();
+    for i in 0..10 {
+        // SAFETY: `addr` points to a mapped executable page.
+        let res = unsafe { write_code(addr, &SAFE_RET_PATCH) };
+        assert!(
+            matches!(res, Err(HookError::Busy { addr: a }) if a == addr),
+            "iteration {i}: write landed on spinner with 60 idle threads: {res:?}"
+        );
+    }
+    let elapsed = t0.elapsed();
+
+    stop.store(true, Ordering::Release);
+    assert!(wait_until(Duration::from_secs(2), || {
+        exited.load(Ordering::Acquire)
+    }));
+    spinner.join().expect("join spinner");
+
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_all();
+    }
+    for h in sleepers {
+        h.join().expect("join sleeper");
+    }
+
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "10 busy writes with 60 idle threads took too long: {elapsed:?}"
+    );
+}
+
+#[test]
+fn clobbered_signal_handler_is_detected_and_not_sent() {
+    let _serial = super::tests::test_lock();
+    let _patch = super::unix::lock_patch();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let ready = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    let ready_c = Arc::clone(&ready);
+    let worker = thread::spawn(move || {
+        ready_c.store(true, Ordering::Release);
+        while !stop_c.load(Ordering::Acquire) {
+            thread::sleep(Duration::from_millis(1));
+        }
+    });
+    assert!(wait_until(Duration::from_secs(2), || {
+        ready.load(Ordering::Acquire)
+    }));
+
+    let parked1 = ParkedThreads::suspend_others(0x1000, 16).expect("initial park");
+    drop(parked1);
+    let sig1 = active_park_signal();
+    assert!(sig1 > 0, "expected active park signal, got {sig1}");
+
+    // Reset the cached signal to SIG_DFL externally; next park must NOT send `sig1`!
+    // SAFETY: Setting `sig1` to `SIG_DFL` simulates an external library clobbering our handler.
+    unsafe {
+        let mut dfl: libc::sigaction = std::mem::zeroed();
+        dfl.sa_sigaction = libc::SIG_DFL;
+        libc::sigemptyset(&mut dfl.sa_mask);
+        assert_eq!(libc::sigaction(sig1, &dfl, std::ptr::null_mut()), 0);
+    }
+
+    let parked2 = ParkedThreads::suspend_others(0x1000, 16).expect("reselected park");
+    let stats2 = parked2.stats();
+    drop(parked2);
+
+    stop.store(true, Ordering::Release);
+    worker.join().expect("join worker");
+
+    let sig2 = active_park_signal();
+    assert!(
+        sig2 > 0 && sig2 != sig1,
+        "expected switch from clobbered signal {sig1}, got {sig2}"
+    );
+    assert!(stats2.parked >= 1, "expected parked >= 1, got {stats2:?}");
+}
+
+#[test]
+fn emfile_proc_open_failure_fails_closed() {
+    let _serial = super::tests::test_lock();
+    let _patch = super::unix::lock_patch();
+
+    struct NofileGuard(libc::rlimit);
+    impl Drop for NofileGuard {
+        fn drop(&mut self) {
+            // SAFETY: Restoring previously queried valid `RLIMIT_NOFILE`.
+            unsafe {
+                libc::setrlimit(libc::RLIMIT_NOFILE, &self.0);
+            }
+        }
+    }
+
+    // SAFETY: Querying and temporarily lowering soft `RLIMIT_NOFILE` while keeping `rlim_max`.
+    let orig = unsafe {
+        let mut rlim: libc::rlimit = std::mem::zeroed();
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim), 0);
+        rlim
+    };
+    let guard = NofileGuard(orig);
+    let low = libc::rlimit {
+        rlim_cur: 3,
+        rlim_max: orig.rlim_max,
+    };
+    // SAFETY: `rlim_cur = 3 <= rlim_max` forces `open("/proc/self/task")` to fail with `EMFILE`.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &low) }, 0);
+
+    let res = ParkedThreads::suspend_others(0x1000, 16);
+    drop(guard);
+
+    assert!(
+        matches!(res, Err(HookError::Busy { addr: 0x1000 })),
+        "EMFILE opening /proc/self/task must fail closed, got {res:?}"
     );
 }
 
@@ -153,7 +372,8 @@ fn signal_selection_does_not_clobber_existing_handler() {
         libc::sigemptyset(&mut act.sa_mask);
         assert_eq!(libc::sigaction(sig_taken, &act, std::ptr::null_mut()), 0);
 
-        let chosen = find_and_install_unused_rt_signal(&[sig_taken, sig_free], park_handler_addr());
+        let chosen =
+            find_and_install_unused_rt_signal(&[sig_taken, sig_free], park_handler_addr(), 0);
         assert_eq!(chosen, Some(sig_free));
 
         let mut check: libc::sigaction = std::mem::zeroed();

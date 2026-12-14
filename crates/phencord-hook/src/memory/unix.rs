@@ -1,8 +1,10 @@
 use std::sync::Mutex;
 
-use super::unix_threads::{
-    fallback_writes, record_last_park_attempts, unacked_thread_timeouts, ParkedThreads,
-};
+#[cfg(all(test, target_os = "linux"))]
+use super::unix_threads::record_last_park_attempts;
+use super::unix_threads::ParkedThreads;
+#[cfg(target_os = "linux")]
+use super::unix_threads_state::warn_unknown_blocked_once;
 use crate::{HookError, Result};
 
 static PATCH_LOCK: Mutex<()> = Mutex::new(());
@@ -73,8 +75,7 @@ pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
     let len = end - start;
 
     // Park sibling threads and verify none is executing inside `[target, target + bytes.len())`.
-    // SAFETY: `target..target+bytes.len()` is the code range about to be patched.
-    let parked = unsafe { ParkedThreads::suspend_others(target, bytes.len())? };
+    let parked = ParkedThreads::suspend_others(target, bytes.len())?;
     // SAFETY: Sibling threads are parked outside `[target, target + bytes.len())` and caller
     // guarantees `[start, start + len)` covers mapped executable code memory.
     let res = unsafe { write_code_locked(target, bytes, start, len) };
@@ -82,27 +83,30 @@ pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
     let park_start = parked.park_start();
     // Release all parked threads BEFORE logging or allocating.
     drop(parked);
+    #[cfg(all(test, target_os = "linux"))]
     record_last_park_attempts(stats.attempts);
     let stopped_us = park_start.elapsed().as_micros();
 
-    if res.is_err() || stats.timed_out > 0 || stats.fallback || stats.skipped > 0 {
+    #[cfg(target_os = "linux")]
+    warn_unknown_blocked_once(&stats.unknown_blocked[..stats.unknown_blocked_len], target);
+
+    if res.is_err() || stats.fallback {
         log::warn!(
-            "hook: write_code target={target:#x} len={} ok={} parked={} skipped={} timed_out={} fallback={} attempts={} stopped_us={stopped_us} total_timeouts={} total_fallbacks={}",
+            "hook: write_code target={target:#x} len={} ok={} parked={} blocked_in_syscall={} unknown_blocked={} fallback={} attempts={} stopped_us={stopped_us}",
             bytes.len(),
             res.is_ok(),
             stats.parked,
-            stats.skipped,
-            stats.timed_out,
+            stats.blocked_in_syscall,
+            stats.unknown_blocked_len,
             stats.fallback,
-            stats.attempts,
-            unacked_thread_timeouts(),
-            fallback_writes()
+            stats.attempts
         );
     } else {
-        log::info!(
-            "hook: write_code target={target:#x} len={} parked={} attempts={} stopped_us={stopped_us}",
+        log::debug!(
+            "hook: write_code target={target:#x} len={} parked={} blocked_in_syscall={} attempts={} stopped_us={stopped_us}",
             bytes.len(),
             stats.parked,
+            stats.blocked_in_syscall,
             stats.attempts
         );
     }

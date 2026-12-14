@@ -10,6 +10,10 @@ mod unix;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod unix_threads;
 #[cfg(target_os = "linux")]
+mod unix_threads_proc;
+#[cfg(target_os = "linux")]
+mod unix_threads_state;
+#[cfg(target_os = "linux")]
 mod unix_threads_sys;
 #[cfg(all(test, target_os = "linux"))]
 mod unix_threads_tests;

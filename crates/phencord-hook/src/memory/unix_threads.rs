@@ -1,75 +1,63 @@
 #[cfg(target_os = "linux")]
 mod linux_impl {
+    #[cfg(test)]
     use std::cell::Cell;
-    use std::ffi::c_void;
-    use std::sync::atomic::{AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+    #[cfg(test)]
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
+    use super::super::unix_threads_proc::{classify_non_responder, NonResponderState, ThreadComm};
+    use super::super::unix_threads_state::{
+        ensure_signal_installed, ensure_slot_capacity, mark_no_free_signal_warned, next_generation,
+        pack_gen_state, signal_range, wait_for_range_acks, wait_in_handler_zero, SignalLookup,
+        ACK_COUNT, ACTIVE_GEN, EXIT_WAIT_TIMEOUT, EXPECTED_ACKS, MIN_SLOT_CAP, RELEASE_WORD,
+        SLOTS_CAP, SLOTS_PTR, SLOT_COUNT, SLOT_PARKED, SLOT_SIGNALED,
+    };
     use super::super::unix_threads_sys::{
-        append_sibling_tids, current_tid, extract_pc, find_and_install_unused_rt_signal, get_errno,
-        rt_signal_candidates, set_errno, sleep_micros, tgkill,
+        append_sibling_tids, count_sibling_tids, current_tid, futex_wake_all, sleep_micros,
     };
     use crate::{HookError, Result};
 
-    pub(in super::super) const MAX_SLOTS: usize = 2048;
+    /// Total retry attempts and wall-clock budget for parking Linux threads.
+    ///
+    /// With futex-based waiting in the signal handler, 60-200 sibling threads typically acknowledge
+    /// in under 1 ms. Growing per-attempt deadlines summing to 250 ms tolerate transient scheduling
+    /// stalls without spinning while staying well below UI/watchdog thresholds.
     const MAX_PARK_ATTEMPTS: u32 = 8;
-    const YIELD_ONLY_ATTEMPTS: u32 = 4;
-    const ACK_TIMEOUT: Duration = Duration::from_millis(20);
-    const EXIT_WAIT_TIMEOUT: Duration = Duration::from_millis(50);
+    const TOTAL_PARK_BUDGET: Duration = Duration::from_millis(250);
+    const ATTEMPT_ACK_DEADLINES_MS: [u64; 8] = [5, 10, 15, 25, 35, 50, 55, 55];
+    const MAX_CONVERGENCE_PASSES: usize = 4;
+    pub(in super::super) const MAX_UNKNOWN_RECORDED: usize = 16;
 
-    const SLOT_IDLE: u8 = 0;
-    pub(in super::super) const SLOT_SIGNALED: u8 = 1;
-    const SLOT_PARKED: u8 = 2;
-
-    pub(in super::super) struct ThreadSlot {
-        pub(in super::super) tid: AtomicI32,
-        pub(in super::super) state: AtomicU8,
-        pub(in super::super) pc: AtomicUsize,
-    }
-
-    impl ThreadSlot {
-        const fn new() -> Self {
-            Self {
-                tid: AtomicI32::new(0),
-                state: AtomicU8::new(SLOT_IDLE),
-                pc: AtomicUsize::new(0),
-            }
-        }
-    }
-
-    /// Chosen real-time signal (`> 0` installed, `0` uninitialized, `-1` unavailable).
-    static PARK_SIGNAL: AtomicI32 = AtomicI32::new(0);
-    static NEXT_GEN: AtomicU64 = AtomicU64::new(0);
-    static ACTIVE_GEN: AtomicU64 = AtomicU64::new(0);
-    static RELEASE_GEN: AtomicU64 = AtomicU64::new(0);
-    static SLOT_COUNT: AtomicUsize = AtomicUsize::new(0);
-    static IN_HANDLER: AtomicUsize = AtomicUsize::new(0);
-    static ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
-    static SLOTS: [ThreadSlot; MAX_SLOTS] = [const { ThreadSlot::new() }; MAX_SLOTS];
-
-    static UNACKED_THREAD_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
-    static FALLBACK_WRITES: AtomicU64 = AtomicU64::new(0);
+    #[cfg(test)]
     static CONFLICTS_SEEN: AtomicU64 = AtomicU64::new(0);
-
+    #[cfg(test)]
     thread_local! {
         static LAST_PARK_ATTEMPTS: Cell<u32> = const { Cell::new(0) };
     }
 
-    #[derive(Clone, Copy, Debug, Default)]
+    #[derive(Clone, Copy, Debug)]
     pub(in super::super) struct ParkStats {
         pub parked: usize,
-        pub skipped: usize,
-        pub timed_out: usize,
+        pub blocked_in_syscall: usize,
+        pub unknown_blocked_len: usize,
+        pub unknown_blocked: [(i32, ThreadComm); MAX_UNKNOWN_RECORDED],
         pub attempts: u32,
         pub fallback: bool,
     }
 
-    pub(in super::super) fn unacked_thread_timeouts() -> u64 {
-        UNACKED_THREAD_TIMEOUTS.load(Ordering::Acquire)
-    }
-
-    pub(in super::super) fn fallback_writes() -> u64 {
-        FALLBACK_WRITES.load(Ordering::Acquire)
+    impl Default for ParkStats {
+        fn default() -> Self {
+            Self {
+                parked: 0,
+                blocked_in_syscall: 0,
+                unknown_blocked_len: 0,
+                unknown_blocked: [(0, ThreadComm::default()); MAX_UNKNOWN_RECORDED],
+                attempts: 0,
+                fallback: false,
+            }
+        }
     }
 
     #[cfg(test)]
@@ -77,6 +65,7 @@ mod linux_impl {
         LAST_PARK_ATTEMPTS.with(Cell::get)
     }
 
+    #[cfg(test)]
     pub(in super::super) fn record_last_park_attempts(attempts: u32) {
         LAST_PARK_ATTEMPTS.with(|c| c.set(attempts));
     }
@@ -86,217 +75,131 @@ mod linux_impl {
         CONFLICTS_SEEN.load(Ordering::Acquire)
     }
 
-    #[cfg(test)]
-    pub(in super::super) fn park_handler_addr() -> usize {
-        park_signal_handler as *const () as usize
-    }
-
-    /// Async-signal-safe handler: atomics only, zero allocation, zero locks, preserves `errno`.
-    extern "C" fn park_signal_handler(
-        _sig: libc::c_int,
-        _info: *mut libc::siginfo_t,
-        uctx: *mut c_void,
-    ) {
-        let saved_errno = get_errno();
-        IN_HANDLER.fetch_add(1, Ordering::SeqCst);
-
-        let gen = ACTIVE_GEN.load(Ordering::SeqCst);
-        if gen != 0 {
-            let my_tid = current_tid();
-            let count = SLOT_COUNT.load(Ordering::Acquire).min(MAX_SLOTS);
-            for slot in &SLOTS[..count] {
-                if slot.tid.load(Ordering::Relaxed) == my_tid {
-                    // Claim once per session so a stale queued RT signal never double-acknowledges.
-                    if slot
-                        .state
-                        .compare_exchange(
-                            SLOT_SIGNALED,
-                            SLOT_PARKED,
-                            Ordering::AcqRel,
-                            Ordering::Relaxed,
-                        )
-                        .is_ok()
-                    {
-                        // SAFETY: `uctx` is the kernel-provided `ucontext_t` for this signal frame.
-                        let pc = unsafe { extract_pc(uctx) };
-                        slot.pc.store(pc, Ordering::Release);
-                        ACK_COUNT.fetch_add(1, Ordering::Release);
-                        while RELEASE_GEN.load(Ordering::Acquire) < gen {
-                            std::hint::spin_loop();
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-
-        IN_HANDLER.fetch_sub(1, Ordering::SeqCst);
-        set_errno(saved_errno);
-    }
-
-    fn ensure_signal_installed() -> Option<libc::c_int> {
-        let cached = PARK_SIGNAL.load(Ordering::Acquire);
-        if cached > 0 {
-            return Some(cached);
-        }
-        if cached < 0 {
-            return None;
-        }
-        let candidates = rt_signal_candidates();
-        let handler = park_signal_handler as *const () as usize;
-        if let Some(sig) = find_and_install_unused_rt_signal(&candidates, handler) {
-            PARK_SIGNAL.store(sig, Ordering::Release);
-            Some(sig)
+    fn backoff_attempt(attempt: u32) {
+        if attempt <= 2 {
+            std::thread::yield_now();
+        } else if attempt <= 4 {
+            sleep_micros(500);
         } else {
-            PARK_SIGNAL.store(-1, Ordering::Release);
-            None
+            sleep_micros(1_000);
         }
     }
 
-    fn wait_in_handler_zero(timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        let mut spins = 0u32;
-        while IN_HANDLER.load(Ordering::SeqCst) != 0 {
-            if Instant::now() >= deadline {
-                return false;
-            }
-            if spins < 64 {
-                std::hint::spin_loop();
-            } else if spins < 128 {
-                // SAFETY: `sched_yield` has no preconditions and takes no user locks.
-                unsafe {
-                    libc::sched_yield();
-                }
-            } else {
-                sleep_micros(50);
-            }
-            spins = spins.saturating_add(1);
-        }
-        true
-    }
-
-    fn signal_range(
-        pid: libc::pid_t,
-        sig: libc::c_int,
-        start: usize,
-        end: usize,
-        skipped: &mut usize,
-    ) -> usize {
-        let mut sent = 0usize;
-        for slot in &SLOTS[start..end] {
-            let tid = slot.tid.load(Ordering::Relaxed);
-            if tgkill(pid, tid, sig) == 0 {
-                sent += 1;
-            } else {
-                let err = get_errno();
-                slot.tid.store(0, Ordering::Release);
-                slot.state.store(SLOT_IDLE, Ordering::Release);
-                if err != libc::ESRCH {
-                    *skipped += 1;
-                }
-            }
-        }
-        sent
-    }
-
-    fn wait_for_acks(pid: libc::pid_t, slot_count: usize, expected: &mut usize, deadline: Instant) {
-        let mut spins = 0u32;
-        while ACK_COUNT.load(Ordering::Acquire) < *expected {
-            if Instant::now() >= deadline {
-                break;
-            }
-            if spins < 128 {
-                std::hint::spin_loop();
-            } else if spins < 256 {
-                // SAFETY: `sched_yield` has no preconditions and takes no user locks.
-                unsafe {
-                    libc::sched_yield();
-                }
-            } else {
-                for slot in &SLOTS[..slot_count] {
-                    if slot.state.load(Ordering::Acquire) == SLOT_SIGNALED {
-                        let tid = slot.tid.load(Ordering::Relaxed);
-                        if tid > 0
-                            && tgkill(pid, tid, 0) != 0
-                            && get_errno() == libc::ESRCH
-                            && slot
-                                .state
-                                .compare_exchange(
-                                    SLOT_SIGNALED,
-                                    SLOT_IDLE,
-                                    Ordering::AcqRel,
-                                    Ordering::Acquire,
-                                )
-                                .is_ok()
-                        {
-                            *expected = expected.saturating_sub(1);
-                        }
-                    }
-                }
-                if ACK_COUNT.load(Ordering::Acquire) >= *expected {
-                    break;
-                }
-                sleep_micros(200);
-            }
-            spins = spins.saturating_add(1);
-        }
-    }
-
+    #[derive(Debug)]
     pub(in super::super) struct ParkedThreads {
-        gen: u64,
+        gen: u32,
         park_start: Instant,
         stats: ParkStats,
     }
 
     impl ParkedThreads {
-        /// Parks sibling Linux threads via a real-time signal (`tgkill` + `SA_SIGINFO`) and
-        /// verifies no acknowledged thread's PC lies inside `[target, target + patch_len)`.
+        /// Parks all sibling Linux threads via a real-time signal (`tgkill` + `SA_SIGINFO`) and
+        /// verifies no thread's PC lies inside `[target, target + patch_len)`.
         ///
-        /// If no unused RT signal exists or a previous handler drain times out, falls back
-        /// to unparked patching under `PATCH_LOCK` and records `FALLBACK_WRITES`. If individual
-        /// threads block the signal past `ACK_TIMEOUT`, keeps acknowledged threads parked while
-        /// recording `UNACKED_THREAD_TIMEOUTS` for post-release logging.
-        pub(in super::super) unsafe fn suspend_others(
-            target: usize,
-            patch_len: usize,
-        ) -> Result<Self> {
+        /// # Deadlock contract
+        /// While the returned `ParkedThreads` guard is alive, the caller MUST NOT allocate on the
+        /// heap, log, or acquire any user-space lock that a parked sibling might hold.
+        ///
+        /// # Signal-blocking threads policy
+        /// Non-responders are inspected via raw `/proc/self/task/<tid>/{status,syscall}` reads into
+        /// stack buffers:
+        /// - Deliverable signal (not in `SigBlk`/`SigIgn`): unsafe; release all, back off, retry
+        ///   within the 250 ms budget, then fail closed (`HookError::Busy`).
+        /// - Signal blocked or ignored (e.g. `libpulse`'s threaded mainloop):
+        ///   - Blocked in a syscall: check its saved PC against `[target, target + patch_len)`.
+        ///   - `running`: treat as busy, retry, and fail closed after the budget.
+        ///   - Unknown state (`-1` or unreadable): retry across the budget; if still unknown at
+        ///     budget end with no other conflict, allow the write and log a `WARN` once per TID
+        ///     with its `comm` name after release.
+        ///
+        /// # Fallbacks and residual `EINTR` risk
+        /// - If no unused RT signal exists anywhere at initialization (permanent environment
+        ///   condition), logs a `WARN` once and falls back to an unparked write under `PATCH_LOCK`.
+        ///   Every transient failure (`IN_HANDLER` drain timeout, `/proc` open failure, non-converging
+        ///   thread spawns, clobbered handler with no free replacement) fails closed.
+        /// - Delivering the park signal interrupts sibling threads; syscalls that do not auto-restart
+        ///   under `SA_RESTART` (`epoll_wait`, `poll`, `nanosleep`, timed `futex`, `cpal` ALSA `poll`)
+        ///   may observe `EINTR`. Keep runtime code writes infrequent.
+        pub(in super::super) fn suspend_others(target: usize, patch_len: usize) -> Result<Self> {
             let patch_end = target.saturating_add(patch_len);
-            let Some(sig) = ensure_signal_installed() else {
-                FALLBACK_WRITES.fetch_add(1, Ordering::Relaxed);
-                return Ok(Self {
-                    gen: 0,
-                    park_start: Instant::now(),
-                    stats: ParkStats {
-                        attempts: 1,
-                        fallback: true,
-                        ..ParkStats::default()
-                    },
-                });
-            };
-
-            // SAFETY: `getpid` has no preconditions.
-            let pid = unsafe { libc::getpid() };
             let my_tid = current_tid();
-
-            for attempt in 1..=MAX_PARK_ATTEMPTS {
-                if !wait_in_handler_zero(EXIT_WAIT_TIMEOUT) {
-                    FALLBACK_WRITES.fetch_add(1, Ordering::Relaxed);
+            let initial_siblings = match count_sibling_tids(my_tid) {
+                Ok(0) => {
                     return Ok(Self {
                         gen: 0,
                         park_start: Instant::now(),
                         stats: ParkStats {
-                            attempts: attempt,
-                            fallback: true,
+                            attempts: 1,
                             ..ParkStats::default()
                         },
                     });
                 }
+                Ok(n) => n,
+                Err(errno) => {
+                    log::warn!(
+                        "hook: write_code aborted at {target:#x}: failed to open /proc/self/task (errno={errno})"
+                    );
+                    return Err(HookError::Busy { addr: target });
+                }
+            };
 
-                let (mut count, mut skipped) = append_sibling_tids(&SLOTS, my_tid, 0);
-                SLOT_COUNT.store(count, Ordering::Relaxed);
+            // SAFETY: `getpid` has no preconditions.
+            let pid = unsafe { libc::getpid() };
+            let session_start = Instant::now();
+            let budget_end = session_start + TOTAL_PARK_BUDGET;
+            let mut min_cap = initial_siblings.saturating_add(32).max(MIN_SLOT_CAP);
+            let mut last_reason = "thread remained in patch range";
+            let mut attempts_done = 0u32;
+
+            for attempt in 1..=MAX_PARK_ATTEMPTS {
+                if attempt > 1 && Instant::now() >= budget_end {
+                    break;
+                }
+                attempts_done = attempt;
+
+                let sig = match ensure_signal_installed() {
+                    SignalLookup::Ready(s) => s,
+                    SignalLookup::NoFreeInitial => {
+                        if !mark_no_free_signal_warned() {
+                            log::warn!(
+                                "hook: no free RT signal available; falling back to unparked writes under PATCH_LOCK"
+                            );
+                        }
+                        return Ok(Self {
+                            gen: 0,
+                            park_start: Instant::now(),
+                            stats: ParkStats {
+                                attempts: attempt,
+                                fallback: true,
+                                ..ParkStats::default()
+                            },
+                        });
+                    }
+                    SignalLookup::ClobberedNoReplacement => {
+                        return Err(HookError::Busy { addr: target });
+                    }
+                };
+
+                if !wait_in_handler_zero(EXIT_WAIT_TIMEOUT) {
+                    log::warn!(
+                        "hook: write_code aborted at {target:#x}: previous signal handler did not drain within {:?}",
+                        EXIT_WAIT_TIMEOUT
+                    );
+                    return Err(HookError::Busy { addr: target });
+                }
+
+                let (slots_ptr, slots_cap) = ensure_slot_capacity(min_cap);
+                // SAFETY: `PATCH_LOCK` serializes all callers and `ACTIVE_GEN == 0 && IN_HANDLER == 0`,
+                // so `SLOT_BUF` cannot be reallocated until after `parked` is dropped and drained.
+                let slots = unsafe { std::slice::from_raw_parts(slots_ptr, slots_cap) };
+                SLOTS_PTR.store(slots_ptr.cast_mut(), Ordering::Release);
+                SLOTS_CAP.store(slots_cap, Ordering::Release);
+                SLOT_COUNT.store(0, Ordering::Release);
                 ACK_COUNT.store(0, Ordering::Relaxed);
-                let gen = NEXT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
-                RELEASE_GEN.store(gen - 1, Ordering::Relaxed);
+                EXPECTED_ACKS.store(u32::MAX, Ordering::Release);
+
+                let gen = next_generation();
+                RELEASE_WORD.store(0, Ordering::Release);
                 ACTIVE_GEN.store(gen, Ordering::SeqCst);
 
                 let park_start = Instant::now();
@@ -309,60 +212,131 @@ mod linux_impl {
                     },
                 };
 
-                let mut expected = signal_range(pid, sig, 0, count, &mut skipped);
-                let deadline = park_start + ACK_TIMEOUT;
-                wait_for_acks(pid, count, &mut expected, deadline);
+                let ack_ms = ATTEMPT_ACK_DEADLINES_MS[(attempt as usize - 1).min(7)];
+                let attempt_deadline = (park_start + Duration::from_millis(ack_ms)).min(budget_end);
 
-                // Catch threads spawned during pass 1 via a lock-free/alloc-free `getdents64` check.
-                if ACK_COUNT.load(Ordering::Acquire) >= expected && Instant::now() < deadline {
-                    let (new_count, extra_overflow) = append_sibling_tids(&SLOTS, my_tid, count);
-                    skipped += extra_overflow;
-                    if new_count > count {
-                        SLOT_COUNT.store(new_count, Ordering::Release);
-                        expected += signal_range(pid, sig, count, new_count, &mut skipped);
-                        count = new_count;
-                        wait_for_acks(pid, count, &mut expected, deadline);
-                    }
-                }
+                let mut count = 0usize;
+                let mut converged = false;
+                let mut overflowed = false;
+                let mut fatal_err: Option<&'static str> = None;
 
-                let acked = ACK_COUNT.load(Ordering::Acquire);
-                let timed_out = expected.saturating_sub(acked);
-                parked.stats.parked = acked;
-                parked.stats.skipped = skipped;
-                parked.stats.timed_out = timed_out;
-
-                let mut conflict = false;
-                for slot in &SLOTS[..count] {
-                    if slot.state.load(Ordering::Acquire) == SLOT_PARKED {
-                        let pc = slot.pc.load(Ordering::Acquire);
-                        if pc >= target && pc < patch_end {
-                            conflict = true;
+                for pass in 0..MAX_CONVERGENCE_PASSES {
+                    match append_sibling_tids(slots, my_tid, gen, count) {
+                        Ok((new_count, overflow)) => {
+                            if overflow {
+                                overflowed = true;
+                                break;
+                            }
+                            if new_count == count {
+                                converged = true;
+                                break;
+                            }
+                            SLOT_COUNT.store(new_count, Ordering::Release);
+                            if signal_range(pid, sig, slots, count, new_count).is_err() {
+                                fatal_err = Some("tgkill failed with unexpected error");
+                                break;
+                            }
+                            let pass_deadline = if pass == 0 {
+                                attempt_deadline
+                            } else {
+                                (Instant::now() + Duration::from_millis(2))
+                                    .max(attempt_deadline)
+                                    .min(budget_end)
+                            };
+                            wait_for_range_acks(pid, slots, gen, count, new_count, pass_deadline);
+                            count = new_count;
+                        }
+                        Err(_) => {
+                            fatal_err = Some("failed to read /proc/self/task during park");
                             break;
                         }
                     }
                 }
 
-                if !conflict {
-                    if timed_out > 0 {
-                        UNACKED_THREAD_TIMEOUTS.fetch_add(timed_out as u64, Ordering::Relaxed);
+                if overflowed {
+                    drop(parked);
+                    min_cap = min_cap.saturating_mul(2);
+                    last_reason = "thread slot buffer overflowed";
+                    continue;
+                }
+                if let Some(reason) = fatal_err {
+                    drop(parked);
+                    last_reason = reason;
+                    backoff_attempt(attempt);
+                    continue;
+                }
+
+                let parked_state = pack_gen_state(gen, SLOT_PARKED);
+                let signaled_state = pack_gen_state(gen, SLOT_SIGNALED);
+                let mut pc_conflict = false;
+                let mut retry_needed = !converged;
+                if !converged {
+                    last_reason = "new threads kept spawning across convergence passes";
+                }
+                let mut blocked_in_syscall = 0usize;
+                let mut unknown_count = 0usize;
+
+                for slot in &slots[..count] {
+                    let gs = slot.gen_state.load(Ordering::Acquire);
+                    if gs == parked_state {
+                        let pc = slot.pc.load(Ordering::Acquire);
+                        if pc >= target && pc < patch_end {
+                            pc_conflict = true;
+                            last_reason = "parked sibling PC inside patch range";
+                        }
+                    } else if gs == signaled_state {
+                        let tid = slot.tid.load(Ordering::Relaxed);
+                        match classify_non_responder(pid, tid, sig) {
+                            NonResponderState::Exited => {}
+                            NonResponderState::Deliverable => {
+                                retry_needed = true;
+                                last_reason = "deliverable sibling did not ACK before deadline";
+                            }
+                            NonResponderState::BlockedInSyscall { pc } => {
+                                blocked_in_syscall += 1;
+                                if pc >= target && pc < patch_end {
+                                    pc_conflict = true;
+                                    last_reason = "blocked-signal sibling syscall PC in range";
+                                }
+                            }
+                            NonResponderState::BlockedRunning => {
+                                retry_needed = true;
+                                last_reason = "signal-blocking sibling is running";
+                            }
+                            NonResponderState::BlockedUnknown { comm } => {
+                                if unknown_count < MAX_UNKNOWN_RECORDED {
+                                    parked.stats.unknown_blocked[unknown_count] = (tid, comm);
+                                }
+                                unknown_count += 1;
+                            }
+                        }
                     }
+                }
+
+                let is_final = attempt == MAX_PARK_ATTEMPTS || Instant::now() >= budget_end;
+                let unknown_blocks_now = unknown_count > 0 && !is_final;
+                if !pc_conflict && !retry_needed && !unknown_blocks_now {
+                    parked.stats.parked = ACK_COUNT.load(Ordering::Acquire) as usize;
+                    parked.stats.blocked_in_syscall = blocked_in_syscall;
+                    parked.stats.unknown_blocked_len = unknown_count.min(MAX_UNKNOWN_RECORDED);
                     return Ok(parked);
                 }
 
                 drop(parked);
-                CONFLICTS_SEEN.fetch_add(1, Ordering::Release);
-                if attempt < MAX_PARK_ATTEMPTS {
-                    if attempt <= YIELD_ONLY_ATTEMPTS {
-                        std::thread::yield_now();
-                    } else {
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
+                if pc_conflict {
+                    #[cfg(test)]
+                    CONFLICTS_SEEN.fetch_add(1, Ordering::Release);
+                }
+                if attempt < MAX_PARK_ATTEMPTS && Instant::now() < budget_end {
+                    backoff_attempt(attempt);
                 }
             }
 
-            record_last_park_attempts(MAX_PARK_ATTEMPTS);
+            #[cfg(test)]
+            record_last_park_attempts(attempts_done);
             log::warn!(
-                "hook: write_code aborted at {target:#x} (len={patch_len}): sibling thread remained in patch range after {MAX_PARK_ATTEMPTS} attempts"
+                "hook: write_code aborted at {target:#x} (len={patch_len}) after {attempts_done} attempts ({:?}): {last_reason}",
+                session_start.elapsed()
             );
             Err(HookError::Busy { addr: target })
         }
@@ -380,7 +354,8 @@ mod linux_impl {
         fn drop(&mut self) {
             if self.gen != 0 {
                 ACTIVE_GEN.store(0, Ordering::SeqCst);
-                RELEASE_GEN.store(self.gen, Ordering::SeqCst);
+                RELEASE_WORD.store(self.gen, Ordering::SeqCst);
+                futex_wake_all(&RELEASE_WORD);
                 let _ = wait_in_handler_zero(EXIT_WAIT_TIMEOUT);
             }
         }
@@ -388,14 +363,11 @@ mod linux_impl {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) use linux_impl::{
-    fallback_writes, record_last_park_attempts, unacked_thread_timeouts, ParkedThreads, ThreadSlot,
-    MAX_SLOTS, SLOT_SIGNALED,
-};
+pub(super) use linux_impl::ParkedThreads;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use linux_impl::{conflicts_seen, last_park_attempts};
 #[cfg(all(test, target_os = "linux"))]
-pub(super) use linux_impl::park_handler_addr;
+pub(super) use linux_impl::record_last_park_attempts;
 
 #[cfg(not(target_os = "linux"))]
 mod fallback {
@@ -406,31 +378,19 @@ mod fallback {
     #[derive(Clone, Copy, Debug, Default)]
     pub(in super::super) struct ParkStats {
         pub parked: usize,
-        pub skipped: usize,
-        pub timed_out: usize,
+        pub blocked_in_syscall: usize,
+        pub unknown_blocked_len: usize,
         pub attempts: u32,
         pub fallback: bool,
     }
 
-    pub(in super::super) fn unacked_thread_timeouts() -> u64 {
-        0
-    }
-
-    pub(in super::super) fn fallback_writes() -> u64 {
-        0
-    }
-
-    pub(in super::super) fn record_last_park_attempts(_attempts: u32) {}
-
+    #[derive(Debug)]
     pub(in super::super) struct ParkedThreads {
         park_start: Instant,
     }
 
     impl ParkedThreads {
-        pub(in super::super) unsafe fn suspend_others(
-            _target: usize,
-            _patch_len: usize,
-        ) -> Result<Self> {
+        pub(in super::super) fn suspend_others(_target: usize, _patch_len: usize) -> Result<Self> {
             Ok(Self {
                 park_start: Instant::now(),
             })
@@ -451,6 +411,4 @@ mod fallback {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) use fallback::{
-    fallback_writes, record_last_park_attempts, unacked_thread_timeouts, ParkedThreads,
-};
+pub(super) use fallback::ParkedThreads;
