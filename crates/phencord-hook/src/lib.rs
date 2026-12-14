@@ -10,6 +10,7 @@ pub mod arm64;
 #[cfg(target_arch = "x86_64")]
 pub mod x64;
 
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use thiserror::Error;
 
@@ -17,6 +18,8 @@ use thiserror::Error;
 pub enum HookError {
     #[error("memory protection failed at {addr:#x} (code {code})")]
     MemoryProtect { addr: usize, code: i32 },
+    #[error("target code at {addr:#x} remained busy across thread-parking retries")]
+    Busy { addr: usize },
     #[error("executable trampoline allocation failed")]
     TrampolineAlloc,
     #[error("unsupported instruction at {addr:#x} (word {word:#010x})")]
@@ -84,8 +87,8 @@ pub fn sret_caller(target: usize) -> Result<usize> {
 pub struct InlineHook {
     target: usize,
     original: Vec<u8>,
-    trampoline: memory::TrampolinePage,
-    _entry_thunk: Option<memory::TrampolinePage>,
+    trampoline: ManuallyDrop<memory::TrampolinePage>,
+    entry_thunk: Option<ManuallyDrop<memory::TrampolinePage>>,
     detached: bool,
 }
 
@@ -197,9 +200,18 @@ impl InlineHook {
 
 impl Drop for InlineHook {
     fn drop(&mut self) {
-        if !self.detached {
-            // Restore original prologue before unmapping trampoline / entry thunk pages.
-            let _ = unsafe { self.detach() };
+        if !self.detached && unsafe { self.detach() }.is_err() {
+            // Target prologue still jumps into `trampoline` / `entry_thunk`; leak both pages
+            // so concurrent callers never jump into unmapped memory.
+            return;
+        }
+        // SAFETY: `detach` succeeded (or was already completed), so `target` no longer jumps
+        // into `trampoline` / `entry_thunk`, and `Drop::drop` executes at most once.
+        unsafe {
+            ManuallyDrop::drop(&mut self.trampoline);
+            if let Some(thunk) = self.entry_thunk.as_mut() {
+                ManuallyDrop::drop(thunk);
+            }
         }
     }
 }

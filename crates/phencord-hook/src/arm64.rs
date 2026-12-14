@@ -1,3 +1,4 @@
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::memory::{self, TrampolinePage};
@@ -321,8 +322,8 @@ unsafe fn attach_inner(
     Ok(InlineHook {
         target,
         original,
-        trampoline,
-        _entry_thunk: entry_thunk,
+        trampoline: ManuallyDrop::new(trampoline),
+        entry_thunk: entry_thunk.map(ManuallyDrop::new),
         detached: false,
     })
 }

@@ -13,7 +13,6 @@ const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
 const THREAD_SUSPEND_RESUME: u32 = 0x0002;
 const THREAD_GET_CONTEXT: u32 = 0x0008;
 const THREAD_QUERY_LIMITED_INFORMATION: u32 = 0x0800;
-const ERROR_BUSY: i32 = 170;
 const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
 
 static SKIPPED_THREADS_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -331,10 +330,7 @@ impl ParkedThreads {
         log::warn!(
             "hook: write_code aborted at {target:#x} (len={patch_len}): sibling thread remained in patch range after {MAX_PARK_ATTEMPTS} attempts"
         );
-        Err(HookError::MemoryProtect {
-            addr: target,
-            code: ERROR_BUSY,
-        })
+        Err(HookError::Busy { addr: target })
     }
 
     pub(super) fn stats(&self) -> ParkStats {

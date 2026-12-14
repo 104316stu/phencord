@@ -153,10 +153,7 @@ impl ParkedThreads {
             std::thread::yield_now();
         }
 
-        Err(HookError::MemoryProtect {
-            addr: target,
-            code: libc::EBUSY,
-        })
+        Err(HookError::Busy { addr: target })
     }
 }
 

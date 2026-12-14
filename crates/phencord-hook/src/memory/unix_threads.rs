@@ -364,10 +364,7 @@ mod linux_impl {
             log::warn!(
                 "hook: write_code aborted at {target:#x} (len={patch_len}): sibling thread remained in patch range after {MAX_PARK_ATTEMPTS} attempts"
             );
-            Err(HookError::MemoryProtect {
-                addr: target,
-                code: libc::EBUSY,
-            })
+            Err(HookError::Busy { addr: target })
         }
 
         pub(in super::super) fn stats(&self) -> ParkStats {

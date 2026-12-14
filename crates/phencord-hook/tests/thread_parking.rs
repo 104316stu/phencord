@@ -155,8 +155,8 @@ fn write_code_detects_thread_spinning_in_target_range() {
     handle.join().expect("join spin worker");
 
     assert!(
-        matches!(res, Err(HookError::MemoryProtect { addr: err_addr, .. }) if err_addr == addr),
-        "expected write_code to refuse patching over a live spinning thread, got {res:?}"
+        matches!(res, Err(HookError::Busy { addr: err_addr }) if err_addr == addr),
+        "expected write_code to refuse patching over a live spinning thread with Busy, got {res:?}"
     );
     // SAFETY: `page` is still live and readable for `SPIN_LOOP_CODE.len()` bytes.
     let after = unsafe { std::slice::from_raw_parts(page.as_ptr(), SPIN_LOOP_CODE.len()) };
@@ -278,7 +278,7 @@ fn write_code_stress_concurrent_rewrites_never_crash() {
         // SAFETY: `addr` is a mapped executable page with enough bytes for `next`.
         match unsafe { write_code(addr, next) } {
             Ok(()) => successes += 1,
-            Err(HookError::MemoryProtect { .. }) => busy += 1,
+            Err(HookError::Busy { .. }) => busy += 1,
             Err(other) => panic!("unexpected hook error during stress test: {other}"),
         }
     }

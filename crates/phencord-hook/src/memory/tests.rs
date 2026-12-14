@@ -122,8 +122,8 @@ mod retry_tests {
         handle.join().expect("join spin worker");
 
         assert!(
-            matches!(res, Err(HookError::MemoryProtect { addr: err_addr, .. }) if err_addr == addr),
-            "expected MemoryProtect busy error, got {res:?}"
+            matches!(res, Err(HookError::Busy { addr: err_addr }) if err_addr == addr),
+            "expected HookError::Busy, got {res:?}"
         );
         assert_eq!(attempts, 8, "expected full bounded retry count (8)");
         assert!(elapsed < Duration::from_secs(2), "retry bound too slow: {elapsed:?}");

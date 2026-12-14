@@ -1,3 +1,4 @@
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
@@ -194,8 +195,8 @@ pub unsafe fn attach_with_slot(
     Ok(InlineHook {
         target,
         original,
-        trampoline,
-        _entry_thunk: None,
+        trampoline: ManuallyDrop::new(trampoline),
+        entry_thunk: None,
         detached: false,
     })
 }
