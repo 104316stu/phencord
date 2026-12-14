@@ -29,7 +29,7 @@ use phencord_sigscan::GpuiSigs;
 pub(crate) use alloc::{owned_shared_string, rc_box};
 pub use node::UiNode;
 #[cfg(target_os = "windows")]
-pub use refresh::forget_window;
+pub use refresh::{forget_window, input_window_destroyed};
 pub use refresh::request_refresh;
 #[cfg(all(test, target_os = "windows"))]
 pub(crate) use refresh::tests as refresh_tests;

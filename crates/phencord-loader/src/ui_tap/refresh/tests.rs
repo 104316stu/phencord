@@ -74,6 +74,8 @@ pub(super) fn fake_relayout(window: usize) -> Option<bool> {
 /// message and the timer, `relayout` the window refresh; `None` keeps the real ones.
 pub(crate) fn setup(post: Option<bool>, relayout: Option<bool>) -> MutexGuard<'static, ()> {
     let guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg(target_os = "windows")]
+    crate::native_input::forget_ui_tap_window();
     MAIN_WINDOW.store(0, Ordering::Release);
     REFRESH_PENDING.store(false, Ordering::Release);
     REFRESH_RETRIES.store(0, Ordering::Release);
@@ -120,9 +122,21 @@ pub(crate) fn posts() -> u32 {
     POSTS.get()
 }
 
-/// Replaces `host::alive` in tests.
+/// Replaces `host::alive` in tests (`None` uses the platform predicate).
 pub(crate) fn set_alive(alive: Option<bool>) {
     ALIVE.set(alive);
+}
+
+/// Replaces `host::tracks_window` in tests (`None` uses the platform predicate).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn set_tracks_window(tracks: Option<bool>) {
+    TRACKS_WINDOW.set(tracks);
+}
+
+/// Current cached `MAIN_WINDOW` pointer value.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn cached_main_window() -> usize {
+    MAIN_WINDOW.load(Ordering::Acquire)
 }
 
 /// Switches the tap on or off without touching anything else.

@@ -192,13 +192,23 @@ pub fn refresh_window(window: *mut c_void) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn is_host_window_alive() -> bool {
+    crate::native_input::is_ui_tap_window_visible()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_host_window_alive() -> bool {
+    is_window_alive()
+}
+
 /// Marks any live Discord window dirty with `refreshing` set, so that every view renders and lays
 /// out again, cached ones included (the UI tap uses it for the main window). Must run on the UI
 /// thread with a window GPUI has not dropped since it was laid out: the UI tap proves that on
-/// macOS (`ui_tap::mac_window`) and forgets the window with its host `HWND` on Windows. Returns
+/// macOS (`ui_tap::mac_window`) and tracks the main window's own `HWND` on Windows. Returns
 /// `false` when the window is busy or gone and nothing happened.
 pub fn refresh_host_window(window: *mut c_void) -> bool {
-    if window.is_null() || !is_window_alive() {
+    if window.is_null() || !is_host_window_alive() {
         return false;
     }
     let Some(wr) = WINDOW_REFRESH.get() else {

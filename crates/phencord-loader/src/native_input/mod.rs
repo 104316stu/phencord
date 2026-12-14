@@ -55,6 +55,30 @@ pub fn is_hwnd_alive() -> bool {
     windows::is_hwnd_alive()
 }
 
+/// Binds the dedicated UI-tap lifetime subclass to the main window's `HWND`.
+#[cfg(target_os = "windows")]
+pub fn remember_ui_tap_window() -> bool {
+    windows::ui_tap::remember_main_window()
+}
+
+/// Reports whether the `HWND` `ui_tap::MAIN_WINDOW` was learned from is still tracked and valid.
+#[cfg(target_os = "windows")]
+pub fn ui_tap_window_alive() -> bool {
+    windows::ui_tap::main_window_alive()
+}
+
+/// Reports whether the tracked UI-tap main window `HWND` is valid and visible.
+#[cfg(target_os = "windows")]
+pub fn is_ui_tap_window_visible() -> bool {
+    windows::ui_tap::is_main_window_visible()
+}
+
+/// Detaches the dedicated UI-tap lifetime subclass and clears `MAIN_HWND`.
+#[cfg(target_os = "windows")]
+pub fn forget_ui_tap_window() {
+    windows::ui_tap::forget_main_window();
+}
+
 /// Returns the tracked Windows host `HWND` (or null if not yet attached).
 #[cfg(all(target_os = "windows", not(test)))]
 pub fn attached_hwnd() -> *mut std::ffi::c_void {

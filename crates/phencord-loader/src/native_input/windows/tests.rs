@@ -12,7 +12,7 @@ use super::*;
 const PM_REMOVE: u32 = 0x0001;
 const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_KEYLAST: u32 = 0x0109;
-const WS_POPUP_VISIBLE: u32 = 0x9000_0000;
+pub(super) const WS_POPUP_VISIBLE: u32 = 0x9000_0000;
 const WH_GETMESSAGE: i32 = 3;
 const VK_F1: usize = 0x70;
 
@@ -41,13 +41,13 @@ unsafe extern "system" {
 }
 
 /// Serializes the global input, theme and plugin state, and leaves `NoF1` off afterwards.
-struct TestEnv {
+pub(super) struct TestEnv {
     _input: MutexGuard<'static, ()>,
     _theme: MutexGuard<'static, ()>,
 }
 
 impl TestEnv {
-    fn acquire() -> Self {
+    pub(super) fn acquire() -> Self {
         Self {
             _input: crate::native_input::INPUT_TEST_LOCK
                 .lock()
@@ -73,10 +73,10 @@ fn set_no_f1(enabled: bool) {
 }
 
 /// Stands in for Discord's window; the test thread is its UI thread.
-struct AppWindow(*mut c_void);
+pub(super) struct AppWindow(pub(super) *mut c_void);
 
 impl AppWindow {
-    fn open() -> Self {
+    pub(super) fn open() -> Self {
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
         let null = ptr::null_mut();
         // SAFETY: `STATIC` is a system class and `class` is NUL-terminated.
@@ -127,7 +127,7 @@ impl Drop for AppWindow {
     }
 }
 
-fn attached() -> *mut c_void {
+pub(super) fn attached() -> *mut c_void {
     ATTACHED_HWND.load(Ordering::Acquire) as *mut c_void
 }
 
@@ -207,7 +207,7 @@ fn no_f1_passes_messages_on_to_other_hooks() {
 }
 
 /// Dispatches every message queued for this thread.
-fn pump() {
+pub(super) fn pump() {
     let mut msg = Msg::zeroed();
     // SAFETY: Pumps this thread's own queue into `msg`, which outlives every call.
     unsafe {
@@ -217,7 +217,7 @@ fn pump() {
     }
 }
 
-const MAIN_WINDOW: usize = 0x1000;
+pub(super) const MAIN_WINDOW: usize = 0x1000;
 
 #[test]
 fn ui_tap_requests_need_a_window_to_go_to() {
@@ -356,30 +356,4 @@ fn ui_tap_trailing_timer_follows_the_subclass_to_a_new_window() {
     drop(second);
     drop(first);
     pump();
-}
-
-#[test]
-fn ui_tap_window_destroyed_while_tap_off_is_forgotten_before_switch_on() {
-    let _env = TestEnv::acquire();
-    let _tap = crate::ui_tap::refresh_tests::setup(None, Some(true));
-    let app = AppWindow::open();
-    crate::ui_tap::refresh_tests::set_main_window(MAIN_WINDOW);
-    crate::ui_tap::refresh_tests::set_tap(false);
-    // Host HWND destroyed while the UI tap is off: WM_NCDESTROY must clear MAIN_WINDOW.
-    drop(app);
-    pump();
-    crate::ui_tap::refresh_tests::set_tap(true);
-    crate::ui_tap::request_refresh();
-    pump();
-    assert!(
-        crate::ui_tap::refresh_tests::take_relayouts().is_empty(),
-        "destroyed window must not be touched when switching back on"
-    );
-    let _reopened = AppWindow::open();
-    crate::ui_tap::refresh_tests::saw_window(MAIN_WINDOW + 1);
-    pump();
-    assert_eq!(
-        crate::ui_tap::refresh_tests::take_relayouts(),
-        [MAIN_WINDOW + 1]
-    );
 }
