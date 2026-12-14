@@ -1,6 +1,7 @@
 //! FakeNitro outgoing/incoming message serialization, edit, JSON helper, and typing locators.
 
 use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
 
 use crate::func_decode::{self, StepOp};
 use crate::image::{Arch, BinaryImage};
@@ -79,11 +80,80 @@ pub(super) fn locate_outgoing_json_helpers(
     }
 }
 
+/// Returns true for an arm64 machine-outliner snippet that only materialises an address (plus
+/// constants) and returns, e.g. `adrp x0, page; add x0, x0, #off; ret`. A string it loads is used
+/// by the function that calls it, not by the snippet.
+pub(super) fn is_addr_snippet(img: &BinaryImage<'_>, range: &Range<u64>) -> bool {
+    if img.arch != Arch::Arm64 || range.end.saturating_sub(range.start) > 0x20 {
+        return false;
+    }
+    let Some(bytes) = img
+        .text
+        .slice_at(range.start, (range.end - range.start) as usize)
+    else {
+        return false;
+    };
+    let mut saw_addr = false;
+    for chunk in bytes.as_chunks::<4>().0 {
+        let word = u32::from_le_bytes(*chunk);
+        if word == 0xd65f_03c0 {
+            return saw_addr; // ret
+        }
+        let is_addr = (word & 0x1f00_0000) == 0x1000_0000; // adrp / adr
+        let is_const = (word & 0xff80_0000) == 0x9100_0000 // add xd, xn, #imm
+            || (word & 0x7f80_0000) == 0x5280_0000 // movz
+            || (word & 0x7f80_0000) == 0x1280_0000 // movn
+            || (word & 0xffe0_ffe0) == 0xaa00_03e0; // mov xd, xm
+        if !is_addr && !is_const {
+            return false;
+        }
+        saw_addr |= is_addr;
+    }
+    false
+}
+
+/// Returns true if the arm64 function writes the `serde_json::Value::String` discriminant, as
+/// `json_str_to_value` does: `mov xN, #0x8000_0000_0000_0003` (`orr xN, xzr, #imm`, the only
+/// encoding of that constant).
+fn arm64_writes_str_tag(img: &BinaryImage<'_>, range: &Range<u64>) -> bool {
+    img.text
+        .slice_at(range.start, range.end.saturating_sub(range.start) as usize)
+        .is_some_and(|bytes| {
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|c| (u32::from_le_bytes(*c) & 0xffff_ffe0) == 0xb241_0be0)
+        })
+}
+
+/// Credits the anchor bits of arm64 address snippets to every function that calls them with `bl`
+/// (a `b` to a snippet is a branch island or a tail jump, not a use of the address).
+pub(super) fn credit_snippet_callers(
+    img: &BinaryImage<'_>,
+    snippets: &BTreeMap<u64, u8>,
+    caller_hits: &[(u64, u64)],
+    hits: &mut BTreeMap<u64, u8>,
+) {
+    for &(site, dst) in caller_hits {
+        let Some(&bits) = snippets.get(&dst) else {
+            continue;
+        };
+        if img.read_u32(site).is_none_or(|word| word >> 31 == 0) {
+            continue;
+        }
+        if let Some(range) = img.find_function(site) {
+            *hits.entry(range.start).or_insert(0) |= bits;
+        }
+    }
+}
+
 /// 5. `EditMessage` (`PATCH /channels/{id}/messages/{id}`):
 ///    `edit_message_poll_rva` references both `"\n/channels/\xc0\n/messages/\xc0\x00"` and
 ///    `"allowed_mentions"`. Inside it, the `"content"` key (`0x6f63` = `"co"`, `0x6574` = `"te"`)
 ///    is immediately followed by `bl serde_json::to_value::<&String>` which tail-jumps to
 ///    `json_str_to_value_rva` (`(sret, ptr, len)`).
+///    On arm64 the route may be loaded by an address snippet ([`credit_snippet_callers`]).
 pub(super) fn locate_edit_message_helpers(
     img: &BinaryImage<'_>,
     edit_hits: &BTreeMap<u64, u8>,
@@ -144,6 +214,10 @@ pub(super) fn locate_edit_message_helpers(
                 if !writes_str_tag && resolved == call_dst {
                     continue;
                 }
+            } else if !arm64_writes_str_tag(img, &rr) {
+                // Skip `String::from("content")`, an outlined `mov w1, #7; b <to_owned>` that a
+                // tail jump cannot tell apart from the `&String -> &str` thunk.
+                continue;
             }
             sigs.json_str_to_value_rva = Some(img.va_to_rva(resolved));
             break 'edit_search;

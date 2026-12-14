@@ -19,6 +19,8 @@ mod messages;
 mod premium;
 #[cfg(all(test, any(target_arch = "x86_64", feature = "all-targets")))]
 mod tests;
+#[cfg(test)]
+mod tests_arm64;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -224,6 +226,7 @@ pub fn locate_fakenitro_from_refs(
     let mut premium_locked_refs: Vec<(u64, u64)> = Vec::new();
     let mut ser_hits: BTreeMap<u64, u8> = BTreeMap::new(); // bit0=sticker_ids, bit1=shared_client_theme, bit2=scheduled_timestamp
     let mut edit_hits: BTreeMap<u64, u8> = BTreeMap::new(); // bit0=edit_url, bit1=allowed_mentions
+    let mut edit_snippets: BTreeMap<u64, u8> = BTreeMap::new(); // arm64 address snippets, same bits
     let mut msg_deser_fns: HashSet<u64> = HashSet::new();
     let mut golive_promo_refs: Vec<(u64, u64)> = Vec::new();
     let mut typing_poll_fns: HashSet<u64> = HashSet::new();
@@ -272,7 +275,12 @@ pub fn locate_fakenitro_from_refs(
             ebit |= 2;
         }
         if ebit != 0 {
-            *edit_hits.entry(range.start).or_insert(0) |= ebit;
+            let hits = if messages::is_addr_snippet(img, &range) {
+                &mut edit_snippets
+            } else {
+                &mut edit_hits
+            };
+            *hits.entry(range.start).or_insert(0) |= ebit;
         }
     }
 
@@ -313,6 +321,7 @@ pub fn locate_fakenitro_from_refs(
     if let Some(va) = sched_ser_va {
         caller_targets.insert(va);
     }
+    caller_targets.extend(edit_snippets.keys().copied());
 
     let caller_hits = func_decode::find_callers(img, &caller_targets);
 
@@ -330,6 +339,7 @@ pub fn locate_fakenitro_from_refs(
     messages::locate_outgoing_json_helpers(img, create_ser_va, sched_ser_va, &caller_hits, &mut sigs);
 
     // 5. `EditMessage` (`PATCH /channels/{id}/messages/{id}`) + `json_str_to_value_rva`.
+    messages::credit_snippet_callers(img, &edit_snippets, &caller_hits, &mut edit_hits);
     messages::locate_edit_message_helpers(img, &edit_hits, &mut sigs);
 
     // 6. Incoming `Message` JSON parser (`from_str_message_rva`).
