@@ -6,10 +6,13 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// The `gpui::Window` the `workspace` element was laid out in.
+/// The `gpui::Window` the `workspace` element was last laid out in while the tap was on. Touched
+/// only on the UI thread once [`host::alive`] vouched for it; forgotten when the tap goes off.
 pub(super) static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// A re-layout was asked for and a message to the UI thread is on its way for it.
 static REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
+/// A re-layout was asked for while no main window was known: the next one seen gets it.
+static REFRESH_WANTED: AtomicBool = AtomicBool::new(false);
 static REFRESH_RETRIES: AtomicU32 = AtomicU32::new(0);
 /// Busy windows are retried this many times before the refresh is dropped.
 const MAX_REFRESH_RETRIES: u32 = 8;
@@ -26,7 +29,7 @@ thread_local! {
 /// Asks for a full re-layout of Discord's main window, from any thread.
 pub fn request_refresh() {
     if MAIN_WINDOW.load(Ordering::Acquire) == 0 {
-        // Nothing laid out yet: the first frame shows the plugins anyway.
+        REFRESH_WANTED.store(true, Ordering::Release);
         return;
     }
     if !REFRESH_PENDING.swap(true, Ordering::AcqRel) {
@@ -49,6 +52,14 @@ pub(super) fn on_ui_thread() {
     }
     let window = MAIN_WINDOW.load(Ordering::Acquire);
     if window == 0 {
+        REFRESH_WANTED.store(true, Ordering::Release);
+        return;
+    }
+    if !host::alive() {
+        // The window may be closed or replaced: the next one seen is laid out instead.
+        REFRESH_RETRIES.store(0, Ordering::Release);
+        forget_main_window();
+        REFRESH_WANTED.store(true, Ordering::Release);
         return;
     }
     if relayout(window) {
@@ -59,6 +70,51 @@ pub(super) fn on_ui_thread() {
     } else {
         REFRESH_RETRIES.store(0, Ordering::Release);
     }
+    forget_main_window_if_off();
+}
+
+/// On the UI thread, when the hook sees the `workspace` element laid out in `window`.
+pub(super) fn saw_main_window(window: usize) {
+    if MAIN_WINDOW.load(Ordering::Acquire) != window {
+        MAIN_WINDOW.store(window, Ordering::SeqCst);
+        host::remember();
+    }
+    // The tap went off while this layout ran: nobody would update the pointer any more.
+    if forget_main_window_if_off() {
+        return;
+    }
+    if REFRESH_WANTED.swap(false, Ordering::AcqRel) {
+        request_refresh();
+        // No message could carry it yet: the next sighting tries again.
+        if !REFRESH_PENDING.load(Ordering::Acquire) {
+            REFRESH_WANTED.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// The tap went off; `relayout` lays the window out without the plugins first.
+pub(super) fn tap_off(relayout: bool) {
+    if relayout {
+        request_refresh();
+    }
+    forget_main_window_if_off();
+}
+
+/// Forgets the main window when the tap is off and no re-layout waits for it. Returns whether the
+/// tap is off. `ACTIVE` and `MAIN_WINDOW` are `SeqCst` on both sides, so a window stored while
+/// the tap goes off is forgotten by one of them.
+fn forget_main_window_if_off() -> bool {
+    let off = !super::ACTIVE.load(Ordering::SeqCst);
+    if off && !REFRESH_PENDING.load(Ordering::SeqCst) {
+        forget_main_window();
+    }
+    off
+}
+
+/// Only the UI thread remembers windows, so on other threads `host::forget` has nothing to do.
+fn forget_main_window() {
+    MAIN_WINDOW.store(0, Ordering::SeqCst);
+    host::forget();
 }
 
 /// The UI thread learned a container at `now`; its plugins show once the window is laid out again.
@@ -141,6 +197,39 @@ fn relayout(window: usize) -> bool {
         return done;
     }
     crate::settings::refresh_host_window(window as *mut c_void)
+}
+
+/// Whether the main window is still there. On macOS `mac_window` proves it; on Windows a
+/// destroyed host window takes the pointer along (`forget_window`).
+mod host {
+    pub(super) fn remember() {
+        #[cfg(test)]
+        super::tests::count_remember();
+        #[cfg(all(target_os = "macos", not(test)))]
+        super::super::mac_window::remember();
+    }
+
+    pub(super) fn alive() -> bool {
+        #[cfg(test)]
+        if let Some(alive) = super::tests::fake_alive() {
+            return alive;
+        }
+        #[cfg(all(target_os = "macos", not(test)))]
+        {
+            super::super::mac_window::alive()
+        }
+        #[cfg(not(all(target_os = "macos", not(test))))]
+        {
+            true
+        }
+    }
+
+    pub(super) fn forget() {
+        #[cfg(test)]
+        super::tests::count_forget();
+        #[cfg(all(target_os = "macos", not(test)))]
+        super::super::mac_window::forget();
+    }
 }
 
 #[cfg(test)]

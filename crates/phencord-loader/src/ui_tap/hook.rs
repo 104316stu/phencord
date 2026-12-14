@@ -11,7 +11,7 @@ use super::node::{names_of, UiNode};
 use super::raw::IdPath;
 use super::table::{id_key, path_key, Hit, Learned, Names, Table, MAX_PARENT_LEVELS};
 use super::text::UiText;
-use super::{TapSyms, ACTIVE, GENERATION, MAIN_WINDOW, SYMS, TABLE};
+use super::{TapSyms, ACTIVE, GENERATION, SYMS, TABLE};
 
 pub(super) static ORIG_DIV_LAYOUT: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_TEXT_MODEL: AtomicUsize = AtomicUsize::new(0);
@@ -126,11 +126,11 @@ unsafe fn before_div(window: *mut c_void, closure: *const usize) -> bool {
     // SAFETY: `closure` is the layout closure of `div`; its id path lives as long as the layout.
     let path = unsafe { global_id(closure) };
     if id.is_some_and(|id| id.name == "workspace") {
-        MAIN_WINDOW.store(window as usize, Ordering::Release);
         #[cfg(target_os = "windows")]
         if crate::native_input::needs_ui_attach() {
             crate::native_input::ensure_ui_thread_hook();
         }
+        super::refresh::saw_main_window(window as usize);
     }
     let Some(table) = table() else {
         return false;

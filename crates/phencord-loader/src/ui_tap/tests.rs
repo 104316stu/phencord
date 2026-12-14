@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use phencord_common::PhencordConfig;
 
+use super::refresh::saw_main_window;
 use super::refresh::tests::{posts, set_main_window, set_post, setup, take_relayouts};
 use super::table::Table;
 use super::{
@@ -78,7 +79,6 @@ fn hooks_attach_right_away_on_the_ui_thread() {
 #[test]
 fn hooks_wanted_off_the_ui_thread_attach_on_it() {
     let _g = setup_sync(true);
-    set_main_window(WINDOW);
     sync(true);
     assert_eq!(attaches(), 0, "patched off the UI thread");
     assert!(!live());
@@ -86,6 +86,8 @@ fn hooks_wanted_off_the_ui_thread_attach_on_it() {
     on_ui_thread();
     assert_eq!(attaches(), 1);
     assert!(live());
+    saw_main_window(WINDOW);
+    on_ui_thread();
     assert_eq!(take_relayouts(), [WINDOW]);
 }
 
@@ -157,6 +159,49 @@ fn a_sync_that_starts_meanwhile_applies_after_it() {
     let other = later.lock().unwrap().take().unwrap();
     other.join().unwrap();
     assert!(!live(), "the earlier sync won");
+}
+
+#[test]
+fn switching_off_and_on_again_lays_the_window_out_again() {
+    let _g = setup_sync(false);
+    let plugin = UiPlugin {
+        index: 1,
+        id: "ui",
+        targets: &[],
+        text_scopes: &[],
+    };
+    UI_PLUGINS.set(Some((vec![plugin], Arc::default())));
+    sync(true);
+    saw_main_window(WINDOW);
+    on_ui_thread();
+    assert_eq!(take_relayouts(), [WINDOW], "on");
+    sync(false);
+    on_ui_thread();
+    assert_eq!(take_relayouts(), [WINDOW], "off");
+    sync(true);
+    on_ui_thread();
+    assert!(take_relayouts().is_empty(), "the window was forgotten");
+    saw_main_window(WINDOW);
+    on_ui_thread();
+    assert_eq!(take_relayouts(), [WINDOW], "on again");
+}
+
+#[test]
+fn a_tap_switched_off_without_a_message_forgets_the_window_at_once() {
+    let _g = setup_sync(false);
+    let plugin = UiPlugin {
+        index: 1,
+        id: "ui",
+        targets: &[],
+        text_scopes: &[],
+    };
+    UI_PLUGINS.set(Some((vec![plugin], Arc::default())));
+    sync(true);
+    saw_main_window(WINDOW);
+    on_ui_thread();
+    set_post(Some(false));
+    sync(false);
+    assert_eq!(super::refresh::MAIN_WINDOW.load(Ordering::Acquire), 0);
 }
 
 /// `config` with `key` of plugin `id` set to `value`.

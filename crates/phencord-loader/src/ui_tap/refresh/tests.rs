@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use super::{
     forget_window, host_window_changed, learned, on_trailing, on_ui_thread, request_refresh,
-    LAST_LEARNED, LEARN_REFRESH_GAP, MAIN_WINDOW, MAX_REFRESH_RETRIES, REFRESH_PENDING,
-    REFRESH_RETRIES, TRAILING,
+    saw_main_window, tap_off, LAST_LEARNED, LEARN_REFRESH_GAP, MAIN_WINDOW, MAX_REFRESH_RETRIES,
+    REFRESH_PENDING, REFRESH_RETRIES, REFRESH_WANTED, TRAILING,
 };
 
 const WINDOW: usize = 0x1000;
@@ -26,6 +26,24 @@ thread_local! {
     /// `Some(set)` replaces `native_input::schedule_ui_tap_after`.
     static TIMER: Cell<Option<bool>> = const { Cell::new(None) };
     static TIMERS: RefCell<Vec<Duration>> = const { RefCell::new(Vec::new()) };
+    /// Replaces `host::alive`.
+    static ALIVE: Cell<Option<bool>> = const { Cell::new(None) };
+    /// Calls of `host::remember` and `host::forget`.
+    static REMEMBERED: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+}
+
+pub(super) fn fake_alive() -> Option<bool> {
+    ALIVE.get()
+}
+
+pub(super) fn count_remember() {
+    let (remembered, forgotten) = REMEMBERED.get();
+    REMEMBERED.set((remembered + 1, forgotten));
+}
+
+pub(super) fn count_forget() {
+    let (remembered, forgotten) = REMEMBERED.get();
+    REMEMBERED.set((remembered, forgotten + 1));
 }
 
 pub(super) fn fake_post_after(delay: Duration) -> Option<bool> {
@@ -53,6 +71,9 @@ pub(crate) fn setup(post: Option<bool>, relayout: Option<bool>) -> MutexGuard<'s
     MAIN_WINDOW.store(0, Ordering::Release);
     REFRESH_PENDING.store(false, Ordering::Release);
     REFRESH_RETRIES.store(0, Ordering::Release);
+    REFRESH_WANTED.store(false, Ordering::Release);
+    ALIVE.set(Some(true));
+    REMEMBERED.set((0, 0));
     TRAILING.store(false, Ordering::Release);
     LAST_LEARNED.set(None);
     TIMER.set(post);
@@ -75,7 +96,9 @@ pub(crate) fn set_post(post: Option<bool>) {
     POST.set(post);
 }
 
+/// The hook saw the main window: the tap is on.
 pub(crate) fn set_main_window(window: usize) {
+    set_tap(true);
     MAIN_WINDOW.store(window, Ordering::Release);
 }
 
@@ -87,6 +110,15 @@ pub(crate) fn take_relayouts() -> Vec<usize> {
 /// Messages posted through the fake since `setup`.
 pub(crate) fn posts() -> u32 {
     POSTS.get()
+}
+
+/// Switches the tap on or off without touching anything else.
+pub(crate) fn set_tap(on: bool) {
+    crate::ui_tap::ACTIVE.store(on, Ordering::SeqCst);
+}
+
+fn main_window() -> usize {
+    MAIN_WINDOW.load(Ordering::Acquire)
 }
 
 /// `Some(set)` fakes the timer from now on.
@@ -149,6 +181,90 @@ fn requests_waiting_for_one_message_get_one_relayout() {
     );
     request_refresh();
     assert_eq!(posts(), 2);
+}
+
+#[test]
+fn a_request_before_the_main_window_is_seen_waits_for_it() {
+    let _g = setup(Some(true), Some(true));
+    set_tap(true);
+    request_refresh();
+    assert_eq!(posts(), 0);
+    saw_main_window(WINDOW);
+    deliver();
+    assert_eq!(take_relayouts(), [WINDOW]);
+    saw_main_window(WINDOW);
+    deliver();
+    assert!(take_relayouts().is_empty(), "requested once");
+}
+
+#[test]
+fn a_wanted_request_no_message_carries_waits_for_the_next_sighting() {
+    let _g = setup(Some(false), Some(true));
+    set_tap(true);
+    request_refresh();
+    saw_main_window(WINDOW);
+    POST.set(Some(true));
+    saw_main_window(WINDOW);
+    deliver();
+    assert_eq!(take_relayouts(), [WINDOW]);
+}
+
+#[test]
+fn a_window_that_may_be_gone_is_not_touched() {
+    let _g = setup(Some(true), Some(true));
+    set_tap(true);
+    saw_main_window(WINDOW);
+    ALIVE.set(Some(false));
+    request_refresh();
+    deliver();
+    assert!(take_relayouts().is_empty());
+    assert_eq!(main_window(), 0, "forgotten");
+    ALIVE.set(Some(true));
+    saw_main_window(WINDOW + 1);
+    deliver();
+    assert_eq!(take_relayouts(), [WINDOW + 1], "the next one seen gets it");
+}
+
+#[test]
+fn switching_the_tap_off_forgets_the_window_after_laying_it_out() {
+    let _g = setup(Some(true), Some(true));
+    set_tap(true);
+    saw_main_window(WINDOW);
+    set_tap(false);
+    tap_off(true);
+    assert_eq!(main_window(), WINDOW, "kept for the last re-layout");
+    deliver();
+    assert_eq!(take_relayouts(), [WINDOW]);
+    assert_eq!(main_window(), 0);
+
+    set_tap(true);
+    saw_main_window(WINDOW);
+    set_tap(false);
+    tap_off(false);
+    assert_eq!(main_window(), 0, "nothing to lay out");
+}
+
+#[test]
+fn each_new_main_window_has_its_windows_remembered() {
+    let _g = setup(Some(true), Some(true));
+    set_tap(true);
+    saw_main_window(WINDOW);
+    saw_main_window(WINDOW);
+    assert_eq!(REMEMBERED.get(), (1, 0), "once per window");
+    saw_main_window(WINDOW + 1);
+    assert_eq!(REMEMBERED.get(), (2, 0));
+    set_tap(false);
+    tap_off(true);
+    deliver();
+    assert_eq!(REMEMBERED.get(), (2, 1), "released when the tap goes off");
+}
+
+#[test]
+fn a_window_seen_as_the_tap_goes_off_is_forgotten() {
+    let _g = setup(Some(true), Some(true));
+    set_tap(false);
+    saw_main_window(WINDOW);
+    assert_eq!(main_window(), 0);
 }
 
 #[test]

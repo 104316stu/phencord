@@ -12,6 +12,8 @@
 
 mod alloc;
 mod hook;
+#[cfg(target_os = "macos")]
+mod mac_window;
 mod node;
 mod raw;
 mod refresh;
@@ -33,7 +35,6 @@ pub use refresh::request_refresh;
 pub(crate) use refresh::tests as refresh_tests;
 pub use text::UiText;
 
-use refresh::MAIN_WINDOW;
 use table::Table;
 
 type DivInteractivityFn = unsafe extern "C" fn(*mut u8) -> *mut u8;
@@ -210,8 +211,10 @@ fn apply_wanted() {
         }
         relayout
     };
-    ACTIVE.store(live, Ordering::Release);
-    if relayout {
+    ACTIVE.store(live, Ordering::SeqCst);
+    if !live {
+        refresh::tap_off(relayout);
+    } else if relayout {
         request_refresh();
     }
 }

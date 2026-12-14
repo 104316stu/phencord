@@ -194,7 +194,9 @@ pub fn refresh_window(window: *mut c_void) {
 
 /// Marks any live Discord window dirty with `refreshing` set, so that every view renders and lays
 /// out again, cached ones included (the UI tap uses it for the main window). Must run on the UI
-/// thread. Returns `false` when the window is busy or gone and nothing happened.
+/// thread with a window GPUI has not dropped since it was laid out: the UI tap proves that on
+/// macOS (`ui_tap::mac_window`) and forgets the window with its host `HWND` on Windows. Returns
+/// `false` when the window is busy or gone and nothing happened.
 pub fn refresh_host_window(window: *mut c_void) -> bool {
     if window.is_null() || !is_window_alive() {
         return false;
@@ -202,7 +204,7 @@ pub fn refresh_host_window(window: *mut c_void) -> bool {
     let Some(wr) = WINDOW_REFRESH.get() else {
         return false;
     };
-    // SAFETY: the caller passes a window Discord laid out and `is_window_alive()` passed; the
+    // SAFETY: the caller passes a window Discord laid out and did not drop since (see above); the
     // invalidator is only touched while its `RefCell` is not borrowed, as in `refresh_window`.
     unsafe {
         let inv = window
