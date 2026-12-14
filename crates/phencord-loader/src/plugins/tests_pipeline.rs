@@ -13,7 +13,7 @@ fn multi_plugin_pipeline_composes_outgoing_edit_and_incoming_via_plugin_bus() {
     let mut cfg = base_config_matching_boot_fakenitro();
     cfg.fake_nitro.enabled = false;
     fakenitro::apply_config(&cfg.fake_nitro);
-    // Enable `revealAllSpoilers` (hot-reloadable) to compose with `clearURLs` on incoming.
+    // `revealAllSpoilers` is on from the start: it changes what other users wrote.
     cfg.plugins.insert("revealAllSpoilers".to_owned(), true);
     init_at_boot(&cfg);
 
@@ -71,60 +71,39 @@ fn multi_plugin_pipeline_composes_outgoing_edit_and_incoming_via_plugin_bus() {
     assert!(edited.contains("https://example.com/item?k=1") && !edited.contains("utm_medium"));
     assert!(edited.contains("<t:1768480200:f>"));
 
-    // 3. Incoming JSON composition (`plugin_bus::dispatch_incoming_json`): `clearURLs` + `revealAllSpoilers`.
-    // Without an explicit UI trigger, spoilers stay intact while `clearURLs` strips tracking params.
-    let incoming_raw = br#"{"id":"77","author":{"id":"7"},"content":"||top secret|| https://example.com/doc?v=2&utm_campaign=promo","embeds":[{"url":"https://example.com/doc?v=2&fbclid=xyz"}],"attachments":[{"filename":"SPOILER_photo.png","spoiler":true}]}"#;
-    let own_raw = br#"{"id":"78","author":{"id":"42"},"content":"https://example.com/doc?v=2&utm_campaign=promo","embeds":[{"url":"https://example.com/doc?v=2&fbclid=xyz"}]}"#;
-    let content_of = |out: Option<Vec<u8>>| {
-        out.map(|b| serde_json::from_slice::<serde_json::Value>(&b).unwrap()["content"].clone())
+    // 3. Incoming JSON (`plugin_bus::dispatch_incoming_json`) with `revealAllSpoilers`. None of
+    // these plugins reads the gateway, yet the Gateway observer reads the READY account for them.
+    assert!(!has_active_cap(HookCaps::GATEWAY));
+    let parse = |out: Option<Vec<u8>>| -> serde_json::Value {
+        serde_json::from_slice(&out.expect("incoming bus must produce rewritten JSON")).unwrap()
     };
-    // Until the own user id is known, no message counts as foreign: plugin text could be sent back.
-    let unknown = content_of(crate::plugin_bus::dispatch_incoming_json(incoming_raw));
-    assert!(unknown.is_none_or(|c| c.as_str().is_some_and(|s| s.contains("utm_campaign"))));
-    crate::plugins::api::set_current_user_id(42);
-    // Own message: the edit box is filled from the stored text, so plugins must not change it.
-    let own = crate::plugin_bus::dispatch_incoming_json(own_raw).expect("embed URL is still cleaned");
-    let own: serde_json::Value = serde_json::from_slice(&own).unwrap();
-    assert_eq!(own["content"].as_str(), Some("https://example.com/doc?v=2&utm_campaign=promo"));
-    assert_eq!(own["embeds"][0]["url"].as_str(), Some("https://example.com/doc?v=2"));
-    let untrig_in = crate::plugin_bus::dispatch_incoming_json(incoming_raw)
-        .expect("clearURLs must rewrite incoming tracking URLs even before spoiler reveal");
-    let parsed_untrig: serde_json::Value =
-        serde_json::from_slice(&untrig_in).expect("incoming output must be valid JSON");
-    assert_eq!(
-        parsed_untrig["content"].as_str(),
-        Some("||top secret|| https://example.com/doc?v=2"),
-        "spoilers must not be stripped without explicit user trigger"
+    let foreign_raw = br#"{"id":"77","author":{"id":"7"},"content":"||top secret|| meet at 5","attachments":[{"filename":"SPOILER_photo.png","spoiler":true}]}"#;
+    let own_raw = br#"{"id":"78","author":{"id":"42"},"content":"||my secret||","attachments":[{"filename":"SPOILER_mine.png","spoiler":true}]}"#;
+    assert!(
+        crate::plugin_bus::dispatch_incoming_json(foreign_raw).is_none(),
+        "spoilers must not be revealed without an explicit user trigger"
     );
-    assert_eq!(
-        parsed_untrig["attachments"][0]["spoiler"].as_bool(),
-        Some(true)
-    );
-
-    // After explicit UI trigger for message "77", `revealAllSpoilers` + `clearURLs` both compose.
     crate::plugins::ui_rendering_b::mark_message_spoilers_revealed("77");
-    let rewritten_in = crate::plugin_bus::dispatch_incoming_json(incoming_raw)
-        .expect("multi-plugin incoming bus must produce rewritten JSON");
-    let parsed_in: serde_json::Value =
-        serde_json::from_slice(&rewritten_in).expect("incoming output must be valid JSON");
+    crate::plugins::ui_rendering_b::mark_message_spoilers_revealed("78");
 
-    let content_in = parsed_in["content"].as_str().unwrap();
+    // Before READY names the signed-in account nobody counts as another user: text stays as sent.
+    let early = parse(crate::plugin_bus::dispatch_incoming_json(foreign_raw));
+    assert_eq!(early["content"].as_str(), Some("||top secret|| meet at 5"));
+
+    crate::plugin_bus::observe_ready_for_tests(1, 42);
+    let foreign = parse(crate::plugin_bus::dispatch_incoming_json(foreign_raw));
     assert_eq!(
-        content_in, "top secret https://example.com/doc?v=2",
-        "expected revealAllSpoilers + clearURLs composition on incoming content"
+        foreign["content"].as_str(),
+        Some("top secret meet at 5"),
+        "other users' messages show the incoming plugins' changes"
     );
-    assert_eq!(
-        parsed_in["embeds"][0]["url"].as_str(),
-        Some("https://example.com/doc?v=2")
-    );
-    assert_eq!(
-        parsed_in["attachments"][0]["filename"].as_str(),
-        Some("photo.png")
-    );
-    assert_eq!(
-        parsed_in["attachments"][0]["spoiler"].as_bool(),
-        Some(false)
-    );
+    assert_eq!(foreign["attachments"][0]["filename"].as_str(), Some("photo.png"));
+    assert_eq!(foreign["attachments"][0]["spoiler"].as_bool(), Some(false));
+
+    // Own message: the edit box is filled from the stored text, so the text stays as typed.
+    let own = parse(crate::plugin_bus::dispatch_incoming_json(own_raw));
+    assert_eq!(own["content"].as_str(), Some("||my secret||"));
+    assert_eq!(own["attachments"][0]["spoiler"].as_bool(), Some(false));
 }
 
 #[test]

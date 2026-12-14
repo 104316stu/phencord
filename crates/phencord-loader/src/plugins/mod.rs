@@ -88,7 +88,7 @@ mod tests_pipeline;
 #[allow(unused_imports)]
 pub use dispatch::{
     dispatch_edit_message, dispatch_gateway_event, dispatch_gateway_event_from,
-    dispatch_incoming_message, dispatch_outgoing_message,
+    dispatch_incoming_message, dispatch_outgoing_message, note_ready_account,
 };
 #[cfg(test)]
 pub use lifecycle::reset_for_tests;

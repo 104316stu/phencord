@@ -118,6 +118,20 @@ fn connection_account(connection: usize, ready_user: Option<u64>) -> u64 {
     user
 }
 
+/// Records the account of a `READY` that reaches no gateway plugin. The Gateway observer reads it
+/// for the incoming plugins, which change only what other users wrote.
+pub fn note_ready_account(connection: usize, user: u64) {
+    if user == 0 {
+        return;
+    }
+    api::set_current_user_id_if_unknown(user);
+    connection_account(connection, Some(user));
+    WAITING_FOR_READY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+}
+
 /// Dispatches a gateway event of the connection identified by `connection`, so that
 /// `current_user_id()` answers the account of that connection while the plugins run.
 pub fn dispatch_gateway_event_from(connection: usize, event: &str, data: &serde_json::Value) {
@@ -152,11 +166,15 @@ pub fn dispatch_gateway_event_from(connection: usize, event: &str, data: &serde_
 }
 
 /// Notes that `spec` was switched on while Discord runs: a plugin that needs `READY` gets its
-/// account data only with the next `READY`.
+/// account data only with the next `READY`. An incoming plugin needs it only while no account is
+/// known, since it changes nothing until it can tell other users' messages from own ones.
 pub(super) fn note_enabled_at_runtime(spec: &'static api::PluginSpec) {
-    if spec.capabilities.contains(api::HookCaps::GATEWAY)
-        && !LIVE_ONLY_GATEWAY_PLUGINS.contains(&spec.id)
-    {
+    let caps = spec.capabilities;
+    let needs_ready =
+        caps.contains(api::HookCaps::GATEWAY) && !LIVE_ONLY_GATEWAY_PLUGINS.contains(&spec.id);
+    let needs_account =
+        caps.contains(api::HookCaps::INCOMING_MESSAGE) && api::current_user_id().is_none();
+    if needs_ready || needs_account {
         WAITING_FOR_READY
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

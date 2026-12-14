@@ -134,7 +134,7 @@ fn gateway_plugins_turned_on_while_running_wait_for_the_next_ready() {
     assert!(!dispatch::waiting_for_ready());
 
     // Plugins that only react to live events have nothing to miss.
-    cfg.plugins.insert("messageLogger".to_owned(), true);
+    cfg.plugins.insert("typingIndicator".to_owned(), true);
     apply_config(&cfg);
     assert!(!dispatch::waiting_for_ready());
 
@@ -163,6 +163,36 @@ fn gateway_plugins_turned_on_while_running_wait_for_the_next_ready() {
             "{event}"
         );
     }
+    apply_config(&base_config_matching_boot_fakenitro());
+}
+
+#[test]
+fn incoming_plugins_turned_on_while_running_wait_only_while_no_account_is_known() {
+    let _env = TestEnvGuard::acquire();
+    let _global = global_lock();
+    let mut cfg = base_config_matching_boot_fakenitro();
+    init_at_boot(&cfg);
+
+    // No READY was read: incoming plugins can change no text until one names the account.
+    for id in ["messageLogger", "messageLatency", "revealAllSpoilers"] {
+        cfg.plugins.insert(id.to_owned(), true);
+        apply_config(&cfg);
+        assert!(dispatch::waiting_for_ready(), "{id}");
+        cfg.plugins.insert(id.to_owned(), false);
+        apply_config(&cfg);
+        assert!(!dispatch::waiting_for_ready(), "{id}");
+    }
+
+    // The READY account the Gateway observer reads for incoming plugins ends the wait.
+    cfg.plugins.insert("revealAllSpoilers".to_owned(), true);
+    apply_config(&cfg);
+    note_ready_account(7, 11);
+    assert!(!dispatch::waiting_for_ready());
+
+    // Once an account is known, more incoming plugins need no restart.
+    cfg.plugins.insert("messageLogger".to_owned(), true);
+    apply_config(&cfg);
+    assert!(!dispatch::waiting_for_ready());
     apply_config(&base_config_matching_boot_fakenitro());
 }
 
