@@ -92,7 +92,7 @@ static WAITING_FOR_READY: LazyLock<Mutex<BTreeSet<&'static str>>> =
     LazyLock::new(|| Mutex::new(BTreeSet::new()));
 
 /// Gateway plugins that only react to live events and need nothing from `READY`.
-const LIVE_ONLY_GATEWAY_PLUGINS: &[&str] = &["messageLogger", "typingIndicator"];
+const LIVE_ONLY_GATEWAY_PLUGINS: &[&str] = &["typingIndicator"];
 
 fn ready_user_id(data: &serde_json::Value) -> Option<u64> {
     let id = data.get("user")?.get("id")?;

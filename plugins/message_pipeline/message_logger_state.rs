@@ -73,10 +73,7 @@ pub(super) static MESSAGE_LOGGER_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &["_api/messageUpdater"],
-    // GATEWAY: READY gives the own user id that tells other users' messages from own ones.
-    capabilities: HookCaps(
-        HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0 | HookCaps::GATEWAY.0,
-    ),
+    capabilities: HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
     settings: MESSAGE_LOGGER_SETTINGS,
 };
 

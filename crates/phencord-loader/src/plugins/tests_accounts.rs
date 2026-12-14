@@ -190,9 +190,13 @@ fn incoming_plugins_turned_on_while_running_wait_only_while_no_account_is_known(
     assert!(!dispatch::waiting_for_ready());
 
     // Once an account is known, more incoming plugins need no restart.
-    cfg.plugins.insert("messageLogger".to_owned(), true);
-    apply_config(&cfg);
-    assert!(!dispatch::waiting_for_ready());
+    for id in ["messageLogger", "messageLatency"] {
+        cfg.plugins.insert(id.to_owned(), true);
+        apply_config(&cfg);
+        assert!(!dispatch::waiting_for_ready(), "{id}");
+    }
+    // None of them reads gateway events: the observer only keeps the READY account for them.
+    assert!(!has_active_cap(api::HookCaps::GATEWAY));
     apply_config(&base_config_matching_boot_fakenitro());
 }
 

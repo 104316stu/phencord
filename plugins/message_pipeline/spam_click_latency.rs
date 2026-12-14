@@ -292,10 +292,7 @@ static MESSAGE_LATENCY_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    // GATEWAY: READY gives the own user id; without it the bus keeps every message text unchanged.
-    capabilities: HookCaps(
-        HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0 | HookCaps::GATEWAY.0,
-    ),
+    capabilities: HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
     settings: MESSAGE_LATENCY_SETTINGS,
 };
 
