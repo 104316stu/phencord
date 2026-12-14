@@ -14,9 +14,11 @@
 //! - `parse_json_value_rva`: `serde_json::from_str::<Value>(ptr, len) -> sret`
 //! - `edit_message_poll_rva`: `PATCH /channels/{id}/messages/{id}` async poll function
 //! - `json_str_to_value_rva`: `serde_json::to_value::<&str>(ptr, len) -> sret`
+//! - `sticker_send_reason_rva`: whether a sticker may be sent in a channel
 
 mod messages;
 mod premium;
+mod stickers;
 #[cfg(all(test, any(target_arch = "x86_64", feature = "all-targets")))]
 mod tests;
 #[cfg(test)]
@@ -50,10 +52,13 @@ pub struct FakeNitroSigs {
     /// Outbound typing indicator trigger (`POST /channels/{id}/typing` task spawner).
     #[serde(default)]
     pub trigger_typing_rva: Option<u64>,
+    /// Sticker send check `fn(ctx, sticker) -> u8` (`0` sendable, `1` needs Nitro).
+    #[serde(default)]
+    pub sticker_send_reason_rva: Option<u64>,
 }
 
 impl FakeNitroSigs {
-    pub const TOTAL_HOOKS: usize = 16;
+    pub const TOTAL_HOOKS: usize = 17;
 
     pub fn resolved_count(&self) -> usize {
         [
@@ -73,6 +78,7 @@ impl FakeNitroSigs {
             self.channel_perms_rva,
             self.golive_promo_guard_rva,
             self.trigger_typing_rva,
+            self.sticker_send_reason_rva,
         ]
         .into_iter()
         .flatten()
@@ -321,6 +327,9 @@ pub fn locate_fakenitro_from_refs(
     if let Some(va) = sched_ser_va {
         caller_targets.insert(va);
     }
+    if let Some(va) = build_user_caps_va {
+        caller_targets.insert(va);
+    }
     caller_targets.extend(edit_snippets.keys().copied());
 
     let caller_hits = func_decode::find_callers(img, &caller_targets);
@@ -335,7 +344,10 @@ pub fn locate_fakenitro_from_refs(
         &mut sigs,
     );
 
-    // 4b. Outgoing `CreateMessage` / `ScheduledMessage` `serde_json::to_value` + `parse_json_value`.
+    // 4b. Sticker send check (`sticker_send_reason_rva`) among small `build_user_caps` callers.
+    stickers::locate_sticker_send_reason(img, build_user_caps_va, &caller_hits, &mut sigs);
+
+    // 4c. Outgoing `CreateMessage` / `ScheduledMessage` `serde_json::to_value` + `parse_json_value`.
     messages::locate_outgoing_json_helpers(img, create_ser_va, sched_ser_va, &caller_hits, &mut sigs);
 
     // 5. `EditMessage` (`PATCH /channels/{id}/messages/{id}`) + `json_str_to_value_rva`.

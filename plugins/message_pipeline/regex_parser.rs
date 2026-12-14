@@ -11,6 +11,7 @@ pub(super) struct RegexFlags {
     pub(super) ignore_case: bool,
     pub(super) multiline: bool,
     pub(super) dot_all: bool,
+    pub(super) sticky: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -178,11 +179,50 @@ impl RegexParser {
             }),
             'b' => Some(RegexAst::WordBoundary(false)),
             'B' => Some(RegexAst::WordBoundary(true)),
-            'n' => Some(RegexAst::Literal('\n')),
-            'r' => Some(RegexAst::Literal('\r')),
-            't' => Some(RegexAst::Literal('\t')),
-            other => Some(RegexAst::Literal(other)),
+            other => self.char_escape(other).map(RegexAst::Literal),
         }
+    }
+
+    /// Escapes that stand for one character, read as JavaScript reads them. Escaped letters
+    /// and digits this engine cannot honour (back-references, `\p{…}`, `\k<…>`, `\z`) reject
+    /// the rule instead of matching the letter itself.
+    fn char_escape(&mut self, esc: char) -> Option<char> {
+        match esc {
+            'n' => Some('\n'),
+            'r' => Some('\r'),
+            't' => Some('\t'),
+            'v' => Some('\u{b}'),
+            'f' => Some('\u{c}'),
+            '0' if !self.peek().is_some_and(|c| c.is_ascii_digit()) => Some('\0'),
+            'x' => self.hex_escape(2),
+            'u' if self.peek() == Some('{') => {
+                self.bump();
+                let mut value = 0u32;
+                for digits in 0..=6 {
+                    match self.bump()? {
+                        '}' if digits > 0 => return char::from_u32(value),
+                        c => value = value * 16 + c.to_digit(16)?,
+                    }
+                }
+                None
+            }
+            'u' => self.hex_escape(4),
+            'c' => {
+                let letter = self.peek().filter(char::is_ascii_alphabetic)?;
+                self.bump();
+                char::from_u32(u32::from(letter) % 32)
+            }
+            c if c.is_ascii_alphanumeric() => None,
+            c => Some(c),
+        }
+    }
+
+    fn hex_escape(&mut self, digits: usize) -> Option<char> {
+        let mut value = 0u32;
+        for _ in 0..digits {
+            value = value * 16 + self.bump()?.to_digit(16)?;
+        }
+        char::from_u32(value)
     }
 
     fn parse_class(&mut self) -> Option<RegexAst> {
@@ -226,10 +266,8 @@ impl RegexParser {
                         items.push(ClassItem::NonSpace);
                         continue;
                     }
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    other => other,
+                    'b' => '\u{8}',
+                    other => self.char_escape(other)?,
                 }
             } else {
                 c
@@ -239,10 +277,8 @@ impl RegexParser {
                 let second_raw = self.bump()?;
                 let second = if second_raw == '\\' {
                     match self.bump()? {
-                        'n' => '\n',
-                        'r' => '\r',
-                        't' => '\t',
-                        other => other,
+                        'b' => '\u{8}',
+                        other => self.char_escape(other)?,
                     }
                 } else {
                     second_raw

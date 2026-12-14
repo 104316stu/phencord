@@ -44,9 +44,7 @@ const VOICE_MESSAGES_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(
-        HookCaps::OUTGOING_MESSAGE.0 | HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0,
-    ),
+    capabilities: HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
     settings: VOICE_MESSAGES_SETTINGS,
 };
 
@@ -280,23 +278,6 @@ pub fn extract_voice_message_meta(msg: &Value) -> Option<VoiceMessageMeta> {
     })
 }
 
-fn is_outgoing_voice_candidate(msg: &Value) -> bool {
-    if is_voice_message_json(msg) {
-        return true;
-    }
-    let Some(attachments) = msg.get("attachments").and_then(|v| v.as_array()) else {
-        return false;
-    };
-    attachments.iter().any(|att| {
-        att.get("waveform").and_then(Value::as_str).is_some()
-            || att.get("duration_secs").and_then(Value::as_f64).is_some()
-            || att
-                .get("filename")
-                .and_then(|v| v.as_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case("voice-message.ogg"))
-    })
-}
-
 static VOICE_CAPTURE_STATE: LazyLock<RwLock<VoiceCaptureOptions>> =
     LazyLock::new(|| RwLock::new(VoiceCaptureOptions::default()));
 
@@ -373,69 +354,9 @@ impl NativePlugin for VoiceMessagesPlugin {
         ))
     }
 
-    fn on_outgoing_message(&self, msg: &mut Value, _ctx: &PluginContext<'_>) -> bool {
-        if !is_outgoing_voice_candidate(msg) {
-            return false;
-        }
-        let Some(obj) = msg.as_object_mut() else {
-            return false;
-        };
-
-        let mut modified = false;
-        let current_flags = obj.get("flags").and_then(|v| v.as_u64()).unwrap_or(0);
-        let next_flags = current_flags | IS_VOICE_MESSAGE;
-        if next_flags != current_flags || !obj.contains_key("flags") {
-            obj.insert("flags".to_owned(), json!(next_flags));
-            modified = true;
-        }
-
-        if let Some(attachments) = obj.get_mut("attachments").and_then(|v| v.as_array_mut()) {
-            for att in attachments.iter_mut() {
-                if !is_voice_audio_attachment(att) {
-                    continue;
-                }
-                let Some(att_obj) = att.as_object_mut() else {
-                    continue;
-                };
-
-                // Normalize duration_secs to a valid finite value in 0.0..=1200.0.
-                let cur_dur = att_obj.get("duration_secs").and_then(|v| v.as_f64());
-                let valid_dur = cur_dur
-                    .filter(|d| d.is_finite())
-                    .map(|d| d.clamp(0.0, MAX_VOICE_MESSAGE_DURATION_SECS))
-                    .unwrap_or(0.0);
-                if cur_dur != Some(valid_dur) {
-                    att_obj.insert("duration_secs".to_owned(), json!(valid_dur));
-                    modified = true;
-                }
-
-                // Ensure waveform is valid non-empty base64 (<= 256 decoded bytes).
-                let existing_wf = att_obj.get("waveform").and_then(|v| v.as_str());
-                let needs_default_wf = match existing_wf {
-                    Some(wf) if !wf.trim().is_empty() => match decode_waveform(wf) {
-                        Some(samples) if samples.len() <= MAX_WAVEFORM_SAMPLES => false,
-                        Some(samples) => {
-                            let reencoded = encode_waveform(&samples);
-                            att_obj.insert("waveform".to_owned(), Value::String(reencoded));
-                            modified = true;
-                            false
-                        }
-                        None => true,
-                    },
-                    _ => true,
-                };
-                if needs_default_wf {
-                    att_obj.insert(
-                        "waveform".to_owned(),
-                        Value::String(encode_waveform(&[0u8])),
-                    );
-                    modified = true;
-                }
-            }
-        }
-
-        modified
-    }
+    // Discord records voice messages itself and marks them (flag 8192, duration, waveform).
+    // Marking other uploads, such as a file called voice-message.ogg, would send a broken
+    // zero-second voice message, so outgoing messages are left exactly as Discord built them.
 
     fn on_incoming_message(&self, msg: &mut Value, _ctx: &PluginContext<'_>) -> bool {
         let Some(meta) = extract_voice_message_meta(msg) else {

@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use crate::{HookError, Result};
@@ -73,6 +74,32 @@ pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
             addr: target,
             code: -1,
         });
+    }
+    Ok(())
+}
+
+/// Replaces the pointer at `slot`, also when its page is read-only (import tables and vtables are).
+///
+/// # Safety
+/// `slot` must be a mapped, pointer-aligned address holding a pointer that may be read at any time.
+pub unsafe fn write_pointer(slot: usize, value: usize) -> Result<()> {
+    let _guard = PATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let failed = || HookError::MemoryProtect {
+        addr: slot,
+        code: -1,
+    };
+    let mut old = 0u32;
+    // SAFETY: The caller guarantees a mapped pointer at `slot`. It stays readable all the time and
+    // the store is atomic, so a concurrent caller loads either the old or the new pointer.
+    unsafe {
+        let page = slot as *mut std::ffi::c_void;
+        if VirtualProtect(page, size_of::<usize>(), PAGE_READWRITE, &mut old) == 0 {
+            return Err(failed());
+        }
+        (*(slot as *const AtomicUsize)).store(value, Ordering::Release);
+        if VirtualProtect(page, size_of::<usize>(), old, &mut old) == 0 {
+            return Err(failed());
+        }
     }
     Ok(())
 }

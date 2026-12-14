@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::plugins::api::{NativePlugin, PluginContext, PluginSpec};
 
 use super::one_ping_per_dm::{infer_dm_kind_from_message, DmChannelKind};
+use super::one_ping_per_dm_state::json_u64;
 use super::xsoverlay_payload::{
     build_xsoverlay_notification, XsOverlayEndpoint, XsOverlayEventKind, XsOverlayInput,
     XsOverlayPayload, XSOVERLAY_SPEC,
@@ -22,7 +23,7 @@ const MAX_XSOVERLAY_SEEN_IDS: usize = 256;
 
 #[cfg(not(test))]
 struct XsOverlayUdpWorker {
-    tx: std::sync::mpsc::SyncSender<(&'static str, u16, String)>,
+    tx: std::sync::mpsc::SyncSender<(XsOverlayEndpoint, String)>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -38,16 +39,30 @@ fn start_xsoverlay_udp_worker_if_needed() {
     if guard.is_some() {
         return;
     }
-    let (tx, rx) = std::sync::mpsc::sync_channel::<(&'static str, u16, String)>(64);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(XsOverlayEndpoint, String)>(64);
     let handle = std::thread::Builder::new()
         .name("phencord-xsoverlay-udp".to_owned())
         .spawn(move || {
-            let Ok(sock) = std::net::UdpSocket::bind("127.0.0.1:0") else {
-                return;
-            };
-            let _ = sock.set_nonblocking(true);
-            while let Ok((host, port, json)) = rx.recv() {
-                let _ = sock.send_to(json.as_bytes(), (host, port));
+            let mut udp: Option<std::net::UdpSocket> = None;
+            while let Ok((endpoint, json)) = rx.recv() {
+                match endpoint {
+                    XsOverlayEndpoint::Udp { host, port } => {
+                        if udp.is_none() {
+                            udp = std::net::UdpSocket::bind("127.0.0.1:0").ok();
+                            if let Some(sock) = &udp {
+                                let _ = sock.set_nonblocking(true);
+                            }
+                        }
+                        if let Some(sock) = &udp {
+                            let _ = sock.send_to(json.as_bytes(), (host, port));
+                        }
+                    }
+                    XsOverlayEndpoint::WebSocket { url } => {
+                        if let Err(e) = super::xsoverlay_ws::send_notification(&url, &json) {
+                            log::debug!("XSOverlay WebSocket send failed: {e}");
+                        }
+                    }
+                }
             }
         })
         .ok();
@@ -71,7 +86,7 @@ fn stop_xsoverlay_udp_worker() {
 }
 
 #[cfg(not(test))]
-fn enqueue_xsoverlay_udp(host: &'static str, port: u16, payload: &XsOverlayPayload) {
+fn enqueue_xsoverlay_udp(endpoint: &XsOverlayEndpoint, payload: &XsOverlayPayload) {
     let Some(json) = encode_xsoverlay_udp_json(payload) else {
         return;
     };
@@ -82,7 +97,7 @@ fn enqueue_xsoverlay_udp(host: &'static str, port: u16, payload: &XsOverlayPaylo
     if let Some(worker) = guard.as_ref() {
         // Bounded non-blocking enqueue onto the dedicated UDP worker so Discord's message parser
         // thread never synchronously opens/binds a socket or performs network syscalls.
-        let _ = worker.tx.try_send((host, port, json));
+        let _ = worker.tx.try_send((endpoint.clone(), json));
     }
 }
 
@@ -158,6 +173,49 @@ pub fn xsoverlay_last_payload() -> Option<(XsOverlayEndpoint, XsOverlayPayload)>
         .clone()
 }
 
+/// Message text plus placeholders for attachments, stickers and embeds, so messages without text
+/// still reach XSOverlay.
+fn message_text(msg: &Value) -> String {
+    let content = msg
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let mut parts = Vec::new();
+    if !content.is_empty() {
+        parts.push(content.to_owned());
+    }
+    for a in msg
+        .get("attachments")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let name = a.get("filename").and_then(Value::as_str).unwrap_or("file");
+        let image = a
+            .get("content_type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.starts_with("image"));
+        parts.push(if image {
+            format!("[image: {name}]")
+        } else {
+            format!("[attachment: {name}]")
+        });
+    }
+    let has = |key: &str| {
+        msg.get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty())
+    };
+    if has("sticker_items") || has("stickers") {
+        parts.push("[sticker]".to_owned());
+    }
+    if parts.is_empty() && has("embeds") {
+        parts.push("[embed]".to_owned());
+    }
+    parts.join(" ")
+}
+
 pub(super) struct XsOverlayPlugin;
 
 impl NativePlugin for XsOverlayPlugin {
@@ -178,15 +236,12 @@ impl NativePlugin for XsOverlayPlugin {
     }
 
     fn on_incoming_message(&self, msg: &mut Value, ctx: &PluginContext<'_>) -> bool {
-        let content = msg
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
+        let content = message_text(msg);
         if content.is_empty() {
             return false;
         }
         let author = msg.get("author");
+        let me = crate::plugins::api::current_user_id();
         let is_self = msg
             .get("is_self")
             .and_then(Value::as_bool)
@@ -194,17 +249,9 @@ impl NativePlugin for XsOverlayPlugin {
             || author
                 .and_then(|a| a.get("is_self"))
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
+                .unwrap_or(false)
+            || (me.is_some() && author.and_then(|a| json_u64(a.get("id"))) == me);
         if is_self {
-            return false;
-        }
-
-        let msg_id = msg.get("id").and_then(Value::as_str);
-        let allowed = XSOVERLAY_GATE
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .allow_and_record(msg_id, current_unix_ms());
-        if !allowed {
             return false;
         }
 
@@ -237,20 +284,28 @@ impl NativePlugin for XsOverlayPlugin {
         let input = XsOverlayInput {
             kind,
             title,
-            content: content.to_owned(),
+            content,
             is_bot,
             icon_base64: None,
         };
 
-        if let Some((endpoint, payload)) = build_xsoverlay_notification(&input, ctx) {
-            #[cfg(not(test))]
-            if let XsOverlayEndpoint::Udp { host, port } = &endpoint {
-                enqueue_xsoverlay_udp(host, *port, &payload);
-            }
-            *XSOVERLAY_LAST_PAYLOAD
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some((endpoint, payload));
+        // Messages the settings filter out do not use up the burst limit.
+        let Some((endpoint, payload)) = build_xsoverlay_notification(&input, ctx) else {
+            return false;
+        };
+        let msg_id = msg.get("id").and_then(Value::as_str);
+        let allowed = XSOVERLAY_GATE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .allow_and_record(msg_id, current_unix_ms());
+        if !allowed {
+            return false;
         }
+        #[cfg(not(test))]
+        enqueue_xsoverlay_udp(&endpoint, &payload);
+        *XSOVERLAY_LAST_PAYLOAD
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((endpoint, payload));
 
         false
     }

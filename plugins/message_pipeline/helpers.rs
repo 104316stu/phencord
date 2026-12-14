@@ -168,7 +168,16 @@ pub(super) fn is_msg_self(msg: &Value, self_user_id: Option<&str>) -> bool {
             return true;
         }
     }
-    false
+    msg_author_id(msg)
+        .and_then(|id| id.parse::<u64>().ok())
+        .is_some_and(crate::plugins::api::is_own_account)
+}
+
+/// `true` only when the author is known and is none of the signed-in accounts (known from READY).
+pub(super) fn is_foreign_author(msg: &Value) -> bool {
+    msg_author_id(msg)
+        .and_then(|id| id.parse::<u64>().ok())
+        .is_some_and(crate::plugins::api::is_foreign_user)
 }
 
 pub(super) fn clear_u64_flag_field(obj: &mut Map<String, Value>, key: &str, mask: u64) -> bool {

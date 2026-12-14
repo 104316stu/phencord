@@ -1,11 +1,13 @@
-//! Outbound presence transformation (`CustomIdle`, `AutoDndWhilePlaying`, activity filtering),
+//! Outbound presence transformation (`AutoDndWhilePlaying`, activity filtering),
 //! OS idle-time query, and inbound Gateway event observer detour.
 
 use std::ffi::c_void;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU8, Ordering};
 
-use super::{ACTIVE_GATEWAY, ACTIVE_PRESENCE, ORIG_GATEWAY_DISPATCH, ORIG_PRESENCE_UPDATE};
+use super::{
+    ACTIVE_ACCOUNTS, ACTIVE_GATEWAY, ACTIVE_PRESENCE, ORIG_GATEWAY_DISPATCH, ORIG_PRESENCE_UPDATE,
+};
 
 /// Queries OS user inactivity duration in milliseconds (`CGEventSourceSecondsSinceLastEventType`
 /// on macOS, `GetLastInputInfo` on Windows) for `CustomIdle`.
@@ -59,54 +61,12 @@ pub fn os_idle_duration_ms() -> Option<u64> {
     }
 }
 
-/// Evaluates `CustomIdle` and `AutoDndWhilePlaying` against an outbound Gateway `PresenceUpdate`
-/// (`status`: `0=online, 1=idle, 2=dnd, 3=invisible, 4=offline`).
-/// Returns `(next_status, next_afk, next_since)`.
-pub fn transform_outbound_presence_status(
-    status: u8,
-    afk: u8,
-    since: u64,
-    has_playing_game: bool,
-    os_idle_ms: Option<u64>,
-) -> (u8, u8, u64) {
-    let mut next_status = status;
-    let mut next_afk = afk;
-    let mut next_since = since;
-
-    // 1. CustomIdle: override auto-idle transition using real OS idle time or disable idle completely.
-    if let Some(policy) = crate::plugins::permissions_rpc_dev::active_custom_idle_policy() {
-        match policy.timeout_ms {
-            None => {
-                // `idleTimeout == 0`: suppress automatic idle transitions.
-                if next_status == 1 || next_afk != 0 {
-                    next_status = 0;
-                    next_afk = 0;
-                    next_since = 0;
-                }
-            }
-            Some(threshold_ms) => {
-                if let Some(idle_ms) = os_idle_ms {
-                    if idle_ms < threshold_ms && (next_status == 1 || next_afk != 0) {
-                        next_status = 0;
-                        next_afk = 0;
-                        next_since = 0;
-                    } else if idle_ms >= threshold_ms && next_status == 0 {
-                        next_status = 1;
-                        next_afk = 1;
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. AutoDNDWhilePlaying: switch status when a game (`type == 0`) is running.
-    if let Some(target_code) =
-        crate::plugins::permissions_rpc_dev::auto_dnd_status_override(has_playing_game, next_status)
-    {
-        next_status = target_code;
-    }
-
-    (next_status, next_afk, next_since)
+/// Evaluates `AutoDndWhilePlaying` against an outbound Gateway `PresenceUpdate`
+/// (`status`: `0=online, 1=idle, 2=dnd, 3=invisible, 4=offline`) and returns the status to send.
+/// `CustomIdle` does not rewrite packets: it changes Discord's own idle threshold instead.
+pub fn transform_outbound_presence_status(status: u8, has_playing_game: bool) -> u8 {
+    crate::plugins::permissions_rpc_dev::auto_dnd_status_override(has_playing_game, status)
+        .unwrap_or(status)
 }
 
 #[repr(C, align(8))]
@@ -123,8 +83,65 @@ struct RawPresenceUpdate {
 const RAW_ACTIVITY_STRIDE: usize = 0x190;
 const RAW_ACTIVITY_U64S: usize = RAW_ACTIVITY_STRIDE / std::mem::size_of::<u64>();
 const _: () = assert!(RAW_ACTIVITY_STRIDE.is_multiple_of(std::mem::size_of::<u64>()));
+/// `Option<ApplicationId>`: non-zero tag at `+0`, snowflake at `+8`.
+const RAW_ACTIVITY_APP_ID_OFF: usize = 0x0;
+/// `Arc<str>`: pointer to the `ArcInner` (two counters, then the text) and the length.
 const RAW_ACTIVITY_NAME_OFF: usize = 0x128;
+const ARC_STR_DATA_OFF: usize = 0x10;
 const RAW_ACTIVITY_KIND_OFF: usize = 0x18a;
+
+/// Kind, name and application id of one live `Activity`.
+///
+/// # Safety
+/// `elem` must point at an initialized Discord `Activity` (stride `0x190`).
+unsafe fn read_activity<'a>(elem: *const u8) -> (u8, &'a str, Option<u64>) {
+    // SAFETY: offsets inside one `Activity`, see the constants above.
+    unsafe {
+        let kind = *elem.add(RAW_ACTIVITY_KIND_OFF);
+        let tag = elem.add(RAW_ACTIVITY_APP_ID_OFF).cast::<u64>().read_unaligned();
+        let id = elem.add(RAW_ACTIVITY_APP_ID_OFF + 8).cast::<u64>().read_unaligned();
+        let arc = elem.add(RAW_ACTIVITY_NAME_OFF).cast::<*const u8>().read_unaligned();
+        let len = elem.add(RAW_ACTIVITY_NAME_OFF + 8).cast::<usize>().read_unaligned();
+        let name = if !arc.is_null() && len <= 256 {
+            let bytes = std::slice::from_raw_parts(arc.add(ARC_STR_DATA_OFF), len);
+            std::str::from_utf8(bytes).unwrap_or("")
+        } else {
+            ""
+        };
+        (kind, name, (tag != 0 && id != 0).then_some(id))
+    }
+}
+
+/// `true` for a "Playing" activity that is not published by Phencord's own `CustomRPC` or
+/// `MusicRichPresence` (`own`, see [`crate::rpc_ipc::own_rpc_app_ids`]).
+fn is_detected_game(kind: u8, app_id: Option<u64>, own: (Option<u64>, Option<u64>)) -> bool {
+    kind == 0 && (app_id.is_none() || (app_id != own.0 && app_id != own.1))
+}
+
+const SPOTIFY_SHOWN: u8 = 1;
+const OTHER_ACTIVITY_SHOWN: u8 = 2;
+/// What the last presence Discord composed showed besides Phencord's own RPC activities.
+static OUTGOING_ACTIVITIES: AtomicU8 = AtomicU8::new(0);
+
+/// `SPOTIFY_SHOWN` for Discord's own Spotify activity, `OTHER_ACTIVITY_SHOWN` for any other
+/// activity except Custom Status and the ones Phencord publishes itself.
+fn activity_flags(kind: u8, name: &str, app_id: Option<u64>, own: (Option<u64>, Option<u64>)) -> u8 {
+    let own_rpc = app_id.is_some() && (app_id == own.0 || app_id == own.1);
+    if kind == 4 || own_rpc {
+        0
+    } else if kind == 2 && app_id.is_none() && name.eq_ignore_ascii_case("spotify") {
+        SPOTIFY_SHOWN | OTHER_ACTIVITY_SHOWN
+    } else {
+        OTHER_ACTIVITY_SHOWN
+    }
+}
+
+/// `(Spotify shown, another activity shown)` in the last presence Discord sent (before any
+/// Phencord filter), for `MusicRichPresence`'s Hide With Spotify / Hide With Activity.
+pub fn outgoing_activity_flags() -> (bool, bool) {
+    let flags = OUTGOING_ACTIVITIES.load(Ordering::Acquire);
+    (flags & SPOTIFY_SHOWN != 0, flags & OTHER_ACTIVITY_SHOWN != 0)
+}
 
 pub(super) unsafe extern "C" fn detour_presence_update_to_value(
     sret: *mut c_void,
@@ -169,35 +186,21 @@ pub(super) unsafe extern "C" fn detour_presence_update_to_value(
         let mut has_playing_game = false;
         let mut kept_indices: Vec<usize> = Vec::with_capacity(raw.activities_len);
         let mut filtered_any = false;
+        let mut shown = 0u8;
 
         if raw.activities_len > 0 && !raw.activities_ptr.is_null() {
+            let own_rpc = crate::rpc_ipc::own_rpc_app_ids();
             for idx in 0..raw.activities_len {
                 // SAFETY: `idx < raw.activities_len` (<= 32) inside Discord's live `Vec<Activity>`.
-                let (kind, name_ptr, name_len) = unsafe {
-                    let elem = raw.activities_ptr.add(idx * RAW_ACTIVITY_STRIDE);
-                    let kind = *elem.add(RAW_ACTIVITY_KIND_OFF);
-                    let name_ptr = elem
-                        .add(RAW_ACTIVITY_NAME_OFF)
-                        .cast::<*const u8>()
-                        .read_unaligned();
-                    let name_len = elem
-                        .add(RAW_ACTIVITY_NAME_OFF + 8)
-                        .cast::<usize>()
-                        .read_unaligned();
-                    (kind, name_ptr, name_len)
-                };
-                let name = if !name_ptr.is_null() && name_len <= 256 {
-                    // SAFETY: `name_ptr`/`name_len` come from Discord's initialized `Activity::name` string.
-                    std::str::from_utf8(unsafe { std::slice::from_raw_parts(name_ptr, name_len) })
-                        .unwrap_or("")
-                } else {
-                    ""
-                };
-                if kind == 0 {
+                let (kind, name, app_id) =
+                    unsafe { read_activity(raw.activities_ptr.add(idx * RAW_ACTIVITY_STRIDE)) };
+                if is_detected_game(kind, app_id, own_rpc) {
                     has_playing_game = true;
                 }
-                if crate::plugins::permissions_rpc_dev::should_filter_outbound_activity(kind, name)
-                {
+                shown |= activity_flags(kind, name, app_id, own_rpc);
+                if crate::plugins::permissions_rpc_dev::should_filter_outbound_activity(
+                    kind, name, app_id,
+                ) {
                     filtered_any = true;
                 } else {
                     kept_indices.push(idx);
@@ -205,23 +208,14 @@ pub(super) unsafe extern "C" fn detour_presence_update_to_value(
             }
         }
 
-        let (next_status, next_afk, next_since) = transform_outbound_presence_status(
-            raw.status,
-            raw.afk,
-            raw.since,
-            has_playing_game,
-            os_idle_duration_ms(),
-        );
-        let status_changed =
-            next_status != raw.status || next_afk != raw.afk || next_since != raw.since;
+        OUTGOING_ACTIVITIES.store(shown, Ordering::Release);
 
-        if !filtered_any && !status_changed {
+        let next_status = transform_outbound_presence_status(raw.status, has_playing_game);
+        if !filtered_any && next_status == raw.status {
             return false;
         }
 
         copy.status = next_status;
-        copy.afk = next_afk;
-        copy.since = next_since;
         if filtered_any {
             // Bitwise-copy only kept elements into a temporary 8-byte-aligned read-only buffer
             // (`orig` only borrows `&PresenceUpdate` and never drops or reallocates `activities`).
@@ -263,9 +257,14 @@ pub(super) unsafe extern "C" fn detour_presence_update_to_value(
 
 /// Fast pre-filter so unrelated Gateway events incur zero JSON parsing overhead.
 pub fn is_observed_gateway_event(event: &str) -> bool {
+    if event == "GUILD_MEMBER_LIST_UPDATE" {
+        // Sent for every member list Discord shows, often in big servers; only memberCount reads it.
+        return crate::plugins::is_active("memberCount");
+    }
     matches!(
         event,
         "READY"
+            | "READY_SUPPLEMENTAL"
             | "RELATIONSHIP_ADD"
             | "RELATIONSHIP_REMOVE"
             | "GUILD_CREATE"
@@ -275,8 +274,11 @@ pub fn is_observed_gateway_event(event: &str) -> bool {
             | "GUILD_ROLE_UPDATE"
             | "GUILD_ROLE_DELETE"
             | "CHANNEL_CREATE"
+            | "CHANNEL_UPDATE"
             | "CHANNEL_DELETE"
+            | "CALL_CREATE"
             | "VOICE_STATE_UPDATE"
+            | "VOICE_STATE_UPDATE_BATCH"
             | "STREAM_CREATE"
             | "STREAM_DELETE"
             | "PRESENCE_UPDATE"
@@ -286,6 +288,45 @@ pub fn is_observed_gateway_event(event: &str) -> bool {
             | "MESSAGE_ACK"
             | "SESSIONS_REPLACE"
     )
+}
+
+/// Largest `READY` or `READY_SUPPLEMENTAL` payload read; other events stop at 2 MiB.
+const MAX_READY_LEN: usize = 16 * 1024 * 1024;
+
+#[derive(serde::Deserialize)]
+struct ReadyAccount {
+    user: ReadyUser,
+}
+
+#[derive(serde::Deserialize)]
+struct ReadyUser {
+    id: serde_json::Value,
+}
+
+/// `READY.user.id`, read without building the rest of the payload (guilds, users, settings).
+pub(super) fn ready_account(raw: &[u8]) -> Option<u64> {
+    let id = serde_json::from_slice::<ReadyAccount>(raw).ok()?.user.id;
+    id.as_str()
+        .and_then(|s| s.trim().parse().ok())
+        .or_else(|| id.as_u64())
+        .filter(|&id| id != 0)
+}
+
+/// Keeps the account of a `READY` while only incoming plugins need the Gateway observer. Any other
+/// event costs one name comparison here.
+fn keep_ready_account(connection: usize, event: &[u8], raw: &[u8]) {
+    if event != b"READY" || raw.len() > MAX_READY_LEN {
+        return;
+    }
+    let started = std::time::Instant::now();
+    if let Some(user) = ready_account(raw) {
+        crate::plugins::note_ready_account(connection, user);
+        log::info!(
+            "plugin_bus: signed-in account read from READY ({} KiB in {} us)",
+            raw.len() / 1024,
+            started.elapsed().as_micros()
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -331,7 +372,8 @@ pub(super) unsafe extern "C" fn detour_gateway_dispatch(
         );
     }
 
-    if !ACTIVE_GATEWAY.load(Ordering::Relaxed)
+    let gateway_plugins = ACTIVE_GATEWAY.load(Ordering::Relaxed);
+    if !(gateway_plugins || ACTIVE_ACCOUNTS.load(Ordering::Relaxed))
         || event_ptr.is_null()
         || payload_ptr.is_null()
         || !(1..=64).contains(&event_len)
@@ -343,14 +385,20 @@ pub(super) unsafe extern "C" fn detour_gateway_dispatch(
     let _ = panic::catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: `event_ptr`/`event_len` is a valid non-null UTF-8 slice borrowed from the caller.
         let ev_bytes = unsafe { std::slice::from_raw_parts(event_ptr, event_len) };
+        if !gateway_plugins {
+            // SAFETY: `payload_ptr`/`payload_len` is a valid byte slice borrowed from the caller.
+            let raw = unsafe { std::slice::from_raw_parts(payload_ptr, payload_len) };
+            keep_ready_account(state, ev_bytes, raw);
+            return;
+        }
         let Ok(event) = std::str::from_utf8(ev_bytes) else {
             return;
         };
         if !is_observed_gateway_event(event) {
             return;
         }
-        let max_len = if event == "READY" {
-            16 * 1024 * 1024
+        let max_len = if matches!(event, "READY" | "READY_SUPPLEMENTAL") {
+            MAX_READY_LEN
         } else {
             2 * 1024 * 1024
         };
@@ -360,7 +408,7 @@ pub(super) unsafe extern "C" fn detour_gateway_dispatch(
         // SAFETY: `payload_ptr`/`payload_len` is a valid bounded byte slice borrowed from the caller.
         let raw = unsafe { std::slice::from_raw_parts(payload_ptr, payload_len) };
         if let Ok(val) = serde_json::from_slice::<serde_json::Value>(raw) {
-            crate::plugins::dispatch_gateway_event(event, &val);
+            crate::plugins::dispatch_gateway_event_from(state, event, &val);
         }
     }));
 }
@@ -368,6 +416,60 @@ pub(super) unsafe extern "C" fn detour_gateway_dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One `Activity` with an `Arc<str>` name laid out like Discord's (`ArcInner` counters first).
+    fn fake_activity(kind: u8, name: &str, app_id: Option<u64>) -> (Vec<u64>, Vec<u64>) {
+        let mut arc = vec![1u64, 1u64];
+        let mut text = name.as_bytes().to_vec();
+        text.resize(text.len().next_multiple_of(8), 0);
+        arc.extend(text.chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())));
+        let mut elem = vec![0u64; RAW_ACTIVITY_U64S];
+        if let Some(id) = app_id {
+            elem[RAW_ACTIVITY_APP_ID_OFF / 8] = 1;
+            elem[RAW_ACTIVITY_APP_ID_OFF / 8 + 1] = id;
+        }
+        elem[RAW_ACTIVITY_NAME_OFF / 8] = arc.as_ptr() as u64;
+        elem[RAW_ACTIVITY_NAME_OFF / 8 + 1] = name.len() as u64;
+        let bytes = elem.as_mut_ptr().cast::<u8>();
+        // SAFETY: `RAW_ACTIVITY_KIND_OFF < RAW_ACTIVITY_STRIDE`, inside `elem`.
+        unsafe { *bytes.add(RAW_ACTIVITY_KIND_OFF) = kind };
+        (elem, arc)
+    }
+
+    #[test]
+    fn activity_name_is_read_after_the_arc_counters() {
+        let (elem, _arc) = fake_activity(2, "Spotify", None);
+        // SAFETY: `elem` is a fully initialized fake `Activity`.
+        let (kind, name, app_id) = unsafe { read_activity(elem.as_ptr().cast()) };
+        assert_eq!((kind, name, app_id), (2, "Spotify", None));
+
+        let (elem, _arc) = fake_activity(0, "Lab Game", Some(1_108_588_077_900_898_414));
+        // SAFETY: `elem` is a fully initialized fake `Activity`.
+        let (kind, name, app_id) = unsafe { read_activity(elem.as_ptr().cast()) };
+        assert_eq!((kind, name, app_id), (0, "Lab Game", Some(1_108_588_077_900_898_414)));
+    }
+
+    #[test]
+    fn spotify_and_other_activities_are_told_apart() {
+        let own = (Some(7), Some(8));
+        assert_eq!(activity_flags(2, "Spotify", None, own), SPOTIFY_SHOWN | OTHER_ACTIVITY_SHOWN);
+        assert_eq!(activity_flags(2, "Spotify", Some(9), own), OTHER_ACTIVITY_SHOWN);
+        assert_eq!(activity_flags(0, "Lab Game", Some(9), own), OTHER_ACTIVITY_SHOWN);
+        assert_eq!(activity_flags(2, "Music", Some(8), own), 0);
+        assert_eq!(activity_flags(0, "My Status", Some(7), own), 0);
+        assert_eq!(activity_flags(4, "Custom Status", None, own), 0);
+    }
+
+    #[test]
+    fn phencord_rpc_activities_are_not_games() {
+        let own = (Some(7), Some(8));
+        assert!(is_detected_game(0, None, own));
+        assert!(is_detected_game(0, Some(9), own));
+        assert!(!is_detected_game(0, Some(7), own));
+        assert!(!is_detected_game(0, Some(8), own));
+        assert!(!is_detected_game(2, Some(9), own));
+        assert!(is_detected_game(0, Some(7), (None, None)));
+    }
 
     #[test]
     fn filtered_activity_pointers_are_8_byte_aligned() {

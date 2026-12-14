@@ -123,6 +123,34 @@ pub(super) struct RawVecMosaicRow {
     len: usize,
 }
 
+/// The `cols` vector of a [`RawMosaicRow`]. Columns are 0x20 bytes with align 8 like rows, so
+/// Discord's shared `RawVec::grow_one` for that layout grows both.
+#[repr(C, align(8))]
+struct RawVecMosaicCol {
+    cap: usize,
+    ptr: *mut RawMosaicCol,
+    len: usize,
+}
+
+/// Tallest row `NoMosaic` gives a picture: the height Discord allows a lone picture.
+const NO_MOSAIC_MAX_ROW_HEIGHT: f32 = 350.0;
+
+/// Row height and picture width for one item of `ratio` (width / height) in a row of `max_width`.
+/// The picture box keeps the picture's shape, so Discord's Cover fit of the tile crops nothing.
+fn no_mosaic_item_size(ratio: f32, max_width: f32) -> Option<(f32, f32)> {
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return None;
+    }
+    let height = (max_width / ratio).min(NO_MOSAIC_MAX_ROW_HEIGHT);
+    Some((height, (height * ratio).min(max_width)))
+}
+
+/// Width of the empty column after a picture narrower than the row, so its box keeps its shape.
+fn no_mosaic_spacer_width(max_width: f32, width: f32) -> Option<f32> {
+    let rest = max_width - width;
+    (rest >= 1.0).then_some(rest)
+}
+
 #[repr(C, align(8))]
 struct RawRatioSlice {
     ptr: *const f32,
@@ -136,9 +164,10 @@ struct RawSingleRowCtx {
 }
 
 /// Detour for `compute_mosaic_layout(sret, ratios_ptr, ratios_len, max_width_f32) -> sret`.
-/// When `NoMosaic` is active with >1 media items, builds one uncropped full-width row per item
-/// using Discord's own `build_single_item_row` and `RawVec::<MosaicRow>::grow_one` (zero leaks,
-/// 100% host allocator).
+/// When `NoMosaic` is active with >1 media items, builds one row per item with Discord's own
+/// `build_single_item_row`, sized by [`no_mosaic_item_size`]. A narrower picture gets a second,
+/// empty column for the rest of the row. All memory comes from Discord's allocator through its
+/// own `RawVec::grow_one`, so Discord frees it as usual.
 pub(super) unsafe extern "C" fn detour_compute_mosaic_layout(
     sret: *mut RawVecMosaicRow,
     ratios_ptr: *const f32,
@@ -178,11 +207,14 @@ pub(super) unsafe extern "C" fn detour_compute_mosaic_layout(
     type SingleRowFn =
         unsafe extern "C" fn(*mut RawMosaicRow, *const RawSingleRowCtx) -> *mut RawMosaicRow;
     type RowGrowFn = unsafe extern "C" fn(*mut RawVecMosaicRow);
+    type ColGrowFn = unsafe extern "C" fn(*mut RawVecMosaicCol);
     // SAFETY: Both helper addresses were validated by `locate_mosaic_hooks` and wrapped for sret/C ABI.
-    let (build_single_row, row_vec_grow) = unsafe {
+    // The grow helper only depends on the 0x20-byte, align-8 element layout that columns share.
+    let (build_single_row, row_vec_grow, col_vec_grow) = unsafe {
         (
             std::mem::transmute::<usize, SingleRowFn>(single_row_addr),
             std::mem::transmute::<usize, RowGrowFn>(row_grow_addr),
+            std::mem::transmute::<usize, ColGrowFn>(row_grow_addr),
         )
     };
 
@@ -207,12 +239,37 @@ pub(super) unsafe extern "C" fn detour_compute_mosaic_layout(
         // so all heap allocations belong to Discord's allocator; `out.len < out.cap` after grow.
         unsafe {
             build_single_row(row.as_mut_ptr(), &raw const ctx);
-            let row_val = row.assume_init();
-            // Fix single-item column index `0 -> i` so Discord renders each attachment in order.
+            let mut row_val = row.assume_init();
             if !row_val.cols_ptr.is_null() && row_val.cols_len == 1 {
-                let col = &*row_val.cols_ptr;
+                let col = &mut *row_val.cols_ptr;
+                // Fix single-item column index `0 -> i` so Discord renders each attachment in
+                // order.
                 if !col.indices_ptr.is_null() && col.indices_len == 1 {
                     *col.indices_ptr = i;
+                }
+                if let Some((height, width)) = no_mosaic_item_size(*ratios_ptr.add(i), max_width) {
+                    row_val.height = height;
+                    col.width = width;
+                    if let Some(spacer) = no_mosaic_spacer_width(max_width, width) {
+                        let mut cols = RawVecMosaicCol {
+                            cap: row_val.cols_cap,
+                            ptr: row_val.cols_ptr,
+                            len: row_val.cols_len,
+                        };
+                        if cols.len == cols.cap {
+                            col_vec_grow(&raw mut cols);
+                        }
+                        cols.ptr.add(cols.len).write(RawMosaicCol {
+                            indices_cap: 0,
+                            indices_ptr: std::ptr::NonNull::<usize>::dangling().as_ptr(),
+                            indices_len: 0,
+                            width: spacer,
+                            _pad: 0,
+                        });
+                        row_val.cols_cap = cols.cap;
+                        row_val.cols_ptr = cols.ptr;
+                        row_val.cols_len = cols.len + 1;
+                    }
                 }
             }
             if out.len == out.cap {
@@ -253,7 +310,31 @@ mod wave2_tests {
         assert_eq!(std::mem::offset_of!(RawMosaicRow, kind), 0x1c);
 
         assert_eq!(std::mem::size_of::<RawVecMosaicRow>(), 24);
+        assert_eq!(std::mem::size_of::<RawVecMosaicCol>(), 24);
+        assert_eq!(std::mem::offset_of!(RawMosaicRow, cols_cap), 0x00);
         assert_eq!(std::mem::size_of::<RawSingleRowCtx>(), 16);
+    }
+
+    #[test]
+    fn no_mosaic_rows_keep_the_shape_of_each_picture() {
+        // Landscape fills the width with the exact height, nothing is cut.
+        assert_eq!(no_mosaic_item_size(4.0, 550.0), Some((137.5, 550.0)));
+        // Square and portrait get the lone-picture height and a narrower box of the same shape.
+        assert_eq!(no_mosaic_item_size(1.0, 550.0), Some((350.0, 350.0)));
+        let (h, w) = no_mosaic_item_size(0.75, 550.0).unwrap();
+        assert_eq!(h, NO_MOSAIC_MAX_ROW_HEIGHT);
+        assert!((w / h - 0.75).abs() < 1e-6);
+        // A picture just wider than the cap ratio still fits the row.
+        let (h, w) = no_mosaic_item_size(1.6, 550.0).unwrap();
+        assert!(h <= NO_MOSAIC_MAX_ROW_HEIGHT && w <= 550.0 && (w / h - 1.6).abs() < 1e-5);
+        // A narrower picture gets an empty column for the rest of the row, a full-width one none.
+        assert_eq!(no_mosaic_spacer_width(550.0, 350.0), Some(200.0));
+        assert_eq!(no_mosaic_spacer_width(550.0, 550.0), None);
+        assert_eq!(no_mosaic_spacer_width(550.0, 549.5), None);
+        // Unknown ratios keep Discord's own row.
+        assert_eq!(no_mosaic_item_size(0.0, 550.0), None);
+        assert_eq!(no_mosaic_item_size(f32::NAN, 550.0), None);
+        assert_eq!(no_mosaic_item_size(f32::INFINITY, 550.0), None);
     }
 
     #[test]

@@ -66,6 +66,7 @@ impl<'a> PluginContext<'a> {
             .clamp(min, max)
     }
 
+    #[allow(dead_code)]
     pub fn i64(&self, key: &str) -> i64 {
         self.f64(key).round() as i64
     }

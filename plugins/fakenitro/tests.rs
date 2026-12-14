@@ -1,10 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
 use super::incoming::{IncomingTransformCfg, transform_incoming_message_json};
-use super::outgoing::{RewriteContext, rewrite_emojis_in_text, rewrite_message_json_with_ctx};
-use super::state::{ChatEmojiCtx, EmojiInfo};
+use super::outgoing::{
+    RewriteContext, can_embed_links, rewrite_emojis_in_text, rewrite_message_json_with_ctx,
+};
+use super::state::ChatEmojiCtx;
 
-fn base_ctx() -> RewriteContext {
+pub(super) fn base_ctx() -> RewriteContext {
     RewriteContext {
         emoji_bypass: true,
         emoji_size: 48,
@@ -15,17 +17,14 @@ fn base_ctx() -> RewriteContext {
         disable_embed_check: false,
         has_embed_perm: true,
         real_can_animated: false,
-        real_can_external: false,
         real_can_stickers: false,
+        max_len: 2000,
         last_ctx: ChatEmojiCtx {
-            valid: true,
-            has_channel_guild: true,
-            channel_guild_id: 111,
             is_guild_channel: true,
-            has_ext_perm: true,
         },
-        known_emojis: HashMap::new(),
         bypassed_emojis: HashSet::new(),
+        sticker_check_hooked: false,
+        sticker_verdicts: HashMap::new(),
     }
 }
 
@@ -42,20 +41,8 @@ fn rewrites_animated_emoji_with_hyperlinks() {
 #[test]
 fn rewrites_external_static_emoji_and_preserves_same_guild_static() {
     let mut ctx = base_ctx();
-    ctx.known_emojis.insert(
-        222222222222222222,
-        EmojiInfo {
-            guild_id: 999,
-            animated: false,
-        },
-    );
-    ctx.known_emojis.insert(
-        333333333333333333,
-        EmojiInfo {
-            guild_id: 111,
-            animated: false,
-        },
-    );
+    // Discord's real verdict: the foreign emoji is locked, the own-guild one is usable.
+    ctx.bypassed_emojis.insert(222222222222222222);
     let input = "local <:local_ok:333333333333333333> ext <:pepe:222222222222222222>";
     let out = rewrite_emojis_in_text(input, &ctx).unwrap();
     assert_eq!(
@@ -68,14 +55,6 @@ fn rewrites_external_static_emoji_and_preserves_same_guild_static() {
 fn preserves_real_nitro_user_emojis_when_permitted() {
     let mut ctx = base_ctx();
     ctx.real_can_animated = true;
-    ctx.real_can_external = true;
-    ctx.known_emojis.insert(
-        222222222222222222,
-        EmojiInfo {
-            guild_id: 999,
-            animated: true,
-        },
-    );
     assert!(rewrite_emojis_in_text("<a:pepe:222222222222222222>", &ctx).is_none());
 }
 
@@ -83,31 +62,32 @@ fn preserves_real_nitro_user_emojis_when_permitted() {
 fn rewrites_real_nitro_external_emoji_when_channel_lacks_ext_perm() {
     let mut ctx = base_ctx();
     ctx.real_can_animated = true;
-    ctx.real_can_external = true;
-    ctx.last_ctx.has_ext_perm = false;
-    ctx.known_emojis.insert(
-        222222222222222222,
-        EmojiInfo {
-            guild_id: 999,
-            animated: false,
-        },
-    );
+    // Discord answers DISALLOW_EXTERNAL even for Nitro in a channel without the permission.
+    ctx.bypassed_emojis.insert(222222222222222222);
     let out = rewrite_emojis_in_text("<:pepe:222222222222222222>", &ctx).unwrap();
     assert!(out.contains("cdn.discordapp.com/emojis/222222222222222222.webp"));
 }
 
 #[test]
-fn respects_embed_links_permission_and_disable_check_override() {
+fn converts_without_embed_permission_and_only_the_check_warns() {
     let mut ctx = base_ctx();
     ctx.has_embed_perm = false;
     ctx.disable_embed_check = false;
     let payload = br#"{"content":"<a:party:123456789012345678>"}"#;
-    assert!(rewrite_message_json_with_ctx(payload, &ctx).is_none());
-
-    ctx.disable_embed_check = true;
+    // A raw locked emoji would be refused, so the link is sent even where it cannot embed.
     let out = rewrite_message_json_with_ctx(payload, &ctx).unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
     assert!(v["content"].as_str().unwrap().contains("cdn.discordapp.com/emojis/"));
+    assert!(!can_embed_links(&ctx));
+
+    ctx.disable_embed_check = true;
+    assert!(can_embed_links(&ctx));
+    ctx.disable_embed_check = false;
+    ctx.has_embed_perm = true;
+    assert!(can_embed_links(&ctx));
+    ctx.has_embed_perm = false;
+    ctx.last_ctx.is_guild_channel = false;
+    assert!(can_embed_links(&ctx));
 }
 
 #[test]

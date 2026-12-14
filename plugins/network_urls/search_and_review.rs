@@ -1,13 +1,14 @@
 //! ReplaceGoogleSearch, ReverseImageSearch, and ReviewDB plugins.
 
+use std::sync::{LazyLock, Mutex, PoisonError};
+
 use crate::plugins::api::{
-    mutate_json_content, rewrite_urls_in_text, HookCaps, NativePlugin, PluginContext, PluginSpec,
-    SelectChoice, SettingDef, SettingKind,
+    mutate_json_content, HookCaps, NativePlugin, PluginContext, PluginSpec, SelectChoice,
+    SettingDef, SettingKind,
 };
 
 use super::helpers::{
-    get_query_param, is_snowflake, mutate_embed_urls, parse_http_url, percent_decode,
-    percent_encode,
+    get_query_param, is_snowflake, parse_http_url, percent_decode, percent_encode,
 };
 use super::host_matchers::is_google_host;
 
@@ -72,16 +73,6 @@ static REPLACE_GOOGLE_ENGINE_CHOICES: &[SelectChoice] = &[
 
 static REPLACE_GOOGLE_SETTINGS: &[SettingDef] = &[
     SettingDef {
-        key: "customEngineName",
-        label: "Custom Engine Name",
-        description: "Name of the custom search engine",
-        kind: SettingKind::String {
-            default: "",
-            placeholder: "Custom Engine Name",
-        },
-        requires_restart: false,
-    },
-    SettingDef {
         key: "customEngineURL",
         label: "Custom Engine URL",
         description: "The URL of your Engine",
@@ -94,7 +85,8 @@ static REPLACE_GOOGLE_SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "replacementEngine",
         label: "Replacement Engine",
-        description: "Replace with a specific search engine instead of adding a menu",
+        description:
+            "Search engine that opens instead of Google when you open a Google search link",
         kind: SettingKind::Select {
             default: "off",
             options: REPLACE_GOOGLE_ENGINE_CHOICES,
@@ -114,13 +106,24 @@ static REPLACE_GOOGLE_SEARCH_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(
-        HookCaps::OUTGOING_MESSAGE.0 | HookCaps::EDIT_MESSAGE.0 | HookCaps::INCOMING_MESSAGE.0,
-    ),
+    capabilities: HookCaps::OPEN_URL,
     settings: REPLACE_GOOGLE_SETTINGS,
 };
 
 pub(super) struct ReplaceGoogleSearchPlugin;
+
+/// Engine chosen while the plugin is on, read when a link is opened. `None` while it is off.
+static REPLACE_GOOGLE_ENGINE: LazyLock<Mutex<Option<(String, String)>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// Rewrites a Google search link that is being opened to the chosen engine. Messages stay as sent.
+pub fn rewrite_google_search_if_active(url: &str) -> Option<String> {
+    let guard = REPLACE_GOOGLE_ENGINE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let (engine, custom_url) = guard.as_ref()?;
+    ReplaceGoogleSearchPlugin::rewrite_google_search_url(url, engine, custom_url)
+}
 
 impl ReplaceGoogleSearchPlugin {
     fn engine_template<'a>(engine: &str, custom_url: &'a str) -> Option<&'a str> {
@@ -192,41 +195,22 @@ impl NativePlugin for ReplaceGoogleSearchPlugin {
         &REPLACE_GOOGLE_SEARCH_SPEC
     }
 
-    fn on_outgoing_message(&self, msg: &mut serde_json::Value, ctx: &PluginContext<'_>) -> bool {
-        let engine = Self::effective_engine(ctx);
-        let custom_url = ctx.str("customEngineURL");
-        mutate_json_content(msg, |text| {
-            rewrite_urls_in_text(text, |url| {
-                Self::rewrite_google_search_url(url, engine, custom_url)
-            })
-        })
+    fn on_enable(&self, ctx: &PluginContext<'_>) {
+        self.on_settings_changed(ctx);
     }
 
-    fn on_edit_message(&self, content: &mut String, ctx: &PluginContext<'_>) -> bool {
-        let engine = Self::effective_engine(ctx);
-        let custom_url = ctx.str("customEngineURL");
-        if let Some(updated) = rewrite_urls_in_text(content, |url| {
-            Self::rewrite_google_search_url(url, engine, custom_url)
-        }) {
-            *content = updated;
-            true
-        } else {
-            false
-        }
+    fn on_settings_changed(&self, ctx: &PluginContext<'_>) {
+        let engine = Self::effective_engine(ctx).to_owned();
+        let custom_url = ctx.str("customEngineURL").to_owned();
+        *REPLACE_GOOGLE_ENGINE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((engine, custom_url));
     }
 
-    fn on_incoming_message(&self, msg: &mut serde_json::Value, ctx: &PluginContext<'_>) -> bool {
-        let engine = Self::effective_engine(ctx);
-        let custom_url = ctx.str("customEngineURL");
-        let c1 = mutate_json_content(msg, |text| {
-            rewrite_urls_in_text(text, |url| {
-                Self::rewrite_google_search_url(url, engine, custom_url)
-            })
-        });
-        let c2 = mutate_embed_urls(msg, |url| {
-            Self::rewrite_google_search_url(url, engine, custom_url)
-        });
-        c1 || c2
+    fn on_disable(&self, _ctx: &PluginContext<'_>) {
+        *REPLACE_GOOGLE_ENGINE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 

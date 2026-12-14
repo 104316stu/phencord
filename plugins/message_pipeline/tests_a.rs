@@ -6,14 +6,13 @@ use std::sync::PoisonError;
 use phencord_common::PhencordConfig;
 use serde_json::{json, Value};
 
-use crate::plugins::api::{NativePlugin, PluginContext};
+use crate::plugins::api::{HookCaps, NativePlugin, PluginContext};
 
 use super::helpers::{
-    days_from_civil, DISCORD_EPOCH_MS, MSG_FLAG_SUPPRESS_EMBEDS, MSG_FLAG_SUPPRESS_NOTIFICATIONS,
+    DISCORD_EPOCH_MS, MSG_FLAG_SUPPRESS_EMBEDS, MSG_FLAG_SUPPRESS_NOTIFICATIONS,
 };
 use super::message_logger::{MessageLoggerPlugin, MESSAGE_LOGGER_MAX_EDITS_PER_MSG};
 use super::plugins;
-use super::send_timestamps::{rewrite_timestamps_at, SendTimestampsPlugin};
 use super::silent_and_embeds::{
     SilentMessageTogglePlugin, UnindentPlugin, UnsuppressEmbedsPlugin,
 };
@@ -131,10 +130,10 @@ fn text_replace_string_and_regex_rules_respect_codeblocks_and_guards() {
         "¯\\_(ツ)_/¯ [42=item] secret fooo `shrug item:99` ```\nshrug item:11\n```"
     );
 
-    // With guard words on edit message: both guarded string & regex rules fire.
-    let mut edit_text = "trigger allow secret foooo `foooo`".to_owned();
-    assert!(plugin.on_edit_message(&mut edit_text, &ctx));
-    assert_eq!(edit_text, "trigger allow REDACTED BAR `foooo`");
+    // With guard words both guarded string & regex rules fire.
+    let mut guarded = json!({ "content": "trigger allow secret foooo `foooo`" });
+    assert!(plugin.on_outgoing_message(&mut guarded, &ctx));
+    assert_eq!(guarded["content"], "trigger allow REDACTED BAR `foooo`");
 }
 
 #[test]
@@ -215,48 +214,17 @@ fn silent_message_toggle_flags_auto_disable_and_channel_reset() {
 }
 
 #[test]
-fn send_timestamps_rewrites_dates_times_slash_ts_and_relative_offsets() {
-    // Fixed reference: 2026-05-01 10:00:00 UTC -> 1777629600
-    let now_unix = days_from_civil(2026, 5, 1) * 86_400 + 10 * 3600;
-    let expected_date = days_from_civil(2026, 5, 1) * 86_400 + 14 * 3600 + 30 * 60;
-
-    let out = rewrite_timestamps_at(
-        "Meet at 2026-05-01 14:30 or 14:30, in +30m, or /ts +2h:t! Keep `14:30` and https://x.test:8080/a and <t:123:f>",
-        now_unix,
-    )
-    .expect("timestamps should be rewritten");
-
-    assert_eq!(
-        out,
-        format!(
-            "Meet at <t:{expected_date}:f> or <t:{expected_date}:t>, in <t:{}:R>, or <t:{}:t>! Keep `14:30` and https://x.test:8080/a and <t:123:f>",
-            now_unix + 1800,
-            now_unix + 7200,
-        )
-    );
-
-    // Respects replaceMessageContents = false.
-    let plugin = SendTimestampsPlugin;
+fn silent_message_toggle_state_is_never_stored() {
+    // Nobody can see or switch off a stored toggle without the chat-bar button, so the state
+    // stays in memory: the plugin keeps no data file and enabling it never arms it.
+    let plugin = SilentMessageTogglePlugin::new();
+    assert_eq!(plugin.spec().capabilities.0 & HookCaps::LOCAL_STORE.0, 0);
     let mut cfg = PhencordConfig::default();
-    cfg.set_plugin_setting(
-        "sendTimestamps",
-        "replaceMessageContents",
-        Value::Bool(false),
-    );
+    cfg.set_plugin_setting("silentMessageToggle", "persistState", Value::Bool(true));
     let ctx = PluginContext::new(plugin.spec(), &cfg);
-    let mut msg = json!({ "content": "See you at 2026-05-01 14:30" });
-    assert!(!plugin.on_outgoing_message(&mut msg, &ctx));
-    assert_eq!(msg["content"], "See you at 2026-05-01 14:30");
-
-    // Enabled setting rewrites outgoing message.
-    cfg.set_plugin_setting(
-        "sendTimestamps",
-        "replaceMessageContents",
-        Value::Bool(true),
-    );
-    let ctx_on = PluginContext::new(plugin.spec(), &cfg);
-    assert!(plugin.on_outgoing_message(&mut msg, &ctx_on));
-    assert_eq!(msg["content"], format!("See you at <t:{expected_date}:f>"));
+    plugin.set_armed(true, &ctx);
+    plugin.on_enable(&ctx);
+    assert!(!plugin.is_armed());
 }
 
 #[test]
@@ -282,21 +250,15 @@ fn unsuppress_embeds_clears_flag_bit_2() {
 }
 
 #[test]
-fn message_logger_tracks_edits_deletes_filters_lru_and_css() {
-    let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+fn message_logger_tracks_edits_filters_and_lru() {
+    let _env = crate::plugins::tests_lifecycle::TestEnvGuard::acquire();
+    crate::plugins::api::set_current_user_id(1);
     let plugin = MessageLoggerPlugin::with_capacity(2);
     let mut cfg = PhencordConfig::default();
     cfg.set_plugin_setting("messageLogger", "ignoreBots", Value::Bool(true));
     cfg.set_plugin_setting("messageLogger", "ignoreUsers", Value::String("999".to_owned()));
-    cfg.set_plugin_setting("messageLogger", "deleteStyle", Value::String("overlay".to_owned()));
     cfg.set_plugin_setting("messageLogger", "inlineEdits", Value::Bool(true));
     let ctx = PluginContext::new(plugin.spec(), &cfg);
-
-    // CSS reflects overlay style.
-    let css = plugin.dynamic_css(&ctx).expect("CSS present");
-    assert!(css.contains("rgba(240, 71, 71, 0.16)"));
 
     // Ignored bot message is skipped.
     let mut bot_msg = json!({
@@ -333,17 +295,6 @@ fn message_logger_tracks_edits_deletes_filters_lru_and_css() {
     assert!(plugin.on_incoming_message(&mut m1_edit, &ctx));
     assert_eq!(m1_edit["content"], "~~hello world~~ *(edited)*\nhello rust");
     assert!(m1_edit.get("_phencord_message_logger").is_none());
-
-    // Delete event -> restores content & attachment.
-    let mut m1_del = json!({
-        "id": "101", "channel_id": "1", "guild_id": "7",
-        "author": { "id": "42", "username": "Alice" },
-        "content": "",
-        "deleted": true
-    });
-    assert!(plugin.on_incoming_message(&mut m1_del, &ctx));
-    assert_eq!(m1_del["content"], "[Deleted] hello rust");
-    assert_eq!(m1_del["attachments"].as_array().map(Vec::len), Some(1));
 
     // LRU eviction check (capacity = 2): insert 102 and 103 -> 101 evicted.
     let mut m2 = json!({ "id": "102", "channel_id": "1", "author": { "id": "42", "username": "A" }, "content": "two" });

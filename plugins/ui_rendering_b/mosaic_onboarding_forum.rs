@@ -11,14 +11,6 @@ use crate::plugins::api::{
 
 pub struct NoMosaicPlugin;
 
-const NO_MOSAIC_SETTINGS: &[SettingDef] = &[SettingDef {
-    key: "inlineVideo",
-    label: "Inline Video",
-    description: "Play videos without carousel modal",
-    kind: SettingKind::Bool { default: true },
-    requires_restart: true,
-}];
-
 pub const NO_MOSAIC_SPEC: PluginSpec = PluginSpec {
     id: "noMosaic",
     name: "NoMosaic",
@@ -31,7 +23,7 @@ pub const NO_MOSAIC_SPEC: PluginSpec = PluginSpec {
     default_enabled: false,
     dependencies: &[],
     capabilities: HookCaps(HookCaps::DYNAMIC_THEME.0 | HookCaps::NO_MOSAIC.0),
-    settings: NO_MOSAIC_SETTINGS,
+    settings: &[],
 };
 
 impl NativePlugin for NoMosaicPlugin {
@@ -39,42 +31,35 @@ impl NativePlugin for NoMosaicPlugin {
         &NO_MOSAIC_SPEC
     }
 
-    fn dynamic_css(&self, ctx: &PluginContext<'_>) -> Option<String> {
-        let inline_video = ctx.bool("inlineVideo");
-        let inline_flag = u8::from(inline_video);
-        let video_rule = if inline_video {
-            "[class*=\"mediaAttachmentsContainer\"] video, [class*=\"inlineMediaEmbed\"] video { display: block; max-width: 550px; max-height: 400px; width: auto !important; height: auto !important; object-fit: contain !important; }\n"
-        } else {
-            "[class*=\"mediaAttachmentsContainer\"] [class*=\"videoContainer\"] { cursor: pointer; }\n"
-        };
-        Some(format!(
-            ":root {{ --phencord-no-mosaic: 1; --phencord-no-mosaic-inline-video: {inline_flag}; }}\n\
+    fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {
+        Some(
+            ":root { --phencord-no-mosaic: 1; }\n\
              [class*=\"mediaAttachmentsContainer\"] [class*=\"oneByOneGrid\"],\n\
              [class*=\"mediaAttachmentsContainer\"] [class*=\"twoByTwoGrid\"],\n\
              [class*=\"mediaAttachmentsContainer\"] [class*=\"threeByThreeGrid\"],\n\
-             [class*=\"mediaAttachmentsContainer\"] [class*=\"imageGrid\"] {{\n\
+             [class*=\"mediaAttachmentsContainer\"] [class*=\"imageGrid\"] {\n\
                display: flex !important;\n\
                flex-direction: column !important;\n\
                gap: 8px !important;\n\
                grid-template-columns: none !important;\n\
                max-width: 550px !important;\n\
-             }}\n\
+             }\n\
              [class*=\"mediaAttachmentsContainer\"] [class*=\"imageWrapper\"],\n\
-             [class*=\"mediaAttachmentsContainer\"] [class*=\"mosaicItem\"] {{\n\
+             [class*=\"mediaAttachmentsContainer\"] [class*=\"mosaicItem\"] {\n\
                width: auto !important;\n\
                height: auto !important;\n\
                max-width: 550px !important;\n\
                aspect-ratio: auto !important;\n\
                overflow: visible !important;\n\
-             }}\n\
-             [class*=\"mediaAttachmentsContainer\"] img {{\n\
+             }\n\
+             [class*=\"mediaAttachmentsContainer\"] img {\n\
                object-fit: contain !important;\n\
                width: auto !important;\n\
                height: auto !important;\n\
                max-height: 350px !important;\n\
-             }}\n\
-             {video_rule}"
-        ))
+             }\n"
+            .to_owned(),
+        )
     }
 }
 

@@ -2,7 +2,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::plugins::api::{
     mutate_json_content, HookCaps, NativePlugin, PluginContext, PluginSpec, SettingDef, SettingKind,
@@ -45,7 +45,7 @@ static SILENT_MESSAGE_TOGGLE_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(HookCaps::OUTGOING_MESSAGE.0 | HookCaps::LOCAL_STORE.0),
+    capabilities: HookCaps::OUTGOING_MESSAGE,
     settings: SILENT_MESSAGE_TOGGLE_SETTINGS,
 };
 
@@ -68,16 +68,13 @@ impl SilentMessageTogglePlugin {
         }
     }
 
-    /// Arms or disarms the chat-bar silent message toggle state.
+    /// Arms or disarms the toggle; meant for the chat-bar button, which does not exist yet.
+    /// The state lives in memory only, like Vencord's: "Persist State" keeps it across channel
+    /// switches, never across restarts, so an auto-disabled toggle cannot come back armed.
     #[allow(dead_code)]
-    pub fn set_armed(&self, armed: bool, ctx: &PluginContext<'_>) {
-        {
-            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            st.armed = armed;
-        }
-        if ctx.bool("persistState") {
-            ctx.save_store(&json!({ "armed": armed }));
-        }
+    pub fn set_armed(&self, armed: bool, _ctx: &PluginContext<'_>) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.armed = armed;
     }
 
     #[allow(dead_code)]
@@ -94,17 +91,9 @@ impl NativePlugin for SilentMessageTogglePlugin {
         &SILENT_MESSAGE_TOGGLE_SPEC
     }
 
-    fn on_enable(&self, ctx: &PluginContext<'_>) {
-        let armed = if ctx.bool("persistState") {
-            ctx.load_store()
-                .get("armed")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-        } else {
-            false
-        };
+    fn on_enable(&self, _ctx: &PluginContext<'_>) {
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        st.armed = armed;
+        st.armed = false;
         st.last_channel_id = None;
     }
 
@@ -116,12 +105,6 @@ impl NativePlugin for SilentMessageTogglePlugin {
         }
         ctx.clear_css();
         ctx.clear_semantic_tokens();
-    }
-
-    fn on_settings_changed(&self, ctx: &PluginContext<'_>) {
-        if ctx.bool("persistState") {
-            ctx.save_store(&json!({ "armed": self.is_armed() }));
-        }
     }
 
     fn on_outgoing_message(&self, msg: &mut Value, ctx: &PluginContext<'_>) -> bool {

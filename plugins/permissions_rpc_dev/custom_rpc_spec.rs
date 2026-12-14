@@ -12,10 +12,6 @@ const CUSTOM_RPC_TYPE_OPTIONS: &[SelectChoice] = &[
         value: "0",
     },
     SelectChoice {
-        label: "Streaming",
-        value: "1",
-    },
-    SelectChoice {
         label: "Listening",
         value: "2",
     },
@@ -69,7 +65,7 @@ const CUSTOM_RPC_SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "appID",
         label: "Application ID",
-        description: "Discord Application ID (numeric snowflake)",
+        description: "ID of an application you created in the Discord Developer Portal (numeric)",
         kind: SettingKind::String {
             default: "",
             placeholder: "123456789012345678",
@@ -79,10 +75,10 @@ const CUSTOM_RPC_SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "appName",
         label: "Application Name",
-        description: "Name shown as the Rich Presence activity title",
+        description: "Name shown as the Rich Presence activity title (empty: the application's own name)",
         kind: SettingKind::String {
             default: "",
-            placeholder: "Phencord",
+            placeholder: "Application's own name",
         },
         requires_restart: false,
     },
@@ -113,16 +109,6 @@ const CUSTOM_RPC_SETTINGS: &[SettingDef] = &[
         kind: SettingKind::Select {
             default: "0",
             options: CUSTOM_RPC_TYPE_OPTIONS,
-        },
-        requires_restart: false,
-    },
-    SettingDef {
-        key: "streamLink",
-        label: "Stream Link",
-        description: "Twitch or YouTube URL (required when type is Streaming)",
-        kind: SettingKind::String {
-            default: "",
-            placeholder: "https://twitch.tv/...",
         },
         requires_restart: false,
     },

@@ -13,14 +13,8 @@ use super::helpers::{cap_btree_len, truncate_chars, MAX_PERSISTED_ENTRIES, MAX_R
 // 14. RelationshipNotifier
 // ---------------------------------------------------------------------------
 
+// Vencord's `notices` is not offered: Phencord has no notice bar at the top of the screen.
 static RELATIONSHIP_NOTIFIER_SETTINGS: &[SettingDef] = &[
-    SettingDef {
-        key: "notices",
-        label: "Notices",
-        description: "Also show a notice at the top of your screen when removed (use this if you don't want to miss any notifications).",
-        kind: SettingKind::Bool { default: false },
-        requires_restart: false,
-    },
     SettingDef {
         key: "offlineRemovals",
         label: "Offline Removals",
@@ -132,13 +126,12 @@ pub struct RelationshipRemovalEvent {
     pub id: String,
     pub name: String,
     pub offline: bool,
-    pub show_notice: bool,
     pub title: String,
     pub body: String,
 }
 
 /// Computes diff notifications between `prev` and `current` relationship snapshots, respecting
-/// self-initiated removals (`manually_removed`) and all 6 `RelationshipNotifier` settings.
+/// self-initiated removals (`manually_removed`) and all 5 `RelationshipNotifier` settings.
 pub fn diff_relationship_snapshots(
     prev: &RelationshipSnapshot,
     current: &RelationshipSnapshot,
@@ -150,7 +143,6 @@ pub fn diff_relationship_snapshots(
         return Vec::new();
     }
 
-    let show_notice = ctx.bool("notices");
     let mut events = Vec::new();
 
     if ctx.bool("friends") {
@@ -161,7 +153,6 @@ pub fn diff_relationship_snapshots(
                     id: id.clone(),
                     name: name.clone(),
                     offline,
-                    show_notice,
                     title: "Friend Removed".to_owned(),
                     body: format!("{name} removed you as a friend."),
                 });
@@ -184,7 +175,6 @@ pub fn diff_relationship_snapshots(
                     id: id.clone(),
                     name: name.clone(),
                     offline,
-                    show_notice,
                     title: "Friend Request Cancelled".to_owned(),
                     body: format!("A friend request with {name} was cancelled."),
                 });
@@ -200,7 +190,6 @@ pub fn diff_relationship_snapshots(
                     id: id.clone(),
                     name: name.clone(),
                     offline,
-                    show_notice,
                     title: "Removed From Server".to_owned(),
                     body: format!("You were removed from the server {name}."),
                 });
@@ -216,7 +205,6 @@ pub fn diff_relationship_snapshots(
                     id: id.clone(),
                     name: name.clone(),
                     offline,
-                    show_notice,
                     title: "Removed From Group".to_owned(),
                     body: format!("You were removed from the group {name}."),
                 });

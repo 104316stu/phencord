@@ -139,7 +139,6 @@ mod windows {
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const CLSCTX_ALL: u32 = 23;
     const SPF_ASYNC: u32 = 1;
-    const SPF_PURGEBEFORESPEAK: u32 = 2;
     const SPF_IS_NOT_XML: u32 = 16;
 
     #[repr(C)]
@@ -225,12 +224,13 @@ mod windows {
                         let _ = set_rate_fn(voice, rate);
                         let clean = utt.text.replace('\0', " ");
                         let wide: Vec<u16> = clean.encode_utf16().chain(Some(0)).collect();
-                        // `SPF_ASYNC` lets `SPF_PURGEBEFORESPEAK` immediately interrupt ongoing speech
-                        // (SAPI synchronously copies `wide` before returning).
+                        // `SPF_ASYNC` queues the text after what is still being spoken, so several
+                        // voice events in a row are all announced (SAPI synchronously copies `wide`
+                        // before returning).
                         let _ = speak_fn(
                             voice,
                             wide.as_ptr(),
-                            SPF_ASYNC | SPF_PURGEBEFORESPEAK | SPF_IS_NOT_XML,
+                            SPF_ASYNC | SPF_IS_NOT_XML,
                             ptr::null_mut(),
                         );
                     }

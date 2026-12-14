@@ -173,6 +173,23 @@ impl NativePlugin for MemberCountPlugin {
             );
         }
 
+        fn apply_voice_state(
+            map: &mut std::collections::BTreeMap<String, GuildMemberCountEntry>,
+            guild_id: Option<&str>,
+            vs: &serde_json::Value,
+        ) {
+            let gid = vs.get("guild_id").and_then(|v| v.as_str()).or(guild_id);
+            if let (Some(gid), Some(uid)) = (gid, vs.get("user_id").and_then(|v| v.as_str())) {
+                if let Some(entry) = map.get_mut(gid) {
+                    if vs.get("channel_id").and_then(|v| v.as_str()).is_some() {
+                        entry.in_voice.insert(uid.to_owned());
+                    } else {
+                        entry.in_voice.remove(uid);
+                    }
+                }
+            }
+        }
+
         let mut map = LIVE_MEMBER_COUNTS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -190,16 +207,51 @@ impl NativePlugin for MemberCountPlugin {
                     map.remove(id);
                 }
             }
-            "VOICE_STATE_UPDATE" => {
-                if let (Some(gid), Some(uid)) = (
-                    data.get("guild_id").and_then(|v| v.as_str()),
-                    data.get("user_id").and_then(|v| v.as_str()),
-                ) {
-                    if let Some(entry) = map.get_mut(gid) {
-                        if data.get("channel_id").and_then(|v| v.as_str()).is_some() {
-                            entry.in_voice.insert(uid.to_owned());
-                        } else {
-                            entry.in_voice.remove(uid);
+            // Voice states of the guilds in `READY` arrive only here.
+            "READY_SUPPLEMENTAL" => {
+                for g in data
+                    .get("guilds")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    let gid = g.get("id").and_then(|v| v.as_str());
+                    for vs in g
+                        .get("voice_states")
+                        .and_then(|v| v.as_array())
+                        .into_iter()
+                        .flatten()
+                    {
+                        apply_voice_state(&mut map, gid, vs);
+                    }
+                }
+            }
+            "VOICE_STATE_UPDATE" => apply_voice_state(&mut map, None, data),
+            "VOICE_STATE_UPDATE_BATCH" => {
+                for vs in data
+                    .get("voice_states")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    apply_voice_state(&mut map, None, vs);
+                }
+            }
+            // The member list of the open channel carries Discord's own online count; the
+            // `everyone` list also carries the guild's member count.
+            "GUILD_MEMBER_LIST_UPDATE" => {
+                if let Some(entry) = data
+                    .get("guild_id")
+                    .and_then(|v| v.as_str())
+                    .and_then(|id| map.get_mut(id))
+                {
+                    if let Some(online) = data.get("online_count").and_then(|v| v.as_u64()) {
+                        entry.online = online;
+                    }
+                    let everyone = data.get("id").and_then(|v| v.as_str()) == Some("everyone");
+                    if let Some(total) = data.get("member_count").and_then(|v| v.as_u64()) {
+                        if everyone {
+                            entry.total = total;
                         }
                     }
                 }

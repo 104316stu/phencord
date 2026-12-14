@@ -1,6 +1,4 @@
-use crate::plugins::api::{
-    HookCaps, NativePlugin, PluginContext, PluginSpec, mutate_json_content,
-};
+use crate::plugins::api::{HookCaps, NativePlugin, PluginContext, PluginSpec};
 
 // ---------------------------------------------------------------------------
 // 5. FixCodeblockGap (`fixCodeblockGap`)
@@ -17,67 +15,11 @@ const FIX_CODEBLOCK_GAP_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::DYNAMIC_THEME.union(HookCaps::INCOMING_MESSAGE),
+    // Phoenix draws text right under a code block (lab, one line break). The only gap is a blank
+    // line the author typed, and removing it changed the stored message, so the plugin edits nothing.
+    capabilities: HookCaps::DYNAMIC_THEME,
     settings: &[],
 };
-
-/// Removes redundant blank-line gaps directly below closing codeblock fences while preserving
-/// all code (including intentional blank lines) verbatim inside fenced codeblocks.
-pub fn clean_codeblock_gaps(content: &str) -> Option<String> {
-    if !content.contains("```") {
-        return None;
-    }
-
-    let mut out = String::with_capacity(content.len());
-    let mut rest = content;
-    let mut changed = false;
-
-    while let Some(open_idx) = rest.find("```") {
-        out.push_str(&rest[..open_idx]);
-        let after_open = &rest[open_idx + 3..];
-
-        // Locate matching closing fence.
-        let Some(close_rel) = after_open.find("```") else {
-            out.push_str(&rest[open_idx..]);
-            rest = "";
-            break;
-        };
-
-        let inner = &after_open[..close_rel];
-        out.push_str("```");
-        // Preserve fenced codeblock body verbatim (never strip intentional blank lines inside code).
-        out.push_str(inner);
-        out.push_str("```");
-        rest = &after_open[close_rel + 3..];
-
-        // Collapse redundant blank-line gap directly beneath a codeblock before following text.
-        let mut after_fence = rest;
-        let mut newline_count = 0usize;
-        let mut consumed = 0usize;
-        for line_chunk in after_fence.split_inclusive('\n') {
-            let trimmed = line_chunk.trim_end_matches(['\r', '\n']);
-            if line_chunk.ends_with('\n') && trimmed.bytes().all(|b| b == b' ' || b == b'\t') {
-                newline_count += 1;
-                consumed += line_chunk.len();
-            } else {
-                break;
-            }
-        }
-        if newline_count >= 2 && consumed < after_fence.len() {
-            out.push('\n');
-            after_fence = &after_fence[consumed..];
-            changed = true;
-            rest = after_fence;
-        }
-    }
-
-    out.push_str(rest);
-    if changed && out != content {
-        Some(out)
-    } else {
-        None
-    }
-}
 
 pub(super) struct FixCodeblockGapPlugin;
 
@@ -108,9 +50,6 @@ impl NativePlugin for FixCodeblockGapPlugin {
         )
     }
 
-    fn on_incoming_message(&self, msg: &mut serde_json::Value, _ctx: &PluginContext<'_>) -> bool {
-        mutate_json_content(msg, clean_codeblock_gaps)
-    }
 }
 
 // ---------------------------------------------------------------------------

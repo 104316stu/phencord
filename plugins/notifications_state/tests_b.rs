@@ -368,3 +368,53 @@ fn typing_indicator_and_typing_tweaks_and_new_guild_settings_work() {
     assert_eq!(payload["suppress_everyone"], json!(true));
     assert_eq!(payload["flags"], json!(16384));
 }
+
+#[test]
+fn xsoverlay_skips_own_and_filtered_messages_and_describes_attachments() {
+    let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let _guard = GLOBAL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let now_id = |n: u64| {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        (((ms - 1_420_070_400_000) << 22) + n).to_string()
+    };
+    let mut cfg = PhencordConfig::default();
+    cfg.set_plugin_setting("xsOverlay", "botNotifications", json!(false));
+    let plugin = find_plugin("xsOverlay");
+    let ctx = PluginContext::new(plugin.spec(), &cfg);
+    plugin.on_disable(&ctx);
+    crate::plugins::api::set_current_user_id(42);
+
+    // My own message, identified by the account id.
+    let mut own = json!({ "id": now_id(1), "channel_id": "5", "content": "hi",
+        "author": { "id": "42", "username": "me" } });
+    plugin.on_incoming_message(&mut own, &ctx);
+    assert!(xsoverlay_last_payload().is_none());
+
+    // Bot messages filtered by the settings do not use up the burst limit of five.
+    for n in 0..8 {
+        let mut bot = json!({ "id": now_id(10 + n), "channel_id": "5", "guild_id": "1",
+            "content": "beep", "author": { "id": "9", "username": "bot", "bot": true } });
+        plugin.on_incoming_message(&mut bot, &ctx);
+    }
+    assert!(xsoverlay_last_payload().is_none());
+
+    // A message with only an image and a sticker still arrives.
+    let mut image = json!({ "id": now_id(30), "channel_id": "5", "content": "",
+        "author": { "id": "7", "username": "alice" },
+        "attachments": [{ "filename": "cat.png", "content_type": "image/png" }],
+        "sticker_items": [{ "id": "1", "name": "wave" }] });
+    plugin.on_incoming_message(&mut image, &ctx);
+    let (endpoint, last) = xsoverlay_last_payload().expect("image message sent");
+    assert_eq!(last.content, "[image: cat.png] [sticker]");
+    assert!(matches!(endpoint, XsOverlayEndpoint::WebSocket { .. }));
+
+    crate::plugins::api::clear_current_user_id_for_tests();
+    plugin.on_disable(&ctx);
+}

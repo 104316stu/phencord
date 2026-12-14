@@ -24,21 +24,6 @@ const LINK_EMBED_MAX_EMBEDS_PER_MSG: usize = 4;
 // 4. MessageLinkEmbeds
 // ===========================================================================
 
-static AUTOMOD_EMBEDS_CHOICES: &[SelectChoice] = &[
-    SelectChoice {
-        label: "Always use automod embeds",
-        value: "always",
-    },
-    SelectChoice {
-        label: "Prefer automod embeds, but use rich embeds if some content can't be shown",
-        value: "prefer",
-    },
-    SelectChoice {
-        label: "Never use automod embeds",
-        value: "never",
-    },
-];
-
 static LIST_MODE_CHOICES: &[SelectChoice] = &[
     SelectChoice {
         label: "Blacklist",
@@ -54,18 +39,8 @@ static MESSAGE_LINK_EMBEDS_SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "messageBackgroundColor",
         label: "Message Background Color",
-        description: "Background color for messages in rich embeds",
+        description: "Gray side stripe on the preview card instead of blurple (the card background cannot be changed)",
         kind: SettingKind::Bool { default: false },
-        requires_restart: false,
-    },
-    SettingDef {
-        key: "automodEmbeds",
-        label: "Automod Embeds",
-        description: "Use automod embeds instead of rich embeds (smaller but less info)",
-        kind: SettingKind::Select {
-            default: "never",
-            options: AUTOMOD_EMBEDS_CHOICES,
-        },
         requires_restart: false,
     },
     SettingDef {
@@ -196,14 +171,6 @@ impl NativePlugin for MessageLinkEmbedsPlugin {
             msg.get("id").and_then(json_str_id),
             msg.get("channel_id").and_then(json_str_id),
         ) {
-            let has_rich_media = msg
-                .get("attachments")
-                .and_then(Value::as_array)
-                .is_some_and(|a| !a.is_empty())
-                || msg
-                    .get("embeds")
-                    .and_then(Value::as_array)
-                    .is_some_and(|e| !e.is_empty());
             let target = CachedLinkTarget {
                 guild_id: msg.get("guild_id").and_then(json_str_id),
                 author_id: msg_author_id(msg),
@@ -216,7 +183,6 @@ impl NativePlugin for MessageLinkEmbedsPlugin {
                     .get("timestamp")
                     .and_then(Value::as_str)
                     .map(|s| truncate_utf8_bytes(s, 64)),
-                has_rich_media,
             };
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             cache.insert(ch_id, id, target);
@@ -237,7 +203,6 @@ impl NativePlugin for MessageLinkEmbedsPlugin {
 
         let list_mode = ctx.str("listMode");
         let id_list: HashSet<&str> = parse_id_list(ctx.str("idList")).into_iter().collect();
-        let automod_mode = ctx.str("automodEmbeds");
         let msg_bg = ctx.bool("messageBackgroundColor");
         let src_guild = msg.get("guild_id").and_then(json_str_id);
         let src_channel = msg.get("channel_id").and_then(json_str_id);
@@ -274,15 +239,23 @@ impl NativePlugin for MessageLinkEmbedsPlugin {
                 if link.guild_id == "@me" && src_guild.is_some() {
                     continue;
                 }
-                if let Some(t) = raw_cached {
-                    let cached_guild = t.guild_id.as_deref().unwrap_or("@me");
-                    if cached_guild != link.guild_id
-                        || (t.guild_id.is_none() && src_guild.is_some())
-                    {
-                        continue;
+                // Without a fetch there is nothing to show for a message Discord did not hand us.
+                let Some(t) = raw_cached else {
+                    continue;
+                };
+                match t.guild_id.as_deref() {
+                    Some(g) if g != link.guild_id => continue,
+                    Some(_) => {}
+                    // History pages carry no guild_id: accept only a link into the same guild (or DM)
+                    // the linking message is in.
+                    None => {
+                        let here = src_guild.as_deref().unwrap_or("@me");
+                        if here != link.guild_id {
+                            continue;
+                        }
                     }
                 }
-                let cached = raw_cached;
+                let cached = Some(t);
 
                 // Never trust unverified `link.guild_id` from untrusted message text to pass
                 // `"whitelist"` mode! In whitelist mode, only check verified source/cached IDs.
@@ -335,41 +308,22 @@ impl NativePlugin for MessageLinkEmbedsPlugin {
                     continue;
                 }
 
-                let use_automod = match automod_mode {
-                    "always" => true,
-                    "prefer" => cached.is_none_or(|t| !t.has_rich_media),
-                    _ => false,
-                };
-
-                let embed_type = if use_automod {
-                    "auto_moderation_message"
-                } else {
-                    "rich"
-                };
+                // Discord skips `auto_moderation_message` embeds in chat (0x68e3532), so always rich.
+                let embed_type = "rich";
                 let color: u64 = if msg_bg { 0x313338 } else { 0x5865F2 };
                 let timestamp = cached
                     .and_then(|t| t.timestamp.clone())
                     .or_else(|| snowflake_timestamp_ms(&link.message_id).map(format_iso8601_from_ms));
 
-                let (author_name, description) = if let Some(t) = cached {
-                    let snippet = if t.content.is_empty() {
-                        "(no text content)".to_owned()
-                    } else if t.content.chars().count() > 300 {
-                        let truncated: String = t.content.chars().take(297).collect();
-                        format!("{truncated}...")
-                    } else {
-                        t.content.clone()
-                    };
-                    (t.author_name.clone(), snippet)
+                let snippet = if t.content.is_empty() {
+                    "(no text content)".to_owned()
+                } else if t.content.chars().count() > 300 {
+                    let truncated: String = t.content.chars().take(297).collect();
+                    format!("{truncated}...")
                 } else {
-                    (
-                        format!("Linked Message #{}", link.channel_id),
-                        format!(
-                            "Jump to message `{}` in channel <#{}>",
-                            link.message_id, link.channel_id
-                        ),
-                    )
+                    t.content.clone()
                 };
+                let (author_name, description) = (t.author_name.clone(), snippet);
 
                 let mut embed = json!({
                     "type": embed_type,
@@ -380,7 +334,7 @@ impl NativePlugin for MessageLinkEmbedsPlugin {
                     "footer": {
                         "text": format!(
                             "MessageLinkEmbeds • {} • #{}",
-                            if use_automod { "automod" } else { "rich" },
+                            embed_type,
                             link.channel_id
                         )
                     }

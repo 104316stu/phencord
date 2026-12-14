@@ -29,6 +29,8 @@ mod view_raw;
 mod tests_a;
 #[cfg(test)]
 mod tests_b;
+#[cfg(test)]
+mod tests_presence;
 
 use crate::plugins::api::NativePlugin;
 
@@ -43,12 +45,12 @@ pub use devtools_and_urls::{
 };
 #[allow(unused_imports)]
 pub use game_activity_toggle::{
-    game_activity_state, game_activity_uses_old_icon, toggle_game_activity,
+    game_activity_state, game_activity_state_from_store, toggle_game_activity,
     toggle_spotify_activity, GameActivityState,
 };
 #[allow(unused_imports)]
 pub use helpers::{
-    format_role_color_hex, is_valid_http_url, is_valid_stream_url, validate_snowflake,
+    format_role_color_hex, is_valid_http_url, validate_snowflake,
 };
 #[allow(unused_imports)]
 pub use ignore_activities::{
@@ -61,7 +63,7 @@ pub use invites_and_hidden::{
 };
 #[allow(unused_imports)]
 pub use music_rich_presence::{
-    build_music_rich_presence, resolve_music_backend_urls, MusicTrackInfo,
+    build_music_rich_presence, music_activity, resolve_music_backend_urls, MusicTrackInfo,
 };
 #[allow(unused_imports)]
 pub use permissions_viewer::{
@@ -72,8 +74,7 @@ pub use permissions_viewer::{
 #[allow(unused_imports)]
 pub use presence_status::{
     active_custom_idle_policy, auto_dnd_status_override, custom_idle_policy,
-    evaluate_idle_transition, normalize_online_status, resolve_auto_dnd_transition, AutoDndState,
-    IdlePolicy, IdleTransition,
+    normalize_online_status, resolve_auto_dnd_transition, AutoDndState, IdlePolicy,
 };
 #[allow(unused_imports)]
 pub use roles_and_context::{
@@ -94,8 +95,8 @@ pub use show_timeout_duration::{
 #[allow(unused_imports)]
 pub use spotify::{
     expand_spotify_share_command, format_spotify_link, get_spotify_track_state,
-    set_spotify_track_state, spotify_auto_pause_preferences, spotify_previous_action,
-    SpotifyAutoPausePreferences, SpotifyPrevAction, SpotifyTrackState,
+    set_spotify_track_state, spotify_auto_pause_preferences, SpotifyAutoPausePreferences,
+    SpotifyTrackState,
 };
 #[allow(unused_imports)]
 pub use view_raw::{

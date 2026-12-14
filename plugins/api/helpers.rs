@@ -80,9 +80,19 @@ pub fn deterministic_irc_color(user_id: &str, seed: &str, saturation: f64, light
 
 /// Applies `transform` only to segments of `text` that lie outside fenced (```) and inline (`)
 /// Markdown code spans, preventing accidental corruption of pasted code.
-pub fn transform_outside_code<F>(text: &str, mut transform: F) -> String
+pub fn transform_outside_code<F>(text: &str, transform: F) -> String
 where
     F: FnMut(&str) -> String,
+{
+    transform_segments(text, transform, |span, _| span.to_owned())
+}
+
+/// Like [`transform_outside_code`], but also hands every code span (backticks included) and its
+/// backtick count to `code`.
+pub fn transform_segments<F, C>(text: &str, mut transform: F, mut code: C) -> String
+where
+    F: FnMut(&str) -> String,
+    C: FnMut(&str, usize) -> String,
 {
     if text.is_empty() {
         return String::new();
@@ -134,7 +144,7 @@ where
             if plain_start < start {
                 out.push_str(&transform(&text[plain_start..start]));
             }
-            out.push_str(&text[start..end]);
+            out.push_str(&code(&text[start..end], ticks));
             plain_start = end;
             r = close_r + 1;
         } else {
@@ -162,33 +172,115 @@ pub fn parse_id_list(raw: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Characters that end a URL written in chat: whitespace, angle brackets, closing brackets and
+/// straight or typographic quotes.
+fn is_url_terminator(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '<' | '>' | ')' | ']' | '"' | '\'' | '«' | '»' | '“' | '”' | '„' | '‘' | '’'
+        )
+}
+
+/// Markdown spans opened before a URL and not yet closed where it starts.
+#[derive(Default)]
+struct OpenSpans {
+    spoiler: bool,
+    bold: bool,
+    strike: bool,
+    underline: bool,
+    star_italic: bool,
+    underscore_italic: bool,
+}
+
+/// Counts delimiter runs in `before`: each pair in a run opens or closes `||`, `**`, `~~` or
+/// `__`, a leftover single `*` or word-initial `_` opens or closes italics.
+fn open_markdown_spans(before: &str) -> OpenSpans {
+    let bytes = before.as_bytes();
+    let mut open = OpenSpans::default();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let d = bytes[i];
+        if !matches!(d, b'|' | b'*' | b'~' | b'_') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i] == d {
+            i += 1;
+        }
+        let run = i - start;
+        let pair_flips = run / 2 % 2 == 1;
+        let single = run % 2 == 1;
+        let word_start = before[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        match d {
+            b'|' => open.spoiler ^= pair_flips,
+            b'~' => open.strike ^= pair_flips,
+            b'*' => {
+                open.bold ^= pair_flips;
+                open.star_italic ^= single;
+            }
+            _ => {
+                open.underline ^= pair_flips;
+                open.underscore_italic ^= single && word_start;
+            }
+        }
+    }
+    open
+}
+
+/// Length of the URL at the start of `after`: up to the first terminator, the first closer of
+/// a span opened before it, and without trailing punctuation or italic closers.
+fn url_len(after: &str, open: &OpenSpans) -> usize {
+    let mut end = after.find(is_url_terminator).unwrap_or(after.len());
+    for (closer, is_open) in [
+        ("||", open.spoiler),
+        ("**", open.bold),
+        ("~~", open.strike),
+        ("__", open.underline),
+    ] {
+        if is_open {
+            if let Some(i) = after[..end].find(closer) {
+                end = i;
+            }
+        }
+    }
+    let mut url = &after[..end];
+    while let Some(last) = url.chars().last() {
+        let strip = matches!(last, '.' | ',' | ';' | ':' | '!' | '?')
+            || (last == '*' && open.star_italic)
+            || (last == '_' && open.underscore_italic);
+        if !strip || url.len() <= "http://".len() {
+            break;
+        }
+        url = &url[..url.len() - last.len_utf8()];
+    }
+    url.len()
+}
+
 /// Replaces every HTTP(S) URL inside `text` by passing it to `rewrite_url`.
-/// Returns `Some(updated)` only when at least one URL changed.
+/// Returns `Some(updated)` only when at least one URL changed. Markdown closers, closing quotes
+/// and trailing punctuation after a URL are never handed to `rewrite_url`, so they survive.
 pub fn rewrite_urls_in_text<F>(text: &str, mut rewrite_url: F) -> Option<String>
 where
     F: FnMut(&str) -> Option<String>,
 {
     let mut changed = false;
+    // Plain text of earlier chunks: a span opened before a code span is still open after it.
+    let mut earlier = String::new();
     let out = transform_outside_code(text, |chunk| {
         let mut res = String::with_capacity(chunk.len());
         let mut rest = chunk;
         while let Some(pos) = rest.find("http://").into_iter().chain(rest.find("https://")).min() {
             res.push_str(&rest[..pos]);
+            let url_start = chunk.len() - rest.len() + pos;
             let after = &rest[pos..];
-            let end = after
-                .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | ')' | ']' | '"' | '\''))
-                .unwrap_or(after.len());
-            let mut url = &after[..end];
-            let mut trailing = "";
-            while let Some(last) = url.chars().last() {
-                if matches!(last, '.' | ',' | ';' | '!' | '?') {
-                    let split = url.len() - last.len_utf8();
-                    trailing = &after[split..end];
-                    url = &url[..split];
-                } else {
-                    break;
-                }
-            }
+            let before = format!("{earlier}{}", &chunk[..url_start]);
+            let len = url_len(after, &open_markdown_spans(&before));
+            let url = &after[..len];
             if let Some(new_url) = rewrite_url(url) {
                 if new_url != url {
                     changed = true;
@@ -197,10 +289,10 @@ where
             } else {
                 res.push_str(url);
             }
-            res.push_str(trailing);
-            rest = &after[end..];
+            rest = &after[len..];
         }
         res.push_str(rest);
+        earlier.push_str(chunk);
         res
     });
     if changed { Some(out) } else { None }
@@ -265,3 +357,7 @@ where
     rebuilt.push_str(frag);
     Some(rebuilt)
 }
+
+#[cfg(test)]
+#[path = "helpers_tests.rs"]
+mod tests;

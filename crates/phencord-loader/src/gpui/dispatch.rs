@@ -313,6 +313,14 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
             );
             set_notice("Displayed test toast notification in bottom-right corner.");
         }
+        Action::CopyDebugInfo => {
+            let report = crate::plugins::core_api::support_debug_report(&cached_config(&paths));
+            set_notice(if native_input::copy_text(&report) {
+                "Copied Phencord debug info to the clipboard."
+            } else {
+                "Copying is not available on this platform."
+            });
+        }
         Action::CheckUpdates => dispatch_async::spawn_update_check(&paths),
         Action::InstallUpdate => dispatch_async::spawn_install_update(&paths),
         Action::SyncOnlineThemes => dispatch_async::spawn_sync_online_themes(&paths),

@@ -187,13 +187,23 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         .find_bytes_in_rodata(b"embed-audio-hidden")
         .into_iter()
         .collect();
-    let pl_user_vol_slots = locate_plugins::find_location_slots_by_suffix(img, b"user_volume.rs");
     let mut pl_voice_joins_slots =
         locate_plugins::find_location_slots_by_suffix(img, b"voice\\joins.rs");
     if pl_voice_joins_slots.is_empty() {
         pl_voice_joins_slots =
             locate_plugins::find_location_slots_by_suffix(img, b"voice/joins.rs");
     }
+    let mut pl_presence_ops_slots =
+        locate_plugins::find_location_slots_by_suffix(img, b"ops\\presence.rs");
+    if pl_presence_ops_slots.is_empty() {
+        pl_presence_ops_slots =
+            locate_plugins::find_location_slots_by_suffix(img, b"ops/presence.rs");
+    }
+    let pl_select_panic_vas: HashSet<u64> = img
+        .find_bytes_in_rodata(b"all branches are disabled and there is no else branch")
+        .into_iter()
+        .collect();
+    let pl_client_anchors = locate_plugins::ClientActionAnchors::collect(img);
 
     let mut all_targets = HashSet::new();
     all_targets.extend(&access_slots);
@@ -237,8 +247,14 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     all_targets.extend(&pl_typing_dots_leaf_vas);
     all_targets.extend(&pl_loading_dyk_vas);
     all_targets.extend(&pl_embed_audio_hidden_vas);
-    all_targets.extend(&pl_user_vol_slots);
     all_targets.extend(&pl_voice_joins_slots);
+    all_targets.extend(locate_plugins::taskbar_badge_anchor_vas(img));
+    all_targets.extend(&pl_presence_ops_slots);
+    all_targets.extend(&pl_select_panic_vas);
+    pl_client_anchors.extend_targets(&mut all_targets);
+
+    let pl_telemetry = locate_plugins::TelemetryAnchors::collect(img);
+    all_targets.extend(pl_telemetry.vas());
 
     let refs = find_code_refs(img, &all_targets);
 
@@ -383,16 +399,18 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         &pl_ringtone_vas,
         &pl_call_idle_vas,
         &pl_presence_vas,
-        &pl_user_vol_slots,
         &pl_voice_joins_slots,
         &pl_roles_list_vas,
         &pl_typing_dots_vas,
         &pl_typing_dots_leaf_vas,
         &pl_loading_dyk_vas,
         &pl_embed_audio_hidden_vas,
+        &pl_presence_ops_slots,
+        &pl_select_panic_vas,
         dispatch_rvas,
         visibility_guards,
         translate_rva,
+        &pl_client_anchors,
         &refs,
     );
 
@@ -409,6 +427,9 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         settings,
         gpui,
         fake_nitro,
-        plugin_hooks,
+        plugin_hooks: plugin_hooks.map(|mut hooks| {
+            hooks.telemetry = locate_plugins::locate_telemetry(img, &pl_telemetry, &refs);
+            hooks
+        }),
     }
 }
