@@ -158,33 +158,6 @@ pub fn is_valid_http_url(raw: &str) -> bool {
         .all(|label| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-'))
 }
 
-/// Validates a Discord Streaming activity URL (Twitch or YouTube).
-pub fn is_valid_stream_url(raw: &str) -> bool {
-    let s = raw.trim();
-    if !is_valid_http_url(s) {
-        return false;
-    }
-    let after_scheme = s
-        .strip_prefix("https://")
-        .or_else(|| s.strip_prefix("http://"))
-        .unwrap_or("");
-    let host = after_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    matches!(
-        host.as_str(),
-        "twitch.tv"
-            | "www.twitch.tv"
-            | "m.twitch.tv"
-            | "youtube.com"
-            | "www.youtube.com"
-            | "m.youtube.com"
-            | "youtu.be"
-    )
-}
-
 /// Formats a Discord 24-bit integer role color as lowercase `#rrggbb` (returns `None` for 0).
 pub fn format_role_color_hex(color: u32) -> Option<String> {
     let rgb = color & 0x00FF_FFFF;
