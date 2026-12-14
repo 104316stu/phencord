@@ -152,6 +152,7 @@ fn force_publish(client: *const usize) {
     let publish: unsafe extern "C" fn(*mut PublishOut, *const usize, bool, bool) =
         unsafe { std::mem::transmute(publish) };
     let mut out = PublishOut([0; 0x100]);
+    // SAFETY: `out` is a private buffer larger than the result, `client` the live `&Arc<Client>`.
     unsafe { publish(&raw mut out, client, true, false) };
     let ok = out.0[..4] == [0xff; 4];
     log::info!("presence: forced presence publish (generation {generation}, ok={ok})");
