@@ -335,7 +335,7 @@ unsafe extern "C" fn ui_tap_main(_ctx: *mut c_void) {
     let _ = std::panic::catch_unwind(crate::ui_tap::on_ui_thread);
 }
 
-pub fn schedule_ui_tap() {
+pub fn schedule_ui_tap() -> bool {
     // SAFETY: `dispatch_async_f` on the main queue with a static function and no context.
     unsafe {
         dispatch_async_f(
@@ -344,6 +344,7 @@ pub fn schedule_ui_tap() {
             ui_tap_main,
         );
     }
+    true
 }
 
 pub fn install() {

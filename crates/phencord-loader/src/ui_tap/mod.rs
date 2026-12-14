@@ -14,11 +14,11 @@ mod alloc;
 mod hook;
 mod node;
 mod raw;
+mod refresh;
 mod table;
 mod text;
 
-use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use phencord_hook::InlineHook;
@@ -26,8 +26,14 @@ use phencord_sigscan::GpuiSigs;
 
 pub(crate) use alloc::{owned_shared_string, rc_box};
 pub use node::UiNode;
+pub use refresh::request_refresh;
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) use refresh::tests as refresh_tests;
+#[cfg(target_os = "windows")]
+pub use refresh::{forget_window, host_window_changed};
 pub use text::UiText;
 
+use refresh::MAIN_WINDOW;
 use table::Table;
 
 type DivInteractivityFn = unsafe extern "C" fn(*mut u8) -> *mut u8;
@@ -50,12 +56,6 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static TABLE: RwLock<Option<Arc<Table>>> = RwLock::new(None);
 /// Bumped with every new [`TABLE`]; the UI thread reloads its snapshot when it changes.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-/// The `gpui::Window` the `workspace` element was laid out in.
-static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
-static REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
-static REFRESH_RETRIES: AtomicU32 = AtomicU32::new(0);
-/// Busy windows are retried this many times before the refresh is dropped.
-const MAX_REFRESH_RETRIES: u32 = 8;
 
 /// Stores the UI tap addresses. Attaches nothing.
 ///
@@ -179,41 +179,10 @@ fn changes_layout(
     }
 }
 
-/// Asks for a full re-layout of Discord's main window, from any thread.
-pub fn request_refresh() {
-    if MAIN_WINDOW.load(Ordering::Acquire) == 0 {
-        // Nothing laid out yet: the first frame shows the plugins anyway.
-        return;
-    }
-    if !REFRESH_PENDING.swap(true, Ordering::AcqRel) {
-        crate::native_input::schedule_ui_tap();
-    }
-}
-
 /// Runs on Discord's UI thread for messages posted by [`request_refresh`].
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub fn on_ui_thread() {
-    if !REFRESH_PENDING.swap(false, Ordering::AcqRel) {
-        return;
-    }
-    let window = MAIN_WINDOW.load(Ordering::Acquire);
-    if window == 0 {
-        return;
-    }
-    if crate::settings::refresh_host_window(window as *mut c_void) {
-        REFRESH_RETRIES.store(0, Ordering::Release);
-    } else if REFRESH_RETRIES.fetch_add(1, Ordering::AcqRel) < MAX_REFRESH_RETRIES {
-        REFRESH_PENDING.store(true, Ordering::Release);
-        crate::native_input::schedule_ui_tap();
-    } else {
-        REFRESH_RETRIES.store(0, Ordering::Release);
-    }
-}
-
-/// Forgets the main window when the host window is destroyed.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub fn forget_window() {
-    MAIN_WINDOW.store(0, Ordering::Release);
+    refresh::on_ui_thread();
 }
 
 #[cfg(test)]

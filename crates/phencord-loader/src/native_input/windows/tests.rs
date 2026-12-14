@@ -205,3 +205,62 @@ fn no_f1_passes_messages_on_to_other_hooks() {
     // SAFETY: `other` is the live hook installed above.
     let _ = unsafe { UnhookWindowsHookEx(other) };
 }
+
+/// Dispatches every message queued for this thread.
+fn pump() {
+    let mut msg = Msg::zeroed();
+    // SAFETY: Pumps this thread's own queue into `msg`, which outlives every call.
+    unsafe {
+        while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            let _ = DispatchMessageW(&msg);
+        }
+    }
+}
+
+const MAIN_WINDOW: usize = 0x1000;
+
+#[test]
+fn ui_tap_requests_need_a_window_to_go_to() {
+    let _env = TestEnv::acquire();
+    assert!(attached().is_null());
+    assert!(!ui_tap::schedule());
+    let app = AppWindow::open();
+    assert!(ui_tap::schedule());
+    drop(app);
+    assert!(!ui_tap::schedule());
+    pump();
+}
+
+#[test]
+fn ui_tap_request_lost_with_its_window_does_not_block_the_next_one() {
+    let _env = TestEnv::acquire();
+    let _tap = crate::ui_tap::refresh_tests::setup(None, Some(true));
+    let app = AppWindow::open();
+    crate::ui_tap::refresh_tests::set_main_window(MAIN_WINDOW);
+    crate::ui_tap::request_refresh();
+    drop(app);
+    pump();
+    assert!(crate::ui_tap::refresh_tests::take_relayouts().is_empty());
+
+    let _app = AppWindow::open();
+    crate::ui_tap::refresh_tests::set_main_window(MAIN_WINDOW);
+    crate::ui_tap::request_refresh();
+    pump();
+    assert_eq!(crate::ui_tap::refresh_tests::take_relayouts(), [MAIN_WINDOW]);
+}
+
+#[test]
+fn ui_tap_request_follows_the_subclass_to_a_new_window() {
+    let _env = TestEnv::acquire();
+    let _tap = crate::ui_tap::refresh_tests::setup(None, Some(true));
+    let first = AppWindow::open();
+    crate::ui_tap::refresh_tests::set_main_window(MAIN_WINDOW);
+    crate::ui_tap::request_refresh();
+    // The subclass moves before the UI thread reads its queue.
+    let second = AppWindow::open();
+    pump();
+    assert_eq!(crate::ui_tap::refresh_tests::take_relayouts(), [MAIN_WINDOW]);
+    drop(second);
+    drop(first);
+    pump();
+}
