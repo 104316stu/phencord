@@ -120,9 +120,9 @@ pub(super) unsafe extern "C" fn detour_parse_json_value(
     sret
 }
 
-// Forwards all 3 register arguments and the full 64-bit return register so this detour
-// works identically for both 2-arg `-> u8` (`Poll<()>`, macOS ARM64) and 3-arg `sret`
-// `-> *mut c_void` (`Poll<Result<...>>`, Windows x64 MSVC ABI).
+// Forwards all 3 argument slots and the full 64-bit return register. Attached with
+// `attach_sret_into`, so the slots are `(sret, future, cx)` for the `Poll<Result<...>>` poll on
+// every target: the arm64 `x8` result pointer is moved into `a0` and back for the trampoline.
 pub(super) unsafe extern "C" fn detour_edit_message_poll(
     a0: *mut c_void,
     a1: *mut c_void,
@@ -132,7 +132,7 @@ pub(super) unsafe extern "C" fn detour_edit_message_poll(
     if tramp == 0 {
         return 0;
     }
-    // SAFETY: `ORIG_EDIT_MSG_POLL` was published by `attach_into` for `edit_message_poll`.
+    // SAFETY: `ORIG_EDIT_MSG_POLL` was published by `attach_sret_into` for `edit_message_poll`.
     let orig: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> usize =
         unsafe { std::mem::transmute(tramp) };
     let _guard = if ACTIVE_EDIT.load(Ordering::Relaxed) {
