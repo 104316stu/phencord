@@ -20,6 +20,9 @@ const MAX_REFRESH_RETRIES: u32 = 8;
 const LEARN_REFRESH_GAP: Duration = Duration::from_millis(250);
 /// A re-layout for containers learned inside the gap is due at its end ([`on_trailing`]).
 static TRAILING: AtomicBool = AtomicBool::new(false);
+/// Learned containers are waiting on the in-flight re-layout; if that request is given up after
+/// [`MAX_REFRESH_RETRIES`] failed tries, one trailing timer retries them.
+static LEARNED_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// When the UI thread last asked for a re-layout for learned containers.
@@ -64,11 +67,18 @@ pub(super) fn on_ui_thread() {
     }
     if relayout(window) {
         REFRESH_RETRIES.store(0, Ordering::Release);
+        LEARNED_IN_FLIGHT.store(false, Ordering::Release);
     } else if REFRESH_RETRIES.fetch_add(1, Ordering::AcqRel) < MAX_REFRESH_RETRIES {
         REFRESH_PENDING.store(true, Ordering::Release);
         post_pending();
     } else {
         REFRESH_RETRIES.store(0, Ordering::Release);
+        if LEARNED_IN_FLIGHT.swap(false, Ordering::AcqRel)
+            && super::ACTIVE.load(Ordering::Acquire)
+            && !TRAILING.load(Ordering::Acquire)
+        {
+            arm_trailing(LEARN_REFRESH_GAP);
+        }
     }
     forget_main_window_if_off();
 }
@@ -94,6 +104,7 @@ pub(super) fn saw_main_window(window: usize) {
 
 /// The tap went off; `relayout` lays the window out without the plugins first.
 pub(super) fn tap_off(relayout: bool) {
+    LEARNED_IN_FLIGHT.store(false, Ordering::Release);
     if relayout {
         request_refresh();
     }
@@ -119,9 +130,15 @@ fn forget_main_window() {
 
 /// The UI thread learned a container at `now`; its plugins show once the window is laid out again.
 /// One such re-layout starts at once, what is learned in the [`LEARN_REFRESH_GAP`] after it gets
-/// one more at the end of the gap.
+/// one more at the end of the gap. Containers learned while a re-layout is already queued are
+/// covered by that re-layout without arming a redundant trailing timer, and mark
+/// [`LEARNED_IN_FLIGHT`] so [`on_ui_thread`] arms one trailing retry if that request is given up.
 pub(super) fn learned(now: Instant) {
     if TRAILING.load(Ordering::Acquire) {
+        return;
+    }
+    if REFRESH_PENDING.load(Ordering::Acquire) || REFRESH_WANTED.load(Ordering::Acquire) {
+        LEARNED_IN_FLIGHT.store(true, Ordering::Release);
         return;
     }
     match LAST_LEARNED
@@ -131,6 +148,7 @@ pub(super) fn learned(now: Instant) {
         Some(since) if since < LEARN_REFRESH_GAP => arm_trailing(LEARN_REFRESH_GAP - since),
         _ => {
             LAST_LEARNED.set(Some(now));
+            LEARNED_IN_FLIGHT.store(true, Ordering::Release);
             request_refresh();
         }
     }
@@ -160,6 +178,7 @@ pub fn forget_window() {
     MAIN_WINDOW.store(0, Ordering::Release);
     REFRESH_PENDING.store(false, Ordering::Release);
     TRAILING.store(false, Ordering::Release);
+    LEARNED_IN_FLIGHT.store(false, Ordering::Release);
 }
 
 /// The UI thread's messages now go to another window: the pending re-layout is posted again, and
@@ -234,3 +253,5 @@ mod host {
 
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod tests_learned;

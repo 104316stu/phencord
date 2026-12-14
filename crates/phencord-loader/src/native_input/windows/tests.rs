@@ -326,6 +326,7 @@ fn ui_tap_trailing_relayout_comes_once_from_the_window_timer() {
     crate::ui_tap::refresh_tests::set_main_window(MAIN_WINDOW);
     let t0 = std::time::Instant::now();
     crate::ui_tap::refresh_tests::learned_at(t0);
+    pump();
     crate::ui_tap::refresh_tests::learned_at(t0 + std::time::Duration::from_millis(240));
     let timers = pump_timers(std::time::Duration::from_millis(300));
     assert_eq!(timers, [app.0], "one timer message");
@@ -343,6 +344,7 @@ fn ui_tap_trailing_timer_follows_the_subclass_to_a_new_window() {
     crate::ui_tap::refresh_tests::set_main_window(MAIN_WINDOW);
     let t0 = std::time::Instant::now();
     crate::ui_tap::refresh_tests::learned_at(t0);
+    pump();
     crate::ui_tap::refresh_tests::learned_at(t0 + std::time::Duration::from_millis(240));
     let second = AppWindow::open();
     let timers = pump_timers(std::time::Duration::from_millis(600));

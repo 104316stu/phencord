@@ -7,12 +7,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{
-    forget_window, host_window_changed, learned, on_trailing, on_ui_thread, request_refresh,
-    saw_main_window, tap_off, LAST_LEARNED, LEARN_REFRESH_GAP, MAIN_WINDOW, MAX_REFRESH_RETRIES,
-    REFRESH_PENDING, REFRESH_RETRIES, REFRESH_WANTED, TRAILING,
+    forget_window, host_window_changed, learned, on_ui_thread, request_refresh, saw_main_window,
+    tap_off, LAST_LEARNED, LEARNED_IN_FLIGHT, MAIN_WINDOW, MAX_REFRESH_RETRIES, REFRESH_PENDING,
+    REFRESH_RETRIES, REFRESH_WANTED, TRAILING,
 };
 
-const WINDOW: usize = 0x1000;
+pub(super) const WINDOW: usize = 0x1000;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -75,6 +75,7 @@ pub(crate) fn setup(post: Option<bool>, relayout: Option<bool>) -> MutexGuard<'s
     ALIVE.set(Some(true));
     REMEMBERED.set((0, 0));
     TRAILING.store(false, Ordering::Release);
+    LEARNED_IN_FLIGHT.store(false, Ordering::Release);
     LAST_LEARNED.set(None);
     TIMER.set(post);
     TIMERS.with_borrow_mut(Vec::clear);
@@ -122,12 +123,17 @@ fn main_window() -> usize {
 }
 
 /// `Some(set)` fakes the timer from now on.
-fn set_timer(set: Option<bool>) {
+pub(super) fn set_timer(set: Option<bool>) {
     TIMER.set(set);
 }
 
+/// `Some(done)` fakes the window refresh from now on.
+pub(super) fn set_relayout(done: Option<bool>) {
+    RELAYOUT.set(done);
+}
+
 /// Delays of the timers asked for, emptied.
-fn take_timers() -> Vec<Duration> {
+pub(super) fn take_timers() -> Vec<Duration> {
     TIMERS.with_borrow_mut(std::mem::take)
 }
 
@@ -137,12 +143,12 @@ pub(crate) fn learned_at(now: Instant) {
     learned(now);
 }
 
-fn ms(ms: u64) -> Duration {
+pub(super) fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
 }
 
 /// Delivers the posted messages the way the UI thread would, until none is left.
-fn deliver() {
+pub(super) fn deliver() {
     for _ in 0..=MAX_REFRESH_RETRIES + 1 {
         if !REFRESH_PENDING.load(Ordering::Acquire) {
             return;
@@ -337,79 +343,4 @@ fn a_new_host_window_gets_the_pending_request_again() {
     assert_eq!(posts(), 2);
     deliver();
     assert_eq!(take_relayouts(), [WINDOW]);
-}
-
-#[test]
-fn learned_containers_get_a_relayout_now_and_one_at_the_end_of_the_gap() {
-    let _g = setup(Some(true), Some(true));
-    set_main_window(WINDOW);
-    let t0 = Instant::now();
-    learned(t0);
-    deliver();
-    assert_eq!(take_relayouts(), [WINDOW], "the first one at once");
-    learned(t0 + ms(50));
-    learned(t0 + ms(100));
-    deliver();
-    assert!(take_relayouts().is_empty(), "inside the gap");
-    assert_eq!(take_timers(), [ms(200)], "one timer for the end of the gap");
-    on_trailing(t0 + ms(250));
-    deliver();
-    assert_eq!(take_relayouts(), [WINDOW], "at the end of the gap");
-    learned(t0 + ms(300));
-    assert_eq!(take_timers(), [ms(200)], "a new gap starts with it");
-    on_trailing(t0 + ms(500));
-    deliver();
-    learned(t0 + ms(800));
-    deliver();
-    assert_eq!(take_relayouts(), [WINDOW, WINDOW]);
-    assert!(take_timers().is_empty());
-}
-
-#[test]
-fn a_trailing_relayout_without_a_timer_does_not_block_later_ones() {
-    let _g = setup(Some(true), Some(true));
-    set_main_window(WINDOW);
-    let t0 = Instant::now();
-    learned(t0);
-    set_timer(Some(false));
-    learned(t0 + ms(50));
-    set_timer(Some(true));
-    learned(t0 + ms(60));
-    assert_eq!(take_timers(), [ms(200), ms(190)]);
-}
-
-#[test]
-fn a_destroyed_host_window_takes_its_timer_along() {
-    let _g = setup(Some(true), Some(true));
-    set_main_window(WINDOW);
-    let t0 = Instant::now();
-    learned(t0);
-    deliver();
-    learned(t0 + ms(50));
-    forget_window();
-    set_main_window(WINDOW);
-    on_trailing(t0 + ms(250));
-    deliver();
-    assert_eq!(take_relayouts(), [WINDOW], "the timer died with the window");
-    learned(t0 + ms(100));
-    assert_eq!(
-        take_timers(),
-        [ms(200), ms(150)],
-        "the next one gets a timer again"
-    );
-}
-
-#[test]
-fn a_new_host_window_gets_the_timer_again() {
-    let _g = setup(Some(true), Some(true));
-    set_main_window(WINDOW);
-    let t0 = Instant::now();
-    learned(t0);
-    learned(t0 + ms(50));
-    host_window_changed();
-    assert_eq!(take_timers(), [ms(200), LEARN_REFRESH_GAP]);
-    host_window_changed();
-    on_trailing(t0 + ms(300));
-    host_window_changed();
-    assert_eq!(take_timers(), [LEARN_REFRESH_GAP], "nothing left to time");
 }
