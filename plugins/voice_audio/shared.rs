@@ -96,7 +96,13 @@ pub(super) fn record_gateway_channel_names(event: &str, data: &Value) {
         "READY" => {
             if let Some(guilds) = data.get("guilds").and_then(Value::as_array) {
                 for g in guilds {
-                    if let Some(channels) = g.get("channels").and_then(Value::as_array) {
+                    // Guilds sent in partial mode carry only changed channels, under `partial_updates`.
+                    let partial = g.get("partial_updates").and_then(|p| p.get("channels"));
+                    for channels in [g.get("channels"), partial]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_array)
+                    {
                         for ch in channels {
                             if let (Some(id), Some(name)) = (
                                 json_id_str(ch.get("id")),

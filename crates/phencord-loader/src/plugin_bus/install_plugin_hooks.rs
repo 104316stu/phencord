@@ -1,6 +1,6 @@
 //! Lazy attachment for sound, voice, gateway, presence, experiments, and Wave 2 UI hooks.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use phencord_hook::InlineHook;
 use phencord_sigscan::PluginHookSigs;
@@ -8,19 +8,75 @@ use phencord_sigscan::PluginHookSigs;
 use crate::plugins::api::HookCaps;
 
 use super::audio_voice::{
-    detour_call_idle_poll, detour_experiments_page_vis, detour_send_sound_cmd,
-    detour_set_user_volume, detour_voice_join_guard,
+    detour_call_idle_poll, detour_experiments_page_vis, detour_remote_volume,
+    detour_send_sound_cmd, detour_voice_join_guard,
+};
+use super::client_actions::{
+    detour_afk_disconnect, detour_afk_move, detour_message_alert, detour_select_channel,
+    detour_voice_tick,
 };
 use super::presence::{detour_gateway_dispatch, detour_presence_update_to_value};
 use super::wave2_ui::{
     detour_compute_mosaic_layout, detour_expand_roles, detour_translate_i18n,
 };
 use super::{
-    MOSAIC_ROW_GROW_FN, MOSAIC_SINGLE_ROW_FN, ORIG_CALL_IDLE_POLL, ORIG_EXPAND_ROLES,
-    ORIG_EXPERIMENTS_PAGE_VIS, ORIG_GATEWAY_DISPATCH, ORIG_MOSAIC_LAYOUT, ORIG_PRESENCE_UPDATE,
-    ORIG_SET_USER_VOLUME, ORIG_SOUND_CMD_SEND, ORIG_TRANSLATE_I18N, ORIG_VOICE_JOIN_GUARD,
-    VOLUME_CLAMP_PATCHED,
+    MOSAIC_ROW_GROW_FN, MOSAIC_SINGLE_ROW_FN, ORIG_AFK_DISCONNECT, ORIG_AFK_MOVE,
+    ORIG_CALL_IDLE_POLL, ORIG_EXPAND_ROLES, ORIG_EXPERIMENTS_PAGE_VIS, ORIG_GATEWAY_DISPATCH,
+    ORIG_MESSAGE_ALERT, ORIG_MOSAIC_LAYOUT, ORIG_PRESENCE_UPDATE, ORIG_REMOTE_VOLUME,
+    ORIG_SELECT_CHANNEL, ORIG_SOUND_CMD_SEND, ORIG_TRANSLATE_I18N, ORIG_VOICE_JOIN_GUARD,
+    ORIG_VOICE_TICK, STREAMER_GET_FN, STREAMER_SET_FN,
 };
+
+/// Attaches `detour` at `rva` unless `slot` already holds a trampoline; returns whether it does.
+///
+/// # Safety
+/// `rva` must be a validated entry of a function whose ABI matches `detour` (with `sret` exposed
+/// as the first argument when `sret` is set).
+unsafe fn attach_once(
+    base_live: usize,
+    rva: Option<u64>,
+    detour: usize,
+    slot: &AtomicUsize,
+    sret: bool,
+) -> bool {
+    if slot.load(Ordering::Acquire) == 0 {
+        if let Some(rva) = rva {
+            let addr = base_live.wrapping_add(rva as usize);
+            // SAFETY: Upheld by the caller; the trampoline is published before the patch.
+            let hook = unsafe {
+                if sret {
+                    InlineHook::attach_sret_into(addr, detour, slot)
+                } else {
+                    InlineHook::attach_into(addr, detour, slot)
+                }
+            };
+            match hook {
+                Ok(h) => {
+                    let _ = h.leak();
+                }
+                Err(e) => log::warn!("plugin_bus: failed to hook rva={rva:#x}: {e}"),
+            }
+        }
+    }
+    slot.load(Ordering::Acquire) != 0
+}
+
+/// Windows double-click time of the user, for `VoiceChatDoubleClick`.
+#[cfg(target_os = "windows")]
+fn os_double_click_ms() -> Option<u64> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetDoubleClickTime() -> u32;
+    }
+    // SAFETY: `GetDoubleClickTime` takes no arguments and only reads a user setting.
+    let ms = unsafe { GetDoubleClickTime() };
+    (ms > 0).then_some(u64::from(ms))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn os_double_click_ms() -> Option<u64> {
+    None
+}
 
 pub(super) unsafe fn attach_plugin_hooks(
     base_live: usize,
@@ -52,48 +108,19 @@ pub(super) unsafe fn attach_plugin_hooks(
     }
 
     if missing.contains(HookCaps::VOICE_VOLUME) {
-        if ORIG_SET_USER_VOLUME.load(Ordering::Acquire) == 0 {
-            if let Some(rva) = ph.set_user_volume_rva {
-                let addr = base_live.wrapping_add(rva as usize);
-                // SAFETY: `addr` is a validated `set_user_volume` entry; trampoline published before patch.
-                if let Ok(h) = unsafe {
-                    InlineHook::attach_into(
-                        addr,
-                        detour_set_user_volume as *const () as usize,
-                        &ORIG_SET_USER_VOLUME,
-                    )
-                } {
-                    let _ = h.leak();
-                }
-            }
-        }
-        if ORIG_SET_USER_VOLUME.load(Ordering::Acquire) != 0 {
-            if !VOLUME_CLAMP_PATCHED.load(Ordering::Acquire) {
-                if let Some(ref patch) = ph.volume_clamp_patch {
-                    let addr = base_live.wrapping_add(patch.rva as usize);
-                    // SAFETY: `addr` is inside the validated `set_user_volume` function body.
-                    let live = unsafe {
-                        std::slice::from_raw_parts(addr as *const u8, patch.orig_bytes.len())
-                    };
-                    if live == patch.orig_bytes.as_slice() {
-                        // SAFETY: Live instruction bytes match `orig_bytes`; `patch_bytes` enforces W^X/icache.
-                        if unsafe { phencord_hook::patch_bytes(addr, &patch.patch_bytes) }.is_ok() {
-                            VOLUME_CLAMP_PATCHED.store(true, Ordering::Release);
-                            log::info!(
-                                "plugin_bus: patched 200% voice volume ceiling at rva={:#x}",
-                                patch.rva
-                            );
-                        }
-                    } else {
-                        log::warn!(
-                            "plugin_bus: volume clamp bytes mismatch at rva={:#x}, skipping ceiling patch",
-                            patch.rva
-                        );
-                    }
-                }
-            }
+        let c = &ph.client;
+        // SAFETY: `remote_volume` is a validated `sret` entry matching `detour_remote_volume`.
+        if unsafe {
+            attach_once(
+                base_live,
+                c.remote_volume_rva,
+                detour_remote_volume as *const () as usize,
+                &ORIG_REMOTE_VOLUME,
+                true,
+            )
+        } {
             newly_attached = newly_attached.union(HookCaps::VOICE_VOLUME);
-            log::info!("plugin_bus: lazily attached VOICE_VOLUME hook (set_user_volume)");
+            log::info!("plugin_bus: lazily attached VOICE_VOLUME hook (remote_volume)");
         }
     }
 
@@ -117,6 +144,28 @@ pub(super) unsafe fn attach_plugin_hooks(
             newly_attached = newly_attached.union(HookCaps::CALL_IDLE);
             log::info!("plugin_bus: lazily attached CALL_IDLE hook (call_idle_poll)");
         }
+        let c = &ph.client;
+        // SAFETY: Both AFK bodies are validated entries returning nothing; the detours forward
+        // six argument words.
+        let afk = unsafe {
+            (
+                attach_once(
+                    base_live,
+                    c.afk_move_rva,
+                    detour_afk_move as *const () as usize,
+                    &ORIG_AFK_MOVE,
+                    false,
+                ),
+                attach_once(
+                    base_live,
+                    c.afk_disconnect_rva,
+                    detour_afk_disconnect as *const () as usize,
+                    &ORIG_AFK_DISCONNECT,
+                    false,
+                ),
+            )
+        };
+        log::info!("plugin_bus: AFK hooks (move, disconnect) attached: {afk:?}");
     }
 
     if missing.contains(HookCaps::GATEWAY) {
@@ -157,9 +206,22 @@ pub(super) unsafe fn attach_plugin_hooks(
                 }
             }
         }
-        if ORIG_VOICE_JOIN_GUARD.load(Ordering::Acquire) != 0 {
+        // SAFETY: `select_channel` is a validated entry matching `detour_select_channel`.
+        let rows = unsafe {
+            attach_once(
+                base_live,
+                ph.client.select_channel_rva,
+                detour_select_channel as *const () as usize,
+                &ORIG_SELECT_CHANNEL,
+                false,
+            )
+        };
+        if ORIG_VOICE_JOIN_GUARD.load(Ordering::Acquire) != 0 && rows {
+            if let Some(ms) = os_double_click_ms() {
+                crate::plugins::voice_audio::set_double_click_threshold_ms(ms);
+            }
             newly_attached = newly_attached.union(HookCaps::VOICE_JOIN);
-            log::info!("plugin_bus: lazily attached VOICE_JOIN hook (voice_join_guard)");
+            log::info!("plugin_bus: lazily attached VOICE_JOIN hooks (voice_join_guard, select_channel)");
         }
     }
 
@@ -289,6 +351,43 @@ pub(super) unsafe fn attach_plugin_hooks(
         if ORIG_MOSAIC_LAYOUT.load(Ordering::Acquire) != 0 {
             newly_attached = newly_attached.union(HookCaps::NO_MOSAIC);
             log::info!("plugin_bus: lazily attached NO_MOSAIC hook (compute_mosaic_layout)");
+        }
+    }
+
+    if missing.contains(HookCaps::MESSAGE_ALERT) {
+        // SAFETY: `message_alert` is a validated `sret` entry matching `detour_message_alert`.
+        if unsafe {
+            attach_once(
+                base_live,
+                ph.client.message_alert_rva,
+                detour_message_alert as *const () as usize,
+                &ORIG_MESSAGE_ALERT,
+                true,
+            )
+        } {
+            newly_attached = newly_attached.union(HookCaps::MESSAGE_ALERT);
+            log::info!("plugin_bus: lazily attached MESSAGE_ALERT hook (message_alert)");
+        }
+    }
+
+    if missing.contains(HookCaps::STREAMER_MODE) {
+        let c = &ph.client;
+        if let (Some(set), Some(get)) = (c.streamer_set_rva, c.streamer_get_rva) {
+            STREAMER_SET_FN.store(base_live.wrapping_add(set as usize), Ordering::Release);
+            STREAMER_GET_FN.store(base_live.wrapping_add(get as usize), Ordering::Release);
+            // SAFETY: `check_voice_sounds(app)` is a validated entry matching `detour_voice_tick`.
+            if unsafe {
+                attach_once(
+                    base_live,
+                    c.voice_tick_rva,
+                    detour_voice_tick as *const () as usize,
+                    &ORIG_VOICE_TICK,
+                    false,
+                )
+            } {
+                newly_attached = newly_attached.union(HookCaps::STREAMER_MODE);
+                log::info!("plugin_bus: lazily attached STREAMER_MODE hook (check_voice_sounds)");
+            }
         }
     }
 

@@ -50,6 +50,10 @@ fn registers_all_16_unique_plugins_with_valid_metadata() {
 
 #[test]
 fn reveal_all_spoilers_strips_delimiters_preserves_code_and_strips_attachment_prefix() {
+    // `on_disable` below clears the revealed messages that the bus tests under this lock rely on.
+    let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _cache_guard = GLOBAL_CACHE_TEST_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);

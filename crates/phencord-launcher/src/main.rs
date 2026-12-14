@@ -286,10 +286,8 @@ fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> {
     match &report.plugin_hooks {
         Ok(p) => {
             println!(
-                "[OK]   plugin_hooks -> sound={:?}, volume={:?} (clamp={:?}), call_idle={:?}, gateway_dispatch={:?}, voice_join={:?}, experiments={:?}, presence={:?}",
+                "[OK]   plugin_hooks -> sound={:?}, call_idle={:?}, gateway_dispatch={:?}, voice_join={:?}, experiments={:?}, presence={:?}",
                 p.sound_cmd_send_rva.map(|r| format!("{r:#x}")),
-                p.set_user_volume_rva.map(|r| format!("{r:#x}")),
-                p.volume_clamp_patch.as_ref().map(|c| format!("{:#x}", c.rva)),
                 p.call_idle_poll_rva.map(|r| format!("{r:#x}")),
                 p.gateway_dispatch_rva.map(|r| format!("{r:#x}")),
                 p.voice_join_guard_rva.map(|r| format!("{r:#x}")),
@@ -306,6 +304,17 @@ fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> {
                 p.mosaic_layout_rva.map(|r| format!("{r:#x}")),
                 p.mosaic_single_row_rva.map(|r| format!("{r:#x}")),
                 p.mosaic_row_grow_rva.map(|r| format!("{r:#x}")),
+            );
+            println!(
+                "       client       -> message_alert={:?}, afk=({:?}, {:?}), remote_volume={:?}, select_channel={:?}, voice_tick={:?}, streamer_mode=(set={:?}, get={:?})",
+                p.client.message_alert_rva.map(|r| format!("{r:#x}")),
+                p.client.afk_move_rva.map(|r| format!("{r:#x}")),
+                p.client.afk_disconnect_rva.map(|r| format!("{r:#x}")),
+                p.client.remote_volume_rva.map(|r| format!("{r:#x}")),
+                p.client.select_channel_rva.map(|r| format!("{r:#x}")),
+                p.client.voice_tick_rva.map(|r| format!("{r:#x}")),
+                p.client.streamer_set_rva.map(|r| format!("{r:#x}")),
+                p.client.streamer_get_rva.map(|r| format!("{r:#x}")),
             );
         }
         Err(e) => println!("[FAIL] plugin_hooks -> {e}"),
