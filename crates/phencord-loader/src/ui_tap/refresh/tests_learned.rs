@@ -191,3 +191,44 @@ fn given_up_plain_refresh_does_not_arm_trailing_timer() {
         "no learned containers were waiting on this request"
     );
 }
+
+#[test]
+fn successful_relayout_clears_learned_in_flight_for_later_plain_refreshes() {
+    let _g = setup(Some(true), Some(true));
+    set_main_window(WINDOW);
+    let t0 = Instant::now();
+    learned(t0);
+    deliver();
+    assert_eq!(take_relayouts(), [WINDOW]);
+
+    // A later plain refresh that fails all retries must not inherit a stale LEARNED_IN_FLIGHT.
+    set_relayout(Some(false));
+    request_refresh();
+    deliver();
+    assert_eq!(take_relayouts().len(), MAX_REFRESH_RETRIES as usize + 1);
+    assert!(
+        take_timers().is_empty(),
+        "successful relayout must clear LEARNED_IN_FLIGHT"
+    );
+}
+
+#[test]
+fn forget_window_clears_learned_in_flight_for_later_plain_refreshes() {
+    let _g = setup(Some(true), Some(true));
+    set_main_window(WINDOW);
+    let t0 = Instant::now();
+    // Leaves LEARNED_IN_FLIGHT = true while the request is still pending.
+    learned(t0);
+    forget_window();
+
+    // After a new window arrives, a given-up plain refresh must not arm a trailing timer.
+    set_main_window(WINDOW);
+    set_relayout(Some(false));
+    request_refresh();
+    deliver();
+    assert_eq!(take_relayouts().len(), MAX_REFRESH_RETRIES as usize + 1);
+    assert!(
+        take_timers().is_empty(),
+        "forget_window must clear LEARNED_IN_FLIGHT"
+    );
+}

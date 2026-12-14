@@ -32,6 +32,21 @@ thread_local! {
     static ALIVE: Cell<Option<bool>> = const { Cell::new(None) };
     /// Calls of `host::remember` and `host::forget`.
     static REMEMBERED: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+    /// Deterministic interleaving hooks inside `request_refresh` for testing the `SeqCst` re-check.
+    static BEFORE_WANTED_STORE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    static AFTER_WANTED_STORE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn run_before_wanted_store() {
+    if let Some(hook) = BEFORE_WANTED_STORE.take() {
+        hook();
+    }
+}
+
+pub(super) fn run_after_wanted_store() {
+    if let Some(hook) = AFTER_WANTED_STORE.take() {
+        hook();
+    }
 }
 
 pub(super) fn fake_tracks_window() -> Option<bool> {
@@ -83,6 +98,8 @@ pub(crate) fn setup(post: Option<bool>, relayout: Option<bool>) -> MutexGuard<'s
     TRACKS_WINDOW.set(Some(true));
     ALIVE.set(Some(true));
     REMEMBERED.set((0, 0));
+    BEFORE_WANTED_STORE.set(None);
+    AFTER_WANTED_STORE.set(None);
     TRAILING.store(false, Ordering::Release);
     LEARNED_IN_FLIGHT.store(false, Ordering::Release);
     LAST_LEARNED.set(None);
@@ -428,6 +445,35 @@ fn a_new_host_window_gets_the_pending_request_again() {
     request_refresh();
     host_window_changed();
     assert_eq!(posts(), 2);
+    deliver();
+    assert_eq!(take_relayouts(), [WINDOW]);
+}
+
+#[test]
+fn request_refresh_recheck_prevents_lost_wakeup_when_main_window_arrives_concurrently() {
+    let _g = setup(Some(true), Some(true));
+    set_tap(true);
+    // Interleaving: request_refresh sees MAIN_WINDOW == 0; before it sets REFRESH_WANTED, the UI
+    // thread runs saw_main_window(WINDOW) and swaps REFRESH_WANTED (seeing false). Without the
+    // SeqCst re-check of MAIN_WINDOW, this refresh would be stranded until the next workspace.
+    BEFORE_WANTED_STORE.set(Some(Box::new(|| {
+        saw_main_window(WINDOW);
+    })));
+    request_refresh();
+    assert_eq!(posts(), 1, "re-check must see MAIN_WINDOW and post");
+    deliver();
+    assert_eq!(take_relayouts(), [WINDOW]);
+
+    // Reverse interleaving: saw_main_window runs right after REFRESH_WANTED = true and claims it;
+    // request_refresh's swap(false) sees false and does not double-post.
+    drop(_g);
+    let _g2 = setup(Some(true), Some(true));
+    set_tap(true);
+    AFTER_WANTED_STORE.set(Some(Box::new(|| {
+        saw_main_window(WINDOW);
+    })));
+    request_refresh();
+    assert_eq!(posts(), 1, "saw_main_window already claimed REFRESH_WANTED");
     deliver();
     assert_eq!(take_relayouts(), [WINDOW]);
 }

@@ -34,7 +34,11 @@ thread_local! {
 /// Asks for a full re-layout of Discord's main window, from any thread.
 pub fn request_refresh() {
     if MAIN_WINDOW.load(Ordering::SeqCst) == 0 {
+        #[cfg(test)]
+        tests::run_before_wanted_store();
         REFRESH_WANTED.store(true, Ordering::SeqCst);
+        #[cfg(test)]
+        tests::run_after_wanted_store();
         if MAIN_WINDOW.load(Ordering::SeqCst) == 0 {
             return;
         }
