@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use phencord_common::PhencordConfig;
 
-use super::refresh::saw_main_window;
-use super::refresh::tests::{posts, set_main_window, set_post, setup, take_relayouts};
+use super::refresh::{forget_window, saw_main_window};
+use super::refresh::tests::{posts, set_alive, set_main_window, set_post, setup, take_relayouts};
 use super::table::Table;
 use super::{
     changes_layout, host_window_changed, on_ui_thread, sync, ACTIVE, GENERATION, SYNC_DEFERRED,
@@ -164,7 +164,7 @@ fn a_sync_that_starts_meanwhile_applies_after_it() {
 }
 
 #[test]
-fn switching_off_and_on_again_lays_the_window_out_again() {
+fn switching_off_and_on_again_lays_the_window_out_at_once() {
     let _g = setup_sync(false);
     let plugin = UiPlugin {
         index: 1,
@@ -180,16 +180,20 @@ fn switching_off_and_on_again_lays_the_window_out_again() {
     sync(false);
     on_ui_thread();
     assert_eq!(take_relayouts(), [WINDOW], "off");
+    // Config-watcher switch back on outside Settings: must relayout at once without `workspace`.
     sync(true);
     on_ui_thread();
-    assert!(take_relayouts().is_empty(), "the window was forgotten");
-    saw_main_window(WINDOW);
+    assert_eq!(take_relayouts(), [WINDOW], "on again at once");
+    sync(false);
     on_ui_thread();
-    assert_eq!(take_relayouts(), [WINDOW], "on again");
+    assert_eq!(take_relayouts(), [WINDOW], "off again at once");
+    sync(true);
+    on_ui_thread();
+    assert_eq!(take_relayouts(), [WINDOW], "on third time at once");
 }
 
 #[test]
-fn a_tap_switched_off_without_a_message_forgets_the_window_at_once() {
+fn switching_back_on_after_window_drop_waits_for_next_sighting() {
     let _g = setup_sync(false);
     let plugin = UiPlugin {
         index: 1,
@@ -201,9 +205,34 @@ fn a_tap_switched_off_without_a_message_forgets_the_window_at_once() {
     sync(true);
     saw_main_window(WINDOW);
     on_ui_thread();
-    set_post(Some(false));
+    assert_eq!(take_relayouts(), [WINDOW]);
+
     sync(false);
+    on_ui_thread();
+    assert_eq!(take_relayouts(), [WINDOW]);
+
+    // macOS window closed while tap was off: alive() stops relayout on switch-on.
+    set_alive(Some(false));
+    sync(true);
+    on_ui_thread();
+    assert!(take_relayouts().is_empty());
     assert_eq!(super::refresh::MAIN_WINDOW.load(Ordering::Acquire), 0);
+    set_alive(Some(true));
+    saw_main_window(WINDOW + 1);
+    on_ui_thread();
+    assert_eq!(take_relayouts(), [WINDOW + 1]);
+
+    // Windows WM_NCDESTROY while tap was off: forget_window() clears MAIN_WINDOW.
+    sync(false);
+    on_ui_thread();
+    assert_eq!(take_relayouts(), [WINDOW + 1]);
+    forget_window();
+    sync(true);
+    on_ui_thread();
+    assert!(take_relayouts().is_empty());
+    saw_main_window(WINDOW + 2);
+    on_ui_thread();
+    assert_eq!(take_relayouts(), [WINDOW + 2]);
 }
 
 /// `config` with `key` of plugin `id` set to `value`.

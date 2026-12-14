@@ -357,3 +357,29 @@ fn ui_tap_trailing_timer_follows_the_subclass_to_a_new_window() {
     drop(first);
     pump();
 }
+
+#[test]
+fn ui_tap_window_destroyed_while_tap_off_is_forgotten_before_switch_on() {
+    let _env = TestEnv::acquire();
+    let _tap = crate::ui_tap::refresh_tests::setup(None, Some(true));
+    let app = AppWindow::open();
+    crate::ui_tap::refresh_tests::set_main_window(MAIN_WINDOW);
+    crate::ui_tap::refresh_tests::set_tap(false);
+    // Host HWND destroyed while the UI tap is off: WM_NCDESTROY must clear MAIN_WINDOW.
+    drop(app);
+    pump();
+    crate::ui_tap::refresh_tests::set_tap(true);
+    crate::ui_tap::request_refresh();
+    pump();
+    assert!(
+        crate::ui_tap::refresh_tests::take_relayouts().is_empty(),
+        "destroyed window must not be touched when switching back on"
+    );
+    let _reopened = AppWindow::open();
+    crate::ui_tap::refresh_tests::saw_window(MAIN_WINDOW + 1);
+    pump();
+    assert_eq!(
+        crate::ui_tap::refresh_tests::take_relayouts(),
+        [MAIN_WINDOW + 1]
+    );
+}

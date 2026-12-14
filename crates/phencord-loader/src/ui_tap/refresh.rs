@@ -6,8 +6,10 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// The `gpui::Window` the `workspace` element was last laid out in while the tap was on. Touched
-/// only on the UI thread once [`host::alive`] vouched for it; forgotten when the tap goes off.
+/// The `gpui::Window` the `workspace` element was last laid out in. Kept across tap-off so
+/// switching UI plugins back on lays the window out at once; touched only on the UI thread once
+/// [`host::alive`] vouched for it, and cleared on window close (`WM_NCDESTROY` ->
+/// [`forget_window`] on Windows, dropped delegate -> `!host::alive()` on macOS).
 pub(super) static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// A re-layout was asked for and a message to the UI thread is on its way for it.
 static REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
@@ -31,9 +33,14 @@ thread_local! {
 
 /// Asks for a full re-layout of Discord's main window, from any thread.
 pub fn request_refresh() {
-    if MAIN_WINDOW.load(Ordering::Acquire) == 0 {
-        REFRESH_WANTED.store(true, Ordering::Release);
-        return;
+    if MAIN_WINDOW.load(Ordering::SeqCst) == 0 {
+        REFRESH_WANTED.store(true, Ordering::SeqCst);
+        if MAIN_WINDOW.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        if !REFRESH_WANTED.swap(false, Ordering::SeqCst) {
+            return;
+        }
     }
     if !REFRESH_PENDING.swap(true, Ordering::AcqRel) {
         post_pending();
@@ -80,20 +87,18 @@ pub(super) fn on_ui_thread() {
             arm_trailing(LEARN_REFRESH_GAP);
         }
     }
-    forget_main_window_if_off();
 }
 
 /// On the UI thread, when the hook sees the `workspace` element laid out in `window`.
 pub(super) fn saw_main_window(window: usize) {
-    if MAIN_WINDOW.load(Ordering::Acquire) != window {
-        MAIN_WINDOW.store(window, Ordering::SeqCst);
-        host::remember();
-    }
-    // The tap went off while this layout ran: nobody would update the pointer any more.
-    if forget_main_window_if_off() {
+    if !host::tracks_window() {
         return;
     }
-    if REFRESH_WANTED.swap(false, Ordering::AcqRel) {
+    if MAIN_WINDOW.load(Ordering::Acquire) != window || !host::alive() {
+        host::remember();
+        MAIN_WINDOW.store(window, Ordering::SeqCst);
+    }
+    if REFRESH_WANTED.swap(false, Ordering::SeqCst) {
         request_refresh();
         // No message could carry it yet: the next sighting tries again.
         if !REFRESH_PENDING.load(Ordering::Acquire) {
@@ -102,27 +107,17 @@ pub(super) fn saw_main_window(window: usize) {
     }
 }
 
-/// The tap went off; `relayout` lays the window out without the plugins first.
+/// The tap went off; `relayout` lays the window out without the plugins, while the main window
+/// stays cached behind [`host::alive`] and [`forget_window`] so switching back on lays it out at
+/// once.
 pub(super) fn tap_off(relayout: bool) {
     LEARNED_IN_FLIGHT.store(false, Ordering::Release);
     if relayout {
         request_refresh();
     }
-    forget_main_window_if_off();
 }
 
-/// Forgets the main window when the tap is off and no re-layout waits for it. Returns whether the
-/// tap is off. `ACTIVE` and `MAIN_WINDOW` are `SeqCst` on both sides, so a window stored while
-/// the tap goes off is forgotten by one of them.
-fn forget_main_window_if_off() -> bool {
-    let off = !super::ACTIVE.load(Ordering::SeqCst);
-    if off && !REFRESH_PENDING.load(Ordering::SeqCst) {
-        forget_main_window();
-    }
-    off
-}
-
-/// Only the UI thread remembers windows, so on other threads `host::forget` has nothing to do.
+/// Called on the UI thread when [`host::alive`] reports the cached window may be gone.
 fn forget_main_window() {
     MAIN_WINDOW.store(0, Ordering::SeqCst);
     host::forget();
@@ -175,7 +170,7 @@ pub(super) fn on_trailing(now: Instant) {
 /// timer are lost.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn forget_window() {
-    MAIN_WINDOW.store(0, Ordering::Release);
+    MAIN_WINDOW.store(0, Ordering::SeqCst);
     REFRESH_PENDING.store(false, Ordering::Release);
     TRAILING.store(false, Ordering::Release);
     LEARNED_IN_FLIGHT.store(false, Ordering::Release);
@@ -218,9 +213,29 @@ fn relayout(window: usize) -> bool {
     crate::settings::refresh_host_window(window as *mut c_void)
 }
 
-/// Whether the main window is still there. On macOS `mac_window` proves it; on Windows a
-/// destroyed host window takes the pointer along (`forget_window`).
+/// Whether the main window is still there. On macOS `mac_window` proves it; on Windows the
+/// subclassed host window forgets the pointer on `WM_NCDESTROY` (`forget_window`).
 mod host {
+    /// Whether this host notices a closed or replaced window while the pointer is cached.
+    pub(super) fn tracks_window() -> bool {
+        #[cfg(test)]
+        {
+            super::tests::fake_tracks_window().unwrap_or(true)
+        }
+        #[cfg(all(target_os = "macos", not(test)))]
+        {
+            true
+        }
+        #[cfg(all(target_os = "windows", not(test)))]
+        {
+            !crate::native_input::needs_ui_attach()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", test)))]
+        {
+            false
+        }
+    }
+
     pub(super) fn remember() {
         #[cfg(test)]
         super::tests::count_remember();
@@ -230,16 +245,20 @@ mod host {
 
     pub(super) fn alive() -> bool {
         #[cfg(test)]
-        if let Some(alive) = super::tests::fake_alive() {
-            return alive;
+        {
+            super::tests::fake_alive().unwrap_or(true)
         }
         #[cfg(all(target_os = "macos", not(test)))]
         {
             super::super::mac_window::alive()
         }
-        #[cfg(not(all(target_os = "macos", not(test))))]
+        #[cfg(all(target_os = "windows", not(test)))]
         {
-            true
+            !crate::native_input::needs_ui_attach()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", test)))]
+        {
+            false
         }
     }
 

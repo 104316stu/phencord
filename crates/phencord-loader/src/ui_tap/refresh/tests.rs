@@ -26,10 +26,16 @@ thread_local! {
     /// `Some(set)` replaces `native_input::schedule_ui_tap_after`.
     static TIMER: Cell<Option<bool>> = const { Cell::new(None) };
     static TIMERS: RefCell<Vec<Duration>> = const { RefCell::new(Vec::new()) };
+    /// Replaces `host::tracks_window`.
+    static TRACKS_WINDOW: Cell<Option<bool>> = const { Cell::new(None) };
     /// Replaces `host::alive`.
     static ALIVE: Cell<Option<bool>> = const { Cell::new(None) };
     /// Calls of `host::remember` and `host::forget`.
     static REMEMBERED: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+}
+
+pub(super) fn fake_tracks_window() -> Option<bool> {
+    TRACKS_WINDOW.get()
 }
 
 pub(super) fn fake_alive() -> Option<bool> {
@@ -72,6 +78,7 @@ pub(crate) fn setup(post: Option<bool>, relayout: Option<bool>) -> MutexGuard<'s
     REFRESH_PENDING.store(false, Ordering::Release);
     REFRESH_RETRIES.store(0, Ordering::Release);
     REFRESH_WANTED.store(false, Ordering::Release);
+    TRACKS_WINDOW.set(Some(true));
     ALIVE.set(Some(true));
     REMEMBERED.set((0, 0));
     TRAILING.store(false, Ordering::Release);
@@ -113,9 +120,20 @@ pub(crate) fn posts() -> u32 {
     POSTS.get()
 }
 
+/// Replaces `host::alive` in tests.
+pub(crate) fn set_alive(alive: Option<bool>) {
+    ALIVE.set(alive);
+}
+
 /// Switches the tap on or off without touching anything else.
 pub(crate) fn set_tap(on: bool) {
     crate::ui_tap::ACTIVE.store(on, Ordering::SeqCst);
+}
+
+/// Exposes `saw_main_window` for Windows integration tests.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn saw_window(window: usize) {
+    saw_main_window(window);
 }
 
 fn main_window() -> usize {
@@ -232,22 +250,28 @@ fn a_window_that_may_be_gone_is_not_touched() {
 }
 
 #[test]
-fn switching_the_tap_off_forgets_the_window_after_laying_it_out() {
+fn switching_the_tap_off_keeps_the_window_for_switching_back_on() {
     let _g = setup(Some(true), Some(true));
     set_tap(true);
     saw_main_window(WINDOW);
     set_tap(false);
     tap_off(true);
-    assert_eq!(main_window(), WINDOW, "kept for the last re-layout");
     deliver();
-    assert_eq!(take_relayouts(), [WINDOW]);
-    assert_eq!(main_window(), 0);
+    assert_eq!(take_relayouts(), [WINDOW], "laid out off");
+    assert_eq!(main_window(), WINDOW, "kept for the next switch on");
 
     set_tap(true);
-    saw_main_window(WINDOW);
+    request_refresh();
+    deliver();
+    assert_eq!(
+        take_relayouts(),
+        [WINDOW],
+        "switching back on lays out at once without another workspace sighting"
+    );
+
     set_tap(false);
     tap_off(false);
-    assert_eq!(main_window(), 0, "nothing to lay out");
+    assert_eq!(main_window(), WINDOW, "still cached while host tracks it");
 }
 
 #[test]
@@ -259,18 +283,67 @@ fn each_new_main_window_has_its_windows_remembered() {
     assert_eq!(REMEMBERED.get(), (1, 0), "once per window");
     saw_main_window(WINDOW + 1);
     assert_eq!(REMEMBERED.get(), (2, 0));
-    set_tap(false);
-    tap_off(true);
-    deliver();
-    assert_eq!(REMEMBERED.get(), (2, 1), "released when the tap goes off");
+    // A replaced window that reuses the same address still re-remembers once the old one died.
+    ALIVE.set(Some(false));
+    saw_main_window(WINDOW + 1);
+    assert_eq!(REMEMBERED.get(), (3, 0));
 }
 
 #[test]
-fn a_window_seen_as_the_tap_goes_off_is_forgotten() {
+fn a_window_dropped_while_the_tap_is_off_is_not_touched_on_switch_on() {
+    // macOS path: delegate cleared while the tap is off -> `host::alive()` catches it on switch-on.
     let _g = setup(Some(true), Some(true));
-    set_tap(false);
+    set_tap(true);
     saw_main_window(WINDOW);
+    set_tap(false);
+    tap_off(true);
+    deliver();
+    assert_eq!(take_relayouts(), [WINDOW]);
+
+    ALIVE.set(Some(false));
+    set_tap(true);
+    request_refresh();
+    deliver();
+    assert!(take_relayouts().is_empty(), "dropped window never touched");
+    assert_eq!(main_window(), 0, "forgotten once dead");
+    assert_eq!(REMEMBERED.get(), (1, 1), "retained NSWindows released");
+
+    ALIVE.set(Some(true));
+    saw_main_window(WINDOW + 1);
+    deliver();
+    assert_eq!(take_relayouts(), [WINDOW + 1]);
+
+    // Windows path: `WM_NCDESTROY` calls `forget_window()` while the tap is off.
+    set_tap(false);
+    tap_off(true);
+    deliver();
+    assert_eq!(take_relayouts(), [WINDOW + 1]);
+    forget_window();
     assert_eq!(main_window(), 0);
+    set_tap(true);
+    request_refresh();
+    deliver();
+    assert!(take_relayouts().is_empty(), "destroyed window never touched");
+    saw_main_window(WINDOW + 2);
+    deliver();
+    assert_eq!(take_relayouts(), [WINDOW + 2]);
+}
+
+#[test]
+fn an_untracked_host_does_not_cache_the_main_window() {
+    let _g = setup(Some(true), Some(true));
+    TRACKS_WINDOW.set(Some(false));
+    set_tap(true);
+    request_refresh();
+    saw_main_window(WINDOW);
+    assert_eq!(main_window(), 0, "untracked window must not be cached");
+    assert_eq!(posts(), 0);
+
+    TRACKS_WINDOW.set(Some(true));
+    saw_main_window(WINDOW);
+    deliver();
+    assert_eq!(main_window(), WINDOW);
+    assert_eq!(take_relayouts(), [WINDOW]);
 }
 
 #[test]
