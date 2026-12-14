@@ -231,6 +231,9 @@ pub(super) const MUSIC_RICH_PRESENCE_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::RPC_IPC.union(HookCaps::LOCAL_STORE),
+    // `PRESENCE` tells it whether Discord shows Spotify or another activity (Hide With ...).
+    capabilities: HookCaps::RPC_IPC
+        .union(HookCaps::PRESENCE)
+        .union(HookCaps::LOCAL_STORE),
     settings: MUSIC_RICH_PRESENCE_SETTINGS,
 };

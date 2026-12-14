@@ -57,12 +57,16 @@ fn normalize_tag_key(raw: &str) -> String {
     raw.trim()
         .trim_start_matches('/')
         .trim_start_matches('!')
-        .to_ascii_lowercase()
+        .to_lowercase()
 }
 
 fn parse_tags_from_str(raw: &str, out: &mut BTreeMap<String, String>) {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "{}" {
+    let mut trimmed = raw.trim();
+    // The field used to start with `{}`; text typed after it is still meant as `name=answer`.
+    if let Some(rest) = trimmed.strip_prefix("{}") {
+        trimmed = rest.trim_start();
+    }
+    if trimmed.is_empty() {
         return;
     }
     if trimmed.starts_with('{') {
@@ -78,9 +82,11 @@ fn parse_tags_from_str(raw: &str, out: &mut BTreeMap<String, String>) {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let Some((k, v)) = line.split_once('=') else {
+        // `name=answer` or `name: answer`, split at whichever comes first.
+        let Some(sep) = line.find(['=', ':']) else {
             continue;
         };
+        let (k, v) = (&line[..sep], &line[sep + 1..]);
         let key = normalize_tag_key(k);
         let val = v.trim();
         if !key.is_empty() && !val.is_empty() {
@@ -143,7 +149,7 @@ pub(super) fn expand_custom_command(
         Some(pos) => (&rest[..pos], rest[pos..].trim()),
         None => (rest, ""),
     };
-    let cmd = cmd_raw.to_ascii_lowercase();
+    let cmd = cmd_raw.to_lowercase();
     if cmd.is_empty() {
         return None;
     }
@@ -180,15 +186,10 @@ pub(super) fn expand_custom_command(
                     }
                     if !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit()) {
                         had_placeholder = true;
+                        // A missing argument becomes empty text, never a literal `{n}`.
                         if let Some(part) = token.parse::<usize>().ok().and_then(|idx| parts.get(idx))
                         {
                             push_str_capped(&mut out, part, MAX_CUSTOM_CMD_OUTPUT_BYTES);
-                        } else {
-                            push_str_capped(
-                                &mut out,
-                                &template[i..=close],
-                                MAX_CUSTOM_CMD_OUTPUT_BYTES,
-                            );
                         }
                         i = close + 1;
                         continue;
@@ -248,7 +249,7 @@ static CUSTOM_COMMANDS_SETTINGS: &[SettingDef] = &[
         label: "Tags List",
         description: "",
         kind: SettingKind::String {
-            default: "{}",
+            default: "",
             placeholder: "{\"tag\":\"response\"} or name=response lines",
         },
         requires_restart: false,

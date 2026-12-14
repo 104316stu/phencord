@@ -26,7 +26,7 @@ const COLOR_SIGHTED_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::DYNAMIC_THEME,
+    capabilities: HookCaps::NONE,
     settings: &[],
 };
 
@@ -37,87 +37,9 @@ impl NativePlugin for ColorSightedPlugin {
         &COLOR_SIGHTED_SPEC
     }
 
-    fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {
-        Some(
-            ":root {\n\
-             \x20   --status-positive: #009e73;\n\
-             \x20   --status-positive-background: #007a59;\n\
-             \x20   --status-positive-text: #ffffff;\n\
-             \x20   --status-warning: #e69f00;\n\
-             \x20   --status-warning-background: #b87f00;\n\
-             \x20   --status-warning-text: #111214;\n\
-             \x20   --status-danger: #d55e00;\n\
-             \x20   --status-danger-background: #a84800;\n\
-             \x20   --status-danger-text: #ffffff;\n\
-             \x20   --status-online: #009e73;\n\
-             \x20   --status-idle: #e69f00;\n\
-             \x20   --status-dnd: #d55e00;\n\
-             \x20   --status-offline: #80848e;\n\
-             \x20   --status-streaming: #56b4e9;\n\
-             }\n\
-             [class*=\"pointerEvents\"] rect[mask*=\"status-idle\"],\n\
-             [class*=\"pointerEvents\"] rect[mask*=\"status-dnd\"],\n\
-             [class*=\"pointerEvents\"] rect[mask*=\"status-offline\"],\n\
-             [class*=\"status\"][mask] {\n\
-             \x20   mask: none !important;\n\
-             \x20   border-radius: 50% !important;\n\
-             }\n"
-            .to_owned(),
-        )
-    }
-
-    fn semantic_overrides(&self, _ctx: &PluginContext<'_>) -> BTreeMap<String, Color> {
-        // High-contrast Okabe-Ito colorblind-accessible status palette.
-        let mut tokens = BTreeMap::new();
-        tokens.insert("status-positive".to_owned(), Color::rgba(0x00, 0x9e, 0x73, 255));
-        tokens.insert(
-            "status-positive-background".to_owned(),
-            Color::rgba(0x00, 0x7a, 0x59, 255),
-        );
-        tokens.insert(
-            "status-positive-text".to_owned(),
-            Color::rgba(0xff, 0xff, 0xff, 255),
-        );
-        tokens.insert("status-warning".to_owned(), Color::rgba(0xe6, 0x9f, 0x00, 255));
-        tokens.insert(
-            "status-warning-background".to_owned(),
-            Color::rgba(0xb8, 0x7f, 0x00, 255),
-        );
-        tokens.insert(
-            "status-warning-text".to_owned(),
-            Color::rgba(0x11, 0x12, 0x14, 255),
-        );
-        tokens.insert("status-danger".to_owned(), Color::rgba(0xd5, 0x5e, 0x00, 255));
-        tokens.insert(
-            "status-danger-background".to_owned(),
-            Color::rgba(0xa8, 0x48, 0x00, 255),
-        );
-        tokens.insert(
-            "status-danger-text".to_owned(),
-            Color::rgba(0xff, 0xff, 0xff, 255),
-        );
-        tokens.insert("status-online".to_owned(), Color::rgba(0x00, 0x9e, 0x73, 255));
-        tokens.insert("status-idle".to_owned(), Color::rgba(0xe6, 0x9f, 0x00, 255));
-        tokens.insert("status-dnd".to_owned(), Color::rgba(0xd5, 0x5e, 0x00, 255));
-        tokens.insert("status-offline".to_owned(), Color::rgba(0x80, 0x84, 0x8e, 255));
-        tokens.insert(
-            "status-streaming".to_owned(),
-            Color::rgba(0x56, 0xb4, 0xe9, 255),
-        );
-        tokens.insert(
-            "text-feedback-positive".to_owned(),
-            Color::rgba(0x00, 0x9e, 0x73, 255),
-        );
-        tokens.insert(
-            "text-feedback-warning".to_owned(),
-            Color::rgba(0xe6, 0x9f, 0x00, 255),
-        );
-        tokens.insert(
-            "text-feedback-critical".to_owned(),
-            Color::rgba(0xd5, 0x5e, 0x00, 255),
-        );
-        tokens
-    }
+    // The status shapes are painted by Discord's presence dot code, which reads fixed colours and
+    // no theme token, so this plugin needs a hook there. Until then it changes nothing:
+    // recolouring the status tokens only touched the voice panel, toasts and form errors.
 }
 
 // ---------------------------------------------------------------------------

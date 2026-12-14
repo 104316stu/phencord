@@ -9,7 +9,8 @@ use crate::plugins::api::{
 };
 
 use super::color_helpers::{
-    DEFAULT_CLIENT_THEME_HEX, rgb_to_hsl, safe_parse_hex_color, shift_surface,
+    DEFAULT_CLIENT_THEME_HEX, blend_colors, readable_on, rgb_to_hsl, safe_parse_hex_color,
+    shift_surface, wants_dark_text,
 };
 
 // ---------------------------------------------------------------------------
@@ -238,7 +239,7 @@ pub fn build_client_theme_palette(hex: &str) -> BTreeMap<String, Color> {
         .with_alpha(255);
 
     let (h, s, l) = rgb_to_hsl(base);
-    let is_light = l > 55.0;
+    let is_light = wants_dark_text(base);
     let dir = if is_light { -1.0 } else { 1.0 };
 
     // Core canvas hierarchy derived via luminance offsets around the user's base color.
@@ -257,22 +258,30 @@ pub fn build_client_theme_palette(hex: &str) -> BTreeMap<String, Color> {
     let brand_light = if is_light { 44.0 } else { 56.0 };
     let brand = hsl_to_color(h, brand_sat, brand_light);
 
+    let border_muted = shift_surface(h, s, l, 6.0 * dir, 0.85);
     let border_subtle = shift_surface(h, s, l, 8.0 * dir, 0.85);
     let border_normal = shift_surface(h, s, l, 13.0 * dir, 0.90);
 
-    let (text_strong, text_default, text_muted) = if is_light {
+    // Text and icons sit on the base, on raised surfaces and on selected rows: readable on all.
+    let text_bgs = [base_low, base_lower, surface_higher, mod_normal];
+    let text =
+        |sat: f64, light: f64, ratio: f64| readable_on(&text_bgs, is_light, h, sat, light, ratio);
+    let (text_strong, text_default, interactive, text_muted) = if is_light {
         (
-            hsl_to_color(h, (s * 0.30).min(20.0), 10.0),
-            hsl_to_color(h, (s * 0.28).min(22.0), 20.0),
-            hsl_to_color(h, (s * 0.25).min(24.0), 42.0),
+            text((s * 0.30).min(20.0), 10.0, 7.0),
+            text((s * 0.28).min(22.0), 20.0, 7.0),
+            text((s * 0.26).min(23.0), 31.0, 4.5),
+            text((s * 0.25).min(24.0), 42.0, 4.5),
         )
     } else {
         (
-            hsl_to_color(h, (s * 0.25).min(18.0), 96.0),
-            hsl_to_color(h, (s * 0.25).min(20.0), 86.0),
-            hsl_to_color(h, (s * 0.30).min(22.0), 63.0),
+            text((s * 0.25).min(18.0), 96.0, 7.0),
+            text((s * 0.25).min(20.0), 86.0, 7.0),
+            text((s * 0.28).min(21.0), 75.0, 4.5),
+            text((s * 0.30).min(22.0), 63.0, 4.5),
         )
     };
+    let text_link = text(90.0, if is_light { 40.0 } else { 62.0 }, 4.5);
 
     let mut tokens = BTreeMap::new();
     // Primary Phoenix SemanticColors surface tokens
@@ -314,6 +323,34 @@ pub fn build_client_theme_palette(hex: &str) -> BTreeMap<String, Color> {
     tokens.insert("header-secondary".to_owned(), text_default);
     tokens.insert("text-muted".to_owned(), text_muted);
     tokens.insert("text-subtle".to_owned(), text_muted);
+    tokens.insert("text-link".to_owned(), text_link);
+    tokens.insert("input-text-default".to_owned(), text_default);
+
+    // Icons, inputs and the channel list, which otherwise keep Discord's theme colours. The
+    // interactive-text-default token stays Discord's: it also colours the icons of the message
+    // box, whose background follows Discord's theme and no token.
+    for (name, color) in [
+        ("icon-strong", text_strong),
+        ("icon-default", interactive),
+        ("icon-muted", text_muted),
+        ("icon-subtle", text_muted),
+        ("interactive-text-hover", text_default),
+        ("interactive-text-active", text_strong),
+        ("interactive-icon-default", interactive),
+        ("interactive-icon-hover", text_default),
+        ("interactive-icon-active", text_strong),
+        ("interactive-muted", blend_colors(text_muted, base_low, 0.5)),
+        ("input-background-default", surface_high),
+        ("input-border-default", border_subtle),
+        ("input-placeholder-text-default", text_muted),
+        ("channel-icon", text_muted),
+        ("channels-default", text_muted),
+        ("border-muted", border_muted),
+        ("app-frame-background", base_lowest),
+        ("app-frame-border", border_subtle),
+    ] {
+        tokens.insert(name.to_owned(), color);
+    }
     tokens
 }
 

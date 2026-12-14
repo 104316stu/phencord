@@ -321,7 +321,7 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
             !spec.settings.is_empty(),
             Action::Noop,
             Action::OpenPluginInfo(spec.id.to_owned()),
-            PluginSupport::Native,
+            plugin_support(spec.id),
             None,
         ));
     }

@@ -37,8 +37,10 @@ fn batch_contains_all_ten_unique_plugins_with_valid_metadata() {
         let spec = plugin.spec();
         assert!(seen.insert(spec.id), "duplicate plugin id: {}", spec.id);
         assert!(!spec.default_enabled, "{} must default to disabled", spec.id);
-        assert!(
+        // colorSighted waits for a hook on Discord's status dot painter and changes no colours.
+        assert_eq!(
             spec.capabilities.contains(HookCaps::DYNAMIC_THEME),
+            spec.id != "colorSighted",
             "{} must declare HookCaps::DYNAMIC_THEME",
             spec.id
         );
@@ -143,6 +145,46 @@ fn client_theme_generates_full_harmonious_palette_for_default_and_custom_hex() {
 }
 
 #[test]
+fn client_theme_keeps_text_and_icons_readable_on_light_dark_and_mid_colours() {
+    use super::color_helpers::contrast_ratio;
+
+    for hex in ["313338", "1b2a4a", "f2f3f5", "ffffff", "000000", "ff0000", "808080"] {
+        let pal = build_client_theme_palette(hex);
+        let bg = pal["background-base-low"];
+        for tok in [
+            "text-strong",
+            "text-default",
+            "text-muted",
+            "text-link",
+            "icon-default",
+            "icon-muted",
+            "interactive-text-hover",
+            "interactive-text-active",
+            "interactive-icon-default",
+            "interactive-icon-active",
+            "channel-icon",
+            "channels-default",
+            "input-text-default",
+        ] {
+            let ratio = contrast_ratio(pal[tok], bg);
+            assert!(ratio >= 4.5, "{tok} on {hex}: contrast {ratio:.2}");
+        }
+        let placeholder = pal["input-placeholder-text-default"];
+        assert!(contrast_ratio(placeholder, pal["input-background-default"]) >= 4.5);
+        for tok in ["border-muted", "app-frame-background", "app-frame-border"] {
+            assert!(pal.contains_key(tok), "{tok} missing for {hex}");
+        }
+        // The message box keeps Discord's background, so the colour of its icons stays Discord's.
+        assert!(!pal.contains_key("interactive-text-default"), "{hex}");
+    }
+    // A light colour gets dark text, a dark one light text.
+    let light = build_client_theme_palette("f2f3f5");
+    assert!(light["text-default"].r < 0x60);
+    let dark = build_client_theme_palette("1b2a4a");
+    assert!(dark["text-default"].r > 0xa0);
+}
+
+#[test]
 fn fake_profile_themes_unicode_tag_roundtrip_and_nitro_first() {
     let primary = Color::rgba(0x1a, 0x2b, 0x3c, 255);
     let accent = Color::rgba(0xff, 0x55, 0x00, 255);
@@ -238,33 +280,15 @@ fn irc_colors_determinism_seed_sensitivity_and_settings() {
 }
 
 #[test]
-fn color_sighted_provides_high_contrast_status_tokens() {
+fn color_sighted_changes_no_theme_colours() {
     let list = plugins();
     let plugin = find_plugin(&list, "colorSighted");
     let cfg = PhencordConfig::default();
     let ctx = PluginContext::new(plugin.spec(), &cfg);
 
-    let tokens = plugin.semantic_overrides(&ctx);
-    for key in [
-        "status-positive",
-        "status-warning",
-        "status-danger",
-        "status-positive-background",
-        "status-warning-background",
-        "status-danger-background",
-    ] {
-        assert!(
-            tokens.contains_key(key),
-            "colorSighted missing semantic token {key}"
-        );
-    }
-    assert_ne!(tokens["status-positive"], tokens["status-warning"]);
-    assert_ne!(tokens["status-warning"], tokens["status-danger"]);
-    assert_ne!(tokens["status-positive"], tokens["status-danger"]);
-
-    let css = plugin.dynamic_css(&ctx).expect("colorSighted css");
-    assert!(css.contains("--status-positive:"));
-    assert!(css.contains("border-radius: 50%"));
+    assert_eq!(plugin.spec().capabilities, HookCaps::NONE);
+    assert!(plugin.semantic_overrides(&ctx).is_empty());
+    assert!(plugin.dynamic_css(&ctx).is_none());
 }
 
 #[test]
@@ -421,15 +445,14 @@ fn on_enable_and_on_disable_apply_and_clear_all_theme_overrides_cleanly() {
         );
     }
 
-    // Enable all 10 simultaneously (blurNsfw has no CSS or colours), verify palette, then disable all.
+    // Enable all 10 simultaneously (blurNsfw and colorSighted have no CSS or colours), verify palette, then disable all.
     for plugin in &list {
         let ctx = PluginContext::new(plugin.spec(), &cfg);
         plugin.on_enable(&ctx);
     }
-    assert_eq!(eng.plugin_override_count(), 9);
+    assert_eq!(eng.plugin_override_count(), 8);
     let pal = eng.effective_palette(None);
     assert!(pal.contains_key("background-base-low"));
-    assert!(pal.contains_key("status-positive"));
 
     for plugin in &list {
         let ctx = PluginContext::new(plugin.spec(), &cfg);

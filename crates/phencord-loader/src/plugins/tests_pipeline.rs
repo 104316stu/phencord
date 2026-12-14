@@ -31,7 +31,7 @@ fn multi_plugin_pipeline_composes_outgoing_edit_and_incoming_via_plugin_bus() {
     apply_config(&cfg);
 
     // 1. Outgoing JSON single-pass composition (`plugin_bus::dispatch_outgoing_json`).
-    let outgoing_raw = br#"{"channel_id":"555","content":"@silent omw check https://example.com/post?id=7&utm_source=ig&fbclid=abc at 2026-01-15 12:30Z:f","flags":0}"#;
+    let outgoing_raw = br#"{"channel_id":"555","content":"@silent omw check https://example.com/post?id=7&utm_source=ig&fbclid=abc at /ts 2026-01-15 12:30Z:f","flags":0}"#;
     let rewritten_out = crate::plugin_bus::dispatch_outgoing_json(outgoing_raw)
         .expect("multi-plugin outgoing bus must produce rewritten JSON");
     let parsed_out: serde_json::Value =
@@ -64,38 +64,47 @@ fn multi_plugin_pipeline_composes_outgoing_edit_and_incoming_via_plugin_bus() {
     );
 
     // 2. Edit message composition (`plugin_bus::dispatch_edit_content`).
-    let edit_in = "omw https://example.com/item?k=1&utm_medium=social at 2026-01-15 12:30Z:f";
+    let edit_in = "omw https://example.com/item?k=1&utm_medium=social at /ts 2026-01-15 12:30Z:f";
     let edited = crate::plugin_bus::dispatch_edit_content(edit_in)
         .expect("multi-plugin edit bus must rewrite content");
-    assert!(edited.contains("on my way") && !edited.contains("omw"));
+    assert!(edited.starts_with("omw "), "textReplace runs on send only, like Vencord");
     assert!(edited.contains("https://example.com/item?k=1") && !edited.contains("utm_medium"));
     assert!(edited.contains("<t:1768480200:f>"));
 
-    // 3. Incoming JSON (`plugin_bus::dispatch_incoming_json`) with `revealAllSpoilers`. None of
-    // these plugins reads the gateway, yet the Gateway observer reads the READY account for them.
+    // 3. Incoming JSON (`plugin_bus::dispatch_incoming_json`): `clearURLs` leaves what others
+    // sent as sent, and `revealAllSpoilers` acts only after an explicit UI trigger on other
+    // users' messages. None of these plugins reads the gateway, yet the Gateway observer reads
+    // the READY account for them.
     assert!(!has_active_cap(HookCaps::GATEWAY));
     let parse = |out: Option<Vec<u8>>| -> serde_json::Value {
         serde_json::from_slice(&out.expect("incoming bus must produce rewritten JSON")).unwrap()
     };
-    let foreign_raw = br#"{"id":"77","author":{"id":"7"},"content":"||top secret|| meet at 5","attachments":[{"filename":"SPOILER_photo.png","spoiler":true}]}"#;
+    let foreign_raw = br#"{"id":"77","author":{"id":"7"},"content":"||top secret|| https://example.com/doc?v=2&utm_campaign=promo","embeds":[{"url":"https://example.com/doc?v=2&fbclid=xyz"}],"attachments":[{"filename":"SPOILER_photo.png","spoiler":true}]}"#;
     let own_raw = br#"{"id":"78","author":{"id":"42"},"content":"||my secret||","attachments":[{"filename":"SPOILER_mine.png","spoiler":true}]}"#;
     assert!(
         crate::plugin_bus::dispatch_incoming_json(foreign_raw).is_none(),
-        "spoilers must not be revealed without an explicit user trigger"
+        "incoming text, links and spoilers must stay as sent without an explicit trigger"
     );
     crate::plugins::ui_rendering_b::mark_message_spoilers_revealed("77");
     crate::plugins::ui_rendering_b::mark_message_spoilers_revealed("78");
 
     // Before READY names the signed-in account nobody counts as another user: text stays as sent.
     let early = parse(crate::plugin_bus::dispatch_incoming_json(foreign_raw));
-    assert_eq!(early["content"].as_str(), Some("||top secret|| meet at 5"));
+    assert_eq!(
+        early["content"].as_str(),
+        Some("||top secret|| https://example.com/doc?v=2&utm_campaign=promo")
+    );
 
     crate::plugin_bus::observe_ready_for_tests(1, 42);
     let foreign = parse(crate::plugin_bus::dispatch_incoming_json(foreign_raw));
     assert_eq!(
         foreign["content"].as_str(),
-        Some("top secret meet at 5"),
-        "other users' messages show the incoming plugins' changes"
+        Some("top secret https://example.com/doc?v=2&utm_campaign=promo"),
+        "other users' messages show revealAllSpoilers with links as sent"
+    );
+    assert_eq!(
+        foreign["embeds"][0]["url"].as_str(),
+        Some("https://example.com/doc?v=2&fbclid=xyz")
     );
     assert_eq!(foreign["attachments"][0]["filename"].as_str(), Some("photo.png"));
     assert_eq!(foreign["attachments"][0]["spoiler"].as_bool(), Some(false));
