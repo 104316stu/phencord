@@ -75,8 +75,8 @@ pub use self::api_notices_badges::{
 };
 #[allow(unused_imports)]
 pub use self::core_privacy_css::{
-    NoTrackSnapshot, is_fix_discord_css_active, no_track_snapshot,
-    should_block_telemetry_endpoint, should_block_track_event,
+    NoTrackSnapshot, analytics_switch_on, is_fix_discord_css_active, no_track_snapshot,
+    set_analytics_switch, should_block_telemetry_endpoint, should_block_track_event,
 };
 #[allow(unused_imports)]
 pub use self::core_settings::{

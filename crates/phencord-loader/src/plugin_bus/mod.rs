@@ -14,6 +14,7 @@ mod install;
 mod install_plugin_hooks;
 mod messages;
 mod presence;
+pub(crate) mod telemetry;
 mod wave2_ui;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
