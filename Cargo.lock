@@ -2032,6 +2032,7 @@ dependencies = [
 name = "phencord-loader"
 version = "1.0.1"
 dependencies = [
+ "libc",
  "log",
  "notify",
  "phencord-backdrop",
