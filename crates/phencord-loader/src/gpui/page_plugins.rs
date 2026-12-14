@@ -200,7 +200,10 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
         };
         let badge_matches = support
             .card_badge()
-            .is_some_and(|badge| badge.to_ascii_lowercase().contains(&query));
+            .is_some_and(|badge| badge.to_ascii_lowercase().contains(&query))
+            || support
+                .card_tooltip()
+                .is_some_and(|tip| tip.to_ascii_lowercase().contains(&query));
         if !status_ok
             || (!matches_query(spec.name, spec.id, spec.description, spec.authors, spec.tags)
                 && !badge_matches)
@@ -228,7 +231,7 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
             has_settings,
             toggle_action,
             open_action,
-            support,
+            &support,
             None,
         );
         entries.push(CardEntry {
@@ -274,7 +277,7 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
             false,
             Action::TogglePlugin(pl.id.clone()),
             Action::OpenPluginInfo(pl.id.clone()),
-            PluginSupport::Native,
+            &PluginSupport::Native,
             pl.last_error.as_deref(),
         );
         entries.push(CardEntry {
@@ -321,7 +324,7 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
             !spec.settings.is_empty(),
             Action::Noop,
             Action::OpenPluginInfo(spec.id.to_owned()),
-            plugin_support(spec.id),
+            &plugin_support(spec.id),
             None,
         ));
     }

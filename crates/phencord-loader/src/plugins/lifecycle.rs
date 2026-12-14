@@ -116,9 +116,9 @@ fn init_at_boot_locked(cfg: &PhencordConfig) {
     }
     ACTIVE_CAPS_MASK.store(caps.0, Ordering::Release);
 
-    // Attach ONLY the native hooks required by enabled plugins (plus FakeNitro if enabled).
+    // Attach ONLY the native hooks required by enabled plugins (plus FakeNitro if enabled and available).
     let mut total_bus_caps = caps;
-    if cfg.fake_nitro.enabled {
+    if cfg.fake_nitro.enabled && !plugin_support(FAKENITRO_SPEC.id).is_unavailable_on_platform() {
         total_bus_caps = total_bus_caps.union(
             HookCaps::OUTGOING_MESSAGE
                 .union(HookCaps::EDIT_MESSAGE)
@@ -159,6 +159,9 @@ pub fn apply_config(cfg: &PhencordConfig) {
         for p in &REGISTRY.plugins {
             let spec = p.spec();
             if spec.id.starts_with("_api/") && !spec.required {
+                continue;
+            }
+            if !spec.required && plugin_support(spec.id).is_unavailable_on_platform() {
                 continue;
             }
             let effective_on = if !spec.requires_restart {
@@ -272,7 +275,9 @@ pub fn needs_restart(cfg: &PhencordConfig) -> bool {
     {
         return true;
     }
-    if cfg.fake_nitro.enabled != fakenitro::was_hooked_at_boot() {
+    if cfg.fake_nitro.enabled != fakenitro::was_hooked_at_boot()
+        && plugin_support(FAKENITRO_SPEC.id).is_working()
+    {
         return true;
     }
     let Ok(st) = STATE.read() else {
@@ -302,6 +307,7 @@ pub fn reset_for_tests() {
     ACTIVE_CAPS_MASK.store(0, Ordering::Release);
     crate::plugin_bus::reset_for_tests();
     super::api::clear_current_user_id_for_tests();
+    super::availability::reset_for_tests();
     super::dispatch::reset_gateway_state_for_tests();
     phencord_themes::ThemeEngine::global().clear_plugin_overrides();
 }

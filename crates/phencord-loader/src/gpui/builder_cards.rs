@@ -292,20 +292,29 @@ impl Builder {
         card
     }
 
-    pub(super) fn support_badge_pill(&self, support: PluginSupport) -> Option<RawDiv> {
+    pub(super) fn support_badge_pill(
+        &self,
+        id: &str,
+        support: &PluginSupport,
+        open_action: Action,
+    ) -> Option<RawDiv> {
         let label = support.card_badge()?;
-        let (bg, border, fg) = match support {
+        let (bg, border, fg, icon_fg) = match support {
             PluginSupport::Native => return None,
-            PluginSupport::NotYetWorking | PluginSupport::BuiltIntoDiscord => {
-                (self.pal.warn_bg, self.pal.warn_border, AMBER_BTN_BG)
-            }
-            PluginSupport::UnsupportedOnPhoenix => (
+            PluginSupport::NotYetWorking | PluginSupport::BuiltIntoDiscord => (
+                self.pal.warn_bg,
+                self.pal.warn_border,
+                AMBER_BTN_BG,
+                (0xF0B2_32FF, 0xFFD2_70FF),
+            ),
+            PluginSupport::UnsupportedOnPhoenix | PluginSupport::UnavailableOnPlatform { .. } => (
                 [0.992, 0.55, 0.48, 0.14],
                 [0.992, 0.55, 0.52, 0.45],
                 self.pal.text_error,
+                (0xF23F_43FF, 0xFF7A_7DFF),
             ),
         };
-        let pill = self.style_div(self.raw_div(), |s| {
+        let mut pill = self.style_div(self.h_row_auto(4.0, false), |s| {
             s.padding(2.0, 8.0, 2.0, 8.0);
             s.border_widths(1.0, 1.0, 1.0, 1.0);
             s.corner_radii(999.0, 999.0, 999.0, 999.0);
@@ -316,7 +325,26 @@ impl Builder {
             s.font_weight(600.0);
             s.text_color(fg);
         });
-        let pill = self.push_str(pill, label);
+        pill = self.push_str(pill, label);
+        if let Some(tooltip) = support.card_tooltip() {
+            if self.sym.button_icon_only_off.is_some() {
+                let info_icon = self.sym.icons.as_ref().map(|ic| ic.info);
+                let tip_btn = self.with_custom_icon_size(
+                    self.icon_button_styled(
+                        &format!("pc-sup-tip-{id}"),
+                        info_icon,
+                        "ⓘ",
+                        tooltip,
+                        16.0,
+                        None,
+                        Some(icon_fg),
+                        open_action,
+                    ),
+                    12.0,
+                );
+                pill = self.push_button(pill, tip_btn);
+            }
+        }
         let row = self.push_div(self.h_row_auto(0.0, false), pill);
         Some(row)
     }
@@ -334,7 +362,7 @@ impl Builder {
         has_settings: bool,
         toggle_action: Action,
         open_action: Action,
-        support: PluginSupport,
+        support: &PluginSupport,
         error: Option<&str>,
     ) -> RawDiv {
         let mut card = self.card(8.0, 14.0, 12.0, self.pal.card_bg, self.pal.card_border);
@@ -373,7 +401,7 @@ impl Builder {
                 24.0,
                 None,
                 Some(FG_ICON_MUTED),
-                open_action,
+                open_action.clone(),
             ),
             CARD_ICON_PX,
         );
@@ -392,7 +420,7 @@ impl Builder {
             s.min_height(gpui_px(36.0));
         });
         card = self.push_div(card, self.push_str(desc_div, description));
-        if let Some(badge) = self.support_badge_pill(support) {
+        if let Some(badge) = self.support_badge_pill(id, support, open_action) {
             card = self.push_div(card, badge);
         }
         if let Some(err) = error {

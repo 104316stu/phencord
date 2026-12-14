@@ -277,6 +277,9 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
     use crate::plugins::api::PluginSpec;
 
     use super::support::{NOT_YET_WORKING_IDS, UNSUPPORTED_ON_PHOENIX_IDS};
+    use super::tests_lifecycle::TestEnvGuard;
+
+    let _env = TestEnvGuard::acquire();
 
     let all = all_specs_including_fakenitro();
     let by_id: HashMap<&str, &PluginSpec> = all.iter().map(|s| (s.id, *s)).collect();
@@ -326,7 +329,7 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
     assert_eq!(plugin_support("voiceDownload"), PluginSupport::BuiltIntoDiscord);
     assert_eq!(plugin_support("colorSighted"), PluginSupport::NotYetWorking);
 
-    // Spot-check genuinely working native plugins (Wave 1 + Wave 2 + core hooks).
+    // Spot-check genuinely working native plugins (cross-platform + OS-specific desktop hooks).
     for id in [
         "fakeNitro",
         "fakenitro",
@@ -336,10 +339,6 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
         "noTypingAnimation",
         "loadingQuotes",
         "noMosaic",
-        "noF1",
-        "noSystemBadge.discordDesktop",
-        "openInApp",
-        "spotifyControls",
         "customRPC",
         "customIdle",
         "ircColors",
@@ -348,5 +347,21 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
         assert!(plugin_support(id).is_working());
         assert!(plugin_support(id).card_badge().is_none());
         assert!(plugin_support(id).modal_notice().is_none());
+    }
+    for id in [
+        "noF1",
+        "noSystemBadge.discordDesktop",
+        "openInApp",
+        "spotifyControls",
+    ] {
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
+            assert_eq!(plugin_support(id), PluginSupport::Native, "{id} should be Native");
+            assert!(plugin_support(id).is_working());
+        } else {
+            assert!(
+                plugin_support(id).is_unavailable_on_platform(),
+                "{id} should be unavailable on this platform"
+            );
+        }
     }
 }

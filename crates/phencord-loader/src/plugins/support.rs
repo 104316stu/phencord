@@ -4,10 +4,16 @@
 //! Electron/React/paywall features unavailable on Discord Phoenix so the Plugins UI marks them
 //! clearly instead of silently showing empty toggles.
 
-use super::registry::canonical_plugin_id;
+use std::borrow::Cow;
+
+use super::api::PluginSpec;
+use super::availability::{
+    current_platform, current_scan, missing_summary, ScanAvailability, TargetOs, TargetPlatform,
+};
+use super::registry::{canonical_plugin_id, find_spec};
 
 /// Runtime support tier for a built-in Phencord plugin on Discord Phoenix.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PluginSupport {
     /// Works natively on Discord Phoenix (binary/bus/OS/UI/ManaTheme hook).
     Native,
@@ -17,39 +23,65 @@ pub enum PluginSupport {
     UnsupportedOnPhoenix,
     /// Discord Phoenix already has the feature itself, the plugin adds nothing.
     BuiltIntoDiscord,
+    /// Works on other platforms/builds, but this platform or Discord scan lacks what it needs.
+    UnavailableOnPlatform {
+        os: TargetOs,
+        missing: String,
+    },
 }
 
 impl PluginSupport {
-    /// Returns `true` when the plugin has an active native implementation on Discord Phoenix.
-    pub const fn is_working(self) -> bool {
+    /// Returns `true` when the plugin has an active native implementation on this platform/build.
+    pub fn is_working(&self) -> bool {
         matches!(self, Self::Native)
     }
 
+    /// Returns `true` when this platform or running Discord build lacks what the plugin needs.
+    pub fn is_unavailable_on_platform(&self) -> bool {
+        matches!(self, Self::UnavailableOnPlatform { .. })
+    }
+
     /// Short badge text rendered on plugin cards for non-working plugins.
-    pub const fn card_badge(self) -> Option<&'static str> {
+    pub fn card_badge(&self) -> Option<&'static str> {
         match self {
             Self::Native => None,
             Self::NotYetWorking => Some("Not working yet"),
             Self::UnsupportedOnPhoenix => Some("Unsupported on Phoenix"),
             Self::BuiltIntoDiscord => Some("Built into Discord"),
+            Self::UnavailableOnPlatform { os, .. } => Some(os.unavailable_badge()),
+        }
+    }
+
+    /// Hover tooltip text shown on cards when a plugin is unavailable on this platform/build.
+    pub fn card_tooltip(&self) -> Option<&str> {
+        match self {
+            Self::UnavailableOnPlatform { missing, .. } => Some(missing.as_str()),
+            _ => None,
         }
     }
 
     /// Detailed warning card `(title, body)` rendered inside the plugin info/settings modal.
-    pub const fn modal_notice(self) -> Option<(&'static str, &'static str)> {
+    pub fn modal_notice(&self) -> Option<(Cow<'static, str>, Cow<'static, str>)> {
         match self {
             Self::Native => None,
             Self::NotYetWorking => Some((
-                "Not working yet",
-                "This plugin does not have a native Discord Phoenix GPUI hook yet, so enabling it will not change the Discord interface.",
+                Cow::Borrowed("Not working yet"),
+                Cow::Borrowed("This plugin does not have a native Discord Phoenix GPUI hook yet, so enabling it will not change the Discord interface."),
             )),
             Self::UnsupportedOnPhoenix => Some((
-                "Unsupported on Discord Phoenix",
-                "This plugin targets Electron/React DevTools or an intentionally unsupported bypass and has no effect on Discord Phoenix.",
+                Cow::Borrowed("Unsupported on Discord Phoenix"),
+                Cow::Borrowed("This plugin targets Electron/React DevTools or an intentionally unsupported bypass and has no effect on Discord Phoenix."),
             )),
             Self::BuiltIntoDiscord => Some((
-                "Built into Discord",
-                "Discord Phoenix already has this feature, so enabling the plugin changes nothing. Its description says where to find it.",
+                Cow::Borrowed("Built into Discord"),
+                Cow::Borrowed("Discord Phoenix already has this feature, so enabling the plugin changes nothing. Its description says where to find it."),
+            )),
+            Self::UnavailableOnPlatform { os, missing } => Some((
+                Cow::Borrowed(os.unavailable_badge()),
+                Cow::Owned(format!(
+                    "This plugin cannot run on {} with the current Discord build ({missing}), so its hooks will not be attached.",
+                    os.label()
+                )),
             )),
         }
     }
@@ -176,8 +208,8 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
 /// Plugins whose feature Discord Phoenix already has on its own.
 pub const BUILT_INTO_DISCORD_IDS: &[&str] = &["copyUserURLs", "pinDms", "voiceDownload"];
 
-/// Returns the current Discord Phoenix native support status for `plugin_id`.
-pub fn plugin_support(plugin_id: &str) -> PluginSupport {
+/// Static Phoenix support classification (before platform and scan checks).
+pub fn static_plugin_support(plugin_id: &str) -> PluginSupport {
     let cid = canonical_plugin_id(plugin_id);
     if UNSUPPORTED_ON_PHOENIX_IDS.contains(&cid) {
         return PluginSupport::UnsupportedOnPhoenix;
@@ -189,4 +221,37 @@ pub fn plugin_support(plugin_id: &str) -> PluginSupport {
         return PluginSupport::BuiltIntoDiscord;
     }
     PluginSupport::Native
+}
+
+/// Evaluates `spec`'s support status on an explicit `(platform, scan)` snapshot.
+pub fn plugin_support_for(
+    spec: &PluginSpec,
+    platform: TargetPlatform,
+    scan: Option<&ScanAvailability>,
+) -> PluginSupport {
+    let base = static_plugin_support(spec.id);
+    if !base.is_working() {
+        return base;
+    }
+    if let Some(missing) = missing_summary(spec, platform, scan) {
+        return PluginSupport::UnavailableOnPlatform {
+            os: platform.os,
+            missing,
+        };
+    }
+    PluginSupport::Native
+}
+
+/// Returns the current Discord Phoenix runtime support status for `plugin_id`, factoring in
+/// platform rules and the running Discord binary's signature scan.
+pub fn plugin_support(plugin_id: &str) -> PluginSupport {
+    let base = static_plugin_support(plugin_id);
+    if !base.is_working() {
+        return base;
+    }
+    let Some(spec) = find_spec(plugin_id) else {
+        return PluginSupport::Native;
+    };
+    let scan = current_scan();
+    plugin_support_for(spec, current_platform(), scan.as_ref())
 }

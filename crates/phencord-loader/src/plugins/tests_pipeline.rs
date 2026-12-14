@@ -167,14 +167,22 @@ fn sound_volume_voice_join_open_url_and_experiments_work_lazily_and_hot_reload()
     assert!(has_active_cap(HookCaps::SOUND));
     assert!(has_active_cap(HookCaps::VOICE_VOLUME));
     assert!(has_active_cap(HookCaps::CALL_IDLE));
-    assert!(has_active_cap(HookCaps::OPEN_URL));
+    assert_eq!(
+        has_active_cap(HookCaps::OPEN_URL),
+        plugin_support("openInApp").is_working()
+    );
     assert!(has_active_cap(HookCaps::VOICE_JOIN));
     assert!(has_active_cap(HookCaps::EXPERIMENTS));
 
-    // SecretRingToneEnabler + NotificationVolume compose cleanly.
+    // SecretRingToneEnabler + NotificationVolume compose cleanly when NotificationVolume is supported.
     let (name, vol) = crate::plugin_bus::process_sound_play("call_ringing", 1.0, None);
     assert_eq!(name, Some("call_ringing_beat"));
-    assert!((vol - 0.5).abs() < 1e-4);
+    let expected_vol = if plugin_support("notificationVolume").is_working() {
+        0.5
+    } else {
+        1.0
+    };
+    assert!((vol - expected_vol).abs() < 1e-4);
 
     // Switching `onlySnow = true` switches to Snow Halation live.
     cfg.plugin_settings.insert(
@@ -190,13 +198,16 @@ fn sound_volume_voice_join_open_url_and_experiments_work_lazily_and_hot_reload()
     assert!((crate::plugin_bus::apply_volume_booster(200.0) - 600.0).abs() < 1e-4);
     assert_eq!(crate::plugin_bus::apply_volume_booster(f32::NAN), 0.0);
 
-    // OpenInApp rewrites Spotify & Steam URLs to desktop schemes.
+    // OpenInApp rewrites Spotify & Steam URLs to desktop schemes where an OS hook exists.
+    let expected_spotify = plugin_support("openInApp")
+        .is_working()
+        .then_some("spotify:track:4cOdK2wGLETKBW3PvgPWqT");
     assert_eq!(
         crate::plugins::network_urls::rewrite_external_url_if_active(
             "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"
         )
         .as_deref(),
-        Some("spotify:track:4cOdK2wGLETKBW3PvgPWqT")
+        expected_spotify
     );
 
     // VcDoubleClick suppresses 1st click and permits immediate 2nd click on same channel.

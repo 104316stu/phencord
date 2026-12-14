@@ -65,6 +65,8 @@ pub mod notifications_state;
 pub mod permissions_rpc_dev;
 
 #[forbid(unsafe_code)]
+mod availability;
+#[forbid(unsafe_code)]
 mod dispatch;
 #[forbid(unsafe_code)]
 mod lifecycle;
@@ -79,6 +81,9 @@ mod ui_dispatch;
 mod tests_accounts;
 #[cfg(test)]
 #[forbid(unsafe_code)]
+mod tests_availability;
+#[cfg(test)]
+#[forbid(unsafe_code)]
 mod tests_inventory;
 #[cfg(test)]
 #[forbid(unsafe_code)]
@@ -90,6 +95,11 @@ mod tests_pipeline;
 #[forbid(unsafe_code)]
 mod tests_wave2_p0;
 
+#[allow(unused_imports)]
+pub use availability::{set_runtime_scan, ScanAvailability, TargetArch, TargetOs, TargetPlatform};
+#[cfg(test)]
+#[allow(unused_imports)]
+pub use availability::{set_platform_for_tests, set_runtime_scan_for_tests};
 #[allow(unused_imports)]
 pub use dispatch::{
     dispatch_edit_message, dispatch_gateway_event, dispatch_gateway_event_from,
@@ -107,5 +117,6 @@ pub use registry::{is_no_f1_active, is_no_middle_click_paste_active};
 pub use registry::{
     all_specs_including_fakenitro, canonical_plugin_id, find_spec, is_enabled, FAKENITRO_SPEC,
 };
-pub use support::{plugin_support, PluginSupport};
+#[allow(unused_imports)]
+pub use support::{plugin_support, plugin_support_for, static_plugin_support, PluginSupport};
 pub use ui_dispatch::{call_on_ui, call_on_ui_action, call_on_ui_text, ui_plugins, UiPlugin};

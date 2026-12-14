@@ -265,6 +265,7 @@ pub(crate) fn bootstrap_entry() {
     };
     let base_live = image.base_va as usize;
     let report = load_or_scan_sigs(&paths, &image, exe_sha.as_deref());
+    plugins::set_runtime_scan(&report);
     let _ = plugins::permissions_rpc_dev::record_startup_timing("sigscan:done");
     health::set_subsystem(
         "sigscan",
@@ -363,7 +364,8 @@ pub(crate) fn bootstrap_entry() {
     let _ = plugins::permissions_rpc_dev::record_startup_timing("plugins:boot_done");
 
     fakenitro::apply_config(&cfg.fake_nitro);
-    if cfg.fake_nitro.enabled {
+    let fn_support = plugins::plugin_support(plugins::FAKENITRO_SPEC.id);
+    if cfg.fake_nitro.enabled && !fn_support.is_unavailable_on_platform() {
         match &report.fake_nitro {
             // SAFETY: `base_live` and `fn_sigs` were verified against the live Discord Phoenix image.
             Ok(fn_sigs) => match unsafe { fakenitro::install(base_live, fn_sigs) } {
@@ -378,6 +380,10 @@ pub(crate) fn bootstrap_entry() {
                 health::set_subsystem("fakenitro", HookState::Failed, e.clone());
             }
         }
+    } else if cfg.fake_nitro.enabled {
+        let reason = fn_support.card_tooltip().unwrap_or("unavailable on this platform");
+        log::warn!("fakenitro: skipping hook installation ({reason})");
+        health::set_subsystem("fakenitro", HookState::Skipped, reason.to_owned());
     } else {
         log::info!(
             "fakenitro: disabled in config — skipping native hook installation (0 hooks attached)"

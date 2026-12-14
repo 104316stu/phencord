@@ -63,7 +63,7 @@ fn build_native_plugin_popup_card(
     let mut body = b.scroll_v_stack(&format!("pc-np-scroll-{}", spec.id), 14.0, 18.0, 24.0);
     let support = crate::plugins::plugin_support(spec.id);
     if let Some((title, desc)) = support.modal_notice() {
-        body = b.push_div(body, b.warning_card(Some(title), desc));
+        body = b.push_div(body, b.warning_card(Some(&title), &desc));
     }
     body = b.push_div(
         body,
