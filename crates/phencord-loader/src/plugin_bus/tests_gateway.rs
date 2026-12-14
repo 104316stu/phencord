@@ -150,6 +150,19 @@ fn gateway_observer_keeps_only_ready_accounts_while_only_incoming_plugins_are_on
 }
 
 #[test]
+fn gateway_observer_skips_a_ready_over_16_mib() {
+    let _env = Env::acquire();
+    ORIG_GATEWAY_DISPATCH.store(fake_dispatch as *const () as usize, Ordering::Release);
+    FORWARDED.with(|n| n.set(0));
+    ACTIVE_GATEWAY.store(false, Ordering::Release);
+    ACTIVE_ACCOUNTS.store(true, Ordering::Release);
+    let pad = "x".repeat(16 * 1024 * 1024);
+    deliver(0x10, "READY", &format!(r#"{{"user":{{"id":"42"}},"pad":"{pad}"}}"#));
+    assert!(crate::plugins::signed_in_accounts().is_empty());
+    assert_eq!(FORWARDED.with(Cell::get), 1, "Discord's own observers still run");
+}
+
+#[test]
 fn ready_account_reads_the_user_id_and_nothing_else() {
     assert_eq!(ready_account(br#"{"user":{"id":"42"},"users":[{"id":"7"}]}"#), Some(42));
     assert_eq!(ready_account(br#"{"guilds":[],"user":{"id":42}}"#), Some(42));
