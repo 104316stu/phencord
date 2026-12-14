@@ -13,7 +13,9 @@ use super::refresh::tests::{posts, set_main_window, set_post, setup, take_relayo
 use super::table::Table;
 use super::{
     changes_layout, host_window_changed, on_ui_thread, sync, ACTIVE, GENERATION, SYNC_DEFERRED,
+    TABLE,
 };
+use crate::plugins::api::PluginContext;
 use crate::plugins::UiPlugin;
 
 const WINDOW: usize = 0x1000;
@@ -251,6 +253,39 @@ fn a_config_saved_for_other_settings_keeps_the_table() {
     on_ui_thread();
     assert_ne!(GENERATION.load(Ordering::Acquire), generation);
     assert_eq!(take_relayouts(), [WINDOW], "a setting of the UI plugin");
+}
+
+/// Whether IrcColors colours a name in the member list with the config the tap hands it.
+fn colours_member_list() -> bool {
+    let table = TABLE.read().unwrap().clone().expect("the tap is on");
+    let spec = crate::plugins::find_spec("ircColors").expect("IrcColors is registered");
+    let ctx = PluginContext::new(spec, &table.config);
+    crate::plugins::css_theming::should_apply_irc_color(false, false, true, &ctx)
+}
+
+#[test]
+fn member_list_colors_apply_without_a_restart() {
+    let _g = setup_sync(false);
+    set_main_window(WINDOW);
+    let irc = UiPlugin {
+        index: 1,
+        id: "ircColors",
+        targets: &[],
+        text_scopes: &[],
+    };
+    let config = PhencordConfig::default();
+    UI_PLUGINS.set(Some((vec![irc], Arc::new(config.clone()))));
+    sync(true);
+    on_ui_thread();
+    assert_eq!(take_relayouts(), [WINDOW]);
+    assert!(colours_member_list());
+
+    let off = with_setting(&config, "ircColors", "memberListColors", false);
+    UI_PLUGINS.set(Some((vec![irc], Arc::new(off))));
+    sync(true);
+    on_ui_thread();
+    assert_eq!(take_relayouts(), [WINDOW], "the window is laid out again");
+    assert!(!colours_member_list(), "the names keep their role colours");
 }
 
 #[test]

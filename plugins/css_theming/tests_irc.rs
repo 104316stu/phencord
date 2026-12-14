@@ -23,6 +23,16 @@ fn irc_colors_hooks_the_ui_tap_and_the_gateway() {
 }
 
 #[test]
+fn irc_colors_settings_apply_without_a_restart() {
+    // `on_ui_text` reads every setting for each name it colours, and a changed setting lays the
+    // window out again, so the settings window must not ask for a restart.
+    let plugin = irc_colors();
+    for setting in plugin.spec().settings {
+        assert!(!setting.requires_restart, "{}", setting.key);
+    }
+}
+
+#[test]
 fn irc_colors_finds_user_names_in_chat_and_member_list() {
     let chat = name_in("Bob", Some("el"), Some("Bob"), None, Some(7), Some(130));
     assert_eq!(chat, Some(NameIn::Chat(Some(130))));

@@ -58,7 +58,7 @@ const IRC_COLORS_SETTINGS: &[SettingDef] = &[
         label: "Member List Colors",
         description: "Replace role colors in the member list",
         kind: SettingKind::Bool { default: true },
-        requires_restart: true,
+        requires_restart: false,
     },
     SettingDef {
         key: "applyColorOnlyToUsersWithoutColor",

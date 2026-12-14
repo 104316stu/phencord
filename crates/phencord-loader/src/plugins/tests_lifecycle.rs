@@ -441,3 +441,24 @@ fn api_dependencies_follow_effective_active_set_for_requires_restart_plugins() {
         assert!(!is_active("_api/dynamicImageModalApi"));
     }
 }
+
+#[test]
+fn a_ui_plugin_setting_reaches_the_ui_tap_without_a_restart() {
+    let _env = TestEnvGuard::acquire();
+    let mut cfg = base_config_matching_boot_fakenitro();
+    cfg.plugins.insert("ircColors".to_owned(), true);
+    init_at_boot(&cfg);
+    let ids = |plugins: Vec<UiPlugin>| plugins.into_iter().map(|p| p.id).collect::<Vec<_>>();
+    let before = ids(ui_plugins().0);
+    assert!(before.contains(&"ircColors"));
+
+    cfg.set_plugin_setting("ircColors", "memberListColors", json!(false));
+    apply_config(&cfg);
+    let (after, config) = ui_plugins();
+    assert_eq!(ids(after), before, "IrcColors stays on");
+    assert_eq!(
+        config.plugin_settings["ircColors"]["memberListColors"],
+        json!(false),
+        "the UI tap gets the new setting"
+    );
+}
