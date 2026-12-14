@@ -85,3 +85,51 @@ pub(super) fn rgb_u32_to_color(rgb: u32) -> Color {
         255,
     )
 }
+
+/// WCAG relative luminance of an opaque sRGB colour, `0.0..=1.0`.
+fn relative_luminance(c: Color) -> f64 {
+    let lin = |v: u8| {
+        let s = f64::from(v) / 255.0;
+        if s <= 0.040_45 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+/// WCAG contrast ratio of two opaque colours, `1.0..=21.0`.
+pub(super) fn contrast_ratio(a: Color, b: Color) -> f64 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// `true` when dark text reads better on `bg` than light text.
+pub(super) fn wants_dark_text(bg: Color) -> bool {
+    let black = Color::rgba(0, 0, 0, 255);
+    let white = Color::rgba(255, 255, 255, 255);
+    contrast_ratio(black, bg) > contrast_ratio(white, bg)
+}
+
+/// Colour of hue `h` and saturation `s` starting at lightness `l`, moved towards black (dark
+/// text) or white until it reaches `min_ratio` contrast against every colour of `bgs`.
+pub(super) fn readable_on(
+    bgs: &[Color],
+    dark: bool,
+    h: f64,
+    s: f64,
+    l: f64,
+    min_ratio: f64,
+) -> Color {
+    let step = if dark { -2.0 } else { 2.0 };
+    let mut l = l.clamp(0.0, 100.0);
+    loop {
+        let c = hsl_to_color(h, s, l);
+        let readable = bgs.iter().all(|&bg| contrast_ratio(c, bg) >= min_ratio);
+        if readable || l <= 0.0 || l >= 100.0 {
+            return c;
+        }
+        l = (l + step).clamp(0.0, 100.0);
+    }
+}

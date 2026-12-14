@@ -130,7 +130,7 @@ pub(super) fn render_general_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
         b.switch_row(
             "pc-sw-safemode",
             "Safe Mode (Next Launch)",
-            "Load only the access gate on the next startup without themes or plugins",
+            "Load only the access gate on the next startup without themes or plugins, then turn off again",
             cfg.safe_mode,
             Action::ToggleSafeMode,
         ),
@@ -169,12 +169,40 @@ pub(super) fn render_general_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
     notif_sec = b.push_div(notif_sec, notif_btns);
     root = b.push_div(root, notif_sec);
 
-    // 4. Optional native Startup Timings diagnostics card (shown only when `startupTimings` is enabled)
+    // Support: debug info for a support request, copied instead of being posted to a chat.
+    root = b.push_div(root, b.divider());
+    let mut support_sec = b.v_stack(8.0);
+    support_sec = b.push_div(support_sec, b.section_heading("Support"));
+    support_sec = b.push_div(
+        support_sec,
+        b.muted_text("Copies your platform, Safe Mode state, theme, enabled plugin count and hook status, with your user folder removed, to paste into a support request."),
+    );
+    let mut support_btns = b.h_row(10.0, false, true);
+    support_btns = b.push_button(
+        support_btns,
+        b.button(
+            "pc-support-copy",
+            "Copy Debug Info",
+            BtnVariant::Primary,
+            BtnSize::Md,
+            Action::CopyDebugInfo,
+        ),
+    );
+    support_sec = b.push_div(support_sec, support_btns);
+    root = b.push_div(root, support_sec);
+
+    // 4. Optional Phencord load timings card (shown only when `startupTimings` is enabled)
     if crate::plugins::is_active("startupTimings") {
         let marks = crate::plugins::permissions_rpc_dev::startup_timings_snapshot();
         root = b.push_div(root, b.divider());
         let mut st_sec = b.v_stack(8.0);
-        st_sec = b.push_div(st_sec, b.section_heading("Startup Timings"));
+        st_sec = b.push_div(st_sec, b.section_heading("Phencord Load Timings"));
+        st_sec = b.push_div(
+            st_sec,
+            b.muted_text(
+                "Time since Discord loaded Phencord. Discord's own start-up is not included.",
+            ),
+        );
         let mut st_card = b.dark_card(6.0);
         for mark in marks.iter().take(16) {
             let line = format!(

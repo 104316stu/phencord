@@ -184,17 +184,22 @@ struct OpenInAppState {
 static OPEN_IN_APP_STATE: std::sync::LazyLock<std::sync::Mutex<OpenInAppState>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(OpenInAppState::default()));
 
-/// Rewrites an external HTTP(S) URL to its native desktop app URI if `OpenInApp` is enabled.
+/// Rewrites an external HTTP(S) URL that is being opened: to its desktop app URI if `OpenInApp`
+/// is enabled, or a Google search to the engine `ReplaceGoogleSearch` is set to.
 /// Invoked by `open_in_app.rs` (`-[NSWorkspace openURL:]` / `ShellExecuteW`).
 #[allow(dead_code)]
 pub fn rewrite_external_url_if_active(url: &str) -> Option<String> {
     let st = *OPEN_IN_APP_STATE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !st.enabled || !(st.spotify || st.steam || st.epic || st.tidal || st.itunes) {
-        return None;
+    if st.enabled && (st.spotify || st.steam || st.epic || st.tidal || st.itunes) {
+        if let Some(uri) = OpenInAppPlugin::map_to_native_uri(
+            url, st.spotify, st.steam, st.epic, st.tidal, st.itunes,
+        ) {
+            return Some(uri);
+        }
     }
-    OpenInAppPlugin::map_to_native_uri(url, st.spotify, st.steam, st.epic, st.tidal, st.itunes)
+    super::search_and_review::rewrite_google_search_if_active(url)
 }
 
 /// Maps a supported HTTP(S) link to its native desktop app URI scheme according to

@@ -3,8 +3,18 @@
 //! Strictly lazy: attaches zero hooks until `OpenInApp` is enabled.
 //! - macOS: swizzles `-[NSWorkspace openURL:]` and transparently falls back to the original
 //!   HTTPS URL if the target desktop app scheme is not installed.
-//! - Windows: hooks `shell32!ShellExecuteW` and `shell32!ShellExecuteExW` via
-//!   `InlineHook::attach_into` with automatic browser fallback when the native app is absent.
+//! - Windows: redirects the import slot of `shell32!ShellExecuteW` in Discord's executable, the
+//!   function Discord opens every link with. The export itself can start with a forwarding jump
+//!   that leaves no room for an inline hook (Windows 11 build 28000). A scheme no program is
+//!   registered for keeps the web link.
+
+/// Records where the Windows hook would go. Attaches nothing.
+pub fn init(base_live: usize, sigs: &phencord_sigscan::PluginHookSigs) {
+    #[cfg(all(target_os = "windows", not(test)))]
+    windows::init(base_live, &sigs.shell_execute_slot_rvas);
+    #[cfg(not(all(target_os = "windows", not(test))))]
+    let _ = (base_live, sigs);
+}
 
 /// Synchronizes native URL rewriting hooks with the current `OpenInApp` enabled state.
 #[cfg_attr(test, allow(dead_code))]
@@ -169,11 +179,11 @@ mod macos {
 #[cfg(all(target_os = "windows", not(test)))]
 mod windows {
     use std::cell::Cell;
-    use std::ffi::{c_char, c_void};
+    use std::ffi::c_void;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Mutex, PoisonError};
 
-    use phencord_hook::InlineHook;
+    use phencord_common::health::{self, HookState};
 
     type ShellExecuteWFn = unsafe extern "system" fn(
         *mut c_void,
@@ -183,15 +193,12 @@ mod windows {
         *const u16,
         i32,
     ) -> isize;
-    type ShellExecuteExWFn = unsafe extern "system" fn(*mut u8) -> i32;
-
-    #[repr(C, align(8))]
-    struct AlignedExecInfo([u8; 256]);
 
     static HOOKED: AtomicBool = AtomicBool::new(false);
     static ATTACH_LOCK: Mutex<()> = Mutex::new(());
     static ORIG_SHELL_EXECUTE_W: AtomicUsize = AtomicUsize::new(0);
-    static ORIG_SHELL_EXECUTE_EX_W: AtomicUsize = AtomicUsize::new(0);
+    /// Live addresses of Discord's import slots for `shell32!ShellExecuteW`, set once at boot.
+    static SHELL_EXECUTE_SLOTS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
     thread_local! {
         static IN_SHELL_EXEC: Cell<bool> = const { Cell::new(false) };
@@ -218,13 +225,6 @@ mod windows {
         }
     }
 
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetModuleHandleA(lp_module_name: *const c_char) -> *mut c_void;
-        fn LoadLibraryA(lp_lib_file_name: *const c_char) -> *mut c_void;
-        fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *const c_void;
-    }
-
     unsafe fn wide_to_rust_capped(ptr: *const u16, max_units: usize) -> Option<String> {
         if ptr.is_null() {
             return None;
@@ -243,6 +243,20 @@ mod windows {
         String::from_utf16(slice).ok()
     }
 
+    /// Without a program for the scheme Windows offers to look for an app and the link is lost, so
+    /// such a link keeps its web address. Web addresses always have a handler.
+    fn has_handler(uri: &str) -> bool {
+        let Some((scheme, _)) = uri.split_once(':') else {
+            return false;
+        };
+        matches!(scheme, "http" | "https")
+            || winreg::RegKey::predef(winreg::enums::HKEY_CLASSES_ROOT)
+                .open_subkey(scheme)
+                .and_then(|key| key.get_raw_value("URL Protocol"))
+                .is_ok()
+    }
+
+    /// Discord opens every link with `ShellExecuteW(NULL, "open", url, "", "", SW_SHOWDEFAULT)`.
     unsafe extern "system" fn detour_shell_execute_w(
         hwnd: *mut c_void,
         lp_operation: *const u16,
@@ -251,12 +265,12 @@ mod windows {
         lp_directory: *const u16,
         n_show_cmd: i32,
     ) -> isize {
-        let tramp = ORIG_SHELL_EXECUTE_W.load(Ordering::Acquire);
-        if tramp == 0 {
+        let target = ORIG_SHELL_EXECUTE_W.load(Ordering::Acquire);
+        if target == 0 {
             return 0;
         }
-        // SAFETY: `ORIG_SHELL_EXECUTE_W` was published by `attach_into` for `ShellExecuteW`.
-        let orig: ShellExecuteWFn = unsafe { std::mem::transmute(tramp) };
+        // SAFETY: `ORIG_SHELL_EXECUTE_W` holds the `ShellExecuteW` pointer the import slot had.
+        let orig: ShellExecuteWFn = unsafe { std::mem::transmute(target) };
 
         let Some(_reentrancy) = ExecReentrancyGuard::enter() else {
             // SAFETY: Re-entrant call forwards directly to original `ShellExecuteW`.
@@ -271,14 +285,20 @@ mod windows {
             if !(raw.starts_with("https://") || raw.starts_with("http://")) {
                 return None;
             }
-            crate::plugins::network_urls::rewrite_external_url_if_active(&raw)
+            let uri = crate::plugins::network_urls::rewrite_external_url_if_active(&raw)?;
+            if has_handler(&uri) {
+                Some(uri)
+            } else {
+                log::info!("open_in_app: no program for {uri:.12}..., opening the web link");
+                None
+            }
         })
         .ok()
         .flatten();
 
         if let Some(uri) = rewritten {
             let wide: Vec<u16> = uri.encode_utf16().chain(Some(0)).collect();
-            // SAFETY: `wide` is NUL-terminated UTF-16 and lives across the trampoline call.
+            // SAFETY: `wide` is NUL-terminated UTF-16 and lives across the call.
             let res = unsafe {
                 orig(
                     hwnd,
@@ -293,73 +313,28 @@ mod windows {
                 return res;
             }
         }
-        // SAFETY: `_reentrancy` stays held so `ShellExecuteW -> ShellExecuteExW` fallback will not double-rewrite.
-        unsafe { orig(hwnd, lp_operation, lp_file, lp_parameters, lp_directory, n_show_cmd) }
+        // SAFETY: Forwarding the original arguments to `ShellExecuteW`.
+        unsafe {
+            orig(
+                hwnd,
+                lp_operation,
+                lp_file,
+                lp_parameters,
+                lp_directory,
+                n_show_cmd,
+            )
+        }
     }
 
-    unsafe extern "system" fn detour_shell_execute_ex_w(info_ptr: *mut u8) -> i32 {
-        let tramp = ORIG_SHELL_EXECUTE_EX_W.load(Ordering::Acquire);
-        if tramp == 0 {
-            return 0;
-        }
-        // SAFETY: `ORIG_SHELL_EXECUTE_EX_W` was published by `attach_into` for `ShellExecuteExW`.
-        let orig: ShellExecuteExWFn = unsafe { std::mem::transmute(tramp) };
-        if info_ptr.is_null() {
-            // SAFETY: Forwarding null argument unchanged to original `ShellExecuteExW`.
-            return unsafe { orig(info_ptr) };
-        }
-        let Some(_reentrancy) = ExecReentrancyGuard::enter() else {
-            // SAFETY: Re-entrant call (e.g. from `ShellExecuteW` fallback) passes straight through.
-            return unsafe { orig(info_ptr) };
-        };
-
-        // `SHELLEXECUTEINFOW` on 64-bit Windows: `cbSize@0`, `lpFile@24`.
-        // SAFETY: `info_ptr` is a non-null `LPSHELLEXECUTEINFOW`; checking `cbSize` before reading `lpFile`.
-        let cb_size = unsafe { info_ptr.cast::<u32>().read_unaligned() } as usize;
-        if !(48..=256).contains(&cb_size) {
-            // SAFETY: Forwarding unchanged `info_ptr` to original `ShellExecuteExW`.
-            return unsafe { orig(info_ptr) };
-        }
-        // SAFETY: `cb_size >= 48` guarantees offset 24 (`lpFile`) is in bounds.
-        let orig_lp_file = unsafe { info_ptr.add(24).cast::<*const u16>().read_unaligned() };
-
-        let rewritten = std::panic::catch_unwind(|| {
-            // SAFETY: `orig_lp_file` is the NUL-terminated UTF-16 `lpFile` field.
-            let raw = unsafe { wide_to_rust_capped(orig_lp_file, 4096) }?;
-            if !(raw.starts_with("https://") || raw.starts_with("http://")) {
-                return None;
-            }
-            crate::plugins::network_urls::rewrite_external_url_if_active(&raw)
-        })
-        .ok()
-        .flatten();
-
-        if let Some(uri) = rewritten {
-            let wide: Vec<u16> = uri.encode_utf16().chain(Some(0)).collect();
-            let mut copy = AlignedExecInfo([0u8; 256]);
-            // SAFETY: `copy` is 8-byte aligned, `cb_size <= 256`, and `wide` stays live during `orig`.
-            unsafe {
-                std::ptr::copy_nonoverlapping(info_ptr, copy.0.as_mut_ptr(), cb_size);
-                copy.0
-                    .as_mut_ptr()
-                    .add(24)
-                    .cast::<*const u16>()
-                    .write_unaligned(wide.as_ptr());
-                let ok = orig(copy.0.as_mut_ptr());
-                if ok != 0 {
-                    // Copy output fields (`hInstApp`, `hProcess`, etc.) back while preserving caller's `lpFile`.
-                    copy.0
-                        .as_mut_ptr()
-                        .add(24)
-                        .cast::<*const u16>()
-                        .write_unaligned(orig_lp_file);
-                    std::ptr::copy_nonoverlapping(copy.0.as_ptr(), info_ptr, cb_size);
-                    return ok;
-                }
-            }
-        }
-        // SAFETY: Forwarding original `info_ptr` to `ShellExecuteExW`.
-        unsafe { orig(info_ptr) }
+    /// Records where Discord's import slots for `ShellExecuteW` live. Nothing is changed yet.
+    pub fn init(base_live: usize, slot_rvas: &[u64]) {
+        let mut slots = SHELL_EXECUTE_SLOTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *slots = slot_rvas
+            .iter()
+            .map(|&rva| base_live.wrapping_add(rva as usize))
+            .collect();
     }
 
     pub fn sync_active(enabled: bool) {
@@ -370,50 +345,36 @@ mod windows {
         if HOOKED.load(Ordering::Acquire) {
             return;
         }
-        // SAFETY: Resolving `shell32.dll` exports and installing atomic `attach_into` inline detours.
-        unsafe {
-            let mut shell32 = GetModuleHandleA(c"shell32.dll".as_ptr());
-            if shell32.is_null() {
-                shell32 = LoadLibraryA(c"shell32.dll".as_ptr());
+        let slots = SHELL_EXECUTE_SLOTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut hooked = 0usize;
+        for slot in slots {
+            // SAFETY: `slot` is an import table slot of Discord's executable that the loader filled
+            // with `ShellExecuteW`, and the detour has the same signature.
+            match unsafe {
+                phencord_hook::slot::hook_pointer_slot(
+                    slot,
+                    detour_shell_execute_w as *const () as usize,
+                    &ORIG_SHELL_EXECUTE_W,
+                )
+            } {
+                Ok(()) => hooked += 1,
+                Err(e) => log::warn!("open_in_app: import slot {slot:#x} not redirected: {e}"),
             }
-            if shell32.is_null() {
-                return;
-            }
-            let mut hooked = 0usize;
-            if ORIG_SHELL_EXECUTE_W.load(Ordering::Acquire) == 0 {
-                let addr_w = GetProcAddress(shell32, c"ShellExecuteW".as_ptr()) as usize;
-                if addr_w != 0 {
-                    if let Ok(h) = InlineHook::attach_into(
-                        addr_w,
-                        detour_shell_execute_w as *const () as usize,
-                        &ORIG_SHELL_EXECUTE_W,
-                    ) {
-                        let _ = h.leak();
-                        hooked += 1;
-                    }
-                }
-            } else {
-                hooked += 1;
-            }
-            if ORIG_SHELL_EXECUTE_EX_W.load(Ordering::Acquire) == 0 {
-                let addr_ex = GetProcAddress(shell32, c"ShellExecuteExW".as_ptr()) as usize;
-                if addr_ex != 0 {
-                    if let Ok(h) = InlineHook::attach_into(
-                        addr_ex,
-                        detour_shell_execute_ex_w as *const () as usize,
-                        &ORIG_SHELL_EXECUTE_EX_W,
-                    ) {
-                        let _ = h.leak();
-                        hooked += 1;
-                    }
-                }
-            } else {
-                hooked += 1;
-            }
-            if hooked > 0 {
-                HOOKED.store(true, Ordering::Release);
-                log::info!("open_in_app: lazily hooked {hooked} shell32 URL launcher(s)");
-            }
+        }
+        if hooked > 0 {
+            HOOKED.store(true, Ordering::Release);
+            log::info!("open_in_app: redirected {hooked} ShellExecuteW import slot(s)");
+            health::set_subsystem("open_in_app", HookState::Active, "links pass Phencord");
+        } else {
+            log::warn!("open_in_app: ShellExecuteW import slot not found, links open unchanged");
+            health::set_subsystem(
+                "open_in_app",
+                HookState::Failed,
+                "ShellExecuteW slot not found",
+            );
         }
     }
 }

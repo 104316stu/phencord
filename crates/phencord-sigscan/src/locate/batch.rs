@@ -249,6 +249,7 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     all_targets.extend(&pl_embed_audio_hidden_vas);
     all_targets.extend(&pl_user_vol_slots);
     all_targets.extend(&pl_voice_joins_slots);
+    all_targets.extend(locate_plugins::taskbar_badge_anchor_vas(img));
     all_targets.extend(&pl_presence_ops_slots);
     all_targets.extend(&pl_select_panic_vas);
 

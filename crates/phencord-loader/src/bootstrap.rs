@@ -17,7 +17,9 @@ use phencord_updater::{
     check_release, compute_banner, set_banner, UpdateChannel, UpdateKind, CURRENT_VERSION,
 };
 
-use crate::{fakenitro, gpui, native_input, plugin_bus, plugins, settings, theme_hook, watcher};
+use crate::{
+    boot_gate, fakenitro, gpui, native_input, plugin_bus, plugins, settings, theme_hook, watcher,
+};
 
 static BOOTSTRAPPED: AtomicBool = AtomicBool::new(false);
 static EFFECTIVE_BG_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -71,26 +73,6 @@ pub(crate) fn notify_effective_backdrop_to_theme_hook() {
 
 fn on_backdrop_drawn_changed(_drawn: bool) {
     sync_backdrop_theme_state(true);
-}
-
-/// Returns true only for the primary Discord Phoenix host process (never CEF/Media/Crash helpers).
-fn is_host_process() -> bool {
-    if let Ok(exe) = env::current_exe() {
-        let name = exe
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if name.contains("helper") || name.contains("crash") {
-            return false;
-        }
-    }
-    for arg in env::args() {
-        if arg.starts_with("--type=") {
-            return false;
-        }
-    }
-    true
 }
 
 fn load_or_scan_sigs(
@@ -240,7 +222,7 @@ pub(crate) fn apply_all_user_config(paths: &PhencordPaths) {
 }
 
 pub(crate) fn bootstrap_entry() {
-    if !is_host_process() {
+    if !boot_gate::is_host_process() {
         return;
     }
     if BOOTSTRAPPED.swap(true, Ordering::AcqRel) {
@@ -254,15 +236,13 @@ pub(crate) fn bootstrap_entry() {
     let _ = paths.ensure_dirs();
     logging::init_file_logger(&paths.log_file, false);
 
-    let safe_env = env::var("PHENCORD_SAFE_MODE")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-    let cfg = PhencordConfig::load_or_default(&paths.config_file).unwrap_or_default();
-    let safe_mode = safe_env || cfg.safe_mode;
+    let mut cfg = PhencordConfig::load_or_default(&paths.config_file).unwrap_or_default();
+    let safe_mode = boot_gate::is_safe_start(&mut cfg, &paths.config_file);
 
     let exe_sha = env::current_exe()
         .ok()
         .and_then(|p| file_sha256(&p).ok());
+    let _ = plugins::permissions_rpc_dev::record_startup_timing("exe_hash:done");
     health::set_binary_info(exe_sha.clone(), safe_mode);
 
     log::info!(
@@ -374,6 +354,8 @@ pub(crate) fn bootstrap_entry() {
     if let Ok(ph_sigs) = &report.plugin_hooks {
         // SAFETY: `base_live` and `ph_sigs` were verified against the live Discord Phoenix process image.
         unsafe { plugin_bus::init_plugin_hooks(base_live, ph_sigs) };
+        crate::open_in_app::init(base_live, ph_sigs);
+        crate::system_badge::init(base_live, ph_sigs);
     }
 
     // Boot-time lazy activation for all registered native plugins (only enabled/required ones).

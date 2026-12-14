@@ -2,6 +2,8 @@
 //! (`macos`, `linux`, `windows` on `aarch64` and `x86_64`).
 
 pub mod memory;
+#[cfg(target_os = "windows")]
+pub mod slot;
 
 #[cfg(target_arch = "aarch64")]
 pub mod arm64;

@@ -10,6 +10,7 @@ mod audio_voice;
 mod presence;
 #[cfg(test)]
 mod presence_tests;
+mod taskbar_badge;
 pub use presence::PresenceLoopSigs;
 #[cfg(test)]
 mod tests;
@@ -21,7 +22,10 @@ use std::collections::{BTreeSet, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::image::{BinaryImage, CodeRef};
+use crate::imports::import_slots;
 use crate::locate_settings::VisibilityGuardSig;
+
+pub(crate) use taskbar_badge::anchor_vas as taskbar_badge_anchor_vas;
 
 /// Reversible in-memory code patch located dynamically in the Discord Phoenix binary.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +101,18 @@ pub struct PluginHookSigs {
     /// Used by `NoMosaic` to grow the output `Vec<MosaicRow>` using Discord's own allocator.
     #[serde(default)]
     pub mosaic_row_grow_rva: Option<u64>,
+    /// Import slots of `shell32!ShellExecuteW`, which the Windows client calls to open a link.
+    /// Powers `OpenInApp` and `ReplaceGoogleSearch`. Empty on macOS and Linux.
+    #[serde(default)]
+    pub shell_execute_slot_rvas: Vec<u64>,
+    /// Reversible patch in the Windows taskbar badge updater: `SetOverlayIcon` gets no icon.
+    /// Powers `NoSystemBadge`. `None` on macOS and Linux.
+    #[serde(default)]
+    pub taskbar_overlay_patch: Option<CodePatch>,
+    /// Reversible patch in the Windows tray icon choice: the unread icon becomes the plain one.
+    /// Powers `NoSystemBadge`. `None` on macOS and Linux.
+    #[serde(default)]
+    pub tray_unread_patch: Option<CodePatch>,
     /// Idle task, activity report and presence publisher (`CustomIdle`, forced presence publish).
     #[serde(default)]
     pub presence_loop: PresenceLoopSigs,
@@ -327,6 +343,9 @@ pub(crate) fn locate_plugin_hooks_from_refs(
         mosaic_layout_rva,
         mosaic_single_row_rva,
         mosaic_row_grow_rva,
+        shell_execute_slot_rvas: import_slots(img, "shell32.dll", "ShellExecuteW"),
+        taskbar_overlay_patch: taskbar_badge::locate_taskbar_overlay_patch(img, all_refs),
+        tray_unread_patch: taskbar_badge::locate_tray_unread_patch(img, all_refs),
         presence_loop,
     })
 }
