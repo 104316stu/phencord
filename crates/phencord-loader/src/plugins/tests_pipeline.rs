@@ -13,7 +13,7 @@ fn multi_plugin_pipeline_composes_outgoing_edit_and_incoming_via_plugin_bus() {
     let mut cfg = base_config_matching_boot_fakenitro();
     cfg.fake_nitro.enabled = false;
     fakenitro::apply_config(&cfg.fake_nitro);
-    // Enable `revealAllSpoilers` (hot-reloadable) to compose with `clearURLs` on incoming.
+    // `revealAllSpoilers` is on from the start: it changes what other users wrote.
     cfg.plugins.insert("revealAllSpoilers".to_owned(), true);
     init_at_boot(&cfg);
 
@@ -31,7 +31,7 @@ fn multi_plugin_pipeline_composes_outgoing_edit_and_incoming_via_plugin_bus() {
     apply_config(&cfg);
 
     // 1. Outgoing JSON single-pass composition (`plugin_bus::dispatch_outgoing_json`).
-    let outgoing_raw = br#"{"channel_id":"555","content":"@silent omw check https://example.com/post?id=7&utm_source=ig&fbclid=abc at 2026-01-15 12:30Z:f","flags":0}"#;
+    let outgoing_raw = br#"{"channel_id":"555","content":"@silent omw check https://example.com/post?id=7&utm_source=ig&fbclid=abc at /ts 2026-01-15 12:30Z:f","flags":0}"#;
     let rewritten_out = crate::plugin_bus::dispatch_outgoing_json(outgoing_raw)
         .expect("multi-plugin outgoing bus must produce rewritten JSON");
     let parsed_out: serde_json::Value =
@@ -64,54 +64,55 @@ fn multi_plugin_pipeline_composes_outgoing_edit_and_incoming_via_plugin_bus() {
     );
 
     // 2. Edit message composition (`plugin_bus::dispatch_edit_content`).
-    let edit_in = "omw https://example.com/item?k=1&utm_medium=social at 2026-01-15 12:30Z:f";
+    let edit_in = "omw https://example.com/item?k=1&utm_medium=social at /ts 2026-01-15 12:30Z:f";
     let edited = crate::plugin_bus::dispatch_edit_content(edit_in)
         .expect("multi-plugin edit bus must rewrite content");
-    assert!(edited.contains("on my way") && !edited.contains("omw"));
+    assert!(edited.starts_with("omw "), "textReplace runs on send only, like Vencord");
     assert!(edited.contains("https://example.com/item?k=1") && !edited.contains("utm_medium"));
     assert!(edited.contains("<t:1768480200:f>"));
 
-    // 3. Incoming JSON composition (`plugin_bus::dispatch_incoming_json`): `clearURLs` + `revealAllSpoilers`.
-    // Without an explicit UI trigger, spoilers stay intact while `clearURLs` strips tracking params.
-    let incoming_raw = br#"{"id":"77","content":"||top secret|| https://example.com/doc?v=2&utm_campaign=promo","embeds":[{"url":"https://example.com/doc?v=2&fbclid=xyz"}],"attachments":[{"filename":"SPOILER_photo.png","spoiler":true}]}"#;
-    let untrig_in = crate::plugin_bus::dispatch_incoming_json(incoming_raw)
-        .expect("clearURLs must rewrite incoming tracking URLs even before spoiler reveal");
-    let parsed_untrig: serde_json::Value =
-        serde_json::from_slice(&untrig_in).expect("incoming output must be valid JSON");
-    assert_eq!(
-        parsed_untrig["content"].as_str(),
-        Some("||top secret|| https://example.com/doc?v=2"),
-        "spoilers must not be stripped without explicit user trigger"
+    // 3. Incoming JSON (`plugin_bus::dispatch_incoming_json`): `clearURLs` leaves what others
+    // sent as sent, and `revealAllSpoilers` acts only after an explicit UI trigger on other
+    // users' messages. None of these plugins reads the gateway, yet the Gateway observer reads
+    // the READY account for them.
+    assert!(!has_active_cap(HookCaps::GATEWAY));
+    let parse = |out: Option<Vec<u8>>| -> serde_json::Value {
+        serde_json::from_slice(&out.expect("incoming bus must produce rewritten JSON")).unwrap()
+    };
+    let foreign_raw = br#"{"id":"77","author":{"id":"7"},"content":"||top secret|| https://example.com/doc?v=2&utm_campaign=promo","embeds":[{"url":"https://example.com/doc?v=2&fbclid=xyz"}],"attachments":[{"filename":"SPOILER_photo.png","spoiler":true}]}"#;
+    let own_raw = br#"{"id":"78","author":{"id":"42"},"content":"||my secret||","attachments":[{"filename":"SPOILER_mine.png","spoiler":true}]}"#;
+    assert!(
+        crate::plugin_bus::dispatch_incoming_json(foreign_raw).is_none(),
+        "incoming text, links and spoilers must stay as sent without an explicit trigger"
     );
-    assert_eq!(
-        parsed_untrig["attachments"][0]["spoiler"].as_bool(),
-        Some(true)
-    );
-
-    // After explicit UI trigger for message "77", `revealAllSpoilers` + `clearURLs` both compose.
     crate::plugins::ui_rendering_b::mark_message_spoilers_revealed("77");
-    let rewritten_in = crate::plugin_bus::dispatch_incoming_json(incoming_raw)
-        .expect("multi-plugin incoming bus must produce rewritten JSON");
-    let parsed_in: serde_json::Value =
-        serde_json::from_slice(&rewritten_in).expect("incoming output must be valid JSON");
+    crate::plugins::ui_rendering_b::mark_message_spoilers_revealed("78");
 
-    let content_in = parsed_in["content"].as_str().unwrap();
+    // Before READY names the signed-in account nobody counts as another user: text stays as sent.
+    let early = parse(crate::plugin_bus::dispatch_incoming_json(foreign_raw));
     assert_eq!(
-        content_in, "top secret https://example.com/doc?v=2",
-        "expected revealAllSpoilers + clearURLs composition on incoming content"
+        early["content"].as_str(),
+        Some("||top secret|| https://example.com/doc?v=2&utm_campaign=promo")
+    );
+
+    crate::plugin_bus::observe_ready_for_tests(1, 42);
+    let foreign = parse(crate::plugin_bus::dispatch_incoming_json(foreign_raw));
+    assert_eq!(
+        foreign["content"].as_str(),
+        Some("top secret https://example.com/doc?v=2&utm_campaign=promo"),
+        "other users' messages show revealAllSpoilers with links as sent"
     );
     assert_eq!(
-        parsed_in["embeds"][0]["url"].as_str(),
-        Some("https://example.com/doc?v=2")
+        foreign["embeds"][0]["url"].as_str(),
+        Some("https://example.com/doc?v=2&fbclid=xyz")
     );
-    assert_eq!(
-        parsed_in["attachments"][0]["filename"].as_str(),
-        Some("photo.png")
-    );
-    assert_eq!(
-        parsed_in["attachments"][0]["spoiler"].as_bool(),
-        Some(false)
-    );
+    assert_eq!(foreign["attachments"][0]["filename"].as_str(), Some("photo.png"));
+    assert_eq!(foreign["attachments"][0]["spoiler"].as_bool(), Some(false));
+
+    // Own message: the edit box is filled from the stored text, so the text stays as typed.
+    let own = parse(crate::plugin_bus::dispatch_incoming_json(own_raw));
+    assert_eq!(own["content"].as_str(), Some("||my secret||"));
+    assert_eq!(own["attachments"][0]["spoiler"].as_bool(), Some(false));
 }
 
 #[test]
@@ -124,7 +125,7 @@ fn sound_volume_voice_join_open_url_and_experiments_work_lazily_and_hot_reload()
 
     // Disabled baseline: zero rewriting, stock 200% clamp, single-click voice join allowed.
     assert_eq!(
-        crate::plugin_bus::process_sound_play("call_ringing", 1.0),
+        crate::plugin_bus::process_sound_play("call_ringing", 1.0, None),
         (None, 1.0)
     );
     assert_eq!(crate::plugin_bus::apply_volume_booster(200.0), 200.0);
@@ -171,7 +172,7 @@ fn sound_volume_voice_join_open_url_and_experiments_work_lazily_and_hot_reload()
     assert!(has_active_cap(HookCaps::EXPERIMENTS));
 
     // SecretRingToneEnabler + NotificationVolume compose cleanly.
-    let (name, vol) = crate::plugin_bus::process_sound_play("call_ringing", 1.0);
+    let (name, vol) = crate::plugin_bus::process_sound_play("call_ringing", 1.0, None);
     assert_eq!(name, Some("call_ringing_beat"));
     assert!((vol - 0.5).abs() < 1e-4);
 
@@ -181,7 +182,7 @@ fn sound_volume_voice_join_open_url_and_experiments_work_lazily_and_hot_reload()
         std::collections::BTreeMap::from([("onlySnow".to_owned(), serde_json::json!(true))]),
     );
     apply_config(&cfg);
-    let (snow_name, _) = crate::plugin_bus::process_sound_play("call_ringing", 1.0);
+    let (snow_name, _) = crate::plugin_bus::process_sound_play("call_ringing", 1.0, None);
     assert_eq!(snow_name, Some("call_ringing_snow_halation"));
 
     // VolumeBooster 3x keeps <=100% linear and maps 200% -> 600%.
@@ -275,7 +276,7 @@ fn gateway_dispatch_powers_presence_voice_member_count_and_server_indicators() {
         }]
     });
     dispatch_gateway_event("READY", &ready);
-    assert_eq!(crate::plugins::api::current_user_id().as_deref(), Some("42"));
+    assert_eq!(crate::plugins::api::current_user_id(), Some(42));
     assert_eq!(
         crate::plugins::ui_rendering_b::live_server_list_counts(),
         (1, 1)

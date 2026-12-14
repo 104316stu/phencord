@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use phencord_common::PhencordConfig;
 
-use crate::plugins::api::{NativePlugin, PluginContext};
+use crate::plugins::api::{HookCaps, NativePlugin, PluginContext};
 
 use super::{map_url_to_native_app_uri, plugins};
 
@@ -65,22 +65,49 @@ fn clear_urls_strips_trackers_and_respects_code_blocks() {
     assert!(p.on_edit_message(&mut edited, &ctx));
     assert_eq!(edited, "Visit https://example.org/post?id=7");
 
-    // Incoming message + embed URL
+    // Incoming messages are shown as their authors sent them.
     let mut incoming = serde_json::json!({
         "content": "Link: https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=track123",
-        "embeds": [{
-            "url": "https://example.com/item?id=5&utm_campaign=spring&igsh=abc"
-        }]
+        "embeds": [{ "url": "https://example.com/item?id=5&utm_campaign=spring&igsh=abc" }]
     });
-    assert!(p.on_incoming_message(&mut incoming, &ctx));
-    assert_eq!(
-        incoming["content"].as_str().unwrap(),
-        "Link: https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"
-    );
-    assert_eq!(
-        incoming["embeds"][0]["url"].as_str().unwrap(),
-        "https://example.com/item?id=5"
-    );
+    let before = incoming.clone();
+    assert!(!p.on_incoming_message(&mut incoming, &ctx));
+    assert_eq!(incoming, before);
+}
+
+#[test]
+fn clear_urls_keeps_parameters_that_carry_meaning() {
+    let list = plugins();
+    let p = find_plugin(&list, "clearURLs");
+    let cfg = PhencordConfig::default();
+    let ctx = PluginContext::new(p.spec(), &cfg);
+    let cases = [
+        // Spotify's pt is a collaborative playlist invite; si is tracking on Spotify and YouTube.
+        (
+            "https://open.spotify.com/playlist/37i9dQ?si=AAAA&pt=invite",
+            "https://open.spotify.com/playlist/37i9dQ?pt=invite",
+        ),
+        ("https://youtu.be/dQw4w9WgXcQ?si=AAAA&t=42", "https://youtu.be/dQw4w9WgXcQ?t=42"),
+        // Elsewhere si can be part of a signed address, Amazon's psc and smid pick the offer.
+        (
+            "https://acme.blob.core.windows.net/c/a.pdf?sv=2022&si=policy&sig=abc",
+            "https://acme.blob.core.windows.net/c/a.pdf?sv=2022&si=policy&sig=abc",
+        ),
+        (
+            "https://www.amazon.com/dp/B0X?psc=1&smid=A1B2&tag=aff-20",
+            "https://www.amazon.com/dp/B0X?psc=1&smid=A1B2",
+        ),
+        ("https://www.ozon.ru/product/x-1/?asb=A&asb2=B&avtc=1&avte=2&avts=3", "https://www.ozon.ru/product/x-1/"),
+        ("https://market.yandex.ru/product/1?clid=55&sku=2", "https://market.yandex.ru/product/1?sku=2"),
+        ("https://www.twitch.tv/lab?tt_content=x&tt_medium=y", "https://www.twitch.tv/lab"),
+        ("https://www.tiktok.com/@lab/video/1?web_id=9&lang=en", "https://www.tiktok.com/@lab/video/1?lang=en"),
+        ("https://www.google.com/search?q=lab&gs_lp=x&sca_upv=1", "https://www.google.com/search?q=lab"),
+    ];
+    for (sent, want) in cases {
+        let mut msg = serde_json::json!({ "content": format!("see {sent} ok") });
+        p.on_outgoing_message(&mut msg, &ctx);
+        assert_eq!(msg["content"], format!("see {want} ok"), "{sent}");
+    }
 }
 
 #[test]
@@ -88,54 +115,83 @@ fn fix_images_quality_honors_original_images_in_chat() {
     let list = plugins();
     let p = find_plugin(&list, "fixImagesQuality");
 
-    // Default (originalImagesInChat = false): strips width/height, applies webp + lossless
+    // Only the address Discord loads the picture from changes; the file link people open
+    // or copy, the embed link and the message text stay as sent.
     let cfg_default = PhencordConfig::default();
     let ctx_default = PluginContext::new(p.spec(), &cfg_default);
+    let file = "https://cdn.discordapp.com/attachments/1/2/pic.png?ex=aa&is=bb&hm=cc";
+    let text = "see https://media.discordapp.net/attachments/1/2/pic.png?ex=aa&is=bb&hm=cc&width=300&height=200";
     let mut msg = serde_json::json!({
-        "content": "",
+        "content": text,
         "attachments": [{
             "content_type": "image/png",
-            "url": "https://cdn.discordapp.com/attachments/1/2/pic.png?ex=aa&is=bb&hm=cc&width=400&height=300",
+            "url": file,
             "proxy_url": "https://media.discordapp.net/attachments/1/2/pic.png?ex=aa&is=bb&hm=cc&width=400&height=300"
         }],
         "embeds": [{
+            "url": "https://example.com/post",
             "image": {
-                "url": "https://media.discordapp.net/attachments/1/2/hero.jpg?width=640&height=360"
+                "url": "https://example.com/hero.jpg",
+                "proxy_url": "https://media.discordapp.net/attachments/1/2/hero.jpg?width=640&height=360"
             }
         }]
     });
     assert!(p.on_incoming_message(&mut msg, &ctx_default));
-    assert_eq!(
-        msg["attachments"][0]["url"].as_str().unwrap(),
-        "https://cdn.discordapp.com/attachments/1/2/pic.png?ex=aa&is=bb&hm=cc&quality=lossless"
-    );
+    assert_eq!(msg["content"], text);
+    assert_eq!(msg["attachments"][0]["url"], file);
+    assert_eq!(msg["embeds"][0]["url"], "https://example.com/post");
+    assert_eq!(msg["embeds"][0]["image"]["url"], "https://example.com/hero.jpg");
     assert_eq!(
         msg["attachments"][0]["proxy_url"].as_str().unwrap(),
         "https://media.discordapp.net/attachments/1/2/pic.png?ex=aa&is=bb&hm=cc&format=webp&quality=lossless"
     );
     assert_eq!(
-        msg["embeds"][0]["image"]["url"].as_str().unwrap(),
+        msg["embeds"][0]["image"]["proxy_url"].as_str().unwrap(),
         "https://media.discordapp.net/attachments/1/2/hero.jpg?format=webp&quality=lossless"
     );
     // Idempotent on second pass
     assert!(!p.on_incoming_message(&mut msg, &ctx_default));
 
-    // originalImagesInChat = true: upgrades media -> cdn and strips width/height/format/quality
+    // Default mode loads the original of still images up to 2000x1200 pixels, which is
+    // Vencord's full resolution; bigger pictures and GIFs keep Discord's preview.
+    let preview = |name: &str| {
+        format!("https://media.discordapp.net/attachments/1/2/{name}?ex=aa&is=bb&hm=cc&width=400&height=300")
+    };
+    let mut sized = serde_json::json!({
+        "attachments": [
+            { "content_type": "image/jpeg", "width": 1600, "height": 900, "proxy_url": preview("a.jpg") },
+            { "content_type": "image/jpeg", "width": 4000, "height": 3000, "proxy_url": preview("b.jpg") },
+            { "content_type": "image/gif", "width": 400, "height": 300, "proxy_url": preview("c.gif") }
+        ],
+        "embeds": [{ "image": { "width": 2000, "height": 1200, "proxy_url": preview("d.png") } }]
+    });
+    assert!(p.on_incoming_message(&mut sized, &ctx_default));
+    let cdn = |name: &str| format!("https://cdn.discordapp.com/attachments/1/2/{name}?ex=aa&is=bb&hm=cc");
+    let kept = |rest: &str| format!("https://media.discordapp.net/attachments/1/2/{rest}");
+    assert_eq!(sized["attachments"][0]["proxy_url"], cdn("a.jpg"));
+    assert_eq!(
+        sized["attachments"][1]["proxy_url"],
+        kept("b.jpg?ex=aa&is=bb&hm=cc&format=webp&quality=lossless")
+    );
+    assert_eq!(
+        sized["attachments"][2]["proxy_url"],
+        kept("c.gif?ex=aa&is=bb&hm=cc&quality=lossless")
+    );
+    assert_eq!(sized["embeds"][0]["image"]["proxy_url"], cdn("d.png"));
+
+    // originalImagesInChat = true: loads the original file from cdn, text still untouched
     let mut cfg_orig = PhencordConfig::default();
     cfg_orig.set_plugin_setting("fixImagesQuality", "originalImagesInChat", serde_json::json!(true));
     let ctx_orig = PluginContext::new(p.spec(), &cfg_orig);
     let mut msg2 = serde_json::json!({
-        "content": "https://media.discordapp.net/attachments/1/2/pic.png?ex=aa&is=bb&hm=cc&format=webp&quality=lossless&width=300&height=200",
+        "content": text,
         "attachments": [{
             "content_type": "image/png",
             "proxy_url": "https://media.discordapp.net/attachments/1/2/pic.png?ex=aa&is=bb&hm=cc&format=webp&width=300&height=200"
         }]
     });
     assert!(p.on_incoming_message(&mut msg2, &ctx_orig));
-    assert_eq!(
-        msg2["content"].as_str().unwrap(),
-        "https://cdn.discordapp.com/attachments/1/2/pic.png?ex=aa&is=bb&hm=cc"
-    );
+    assert_eq!(msg2["content"], text);
     assert_eq!(
         msg2["attachments"][0]["proxy_url"].as_str().unwrap(),
         "https://cdn.discordapp.com/attachments/1/2/pic.png?ex=aa&is=bb&hm=cc"
@@ -143,59 +199,29 @@ fn fix_images_quality_honors_original_images_in_chat() {
 }
 
 #[test]
-fn better_youtube_embeds_rewrites_to_nocookie_and_cleans_urls() {
+fn better_youtube_embeds_leaves_links_and_embeds_as_sent() {
     let list = plugins();
     let p = find_plugin(&list, "betterYoutubeEmbeds.desktop");
     let cfg = PhencordConfig::default();
     let ctx = PluginContext::new(p.spec(), &cfg);
-
     let mut incoming = serde_json::json!({
-        "content": "Watch https://youtu.be/dQw4w9WgXcQ?si=track&t=1m30s and https://www.youtube.com/shorts/abcDEF12345?feature=share",
+        "content": "Watch https://youtu.be/dQw4w9WgXcQ?si=track&t=1m30s&pp=ygU",
         "embeds": [{
             "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=track&t=90",
-            "video": {
-                "url": "https://www.youtube.com/embed/dQw4w9WgXcQ?si=track&start=90"
-            }
+            "video": { "url": "https://www.youtube.com/embed/dQw4w9WgXcQ?si=track&start=90" }
         }]
     });
-    assert!(p.on_incoming_message(&mut incoming, &ctx));
-    assert_eq!(
-        incoming["content"].as_str().unwrap(),
-        "Watch https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=90 and https://www.youtube.com/watch?v=abcDEF12345"
-    );
-    assert_eq!(
-        incoming["embeds"][0]["url"].as_str().unwrap(),
-        "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?start=90"
-    );
-    assert_eq!(
-        incoming["embeds"][0]["video"]["url"].as_str().unwrap(),
-        "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?start=90"
-    );
-
-    // disableYoutubeEmbeds suppresses embeds and wraps links
-    let mut cfg_disable = PhencordConfig::default();
-    cfg_disable.set_plugin_setting(
-        "betterYoutubeEmbeds.desktop",
-        "disableYoutubeEmbeds",
-        serde_json::json!(true),
-    );
-    let ctx_disable = PluginContext::new(p.spec(), &cfg_disable);
-    let mut msg_disable = serde_json::json!({
-        "content": "Check https://youtu.be/dQw4w9WgXcQ",
-        "embeds": [{ "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ" }]
-    });
-    assert!(p.on_incoming_message(&mut msg_disable, &ctx_disable));
-    assert_eq!(
-        msg_disable["content"].as_str().unwrap(),
-        "Check <https://youtu.be/dQw4w9WgXcQ>"
-    );
-    assert!(msg_disable["embeds"].as_array().unwrap().is_empty());
+    let before = incoming.clone();
+    assert!(!p.on_incoming_message(&mut incoming, &ctx));
+    assert_eq!(incoming, before);
+    assert_eq!(p.spec().capabilities.0, 0, "no hooks until the player can be reached");
 }
 
 #[test]
-fn replace_google_search_rewrites_builtin_and_custom_engines() {
+fn replace_google_search_rewrites_links_when_opened_and_leaves_messages_alone() {
     let list = plugins();
     let p = find_plugin(&list, "replaceGoogleSearch");
+    let link = "https://www.google.com/search?q=rust+lang&hl=en";
 
     let mut cfg = PhencordConfig::default();
     cfg.set_plugin_setting(
@@ -204,14 +230,22 @@ fn replace_google_search_rewrites_builtin_and_custom_engines() {
         serde_json::json!("DuckDuckGo"),
     );
     let ctx = PluginContext::new(p.spec(), &cfg);
-    let mut msg = serde_json::json!({
-        "content": "Look up https://www.google.com/search?q=rust+lang&hl=en"
-    });
-    assert!(p.on_outgoing_message(&mut msg, &ctx));
+    assert_eq!(p.spec().capabilities, HookCaps::OPEN_URL);
+    p.on_enable(&ctx);
     assert_eq!(
-        msg["content"].as_str().unwrap(),
-        "Look up https://duckduckgo.com/?q=rust%20lang"
+        super::rewrite_external_url_if_active(link).as_deref(),
+        Some("https://duckduckgo.com/?q=rust%20lang")
     );
+    assert_eq!(
+        super::rewrite_external_url_if_active("https://example.com/search?q=rust"),
+        None
+    );
+
+    // The message keeps the link the author wrote.
+    let mut msg = serde_json::json!({ "content": format!("Look up {link}") });
+    assert!(!p.on_outgoing_message(&mut msg, &ctx));
+    assert!(!p.on_incoming_message(&mut msg, &ctx));
+    assert_eq!(msg["content"].as_str().unwrap(), format!("Look up {link}"));
 
     // Custom search engine
     let mut cfg_custom = PhencordConfig::default();
@@ -222,18 +256,17 @@ fn replace_google_search_rewrites_builtin_and_custom_engines() {
     );
     cfg_custom.set_plugin_setting(
         "replaceGoogleSearch",
-        "customEngineName",
-        serde_json::json!("SearX"),
-    );
-    cfg_custom.set_plugin_setting(
-        "replaceGoogleSearch",
         "customEngineURL",
         serde_json::json!("https://searx.example/search?q={query}&lang=en"),
     );
-    let ctx_custom = PluginContext::new(p.spec(), &cfg_custom);
-    let mut edited = "https://google.com/search?q=phencord".to_owned();
-    assert!(p.on_edit_message(&mut edited, &ctx_custom));
-    assert_eq!(edited, "https://searx.example/search?q=phencord&lang=en");
+    p.on_settings_changed(&PluginContext::new(p.spec(), &cfg_custom));
+    assert_eq!(
+        super::rewrite_external_url_if_active("https://google.com/search?q=phencord").as_deref(),
+        Some("https://searx.example/search?q=phencord&lang=en")
+    );
+
+    p.on_disable(&ctx);
+    assert_eq!(super::rewrite_external_url_if_active(link), None);
 }
 
 #[test]
@@ -304,36 +337,22 @@ fn open_in_app_maps_enabled_apps_and_respects_toggles() {
 }
 
 #[test]
-fn fix_spotify_embeds_normalizes_urls_and_sets_volume() {
+fn fix_spotify_embeds_leaves_links_and_embeds_as_sent() {
     let list = plugins();
     let p = find_plugin(&list, "fixSpotifyEmbeds.desktop");
-
     let mut cfg = PhencordConfig::default();
     cfg.set_plugin_setting("fixSpotifyEmbeds.desktop", "volume", serde_json::json!(15.0));
     let ctx = PluginContext::new(p.spec(), &cfg);
-
     let mut msg = serde_json::json!({
-        "content": "Listen: https://open.spotify.com/intl-de/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc123",
+        "content": "Listen: https://open.spotify.com/intl-de/track/4cOdK2wGLETKBW3PvgPWqT?si=abc&t=90",
         "embeds": [{
             "url": "https://open.spotify.com/intl-de/track/4cOdK2wGLETKBW3PvgPWqT?si=abc",
-            "video": {
-                "url": "https://open.spotify.com/embed/track/4cOdK2wGLETKBW3PvgPWqT?utm_source=discord"
-            }
+            "video": { "url": "https://open.spotify.com/embed/track/4cOdK2wGLETKBW3PvgPWqT" }
         }]
     });
-    assert!(p.on_incoming_message(&mut msg, &ctx));
-    assert_eq!(
-        msg["content"].as_str().unwrap(),
-        "Listen: https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"
-    );
-    assert_eq!(
-        msg["embeds"][0]["url"].as_str().unwrap(),
-        "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"
-    );
-    assert_eq!(
-        msg["embeds"][0]["video"]["url"].as_str().unwrap(),
-        "https://open.spotify.com/embed/track/4cOdK2wGLETKBW3PvgPWqT?phencord_volume=15"
-    );
-    let css = p.dynamic_css(&ctx).unwrap();
-    assert!(css.contains("--phencord-spotify-embed-volume: 0.15;"));
+    let before = msg.clone();
+    assert!(!p.on_incoming_message(&mut msg, &ctx));
+    assert_eq!(msg, before);
+    assert_eq!(p.spec().capabilities.0, 0, "no hooks until the embed player can be reached");
+    assert!(p.dynamic_css(&ctx).is_none());
 }

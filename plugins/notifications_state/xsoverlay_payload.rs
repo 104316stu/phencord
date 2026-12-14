@@ -65,13 +65,7 @@ static XSOVERLAY_SETTINGS: &[SettingDef] = &[
         kind: SettingKind::Bool { default: true },
         requires_restart: false,
     },
-    SettingDef {
-        key: "callNotifications",
-        label: "Call Notifications",
-        description: "Allow call notifications",
-        kind: SettingKind::Bool { default: true },
-        requires_restart: false,
-    },
+    // Vencord's `callNotifications` is not offered: incoming calls are not sent to XSOverlay.
     SettingDef {
         key: "pingColor",
         label: "Ping Color",

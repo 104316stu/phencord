@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::commands::{MAX_CUSTOM_CMD_OUTPUT_BYTES, expand_custom_command};
 use super::*;
-use crate::plugins::api::{NativePlugin, PluginContext};
+use crate::plugins::api::{NativePlugin, PluginContext, SettingKind};
 
 fn find_plugin(id: &str) -> Box<dyn NativePlugin> {
     plugins()
@@ -39,73 +39,107 @@ fn batch_count_unique_ids_and_metadata() {
 }
 
 #[test]
-fn no_reply_mention_default_user_list_and_inverse_shift() {
+fn no_reply_mention_keeps_text_mentions_and_uses_the_lists() {
     let plugin = find_plugin("noReplyMention");
+    let all = json!(["users", "roles", "everyone"]);
+    // The bodies Discord sends: ping ON has no `allowed_mentions`, ping OFF has this one.
+    let off = json!({ "parse": ["users", "roles", "everyone"], "replied_user": false });
+    let reply_on = |mid: &str| {
+        json!({ "content": "hi <@77>", "message_reference":
+            { "channel_id": "1", "guild_id": "9", "message_id": mid } })
+    };
 
-    // Non-reply message is untouched.
+    // Incoming messages feed authors and member roles (guild messages carry `member`).
     let cfg = PhencordConfig::default();
     let ctx = PluginContext::new(plugin.spec(), &cfg);
+    let mut from_42 = json!({ "id": "8800000000000000002", "channel_id": "1", "guild_id": "9",
+        "author": { "id": "42" }, "member": { "roles": ["500"] },
+        "mentions": [{ "id": "77", "member": { "roles": ["600"] } }] });
+    let mut from_88 = json!({ "id": "8800000000000000003", "channel_id": "1",
+        "author": { "id": "88" } });
+    assert!(!plugin.on_incoming_message(&mut from_42, &ctx));
+    assert!(!plugin.on_incoming_message(&mut from_88, &ctx));
+
     let mut normal = json!({ "content": "hi" });
     assert!(!plugin.on_outgoing_message(&mut normal, &ctx));
     assert!(normal.get("allowed_mentions").is_none());
 
-    // Default reply suppresses ping (`replied_user = false`).
-    let mut reply = json!({
-        "content": "hello",
-        "message_reference": { "channel_id": "1", "message_id": "2", "author_id": "999" }
-    });
+    // Default: the author is not pinged, mentions in the text still are (`parse` kept).
+    let mut reply = reply_on("8800000000000000002");
     assert!(plugin.on_outgoing_message(&mut reply, &ctx));
-    assert_eq!(reply["allowed_mentions"]["replied_user"], json!(false));
+    assert_eq!(reply["allowed_mentions"], off);
+    assert_eq!(reply["allowed_mentions"]["parse"], all);
+    let mut reply_off = reply_on("8800000000000000002");
+    reply_off["allowed_mentions"] = off.clone();
+    assert!(!plugin.on_outgoing_message(&mut reply_off, &ctx));
+    assert_eq!(reply_off["allowed_mentions"], off);
 
-    // Listed user is pinged when `shouldPingListed == "true"` ("Only ping listed").
-    let mut cfg_listed = PhencordConfig::default();
-    cfg_listed.set_plugin_setting("noReplyMention", "userList", json!("42, 77"));
-    cfg_listed.set_plugin_setting("noReplyMention", "shouldPingListed", json!("true"));
-    let ctx_listed = PluginContext::new(plugin.spec(), &cfg_listed);
-    let mut reply_listed = json!({
-        "content": "ping me",
-        "message_reference": { "message_id": "2", "author_id": "42" }
-    });
-    assert!(plugin.on_outgoing_message(&mut reply_listed, &ctx_listed));
-    assert_eq!(
-        reply_listed["allowed_mentions"]["replied_user"],
-        json!(true)
-    );
+    // "Only ping the listed": a listed author or author role keeps Discord's ping.
+    for (key, list) in [("userList", "42, 1234"), ("roleList", "500")] {
+        let mut cfg = PhencordConfig::default();
+        cfg.set_plugin_setting("noReplyMention", key, json!(list));
+        cfg.set_plugin_setting("noReplyMention", "shouldPingListed", json!("true"));
+        let ctx = PluginContext::new(plugin.spec(), &cfg);
+        let mut listed = reply_on("8800000000000000002");
+        assert!(!plugin.on_outgoing_message(&mut listed, &ctx), "{key}");
+        assert!(listed.get("allowed_mentions").is_none(), "{key}");
+        let mut other = reply_on("8800000000000000003");
+        assert!(plugin.on_outgoing_message(&mut other, &ctx), "{key}");
+        assert_eq!(other["allowed_mentions"], off, "{key}");
+    }
+    // A role of someone mentioned in that message is not the author's role.
+    let mut cfg_role = PhencordConfig::default();
+    cfg_role.set_plugin_setting("noReplyMention", "roleList", json!("600"));
+    let ctx_role = PluginContext::new(plugin.spec(), &cfg_role);
+    let mut not_author_role = reply_on("8800000000000000002");
+    assert!(plugin.on_outgoing_message(&mut not_author_role, &ctx_role));
 
-    // `shouldPingListed == "false"` ("Do not ping listed") suppresses listed and pings others.
+    // "Do not ping the listed": the listed author is silenced, everybody else is pinged.
     let mut cfg_exempt = PhencordConfig::default();
     cfg_exempt.set_plugin_setting("noReplyMention", "userList", json!("42"));
     cfg_exempt.set_plugin_setting("noReplyMention", "shouldPingListed", json!("false"));
     let ctx_exempt = PluginContext::new(plugin.spec(), &cfg_exempt);
+    let mut to_42 = reply_on("8800000000000000002");
+    assert!(plugin.on_outgoing_message(&mut to_42, &ctx_exempt));
+    assert_eq!(to_42["allowed_mentions"], off);
+    for mid in ["8800000000000000003", "8800000000000000009"] {
+        let mut to_other = reply_on(mid);
+        assert!(!plugin.on_outgoing_message(&mut to_other, &ctx_exempt), "{mid}");
+        assert!(to_other.get("allowed_mentions").is_none(), "{mid}");
+    }
 
-    let mut reply_to_42 = json!({
-        "content": "quiet",
-        "message_reference": { "message_id": "2", "author_id": "42" }
-    });
-    assert!(plugin.on_outgoing_message(&mut reply_to_42, &ctx_exempt));
-    assert_eq!(reply_to_42["allowed_mentions"]["replied_user"], json!(false));
-
-    let mut reply_to_other = json!({
-        "content": "loud",
-        "message_reference": { "message_id": "2", "author_id": "88" }
-    });
-    assert!(plugin.on_outgoing_message(&mut reply_to_other, &ctx_exempt));
-    assert_eq!(
-        reply_to_other["allowed_mentions"]["replied_user"],
-        json!(true)
-    );
-
-    // `inverseShiftReply == true`: Discord Shift+Reply (`replied_user: false`) flips to `true`.
+    // OFF in the reply bar never pings, not even someone the lists would ping, and the old
+    // "Inverse Shift Reply" switch, which only a reply bar hook could honour, is gone.
+    let mut off_listed = reply_on("8800000000000000003");
+    off_listed["allowed_mentions"] = off.clone();
+    assert!(!plugin.on_outgoing_message(&mut off_listed, &ctx_exempt));
+    assert_eq!(off_listed["allowed_mentions"], off);
     let mut cfg_inv = PhencordConfig::default();
     cfg_inv.set_plugin_setting("noReplyMention", "inverseShiftReply", json!(true));
     let ctx_inv = PluginContext::new(plugin.spec(), &cfg_inv);
-    let mut shift_reply = json!({
-        "content": "shift ping",
-        "message_reference": { "message_id": "2", "author_id": "999" },
-        "allowed_mentions": { "replied_user": false }
-    });
-    assert!(plugin.on_outgoing_message(&mut shift_reply, &ctx_inv));
-    assert_eq!(shift_reply["allowed_mentions"]["replied_user"], json!(true));
+    let mut shift_reply = reply_on("8800000000000000002");
+    shift_reply["allowed_mentions"] = off.clone();
+    assert!(!plugin.on_outgoing_message(&mut shift_reply, &ctx_inv));
+    assert_eq!(shift_reply["allowed_mentions"], off);
+    assert!(plugin.spec().settings.iter().all(|s| s.key != "inverseShiftReply"));
+
+    // Turning the plugin off forgets what it saw.
+    plugin.on_disable(&ctx_exempt);
+    let mut forgotten = reply_on("8800000000000000002");
+    assert!(!plugin.on_outgoing_message(&mut forgotten, &ctx_exempt));
+}
+
+#[test]
+fn friend_invites_never_posts_a_made_up_invite() {
+    let plugin = find_plugin("friendInvites");
+    assert_eq!(plugin.spec().capabilities.0, 0, "no hooks until invites can really be made");
+    let cfg = PhencordConfig::default();
+    let ctx = PluginContext::new(plugin.spec(), &cfg);
+    for typed in ["/create friend invite", "/create friend invite minecraft", "/revoke friend invites"] {
+        let mut msg = json!({ "content": typed });
+        assert!(!plugin.on_outgoing_message(&mut msg, &ctx), "{typed}");
+        assert_eq!(msg["content"], typed);
+    }
 }
 
 #[test]
@@ -390,6 +424,31 @@ fn emoji_markdown_no_server_emojis_and_helpers() {
     assert!(sp.on_outgoing_message(&mut smsg, &PluginContext::new(sp.spec(), &cfg_sp)));
     assert_eq!(smsg["content"], json!("hi"));
     assert_eq!(smsg["sticker_ids"], json!(["749054660769218631"]));
+}
+
+#[test]
+fn custom_commands_accept_what_people_type_into_the_fields() {
+    let plugin = find_plugin("customCommands");
+    let tags_default = plugin.spec().settings.iter().find(|d| d.key == "tagsList").unwrap();
+    assert!(matches!(tags_default.kind, SettingKind::String { default: "", .. }));
+    let send = |tags: &str, quick: &str, text: &str| {
+        let mut cfg = PhencordConfig::default();
+        cfg.set_plugin_setting("customCommands", "tagsList", json!(tags));
+        cfg.set_plugin_setting("customCommands", "tagComponent", json!(quick));
+        let mut msg = json!({ "content": text });
+        plugin.on_outgoing_message(&mut msg, &PluginContext::new(plugin.spec(), &cfg));
+        msg["content"].as_str().unwrap().to_owned()
+    };
+    // Typed after the old `{}` default, Cyrillic names in any case.
+    assert_eq!(send("{}привет=Здравствуйте", "", "/привет"), "Здравствуйте");
+    assert_eq!(send("{} Привет=Здравствуйте", "", "/ПРИВЕТ"), "Здравствуйте");
+    // `name: answer` as well as `name=answer`; the first separator wins.
+    assert_eq!(send("", "hi: Hello there", "/hi"), "Hello there");
+    assert_eq!(send("time: 12:30 sharp", "", "/time"), "12:30 sharp");
+    assert_eq!(send("eq=a=b: c", "", "/eq"), "a=b: c");
+    // A missing argument leaves nothing behind.
+    assert_eq!(send("duel={0} vs {1}", "", "/duel Bob"), "Bob vs ");
+    assert_eq!(send("", "", "/unknown"), "/unknown");
 }
 
 #[test]

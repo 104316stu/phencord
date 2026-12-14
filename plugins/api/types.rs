@@ -1,22 +1,66 @@
 //! Plugin specifications, hook capabilities, settings schema types, and user ID state.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Account the plugins follow outside a gateway dispatch: the first account whose `READY` arrived.
 static CURRENT_USER_ID: AtomicU64 = AtomicU64::new(0);
 
-/// Records the logged-in Discord user's snowflake ID (populated lazily from Gateway `READY`).
-pub fn set_current_user_id(id: &str) {
-    if let Ok(parsed) = id.trim().parse::<u64>() {
-        if parsed != 0 {
-            CURRENT_USER_ID.store(parsed, Ordering::Release);
-        }
+thread_local! {
+    /// Account of the gateway connection whose event is being dispatched on this thread.
+    static DISPATCH_USER_ID: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Records the signed-in account (`0` is ignored).
+#[cfg(test)]
+pub fn set_current_user_id(id: u64) {
+    if id != 0 {
+        CURRENT_USER_ID.store(id, Ordering::Release);
     }
 }
 
-/// Returns the logged-in Discord user's snowflake ID if known from Gateway `READY`.
-pub fn current_user_id() -> Option<String> {
-    let raw = CURRENT_USER_ID.load(Ordering::Acquire);
-    (raw != 0).then(|| raw.to_string())
+/// Records the account of the first `READY` unless an account is already known.
+pub fn set_current_user_id_if_unknown(id: u64) {
+    if id != 0 {
+        let _ = CURRENT_USER_ID.compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
+/// Returns the signed-in Discord user's snowflake ID: during a gateway dispatch the account of
+/// that connection, otherwise the account of the first `READY`. `None` until a `READY` was seen.
+pub fn current_user_id() -> Option<u64> {
+    let dispatching = DISPATCH_USER_ID.with(Cell::get);
+    let raw = if dispatching != 0 {
+        dispatching
+    } else {
+        CURRENT_USER_ID.load(Ordering::Acquire)
+    };
+    (raw != 0).then_some(raw)
+}
+
+/// Runs `f` with `current_user_id()` answering `account` on this thread (`0` = no override).
+pub fn with_dispatch_user_id<R>(account: u64, f: impl FnOnce() -> R) -> R {
+    struct Restore(u64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DISPATCH_USER_ID.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(DISPATCH_USER_ID.with(|c| c.replace(account)));
+    f()
+}
+
+/// Whether `id` is one of the accounts signed in on this client (the `READY` user of any gateway
+/// connection). With two accounts signed in, what either of them wrote is own.
+pub fn is_own_account(id: u64) -> bool {
+    crate::plugins::signed_in_accounts().contains(&id)
+}
+
+/// Whether a message by `author` comes from another user: only once a `READY` named the signed-in
+/// accounts, and only when `author` is none of them.
+pub fn is_foreign_user(author: u64) -> bool {
+    let own = crate::plugins::signed_in_accounts();
+    !own.is_empty() && !own.contains(&author)
 }
 
 #[cfg(test)]
@@ -80,6 +124,10 @@ impl HookCaps {
     pub const LOADING_QUOTES: Self = Self(1 << 20);
     /// Disable image attachment mosaic grid packing (`NoMosaic`).
     pub const NO_MOSAIC: Self = Self(1 << 21);
+    /// Learn which channel and message an in-app message sound belongs to (`OnePingPerDM`).
+    pub const MESSAGE_ALERT: Self = Self(1 << 23);
+    /// Switch Discord's streamer mode from the UI thread (`StreamerModeOnStream`).
+    pub const STREAMER_MODE: Self = Self(1 << 24);
 
     #[inline]
     pub const fn union(self, other: Self) -> Self {
@@ -185,4 +233,48 @@ pub struct PluginSpec {
     pub capabilities: HookCaps,
     /// Auto-rendered native Discord settings modal controls.
     pub settings: &'static [SettingDef],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HookCaps;
+
+    #[test]
+    fn hook_caps_are_separate_bits_and_leave_bit_22_free() {
+        let caps = [
+            HookCaps::OUTGOING_MESSAGE,
+            HookCaps::EDIT_MESSAGE,
+            HookCaps::INCOMING_MESSAGE,
+            HookCaps::DYNAMIC_THEME,
+            HookCaps::NOTIFICATIONS,
+            HookCaps::LOCAL_STORE,
+            HookCaps::NITRO_CAPABILITIES,
+            HookCaps::TYPING,
+            HookCaps::SOUND,
+            HookCaps::VOICE_VOLUME,
+            HookCaps::CALL_IDLE,
+            HookCaps::GATEWAY,
+            HookCaps::SYSTEM_BADGE,
+            HookCaps::OPEN_URL,
+            HookCaps::VOICE_JOIN,
+            HookCaps::EXPERIMENTS,
+            HookCaps::PRESENCE,
+            HookCaps::RPC_IPC,
+            HookCaps::EXPAND_ROLES,
+            HookCaps::TYPING_ANIMATION,
+            HookCaps::LOADING_QUOTES,
+            HookCaps::NO_MOSAIC,
+            HookCaps::MESSAGE_ALERT,
+            HookCaps::STREAMER_MODE,
+        ];
+        let mut seen = 0u32;
+        for cap in caps {
+            assert_eq!(cap.0.count_ones(), 1, "{cap:?}");
+            assert_eq!(seen & cap.0, 0, "{cap:?} shares a bit");
+            seen |= cap.0;
+        }
+        // Bit 22 is reserved for `HookCaps::UI` (the live UI tap): a second cap on it would switch on
+        // the other's hooks.
+        assert_eq!(seen & (1 << 22), 0);
+    }
 }
