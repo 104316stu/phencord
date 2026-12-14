@@ -4,18 +4,14 @@
 //! one RPC plugin (`CustomRPC` or `MusicRichPresence`) is enabled. Automatically clears the active
 //! Discord activity, closes the IPC connection, and exits the worker thread when disabled.
 //!
-//! Works across macOS/Linux (non-blocking Unix domain socket with `poll` deadlines and self-pipe
-//! cancellation) and Windows (overlapped Named Pipe with `WaitForMultipleObjects` + `CancelIoEx`).
+//! Compiled entirely under `#[forbid(unsafe_code)]`: Unix uses pure-safe `UnixStream` + `rustix`
+//! (`transport_unix`), while Windows delegates overlapped pipe FFI to `crate::win_pipe`.
 
-#[forbid(unsafe_code)]
 mod music;
-#[forbid(unsafe_code)]
 mod protocol;
+mod transport;
 #[cfg(unix)]
 mod transport_unix;
-#[cfg(windows)]
-mod transport_win;
-#[forbid(unsafe_code)]
 mod worker;
 
 #[cfg(test)]
@@ -23,7 +19,8 @@ mod tests;
 #[cfg(test)]
 mod tests_server;
 #[cfg(test)]
-#[forbid(unsafe_code)]
+mod tests_transport;
+#[cfg(test)]
 mod tests_worker;
 
 use std::sync::{Arc, LazyLock};

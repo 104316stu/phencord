@@ -2032,7 +2032,6 @@ dependencies = [
 name = "phencord-loader"
 version = "1.0.1"
 dependencies = [
- "libc",
  "log",
  "notify",
  "phencord-backdrop",
@@ -2042,9 +2041,11 @@ dependencies = [
  "phencord-sigscan",
  "phencord-themes",
  "phencord-updater",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "ureq",
+ "windows-sys 0.61.2",
  "winreg",
 ]
 

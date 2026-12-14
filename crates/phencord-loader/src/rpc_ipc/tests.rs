@@ -1,36 +1,15 @@
-//! Protocol and transport deadline unit tests for `rpc_ipc` (Unix sockets and Windows named pipes).
+//! Protocol encoding, frame-cap, and read/deadline unit tests for `rpc_ipc`.
 
 use std::io::{ErrorKind, Write};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-fn run_bounded<T: Send + 'static>(
-    limit: Duration,
-    label: &str,
-    f: impl FnOnce() -> T + Send + 'static,
-) -> T {
-    let (tx, rx) = mpsc::channel();
-    let handle = std::thread::spawn(move || {
-        let res = f();
-        let _ = tx.send(res);
-    });
-    match rx.recv_timeout(limit) {
-        Ok(res) => {
-            let _ = handle.join();
-            res
-        }
-        Err(_) => panic!("{label}: hung past {limit:?} test harness bound"),
-    }
-}
-
-use super::protocol::{
-    send_set_activity, CancelSignal, ConnectError, IpcConn, RpcEndpoint, RpcTimeouts, IPC_OP_FRAME,
-};
+use super::protocol::{send_set_activity, IpcConn, IPC_OP_FRAME, MAX_IPC_FRAME_BYTES};
 use super::tests_server::{
-    read_wire_frame, ready_frame, unique_ipc_path, write_wire_frame, ScriptedServer,
+    accepted_frame, read_wire_frame, ready_frame, run_bounded, write_wire_frame, ScriptedServer,
 };
+use super::transport::{CancelSignal, ConnectError, RpcEndpoint, RpcTimeouts};
 use super::{encode_ipc_frame, is_safe_music_api_url, reply_error, to_ipc_activity_payload};
 
 #[test]
@@ -115,11 +94,47 @@ fn music_api_url_guard_rejects_ssrf_and_non_https() {
         "https://[fe80::1]/api",
         "file:///etc/passwd",
     ] {
-        assert!(
-            !is_safe_music_api_url(bad),
-            "expected music API URL to be rejected: {bad:?}"
-        );
+        assert!(!is_safe_music_api_url(bad), "expected rejection: {bad:?}");
     }
+}
+
+#[test]
+fn oversized_frame_length_rejected_before_allocating() {
+    let over_one = (MAX_IPC_FRAME_BYTES as u32) + 1;
+    let srv = ScriptedServer::spawn(
+        "oversized",
+        vec![
+            Box::new(|s| {
+                let mut hdr = [0u8; 8];
+                hdr[..4].copy_from_slice(&IPC_OP_FRAME.to_le_bytes());
+                hdr[4..].copy_from_slice(&u32::MAX.to_le_bytes());
+                let _ = s.write_all(&hdr);
+                let _ = s.flush();
+                s.wait_until_client_closes();
+            }),
+            Box::new(move |s| {
+                let mut hdr = [0u8; 8];
+                hdr[..4].copy_from_slice(&IPC_OP_FRAME.to_le_bytes());
+                hdr[4..].copy_from_slice(&over_one.to_le_bytes());
+                let _ = s.write_all(&hdr);
+                let _ = s.flush();
+                s.wait_until_client_closes();
+            }),
+        ],
+    );
+    let ep = RpcEndpoint::Path(srv.path.clone());
+    for label in ["u32-max", "cap-plus-one"] {
+        let ep_c = ep.clone();
+        let err = run_bounded(Duration::from_secs(2), label, move || {
+            let cancel = CancelSignal::new();
+            let mut conn = IpcConn::connect_endpoint(&ep_c, Duration::from_secs(1), &cancel)
+                .expect("connect");
+            conn.read_frame(Duration::from_millis(500), &cancel)
+                .expect_err("oversized frame header must fail before allocating")
+        });
+        assert_eq!(err.kind(), ErrorKind::InvalidData, "{label}: {err:?}");
+    }
+    srv.join();
 }
 
 #[test]
@@ -135,7 +150,8 @@ fn silent_server_hits_read_deadline() {
     let timeouts = RpcTimeouts {
         connect: Duration::from_millis(500),
         handshake_read: Duration::from_millis(180),
-        frame_read: Duration::from_millis(180),
+        set_activity_read: Duration::from_millis(180),
+        ping_read: Duration::from_millis(180),
         write: Duration::from_millis(500),
         close: Duration::from_millis(200),
     };
@@ -145,17 +161,14 @@ fn silent_server_hits_read_deadline() {
         IpcConn::connect_and_handshake(&endpoint, "12345", &timeouts, &cancel)
     });
     let elapsed = t0.elapsed();
-
     match res {
-        Err(ConnectError::Transport(err)) => {
-            assert_eq!(err.kind(), ErrorKind::TimedOut, "expected TimedOut, got {err:?}");
-        }
+        Err(ConnectError::Transport(err)) => assert_eq!(err.kind(), ErrorKind::TimedOut),
         Ok(_) => panic!("silent server must not succeed"),
         Err(other) => panic!("expected Transport(TimedOut), got {other:?}"),
     }
     assert!(
         elapsed >= Duration::from_millis(120) && elapsed < Duration::from_millis(1500),
-        "silent read returned in unexpected time: {elapsed:?}"
+        "silent read elapsed {elapsed:?}"
     );
     srv.join();
 }
@@ -165,13 +178,11 @@ fn half_frame_and_trickle_server_hits_whole_frame_deadline() {
     let srv = ScriptedServer::spawn(
         "half",
         vec![
-            // Conn 1: 4 bytes of 8-byte header then silent.
             Box::new(|s| {
                 let _ = s.write_all(&1u32.to_le_bytes());
                 let _ = s.flush();
                 s.wait_until_client_closes();
             }),
-            // Conn 2: header declaring 32-byte body + 1 byte every 60 ms (exceeds 220 ms deadline).
             Box::new(|s| {
                 let mut partial = Vec::new();
                 partial.extend_from_slice(&IPC_OP_FRAME.to_le_bytes());
@@ -200,142 +211,59 @@ fn half_frame_and_trickle_server_hits_whole_frame_deadline() {
                 .expect_err("half frame must time out")
         });
         let elapsed = t0.elapsed();
-        assert_eq!(
-            err.kind(),
-            ErrorKind::TimedOut,
-            "{case}: expected TimedOut, got {err:?}"
-        );
+        assert_eq!(err.kind(), ErrorKind::TimedOut, "{case}: {err:?}");
         assert!(
             elapsed >= Duration::from_millis(150) && elapsed < Duration::from_millis(1500),
-            "{case}: unexpected elapsed {elapsed:?}"
+            "{case}: elapsed {elapsed:?}"
         );
     }
     srv.join();
 }
 
 #[test]
-fn handshake_uses_longer_deadline_than_normal_frame() {
+fn handshake_set_activity_and_ping_use_distinct_deadlines() {
     let srv = ScriptedServer::spawn(
-        "hs-vs-frame",
+        "three-deadlines",
         vec![Box::new(|s| {
             let _ = read_wire_frame(s);
-            std::thread::sleep(Duration::from_millis(240));
+            std::thread::sleep(Duration::from_millis(360));
             let _ = write_wire_frame(s, IPC_OP_FRAME, &ready_frame());
             let _ = read_wire_frame(s);
+            std::thread::sleep(Duration::from_millis(220));
+            let _ = write_wire_frame(s, IPC_OP_FRAME, &accepted_frame());
+            let _ = read_wire_frame(s); // ping -> never answered
             s.wait_until_client_closes();
         })],
     );
-    let endpoint = RpcEndpoint::Path(srv.path.clone());
+    let ep = RpcEndpoint::Path(srv.path.clone());
     let timeouts = RpcTimeouts {
         connect: Duration::from_secs(1),
-        handshake_read: Duration::from_millis(700),
-        frame_read: Duration::from_millis(120),
+        handshake_read: Duration::from_millis(900),
+        set_activity_read: Duration::from_millis(550),
+        ping_read: Duration::from_millis(110),
         write: Duration::from_secs(1),
         close: Duration::from_millis(200),
     };
-
-    let (err, elapsed) = run_bounded(Duration::from_secs(2), "hs-vs-frame", move || {
+    let (ping_err, ping_elapsed) = run_bounded(Duration::from_secs(3), "three-deadlines", move || {
         let cancel = CancelSignal::new();
-        let mut conn = IpcConn::connect_and_handshake(&endpoint, "999", &timeouts, &cancel)
-            .expect("throttled handshake within handshake_read must succeed");
+        let mut conn = IpcConn::connect_and_handshake(&ep, "999", &timeouts, &cancel)
+            .expect("slow handshake within handshake_read must succeed");
         let mut nonce = 0u64;
+        assert_eq!(
+            send_set_activity(&mut conn, Some(&json!({"name": "Test"})), &mut nonce, &timeouts, &cancel)
+                .expect("slow SET_ACTIVITY within set_activity_read must succeed"),
+            None
+        );
         let t0 = Instant::now();
-        let err = send_set_activity(
-            &mut conn,
-            Some(&json!({"name": "Test"})),
-            &mut nonce,
-            &timeouts,
-            &cancel,
-        )
-        .expect_err("stalled SET_ACTIVITY must hit frame_read deadline");
-        let elapsed = t0.elapsed();
-        drop(conn);
-        (err, elapsed)
+        let err = conn
+            .ping(&timeouts, &cancel)
+            .expect_err("stalled ping must hit tighter ping_read deadline");
+        (err, t0.elapsed())
     });
-    assert_eq!(err.kind(), ErrorKind::TimedOut);
+    assert_eq!(ping_err.kind(), ErrorKind::TimedOut);
     assert!(
-        elapsed >= Duration::from_millis(80) && elapsed < Duration::from_millis(600),
-        "frame_read elapsed {elapsed:?} (should not wait for handshake_read)"
+        ping_elapsed >= Duration::from_millis(70) && ping_elapsed < Duration::from_millis(450),
+        "ping_read elapsed {ping_elapsed:?} (should not wait for set_activity_read)"
     );
     srv.join();
-}
-
-#[test]
-fn connect_deadline_bounds_busy_endpoint() {
-    let cancel = CancelSignal::new();
-
-    #[cfg(windows)]
-    {
-        use super::tests_server::win_pipe_server::spawn_busy_single_instance_pipe;
-
-        let path1 = unique_ipc_path("busy-timeout");
-        let (srv1, holder1) =
-            spawn_busy_single_instance_pipe(path1.clone(), Duration::from_millis(2500), false);
-        let t0 = Instant::now();
-        let err = run_bounded(Duration::from_millis(1500), "busy-pipe-connect", move || {
-            let c = CancelSignal::new();
-            IpcConn::connect_endpoint(&RpcEndpoint::Path(path1), Duration::from_millis(200), &c)
-                .err()
-                .expect("busy pipe must time out")
-        });
-        let elapsed = t0.elapsed();
-        assert_eq!(err.kind(), ErrorKind::TimedOut, "expected TimedOut, got {err:?}");
-        assert!(
-            elapsed >= Duration::from_millis(140) && elapsed < Duration::from_millis(1000),
-            "connect deadline elapsed {elapsed:?}"
-        );
-        let _ = srv1.join();
-        let _ = holder1.join();
-
-        let path2 = unique_ipc_path("busy-recover");
-        let (srv2, holder2) =
-            spawn_busy_single_instance_pipe(path2.clone(), Duration::from_millis(120), true);
-        let conn = run_bounded(Duration::from_secs(2), "busy-pipe-recover", move || {
-            let c = CancelSignal::new();
-            IpcConn::connect_endpoint(&RpcEndpoint::Path(path2), Duration::from_millis(1000), &c)
-                .expect("pipe freeing before deadline must connect")
-        });
-        drop(conn);
-        let _ = srv2.join();
-        let _ = holder2.join();
-        let _ = cancel;
-    }
-
-    #[cfg(unix)]
-    {
-        let path = unique_ipc_path("expired-connect");
-        let err = IpcConn::connect_endpoint(&RpcEndpoint::Path(path), Duration::ZERO, &cancel)
-            .err()
-            .expect("zero connect deadline must time out");
-        assert_eq!(err.kind(), ErrorKind::TimedOut);
-
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsRawFd;
-            let path_full = unique_ipc_path("linux-backlog");
-            let _ = std::fs::remove_file(&path_full);
-            let listener = std::os::unix::net::UnixListener::bind(&path_full).expect("bind");
-            // SAFETY: Valid listening socket fd; tighten backlog to 1 to force `EAGAIN` on 3rd client.
-            unsafe {
-                libc::listen(listener.as_raw_fd(), 1);
-            }
-            let _c1 = std::os::unix::net::UnixStream::connect(&path_full).expect("c1");
-            let _c2 = std::os::unix::net::UnixStream::connect(&path_full).expect("c2");
-            let p_c = path_full.clone();
-            let t0 = Instant::now();
-            let err = run_bounded(Duration::from_millis(1500), "linux-backlog", move || {
-                let c = CancelSignal::new();
-                IpcConn::connect_endpoint(&RpcEndpoint::Path(p_c), Duration::from_millis(180), &c)
-                    .err()
-                    .expect("full backlog must time out")
-            });
-            let elapsed = t0.elapsed();
-            let _ = std::fs::remove_file(&path_full);
-            assert_eq!(err.kind(), ErrorKind::TimedOut);
-            assert!(
-                elapsed >= Duration::from_millis(120) && elapsed < Duration::from_millis(1200),
-                "Linux connect backlog elapsed {elapsed:?}"
-            );
-        }
-    }
 }

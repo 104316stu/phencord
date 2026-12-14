@@ -1,83 +1,17 @@
-//! Discord Local RPC IPC wire-frame encoding, activity payload conversion, and bounded transport.
+//! Discord Local RPC IPC wire-frame encoding, activity payload conversion, and OS socket transport.
 
 use std::io::{self, ErrorKind};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-#[cfg(unix)]
-use super::transport_unix as transport;
-#[cfg(windows)]
-use super::transport_win as transport;
-
-pub(super) use transport::CancelSignal;
+use super::transport::{CancelSignal, ConnectError, RpcEndpoint, RpcTimeouts, Transport};
 
 const IPC_OP_HANDSHAKE: u32 = 0;
 pub(super) const IPC_OP_FRAME: u32 = 1;
 pub(super) const IPC_OP_CLOSE: u32 = 2;
 const IPC_OP_PING: u32 = 3;
-const MAX_IPC_FRAME_BYTES: usize = 256 * 1024;
-
-/// Per-operation deadlines for the local Discord RPC transport.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct RpcTimeouts {
-    /// Max wait for connecting to a busy local IPC pipe / socket.
-    pub connect: Duration,
-    /// Max wait for the handshake reply (`READY` / `CLOSE`).
-    ///
-    /// Discord throttles connects per application ID after a burst of 2 to 1 per 30 s and delays
-    /// (does not refuse) queued handshakes, plus an OAuth RPC metadata lookup. 35 s covers one full
-    /// throttle window + lookup latency while still bounding a wedged pipe; cancellation aborts it
-    /// immediately on plugin disable or app ID change.
-    pub handshake_read: Duration,
-    /// Max whole-frame wait for normal replies (`SET_ACTIVITY`, `PING`).
-    pub frame_read: Duration,
-    /// Max wait to write a single IPC frame.
-    pub write: Duration,
-    /// Total budget to send clear-activity + `CLOSE` when shutting down a healthy connection.
-    pub close: Duration,
-}
-
-impl RpcTimeouts {
-    pub(super) const PRODUCTION: Self = Self {
-        connect: Duration::from_secs(2),
-        handshake_read: Duration::from_secs(35),
-        frame_read: Duration::from_secs(5),
-        write: Duration::from_secs(2),
-        close: Duration::from_millis(500),
-    };
-}
-
-/// Target local IPC endpoint for `IpcConn`.
-#[derive(Clone, Debug)]
-pub(super) enum RpcEndpoint {
-    /// Scan the standard Discord IPC slots (`discord-ipc-0..9`).
-    DefaultSlots,
-    /// Connect to a specific named pipe or Unix socket path (tests).
-    #[cfg(test)]
-    Path(String),
-}
-
-/// Result of attempting to open and handshake a Discord local RPC connection.
-#[derive(Debug)]
-pub(super) enum ConnectError {
-    /// Discord answered with a `CLOSE` or `ERROR` frame refusing the application.
-    Refused(String),
-    /// Aborted immediately by `CancelSignal` (plugin disabled or app ID changed).
-    Cancelled,
-    /// Transport failure or timeout (missing/busy pipe, handshake timeout, EOF, I/O error).
-    Transport(io::Error),
-}
-
-impl ConnectError {
-    fn from_io(err: io::Error, cancel: &CancelSignal) -> Self {
-        if cancel.is_cancelled() || err.kind() == ErrorKind::Interrupted {
-            Self::Cancelled
-        } else {
-            Self::Transport(err)
-        }
-    }
-}
+pub(super) const MAX_IPC_FRAME_BYTES: usize = 256 * 1024;
 
 /// Discord's refusal in a reply frame: a `CLOSE` frame (unknown application, signed out) or an
 /// `ERROR` event (an activity field Discord does not accept). `None` for any other reply.
@@ -181,11 +115,11 @@ pub(super) fn send_set_activity(
         "nonce": format!("phencord-{nonce}"),
     });
     conn.write_frame(IPC_OP_FRAME, &payload, timeouts.write, cancel)?;
-    let (op, body) = conn.read_frame(timeouts.frame_read, cancel)?;
+    let (op, body) = conn.read_frame(timeouts.set_activity_read, cancel)?;
     Ok(reply_error(op, &body))
 }
 
-pub(super) struct IpcConn(transport::Transport);
+pub(super) struct IpcConn(Transport);
 
 impl IpcConn {
     pub(super) fn connect_endpoint(
@@ -193,13 +127,11 @@ impl IpcConn {
         timeout: Duration,
         cancel: &CancelSignal,
     ) -> io::Result<Self> {
-        let deadline = Instant::now() + timeout;
-        let inner = match endpoint {
-            RpcEndpoint::DefaultSlots => transport::Transport::connect_any_slot(deadline, cancel)?,
-            #[cfg(test)]
-            RpcEndpoint::Path(path) => transport::Transport::connect_path(path, deadline, cancel)?,
-        };
-        Ok(Self(inner))
+        Ok(Self(Transport::connect(
+            endpoint,
+            Instant::now() + timeout,
+            cancel,
+        )?))
     }
 
     pub(super) fn connect_and_handshake(
@@ -230,14 +162,19 @@ impl IpcConn {
         cancel: &CancelSignal,
     ) -> io::Result<()> {
         self.write_frame(IPC_OP_PING, &json!({}), timeouts.write, cancel)?;
-        let (op, _) = self.read_frame(timeouts.frame_read, cancel)?;
+        let (op, _) = self.read_frame(timeouts.ping_read, cancel)?;
         if op == IPC_OP_CLOSE {
             return Err(ErrorKind::ConnectionAborted.into());
         }
         Ok(())
     }
 
-    /// Best-effort clear-activity + `CLOSE` on a healthy connection within a short total budget.
+    /// Synchronously closes the underlying transport so Discord observes EOF immediately.
+    pub(super) fn close(self) {
+        self.0.close();
+    }
+
+    /// Best-effort clear-activity + `CLOSE` within a bounded budget, then closes the transport.
     pub(super) fn close_gracefully(mut self, nonce: &mut u64, close_timeout: Duration) {
         let deadline = Instant::now() + close_timeout;
         let fresh = CancelSignal::new();
@@ -252,10 +189,14 @@ impl IpcConn {
             .is_ok()
         {
             let _ = self.read_frame_until(deadline, &fresh);
-            if deadline.checked_duration_since(Instant::now()).is_some_and(|d| !d.is_zero()) {
+            if deadline
+                .checked_duration_since(Instant::now())
+                .is_some_and(|d| !d.is_zero())
+            {
                 let _ = self.write_frame_until(IPC_OP_CLOSE, &json!({}), deadline, &fresh);
             }
         }
+        self.0.close();
     }
 
     pub(super) fn write_frame(

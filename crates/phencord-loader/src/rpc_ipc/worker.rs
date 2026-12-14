@@ -7,10 +7,8 @@ use serde_json::Value;
 
 #[cfg(not(test))]
 use super::music::poll_music_now_playing;
-use super::protocol::{
-    send_set_activity, to_ipc_activity_payload, CancelSignal, ConnectError, IpcConn, RpcEndpoint,
-    RpcTimeouts,
-};
+use super::protocol::{send_set_activity, to_ipc_activity_payload, IpcConn};
+use super::transport::{CancelSignal, ConnectError, RpcEndpoint, RpcTimeouts};
 use super::{CustomRpcSnapshot, MusicRpcSnapshot};
 
 /// Backoff and polling intervals for the RPC IPC worker.
@@ -440,7 +438,9 @@ impl RpcController {
                             ok
                         };
                         if !alive {
-                            conn = None;
+                            if let Some(old) = conn.take() {
+                                old.close();
+                            }
                             connected_app_id.clear();
                             last_sent_json.clear();
                             if op_cancel.is_cancelled() {
