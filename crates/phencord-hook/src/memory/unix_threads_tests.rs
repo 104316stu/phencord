@@ -214,12 +214,12 @@ fn proc_status_and_syscall_parsers_cover_blocked_states() {
     );
 }
 
-#[test]
-fn many_idle_threads_and_spinner_fail_closed_fast() {
-    let _serial = super::tests::test_lock();
+type SleeperGate = Arc<(Mutex<bool>, Condvar)>;
+
+fn spawn_idle_sleepers(n: usize) -> (SleeperGate, Vec<thread::JoinHandle<()>>) {
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
-    let mut sleepers = Vec::with_capacity(60);
-    for _ in 0..60 {
+    let mut sleepers = Vec::with_capacity(n);
+    for _ in 0..n {
         let gate_c = Arc::clone(&gate);
         sleepers.push(thread::spawn(move || {
             let (lock, cv) = &*gate_c;
@@ -230,6 +230,24 @@ fn many_idle_threads_and_spinner_fail_closed_fast() {
         }));
     }
     thread::sleep(Duration::from_millis(20));
+    (gate, sleepers)
+}
+
+fn join_idle_sleepers(gate: SleeperGate, sleepers: Vec<thread::JoinHandle<()>>) {
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_all();
+    }
+    for h in sleepers {
+        h.join().expect("join sleeper");
+    }
+}
+
+#[test]
+fn many_idle_threads_and_spinner_fail_closed_fast() {
+    let _serial = super::tests::test_lock();
+    let (gate, sleepers) = spawn_idle_sleepers(60);
 
     let page = TrampolinePage::from_code(&SPIN_LOOP_CODE).expect("alloc spin page");
     let addr = page.as_ptr() as usize;
@@ -251,19 +269,37 @@ fn many_idle_threads_and_spinner_fail_closed_fast() {
         exited.load(Ordering::Acquire)
     }));
     spinner.join().expect("join spinner");
-
-    {
-        let (lock, cv) = &*gate;
-        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        cv.notify_all();
-    }
-    for h in sleepers {
-        h.join().expect("join sleeper");
-    }
+    join_idle_sleepers(gate, sleepers);
 
     assert!(
         elapsed < Duration::from_secs(3),
         "10 busy writes with 60 idle threads took too long: {elapsed:?}"
+    );
+}
+
+#[test]
+fn many_idle_threads_succeed_without_starvation() {
+    let _serial = super::tests::test_lock();
+    let (gate, sleepers) = spawn_idle_sleepers(120);
+
+    let page = TrampolinePage::from_code(&SAFE_RET_PATCH).expect("alloc page");
+    let addr = page.as_ptr() as usize;
+
+    let t0 = Instant::now();
+    for i in 0..10 {
+        // SAFETY: `addr` points to a mapped executable page with zero threads inside it.
+        let res = unsafe { write_code(addr, &SAFE_RET_PATCH) };
+        assert!(
+            res.is_ok(),
+            "iteration {i}: write_code starved with 120 idle threads: {res:?}"
+        );
+    }
+    let elapsed = t0.elapsed();
+    join_idle_sleepers(gate, sleepers);
+
+    assert!(
+        elapsed < Duration::from_millis(200),
+        "10 writes with 120 idle threads exceeded 200 ms (spin starvation?): {elapsed:?}"
     );
 }
 
@@ -338,10 +374,10 @@ fn emfile_proc_open_failure_fails_closed() {
     };
     let guard = NofileGuard(orig);
     let low = libc::rlimit {
-        rlim_cur: 3,
+        rlim_cur: 0,
         rlim_max: orig.rlim_max,
     };
-    // SAFETY: `rlim_cur = 3 <= rlim_max` forces `open("/proc/self/task")` to fail with `EMFILE`.
+    // SAFETY: `rlim_cur = 0 <= rlim_max` forces `open("/proc/self/task")` to fail with `EMFILE`.
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &low) }, 0);
 
     let res = ParkedThreads::suspend_others(0x1000, 16);
@@ -389,4 +425,73 @@ fn signal_selection_does_not_clobber_existing_handler() {
         let _ = libc::sigaction(sig_taken, &dfl, std::ptr::null_mut());
         let _ = libc::sigaction(sig_free, &dfl, std::ptr::null_mut());
     }
+}
+
+#[test]
+fn read_pipe_restarts_under_sa_restart() {
+    let _serial = super::tests::test_lock();
+    let _patch = super::unix::lock_patch();
+
+    let mut fds = [-1i32; 2];
+    // SAFETY: `fds` is a valid 2-element array for `pipe`.
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let (rfd, wfd) = (fds[0], fds[1]);
+
+    let ready = Arc::new(AtomicBool::new(false));
+    let ready_c = Arc::clone(&ready);
+    let reader = thread::spawn(move || {
+        ready_c.store(true, Ordering::Release);
+        let mut byte = 0u8;
+        // SAFETY: `rfd` is a valid pipe read fd and `byte` is a writable stack buffer.
+        let n = unsafe { libc::read(rfd, (&mut byte as *mut u8).cast::<c_void>(), 1) };
+        (n, byte)
+    });
+
+    assert!(wait_until(Duration::from_secs(2), || {
+        ready.load(Ordering::Acquire)
+    }));
+    thread::sleep(Duration::from_millis(5));
+
+    for _ in 0..5 {
+        let parked = ParkedThreads::suspend_others(0x1000, 16).expect("park over pipe read");
+        drop(parked);
+    }
+
+    let wake = 0x5au8;
+    // SAFETY: `wfd`/`rfd` are valid pipe fds closed once here.
+    unsafe {
+        assert_eq!(libc::write(wfd, (&wake as *const u8).cast::<c_void>(), 1), 1);
+        libc::close(wfd);
+    }
+    let (n, byte) = reader.join().expect("join pipe reader");
+    // SAFETY: `rfd` is closed once after reader exits.
+    unsafe {
+        libc::close(rfd);
+    }
+    assert_eq!(n, 1, "read(pipe) should restart cleanly under SA_RESTART");
+    assert_eq!(byte, wake);
+}
+
+#[test]
+fn concurrent_thread_spawns_converge() {
+    let _serial = super::tests::test_lock();
+    let _patch = super::unix::lock_patch();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    let spawner = thread::spawn(move || {
+        while !stop_c.load(Ordering::Acquire) {
+            let t = thread::spawn(|| std::hint::black_box(7u32));
+            let _ = t.join();
+            thread::sleep(Duration::from_millis(2));
+        }
+    });
+
+    for _ in 0..10 {
+        let parked = ParkedThreads::suspend_others(0x1000, 16).expect("converge with spawner");
+        drop(parked);
+    }
+
+    stop.store(true, Ordering::Release);
+    spawner.join().expect("join spawner");
 }

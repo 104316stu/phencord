@@ -244,6 +244,8 @@ mod tests {
 
     #[test]
     fn live_patch_return_true_works() {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let _serial = crate::memory::test_lock();
         assert_eq!(sample_gate(), 0);
         let addr = sample_gate as *const () as usize;
         let orig = unsafe { patch_return_true(addr).expect("patch_return_true") };
@@ -256,6 +258,8 @@ mod tests {
 
     #[test]
     fn live_inline_hook_and_trampoline_work() {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let _serial = crate::memory::test_lock();
         assert_eq!(add_numbers(10, 20), 30);
         let target = add_numbers as *const () as usize;
         let detour = detour_add as *const () as usize;
@@ -304,6 +308,8 @@ mod tests {
 
     #[test]
     fn live_sret_caller_and_attach_sret_work() {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let _serial = crate::memory::test_lock();
         let direct = build_big(1, 2, 3);
         assert_eq!(direct.a, 3);
         assert_eq!(direct.f, 0xdead_beef);
@@ -357,6 +363,8 @@ mod tests {
 
     #[test]
     fn attach_into_publishes_trampoline_before_patch_and_drop_detaches() {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let _serial = crate::memory::test_lock();
         assert_eq!(mul_numbers(6, 7), 42);
         ORIG_MUL.store(0, Ordering::Release);
         {

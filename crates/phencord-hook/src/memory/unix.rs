@@ -1,3 +1,5 @@
+#[cfg(test)]
+use std::cell::Cell;
 use std::sync::Mutex;
 
 #[cfg(all(test, target_os = "linux"))]
@@ -8,6 +10,27 @@ use super::unix_threads_state::warn_unknown_blocked_once;
 use crate::{HookError, Result};
 
 static PATCH_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+thread_local! {
+    static MID_WRITE_PROBE: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn set_mid_write_probe(hook: Option<fn()>) {
+    let addr = hook.map_or(0, |f| f as usize);
+    MID_WRITE_PROBE.with(|c| c.set(addr));
+}
+
+#[cfg(test)]
+fn run_mid_write_probe() {
+    let addr = MID_WRITE_PROBE.with(Cell::get);
+    if addr != 0 {
+        // SAFETY: `addr` was stored from a valid `fn()` pointer in `set_mid_write_probe`.
+        let f: fn() = unsafe { std::mem::transmute(addr) };
+        f();
+    }
+}
 
 #[cfg(test)]
 pub(super) fn lock_patch() -> std::sync::MutexGuard<'static, ()> {
@@ -40,6 +63,8 @@ unsafe fn write_code_locked(target: usize, bytes: &[u8], start: usize, len: usiz
     unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), target as *mut u8, bytes.len());
     }
+    #[cfg(test)]
+    run_mid_write_probe();
 
     // SAFETY: Restoring RX protection on the page range we just made RWX.
     let rc = unsafe {

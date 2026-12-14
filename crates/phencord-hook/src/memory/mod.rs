@@ -33,6 +33,8 @@ use windows as os;
 
 #[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
 mod tests;
+#[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
+pub(crate) use tests::test_lock;
 
 use crate::Result;
 

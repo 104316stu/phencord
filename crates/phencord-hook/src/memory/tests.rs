@@ -2,13 +2,13 @@ use std::sync::{Mutex, MutexGuard};
 
 static TEST_SERIAL: Mutex<()> = Mutex::new(());
 
-pub(super) fn test_lock() -> MutexGuard<'static, ()> {
+pub(crate) fn test_lock() -> MutexGuard<'static, ()> {
     TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(super) mod retry_tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
     use std::sync::Arc;
     use std::thread;
     use std::time::{Duration, Instant};
@@ -64,6 +64,20 @@ pub(super) mod retry_tests {
         {
             crate::memory::unix_threads::last_park_attempts()
         }
+    }
+
+    fn set_mid_write_probe(hook: Option<fn()>) {
+        #[cfg(target_os = "windows")]
+        crate::memory::windows::set_mid_write_probe(hook);
+        #[cfg(target_os = "linux")]
+        crate::memory::unix::set_mid_write_probe(hook);
+    }
+
+    fn set_on_conflict_hook(hook: Option<fn()>) {
+        #[cfg(target_os = "windows")]
+        crate::memory::windows_threads::set_on_conflict_hook(hook);
+        #[cfg(target_os = "linux")]
+        crate::memory::unix_threads::set_on_conflict_hook(hook);
     }
 
     pub(in super::super) fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
@@ -126,53 +140,146 @@ pub(super) mod retry_tests {
             "expected HookError::Busy, got {res:?}"
         );
         assert_eq!(attempts, 8, "expected full bounded retry count (8)");
-        assert!(elapsed < Duration::from_secs(2), "retry bound too slow: {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "retry bound too slow: {elapsed:?}"
+        );
+    }
+
+    static DET_STOP_PTR: AtomicPtr<AtomicBool> = AtomicPtr::new(std::ptr::null_mut());
+    static DET_EXITED_PTR: AtomicPtr<AtomicBool> = AtomicPtr::new(std::ptr::null_mut());
+
+    fn release_spinner_on_conflict() {
+        let stop = DET_STOP_PTR.load(Ordering::Acquire);
+        let exited = DET_EXITED_PTR.load(Ordering::Acquire);
+        if !stop.is_null() && !exited.is_null() {
+            // SAFETY: Both pointers stay valid until `handle.join()` after `write_code` returns.
+            unsafe {
+                (*stop).store(true, Ordering::Release);
+                let _ = wait_until(Duration::from_secs(2), || (*exited).load(Ordering::Acquire));
+            }
+        }
     }
 
     #[test]
     fn write_code_retries_and_succeeds_when_thread_leaves_target() {
         let _serial = test_lock();
+        struct HookGuard;
+        impl Drop for HookGuard {
+            fn drop(&mut self) {
+                set_on_conflict_hook(None);
+                DET_STOP_PTR.store(std::ptr::null_mut(), Ordering::Release);
+                DET_EXITED_PTR.store(std::ptr::null_mut(), Ordering::Release);
+            }
+        }
+
         let page = TrampolinePage::from_code(&SPIN_LOOP_CODE).expect("alloc spin page");
         let addr = page.as_ptr() as usize;
         let (stop, exited, handle) = spawn_spin_worker(addr);
         let conflicts_before = current_conflicts_seen();
 
-        let stop_releaser = Arc::clone(&stop);
-        let done_calling = Arc::new(AtomicBool::new(false));
-        let done_calling_c = Arc::clone(&done_calling);
-        let releaser = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while Instant::now() < deadline && !done_calling_c.load(Ordering::Acquire) {
-                if current_conflicts_seen() > conflicts_before {
-                    stop_releaser.store(true, Ordering::Release);
-                    return;
-                }
-                thread::yield_now();
-            }
-            stop_releaser.store(true, Ordering::Release);
-        });
+        DET_STOP_PTR.store(Arc::as_ptr(&stop).cast_mut(), Ordering::Release);
+        DET_EXITED_PTR.store(Arc::as_ptr(&exited).cast_mut(), Ordering::Release);
+        set_on_conflict_hook(Some(release_spinner_on_conflict));
+        let _guard = HookGuard;
 
-        // SAFETY: `addr` is a mapped executable page; worker exits once attempt 1 detects conflict.
+        // SAFETY: `addr` is a mapped executable page; conflict hook synchronously drains worker.
         let res = unsafe { write_code(addr, &SAFE_RET_PATCH) };
-        let released_before_write_finished = stop.load(Ordering::Acquire);
         let attempts = current_last_attempts();
-        done_calling.store(true, Ordering::Release);
-        releaser.join().expect("join releaser");
+        drop(_guard);
+
+        stop.store(true, Ordering::Release);
         assert!(
             wait_until(Duration::from_secs(2), || exited.load(Ordering::Acquire)),
             "spin worker did not exit after stop flag"
         );
         handle.join().expect("join spin worker");
 
-        assert!(res.is_ok(), "expected write_code retry to succeed, got {res:?}");
         assert!(
-            released_before_write_finished,
-            "write_code returned before spinning thread left"
+            res.is_ok(),
+            "expected deterministic retry to succeed, got {res:?}"
+        );
+        assert_eq!(
+            current_conflicts_seen(),
+            conflicts_before + 1,
+            "expected exactly one PC conflict before deterministic drain and success"
         );
         assert!(
-            current_conflicts_seen() > conflicts_before,
-            "expected at least one PC conflict before succeeding"
+            attempts >= 2,
+            "expected at least 2 attempts across retry, got {attempts}"
         );
-        assert!(attempts >= 2, "expected at least 2 attempts, got {attempts}");
+    }
+
+    static PROBE_COUNTERS: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+    static PROBE_CALLED: AtomicBool = AtomicBool::new(false);
+    static PROBE_MOVED: AtomicBool = AtomicBool::new(false);
+
+    /// Runs inside `write_code_locked` (between byte copy and protection restore): must do zero
+    /// heap allocations and zero user-space locks while verifying all workers are frozen.
+    fn mid_write_freeze_probe() {
+        PROBE_CALLED.store(true, Ordering::Release);
+        let before: [u64; 3] = std::array::from_fn(|i| PROBE_COUNTERS[i].load(Ordering::Relaxed));
+        thread::sleep(Duration::from_millis(20));
+        let after: [u64; 3] = std::array::from_fn(|i| PROBE_COUNTERS[i].load(Ordering::Relaxed));
+        if before != after {
+            PROBE_MOVED.store(true, Ordering::Release);
+        }
+    }
+
+    #[test]
+    fn write_code_keeps_sibling_threads_stopped_during_write() {
+        let _serial = test_lock();
+        struct ProbeGuard;
+        impl Drop for ProbeGuard {
+            fn drop(&mut self) {
+                set_mid_write_probe(None);
+            }
+        }
+
+        for c in &PROBE_COUNTERS {
+            c.store(0, Ordering::Release);
+        }
+        PROBE_CALLED.store(false, Ordering::Release);
+        PROBE_MOVED.store(false, Ordering::Release);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut workers = Vec::with_capacity(3);
+        for ctr in &PROBE_COUNTERS {
+            let stop_c = Arc::clone(&stop);
+            workers.push(thread::spawn(move || {
+                while !stop_c.load(Ordering::Acquire) {
+                    ctr.fetch_add(1, Ordering::Relaxed);
+                    std::hint::spin_loop();
+                }
+            }));
+        }
+
+        assert!(wait_until(Duration::from_secs(2), || {
+            PROBE_COUNTERS.iter().all(|c| c.load(Ordering::Relaxed) > 0)
+        }));
+
+        let page = TrampolinePage::from_code(&SAFE_RET_PATCH).expect("alloc probe page");
+        let addr = page.as_ptr() as usize;
+        set_mid_write_probe(Some(mid_write_freeze_probe));
+        let _guard = ProbeGuard;
+
+        // SAFETY: `addr` is a mapped executable page; probe verifies workers stay stopped mid-write.
+        let res = unsafe { write_code(addr, &SAFE_RET_PATCH) };
+        drop(_guard);
+
+        stop.store(true, Ordering::Release);
+        for w in workers {
+            w.join().expect("join heartbeat worker");
+        }
+
+        assert!(res.is_ok(), "write_code failed: {res:?}");
+        assert!(
+            PROBE_CALLED.load(Ordering::Acquire),
+            "mid-write probe was never invoked"
+        );
+        assert!(
+            !PROBE_MOVED.load(Ordering::Acquire),
+            "sibling threads kept executing during write_code_locked"
+        );
     }
 }

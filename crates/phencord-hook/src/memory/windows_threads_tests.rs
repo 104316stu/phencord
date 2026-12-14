@@ -239,3 +239,35 @@ fn windows_no_heap_alloc_while_parked_under_heap_lock() {
     let st = status.expect("child deadlocked on HeapLock while threads were parked");
     assert!(st.success(), "heaplock child failed with {st:?}");
 }
+
+#[test]
+fn windows_spawning_threads_converge_during_park() {
+    let _serial = super::tests::test_lock();
+    let page = TrampolinePage::from_code(&SAFE_RET_PATCH).expect("alloc page");
+    let addr = page.as_ptr() as usize;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let spawned = Arc::new(AtomicU64::new(0));
+    let stop_c = Arc::clone(&stop);
+    let spawned_c = Arc::clone(&spawned);
+    let spawner = thread::spawn(move || {
+        while !stop_c.load(Ordering::Acquire) {
+            let t = thread::spawn(|| std::hint::black_box(99u32));
+            let _ = t.join();
+            spawned_c.fetch_add(1, Ordering::Relaxed);
+            thread::sleep(Duration::from_millis(1));
+        }
+    });
+
+    assert!(wait_until(Duration::from_secs(2), || {
+        spawned.load(Ordering::Relaxed) >= 2
+    }));
+
+    for _ in 0..10 {
+        // SAFETY: `addr` is a mapped executable page.
+        unsafe { write_code(addr, &SAFE_RET_PATCH) }.expect("converge during spawns");
+    }
+
+    stop.store(true, Ordering::Release);
+    spawner.join().expect("join spawner");
+}

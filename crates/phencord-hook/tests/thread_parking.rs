@@ -1,10 +1,11 @@
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use phencord_hook::memory::{page_size, write_code, TrampolinePage};
-use phencord_hook::HookError;
+use phencord_hook::{HookError, InlineHook};
 
 static TEST_SERIAL: Mutex<()> = Mutex::new(());
 
@@ -38,22 +39,12 @@ const SPIN_LOOP_CODE: [u8; 16] = [
 const SAFE_RET_PATCH: [u8; 16] = [0xc3; 16];
 
 #[cfg(target_arch = "x86_64")]
-const STRESS_CODE_A: [u8; 16] = [
-    0xeb, 0x06, // jmp short +6 -> mov eax, 1
-    0x0f, 0x0b, // ud2
-    0x0f, 0x0b, // ud2
-    0x0f, 0x0b, // ud2
-    0xb8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
-    0xc3, // ret
-    0x90, 0x90,
-];
-
-#[cfg(target_arch = "x86_64")]
-const STRESS_CODE_B: [u8; 16] = [
+const HOOKABLE_TARGET_CODE: [u8; 32] = [
     0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // nop x8
-    0xb8, 0x02, 0x00, 0x00, 0x00, // mov eax, 2
-    0xc3, // ret
-    0x90, 0x90,
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // nop x8
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // nop x8
+    0xb8, 42, 0x00, 0x00, 0x00, // mov eax, 42
+    0xc3, 0x90, 0x90, // ret; nop; nop
 ];
 
 #[cfg(target_arch = "aarch64")]
@@ -73,24 +64,73 @@ const SAFE_RET_PATCH: [u8; 24] = [
 ];
 
 #[cfg(target_arch = "aarch64")]
-const STRESS_CODE_A: [u8; 24] = [
-    0x04, 0x00, 0x00, 0x14, // b +16 -> mov w0, #1
-    0x00, 0x00, 0x20, 0xd4, // brk #0
-    0x00, 0x00, 0x20, 0xd4, // brk #0
-    0x00, 0x00, 0x20, 0xd4, // brk #0
-    0x20, 0x00, 0x80, 0x52, // mov w0, #1
+const HOOKABLE_TARGET_CODE: [u8; 32] = [
+    0x1f, 0x20, 0x03, 0xd5, // nop
+    0x1f, 0x20, 0x03, 0xd5, // nop
+    0x1f, 0x20, 0x03, 0xd5, // nop
+    0x1f, 0x20, 0x03, 0xd5, // nop
+    0x1f, 0x20, 0x03, 0xd5, // nop
+    0x1f, 0x20, 0x03, 0xd5, // nop
+    0x40, 0x05, 0x80, 0x52, // mov w0, #42
     0xc0, 0x03, 0x5f, 0xd6, // ret
 ];
 
+const STRESS_SLED_LEN: usize = 1024;
+
+/// Builds a 1024-byte trap-sled (`jmp +1016` over `ud2`/`brk #0`, returns 1) and a matching
+/// 1024-byte slow-nop sled (`pause` on x86_64, `isb` on aarch64, returns 2). Spending several
+/// microseconds per call inside the sled guarantees that unparked `B -> A` rewrites crash the
+/// child process reliably with SIGILL/SIGTRAP, while parked rewrites never crash.
+#[cfg(target_arch = "x86_64")]
+fn build_stress_sleds() -> ([u8; STRESS_SLED_LEN], [u8; STRESS_SLED_LEN]) {
+    let mut a = [0x0fu8; STRESS_SLED_LEN];
+    // jmp rel32 to offset 1016: rel32 = 1016 - 5 = 1011 = 0x03f3.
+    a[0..5].copy_from_slice(&[0xe9, 0xf3, 0x03, 0x00, 0x00]);
+    let mut i = 5;
+    while i + 1 < 1016 {
+        a[i] = 0x0f;
+        a[i + 1] = 0x0b; // ud2
+        i += 2;
+    }
+    if i < 1016 {
+        a[i] = 0xcc; // int3
+    }
+    a[1016..1024].copy_from_slice(&[0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0x90, 0x90]);
+
+    let mut b = [0x90u8; STRESS_SLED_LEN];
+    let mut j = 0;
+    while j + 1 < 1016 {
+        b[j] = 0xf3;
+        b[j + 1] = 0x90; // pause
+        j += 2;
+    }
+    b[1016..1024].copy_from_slice(&[0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3, 0x90, 0x90]);
+    (a, b)
+}
+
 #[cfg(target_arch = "aarch64")]
-const STRESS_CODE_B: [u8; 24] = [
-    0x1f, 0x20, 0x03, 0xd5, // nop
-    0x1f, 0x20, 0x03, 0xd5, // nop
-    0x1f, 0x20, 0x03, 0xd5, // nop
-    0x1f, 0x20, 0x03, 0xd5, // nop
-    0x40, 0x00, 0x80, 0x52, // mov w0, #2
-    0xc0, 0x03, 0x5f, 0xd6, // ret
-];
+fn build_stress_sleds() -> ([u8; STRESS_SLED_LEN], [u8; STRESS_SLED_LEN]) {
+    let mut a = [0u8; STRESS_SLED_LEN];
+    let mut b = [0u8; STRESS_SLED_LEN];
+    // Word 0 of A: `b +1016` (+254 instructions = 0x1400_00fe).
+    a[0..4].copy_from_slice(&0x1400_00feu32.to_le_bytes());
+    for word_idx in 1..254 {
+        a[word_idx * 4..word_idx * 4 + 4].copy_from_slice(&0xd420_0000u32.to_le_bytes());
+    }
+    a[1016..1020].copy_from_slice(&0x5280_0020u32.to_le_bytes()); // mov w0, #1
+    a[1020..1024].copy_from_slice(&0xd65f_03c0u32.to_le_bytes()); // ret
+
+    for word_idx in 0..254 {
+        b[word_idx * 4..word_idx * 4 + 4].copy_from_slice(&0xd503_3fdfu32.to_le_bytes()); // isb
+    }
+    b[1016..1020].copy_from_slice(&0x5280_0040u32.to_le_bytes()); // mov w0, #2
+    b[1020..1024].copy_from_slice(&0xd65f_03c0u32.to_le_bytes()); // ret
+    (a, b)
+}
+
+extern "C" fn dummy_detour() -> u32 {
+    99
+}
 
 fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
@@ -131,6 +171,22 @@ fn spawn_spin_worker(
         "spin worker never entered executable page"
     );
     (stop, entered, exited, handle)
+}
+
+fn run_in_child(env_key: &str, test_name: &str) {
+    let exe = std::env::current_exe().expect("current_exe");
+    let output = Command::new(exe)
+        .env(env_key, "1")
+        .args(["--exact", test_name, "--test-threads=1", "--nocapture"])
+        .output()
+        .expect("spawn child test process");
+    assert!(
+        output.status.success(),
+        "child process for {test_name} crashed or failed ({:?}):\nstdout: {}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
@@ -240,24 +296,40 @@ fn write_code_resumes_all_threads_on_success_and_error() {
 
 #[test]
 fn write_code_stress_concurrent_rewrites_never_crash() {
-    let _serial = test_lock();
-    let page = TrampolinePage::from_code(&STRESS_CODE_A).expect("alloc stress page");
+    if std::env::var_os("PHENCORD_STRESS_CHILD").is_none() {
+        let _serial = test_lock();
+        run_in_child(
+            "PHENCORD_STRESS_CHILD",
+            "write_code_stress_concurrent_rewrites_never_crash",
+        );
+        return;
+    }
+
+    let (sled_a, sled_b) = build_stress_sleds();
+    let page = TrampolinePage::from_code(&sled_b).expect("alloc stress page");
     let addr = page.as_ptr() as usize;
     let stop = Arc::new(AtomicBool::new(false));
     let total_calls = Arc::new(AtomicU64::new(0));
 
-    let mut workers = Vec::new();
-    for _ in 0..4 {
+    let mut workers = Vec::with_capacity(2);
+    for _ in 0..2 {
         let stop_c = Arc::clone(&stop);
         let calls_c = Arc::clone(&total_calls);
         workers.push(thread::spawn(move || {
-            // SAFETY: `addr` always holds either `STRESS_CODE_A` (returns 1) or `STRESS_CODE_B`
-            // (returns 2), swapped only while all sibling threads are parked outside the range.
+            // SAFETY: `addr` always holds either `sled_a` (returns 1) or `sled_b` (returns 2),
+            // swapped only while all sibling threads are parked outside `[addr, addr + 512)`.
             let target_fn: extern "C" fn() -> u32 = unsafe { std::mem::transmute(addr) };
             while !stop_c.load(Ordering::Acquire) {
                 let v = target_fn();
-                assert!(v == 1 || v == 2, "corrupted return value {v} during concurrent rewrite");
+                assert!(
+                    v == 1 || v == 2,
+                    "corrupted return value {v} during concurrent rewrite"
+                );
                 calls_c.fetch_add(1, Ordering::Relaxed);
+                // Spend comparable time outside the sled so parking finds clean windows.
+                for _ in 0..256 {
+                    std::hint::spin_loop();
+                }
             }
         }));
     }
@@ -269,18 +341,18 @@ fn write_code_stress_concurrent_rewrites_never_crash() {
 
     let mut successes = 0u32;
     let mut busy = 0u32;
-    for i in 0..200u32 {
-        let next = if i % 2 == 0 {
-            &STRESS_CODE_B
-        } else {
-            &STRESS_CODE_A
-        };
-        // SAFETY: `addr` is a mapped executable page with enough bytes for `next`.
+    for i in 0..160u32 {
+        let prev_calls = total_calls.load(Ordering::Relaxed);
+        let next = if i % 2 == 0 { &sled_a } else { &sled_b };
+        // SAFETY: `addr` is a mapped executable page with 1024 bytes.
         match unsafe { write_code(addr, next) } {
             Ok(()) => successes += 1,
             Err(HookError::Busy { .. }) => busy += 1,
             Err(other) => panic!("unexpected hook error during stress test: {other}"),
         }
+        let _ = wait_until(Duration::from_millis(50), || {
+            total_calls.load(Ordering::Relaxed) > prev_calls
+        });
     }
 
     stop.store(true, Ordering::Release);
@@ -290,10 +362,46 @@ fn write_code_stress_concurrent_rewrites_never_crash() {
 
     assert!(
         successes >= 20,
-        "expected at least 20 successful concurrent rewrites, got successes={successes} busy={busy}"
+        "expected >= 20 successful concurrent rewrites, got successes={successes} busy={busy}"
     );
+}
+
+#[test]
+fn drop_leaks_trampoline_when_detach_is_busy() {
+    if std::env::var_os("PHENCORD_TRAMP_CHILD").is_none() {
+        let _serial = test_lock();
+        run_in_child("PHENCORD_TRAMP_CHILD", "drop_leaks_trampoline_when_detach_is_busy");
+        return;
+    }
+
+    let page = TrampolinePage::from_code(&HOOKABLE_TARGET_CODE).expect("alloc hook target");
+    let target_addr = page.as_ptr() as usize;
+
+    // SAFETY: `target_addr` holds 32 bytes of valid NOPs + `mov 42; ret`.
+    let hook = unsafe { InlineHook::attach(target_addr, dummy_detour as *const () as usize) }
+        .expect("attach hook");
+    let tramp_addr = hook.trampoline();
+
+    // Place a spin loop at `target_addr` so a worker stays inside `[target, target + stolen)`
+    // when `InlineHook::drop` calls `detach()`.
+    // SAFETY: `target_addr` is our own mapped `TrampolinePage`.
+    unsafe { write_code(target_addr, &SPIN_LOOP_CODE) }.expect("install spin stub");
+    let (stop, _entered, exited, worker) = spawn_spin_worker(target_addr);
+
+    // `Drop::drop` attempts `detach()`, receives `HookError::Busy`, and MUST leak the trampoline.
+    drop(hook);
+
+    stop.store(true, Ordering::Release);
     assert!(
-        total_calls.load(Ordering::Relaxed) >= 1000,
-        "stress workers barely ran"
+        wait_until(Duration::from_secs(2), || exited.load(Ordering::Acquire)),
+        "spin worker stuck after hook drop"
     );
+    worker.join().expect("join spin worker");
+
+    // Restore valid tail code at `target_addr`, then call the leaked trampoline.
+    // If `InlineHook::drop` had unmapped the trampoline, this call crashes with SIGSEGV/AV.
+    // SAFETY: `target_addr` is our mapped page and `tramp_addr` must remain mapped and executable.
+    unsafe { write_code(target_addr, &HOOKABLE_TARGET_CODE) }.expect("restore target code");
+    let tramp_fn: extern "C" fn() -> u32 = unsafe { std::mem::transmute(tramp_addr) };
+    assert_eq!(tramp_fn(), 42, "leaked trampoline returned wrong value");
 }

@@ -1,3 +1,5 @@
+#[cfg(test)]
+use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -7,6 +9,27 @@ use super::windows_threads::ParkedThreads;
 use crate::{HookError, Result};
 
 static PATCH_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+thread_local! {
+    static MID_WRITE_PROBE: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn set_mid_write_probe(hook: Option<fn()>) {
+    let addr = hook.map_or(0, |f| f as usize);
+    MID_WRITE_PROBE.with(|c| c.set(addr));
+}
+
+#[cfg(test)]
+fn run_mid_write_probe() {
+    let addr = MID_WRITE_PROBE.with(Cell::get);
+    if addr != 0 {
+        // SAFETY: `addr` was stored from a valid `fn()` pointer in `set_mid_write_probe`.
+        let f: fn() = unsafe { std::mem::transmute(addr) };
+        f();
+    }
+}
 
 #[cfg(test)]
 pub(super) fn lock_patch() -> std::sync::MutexGuard<'static, ()> {
@@ -67,8 +90,13 @@ unsafe fn write_code_locked(target: usize, bytes: &[u8]) -> Result<()> {
         });
     }
     // SAFETY: `target` was just made RWX by `VirtualProtect` and covers `bytes.len()` bytes.
-    let restore_ok = unsafe {
+    unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), target as *mut u8, bytes.len());
+    }
+    #[cfg(test)]
+    run_mid_write_probe();
+    // SAFETY: Restoring original protection on `target..target+bytes.len()`.
+    let restore_ok = unsafe {
         VirtualProtect(target as *mut std::ffi::c_void, bytes.len(), old, &mut old)
     };
     // SAFETY: Caller guarantees `target..target+bytes.len()` is valid mapped code memory.

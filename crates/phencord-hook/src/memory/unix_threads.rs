@@ -35,6 +35,7 @@ mod linux_impl {
     #[cfg(test)]
     thread_local! {
         static LAST_PARK_ATTEMPTS: Cell<u32> = const { Cell::new(0) };
+        static ON_CONFLICT_HOOK: Cell<usize> = const { Cell::new(0) };
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -73,6 +74,22 @@ mod linux_impl {
     #[cfg(test)]
     pub(crate) fn conflicts_seen() -> u64 {
         CONFLICTS_SEEN.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(in super::super) fn set_on_conflict_hook(hook: Option<fn()>) {
+        let addr = hook.map_or(0, |f| f as usize);
+        ON_CONFLICT_HOOK.with(|c| c.set(addr));
+    }
+
+    #[cfg(test)]
+    fn run_on_conflict_hook() {
+        let addr = ON_CONFLICT_HOOK.with(Cell::get);
+        if addr != 0 {
+            // SAFETY: `addr` was stored from a valid `fn()` pointer in `set_on_conflict_hook`.
+            let f: fn() = unsafe { std::mem::transmute(addr) };
+            f();
+        }
     }
 
     fn backoff_attempt(attempt: u32) {
@@ -325,7 +342,10 @@ mod linux_impl {
                 drop(parked);
                 if pc_conflict {
                     #[cfg(test)]
-                    CONFLICTS_SEEN.fetch_add(1, Ordering::Release);
+                    {
+                        CONFLICTS_SEEN.fetch_add(1, Ordering::Release);
+                        run_on_conflict_hook();
+                    }
                 }
                 if attempt < MAX_PARK_ATTEMPTS && Instant::now() < budget_end {
                     backoff_attempt(attempt);
@@ -367,7 +387,7 @@ pub(super) use linux_impl::ParkedThreads;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use linux_impl::{conflicts_seen, last_park_attempts};
 #[cfg(all(test, target_os = "linux"))]
-pub(super) use linux_impl::record_last_park_attempts;
+pub(super) use linux_impl::{record_last_park_attempts, set_on_conflict_hook};
 
 #[cfg(not(target_os = "linux"))]
 mod fallback {
