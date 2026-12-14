@@ -7,10 +7,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+mod reply;
+
+use reply::{advance_reply_bar, REPLY_NONE};
+
 use super::node::{names_of, UiNode};
 use super::raw::IdPath;
 use super::table::{id_key, path_key, Hit, Learned, Names, Table, MAX_PARENT_LEVELS};
-use super::text::UiText;
+use super::text::{TextContext, UiText};
 use super::{TapSyms, ACTIVE, GENERATION, SYMS, TABLE};
 
 pub(super) static ORIG_DIV_LAYOUT: AtomicUsize = AtomicUsize::new(0);
@@ -36,6 +40,20 @@ struct Frame {
     key: u64,
     /// Child `Div`s laid out so far, the position of the next one.
     calls: u32,
+    /// 1-based ordinal of this `Div` among its parent `Div`'s children (`0` for a pass root).
+    ordinal: u32,
+    /// Direct texts laid out inside this `Div` so far.
+    texts: u32,
+    /// Byte length of the `member-avatar-*` label seen inside this `member` `Div`.
+    member_avatar_label_len: u16,
+    /// Reply-bar state tracked on `el#BODY` (`REPLY_*`).
+    reply_bar: u8,
+    /// Whether this `Div` is the reply author `el` inside `el#BODY`.
+    reply_author: bool,
+    /// Whether this `Div`'s own element id name is `"el"`.
+    is_el: bool,
+    /// Whether this `Div`'s own element id name is `"member"`.
+    is_member: bool,
     /// Plugins whose text scope includes this `Div`.
     scopes: u64,
 }
@@ -140,6 +158,9 @@ unsafe fn before_div(window: *mut c_void, closure: *const usize) -> bool {
         automation,
         label,
     };
+    let is_el = id.is_some_and(|i| i.name == "el");
+    let is_member = id.is_some_and(|i| i.name == "member");
+    let mut reply_author = false;
     let (parent, outer, up) = STACK.with_borrow_mut(|s| {
         let outer = s.iter().rev().find_map(|f| f.path).map(IdPath::len);
         // Keys of the `Div`s around, nearest first, for nested `ParentOf`s.
@@ -149,8 +170,27 @@ unsafe fn before_div(window: *mut c_void, closure: *const usize) -> bool {
         }
         let parent = s.last_mut().map(|p| {
             p.calls += 1;
+            if p.scopes != 0 && p.is_el {
+                reply_author = advance_reply_bar(
+                    &mut p.reply_bar,
+                    p.calls,
+                    is_el,
+                    label.is_some(),
+                    // SAFETY: `div` is a live `Div` not yet laid out (see `before_div`).
+                    || unsafe { super::raw::children_len(div) == 0 },
+                );
+            }
             (p.key, p.calls, p.scopes)
         });
+        if parent.is_some_and(|p| p.2 != 0)
+            && id.is_some_and(|i| i.name.starts_with("member-avatar-"))
+        {
+            if let Some(lbl) = label {
+                if let Some(member) = s.iter_mut().rev().take(3).find(|f| f.is_member) {
+                    member.member_avatar_label_len = u16::try_from(lbl.len()).unwrap_or(0);
+                }
+            }
+        }
         (parent, outer, up)
     });
     let key = element_key(id.map(|i| (i.name, i.number)), parent.map(|p| (p.0, p.1)));
@@ -204,12 +244,20 @@ unsafe fn before_div(window: *mut c_void, closure: *const usize) -> bool {
         hits.dedup();
         call_plugins(&table, syms, div, inter, path, &hits);
     }
+    let ordinal = parent.map_or(0, |p| p.1);
     STACK.with_borrow_mut(|s| {
         s.push(Frame {
             inter,
             path,
             key,
             calls: 0,
+            ordinal,
+            texts: 0,
+            member_avatar_label_len: 0,
+            reply_bar: REPLY_NONE,
+            reply_author,
+            is_el,
+            is_member,
             scopes,
         })
     });
@@ -353,6 +401,39 @@ pub(super) unsafe extern "C-unwind" fn text_model_detour(
     ret
 }
 
+/// Enclosing `Div`s for a text being laid out, its id path, and the layout context captured from
+/// the top frame (advancing its direct text count once per text).
+fn text_ancestors() -> (Vec<*mut u8>, Option<IdPath>, TextContext) {
+    STACK.with_borrow_mut(|s| {
+        let top = s.last_mut().map(|f| {
+            f.texts = f.texts.saturating_add(1);
+            (f.ordinal, f.texts, f.reply_author)
+        });
+        let ctx = match top {
+            Some((div_ordinal, text_ordinal, is_reply_author)) => {
+                let member_avatar_label_len = s
+                    .iter()
+                    .rev()
+                    .take(4)
+                    .find(|f| f.is_member)
+                    .map_or(0, |f| usize::from(f.member_avatar_label_len));
+                TextContext {
+                    div_ordinal,
+                    text_ordinal,
+                    is_reply_author,
+                    member_avatar_label_len,
+                }
+            }
+            None => TextContext::default(),
+        };
+        (
+            s.iter().rev().map(|f| f.inter).collect(),
+            s.iter().rev().find_map(|f| f.path),
+            ctx,
+        )
+    })
+}
+
 unsafe fn after_text(model: *mut u8) {
     let mask = STACK.with_borrow(|s| s.last().map_or(0, |f| f.scopes));
     if mask == 0 {
@@ -361,14 +442,14 @@ unsafe fn after_text(model: *mut u8) {
     let (Some(syms), Some(table)) = (SYMS.get(), table()) else {
         return;
     };
-    let (ancestors, path) = ancestors();
+    let (ancestors, path, text_ctx) = text_ancestors();
     for (slot, plugin) in table.plugins.iter().enumerate() {
         if slot >= u64::BITS as usize || mask & (1 << slot) == 0 {
             continue;
         }
         // SAFETY: `model` is the text model the original just built, owned by Discord's caller
         // and not used by anybody else until this detour returns.
-        let mut text = unsafe { UiText::new(model, syms, &ancestors, path) };
+        let mut text = unsafe { UiText::new(model, syms, &ancestors, path, text_ctx) };
         let result = catch_unwind(AssertUnwindSafe(|| {
             crate::plugins::call_on_ui_text(plugin.index, &mut text, &table.config);
         }));
@@ -379,121 +460,4 @@ unsafe fn after_text(model: *mut u8) {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::atomic::Ordering;
-    use std::sync::{Arc, PoisonError};
-
-    use super::{element_key, inherited_scopes, learn, table, wrapper_depths, LOCAL};
-    use crate::plugins::api::UiTarget;
-    use crate::plugins::UiPlugin;
-    use crate::ui_tap::table::{id_key, path_key, Hit, Learned, Table};
-    use crate::ui_tap::{GENERATION, TABLE};
-
-    #[test]
-    fn learned_containers_stay_while_the_plugins_do() {
-        let _g = crate::ui_tap::refresh::tests::setup(Some(true), Some(true));
-        let a = UiPlugin {
-            index: 1,
-            id: "a",
-            targets: &[],
-            text_scopes: &[],
-        };
-        let b = UiPlugin {
-            index: 2,
-            id: "b",
-            ..a
-        };
-        let publish = |plugins: Vec<UiPlugin>| {
-            let new = Arc::new(Table::new(plugins, Arc::default()));
-            *TABLE.write().unwrap_or_else(PoisonError::into_inner) = Some(new);
-            GENERATION.fetch_add(1, Ordering::AcqRel);
-            table();
-        };
-        let knows = || LOCAL.with_borrow(|l| l.learned.get(7).is_some());
-        publish(vec![a]);
-        LOCAL.with_borrow_mut(|l| l.learned.learn(7, &[Hit { slot: 0, target: 0 }]));
-        publish(vec![a]);
-        assert!(knows(), "forgotten for a new config");
-        publish(vec![a, b]);
-        assert!(!knows(), "kept for other plugins");
-    }
-
-    #[test]
-    fn nested_parents_are_learned_at_their_level() {
-        const BADGE: UiTarget = UiTarget::Id("mh-upper");
-        const BOX: UiTarget = UiTarget::ParentOf(&BADGE);
-        const AROUND: UiTarget = UiTarget::ParentOf(&BOX);
-        let plugins = vec![UiPlugin {
-            index: 3,
-            id: "around",
-            targets: &[AROUND, BOX],
-            text_scopes: &[],
-        }];
-        let t = Table::new(plugins, Arc::default());
-        let (around, inner) = (Hit { slot: 0, target: 0 }, Hit { slot: 0, target: 1 });
-        let mut l = Learned::default();
-        let up = [Some(10), Some(20), Some(30), None];
-        assert!(learn(&mut l, &t, &up, &[around, inner]));
-        assert_eq!(l.get(10), Some(&[inner][..]));
-        assert_eq!(l.get(20), Some(&[around][..]));
-        assert_eq!(l.get(30), None);
-        assert!(!learn(&mut l, &t, &up, &[around, inner]));
-        // Without a grandparent only the parent is learned.
-        let mut l = Learned::default();
-        assert!(learn(
-            &mut l,
-            &t,
-            &[Some(10), None, None, None],
-            &[around, inner]
-        ));
-        assert_eq!((l.get(10), l.get(20)), (Some(&[inner][..]), None));
-    }
-
-    #[test]
-    fn pass_roots_take_text_scopes_from_their_path() {
-        let plugins = vec![UiPlugin {
-            index: 1,
-            id: "member",
-            targets: &[],
-            text_scopes: &[UiTarget::Id("member")],
-        }];
-        let t = Table::new(plugins, Arc::default());
-        let mut scratch = Vec::new();
-        let row = ["app", "member", "row"];
-        assert_eq!(inherited_scopes(&t, None, row.into_iter(), &mut scratch), 1);
-        assert_eq!(
-            inherited_scopes(&t, None, ["app", "row"].into_iter(), &mut scratch),
-            0
-        );
-        // Inside a frame only the parent's scopes count.
-        assert_eq!(
-            inherited_scopes(&t, Some(0), row.into_iter(), &mut scratch),
-            0
-        );
-        assert_eq!(
-            inherited_scopes(&t, Some(6), row.into_iter(), &mut scratch),
-            6
-        );
-    }
-
-    #[test]
-    fn element_key_prefers_the_id() {
-        assert_eq!(
-            element_key(Some(("msg", Some(4))), Some((9, 2))),
-            id_key("msg", Some(4))
-        );
-        assert_eq!(element_key(None, Some((9, 2))), path_key(9, 2));
-        assert_ne!(
-            element_key(None, Some((9, 2))),
-            element_key(None, Some((9, 3)))
-        );
-    }
-
-    #[test]
-    fn wrappers_lie_between_the_outer_div_and_the_own_id() {
-        assert_eq!(wrapper_depths(27, Some(25)), 25..26);
-        assert!(wrapper_depths(26, Some(25)).is_empty());
-        assert!(wrapper_depths(27, None).is_empty());
-        assert!(wrapper_depths(3, Some(5)).is_empty());
-    }
-}
+mod tests;

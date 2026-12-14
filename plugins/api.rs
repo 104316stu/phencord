@@ -31,6 +31,6 @@ pub use types::{
     SettingKind, ALL_PLUGIN_TAGS,
 };
 #[allow(unused_imports)]
-pub use crate::ui_tap::{UiNode, UiText};
+pub use crate::ui_tap::{TextContext, UiNode, UiText};
 #[allow(unused_imports)]
 pub use ui::{Ui, UiAction, UiColor, UiTarget};

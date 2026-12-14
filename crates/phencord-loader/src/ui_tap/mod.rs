@@ -33,7 +33,7 @@ pub use refresh::forget_window;
 pub use refresh::request_refresh;
 #[cfg(all(test, target_os = "windows"))]
 pub(crate) use refresh::tests as refresh_tests;
-pub use text::UiText;
+pub use text::{TextContext, UiText};
 
 use table::Table;
 

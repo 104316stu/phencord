@@ -21,11 +21,27 @@ const RUN_LEN_OFF: usize = 0x40;
 /// Runs Phencord rewrites at most; real texts have a handful.
 const MAX_RUNS: usize = 4096;
 
+/// Per-frame layout context of the `Div` immediately enclosing a [`UiText`], captured from the
+/// `Div` stack without re-walking siblings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextContext {
+    /// 1-based ordinal of the enclosing `Div` among its parent `Div`'s laid-out `Div` children.
+    pub div_ordinal: u32,
+    /// 1-based ordinal of this text among texts laid out directly inside its enclosing `Div`.
+    pub text_ordinal: u32,
+    /// Whether the enclosing `Div` is the reply author element in a message reply bar.
+    pub is_reply_author: bool,
+    /// Byte length of the `member-avatar-*` label seen inside the enclosing `member` `Div`
+    /// (`0` if none was seen).
+    pub member_avatar_label_len: usize,
+}
+
 /// A text right before Discord lays it out. Valid only inside `on_ui_text`. Every change applies
 /// at once, so the next plugin sees it.
 pub struct UiText<'a> {
     model: *mut u8,
     ancestors: Ancestors<'a>,
+    context: TextContext,
     _frame: PhantomData<&'a mut u8>,
 }
 
@@ -41,11 +57,13 @@ impl<'a> UiText<'a> {
         syms: &'static TapSyms,
         ancestors: &'a [*mut u8],
         path: Option<IdPath>,
+        context: TextContext,
     ) -> Self {
         Self {
             model,
             // SAFETY: forwarded contract.
             ancestors: unsafe { Ancestors::new(ancestors, path, syms) },
+            context,
             _frame: PhantomData,
         }
     }
@@ -75,6 +93,25 @@ impl<'a> UiText<'a> {
     /// `member#<user id>`.
     pub fn nearest_id(&self) -> Option<&str> {
         self.ancestors.nearest_id()
+    }
+
+    /// Element id names along the nearest enclosing id path, from root to nearest (`None` for
+    /// unnamed ids such as `view:…`).
+    pub fn id_path(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = Option<&str>> + ExactSizeIterator + '_ {
+        self.ancestors.id_path()
+    }
+
+    /// Enclosing `Div` frames from nearest to outermost as `(id_name, label)`. Lazy: reads
+    /// `Interactivity` pointers only as iterated.
+    pub fn ancestor_divs(&self) -> impl Iterator<Item = (Option<&str>, Option<&str>)> + '_ {
+        self.ancestors.div_chain()
+    }
+
+    /// Layout context captured from the `Div` stack for this text.
+    pub fn context(&self) -> TextContext {
+        self.context
     }
 
     /// Whether the whole text is drawn in the theme's plain text colours, as Discord draws a name
@@ -259,7 +296,7 @@ fn next_char(text: &str, at: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{same_color, spread_runs, UiText};
+    use super::{same_color, spread_runs, TextContext, UiText};
     use super::{MODEL_RUNS_LEN_OFF, MODEL_RUNS_PTR_OFF, RUN_COLOR_OFF, RUN_SIZE};
     use crate::ui_tap::TapSyms;
 
@@ -293,7 +330,7 @@ mod tests {
             .copy_from_slice(&runs.len().to_ne_bytes());
         // SAFETY: `model` holds `runs.len()` runs at `buf`, both live through the call, and
         // there is nothing around the text.
-        let text = unsafe { UiText::new(model.as_mut_ptr(), &SYMS, &[], None) };
+        let text = unsafe { UiText::new(model.as_mut_ptr(), &SYMS, &[], None, TextContext::default()) };
         text.drawn_in(plain)
     }
 
@@ -349,5 +386,105 @@ mod tests {
         assert_eq!(spread_runs(&[1, 1, 1], "ab"), None);
         assert_eq!(spread_runs(&[], "ab"), None);
         assert_eq!(spread_runs(&[0, 0], "ab"), None);
+    }
+
+    #[test]
+    fn id_path_yields_names_and_preserves_unnamed_entries_in_both_directions() {
+        let shared = |s: &str| [0x18u64, s.as_ptr() as u64, s.len() as u64];
+        // `ArcInner<[ElementId]>`: 2 count words + 4 ElementIds (5 words each):
+        // `{}/reveal#1`, `el#1`, `view:5v719` (tag 0 -> None), `el#2`.
+        let mut inner = [0u64; 2 + 4 * 5];
+        let set_named_int = |buf: &mut [u64], idx: usize, name: &str, num: u64| {
+            let at = 2 + idx * 5;
+            buf[at] = 5;
+            buf[at + 1] = num;
+            buf[at + 2..at + 5].copy_from_slice(&shared(name));
+        };
+        set_named_int(&mut inner, 0, "{}/reveal", 1);
+        set_named_int(&mut inner, 1, "el", 1);
+        // Entry 2 stays tag 0 (`View`), which `id_path` must keep as `None`.
+        set_named_int(&mut inner, 3, "el", 2);
+        let gid = [inner.as_ptr() as u64, 4];
+        let mut model = [0u8; 0x100];
+        // SAFETY: `gid` points to a valid `Arc<[ElementId]>` over `inner`, live through the test.
+        let path = unsafe { crate::ui_tap::raw::IdPath::read(gid.as_ptr().cast()) };
+        // SAFETY: `model` is a live buffer; `id_path` only reads `path`.
+        let text = unsafe { UiText::new(model.as_mut_ptr(), &SYMS, &[], path, TextContext::default()) };
+        let expected = [Some("{}/reveal"), Some("el"), None, Some("el")];
+        assert_eq!(text.id_path().len(), 4);
+        assert_eq!(text.id_path().collect::<Vec<_>>(), expected);
+        assert_eq!(
+            text.id_path().rev().collect::<Vec<_>>(),
+            expected.into_iter().rev().collect::<Vec<_>>()
+        );
+        // SAFETY: `model` is a live buffer and there is no id path.
+        let empty = unsafe { UiText::new(model.as_mut_ptr(), &SYMS, &[], None, TextContext::default()) };
+        assert_eq!(empty.id_path().len(), 0);
+        assert_eq!(empty.id_path().next_back(), None);
+    }
+
+    #[test]
+    fn ancestor_divs_yields_id_names_and_labels_nearest_first() {
+        static LABEL_SYMS: TapSyms = TapSyms {
+            div_layout: 0,
+            text_model: None,
+            div_interactivity: no_interactivity,
+            element_id_off: 0,
+            style_off: 0,
+            automation_id_off: Some(0x28),
+            display_off: None,
+        };
+        let shared = |s: &str| [0x18u64, s.as_ptr() as u64, s.len() as u64];
+        let make_inter = |name: Option<&str>, label: Option<&str>| {
+            let mut buf = [0u8; 0x60];
+            buf[0] = 0xff; // Option<ElementId>::None
+            buf[0x28] = 0xff; // automation None
+            buf[0x40] = 0xff; // label None
+            if let Some(n) = name {
+                let words = buf.as_mut_ptr().cast::<u64>();
+                // SAFETY: `buf` is 0x60 bytes, writing 40-byte NamedInteger at 0.
+                unsafe {
+                    words.write_unaligned(5);
+                    words.add(1).write_unaligned(42);
+                    let ss = shared(n);
+                    for (k, w) in ss.into_iter().enumerate() {
+                        words.add(2 + k).write_unaligned(w);
+                    }
+                }
+            }
+            if let Some(l) = label {
+                let ss = shared(l);
+                // SAFETY: `buf` is 0x60 bytes, writing 24-byte SharedString at 0x40.
+                unsafe {
+                    let words = buf.as_mut_ptr().add(0x40).cast::<u64>();
+                    for (k, w) in ss.into_iter().enumerate() {
+                        words.add(k).write_unaligned(w);
+                    }
+                }
+            }
+            buf
+        };
+        let mut inner_unnamed = make_inter(None, None);
+        let mut el_named = make_inter(Some("el"), Some("Bob"));
+        let mut body_el = make_inter(Some("el"), None);
+        let inters = [
+            inner_unnamed.as_mut_ptr(),
+            el_named.as_mut_ptr(),
+            body_el.as_mut_ptr(),
+        ];
+        let mut model = [0u8; 0x100];
+        let ctx = TextContext {
+            div_ordinal: 2,
+            text_ordinal: 1,
+            is_reply_author: true,
+            member_avatar_label_len: 17,
+        };
+        // SAFETY: `model` and `inters` are live valid buffers for the call.
+        let text = unsafe { UiText::new(model.as_mut_ptr(), &LABEL_SYMS, &inters, None, ctx) };
+        assert_eq!(text.context(), ctx);
+        assert_eq!(
+            text.ancestor_divs().collect::<Vec<_>>(),
+            vec![(None, None), (Some("el"), Some("Bob")), (Some("el"), None)]
+        );
     }
 }

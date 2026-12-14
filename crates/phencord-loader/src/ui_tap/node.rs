@@ -98,6 +98,24 @@ impl<'a> Ancestors<'a> {
         self.ids().next().map(|i| i.name)
     }
 
+    /// Element id names along the nearest enclosing id path, from root to nearest (`None` for
+    /// unnamed ids such as `view:…`).
+    pub(super) fn id_path(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = Option<&'a str>> + ExactSizeIterator + '_ {
+        let len = self.path.map_or(0, IdPath::len);
+        let path = self.path;
+        (0..len).map(move |i| {
+            // SAFETY: see `new`; `path` is `Some` whenever `len > 0`, and `i < len`.
+            path.and_then(|p| unsafe { p.get(i) }).map(|id| id.name)
+        })
+    }
+
+    /// Enclosing `Div` frames from nearest to outermost as `(id_name, label)`.
+    pub(super) fn div_chain(&self) -> impl Iterator<Item = (Option<&'a str>, Option<&'a str>)> + '_ {
+        self.names().map(|(id, _, label)| (id.map(|i| i.name), label))
+    }
+
     pub(super) fn number(&self, id_name: &str) -> Option<u64> {
         self.ids().find(|i| i.name == id_name)?.number
     }
