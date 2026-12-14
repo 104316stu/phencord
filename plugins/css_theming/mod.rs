@@ -8,6 +8,7 @@
 mod blur_and_client;
 mod code_and_folders;
 mod color_helpers;
+mod irc_match;
 mod profile_and_status;
 #[cfg(test)]
 mod tests;

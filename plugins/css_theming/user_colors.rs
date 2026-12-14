@@ -11,6 +11,7 @@ use crate::plugins::api::{
 };
 
 use super::color_helpers::blend_colors;
+use super::irc_match::{hash_name, name_in, NameIn};
 
 // ---------------------------------------------------------------------------
 // 6. IrcColors (`ircColors`)
@@ -126,35 +127,6 @@ pub(super) const MAX_DM_CHANNELS: usize = 16_384;
 /// Direct and group DM channels, from `READY` and `CHANNEL_CREATE`.
 static DM_CHANNELS: LazyLock<RwLock<HashSet<u64>>> = LazyLock::new(RwLock::default);
 
-/// Where a user name sits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum NameIn {
-    /// Message author, in the channel `Some(id)`.
-    Chat(Option<u64>),
-    MemberList,
-}
-
-/// Tells a user name from other texts. A message author name is the text of the element labelled
-/// with that very name; in a member list row the name sits right in the row, whose label holds it,
-/// next to tags such as `APP`.
-pub(super) fn name_in(
-    text: &str,
-    nearest_id: Option<&str>,
-    el_label: Option<&str>,
-    member_label: Option<&str>,
-    message: Option<u64>,
-    channel: Option<u64>,
-) -> Option<NameIn> {
-    if text.trim().is_empty() {
-        return None;
-    }
-    if message.is_some() && el_label == Some(text) {
-        return Some(NameIn::Chat(channel));
-    }
-    let in_row = nearest_id == Some("member") && member_label.is_some_and(|l| l.contains(text));
-    in_row.then_some(NameIn::MemberList)
-}
-
 pub(super) fn is_dm(channel: u64) -> bool {
     DM_CHANNELS
         .read()
@@ -230,23 +202,23 @@ impl NativePlugin for IrcColorsPlugin {
     fn on_ui_text(&self, text: &mut UiText<'_>, ctx: &PluginContext<'_>) {
         let Some(place) = name_in(
             text.text(),
-            text.nearest_id(),
-            text.ancestor_label("el"),
-            text.ancestor_label("member"),
-            text.ancestor_number("msg"),
-            text.ancestor_number("chat-rows"),
+            text.id_path(),
+            text.context(),
+            text.ancestor_divs(),
+            || text.ancestor_number("msg"),
+            || text.ancestor_number("chat-rows"),
         ) else {
             return;
         };
         let (dm, in_member_list) = match place {
-            NameIn::Chat(channel) => (channel.is_some_and(is_dm), false),
+            NameIn::Chat(channel) | NameIn::Reply(channel) => (channel.is_some_and(is_dm), false),
             NameIn::MemberList => (false, true),
         };
         let has_role_color = !text.has_plain_color();
         if !should_apply_irc_color(dm, has_role_color, in_member_list, ctx) {
             return;
         }
-        let color = irc_color_for_user(text.text(), ctx);
+        let color = irc_color_for_user(hash_name(place, text.text()), ctx);
         text.set_color(UiColor::Rgb(rgb(color)));
     }
 }
