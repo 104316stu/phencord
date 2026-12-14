@@ -174,7 +174,7 @@ fn incoming_plugins_turned_on_while_running_wait_only_while_no_account_is_known(
     init_at_boot(&cfg);
 
     // No READY was read: incoming plugins can change no text until one names the account.
-    for id in ["messageLogger", "messageLatency", "revealAllSpoilers"] {
+    for id in ["messageLogger", "messageLatency", "betterGifAltText"] {
         cfg.plugins.insert(id.to_owned(), true);
         apply_config(&cfg);
         assert!(dispatch::waiting_for_ready(), "{id}");
@@ -184,7 +184,7 @@ fn incoming_plugins_turned_on_while_running_wait_only_while_no_account_is_known(
     }
 
     // The READY account the Gateway observer reads for incoming plugins ends the wait.
-    cfg.plugins.insert("revealAllSpoilers".to_owned(), true);
+    cfg.plugins.insert("betterGifAltText".to_owned(), true);
     apply_config(&cfg);
     note_ready_account(7, 11);
     assert!(!dispatch::waiting_for_ready());
@@ -206,23 +206,31 @@ fn incoming_text_of_every_signed_in_account_stays_as_written() {
     let _global = global_lock();
     let mut cfg = base_config_matching_boot_fakenitro();
     init_at_boot(&cfg);
-    cfg.plugins.insert("revealAllSpoilers".to_owned(), true);
+    cfg.plugins.insert("messageLogger".to_owned(), true);
     apply_config(&cfg);
-    for id in ["1", "2", "3"] {
-        ui_rendering_b::mark_message_spoilers_revealed(id);
-    }
     note_ready_account(1, 11);
     note_ready_account(2, 22);
-    let content = |id: &str, author: &str| {
-        let raw = json!({ "id": id, "author": { "id": author }, "content": "||hidden||" });
-        let out = crate::plugin_bus::dispatch_incoming_json(raw.to_string().as_bytes())
-            .expect("revealAllSpoilers runs");
-        serde_json::from_slice::<serde_json::Value>(&out).unwrap()["content"].clone()
+    let edit_content = |id: &str, author: &str| {
+        let v1 = json!({ "id": id, "channel_id": "10", "author": { "id": author }, "content": "before" });
+        let _ = crate::plugin_bus::dispatch_incoming_json(v1.to_string().as_bytes());
+        let v2 = json!({
+            "id": id,
+            "channel_id": "10",
+            "author": { "id": author },
+            "content": "after",
+            "edited_timestamp": "2026-01-15T12:00:00Z"
+        });
+        crate::plugin_bus::dispatch_incoming_json(v2.to_string().as_bytes())
+            .map(|out| serde_json::from_slice::<serde_json::Value>(&out).unwrap()["content"].clone())
     };
     // Either account may edit what it wrote, whichever connection parsed the message.
-    assert_eq!(content("1", "11"), "||hidden||");
-    assert_eq!(content("2", "22"), "||hidden||");
-    assert_eq!(content("3", "33"), "hidden");
+    assert_eq!(edit_content("1", "11"), None);
+    assert_eq!(edit_content("2", "22"), None);
+    let foreign = edit_content("3", "33").expect("messageLogger annotates foreign edits");
+    assert!(
+        foreign.as_str().is_some_and(|s| s.contains("before") && s.contains("after")),
+        "expected edit history on foreign message, got {foreign:?}"
+    );
     // Plugins tell own messages from others' the same way.
     assert!(api::is_own_account(22) && !api::is_foreign_user(22));
     assert!(api::is_foreign_user(33) && !api::is_own_account(33));

@@ -1,70 +1,25 @@
 //! `PinDMs` native plugin (`pinDms`).
 
+#[cfg(test)]
 use std::collections::BTreeMap;
-use std::sync::{LazyLock, PoisonError, RwLock};
 
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::{Value, json};
 
+#[cfg(test)]
 use super::helpers::{
     MAX_CACHE_ENTRIES, MAX_ID_LEN, MAX_PIN_DM_CATEGORIES_PER_USER,
     MAX_PIN_DM_CHANNELS_PER_CATEGORY, MAX_PIN_DM_NAME_CHARS, MAX_PIN_DM_USERS,
-    cap_timestamp_map_before_insert, non_empty_str, setting_bool_with_alias, setting_select_value,
+    cap_timestamp_map_before_insert, setting_bool_with_alias, setting_select_value,
     truncate_chars,
 };
-use crate::plugins::api::{
-    HookCaps, NativePlugin, PluginContext, PluginSpec, SelectChoice, SettingDef, SettingKind,
-    snowflake_timestamp_ms,
-};
+#[cfg(test)]
+use crate::plugins::api::PluginContext;
+use crate::plugins::api::{HookCaps, NativePlugin, PluginSpec};
 
-const PIN_ORDER_OPTIONS: &[SelectChoice] = &[
-    SelectChoice {
-        label: "Most recent message",
-        value: "0",
-    },
-    SelectChoice {
-        label: "Custom (right click channels to reorder)",
-        value: "1",
-    },
-];
-
-const PIN_DMS_SETTINGS: &[SettingDef] = &[
-    SettingDef {
-        key: "pinOrder",
-        label: "Pin Order",
-        description: "Which order should pinned DMs be displayed in?",
-        kind: SettingKind::Select {
-            default: "0",
-            options: PIN_ORDER_OPTIONS,
-        },
-        requires_restart: false,
-    },
-    SettingDef {
-        key: "canCollapseDmSection",
-        label: "Can Collapse DM Section",
-        description: "Allow uncategorised DMs section to be collapsable",
-        kind: SettingKind::Bool { default: false },
-        requires_restart: false,
-    },
-    SettingDef {
-        key: "dmSectionCollapsed",
-        label: "DM Section Collapsed",
-        description: "Collapse DM section",
-        kind: SettingKind::Bool { default: false },
-        requires_restart: false,
-    },
-    SettingDef {
-        key: "userBasedCategoryList",
-        label: "User Based Category List",
-        description: "",
-        kind: SettingKind::String {
-            default: "{}",
-            placeholder: "{}",
-        },
-        requires_restart: false,
-    },
-];
-
+#[cfg(test)]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PinDmCategory {
@@ -76,6 +31,7 @@ pub struct PinDmCategory {
     pub channels: Vec<String>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PinDmsStore {
@@ -89,6 +45,7 @@ pub struct PinDmsStore {
     pub last_message_ts: BTreeMap<String, u64>,
 }
 
+#[cfg(test)]
 impl PinDmsStore {
     fn enforce_caps(&mut self) {
         while self.user_categories.len() > MAX_PIN_DM_USERS {
@@ -298,17 +255,6 @@ impl PinDmsStore {
     }
 }
 
-static PIN_DMS_STATE: LazyLock<RwLock<PinDmsStore>> =
-    LazyLock::new(|| RwLock::new(PinDmsStore::default()));
-
-/// Returns a snapshot of the live in-memory `PinDmsStore`.
-pub fn pin_dms_snapshot() -> PinDmsStore {
-    PIN_DMS_STATE
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-}
-
 pub struct PinDmsPlugin;
 
 pub const PIN_DMS_SPEC: PluginSpec = PluginSpec {
@@ -323,125 +269,11 @@ pub const PIN_DMS_SPEC: PluginSpec = PluginSpec {
     default_enabled: false,
     dependencies: &[],
     capabilities: HookCaps::NONE,
-    settings: PIN_DMS_SETTINGS,
+    settings: &[],
 };
 
 impl NativePlugin for PinDmsPlugin {
     fn spec(&self) -> &'static PluginSpec {
         &PIN_DMS_SPEC
-    }
-
-    fn on_enable(&self, ctx: &PluginContext<'_>) {
-        let loaded = PinDmsStore::from_value(&ctx.load_store());
-        let snapshot = {
-            let mut st = PIN_DMS_STATE
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
-            if !loaded.user_categories.is_empty() || !loaded.last_message_ts.is_empty() {
-                *st = loaded;
-            }
-            st.sync_from_context_in_memory(ctx);
-            st.to_value()
-        };
-        ctx.save_store(&snapshot);
-        self.sync_theme(ctx);
-    }
-
-    fn on_settings_changed(&self, ctx: &PluginContext<'_>) {
-        let snapshot = {
-            let mut st = PIN_DMS_STATE
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
-            st.sync_from_context_in_memory(ctx);
-            st.to_value()
-        };
-        ctx.save_store(&snapshot);
-        self.sync_theme(ctx);
-    }
-
-    fn on_disable(&self, ctx: &PluginContext<'_>) {
-        let snapshot = {
-            let mut st = PIN_DMS_STATE
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
-            let val = if !st.user_categories.is_empty() || !st.last_message_ts.is_empty() {
-                Some(st.to_value())
-            } else {
-                None
-            };
-            *st = PinDmsStore::default();
-            val
-        };
-        if let Some(val) = snapshot {
-            ctx.save_store(&val);
-        }
-        ctx.clear_css();
-        ctx.clear_semantic_tokens();
-    }
-
-    fn dynamic_css(&self, ctx: &PluginContext<'_>) -> Option<String> {
-        let order = if setting_select_value(ctx, "pinOrder") == "1" {
-            1
-        } else {
-            0
-        };
-        let can_collapse = ctx.bool("canCollapseDmSection");
-        let collapsed = setting_bool_with_alias(ctx, "dmSectionCollapsed", "dmSectioncollapsed");
-
-        let collapse_header_rule = if can_collapse {
-            ".vc-pindms-dm-header { cursor: pointer; user-select: none; }\n\
-             .vc-pindms-collapse-icon { display: inline-flex; transition: transform 150ms ease; }\n"
-        } else {
-            ".vc-pindms-collapse-icon { display: none; }\n"
-        };
-        let collapsed_list_rule = if collapsed {
-            ".vc-pindms-uncategorised-list { display: none !important; }\n\
-             .vc-pindms-collapse-icon { transform: rotate(-90deg); }\n"
-        } else {
-            ".vc-pindms-uncategorised-list { display: block; }\n"
-        };
-
-        let snapshot = pin_dms_snapshot();
-        let pinned_total: usize = snapshot
-            .user_categories
-            .iter()
-            .flat_map(|(uid, cats)| {
-                cats.iter()
-                    .map(|cat| snapshot.ordered_channels(uid, &cat.id).len())
-            })
-            .sum();
-
-        Some(format!(
-            ":root {{\n\
-               --phencord-pindms-order: {order};\n\
-               --phencord-pindms-can-collapse: {};\n\
-               --phencord-pindms-collapsed: {};\n\
-               --phencord-pindms-pinned-count: {pinned_total};\n\
-             }}\n\
-             .vc-pindms-section-container {{ padding: 4px 8px; }}\n\
-             {collapse_header_rule}\
-             {collapsed_list_rule}",
-            u8::from(can_collapse),
-            u8::from(collapsed),
-        ))
-    }
-
-    fn on_incoming_message(&self, msg: &mut Value, _ctx: &PluginContext<'_>) -> bool {
-        if msg.get("guild_id").is_some_and(|v| !v.is_null()) {
-            return false;
-        }
-        let Some(channel_id) = non_empty_str(msg, "channel_id") else {
-            return false;
-        };
-        let Some(ts_ms) = non_empty_str(msg, "id").and_then(snowflake_timestamp_ms) else {
-            return false;
-        };
-        // Update bounded in-memory activity cache only; persisted in `on_disable()` to avoid
-        // synchronous disk writes on Discord's message parser thread.
-        let mut st = PIN_DMS_STATE
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        st.record_channel_activity(channel_id, ts_ms);
-        false
     }
 }

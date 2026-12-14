@@ -170,15 +170,14 @@ pub(super) fn expand_dependencies(seeds: HashSet<&'static str>) -> HashSet<&'sta
 }
 
 /// Resolves the desired active set including transitive `_api/*` dependencies.
-/// Non-required plugins unavailable on this platform/scan are excluded so they attach no hooks.
+/// Non-Native plugins (NotYetWorking, UnsupportedOnPhoenix, BuiltIntoDiscord, and
+/// UnavailableOnPlatform) never activate so they attach no hooks and do no work.
 pub(super) fn compute_desired_active(cfg: &PhencordConfig) -> HashSet<&'static str> {
     let mut seeds: HashSet<&'static str> = HashSet::new();
 
     for p in &REGISTRY.plugins {
         let spec = p.spec();
-        if !spec.required
-            && super::support::plugin_support(spec.id).is_unavailable_on_platform()
-        {
+        if !super::support::plugin_support(spec.id).is_working() {
             continue;
         }
         if is_enabled(cfg, spec) {

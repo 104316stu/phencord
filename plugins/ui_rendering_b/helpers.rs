@@ -31,6 +31,7 @@ pub(super) fn setting_select_value(ctx: &PluginContext<'_>, key: &str) -> String
 }
 
 /// Reads a boolean setting, optionally checking an alias key before falling back to the schema default.
+#[cfg(test)]
 pub(super) fn setting_bool_with_alias(ctx: &PluginContext<'_>, key: &str, alias: &str) -> bool {
     if let Some(map) = ctx.config.plugin_settings.get(ctx.spec.id) {
         if let Some(v) = map.get(key).and_then(Value::as_bool) {
@@ -93,9 +94,13 @@ pub(super) fn format_iso8601_utc(ms: u64) -> String {
 pub(super) const MAX_CACHE_ENTRIES: usize = 4096;
 pub(super) const MAX_MUTUAL_GDM_TOTAL_EDGES: usize = 8192;
 pub(super) const MAX_GDM_CHANNEL_NAME_CHARS: usize = 128;
+#[cfg(test)]
 pub(super) const MAX_PIN_DM_USERS: usize = 64;
+#[cfg(test)]
 pub(super) const MAX_PIN_DM_CATEGORIES_PER_USER: usize = 64;
+#[cfg(test)]
 pub(super) const MAX_PIN_DM_CHANNELS_PER_CATEGORY: usize = 256;
+#[cfg(test)]
 pub(super) const MAX_PIN_DM_NAME_CHARS: usize = 128;
 pub(super) const MAX_FRIEND_NICK_CHARS: usize = 64;
 pub(super) const MAX_PRONOUNS_CHARS: usize = 64;
@@ -170,6 +175,7 @@ impl BoundedStringMap {
 }
 
 /// Evicts oldest timestamp entries until `map.len() < max_entries` before inserting `key`.
+#[cfg(test)]
 pub(super) fn cap_timestamp_map_before_insert(
     map: &mut BTreeMap<String, u64>,
     key: &str,

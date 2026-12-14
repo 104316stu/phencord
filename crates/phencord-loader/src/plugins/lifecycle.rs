@@ -161,7 +161,7 @@ pub fn apply_config(cfg: &PhencordConfig) {
             if spec.id.starts_with("_api/") && !spec.required {
                 continue;
             }
-            if !spec.required && plugin_support(spec.id).is_unavailable_on_platform() {
+            if !plugin_support(spec.id).is_working() {
                 continue;
             }
             let effective_on = if !spec.requires_restart {
@@ -301,10 +301,28 @@ pub fn needs_restart(cfg: &PhencordConfig) -> bool {
 
 #[cfg(test)]
 pub fn reset_for_tests() {
+    // Disable every active plugin before clearing manager state so module-level static state
+    // (e.g. `VolumeBooster`, `SilentTyping`) is restored even when a test assertion panics.
+    let (to_disable, cfg) = {
+        let st = STATE.read().unwrap_or_else(PoisonError::into_inner);
+        let ids: Vec<usize> = REGISTRY
+            .plugins
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| st.active.contains(p.spec().id))
+            .map(|(idx, _)| idx)
+            .collect();
+        (ids, Arc::clone(&st.last_config))
+    };
     if let Ok(mut st) = STATE.write() {
         *st = ManagerState::default();
     }
     ACTIVE_CAPS_MASK.store(0, Ordering::Release);
+    for idx in to_disable {
+        let p = &REGISTRY.plugins[idx];
+        let ctx = PluginContext::new(p.spec(), &cfg);
+        p.on_disable(&ctx);
+    }
     crate::plugin_bus::reset_for_tests();
     super::api::clear_current_user_id_for_tests();
     super::availability::reset_for_tests();

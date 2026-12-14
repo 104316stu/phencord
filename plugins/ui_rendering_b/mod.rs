@@ -51,7 +51,10 @@ pub use names_and_zoom::{
     format_smyn_name, set_friend_nickname,
 };
 #[allow(unused_imports)]
-pub use pin_dms::{PIN_DMS_SPEC, PinDmCategory, PinDmsPlugin, PinDmsStore, pin_dms_snapshot};
+pub use pin_dms::{PIN_DMS_SPEC, PinDmsPlugin};
+#[cfg(test)]
+#[allow(unused_imports)]
+pub use pin_dms::{PinDmCategory, PinDmsStore};
 #[allow(unused_imports)]
 pub use platform_and_reply::{
     PLATFORM_INDICATORS_SPEC, PlatformIndicatorsPlugin, REPLY_TIMESTAMP_SPEC,

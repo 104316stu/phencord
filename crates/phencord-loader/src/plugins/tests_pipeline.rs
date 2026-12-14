@@ -13,41 +13,26 @@ fn multi_plugin_pipeline_composes_outgoing_edit_and_incoming_via_plugin_bus() {
     let mut cfg = base_config_matching_boot_fakenitro();
     cfg.fake_nitro.enabled = false;
     fakenitro::apply_config(&cfg.fake_nitro);
-    // `revealAllSpoilers` is on from the start: it changes what other users wrote.
-    cfg.plugins.insert("revealAllSpoilers".to_owned(), true);
+    // `messageLogger` is on from the start: it annotates edits only on other users' messages.
+    cfg.plugins.insert("messageLogger".to_owned(), true);
     init_at_boot(&cfg);
 
     // Hot-enable all four outgoing/edit pipeline plugins simultaneously.
-    for id in [
-        "clearURLs",
-        "silentMessageToggle",
-        "textReplace",
-        "sendTimestamps",
-    ] {
+    for id in ["clearURLs", "unindent", "textReplace", "sendTimestamps"] {
         cfg.plugins.insert(id.to_owned(), true);
     }
     cfg.set_plugin_setting("textReplace", "stringRules", json!("omw=>on my way"));
-    cfg.set_plugin_setting("silentMessageToggle", "autoDisable", json!(false));
     apply_config(&cfg);
 
     // 1. Outgoing JSON single-pass composition (`plugin_bus::dispatch_outgoing_json`).
-    let outgoing_raw = br#"{"channel_id":"555","content":"@silent omw check https://example.com/post?id=7&utm_source=ig&fbclid=abc at /ts 2026-01-15 12:30Z:f","flags":0}"#;
+    let outgoing_raw = br#"{"channel_id":"555","content":"omw check https://example.com/post?id=7&utm_source=ig&fbclid=abc at /ts 2026-01-15 12:30Z:f\n```rs\n    let x = 1;\n```","flags":0}"#;
     let rewritten_out = crate::plugin_bus::dispatch_outgoing_json(outgoing_raw)
         .expect("multi-plugin outgoing bus must produce rewritten JSON");
     let parsed_out: serde_json::Value =
         serde_json::from_slice(&rewritten_out).expect("bus output must be valid JSON");
 
     assert_eq!(parsed_out["channel_id"].as_str(), Some("555"));
-    assert_eq!(
-        parsed_out["flags"].as_u64().unwrap() & 4096,
-        4096,
-        "silentMessageToggle must set SUPPRESS_NOTIFICATIONS flag (1 << 12)"
-    );
     let content_out = parsed_out["content"].as_str().unwrap();
-    assert!(
-        !content_out.starts_with("@silent "),
-        "silentMessageToggle must strip literal @silent prefix on REST payload: got {content_out:?}"
-    );
     assert!(
         content_out.contains("on my way") && !content_out.contains("omw"),
         "textReplace must rewrite 'omw' -> 'on my way': got {content_out:?}"
@@ -62,6 +47,10 @@ fn multi_plugin_pipeline_composes_outgoing_edit_and_incoming_via_plugin_bus() {
         content_out.contains("<t:1768480200:f>") && !content_out.contains("2026-01-15 12:30Z:f"),
         "sendTimestamps must convert UTC timestamp: got {content_out:?}"
     );
+    assert!(
+        content_out.contains("```rs\nlet x = 1;\n```"),
+        "unindent must trim leading indentation: got {content_out:?}"
+    );
 
     // 2. Edit message composition (`plugin_bus::dispatch_edit_content`).
     let edit_in = "omw https://example.com/item?k=1&utm_medium=social at /ts 2026-01-15 12:30Z:f";
@@ -72,47 +61,40 @@ fn multi_plugin_pipeline_composes_outgoing_edit_and_incoming_via_plugin_bus() {
     assert!(edited.contains("<t:1768480200:f>"));
 
     // 3. Incoming JSON (`plugin_bus::dispatch_incoming_json`): `clearURLs` leaves what others
-    // sent as sent, and `revealAllSpoilers` acts only after an explicit UI trigger on other
-    // users' messages. None of these plugins reads the gateway, yet the Gateway observer reads
-    // the READY account for them.
+    // sent as sent, and `messageLogger` annotates edit history only on other users' messages.
+    // None of these plugins reads the gateway, yet the Gateway observer reads the READY account.
     assert!(!has_active_cap(HookCaps::GATEWAY));
-    let parse = |out: Option<Vec<u8>>| -> serde_json::Value {
-        serde_json::from_slice(&out.expect("incoming bus must produce rewritten JSON")).unwrap()
-    };
-    let foreign_raw = br#"{"id":"77","author":{"id":"7"},"content":"||top secret|| https://example.com/doc?v=2&utm_campaign=promo","embeds":[{"url":"https://example.com/doc?v=2&fbclid=xyz"}],"attachments":[{"filename":"SPOILER_photo.png","spoiler":true}]}"#;
-    let own_raw = br#"{"id":"78","author":{"id":"42"},"content":"||my secret||","attachments":[{"filename":"SPOILER_mine.png","spoiler":true}]}"#;
-    assert!(
-        crate::plugin_bus::dispatch_incoming_json(foreign_raw).is_none(),
-        "incoming text, links and spoilers must stay as sent without an explicit trigger"
-    );
-    crate::plugins::ui_rendering_b::mark_message_spoilers_revealed("77");
-    crate::plugins::ui_rendering_b::mark_message_spoilers_revealed("78");
+    let foreign_v1 = br#"{"id":"77","channel_id":"555","author":{"id":"7"},"content":"first https://example.com/doc?v=2&utm_campaign=promo","embeds":[{"url":"https://example.com/doc?v=2&fbclid=xyz"}]}"#;
+    let foreign_v2 = br#"{"id":"77","channel_id":"555","author":{"id":"7"},"content":"second https://example.com/doc?v=2&utm_campaign=promo","edited_timestamp":"2026-01-15T12:31:00Z","embeds":[{"url":"https://example.com/doc?v=2&fbclid=xyz"}]}"#;
+    let own_v1 = br#"{"id":"78","channel_id":"555","author":{"id":"42"},"content":"my first"}"#;
+    let own_v2 = br#"{"id":"78","channel_id":"555","author":{"id":"42"},"content":"my second","edited_timestamp":"2026-01-15T12:31:00Z"}"#;
 
+    // Seed original versions before READY: nothing rewrites yet.
+    assert!(crate::plugin_bus::dispatch_incoming_json(foreign_v1).is_none());
+    assert!(crate::plugin_bus::dispatch_incoming_json(own_v1).is_none());
     // Before READY names the signed-in account nobody counts as another user: text stays as sent.
-    let early = parse(crate::plugin_bus::dispatch_incoming_json(foreign_raw));
-    assert_eq!(
-        early["content"].as_str(),
-        Some("||top secret|| https://example.com/doc?v=2&utm_campaign=promo")
-    );
+    assert!(crate::plugin_bus::dispatch_incoming_json(foreign_v2).is_none());
 
     crate::plugin_bus::observe_ready_for_tests(1, 42);
-    let foreign = parse(crate::plugin_bus::dispatch_incoming_json(foreign_raw));
-    assert_eq!(
-        foreign["content"].as_str(),
-        Some("top secret https://example.com/doc?v=2&utm_campaign=promo"),
-        "other users' messages show revealAllSpoilers with links as sent"
+    let foreign_v3 = br#"{"id":"77","channel_id":"555","author":{"id":"7"},"content":"third https://example.com/doc?v=2&utm_campaign=promo","edited_timestamp":"2026-01-15T12:32:00Z","embeds":[{"url":"https://example.com/doc?v=2&fbclid=xyz"}]}"#;
+    let foreign: serde_json::Value = serde_json::from_slice(
+        &crate::plugin_bus::dispatch_incoming_json(foreign_v3)
+            .expect("messageLogger must annotate foreign edit after READY"),
+    )
+    .unwrap();
+    let foreign_text = foreign["content"].as_str().unwrap();
+    assert!(foreign_text.contains("first") && foreign_text.contains("third"));
+    assert!(
+        foreign_text.contains("utm_campaign=promo"),
+        "clearURLs must leave other users' links untouched"
     );
     assert_eq!(
         foreign["embeds"][0]["url"].as_str(),
         Some("https://example.com/doc?v=2&fbclid=xyz")
     );
-    assert_eq!(foreign["attachments"][0]["filename"].as_str(), Some("photo.png"));
-    assert_eq!(foreign["attachments"][0]["spoiler"].as_bool(), Some(false));
 
     // Own message: the edit box is filled from the stored text, so the text stays as typed.
-    let own = parse(crate::plugin_bus::dispatch_incoming_json(own_raw));
-    assert_eq!(own["content"].as_str(), Some("||my secret||"));
-    assert_eq!(own["attachments"][0]["spoiler"].as_bool(), Some(false));
+    assert!(crate::plugin_bus::dispatch_incoming_json(own_v2).is_none());
 }
 
 #[test]
@@ -174,15 +156,10 @@ fn sound_volume_voice_join_open_url_and_experiments_work_lazily_and_hot_reload()
     assert!(has_active_cap(HookCaps::VOICE_JOIN));
     assert!(has_active_cap(HookCaps::EXPERIMENTS));
 
-    // SecretRingToneEnabler + NotificationVolume compose cleanly when NotificationVolume is supported.
+    // SecretRingToneEnabler + NotificationVolume compose cleanly on every platform (ring scaling works everywhere).
     let (name, vol) = crate::plugin_bus::process_sound_play("call_ringing", 1.0, None);
     assert_eq!(name, Some("call_ringing_beat"));
-    let expected_vol = if plugin_support("notificationVolume").is_working() {
-        0.5
-    } else {
-        1.0
-    };
-    assert!((vol - expected_vol).abs() < 1e-4);
+    assert!((vol - 0.5).abs() < 1e-4);
 
     // Switching `onlySnow = true` switches to Snow Halation live.
     cfg.plugin_settings.insert(
@@ -249,13 +226,7 @@ fn gateway_dispatch_powers_presence_voice_member_count_and_server_indicators() {
     fakenitro::apply_config(&cfg.fake_nitro);
     init_at_boot(&cfg);
 
-    for id in [
-        "platformIndicators",
-        "userVoiceShow",
-        "memberCount",
-        "serverListIndicators",
-        "betterSessions",
-    ] {
+    for id in ["platformIndicators", "userVoiceShow", "memberCount"] {
         cfg.plugins.insert(id.to_owned(), true);
     }
     apply_config(&cfg);
@@ -264,7 +235,7 @@ fn gateway_dispatch_powers_presence_voice_member_count_and_server_indicators() {
     assert!(crate::plugin_bus::is_observed_gateway_event("SESSIONS_REPLACE"));
     assert!(!crate::plugin_bus::is_observed_gateway_event("HEARTBEAT_ACK"));
 
-    // 1. READY seeds current_user_id, guilds, friends, presences, voice states, and sessions.
+    // 1. READY seeds current_user_id, guilds, friends, presences, and voice states.
     let ready = serde_json::json!({
         "user": { "id": "42" },
         "guilds": [{
@@ -288,10 +259,6 @@ fn gateway_dispatch_powers_presence_voice_member_count_and_server_indicators() {
     });
     dispatch_gateway_event("READY", &ready);
     assert_eq!(crate::plugins::api::current_user_id(), Some(42));
-    assert_eq!(
-        crate::plugins::ui_rendering_b::live_server_list_counts(),
-        (1, 1)
-    );
 
     let mc_rows = crate::plugins::ui_rendering_a::live_member_counts_snapshot(true);
     assert_eq!(mc_rows.len(), 1);
@@ -312,7 +279,7 @@ fn gateway_dispatch_powers_presence_voice_member_count_and_server_indicators() {
         "expected platform/voice indicator badge on author display name: {display:?}"
     );
 
-    // 3. Friend goes offline -> ServerListIndicators online count drops to 0.
+    // 3. Friend leaves voice and goes offline -> platform indicator clears on next message.
     dispatch_gateway_event(
         "PRESENCE_UPDATE",
         &serde_json::json!({
@@ -321,8 +288,12 @@ fn gateway_dispatch_powers_presence_voice_member_count_and_server_indicators() {
             "client_status": {}
         }),
     );
-    assert_eq!(
-        crate::plugins::ui_rendering_b::live_server_list_counts(),
-        (0, 1)
-    );
+    let mut msg_after = serde_json::json!({
+        "id": "9002",
+        "channel_id": "500",
+        "author": { "id": "777", "username": "Alice", "global_name": "Alice" },
+        "content": "offline now"
+    });
+    assert!(dispatch_incoming_message(&mut msg_after));
+    assert!(!msg_after["author"]["global_name"].as_str().unwrap().contains("📱"));
 }

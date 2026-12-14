@@ -19,7 +19,7 @@ pub enum PluginSupport {
     Native,
     /// No native Discord Phoenix GPUI hook yet (CSS/config placeholder only).
     NotYetWorking,
-    /// Targets Electron/Chromium/React DevTools or an intentionally unsupported bypass.
+    /// Depends on browser/Electron/React internals absent from Phoenix, or is intentionally unsupported.
     UnsupportedOnPhoenix,
     /// Discord Phoenix already has the feature itself, the plugin adds nothing.
     BuiltIntoDiscord,
@@ -70,7 +70,7 @@ impl PluginSupport {
             )),
             Self::UnsupportedOnPhoenix => Some((
                 Cow::Borrowed("Unsupported on Discord Phoenix"),
-                Cow::Borrowed("This plugin targets Electron/React DevTools or an intentionally unsupported bypass and has no effect on Discord Phoenix."),
+                Cow::Borrowed("This plugin depends on browser, Electron, or React internals that do not exist in Discord Phoenix, or is intentionally unsupported here, so enabling it has no effect."),
             )),
             Self::BuiltIntoDiscord => Some((
                 Cow::Borrowed("Built into Discord"),
@@ -87,7 +87,7 @@ impl PluginSupport {
     }
 }
 
-/// Plugins that target Electron/Chromium/React DevTools or intentionally unsupported bypasses.
+/// Plugins that depend on browser/Electron/React internals or are intentionally unsupported here.
 pub const UNSUPPORTED_ON_PHOENIX_IDS: &[&str] = &[
     "consoleJanitor",
     "consoleShortcuts",
@@ -187,7 +187,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
     "silentMessageToggle",
     "sortFriendRequests",
     "stickerPaste",
-    "streamerModeOnStream",
     "superReactionTweaks",
     "translate",
     "typingIndicator",

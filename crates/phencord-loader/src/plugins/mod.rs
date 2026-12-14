@@ -93,7 +93,7 @@ mod tests_lifecycle;
 mod tests_pipeline;
 #[cfg(test)]
 #[forbid(unsafe_code)]
-mod tests_wave2_p0;
+mod tests_support_marks;
 
 #[allow(unused_imports)]
 pub use availability::{set_runtime_scan, ScanAvailability, TargetArch, TargetOs, TargetPlatform};

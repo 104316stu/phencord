@@ -258,9 +258,7 @@ fn pin_dms_manages_categories_ordering_collapse_and_serialization() {
     let decoded = PinDmsStore::from_value(&encoded);
     assert_eq!(decoded, store);
 
-    // CSS honors canCollapseDmSection & dmSectionCollapsed.
-    let css = plugin.dynamic_css(&ctx_custom).unwrap();
-    assert!(css.contains("--phencord-pindms-can-collapse: 1"));
-    assert!(css.contains("--phencord-pindms-collapsed: 1"));
-    assert!(css.contains(".vc-pindms-uncategorised-list { display: none !important; }"));
+    // Built into Discord: exposes no settings rows and performs no CSS or store work.
+    assert!(plugin.spec().settings.is_empty());
+    assert!(plugin.dynamic_css(&ctx_custom).is_none());
 }
