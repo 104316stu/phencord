@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, RwLock};
 
 use crate::plugins::api::{
@@ -70,13 +70,6 @@ impl NativePlugin for JumpToTopPlugin {
 
 const LOADING_QUOTES_SETTINGS: &[SettingDef] = &[
     SettingDef {
-        key: "replaceEvents",
-        label: "Replace Events",
-        description: "Should this plugin also apply during events with special event themed quotes? (e.g. Halloween)",
-        kind: SettingKind::Bool { default: true },
-        requires_restart: false,
-    },
-    SettingDef {
         key: "enablePluginPresetQuotes",
         label: "Enable Plugin Preset Quotes",
         description: "Enable the quotes preset by this plugin",
@@ -85,8 +78,8 @@ const LOADING_QUOTES_SETTINGS: &[SettingDef] = &[
     },
     SettingDef {
         key: "enableDiscordPresetQuotes",
-        label: "Enable Discord Preset Quotes",
-        description: "Enable Discord's preset quotes (including event quotes, during events)",
+        label: "Enable Discord Tips",
+        description: "Adds four Discord usage tips (in English) to the quotes",
         kind: SettingKind::Bool { default: false },
         requires_restart: false,
     },
@@ -139,7 +132,7 @@ pub const PLUGIN_PRESET_QUOTES: &[&str] = &[
     "Loading memes faster than a Discord update.",
 ];
 
-/// Classic Discord preset loading quotes (enabled when `enableDiscordPresetQuotes` is true).
+/// Four Discord usage tips (enabled when `enableDiscordPresetQuotes` is true).
 pub const DISCORD_PRESET_QUOTES: &[&str] = &[
     "Hold Shift while clicking an emoji to send multiple at once.",
     "Press Ctrl+K (or Cmd+K) to jump to any server, channel, or DM.",
@@ -151,54 +144,76 @@ const EMPTY_QUOTES_FALLBACK: &str =
     "Did you really disable all loading quotes? What a buffoon you are...";
 
 struct ActiveLoadingQuote {
-    raw: Option<String>,
+    pool: Vec<String>,
     interned: Option<&'static str>,
 }
 
+/// A read after this long without one means the connecting screen is shown again.
+const NEW_SCREEN_GAP_MS: u64 = 3_000;
+
 static QUOTE_ROTATION_COUNTER: AtomicU64 = AtomicU64::new(0);
-static REPLACE_EVENTS: AtomicBool = AtomicBool::new(true);
+static LAST_QUOTE_READ_MS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_LOADING_QUOTE: LazyLock<RwLock<ActiveLoadingQuote>> = LazyLock::new(|| {
     RwLock::new(ActiveLoadingQuote {
-        raw: None,
+        pool: Vec::new(),
         interned: None,
     })
 });
 static INTERNED_LOADING_QUOTES: LazyLock<RwLock<Vec<&'static str>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-pub(super) fn is_loading_quote_i18n_key_for_mode(key: &str, replace_events: bool) -> bool {
-    (replace_events && key == "POLLS_MARKETING_EASTER_EGG_LOADING_LINE")
+/// Returns `true` when `key` is one of Discord Phoenix's built-in loading screen quote i18n keys
+/// (intentionally excluding `"LOADING_DID_YOU_KNOW"`, which is the section heading). The
+/// connecting screen asks for `POLLS_MARKETING_EASTER_EGG_LOADING_LINE` on every start.
+pub fn is_loading_quote_i18n_key(key: &str) -> bool {
+    key == "POLLS_MARKETING_EASTER_EGG_LOADING_LINE"
         || key.starts_with("LOADING_TIP_")
         || key.starts_with("LOADING_LINE_")
         || key.starts_with("ACCESSIBILITY_LOADING_TIP_")
         || key.starts_with("LOADING_KEYBIND_TIP_")
 }
 
-/// Returns `true` when `key` is one of Discord Phoenix's built-in loading screen quote i18n keys
-/// (intentionally excluding `"LOADING_DID_YOU_KNOW"`, which is the section heading).
-pub fn is_loading_quote_i18n_key(key: &str) -> bool {
-    is_loading_quote_i18n_key_for_mode(key, REPLACE_EVENTS.load(Ordering::Acquire))
+/// Returns the `'static` loading quote to show when `LoadingQuotes` is enabled.
+///
+/// The connecting screen reads it on every frame, so the quote stays until the screen has not
+/// asked for [`NEW_SCREEN_GAP_MS`], then the next show gets a new one. Quotes are interned on
+/// display only, so typing in Settings never leaks interned strings.
+pub fn active_loading_quote() -> Option<&'static str> {
+    active_loading_quote_at(current_unix_ms())
 }
 
-/// Returns the active session's `'static` custom loading quote when `LoadingQuotes` is enabled.
-///
-/// Selected once per enable/settings update and interned lazily on first display so typing in
-/// Settings never leaks interned strings and 60fps GPUI loading re-renders never flicker.
-pub fn active_loading_quote() -> Option<&'static str> {
-    if let Ok(guard) = ACTIVE_LOADING_QUOTE.read() {
-        if let Some(s) = guard.interned {
-            return Some(s);
+/// [`active_loading_quote`] for a read at `now` (Unix milliseconds).
+pub(super) fn active_loading_quote_at(now: u64) -> Option<&'static str> {
+    let last = LAST_QUOTE_READ_MS.swap(now, Ordering::Relaxed);
+    let new_screen = now.saturating_sub(last) >= NEW_SCREEN_GAP_MS;
+    if !new_screen {
+        if let Ok(guard) = ACTIVE_LOADING_QUOTE.read() {
+            if let Some(s) = guard.interned {
+                return Some(s);
+            }
+            if guard.pool.is_empty() {
+                return None;
+            }
         }
-        guard.raw.as_ref()?;
     }
     let mut guard = ACTIVE_LOADING_QUOTE.write().ok()?;
-    if let Some(s) = guard.interned {
-        return Some(s);
+    if guard.pool.is_empty() {
+        return None;
     }
-    let raw = guard.raw.as_deref()?;
-    let s = intern_loading_quote(raw);
-    guard.interned = Some(s);
-    Some(s)
+    if new_screen || guard.interned.is_none() {
+        let seed = QUOTE_ROTATION_COUNTER
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(now);
+        let len = guard.pool.len();
+        let idx = (seed as usize) % len;
+        let mut s = intern_loading_quote(&guard.pool[idx]);
+        // The quote just shown is interned already, so this check leaks nothing.
+        if len > 1 && guard.interned == Some(s) {
+            s = intern_loading_quote(&guard.pool[(idx + 1) % len]);
+        }
+        guard.interned = Some(s);
+    }
+    guard.interned
 }
 
 #[cfg(test)]
@@ -247,24 +262,15 @@ fn intern_loading_quote(text: &str) -> &'static str {
 }
 
 fn sync_active_loading_quote(ctx: &PluginContext<'_>) {
-    REPLACE_EVENTS.store(ctx.bool("replaceEvents"), Ordering::Release);
-    let seed = QUOTE_ROTATION_COUNTER
-        .fetch_add(1, Ordering::Relaxed)
-        .wrapping_add(current_unix_ms());
-    let chosen = select_loading_quote(ctx, false, seed);
+    let pool = collect_loading_quotes(ctx);
     if let Ok(mut guard) = ACTIVE_LOADING_QUOTE.write() {
-        guard.raw = chosen;
+        guard.pool = pool;
         guard.interned = None;
     }
 }
 
-/// Builds the active pool of loading quotes honoring all 5 `LoadingQuotes` settings.
-/// Returns an empty `Vec` when `is_event` is true and `replaceEvents` is false (keep event quote).
-pub fn collect_loading_quotes(ctx: &PluginContext<'_>, is_event: bool) -> Vec<String> {
-    if is_event && !ctx.bool("replaceEvents") {
-        return Vec::new();
-    }
-
+/// Builds the active pool of loading quotes honoring all 4 `LoadingQuotes` settings.
+pub fn collect_loading_quotes(ctx: &PluginContext<'_>) -> Vec<String> {
     let mut quotes = Vec::new();
 
     if ctx.bool("enablePluginPresetQuotes") {
@@ -296,9 +302,9 @@ pub fn collect_loading_quotes(ctx: &PluginContext<'_>, is_event: bool) -> Vec<St
     quotes
 }
 
-/// Deterministically selects a loading quote for `seed`, or `None` when event quotes are preserved.
-pub fn select_loading_quote(ctx: &PluginContext<'_>, is_event: bool, seed: u64) -> Option<String> {
-    let pool = collect_loading_quotes(ctx, is_event);
+/// Deterministically selects a loading quote for `seed`.
+pub fn select_loading_quote(ctx: &PluginContext<'_>, seed: u64) -> Option<String> {
+    let pool = collect_loading_quotes(ctx);
     if pool.is_empty() {
         return None;
     }
@@ -343,9 +349,8 @@ impl NativePlugin for LoadingQuotesPlugin {
     }
 
     fn on_disable(&self, ctx: &PluginContext<'_>) {
-        REPLACE_EVENTS.store(true, Ordering::Release);
         if let Ok(mut guard) = ACTIVE_LOADING_QUOTE.write() {
-            guard.raw = None;
+            guard.pool = Vec::new();
             guard.interned = None;
         }
         ctx.clear_css();
@@ -353,25 +358,22 @@ impl NativePlugin for LoadingQuotesPlugin {
     }
 
     fn dynamic_css(&self, ctx: &PluginContext<'_>) -> Option<String> {
-        let replace_events = ctx.bool("replaceEvents");
         let seed = QUOTE_ROTATION_COUNTER
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(current_unix_ms());
-        let pool = collect_loading_quotes(ctx, false);
-        let chosen = select_loading_quote(ctx, false, seed).unwrap_or_default();
+        let pool = collect_loading_quotes(ctx);
+        let chosen = select_loading_quote(ctx, seed).unwrap_or_default();
         let escaped = escape_css_string(&chosen);
 
         Some(format!(
             "/* Phencord: LoadingQuotes */\n\
              :root {{\n\
-               --phencord-loading-quotes-replace-events: {};\n\
                --phencord-loading-quotes-count: {};\n\
                --phencord-loading-quote: \"{escaped}\";\n\
              }}\n\
              [class*=\"ready_\"] [class*=\"quote_\"]::after {{\n\
                content: var(--phencord-loading-quote);\n\
              }}\n",
-            u8::from(replace_events),
             pool.len(),
         ))
     }

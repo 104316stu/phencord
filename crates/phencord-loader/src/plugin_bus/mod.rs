@@ -14,6 +14,7 @@ mod install;
 mod install_plugin_hooks;
 mod messages;
 mod presence;
+mod presence_loop;
 mod wave2_ui;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -30,8 +31,10 @@ pub use install::ensure_caps;
 pub use messages::{dispatch_edit_content, dispatch_incoming_json, dispatch_outgoing_json};
 #[allow(unused_imports)]
 pub use presence::{
-    is_observed_gateway_event, os_idle_duration_ms, transform_outbound_presence_status,
+    is_observed_gateway_event, os_idle_duration_ms, outgoing_activity_flags,
+    transform_outbound_presence_status,
 };
+pub use presence_loop::request_presence_publish;
 
 pub(super) struct BusTargets {
     pub(super) base_live: usize,

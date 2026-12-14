@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{LazyLock, RwLock};
 use std::time::Instant;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::plugins::api::{snowflake_timestamp_ms, HookCaps, NativePlugin, PluginContext, PluginSpec};
 
@@ -339,7 +339,7 @@ impl NativePlugin for ServerInfoPlugin {
 const STARTUP_TIMINGS_SPEC: PluginSpec = PluginSpec {
     id: "startupTimings",
     name: "StartupTimings",
-    description: "Adds Startup Timings to the Settings menu",
+    description: "Shows how long Phencord's own loading steps took, on the Phencord settings page",
     authors: &["aerosstube"],
     tags: &["Developers"],
     required: false,
@@ -347,7 +347,7 @@ const STARTUP_TIMINGS_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::LOCAL_STORE,
+    capabilities: HookCaps::NONE,
     settings: &[],
 };
 
@@ -431,19 +431,8 @@ impl NativePlugin for StartupTimingsPlugin {
         &STARTUP_TIMINGS_SPEC
     }
 
-    fn on_enable(&self, ctx: &PluginContext<'_>) {
+    fn on_enable(&self, _ctx: &PluginContext<'_>) {
         let mark = record_startup_timing("plugin:startupTimings:enabled");
-        let snapshot: Vec<Value> = startup_timings_snapshot()
-            .into_iter()
-            .map(|m| {
-                json!({
-                    "label": m.label,
-                    "since_boot_us": m.since_boot_us,
-                    "delta_us": m.delta_us,
-                })
-            })
-            .collect();
-        ctx.save_store(&json!({ "marks": snapshot }));
         log::info!(
             "startupTimings: enabled at {:.3}ms (+{:.3}ms)",
             mark.since_boot_us as f64 / 1000.0,

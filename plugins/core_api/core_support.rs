@@ -6,9 +6,7 @@ use phencord_common::health;
 use phencord_themes::ThemeEngine;
 use serde::{Deserialize, Serialize};
 
-use crate::plugins::api::{
-    HookCaps, NativePlugin, PluginContext, PluginSpec, mutate_json_content,
-};
+use crate::plugins::api::{HookCaps, NativePlugin, PluginContext, PluginSpec};
 
 use super::locks::{MAX_API_REGISTRY_ENTRIES, read_lock, write_lock};
 
@@ -201,8 +199,7 @@ pub fn redact_local_paths(raw: &str) -> String {
             && bytes[i].is_ascii_alphabetic()
             && bytes[i + 1] == b':'
             && matches!(bytes[i + 2], b'\\' | b'/')
-            && text[i + 3..].len() >= 6
-            && text[i + 3..i + 8].eq_ignore_ascii_case("users")
+            && bytes[i + 3..i + 8].eq_ignore_ascii_case(b"users")
             && matches!(bytes[i + 8], b'\\' | b'/')
         {
             let after = &text[i + 9..];
@@ -274,7 +271,12 @@ pub fn support_diagnostics_snapshot() -> SupportDiagnosticsSnapshot {
     read_lock(&SUPPORT_HELPER_STATE).clone()
 }
 
-#[allow(dead_code)]
+/// Debug report for a support request, built from the live state. Behind the Copy Debug Info
+/// button on the Phencord page.
+pub fn support_debug_report(cfg: &PhencordConfig) -> String {
+    format_support_debug_report(&collect_support_snapshot(cfg))
+}
+
 pub fn format_support_debug_report(snap: &SupportDiagnosticsSnapshot) -> String {
     let theme = snap
         .active_theme
@@ -315,26 +317,5 @@ impl NativePlugin for SupportHelperPlugin {
 
     fn on_disable(&self, _ctx: &PluginContext<'_>) {
         *write_lock(&SUPPORT_HELPER_STATE) = SupportDiagnosticsSnapshot::default();
-    }
-
-    fn on_outgoing_message(&self, msg: &mut serde_json::Value, ctx: &PluginContext<'_>) -> bool {
-        mutate_json_content(msg, |content| {
-            let trimmed = content.trim();
-            if trimmed == "/vencord-debug" || trimmed == "/phencord-debug" {
-                let snap = collect_support_snapshot(ctx.config);
-                *write_lock(&SUPPORT_HELPER_STATE) = snap.clone();
-                Some(format_support_debug_report(&snap))
-            } else if trimmed == "/vencord-plugins" || trimmed == "/phencord-plugins" {
-                let snap = collect_support_snapshot(ctx.config);
-                let list = if snap.configured_enabled_plugins.is_empty() {
-                    "(none)".to_owned()
-                } else {
-                    snap.configured_enabled_plugins.join(", ")
-                };
-                Some(format!("**Enabled Plugins:** {list}"))
-            } else {
-                None
-            }
-        })
     }
 }

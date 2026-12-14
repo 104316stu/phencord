@@ -17,6 +17,8 @@ use windows as os;
 
 use crate::Result;
 
+#[cfg(target_os = "windows")]
+pub use os::write_pointer;
 pub use os::{flush_icache, page_size, write_code};
 
 /// Owned executable page holding relocated trampoline code.

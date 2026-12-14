@@ -6,7 +6,9 @@ use phencord_common::PhencordConfig;
 use phencord_themes::{Color, ThemeEngine};
 use serde_json::json;
 
-use super::api::HookCaps;
+use super::api::{HookCaps, PluginSpec};
+use super::lifecycle::restart_applies;
+use super::support::{NOT_YET_WORKING_IDS, UNSUPPORTED_ON_PHOENIX_IDS};
 use super::*;
 
 static MANAGER_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -311,12 +313,13 @@ fn requires_restart_plugins_set_banner_and_defer_activation_until_relaunch() {
             "'{restart_id}' must declare requires_restart == true"
         );
 
-        // Enable mid-session: banner activates, plugin stays inactive until restart.
+        // Enable mid-session: plugin stays inactive until restart, banner only if it can work then.
         cfg.plugins.insert(restart_id.to_owned(), true);
         apply_config(&cfg);
-        assert!(
+        assert_eq!(
             needs_restart(&cfg),
-            "enabling '{restart_id}' mid-session must trigger needs_restart"
+            plugin_support(restart_id).is_working(),
+            "enabling '{restart_id}' mid-session"
         );
         assert!(
             !is_active(restart_id),
@@ -340,7 +343,7 @@ fn requires_restart_plugins_set_banner_and_defer_activation_until_relaunch() {
     assert!(!needs_restart(&cfg));
 
     // Booting with a `requires_restart` plugin already enabled activates it, and disabling
-    // mid-session triggers `needs_restart` while keeping it active until relaunch.
+    // mid-session keeps it active until relaunch.
     reset_for_tests();
     cfg.plugins.insert("betterFolders".to_owned(), true);
     init_at_boot(&cfg);
@@ -349,7 +352,7 @@ fn requires_restart_plugins_set_banner_and_defer_activation_until_relaunch() {
 
     cfg.plugins.insert("betterFolders".to_owned(), false);
     apply_config(&cfg);
-    assert!(needs_restart(&cfg));
+    assert_eq!(needs_restart(&cfg), plugin_support("betterFolders").is_working());
     assert!(
         is_active("betterFolders"),
         "requires_restart plugin enabled at boot must remain active until relaunch"
@@ -358,6 +361,27 @@ fn requires_restart_plugins_set_banner_and_defer_activation_until_relaunch() {
     cfg.plugins.insert("betterFolders".to_owned(), true);
     apply_config(&cfg);
     assert!(!needs_restart(&cfg));
+}
+
+#[test]
+fn restart_is_asked_only_for_plugins_that_can_work() {
+    let works = PluginSpec {
+        id: "restartProbe",
+        requires_restart: true,
+        required: false,
+        hidden: false,
+        ..FAKENITRO_SPEC
+    };
+    assert!(restart_applies(&works));
+
+    let placeholder = PluginSpec { id: NOT_YET_WORKING_IDS[0], ..works };
+    let unsupported = PluginSpec { id: UNSUPPORTED_ON_PHOENIX_IDS[0], ..works };
+    let live = PluginSpec { requires_restart: false, ..works };
+    let required = PluginSpec { required: true, ..works };
+    let hidden = PluginSpec { hidden: true, ..works };
+    for spec in [placeholder, unsupported, live, required, hidden] {
+        assert!(!restart_applies(&spec), "{}", spec.id);
+    }
 }
 
 #[test]

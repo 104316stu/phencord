@@ -80,6 +80,7 @@ pub(super) enum Action {
     RelaunchDiscord,
     ReloadAll,
     TestNotification,
+    CopyDebugInfo,
     CheckUpdates,
     InstallUpdate,
     SyncOnlineThemes,

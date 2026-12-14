@@ -10,6 +10,18 @@ pub const MEDIA_SIZES: &[u32] = &[16, 32, 48, 56, 64, 96, 128, 160, 256, 512, 10
 
 pub(super) const PERM_EMBED_LINKS: u64 = 1 << 14;
 
+/// `EmojiIntention::CHAT` in Discord Phoenix (`0` is `REACTION`).
+pub(super) const INTENTION_CHAT: u8 = 3;
+
+/// Size of the emoji check context built by `emoji_ctx_builder` (last field at `+0x1C`, 8-byte aligned).
+pub(super) const EMOJI_CTX_SIZE: usize = 0x20;
+
+/// Message length limit of an account without Nitro.
+pub(super) const DEFAULT_MAX_MESSAGE_LEN: u32 = 2000;
+
+/// Size of the sticker check context (last field at `+0x31`, 8-byte aligned).
+pub(super) const STICKER_CTX_SIZE: usize = 0x38;
+
 // ---------------------------------------------------------------------------
 // Live Hot-Reloadable Configuration State
 // ---------------------------------------------------------------------------
@@ -34,6 +46,8 @@ pub(super) static HYPERLINK_TEXT: LazyLock<Mutex<String>> =
 pub(super) static REAL_CAN_ANIMATED_EMOJIS: AtomicBool = AtomicBool::new(false);
 pub(super) static REAL_CAN_EXTERNAL_EMOJIS: AtomicBool = AtomicBool::new(false);
 pub(super) static REAL_CAN_CUSTOM_STICKERS: AtomicBool = AtomicBool::new(false);
+// Real message length limit (`UserCapabilities + 0x38`, never spoofed).
+pub(super) static REAL_MAX_MESSAGE_LEN: AtomicU32 = AtomicU32::new(DEFAULT_MAX_MESSAGE_LEN);
 
 // Observed `EMBED_LINKS` permission for the current guild chat channel (DMs default to true).
 pub(super) static CURRENT_CHAT_HAS_EMBED_PERM: AtomicBool = AtomicBool::new(true);
@@ -48,6 +62,7 @@ pub(super) static ORIG_STICKER_PACK_DISABLED: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_EMOJI_CTX_BUILDER: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_CHANNEL_PERMS: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_GOLIVE_PROMO_GUARD: AtomicUsize = AtomicUsize::new(0);
+pub(super) static ORIG_STICKER_SEND_REASON: AtomicUsize = AtomicUsize::new(0);
 
 // ---------------------------------------------------------------------------
 // Per-Channel & Per-Emoji Usability Tracker
@@ -55,31 +70,34 @@ pub(super) static ORIG_GOLIVE_PROMO_GUARD: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ChatEmojiCtx {
-    pub(super) valid: bool,
-    pub(super) has_channel_guild: bool,
-    pub(super) channel_guild_id: u64,
     pub(super) is_guild_channel: bool,
-    pub(super) has_ext_perm: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct EmojiInfo {
-    pub(super) guild_id: u64,
-    pub(super) animated: bool,
 }
 
 pub(super) struct EmojiTracker {
     pub(super) last_ctx: ChatEmojiCtx,
-    pub(super) known: HashMap<u64, EmojiInfo>,
+    /// Emoji ids whose last chat check said the real account may not send them.
     pub(super) bypassed: HashSet<u64>,
 }
 
 pub(super) const MAX_TRACKED_EMOJIS: usize = 16_384;
 
+/// Discord's answer for a sticker the real account tried to use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StickerVerdict {
+    pub(super) needs_link: bool,
+    /// `format_type`: 1 PNG, 2 APNG, 3 Lottie, 4 GIF.
+    pub(super) format: u8,
+}
+
+pub(super) const MAX_TRACKED_STICKERS: usize = 4_096;
+
+/// Last sticker check answer per sticker id (the send validation asks right before the send).
+pub(super) static STICKER_TRACKER: LazyLock<Mutex<HashMap<u64, StickerVerdict>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 pub(super) static EMOJI_TRACKER: LazyLock<Mutex<EmojiTracker>> = LazyLock::new(|| {
     Mutex::new(EmojiTracker {
         last_ctx: ChatEmojiCtx::default(),
-        known: HashMap::new(),
         bypassed: HashSet::new(),
     })
 });

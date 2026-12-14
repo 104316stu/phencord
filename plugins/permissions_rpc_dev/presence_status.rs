@@ -141,6 +141,7 @@ impl NativePlugin for AutoDndWhilePlayingPlugin {
             st.active_status = target.to_owned();
         }
         ctx.save_store(&json!({ "statusToSet": target }));
+        crate::plugin_bus::request_presence_publish();
     }
 
     fn on_settings_changed(&self, ctx: &PluginContext<'_>) {
@@ -152,6 +153,7 @@ impl NativePlugin for AutoDndWhilePlayingPlugin {
             }
         }
         ctx.save_store(&json!({ "statusToSet": target }));
+        crate::plugin_bus::request_presence_publish();
     }
 
     fn on_disable(&self, ctx: &PluginContext<'_>) {
@@ -163,6 +165,7 @@ impl NativePlugin for AutoDndWhilePlayingPlugin {
             st.running_games.clear();
         }
         ctx.clear_css();
+        crate::plugin_bus::request_presence_publish();
     }
 }
 
@@ -182,13 +185,6 @@ const CUSTOM_IDLE_SETTINGS: &[SettingDef] = &[
             step: 1.0,
             unit: "min",
         },
-        requires_restart: true,
-    },
-    SettingDef {
-        key: "remainInIdle",
-        label: "Remain In Idle",
-        description: "When you come back to Discord, remain idle until you confirm you want to go online",
-        kind: SettingKind::Bool { default: true },
         requires_restart: false,
     },
 ];
@@ -220,15 +216,6 @@ pub fn active_custom_idle_policy() -> Option<IdlePolicy> {
 pub struct IdlePolicy {
     /// `None` means auto-idle is disabled (`idleTimeout == 0`).
     pub timeout_ms: Option<u64>,
-    pub remain_in_idle: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IdleTransition {
-    StayOnline,
-    GoIdle,
-    RemainIdleAwaitingConfirm,
-    ReturnOnline,
 }
 
 /// Computes the active idle timeout policy from `CustomIdle` settings.
@@ -239,49 +226,7 @@ pub fn custom_idle_policy(ctx: &PluginContext<'_>) -> IdlePolicy {
     } else {
         Some(minutes.saturating_mul(60_000))
     };
-    IdlePolicy {
-        timeout_ms,
-        remain_in_idle: ctx.bool("remainInIdle"),
-    }
-}
-
-/// Evaluates whether the client should enter idle, remain idle, or return online.
-pub fn evaluate_idle_transition(
-    inactive_ms: u64,
-    currently_idle: bool,
-    user_confirmed_return: bool,
-    policy: IdlePolicy,
-) -> IdleTransition {
-    match policy.timeout_ms {
-        None => {
-            if currently_idle {
-                if policy.remain_in_idle && !user_confirmed_return {
-                    IdleTransition::RemainIdleAwaitingConfirm
-                } else {
-                    IdleTransition::ReturnOnline
-                }
-            } else {
-                IdleTransition::StayOnline
-            }
-        }
-        Some(threshold_ms) => {
-            if !currently_idle {
-                if inactive_ms >= threshold_ms {
-                    IdleTransition::GoIdle
-                } else {
-                    IdleTransition::StayOnline
-                }
-            } else if inactive_ms < threshold_ms {
-                if policy.remain_in_idle && !user_confirmed_return {
-                    IdleTransition::RemainIdleAwaitingConfirm
-                } else {
-                    IdleTransition::ReturnOnline
-                }
-            } else {
-                IdleTransition::GoIdle
-            }
-        }
-    }
+    IdlePolicy { timeout_ms }
 }
 
 pub(super) struct CustomIdlePlugin;
@@ -296,10 +241,7 @@ impl NativePlugin for CustomIdlePlugin {
         if let Ok(mut g) = ACTIVE_CUSTOM_IDLE.write() {
             *g = Some(policy);
         }
-        ctx.save_store(&json!({
-            "timeoutMs": policy.timeout_ms,
-            "remainInIdle": policy.remain_in_idle,
-        }));
+        ctx.save_store(&json!({ "timeoutMs": policy.timeout_ms }));
     }
 
     fn on_settings_changed(&self, ctx: &PluginContext<'_>) {

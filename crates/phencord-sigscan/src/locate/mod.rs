@@ -16,7 +16,7 @@ pub use batch::locate_all;
 pub use core::{locate_access_gate, locate_gateway, locate_mana_theme};
 
 /// Increment whenever `ScanReport` fields change so stale disk caches auto-refresh.
-pub const SCAN_SCHEMA_VERSION: u32 = 24;
+pub const SCAN_SCHEMA_VERSION: u32 = 25;
 
 pub(super) const ACCESS_EXPERIMENTS: &[&str] = &[
     "2026-11-phoenix-app-access",
@@ -50,7 +50,7 @@ pub struct ManaThemeSigs {
     pub semantic_get_mut_rva: Option<u64>,
     /// `SemanticColors::get(&self, name: &str) -> Option<u32>` RVA.
     pub semantic_get_rva: Option<u64>,
-    /// Total byte size of the `SemanticColors` token table (`max_offset + 4`).
+    /// Total byte size of the `SemanticColors` table, its trailing `f32` saturation included.
     pub semantic_table_bytes: usize,
     /// Discovered `SemanticColors` token count inside `get_mut` / `rodata`.
     pub semantic_anchor_count: usize,

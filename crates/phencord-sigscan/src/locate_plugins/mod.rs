@@ -4,8 +4,14 @@
 //! - Call idle auto-disconnect future poll (`DisableCallIdle`)
 //! - Wildcard Gateway dispatch observer (`RelationshipNotifier`, `VcNarrator`, `CallTimer`, etc.)
 //! - Wave 2 UI hooks: `AlwaysExpandRoles`, `NoTypingAnimation`, `LoadingQuotes`, `NoMosaic`
+//! - Presence loop (`CustomIdle`, forced presence publish)
 
 mod audio_voice;
+mod presence;
+#[cfg(test)]
+mod presence_tests;
+mod taskbar_badge;
+pub use presence::PresenceLoopSigs;
 #[cfg(test)]
 mod tests;
 mod ui_quotes_mosaic;
@@ -16,7 +22,10 @@ use std::collections::{BTreeSet, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::image::{BinaryImage, CodeRef};
+use crate::imports::import_slots;
 use crate::locate_settings::VisibilityGuardSig;
+
+pub(crate) use taskbar_badge::anchor_vas as taskbar_badge_anchor_vas;
 
 /// Reversible in-memory code patch located dynamically in the Discord Phoenix binary.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +101,21 @@ pub struct PluginHookSigs {
     /// Used by `NoMosaic` to grow the output `Vec<MosaicRow>` using Discord's own allocator.
     #[serde(default)]
     pub mosaic_row_grow_rva: Option<u64>,
+    /// Import slots of `shell32!ShellExecuteW`, which the Windows client calls to open a link.
+    /// Powers `OpenInApp` and `ReplaceGoogleSearch`. Empty on macOS and Linux.
+    #[serde(default)]
+    pub shell_execute_slot_rvas: Vec<u64>,
+    /// Reversible patch in the Windows taskbar badge updater: `SetOverlayIcon` gets no icon.
+    /// Powers `NoSystemBadge`. `None` on macOS and Linux.
+    #[serde(default)]
+    pub taskbar_overlay_patch: Option<CodePatch>,
+    /// Reversible patch in the Windows tray icon choice: the unread icon becomes the plain one.
+    /// Powers `NoSystemBadge`. `None` on macOS and Linux.
+    #[serde(default)]
+    pub tray_unread_patch: Option<CodePatch>,
+    /// Idle task, activity report and presence publisher (`CustomIdle`, forced presence publish).
+    #[serde(default)]
+    pub presence_loop: PresenceLoopSigs,
 }
 
 /// Collects `core::panic::Location` descriptor slots pointing to source files ending in `suffix`.
@@ -185,6 +209,8 @@ pub(crate) fn locate_plugin_hooks_from_refs(
     typing_dots_leaf_vas: &HashSet<u64>,
     loading_dyk_vas: &HashSet<u64>,
     embed_audio_hidden_vas: &HashSet<u64>,
+    presence_ops_slots: &HashSet<u64>,
+    select_panic_vas: &HashSet<u64>,
     dispatch_observer_rvas: &[u64],
     visibility_guards: &[VisibilityGuardSig],
     translate_rva: Option<u64>,
@@ -200,6 +226,8 @@ pub(crate) fn locate_plugin_hooks_from_refs(
     let mut typing_dots_leaf_funcs = BTreeSet::new();
     let mut loading_dyk_refs: Vec<(u64, u64, u64)> = Vec::new();
     let mut mosaic_parent_funcs = BTreeSet::new();
+    let mut presence_ops_funcs = BTreeSet::new();
+    let mut select_funcs = BTreeSet::new();
 
     for r in all_refs {
         let Some(range) = img.find_function(r.insn_va) else {
@@ -234,6 +262,12 @@ pub(crate) fn locate_plugin_hooks_from_refs(
         }
         if embed_audio_hidden_vas.contains(&r.target_va) {
             mosaic_parent_funcs.insert((range.start, range.end));
+        }
+        if presence_ops_slots.contains(&r.target_va) {
+            presence_ops_funcs.insert((range.start, range.end));
+        }
+        if select_panic_vas.contains(&r.target_va) {
+            select_funcs.insert((range.start, range.end));
         }
     }
 
@@ -271,6 +305,7 @@ pub(crate) fn locate_plugin_hooks_from_refs(
         ui_quotes_mosaic::locate_loading_quote_branch_patch(img, &loading_dyk_refs);
     let (mosaic_layout_rva, mosaic_single_row_rva, mosaic_row_grow_rva) =
         ui_quotes_mosaic::locate_mosaic_hooks(img, &mosaic_parent_funcs);
+    let presence_loop = presence::locate_presence_loop(img, &presence_ops_funcs, &select_funcs);
 
     if sound_cmd_send_rva.is_none()
         && set_user_volume_rva.is_none()
@@ -285,6 +320,8 @@ pub(crate) fn locate_plugin_hooks_from_refs(
         && translate_i18n_rva.is_none()
         && loading_quote_branch_patch.is_none()
         && mosaic_layout_rva.is_none()
+        && presence_loop.idle_task_poll_rva.is_none()
+        && presence_loop.presence_publish_rva.is_none()
     {
         return Err("no native plugin hook targets resolved".to_owned());
     }
@@ -306,5 +343,9 @@ pub(crate) fn locate_plugin_hooks_from_refs(
         mosaic_layout_rva,
         mosaic_single_row_rva,
         mosaic_row_grow_rva,
+        shell_execute_slot_rvas: import_slots(img, "shell32.dll", "ShellExecuteW"),
+        taskbar_overlay_patch: taskbar_badge::locate_taskbar_overlay_patch(img, all_refs),
+        tray_unread_patch: taskbar_badge::locate_tray_unread_patch(img, all_refs),
+        presence_loop,
     })
 }

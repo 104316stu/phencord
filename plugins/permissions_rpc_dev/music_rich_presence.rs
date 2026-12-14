@@ -1,5 +1,6 @@
 //! MusicRichPresence activity builder and plugin implementation.
 
+use phencord_common::PhencordConfig;
 use serde_json::{json, Map, Value};
 
 use crate::plugins::api::{NativePlugin, PluginContext, PluginSpec};
@@ -14,7 +15,6 @@ pub struct MusicTrackInfo {
     pub album: String,
     pub track_url: Option<String>,
     pub artist_url: Option<String>,
-    pub album_url: Option<String>,
     pub album_art_url: Option<String>,
     pub service_name: Option<String>,
 }
@@ -109,6 +109,25 @@ pub fn resolve_music_backend_urls(ctx: &PluginContext<'_>) -> (String, String, &
     }
 }
 
+/// A track text Discord's local RPC accepts (2 to 128 characters), or `None`.
+fn rpc_line(text: &str) -> Option<String> {
+    let text = sanitize_rpc_text(text, 128);
+    (text.chars().count() >= 2).then_some(text)
+}
+
+/// The activity the RPC worker sends for `track`, built from the plugin's saved settings.
+/// `spotify_running`: Discord shows its own Spotify activity; `other_activity_running`: any
+/// other activity except Custom Status and Phencord's own.
+pub fn music_activity(
+    track: &MusicTrackInfo,
+    spotify_running: bool,
+    other_activity_running: bool,
+    config: &PhencordConfig,
+) -> Option<Value> {
+    let ctx = PluginContext::new(&MUSIC_RICH_PRESENCE_SPEC, config);
+    build_music_rich_presence(track, spotify_running, other_activity_running, &ctx)
+}
+
 /// Builds a Discord Rich Presence activity JSON payload for a currently scrobbling track,
 /// honoring all 16 `MusicRichPresence` settings.
 pub fn build_music_rich_presence(
@@ -188,29 +207,29 @@ pub fn build_music_rich_presence(
         _ => 1, // "artist"
     };
 
+    // Asset names of the shared Last.fm application; it has no ListenBrainz logo.
     let mut assets = Map::new();
-    let logo_asset = if backend_key == "lastfm" {
-        "lastfm_logo"
+    let lastfm = backend_key == "lastfm";
+    let missing_art = if lastfm && ctx.str("missingArt") != "placeholder" {
+        "lastfm-large"
     } else {
-        "listenbrainz_logo"
+        "placeholder"
     };
     let large_image = if ctx.bool("showAlbumCover") {
-        if let Some(url) = track.album_art_url.as_deref().filter(|u| is_valid_http_url(u)) {
-            url.to_owned()
-        } else if ctx.str("missingArt") == "placeholder" {
-            "music_placeholder".to_owned()
-        } else {
-            logo_asset.to_owned()
-        }
+        track
+            .album_art_url
+            .as_deref()
+            .filter(|u| is_valid_http_url(u) && u.chars().count() <= 300)
+            .unwrap_or(missing_art)
     } else {
-        "music_placeholder".to_owned()
+        "placeholder"
     };
-    assets.insert("large_image".to_owned(), Value::String(large_image));
-    if !album.is_empty() {
-        assets.insert("large_text".to_owned(), Value::String(album.to_owned()));
+    assets.insert("large_image".to_owned(), Value::String(large_image.to_owned()));
+    if let Some(album) = rpc_line(album) {
+        assets.insert("large_text".to_owned(), Value::String(album));
     }
-    if ctx.bool("showLogo") {
-        assets.insert("small_image".to_owned(), Value::String(logo_asset.to_owned()));
+    if ctx.bool("showLogo") && lastfm {
+        assets.insert("small_image".to_owned(), Value::String("lastfm-small".to_owned()));
         assets.insert("small_text".to_owned(), Value::String(backend_label.to_owned()));
     }
 
@@ -233,25 +252,32 @@ pub fn build_music_rich_presence(
         "application_id".to_owned(),
         Value::String("1108588077900898414".to_owned()),
     );
-    activity.insert("name".to_owned(), Value::String(activity_name));
+    let activity_name = sanitize_rpc_text(&activity_name, 128);
+    if !activity_name.is_empty() {
+        activity.insert("name".to_owned(), Value::String(activity_name));
+    }
     activity.insert("type".to_owned(), Value::from(activity_type));
     activity.insert(
         "status_display_type".to_owned(),
         Value::from(status_display_type),
     );
-    activity.insert("details".to_owned(), Value::String(title.to_owned()));
-    if !artist.is_empty() {
-        activity.insert("state".to_owned(), Value::String(artist.to_owned()));
+    if let Some(title) = rpc_line(title) {
+        activity.insert("details".to_owned(), Value::String(title));
+    }
+    if let Some(artist) = rpc_line(artist) {
+        activity.insert("state".to_owned(), Value::String(artist));
     }
     if clickable {
-        if let Some(u) = track.track_url.as_deref().filter(|u| is_valid_http_url(u)) {
-            activity.insert("details_url".to_owned(), Value::String(u.to_owned()));
+        // Discord's local RPC accepts links of at most 256 characters on the two text lines.
+        let link = |url: Option<&str>| {
+            url.filter(|u| is_valid_http_url(u) && u.chars().count() <= 256)
+                .map(|u| Value::String(u.to_owned()))
+        };
+        if let Some(u) = link(track.track_url.as_deref()) {
+            activity.insert("details_url".to_owned(), u);
         }
-        if let Some(u) = track.artist_url.as_deref().filter(|u| is_valid_http_url(u)) {
-            activity.insert("state_url".to_owned(), Value::String(u.to_owned()));
-        }
-        if let Some(u) = track.album_url.as_deref().filter(|u| is_valid_http_url(u)) {
-            assets.insert("large_url".to_owned(), Value::String(u.to_owned()));
+        if let Some(u) = link(track.artist_url.as_deref()) {
+            activity.insert("state_url".to_owned(), u);
         }
     }
     activity.insert("assets".to_owned(), Value::Object(assets));
@@ -292,9 +318,6 @@ pub(super) fn build_music_rpc_snapshot(ctx: &PluginContext<'_>) -> crate::rpc_ip
         .strip_suffix("/1")
         .unwrap_or(trimmed_ep)
         .to_owned();
-    let use_listening_status = ctx.bool("useListeningStatus");
-    let name_format = read_select_setting(ctx, "nameFormat", "status-name");
-    let app_name = ctx.str("statusName").trim().to_owned();
 
     crate::rpc_ipc::MusicRpcSnapshot {
         active: !username.is_empty(),
@@ -303,12 +326,9 @@ pub(super) fn build_music_rpc_snapshot(ctx: &PluginContext<'_>) -> crate::rpc_ip
         api_key,
         custom_endpoint,
         app_id: "1108588077900898414".to_owned(),
-        use_listening_status,
-        // `hideWithSpotify` hides presence when Spotify is running, not when Last.fm has no
-        // `nowplaying` flag; keep `hide_when_paused` decoupled from `hideWithSpotify`.
-        hide_when_paused: false,
-        name_format,
-        app_name,
+        // Last.fm keeps returning the last scrobble after playback stops.
+        hide_when_paused: true,
+        settings: Some(std::sync::Arc::new(ctx.config.clone())),
     }
 }
 
@@ -322,12 +342,19 @@ impl NativePlugin for MusicRichPresencePlugin {
     fn on_enable(&self, ctx: &PluginContext<'_>) {
         let (_, api_endpoint, backend_label) = resolve_music_backend_urls(ctx);
         let snapshot = build_music_rpc_snapshot(ctx);
-        let use_listening_status = snapshot.use_listening_status;
+        if snapshot.backend == "listenbrainz-compatible"
+            && crate::rpc_ipc::listenbrainz_api_base(&snapshot).is_none()
+        {
+            ctx.notify(
+                "MusicRichPresence",
+                "The instance URL must be a public https:// address, nothing is polled",
+            );
+        }
         crate::rpc_ipc::update_music_rpc(snapshot);
         ctx.save_store(&json!({
             "backend": backend_label,
             "apiEndpoint": api_endpoint,
-            "useListeningStatus": use_listening_status,
+            "useListeningStatus": ctx.bool("useListeningStatus"),
             "nameFormat": ctx.str("nameFormat"),
         }));
     }

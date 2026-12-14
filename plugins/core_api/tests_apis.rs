@@ -275,16 +275,15 @@ fn api_registries_stay_strictly_lazy_and_clean_up_on_disable() {
     us.on_disable(&us_ctx);
     assert!(get_user_setting("textAndImages", "inlineEmbedMedia").is_none());
 
-    // SupportHelper diagnostics command
+    // SupportHelper: the report comes from the copy button, a typed command stays a plain message.
     let support = find_plugin(&list, "_core/supportHelper");
     let s_ctx = PluginContext::new(support.spec(), &cfg);
     support.on_enable(&s_ctx);
     assert!(support_diagnostics_snapshot().active);
+    assert!(support_debug_report(&cfg).contains("Phencord Debug Info"));
     let mut dbg_msg = serde_json::json!({ "content": "/vencord-debug" });
-    assert!(support.on_outgoing_message(&mut dbg_msg, &s_ctx));
-    assert!(dbg_msg["content"]
-        .as_str()
-        .is_some_and(|s| s.contains("Phencord Debug Info")));
+    assert!(!support.on_outgoing_message(&mut dbg_msg, &s_ctx));
+    assert_eq!(dbg_msg["content"], "/vencord-debug");
     support.on_disable(&s_ctx);
     assert!(!support_diagnostics_snapshot().active);
 }
@@ -389,4 +388,10 @@ fn api_caps_dimension_clamping_key_pruning_and_path_redaction() {
         redact_local_paths(r"Path C:\Users\eve\AppData\Roaming\phencord"),
         r"Path <home>\AppData\Roaming\phencord"
     );
+    // Non-ASCII folder names right after the drive and inside the home path.
+    assert_eq!(
+        redact_local_paths(r"D:\Документы\тема.css and C:\Users\Иван\AppData"),
+        r"D:\Документы\тема.css and <home>\AppData"
+    );
+    assert_eq!(redact_local_paths(r"C:\Us€"), r"C:\Us€");
 }

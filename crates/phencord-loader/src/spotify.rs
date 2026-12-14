@@ -10,8 +10,9 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 #[cfg(not(test))]
 use std::time::{Duration, Instant};
 
+use crate::plugins::permissions_rpc_dev::SpotifyTrackState;
 #[cfg(not(test))]
-use crate::plugins::permissions_rpc_dev::{set_spotify_track_state, SpotifyTrackState};
+use crate::plugins::permissions_rpc_dev::{get_spotify_track_state, set_spotify_track_state};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpotifyCommand {
@@ -46,9 +47,31 @@ pub fn refresh_async_if_stale() {
         let _ = std::thread::Builder::new()
             .name("phencord-spotify-poll".to_owned())
             .spawn(|| {
-                let state = poll_os_spotify();
-                set_spotify_track_state(state);
+                let previous = get_spotify_track_state();
+                let state = keep_paused_track(poll_os_spotify(), previous.as_ref());
+                if state != previous {
+                    set_spotify_track_state(state);
+                    crate::native_input::schedule_ui_refresh();
+                }
             });
+    }
+}
+
+/// A paused Spotify window shows no track, so keep the one seen before the pause.
+fn keep_paused_track(
+    state: Option<SpotifyTrackState>,
+    previous: Option<&SpotifyTrackState>,
+) -> Option<SpotifyTrackState> {
+    let state = state?;
+    if state.is_playing || !state.title.is_empty() {
+        return Some(state);
+    }
+    match previous.filter(|prev| !prev.title.is_empty()) {
+        Some(prev) => Some(SpotifyTrackState {
+            is_playing: false,
+            ..prev.clone()
+        }),
+        None => Some(state),
     }
 }
 
@@ -65,7 +88,8 @@ pub fn send_command(cmd: SpotifyCommand) {
             .spawn(move || {
                 send_os_command(cmd);
                 std::thread::sleep(Duration::from_millis(250));
-                set_spotify_track_state(poll_os_spotify());
+                let previous = get_spotify_track_state();
+                set_spotify_track_state(keep_paused_track(poll_os_spotify(), previous.as_ref()));
                 crate::native_input::schedule_ui_refresh();
             });
     }
@@ -225,6 +249,9 @@ mod win_spotify {
     struct FoundSpotify {
         hwnd: *mut c_void,
         title: String,
+        /// Spotify closed to the tray keeps its main window, hidden.
+        hidden_hwnd: *mut c_void,
+        hidden_title: String,
     }
 
     unsafe fn is_spotify_process(hwnd: *mut c_void) -> bool {
@@ -260,9 +287,7 @@ mod win_spotify {
         }
         // SAFETY: `hwnd` is enumerated by Win32 `EnumWindows` and `lparam` points to `FoundSpotify` on caller's stack.
         unsafe {
-            if IsWindowVisible(hwnd) == 0 {
-                return 1;
-            }
+            let visible = IsWindowVisible(hwnd) != 0;
             let mut cls = [0u16; 64];
             let clen = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
             if clen <= 0 {
@@ -287,6 +312,13 @@ mod win_spotify {
                 || title.contains(" - ")
             {
                 let out = &mut *(lparam as *mut FoundSpotify);
+                if !visible {
+                    if out.hidden_hwnd.is_null() {
+                        out.hidden_hwnd = hwnd;
+                        out.hidden_title = title;
+                    }
+                    return 1;
+                }
                 out.hwnd = hwnd;
                 out.title = title;
                 return 0;
@@ -299,10 +331,16 @@ mod win_spotify {
         let mut found = FoundSpotify {
             hwnd: std::ptr::null_mut(),
             title: String::new(),
+            hidden_hwnd: std::ptr::null_mut(),
+            hidden_title: String::new(),
         };
         // SAFETY: `enum_cb` only dereferences `lparam` synchronously during `EnumWindows` while `found` is live.
         unsafe {
             EnumWindows(enum_cb, (&raw mut found) as isize);
+        }
+        if found.hwnd.is_null() {
+            found.hwnd = found.hidden_hwnd;
+            found.title = std::mem::take(&mut found.hidden_title);
         }
         found
     }
@@ -313,12 +351,8 @@ mod win_spotify {
             return None;
         }
         if found.title.starts_with("Spotify") {
-            return Some(SpotifyTrackState {
-                title: "Paused".to_owned(),
-                artist: "Spotify".to_owned(),
-                is_playing: false,
-                ..Default::default()
-            });
+            // Paused: the window title no longer names the track.
+            return Some(SpotifyTrackState::default());
         }
         let (artist, title) = found.title.split_once(" - ")?;
         Some(SpotifyTrackState {
@@ -375,7 +409,29 @@ fn send_os_command(_cmd: SpotifyCommand) {}
 
 #[cfg(test)]
 mod tests {
-    use super::parse_lsappinfo_pid_running;
+    use super::{keep_paused_track, parse_lsappinfo_pid_running, SpotifyTrackState};
+
+    #[test]
+    fn a_pause_keeps_the_last_track() {
+        let playing = SpotifyTrackState {
+            title: "Resonance".to_owned(),
+            artist: "HOME".to_owned(),
+            is_playing: true,
+            ..Default::default()
+        };
+        let paused = keep_paused_track(Some(SpotifyTrackState::default()), Some(&playing))
+            .expect("state");
+        assert_eq!((paused.title.as_str(), paused.artist.as_str()), ("Resonance", "HOME"));
+        assert!(!paused.is_playing);
+        let unknown = keep_paused_track(Some(SpotifyTrackState::default()), None).expect("state");
+        assert!(unknown.title.is_empty());
+        assert_eq!(keep_paused_track(None, Some(&playing)), None);
+        let next = SpotifyTrackState {
+            title: "Other".to_owned(),
+            ..playing.clone()
+        };
+        assert_eq!(keep_paused_track(Some(next.clone()), Some(&playing)), Some(next));
+    }
 
     #[test]
     fn parses_lsappinfo_running_pid_without_false_positives() {
