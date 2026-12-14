@@ -314,7 +314,7 @@ pub struct PinDmsPlugin;
 pub const PIN_DMS_SPEC: PluginSpec = PluginSpec {
     id: "pinDms",
     name: "PinDMs",
-    description: "Allows you to pin private channels to the top of your DM list. To pin/unpin or re-order pins, right click DMs",
+    description: "Discord already has this: right-click a DM and pin it.",
     authors: &["aerosstube"],
     tags: &["Friends", "Organisation"],
     required: false,
@@ -322,9 +322,7 @@ pub const PIN_DMS_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(
-        HookCaps::DYNAMIC_THEME.0 | HookCaps::LOCAL_STORE.0 | HookCaps::INCOMING_MESSAGE.0,
-    ),
+    capabilities: HookCaps::NONE,
     settings: PIN_DMS_SETTINGS,
 };
 

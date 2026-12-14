@@ -337,7 +337,6 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
         "loadingQuotes",
         "noMosaic",
         "noF1",
-        "noMiddleClickPaste",
         "noSystemBadge.discordDesktop",
         "openInApp",
         "spotifyControls",

@@ -140,7 +140,7 @@ impl NativePlugin for ConsoleShortcutsPlugin {
 const COPY_USER_URLS_SPEC: PluginSpec = PluginSpec {
     id: "copyUserURLs",
     name: "CopyUserURLs",
-    description: "Adds a 'Copy User URL' option to the user context menu.",
+    description: "Discord already has this: with Developer Mode on, open a profile menu, Copy User Info > Copy Profile Link.",
     authors: &["aerosstube"],
     tags: &["Utility", "Friends"],
     required: false,
@@ -148,7 +148,7 @@ const COPY_USER_URLS_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::GATEWAY.union(HookCaps::INCOMING_MESSAGE),
+    capabilities: HookCaps::NONE,
     settings: &[],
 };
 

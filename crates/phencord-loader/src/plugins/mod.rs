@@ -86,6 +86,9 @@ mod tests_lifecycle;
 #[cfg(test)]
 #[forbid(unsafe_code)]
 mod tests_pipeline;
+#[cfg(test)]
+#[forbid(unsafe_code)]
+mod tests_wave2_p0;
 
 #[allow(unused_imports)]
 pub use dispatch::{

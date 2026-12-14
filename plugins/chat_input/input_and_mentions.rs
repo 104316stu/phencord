@@ -72,10 +72,10 @@ impl NativePlugin for NoF1 {
 
 static NO_MIDDLE_CLICK_PASTE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Returns `true` when the `NoMiddleClickPaste` plugin is enabled and active.
+/// Returns `true` when the `NoMiddleClickPaste` plugin is enabled and active (Linux only).
 #[allow(dead_code)]
 pub fn is_no_middle_click_paste_active() -> bool {
-    NO_MIDDLE_CLICK_PASTE_ACTIVE.load(Ordering::Relaxed)
+    cfg!(target_os = "linux") && NO_MIDDLE_CLICK_PASTE_ACTIVE.load(Ordering::Relaxed)
 }
 
 pub(super) struct NoMiddleClickPaste;
