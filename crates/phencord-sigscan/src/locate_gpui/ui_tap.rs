@@ -15,6 +15,8 @@ const DRAWABLE_CHILDREN_OFF: i64 = 0xc8;
 const REQUEST_LAYOUT_SLOT: u64 = 0x20;
 /// `size_of::<SharedString>()`, also the stride of `Vec` fields.
 const FIELD_STRIDE: i64 = 0x18;
+/// `__rust_alloc` returns its pointer in `x0` on arm64 and in `rax` on x64, both decode as `0`.
+const RET_REG: u8 = 0;
 /// Position of `click_listeners` among the consecutive listener `Vec`s of `Interactivity`, counted
 /// from `mouse_down_listeners`, and how many `Vec`s follow it.
 const CLICK_VEC_INDEX: i64 = 14;
@@ -62,6 +64,13 @@ pub(super) fn locate_ui_tap(img: &BinaryImage<'_>, at: &UiTapAnchors) -> Option<
     }
     let default_steps = interactivity_default(img, at.div_new_va)?;
     let alloc_va = alloc_call(img, &default_steps)?;
+    let (element_id, style) = interactivity_offsets(
+        img,
+        &default_steps,
+        alloc_va,
+        at.div_id_va?,
+        at.div_style_mut_va?,
+    )?;
     let text_model_va = at
         .div_child_str_va
         .and_then(|va| text_model_from(img, va))
@@ -72,8 +81,8 @@ pub(super) fn locate_ui_tap(img: &BinaryImage<'_>, at: &UiTapAnchors) -> Option<
         text_model_rva: text_model_va.map(|va| img.va_to_rva(va)),
         alloc_rva: img.va_to_rva(alloc_va),
         dealloc_rva: img.va_to_rva(dealloc_after(img, alloc_va)?),
-        element_id_off: element_id_off(img, at.div_id_va?)?,
-        style_off: last_load_offset(img, at.div_style_mut_va?)?,
+        element_id_off: element_id,
+        style_off: style,
         automation_id_off: fields.0,
         click_vec_off: fields.1,
     })
@@ -195,6 +204,84 @@ fn last_load_offset(img: &BinaryImage<'_>, div_style_mut_va: u64) -> Option<usiz
             _ => None,
         })
         .last()
+}
+
+/// `Div::id` and `Div::style` give one offset each, read from a single instruction. The UI tap
+/// reads and writes `Interactivity` through them, so `Interactivity::default` has to confirm both.
+fn interactivity_offsets(
+    img: &BinaryImage<'_>,
+    default_steps: &[Step],
+    alloc_va: u64,
+    div_id_va: u64,
+    div_style_mut_va: u64,
+) -> Option<(usize, usize)> {
+    let offsets = (
+        element_id_off(img, div_id_va)?,
+        last_load_offset(img, div_style_mut_va)?,
+    );
+    confirmed_by_default(img, default_steps, alloc_va, offsets).then_some(offsets)
+}
+
+/// `Interactivity::default` moves the `Box` it allocates into `base_style` and starts `element_id`
+/// as `None` (`0xff`), both through the pointer to the new `Interactivity`.
+fn confirmed_by_default(
+    img: &BinaryImage<'_>,
+    steps: &[Step],
+    alloc_va: u64,
+    (element_id, style): (usize, usize),
+) -> bool {
+    let Some((inter, boxed)) = boxed_field(img, steps, alloc_va) else {
+        return false;
+    };
+    boxed == style as i64 && stores_none(img.arch, steps, inter, element_id as i64)
+}
+
+/// `(base, offset)` of the only field the pointer from the first call to `alloc_va` is stored
+/// into, followed until the register is overwritten or the straight path ends. Stack slots do not
+/// count.
+fn boxed_field(img: &BinaryImage<'_>, steps: &[Step], alloc_va: u64) -> Option<(u8, i64)> {
+    let call = steps.iter().position(|s| {
+        matches!(s.op, StepOp::Call { target } if resolve_real_call(img, target) == Some(alloc_va))
+    })?;
+    let mut fields = Vec::new();
+    for s in &steps[call + 1..] {
+        match s.op {
+            StepOp::Store {
+                reg: Some(RET_REG),
+                base,
+                offset,
+                size: 8,
+                ..
+            } if !func_decode::is_stack_reg(img.arch, base) => fields.push((base, offset)),
+            StepOp::MovImm { reg, .. }
+            | StepOp::Load { reg, .. }
+            | StepOp::Addr { reg, .. }
+            | StepOp::AddImm { rd: reg, .. }
+            | StepOp::MovReg { rd: reg, .. }
+                if reg == RET_REG =>
+            {
+                break
+            }
+            StepOp::Call { .. } | StepOp::Jump { .. } | StepOp::Ret => break,
+            _ => {}
+        }
+    }
+    match fields[..] {
+        [field] => Some(field),
+        _ => None,
+    }
+}
+
+/// Whether `steps` write `None` (`0xff`) into the byte at `base + offset`.
+fn stores_none(arch: Arch, steps: &[Step], base: u8, offset: i64) -> bool {
+    let through_base: Vec<Step> = steps
+        .iter()
+        .copied()
+        .filter(|s| !matches!(s.op, StepOp::Store { base: b, .. } if b != base))
+        .collect();
+    constant_stores(arch, &through_base)
+        .get(&(offset, 1))
+        .is_some_and(|v| v & 0xff == 0xff)
 }
 
 /// `Div::new` calls `Interactivity::default`, the only callee that fills dozens of fields.
@@ -330,3 +417,6 @@ fn is_callee_saved(arch: Arch, reg: u8) -> bool {
         Arch::X64 => matches!(reg, 3 | 12..=15),
     }
 }
+
+#[cfg(test)]
+mod tests;
