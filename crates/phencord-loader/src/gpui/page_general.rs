@@ -94,7 +94,7 @@ pub(super) fn render_general_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
     );
     root = b.push_div(root, settings_hdr);
 
-    let analytics_blocked = cfg.plugins.get("no-telemetry").copied().unwrap_or(true);
+    let analytics_blocked = crate::plugins::core_api::analytics_switch_on(cfg);
     root = b.push_div(
         root,
         b.switch_row(
@@ -110,7 +110,7 @@ pub(super) fn render_general_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
         b.switch_row(
             "pc-sw-analytics",
             "Block Discord Analytics",
-            "Block Discord's tracking analytics",
+            "Block Discord's analytics, metrics and crash reports (crash reports: requires restart)",
             analytics_blocked,
             Action::ToggleBlockAnalytics,
         ),

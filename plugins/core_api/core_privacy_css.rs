@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, RwLock};
 
+use phencord_common::PhencordConfig;
 use serde::{Deserialize, Serialize};
 
 use crate::plugins::api::{
@@ -9,6 +10,7 @@ use crate::plugins::api::{
 };
 
 use super::locks::{read_lock, write_lock};
+use crate::plugin_bus::telemetry;
 
 // ---------------------------------------------------------------------------
 // 3. NoTrack (`_core/noTrack`) — Required Core
@@ -19,7 +21,6 @@ use super::locks::{read_lock, write_lock};
 pub struct NoTrackSnapshot {
     pub active: bool,
     pub disable_analytics: bool,
-    pub allow_badge_tracking: bool,
     pub enable_sentry: bool,
     pub blocked_events: u64,
     pub stripped_fields: u64,
@@ -30,7 +31,6 @@ impl Default for NoTrackSnapshot {
         Self {
             active: false,
             disable_analytics: true,
-            allow_badge_tracking: true,
             enable_sentry: false,
             blocked_events: 0,
             stripped_fields: 0,
@@ -45,16 +45,9 @@ const NO_TRACK_SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "disableAnalytics",
         label: "Disable Analytics",
-        description: "Block Discord's tracking analytics",
+        description: "Block Discord's analytics (science) and metrics uploads",
         kind: SettingKind::Bool { default: true },
-        requires_restart: true,
-    },
-    SettingDef {
-        key: "allowBadgeTracking",
-        label: "Allow Badge Tracking",
-        description: "Still send the events needed for badges to track your progress (eg: hours played, hours streamed)",
-        kind: SettingKind::Bool { default: true },
-        requires_restart: true,
+        requires_restart: false,
     },
     SettingDef {
         key: "enableSentry",
@@ -73,12 +66,25 @@ const NO_TRACK_SPEC: PluginSpec = PluginSpec {
     tags: &[],
     required: true,
     hidden: false,
-    requires_restart: true,
+    requires_restart: false,
     default_enabled: true,
     dependencies: &[],
     capabilities: HookCaps::NONE,
     settings: NO_TRACK_SETTINGS,
 };
+
+/// The Phencord page's "Block Discord Analytics" switch is on while `NoTrack` blocks both the
+/// uploads and the crash reports.
+pub fn analytics_switch_on(cfg: &PhencordConfig) -> bool {
+    cfg.plugin_setting_bool(NO_TRACK_SPEC.id, "disableAnalytics", true)
+        && !cfg.plugin_setting_bool(NO_TRACK_SPEC.id, "enableSentry", false)
+}
+
+/// The page switch sets both `NoTrack` settings.
+pub fn set_analytics_switch(cfg: &mut PhencordConfig, on: bool) {
+    cfg.set_plugin_setting(NO_TRACK_SPEC.id, "disableAnalytics", on.into());
+    cfg.set_plugin_setting(NO_TRACK_SPEC.id, "enableSentry", (!on).into());
+}
 
 const ANALYTICS_PAYLOAD_KEYS: &[&str] = &[
     "analytics_location",
@@ -89,17 +95,6 @@ const ANALYTICS_PAYLOAD_KEYS: &[&str] = &[
 ];
 
 const SENTRY_PAYLOAD_KEYS: &[&str] = &["sentry_trace", "baggage"];
-
-const BADGE_PROGRESS_EVENTS: &[&str] = &[
-    "running_game_update",
-    "game_console_activity",
-    "launch_game",
-    "activity_updated",
-    "stream_started",
-    "stream_ended",
-    "quest_heartbeat",
-    "quest_progress",
-];
 
 const DISCORD_ANALYTICS_QUERY_PARAMS: &[&str] = &[
     "utm_source",
@@ -141,11 +136,14 @@ pub(super) struct NoTrackPlugin;
 
 impl NoTrackPlugin {
     fn sync_state(ctx: &PluginContext<'_>) {
-        let mut st = write_lock(&NO_TRACK_STATE);
-        st.active = true;
-        st.disable_analytics = ctx.bool("disableAnalytics");
-        st.allow_badge_tracking = ctx.bool("allowBadgeTracking");
-        st.enable_sentry = ctx.bool("enableSentry");
+        let disable_analytics = ctx.bool("disableAnalytics");
+        {
+            let mut st = write_lock(&NO_TRACK_STATE);
+            st.active = true;
+            st.disable_analytics = disable_analytics;
+            st.enable_sentry = ctx.bool("enableSentry");
+        }
+        telemetry::set_blocking(disable_analytics);
     }
 }
 
@@ -156,6 +154,8 @@ impl NativePlugin for NoTrackPlugin {
 
     fn on_enable(&self, ctx: &PluginContext<'_>) {
         Self::sync_state(ctx);
+        // Discord reads its crash-report switch once while starting: `enableSentry` needs a restart.
+        telemetry::apply_crash_reports_at_boot(!ctx.bool("enableSentry"));
     }
 
     fn on_settings_changed(&self, ctx: &PluginContext<'_>) {
@@ -164,6 +164,7 @@ impl NativePlugin for NoTrackPlugin {
 
     fn on_disable(&self, _ctx: &PluginContext<'_>) {
         *write_lock(&NO_TRACK_STATE) = NoTrackSnapshot::default();
+        telemetry::set_blocking(false);
     }
 
     fn on_outgoing_message(&self, msg: &mut serde_json::Value, ctx: &PluginContext<'_>) -> bool {
@@ -249,18 +250,15 @@ pub fn should_block_telemetry_endpoint(url_or_path: &str) -> bool {
     false
 }
 
-/// Returns `true` when a Flux `TRACK` event should be dropped under current `NoTrack` settings.
+/// Returns `true` when a `TRACK` event is dropped under current `NoTrack` settings: the whole
+/// `/science` batch is dropped, so no event is exempt.
 #[allow(dead_code)]
-pub fn should_block_track_event(event_name: &str) -> bool {
-    let (active, disable_analytics, allow_badge_tracking) = {
+pub fn should_block_track_event(_event_name: &str) -> bool {
+    let (active, disable_analytics) = {
         let st = read_lock(&NO_TRACK_STATE);
-        (st.active, st.disable_analytics, st.allow_badge_tracking)
+        (st.active, st.disable_analytics)
     };
     if !active || !disable_analytics {
-        return false;
-    }
-    let normalized = event_name.trim().to_ascii_lowercase();
-    if allow_badge_tracking && BADGE_PROGRESS_EVENTS.contains(&normalized.as_str()) {
         return false;
     }
     let mut st = write_lock(&NO_TRACK_STATE);

@@ -16,6 +16,7 @@ mod install_plugin_hooks;
 mod messages;
 mod presence;
 mod presence_loop;
+pub(crate) mod telemetry;
 #[cfg(test)]
 mod tests_detours;
 #[cfg(test)]

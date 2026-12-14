@@ -5,6 +5,7 @@
 //! - Wildcard Gateway dispatch observer (`RelationshipNotifier`, `VcNarrator`, `CallTimer`, etc.)
 //! - Wave 2 UI hooks: `AlwaysExpandRoles`, `NoTypingAnimation`, `LoadingQuotes`, `NoMosaic`
 //! - Presence loop (`CustomIdle`, forced presence publish)
+//! - Telemetry upload futures (`NoTrack`)
 
 mod audio_voice;
 mod client_actions;
@@ -14,6 +15,7 @@ mod presence;
 #[cfg(test)]
 mod presence_tests;
 mod taskbar_badge;
+mod telemetry;
 #[cfg(test)]
 mod tests;
 mod ui_quotes_mosaic;
@@ -31,6 +33,8 @@ pub(crate) use client_actions::ClientActionAnchors;
 pub use client_actions::ClientActionSigs;
 pub use presence::PresenceLoopSigs;
 pub(crate) use taskbar_badge::anchor_vas as taskbar_badge_anchor_vas;
+pub(crate) use telemetry::{locate_telemetry, TelemetryAnchors};
+pub use telemetry::{PollSite, TelemetrySigs};
 
 /// Reversible in-memory code patch located dynamically in the Discord Phoenix binary.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +122,9 @@ pub struct PluginHookSigs {
     /// Message alerts, account switches, voice and streamer mode actions.
     #[serde(default)]
     pub client: ClientActionSigs,
+    /// `/science`, `/beaker` and `/metrics/v2` upload futures. Powers `NoTrack`.
+    #[serde(default)]
+    pub telemetry: TelemetrySigs,
 }
 
 /// Collects `core::panic::Location` descriptor slots pointing to source files ending in `suffix`.
@@ -341,5 +348,6 @@ pub(crate) fn locate_plugin_hooks_from_refs(
         tray_unread_patch: taskbar_badge::locate_tray_unread_patch(img, all_refs),
         presence_loop,
         client: client_anchors.locate(img, all_refs),
+        telemetry: TelemetrySigs::default(),
     })
 }
