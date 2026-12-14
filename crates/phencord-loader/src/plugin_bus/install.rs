@@ -286,13 +286,7 @@ unsafe fn attach_message_and_typing_hooks(
                 if let Some(rva) = sigs.edit_message_poll_rva {
                     let addr = base_live.wrapping_add(rva as usize);
                     // SAFETY: `addr` is a validated `edit_message_poll` entry; trampoline published before patch.
-                    if let Ok(h) = unsafe {
-                        InlineHook::attach_into(
-                            addr,
-                            detour_edit_message_poll as *const () as usize,
-                            &ORIG_EDIT_MSG_POLL,
-                        )
-                    } {
+                    if let Ok(h) = unsafe { attach_edit_message_poll(addr) } {
                         let _ = h.leak();
                     }
                 }
@@ -352,3 +346,25 @@ unsafe fn attach_message_and_typing_hooks(
 
     newly_attached
 }
+
+/// Attaches [`detour_edit_message_poll`] at `addr`. The poll returns `Poll<Result<..>>` through
+/// the indirect-result register (`x8` on arm64, a hidden first argument on x86-64). The `sret`
+/// hook hands `x8` to the detour as its first argument and restores it for the trampoline; a
+/// plain hook would let the Rust detour clobber `x8` before Discord's poll writes its result.
+///
+/// # Safety
+/// `addr` must be the entry of the located `edit_message_poll` function.
+unsafe fn attach_edit_message_poll(addr: usize) -> phencord_hook::Result<InlineHook> {
+    // SAFETY: the caller passes the `edit_message_poll` entry; `attach_sret_into` publishes the
+    // trampoline into `ORIG_EDIT_MSG_POLL` before it patches the prologue.
+    unsafe {
+        InlineHook::attach_sret_into(
+            addr,
+            detour_edit_message_poll as *const () as usize,
+            &ORIG_EDIT_MSG_POLL,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;
