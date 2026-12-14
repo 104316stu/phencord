@@ -13,6 +13,8 @@ use super::registry::REGISTRY;
 #[derive(Clone, Copy)]
 pub struct UiPlugin {
     pub index: usize,
+    /// `PluginSpec::id`, the key of its settings.
+    pub id: &'static str,
     pub targets: &'static [UiTarget],
     pub text_scopes: &'static [UiTarget],
 }
@@ -29,6 +31,7 @@ pub fn ui_plugins() -> (Vec<UiPlugin>, Arc<PhencordConfig>) {
             let p = &REGISTRY.plugins[index];
             UiPlugin {
                 index,
+                id: p.spec().id,
                 targets: p.ui_targets(),
                 text_scopes: p.ui_text_scopes(),
             }

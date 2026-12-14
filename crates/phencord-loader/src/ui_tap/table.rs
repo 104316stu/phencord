@@ -129,6 +129,14 @@ impl Table {
         }
     }
 
+    /// Whether `plugins` are this table's plugins, in the same order.
+    pub(super) fn same_plugins(&self, plugins: &[UiPlugin]) -> bool {
+        self.plugins
+            .iter()
+            .map(|p| p.index)
+            .eq(plugins.iter().map(|p| p.index))
+    }
+
     /// Bits of the plugins whose text scope includes an element with these names.
     pub(super) fn scope_mask(&self, names: Names<'_>, scratch: &mut Vec<Hit>) -> u64 {
         if self.scopes.is_empty() {
@@ -239,11 +247,13 @@ mod tests {
         let plugins = vec![
             UiPlugin {
                 index: 7,
+                id: "seven",
                 targets: TARGETS,
                 text_scopes: &[],
             },
             UiPlugin {
                 index: 9,
+                id: "nine",
                 targets: &[UiTarget::Id("tb-pins")],
                 text_scopes: SCOPES,
             },
@@ -309,6 +319,7 @@ mod tests {
     fn nested_parent_targets_match_the_innermost_and_count_levels() {
         let plugins = vec![UiPlugin {
             index: 3,
+            id: "nested",
             targets: &[P2, P5, P1, P4],
             text_scopes: &[],
         }];

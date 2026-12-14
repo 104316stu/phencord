@@ -291,6 +291,10 @@ unsafe extern "system" fn subclass_proc(
         let _ = std::panic::catch_unwind(crate::ui_tap::on_ui_thread);
         return 0;
     }
+    if msg == ui_tap::WM_TIMER && wparam == ui_tap::TRAILING_TIMER {
+        ui_tap::on_timer(hwnd);
+        return 0;
+    }
 
     // SAFETY: Runs on the window's UI thread inside `catch_unwind`; all Win32 calls use the live `hwnd`.
     let handled = std::panic::catch_unwind(|| unsafe {
@@ -426,6 +430,7 @@ pub fn ensure_attached_on_ui_thread() {
             return;
         }
         if prev != 0 && IsWindow(prev as *mut c_void) != 0 {
+            ui_tap::stop_timer(prev as *mut c_void);
             let _ = RemoveWindowSubclass(prev as *mut c_void, subclass_proc, SUBCLASS_ID);
         }
         if SetWindowSubclass(hwnd, subclass_proc, SUBCLASS_ID, 0) != 0 {

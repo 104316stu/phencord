@@ -10,7 +10,9 @@ use phencord_common::PhencordConfig;
 
 use super::refresh::tests::{posts, set_main_window, set_post, setup, take_relayouts};
 use super::table::Table;
-use super::{changes_layout, host_window_changed, on_ui_thread, sync, ACTIVE, SYNC_DEFERRED};
+use super::{
+    changes_layout, host_window_changed, on_ui_thread, sync, ACTIVE, GENERATION, SYNC_DEFERRED,
+};
 use crate::plugins::UiPlugin;
 
 const WINDOW: usize = 0x1000;
@@ -23,6 +25,13 @@ thread_local! {
     static WAITS: Cell<Option<bool>> = const { Cell::new(None) };
     /// Runs while the faked hooks are patched in.
     static WHILE_PATCHING: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    /// `Some(found)` replaces `plugins::ui_plugins`.
+    static UI_PLUGINS: RefCell<Option<(Vec<UiPlugin>, Arc<PhencordConfig>)>> =
+        const { RefCell::new(None) };
+}
+
+pub(super) fn fake_ui_plugins() -> Option<(Vec<UiPlugin>, Arc<PhencordConfig>)> {
+    UI_PLUGINS.with_borrow(Clone::clone)
 }
 
 pub(super) fn fake_attach() -> Option<bool> {
@@ -45,6 +54,7 @@ fn setup_sync(off_ui_thread: bool) -> MutexGuard<'static, ()> {
     ATTACH.set(Some(true));
     ATTACHES.set(0);
     WAITS.set(Some(off_ui_thread));
+    UI_PLUGINS.set(Some((Vec::new(), Arc::default())));
     guard
 }
 
@@ -149,20 +159,92 @@ fn a_sync_that_starts_meanwhile_applies_after_it() {
     assert!(!live(), "the earlier sync won");
 }
 
+/// `config` with `key` of plugin `id` set to `value`.
+fn with_setting(config: &PhencordConfig, id: &str, key: &str, value: bool) -> PhencordConfig {
+    let mut config = config.clone();
+    config
+        .plugin_settings
+        .entry(id.to_owned())
+        .or_default()
+        .insert(key.to_owned(), serde_json::Value::Bool(value));
+    config
+}
+
 #[test]
-fn layout_follows_the_plugins_and_their_config() {
-    let config: Arc<PhencordConfig> = Arc::default();
-    let a = UiPlugin {
+fn a_config_saved_for_other_settings_keeps_the_table() {
+    let _g = setup_sync(false);
+    set_main_window(WINDOW);
+    let plugin = UiPlugin {
         index: 1,
+        id: "ui",
         targets: &[],
         text_scopes: &[],
     };
-    let b = UiPlugin { index: 2, ..a };
+    let config = PhencordConfig::default();
+    UI_PLUGINS.set(Some((vec![plugin], Arc::new(config.clone()))));
+    sync(true);
+    on_ui_thread();
+    assert_eq!(take_relayouts(), [WINDOW]);
+    let generation = GENERATION.load(Ordering::Acquire);
+
+    let config = with_setting(&config, "other", "on", true);
+    UI_PLUGINS.set(Some((vec![plugin], Arc::new(config.clone()))));
+    sync(true);
+    on_ui_thread();
+    assert_eq!(
+        GENERATION.load(Ordering::Acquire),
+        generation,
+        "table replaced"
+    );
+    assert!(take_relayouts().is_empty());
+
+    UI_PLUGINS.set(Some((
+        vec![plugin],
+        Arc::new(with_setting(&config, "ui", "on", true)),
+    )));
+    sync(true);
+    on_ui_thread();
+    assert_ne!(GENERATION.load(Ordering::Acquire), generation);
+    assert_eq!(take_relayouts(), [WINDOW], "a setting of the UI plugin");
+}
+
+#[test]
+fn layout_follows_the_plugins_and_their_settings() {
+    let config: Arc<PhencordConfig> = Arc::default();
+    let a = UiPlugin {
+        index: 1,
+        id: "a",
+        targets: &[],
+        text_scopes: &[],
+    };
+    let b = UiPlugin {
+        index: 2,
+        id: "b",
+        ..a
+    };
     let old = Table::new(vec![a], Arc::clone(&config));
     assert!(!changes_layout(Some(&old), true, &[a], &config));
     assert!(
-        changes_layout(Some(&old), true, &[a], &Arc::default()),
-        "new config"
+        !changes_layout(Some(&old), true, &[a], &PhencordConfig::default()),
+        "same settings in another config"
+    );
+    assert!(
+        !changes_layout(
+            Some(&old),
+            true,
+            &[a],
+            &with_setting(&config, "b", "on", true)
+        ),
+        "setting of another plugin"
+    );
+    assert!(
+        changes_layout(
+            Some(&old),
+            true,
+            &[a],
+            &with_setting(&config, "a", "on", true)
+        ),
+        "setting of the plugin"
     );
     assert!(
         changes_layout(Some(&old), true, &[a, b], &config),

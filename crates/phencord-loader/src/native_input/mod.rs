@@ -69,6 +69,24 @@ pub fn schedule_ui_refresh() {
     windows::schedule_ui_refresh();
 }
 
+/// Runs `ui_tap::on_trailing` on Discord's UI thread after `delay`. Call it on the UI thread.
+/// Returns whether the call will come.
+pub fn schedule_ui_tap_after(delay: std::time::Duration) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::schedule_ui_tap_after(delay)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::ui_tap::schedule_after(delay)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = delay;
+        false
+    }
+}
+
 /// Whether the calling thread must leave patching Discord's UI code to the UI thread: Windows
 /// patches without stopping threads (`ui_tap::sync`). Called on the boot thread
 /// [`remember_boot_thread`] first.

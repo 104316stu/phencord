@@ -1,8 +1,10 @@
 //! Full re-layouts of Discord's main window that the UI tap asks for, carried to the UI thread by a
 //! message (`native_input::schedule_ui_tap`).
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// The `gpui::Window` the `workspace` element was laid out in.
 pub(super) static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
@@ -11,6 +13,15 @@ static REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
 static REFRESH_RETRIES: AtomicU32 = AtomicU32::new(0);
 /// Busy windows are retried this many times before the refresh is dropped.
 const MAX_REFRESH_RETRIES: u32 = 8;
+/// Learned containers make Discord lay the window out again at most once per this gap.
+const LEARN_REFRESH_GAP: Duration = Duration::from_millis(250);
+/// A re-layout for containers learned inside the gap is due at its end ([`on_trailing`]).
+static TRAILING: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// When the UI thread last asked for a re-layout for learned containers.
+    static LAST_LEARNED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
 
 /// Asks for a full re-layout of Discord's main window, from any thread.
 pub fn request_refresh() {
@@ -50,17 +61,59 @@ pub(super) fn on_ui_thread() {
     }
 }
 
-/// Forgets the main window when the host window is destroyed; a message posted to it is lost.
+/// The UI thread learned a container at `now`; its plugins show once the window is laid out again.
+/// One such re-layout starts at once, what is learned in the [`LEARN_REFRESH_GAP`] after it gets
+/// one more at the end of the gap.
+pub(super) fn learned(now: Instant) {
+    if TRAILING.load(Ordering::Acquire) {
+        return;
+    }
+    match LAST_LEARNED
+        .get()
+        .map(|last| now.saturating_duration_since(last))
+    {
+        Some(since) if since < LEARN_REFRESH_GAP => arm_trailing(LEARN_REFRESH_GAP - since),
+        _ => {
+            LAST_LEARNED.set(Some(now));
+            request_refresh();
+        }
+    }
+}
+
+/// Asks for [`on_trailing`] after `delay`. A timer that cannot be set is dropped, so the next
+/// learned container tries again.
+fn arm_trailing(delay: Duration) {
+    TRAILING.store(true, Ordering::Release);
+    if !post_after(delay) {
+        TRAILING.store(false, Ordering::Release);
+    }
+}
+
+/// Runs on the UI thread at the end of the gap: the re-layout learned containers wait for.
+pub(super) fn on_trailing(now: Instant) {
+    if TRAILING.swap(false, Ordering::AcqRel) {
+        LAST_LEARNED.set(Some(now));
+        request_refresh();
+    }
+}
+
+/// Forgets the main window when the host window is destroyed; a message posted to it and its
+/// timer are lost.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn forget_window() {
     MAIN_WINDOW.store(0, Ordering::Release);
     REFRESH_PENDING.store(false, Ordering::Release);
+    TRAILING.store(false, Ordering::Release);
 }
 
-/// The UI thread's messages now go to another window: the pending re-layout is posted again.
+/// The UI thread's messages now go to another window: the pending re-layout is posted again, and
+/// the timer of the previous window set on the new one.
 pub(super) fn host_window_changed() {
     if REFRESH_PENDING.load(Ordering::Acquire) {
         post_pending();
+    }
+    if TRAILING.load(Ordering::Acquire) {
+        arm_trailing(LEARN_REFRESH_GAP);
     }
 }
 
@@ -71,6 +124,15 @@ pub(super) fn post() -> bool {
         return posted;
     }
     crate::native_input::schedule_ui_tap()
+}
+
+/// Calls [`super::on_trailing`] on the UI thread after `delay`. Returns whether it will.
+fn post_after(delay: Duration) -> bool {
+    #[cfg(test)]
+    if let Some(armed) = tests::fake_post_after(delay) {
+        return armed;
+    }
+    crate::native_input::schedule_ui_tap_after(delay)
 }
 
 fn relayout(window: usize) -> bool {

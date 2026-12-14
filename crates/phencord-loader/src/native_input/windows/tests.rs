@@ -246,7 +246,10 @@ fn ui_tap_request_lost_with_its_window_does_not_block_the_next_one() {
     crate::ui_tap::refresh_tests::set_main_window(MAIN_WINDOW);
     crate::ui_tap::request_refresh();
     pump();
-    assert_eq!(crate::ui_tap::refresh_tests::take_relayouts(), [MAIN_WINDOW]);
+    assert_eq!(
+        crate::ui_tap::refresh_tests::take_relayouts(),
+        [MAIN_WINDOW]
+    );
 }
 
 #[test]
@@ -259,7 +262,10 @@ fn ui_tap_request_follows_the_subclass_to_a_new_window() {
     // The subclass moves before the UI thread reads its queue.
     let second = AppWindow::open();
     pump();
-    assert_eq!(crate::ui_tap::refresh_tests::take_relayouts(), [MAIN_WINDOW]);
+    assert_eq!(
+        crate::ui_tap::refresh_tests::take_relayouts(),
+        [MAIN_WINDOW]
+    );
     drop(second);
     drop(first);
     pump();
@@ -270,7 +276,10 @@ fn ui_tap_patches_only_on_the_ui_thread() {
     let _env = TestEnv::acquire();
     let elsewhere = || std::thread::spawn(ui_tap::off_ui_thread).join().unwrap();
     ui_tap::BOOT_THREAD.store(0, Ordering::Release);
-    assert!(!ui_tap::off_ui_thread() && !elsewhere(), "no UI thread known");
+    assert!(
+        !ui_tap::off_ui_thread() && !elsewhere(),
+        "no UI thread known"
+    );
 
     // SAFETY: without UI tap signatures `init` only notes the thread it runs on.
     unsafe { crate::ui_tap::init(0, &phencord_sigscan::GpuiSigs::default()) };
@@ -278,7 +287,9 @@ fn ui_tap_patches_only_on_the_ui_thread() {
     assert!(elsewhere(), "the boot thread stands for the UI thread");
 
     // SAFETY: returns the calling thread's id.
-    let gone = std::thread::spawn(|| unsafe { GetCurrentThreadId() }).join().unwrap();
+    let gone = std::thread::spawn(|| unsafe { GetCurrentThreadId() })
+        .join()
+        .unwrap();
     ui_tap::BOOT_THREAD.store(gone, Ordering::Release);
     let app = AppWindow::open();
     assert!(!ui_tap::off_ui_thread(), "the window tells the UI thread");
@@ -286,4 +297,61 @@ fn ui_tap_patches_only_on_the_ui_thread() {
     drop(app);
     pump();
     ui_tap::BOOT_THREAD.store(0, Ordering::Release);
+}
+
+/// Dispatches this thread's messages for `wait`; returns the windows that got the trailing timer.
+fn pump_timers(wait: std::time::Duration) -> Vec<*mut c_void> {
+    let mut timers = Vec::new();
+    let until = std::time::Instant::now() + wait;
+    let mut msg = Msg::zeroed();
+    while std::time::Instant::now() < until {
+        // SAFETY: Pumps this thread's own queue into `msg`, which outlives every call.
+        while unsafe { PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            if msg.message == ui_tap::WM_TIMER && msg.wparam == ui_tap::TRAILING_TIMER {
+                timers.push(msg.hwnd);
+            }
+            // SAFETY: `msg` was just filled in by `PeekMessageW`.
+            let _ = unsafe { DispatchMessageW(&msg) };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    timers
+}
+
+#[test]
+fn ui_tap_trailing_relayout_comes_once_from_the_window_timer() {
+    let _env = TestEnv::acquire();
+    let _tap = crate::ui_tap::refresh_tests::setup(None, Some(true));
+    let app = AppWindow::open();
+    crate::ui_tap::refresh_tests::set_main_window(MAIN_WINDOW);
+    let t0 = std::time::Instant::now();
+    crate::ui_tap::refresh_tests::learned_at(t0);
+    crate::ui_tap::refresh_tests::learned_at(t0 + std::time::Duration::from_millis(240));
+    let timers = pump_timers(std::time::Duration::from_millis(300));
+    assert_eq!(timers, [app.0], "one timer message");
+    assert_eq!(
+        crate::ui_tap::refresh_tests::take_relayouts(),
+        [MAIN_WINDOW, MAIN_WINDOW]
+    );
+}
+
+#[test]
+fn ui_tap_trailing_timer_follows_the_subclass_to_a_new_window() {
+    let _env = TestEnv::acquire();
+    let _tap = crate::ui_tap::refresh_tests::setup(None, Some(true));
+    let first = AppWindow::open();
+    crate::ui_tap::refresh_tests::set_main_window(MAIN_WINDOW);
+    let t0 = std::time::Instant::now();
+    crate::ui_tap::refresh_tests::learned_at(t0);
+    crate::ui_tap::refresh_tests::learned_at(t0 + std::time::Duration::from_millis(240));
+    let second = AppWindow::open();
+    let timers = pump_timers(std::time::Duration::from_millis(600));
+    assert_eq!(timers, [second.0], "the first window's timer is stopped");
+    assert_eq!(
+        crate::ui_tap::refresh_tests::take_relayouts(),
+        [MAIN_WINDOW, MAIN_WINDOW]
+    );
+    drop(second);
+    drop(first);
+    pump();
 }

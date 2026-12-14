@@ -26,11 +26,11 @@ use phencord_sigscan::GpuiSigs;
 
 pub(crate) use alloc::{owned_shared_string, rc_box};
 pub use node::UiNode;
+#[cfg(target_os = "windows")]
+pub use refresh::forget_window;
 pub use refresh::request_refresh;
 #[cfg(all(test, target_os = "windows"))]
 pub(crate) use refresh::tests as refresh_tests;
-#[cfg(target_os = "windows")]
-pub use refresh::forget_window;
 pub use text::UiText;
 
 use refresh::MAIN_WINDOW;
@@ -197,40 +197,53 @@ fn apply_wanted() {
             attach()
         };
     let (plugins, config) = if live {
-        crate::plugins::ui_plugins()
+        ui_plugins()
     } else {
         (Vec::new(), Arc::default())
     };
     let relayout = {
         let mut table = TABLE.write().unwrap_or_else(PoisonError::into_inner);
         let relayout = changes_layout(table.as_deref(), live, &plugins, &config);
-        *table = live.then(|| Arc::new(Table::new(plugins, config)));
+        if relayout {
+            *table = live.then(|| Arc::new(Table::new(plugins, config)));
+            GENERATION.fetch_add(1, Ordering::AcqRel);
+        }
         relayout
     };
-    GENERATION.fetch_add(1, Ordering::AcqRel);
     ACTIVE.store(live, Ordering::Release);
     if relayout {
         request_refresh();
     }
 }
 
+fn ui_plugins() -> (
+    Vec<crate::plugins::UiPlugin>,
+    Arc<phencord_common::PhencordConfig>,
+) {
+    #[cfg(test)]
+    if let Some(found) = tests::fake_ui_plugins() {
+        return found;
+    }
+    crate::plugins::ui_plugins()
+}
+
 /// Whether going from `old`, the table in use, to `plugins` reading `config` changes what the
-/// window shows: UI plugins came or went, or the config they read is another one.
+/// window shows: UI plugins came or went, or one of their settings changed. UI plugins read only
+/// their own settings, so a config saved for anything else keeps the table and what was learned.
 fn changes_layout(
     old: Option<&Table>,
     live: bool,
     plugins: &[crate::plugins::UiPlugin],
-    config: &Arc<phencord_common::PhencordConfig>,
+    config: &phencord_common::PhencordConfig,
 ) -> bool {
     match old {
         None => live,
         Some(old) => {
-            let same_plugins = old
-                .plugins
-                .iter()
-                .map(|p| p.index)
-                .eq(plugins.iter().map(|p| p.index));
-            !live || !same_plugins || !Arc::ptr_eq(&old.config, config)
+            !live
+                || !old.same_plugins(plugins)
+                || plugins.iter().any(|p| {
+                    old.config.plugin_settings.get(p.id) != config.plugin_settings.get(p.id)
+                })
         }
     }
 }
@@ -242,6 +255,12 @@ pub fn on_ui_thread() {
         apply_wanted();
     }
     refresh::on_ui_thread();
+}
+
+/// Runs on Discord's UI thread when the re-layout for learned containers is due.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+pub fn on_trailing() {
+    refresh::on_trailing(std::time::Instant::now());
 }
 
 /// The UI thread's messages now go to another window, those posted to the previous one never

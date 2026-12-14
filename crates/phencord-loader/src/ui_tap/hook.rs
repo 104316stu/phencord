@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::node::{names_of, UiNode};
 use super::raw::IdPath;
@@ -27,9 +27,6 @@ type TextModelFn =
 const CLOSURE_DIV: usize = 0;
 const CLOSURE_GLOBAL_ID: usize = 2;
 
-/// Learned containers make Discord lay the window out again at once, at most this often.
-const LEARN_REFRESH_GAP: Duration = Duration::from_millis(250);
-
 /// A `Div` whose layout is in progress on this thread.
 struct Frame {
     inter: *mut u8,
@@ -49,7 +46,6 @@ struct Local {
     generation: u64,
     table: Option<Arc<Table>>,
     learned: Learned,
-    last_learn_refresh: Option<Instant>,
     scratch: Vec<Hit>,
 }
 
@@ -62,12 +58,17 @@ fn table() -> Option<Arc<Table>> {
     let generation = GENERATION.load(Ordering::Acquire);
     LOCAL.with_borrow_mut(|l| {
         if l.generation != generation || l.table.is_none() {
-            l.table = TABLE
+            let table = TABLE
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
+            // Learned hits name plugin slots and targets, which stay while the plugins do.
+            let both = l.table.as_deref().zip(table.as_deref());
+            if !both.is_some_and(|(old, new)| old.same_plugins(&new.plugins)) {
+                l.learned.clear();
+            }
+            l.table = table;
             l.generation = generation;
-            l.learned.clear();
         }
         l.table.clone()
     })
@@ -180,13 +181,7 @@ unsafe fn before_div(window: *mut c_void, closure: *const usize) -> bool {
         scratch.clear();
         each_name(&mut |n| table.inner.find(n, &mut scratch));
         if !scratch.is_empty() && learn(&mut l.learned, &table, &up, &scratch) {
-            let now = Instant::now();
-            if l.last_learn_refresh
-                .is_none_or(|t| now.duration_since(t) >= LEARN_REFRESH_GAP)
-            {
-                l.last_learn_refresh = Some(now);
-                super::request_refresh();
-            }
+            super::refresh::learned(Instant::now());
         }
         let mut own = 0;
         each_name(&mut |n| own |= table.scope_mask(n, &mut scratch));
@@ -385,12 +380,43 @@ unsafe fn after_text(model: *mut u8) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, PoisonError};
 
-    use super::{element_key, inherited_scopes, learn, wrapper_depths};
+    use super::{element_key, inherited_scopes, learn, table, wrapper_depths, LOCAL};
     use crate::plugins::api::UiTarget;
     use crate::plugins::UiPlugin;
     use crate::ui_tap::table::{id_key, path_key, Hit, Learned, Table};
+    use crate::ui_tap::{GENERATION, TABLE};
+
+    #[test]
+    fn learned_containers_stay_while_the_plugins_do() {
+        let _g = crate::ui_tap::refresh::tests::setup(Some(true), Some(true));
+        let a = UiPlugin {
+            index: 1,
+            id: "a",
+            targets: &[],
+            text_scopes: &[],
+        };
+        let b = UiPlugin {
+            index: 2,
+            id: "b",
+            ..a
+        };
+        let publish = |plugins: Vec<UiPlugin>| {
+            let new = Arc::new(Table::new(plugins, Arc::default()));
+            *TABLE.write().unwrap_or_else(PoisonError::into_inner) = Some(new);
+            GENERATION.fetch_add(1, Ordering::AcqRel);
+            table();
+        };
+        let knows = || LOCAL.with_borrow(|l| l.learned.get(7).is_some());
+        publish(vec![a]);
+        LOCAL.with_borrow_mut(|l| l.learned.learn(7, &[Hit { slot: 0, target: 0 }]));
+        publish(vec![a]);
+        assert!(knows(), "forgotten for a new config");
+        publish(vec![a, b]);
+        assert!(!knows(), "kept for other plugins");
+    }
 
     #[test]
     fn nested_parents_are_learned_at_their_level() {
@@ -399,6 +425,7 @@ mod tests {
         const AROUND: UiTarget = UiTarget::ParentOf(&BOX);
         let plugins = vec![UiPlugin {
             index: 3,
+            id: "around",
             targets: &[AROUND, BOX],
             text_scopes: &[],
         }];
@@ -426,6 +453,7 @@ mod tests {
     fn pass_roots_take_text_scopes_from_their_path() {
         let plugins = vec![UiPlugin {
             index: 1,
+            id: "member",
             targets: &[],
             text_scopes: &[UiTarget::Id("member")],
         }];
