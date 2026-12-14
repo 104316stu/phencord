@@ -26,6 +26,7 @@ const WM_MBUTTONDOWN: u32 = 0x0207;
 const WM_IME_CHAR: u32 = 0x0286;
 const WM_PHENCORD_REFRESH: u32 = 0x8000 + 0x0417; // WM_APP + 0x417
 const WM_PHENCORD_SYNC_NO_F1: u32 = 0x8000 + 0x0418; // WM_APP + 0x418
+const WM_PHENCORD_ACTIONS: u32 = 0x8000 + 0x041A; // WM_APP + 0x41A
 
 const PM_NOREMOVE: u32 = 0x0000;
 const GW_OWNER: u32 = 4;
@@ -289,6 +290,10 @@ unsafe extern "system" fn subclass_proc(
         let _ = std::panic::catch_unwind(no_f1::sync);
         return 0;
     }
+    if msg == WM_PHENCORD_ACTIONS {
+        let _ = std::panic::catch_unwind(crate::actions::on_ui_thread);
+        return 0;
+    }
     if msg == ui_tap::WM_PHENCORD_UI_TAP && !ui_tap::is_watched_hwnd(hwnd as usize) {
         let _ = std::panic::catch_unwind(crate::ui_tap::on_ui_thread);
         return 0;
@@ -443,6 +448,7 @@ pub fn ensure_attached_on_ui_thread() {
         if SetWindowSubclass(hwnd, subclass_proc, SUBCLASS_ID, 0) != 0 {
             ATTACHED_HWND.store(hwnd as usize, Ordering::Release);
             crate::ui_tap::host_window_changed();
+            crate::actions::on_host_window_changed();
             log::info!(
                 "native_input: attached Win32 window subclass (hwnd={:#x}) for in-Discord text inputs",
                 hwnd as usize
@@ -479,6 +485,16 @@ pub fn schedule_ui_refresh() {
             let _ = PostMessageW(hwnd, WM_PHENCORD_REFRESH, 0, 0);
         }
     }
+}
+
+pub fn schedule_actions() -> bool {
+    let raw = ATTACHED_HWND.load(Ordering::Acquire);
+    if raw == 0 {
+        return false;
+    }
+    let hwnd = raw as *mut c_void;
+    // SAFETY: `IsWindow` guards `PostMessageW` for our private actions wakeup on the UI thread.
+    unsafe { IsWindow(hwnd) != 0 && PostMessageW(hwnd, WM_PHENCORD_ACTIONS, 0, 0) != 0 }
 }
 
 pub fn install() {

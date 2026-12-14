@@ -168,3 +168,20 @@ pub fn schedule_ui_tap() -> bool {
         false
     }
 }
+
+/// Runs `actions::on_ui_thread` on the app main thread, from any thread. Returns `false` on
+/// platforms without a UI-thread post (Linux) or before a Windows host window is attached.
+pub fn schedule_actions() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::schedule_actions()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::schedule_actions()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
+}

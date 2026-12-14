@@ -5,6 +5,8 @@
 //! required [`HookCaps`]. Disabled plugins NEVER activate, install ZERO native hooks, and consume
 //! ZERO runtime CPU or memory.
 
+#[path = "api/actions.rs"]
+pub mod actions;
 #[path = "api/context.rs"]
 mod context;
 #[path = "api/helpers.rs"]
