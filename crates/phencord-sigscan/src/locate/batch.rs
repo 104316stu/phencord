@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::image::BinaryImage;
-use crate::{locate_fakenitro, locate_gpui, locate_plugins, locate_settings};
+use crate::{locate_actions, locate_fakenitro, locate_gpui, locate_plugins, locate_settings};
 
 use super::core::build_mana_theme_sigs;
 use super::{
@@ -256,6 +256,9 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     let pl_telemetry = locate_plugins::TelemetryAnchors::collect(img);
     all_targets.extend(pl_telemetry.vas());
 
+    let action_anchors = locate_actions::ActionAnchors::collect(img);
+    action_anchors.extend_targets(&mut all_targets);
+
     let refs = find_code_refs(img, &all_targets);
 
     let mut gate_funcs = BTreeSet::new();
@@ -414,6 +417,17 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         &refs,
     );
 
+    let app_notify_rva = settings.as_ref().ok().and_then(|s| s.app_notify_rva);
+    let ui_tap_sigs = gpui.as_ref().ok().and_then(|g| g.ui_tap);
+    let actions = action_anchors.locate(
+        img,
+        &refs,
+        app_notify_rva,
+        translate_rva,
+        ui_tap_sigs.map(|t| t.alloc_rva),
+        ui_tap_sigs.map(|t| t.dealloc_rva),
+    );
+
     ScanReport {
         schema_version: SCAN_SCHEMA_VERSION,
         format: img.format,
@@ -431,5 +445,6 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
             hooks.telemetry = locate_plugins::locate_telemetry(img, &pl_telemetry, &refs);
             hooks
         }),
+        actions,
     }
 }
