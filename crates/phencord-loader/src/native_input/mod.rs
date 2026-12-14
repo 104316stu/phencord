@@ -69,6 +69,27 @@ pub fn schedule_ui_refresh() {
     windows::schedule_ui_refresh();
 }
 
+/// Whether the calling thread must leave patching Discord's UI code to the UI thread: Windows
+/// patches without stopping threads (`ui_tap::sync`). Called on the boot thread
+/// [`remember_boot_thread`] first.
+pub fn off_ui_thread() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::ui_tap::off_ui_thread()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Notes the calling thread, the one the loader boots on, as Discord's UI thread for
+/// [`off_ui_thread`] until a window shows it.
+pub fn remember_boot_thread() {
+    #[cfg(target_os = "windows")]
+    windows::ui_tap::remember_boot_thread();
+}
+
 /// Runs `ui_tap::on_ui_thread` on the app main thread, from any thread. Returns whether the call
 /// is on its way (`false` without a UI thread to reach).
 pub fn schedule_ui_tap() -> bool {

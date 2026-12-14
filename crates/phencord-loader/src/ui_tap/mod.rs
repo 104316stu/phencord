@@ -30,7 +30,7 @@ pub use refresh::request_refresh;
 #[cfg(all(test, target_os = "windows"))]
 pub(crate) use refresh::tests as refresh_tests;
 #[cfg(target_os = "windows")]
-pub use refresh::{forget_window, host_window_changed};
+pub use refresh::forget_window;
 pub use text::UiText;
 
 use refresh::MAIN_WINDOW;
@@ -50,12 +50,19 @@ pub(crate) struct TapSyms {
 }
 
 static SYMS: OnceLock<TapSyms> = OnceLock::new();
+/// Held through a whole [`sync`], so syncs apply one after another.
 static ATTACH_LOCK: Mutex<()> = Mutex::new(());
 /// Plugins are called only while this is set; the hooks stay attached once attached.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static TABLE: RwLock<Option<Arc<Table>>> = RwLock::new(None);
 /// Bumped with every new [`TABLE`]; the UI thread reloads its snapshot when it changes.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The latest `wanted` of [`sync`]. Every sync applies the value it finds under `ATTACH_LOCK`,
+/// so the last one applies the latest, also when it runs later on the UI thread.
+static WANTED: AtomicBool = AtomicBool::new(false);
+/// Patching waits for the UI thread: a message for [`on_ui_thread`] is posted, or is posted once
+/// the UI thread has a window to take it ([`host_window_changed`]).
+static SYNC_DEFERRED: AtomicBool = AtomicBool::new(false);
 
 /// Stores the UI tap addresses. Attaches nothing.
 ///
@@ -63,6 +70,8 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// `base_live` must be the live base address of the running Discord image and `sigs` the GPUI
 /// signatures sigscan verified against it.
 pub unsafe fn init(base_live: usize, sigs: &GpuiSigs) {
+    // The loader boots on Discord's main thread, before its entry point.
+    crate::native_input::remember_boot_thread();
     let Some(t) = sigs.ui_tap else {
         log::info!("ui_tap: not available in this Discord build, UI plugins stay inactive");
         return;
@@ -88,12 +97,15 @@ pub unsafe fn init(base_live: usize, sigs: &GpuiSigs) {
     });
 }
 
-/// Attaches both hooks once. Returns whether the `Div` hook is live.
+/// Attaches both hooks once, under `ATTACH_LOCK`. Returns whether the `Div` hook is live.
 fn attach() -> bool {
+    #[cfg(test)]
+    if let Some(attached) = tests::fake_attach() {
+        return attached;
+    }
     let Some(syms) = SYMS.get() else {
         return false;
     };
-    let _guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     if hook::ORIG_DIV_LAYOUT.load(Ordering::Acquire) == 0 {
         // SAFETY: `div_layout` is the verified `with_image_cache` entry; the trampoline is
         // published into `ORIG_DIV_LAYOUT` before the prologue is patched.
@@ -135,11 +147,55 @@ fn attach() -> bool {
     true
 }
 
+/// Whether one of the hooks still has to be patched in.
+fn needs_attach() -> bool {
+    let Some(syms) = SYMS.get() else {
+        return false;
+    };
+    hook::ORIG_DIV_LAYOUT.load(Ordering::Acquire) == 0
+        || (syms.text_model.is_some() && hook::ORIG_TEXT_MODEL.load(Ordering::Acquire) == 0)
+}
+
+/// Whether patching has to wait for Discord's UI thread. Windows patches without stopping
+/// threads, and a thread inside a prologue being overwritten would go on in the middle of the
+/// jump. Only the UI thread runs the two hooked functions (both take the `gpui::Window`, which is
+/// neither `Send` nor `Sync`), and while it handles a message it is not inside a prologue. The
+/// boot sync runs on that thread before Discord's entry point.
+fn attach_waits_for_ui_thread() -> bool {
+    #[cfg(test)]
+    if let Some(waits) = tests::fake_attach_waits() {
+        return waits;
+    }
+    needs_attach() && crate::native_input::off_ui_thread()
+}
+
+/// Leaves patching to the UI thread, where [`on_ui_thread`] syncs again. A message that cannot be
+/// posted yet goes with the next sync or the next host window.
+fn defer_attach() {
+    SYNC_DEFERRED.store(true, Ordering::Release);
+    if !refresh::post() {
+        log::info!("ui_tap: UI plugins attach once Discord's UI thread takes messages");
+    }
+}
+
 /// Follows the active plugins (called by `plugin_bus::ensure_caps`): attaches the hooks the first
 /// time a UI plugin is enabled, rebuilds the target table, and lays the window out again when the
 /// set of UI plugins or the config they read changed.
 pub fn sync(wanted: bool) {
-    let live = wanted && attach();
+    WANTED.store(wanted, Ordering::Release);
+    apply_wanted();
+}
+
+fn apply_wanted() {
+    let _guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let wanted = WANTED.load(Ordering::Acquire);
+    let live = wanted
+        && if attach_waits_for_ui_thread() {
+            defer_attach();
+            hook::ORIG_DIV_LAYOUT.load(Ordering::Acquire) != 0
+        } else {
+            attach()
+        };
     let (plugins, config) = if live {
         crate::plugins::ui_plugins()
     } else {
@@ -179,47 +235,24 @@ fn changes_layout(
     }
 }
 
-/// Runs on Discord's UI thread for messages posted by [`request_refresh`].
+/// Runs on Discord's UI thread for messages posted by [`sync`] and [`request_refresh`].
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub fn on_ui_thread() {
+    if SYNC_DEFERRED.swap(false, Ordering::AcqRel) {
+        apply_wanted();
+    }
     refresh::on_ui_thread();
 }
 
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use phencord_common::PhencordConfig;
-
-    use super::changes_layout;
-    use super::table::Table;
-    use crate::plugins::UiPlugin;
-
-    #[test]
-    fn layout_follows_the_plugins_and_their_config() {
-        let config: Arc<PhencordConfig> = Arc::default();
-        let a = UiPlugin {
-            index: 1,
-            targets: &[],
-            text_scopes: &[],
-        };
-        let b = UiPlugin { index: 2, ..a };
-        let old = Table::new(vec![a], Arc::clone(&config));
-        assert!(!changes_layout(Some(&old), true, &[a], &config));
-        assert!(
-            changes_layout(Some(&old), true, &[a], &Arc::default()),
-            "new config"
-        );
-        assert!(
-            changes_layout(Some(&old), true, &[a, b], &config),
-            "plugin enabled"
-        );
-        assert!(changes_layout(Some(&old), false, &[], &config), "tap off");
-        assert!(
-            changes_layout(Some(&old), false, &[a], &config),
-            "tap off, same plugins"
-        );
-        assert!(changes_layout(None, true, &[a], &config), "tap on");
-        assert!(!changes_layout(None, false, &[], &config));
+/// The UI thread's messages now go to another window, those posted to the previous one never
+/// come: posts the waiting work again.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn host_window_changed() {
+    if SYNC_DEFERRED.load(Ordering::Acquire) {
+        let _ = refresh::post();
     }
+    refresh::host_window_changed();
 }
+
+#[cfg(test)]
+mod tests;

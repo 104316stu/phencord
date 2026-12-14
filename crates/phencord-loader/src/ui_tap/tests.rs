@@ -1,0 +1,178 @@
+//! `sync` with the hooks, the message and the window refresh faked.
+
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::Ordering;
+use std::sync::{mpsc, Arc, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use phencord_common::PhencordConfig;
+
+use super::refresh::tests::{posts, set_main_window, set_post, setup, take_relayouts};
+use super::table::Table;
+use super::{changes_layout, host_window_changed, on_ui_thread, sync, ACTIVE, SYNC_DEFERRED};
+use crate::plugins::UiPlugin;
+
+const WINDOW: usize = 0x1000;
+
+thread_local! {
+    /// `Some(attached)` replaces patching the hooks in.
+    static ATTACH: Cell<Option<bool>> = const { Cell::new(None) };
+    static ATTACHES: Cell<u32> = const { Cell::new(0) };
+    /// `Some(waits)` replaces asking whether this is the UI thread.
+    static WAITS: Cell<Option<bool>> = const { Cell::new(None) };
+    /// Runs while the faked hooks are patched in.
+    static WHILE_PATCHING: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn fake_attach() -> Option<bool> {
+    let attached = ATTACH.get()?;
+    ATTACHES.set(ATTACHES.get() + 1);
+    if let Some(meanwhile) = WHILE_PATCHING.take() {
+        meanwhile();
+    }
+    Some(attached)
+}
+
+pub(super) fn fake_attach_waits() -> Option<bool> {
+    WAITS.get()
+}
+
+/// A clean UI tap whose hooks attach, `off_ui_thread` telling whether this thread is another
+/// one than the UI thread. Messages are posted and the window refresh succeeds.
+fn setup_sync(off_ui_thread: bool) -> MutexGuard<'static, ()> {
+    let guard = setup(Some(true), Some(true));
+    ATTACH.set(Some(true));
+    ATTACHES.set(0);
+    WAITS.set(Some(off_ui_thread));
+    guard
+}
+
+fn attaches() -> u32 {
+    ATTACHES.get()
+}
+
+fn live() -> bool {
+    ACTIVE.load(Ordering::Acquire)
+}
+
+#[test]
+fn hooks_attach_right_away_on_the_ui_thread() {
+    let _g = setup_sync(false);
+    sync(true);
+    assert_eq!(attaches(), 1);
+    assert!(live());
+    assert!(!SYNC_DEFERRED.load(Ordering::Acquire));
+}
+
+#[test]
+fn hooks_wanted_off_the_ui_thread_attach_on_it() {
+    let _g = setup_sync(true);
+    set_main_window(WINDOW);
+    sync(true);
+    assert_eq!(attaches(), 0, "patched off the UI thread");
+    assert!(!live());
+    WAITS.set(Some(false));
+    on_ui_thread();
+    assert_eq!(attaches(), 1);
+    assert!(live());
+    assert_eq!(take_relayouts(), [WINDOW]);
+}
+
+#[test]
+fn the_ui_thread_applies_the_latest_sync() {
+    let _g = setup_sync(true);
+    sync(true);
+    sync(false);
+    WAITS.set(Some(false));
+    on_ui_thread();
+    assert_eq!(attaches(), 0, "attached for a sync that was overtaken");
+    assert!(!live());
+
+    WAITS.set(Some(true));
+    sync(true);
+    sync(true);
+    WAITS.set(Some(false));
+    on_ui_thread();
+    on_ui_thread();
+    assert_eq!(attaches(), 1);
+    assert!(live());
+}
+
+#[test]
+fn an_attach_without_a_window_to_post_to_waits_for_one() {
+    let _g = setup_sync(true);
+    set_post(Some(false));
+    sync(true);
+    set_post(Some(true));
+    let posted = posts();
+    host_window_changed();
+    assert_eq!(posts(), posted + 1, "nothing posted to the new window");
+    WAITS.set(Some(false));
+    on_ui_thread();
+    assert_eq!(attaches(), 1);
+    assert!(live());
+}
+
+#[test]
+fn a_live_div_hook_follows_the_plugins_while_patching_waits() {
+    let _g = setup_sync(true);
+    // Only the text hook is left to patch in.
+    super::hook::ORIG_DIV_LAYOUT.store(1, Ordering::Release);
+    sync(true);
+    let live_off_ui_thread = live();
+    sync(false);
+    let off_after = !live();
+    super::hook::ORIG_DIV_LAYOUT.store(0, Ordering::Release);
+    assert!(live_off_ui_thread && off_after);
+    assert_eq!(attaches(), 0);
+}
+
+#[test]
+fn a_sync_that_starts_meanwhile_applies_after_it() {
+    let _g = setup_sync(false);
+    let later: Arc<std::sync::Mutex<Option<JoinHandle<()>>>> = Arc::default();
+    let handle = Arc::clone(&later);
+    WHILE_PATCHING.set(Some(Box::new(move || {
+        let (done, finished) = mpsc::channel();
+        let other = thread::spawn(move || {
+            sync(false);
+            let _ = done.send(());
+        });
+        // It cannot finish before this sync has.
+        let _ = finished.recv_timeout(Duration::from_millis(200));
+        *handle.lock().unwrap() = Some(other);
+    })));
+    sync(true);
+    let other = later.lock().unwrap().take().unwrap();
+    other.join().unwrap();
+    assert!(!live(), "the earlier sync won");
+}
+
+#[test]
+fn layout_follows_the_plugins_and_their_config() {
+    let config: Arc<PhencordConfig> = Arc::default();
+    let a = UiPlugin {
+        index: 1,
+        targets: &[],
+        text_scopes: &[],
+    };
+    let b = UiPlugin { index: 2, ..a };
+    let old = Table::new(vec![a], Arc::clone(&config));
+    assert!(!changes_layout(Some(&old), true, &[a], &config));
+    assert!(
+        changes_layout(Some(&old), true, &[a], &Arc::default()),
+        "new config"
+    );
+    assert!(
+        changes_layout(Some(&old), true, &[a, b], &config),
+        "plugin enabled"
+    );
+    assert!(changes_layout(Some(&old), false, &[], &config), "tap off");
+    assert!(
+        changes_layout(Some(&old), false, &[a], &config),
+        "tap off, same plugins"
+    );
+    assert!(changes_layout(None, true, &[a], &config), "tap on");
+    assert!(!changes_layout(None, false, &[], &config));
+}

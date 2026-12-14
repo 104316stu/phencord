@@ -264,3 +264,26 @@ fn ui_tap_request_follows_the_subclass_to_a_new_window() {
     drop(first);
     pump();
 }
+
+#[test]
+fn ui_tap_patches_only_on_the_ui_thread() {
+    let _env = TestEnv::acquire();
+    let elsewhere = || std::thread::spawn(ui_tap::off_ui_thread).join().unwrap();
+    ui_tap::BOOT_THREAD.store(0, Ordering::Release);
+    assert!(!ui_tap::off_ui_thread() && !elsewhere(), "no UI thread known");
+
+    // SAFETY: without UI tap signatures `init` only notes the thread it runs on.
+    unsafe { crate::ui_tap::init(0, &phencord_sigscan::GpuiSigs::default()) };
+    assert!(!ui_tap::off_ui_thread());
+    assert!(elsewhere(), "the boot thread stands for the UI thread");
+
+    // SAFETY: returns the calling thread's id.
+    let gone = std::thread::spawn(|| unsafe { GetCurrentThreadId() }).join().unwrap();
+    ui_tap::BOOT_THREAD.store(gone, Ordering::Release);
+    let app = AppWindow::open();
+    assert!(!ui_tap::off_ui_thread(), "the window tells the UI thread");
+    assert!(elsewhere());
+    drop(app);
+    pump();
+    ui_tap::BOOT_THREAD.store(0, Ordering::Release);
+}

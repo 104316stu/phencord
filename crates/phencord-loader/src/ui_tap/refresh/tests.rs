@@ -41,11 +41,22 @@ pub(crate) fn setup(post: Option<bool>, relayout: Option<bool>) -> MutexGuard<'s
     MAIN_WINDOW.store(0, Ordering::Release);
     REFRESH_PENDING.store(false, Ordering::Release);
     REFRESH_RETRIES.store(0, Ordering::Release);
+    crate::ui_tap::WANTED.store(false, Ordering::Release);
+    crate::ui_tap::SYNC_DEFERRED.store(false, Ordering::Release);
+    crate::ui_tap::ACTIVE.store(false, Ordering::Release);
+    *crate::ui_tap::TABLE
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = None;
     POST.set(post);
     POSTS.set(0);
     RELAYOUT.set(relayout);
     RELAYOUTS.with_borrow_mut(Vec::clear);
     guard
+}
+
+/// `Some(posted)` fakes the message from now on, `None` posts for real.
+pub(crate) fn set_post(post: Option<bool>) {
+    POST.set(post);
 }
 
 pub(crate) fn set_main_window(window: usize) {
@@ -57,7 +68,8 @@ pub(crate) fn take_relayouts() -> Vec<usize> {
     RELAYOUTS.with_borrow_mut(std::mem::take)
 }
 
-fn posts() -> u32 {
+/// Messages posted through the fake since `setup`.
+pub(crate) fn posts() -> u32 {
     POSTS.get()
 }
 

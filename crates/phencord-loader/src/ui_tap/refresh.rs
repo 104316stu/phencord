@@ -57,16 +57,15 @@ pub fn forget_window() {
     REFRESH_PENDING.store(false, Ordering::Release);
 }
 
-/// The UI thread's messages now go to another window: those posted to the previous one never come,
-/// so the pending re-layout is posted again.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub fn host_window_changed() {
+/// The UI thread's messages now go to another window: the pending re-layout is posted again.
+pub(super) fn host_window_changed() {
     if REFRESH_PENDING.load(Ordering::Acquire) {
         post_pending();
     }
 }
 
-fn post() -> bool {
+/// Posts a call of [`super::on_ui_thread`] to the UI thread. Returns whether it is on its way.
+pub(super) fn post() -> bool {
     #[cfg(test)]
     if let Some(posted) = tests::fake_post() {
         return posted;
