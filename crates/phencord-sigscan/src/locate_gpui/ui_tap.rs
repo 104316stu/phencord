@@ -13,14 +13,10 @@ use crate::locate_settings::resolve_real_call;
 const DRAWABLE_CHILDREN_OFF: i64 = 0xc8;
 /// Vtable slot of `ElementObject::request_layout`.
 const REQUEST_LAYOUT_SLOT: u64 = 0x20;
-/// `size_of::<SharedString>()`, also the stride of `Vec` fields.
+/// `size_of::<SharedString>()`.
 const FIELD_STRIDE: i64 = 0x18;
 /// `__rust_alloc` returns its pointer in `x0` on arm64 and in `rax` on x64, both decode as `0`.
 const RET_REG: u8 = 0;
-/// Position of `click_listeners` among the consecutive listener `Vec`s of `Interactivity`, counted
-/// from `mouse_down_listeners`, and how many `Vec`s follow it.
-const CLICK_VEC_INDEX: i64 = 14;
-const VECS_AFTER_CLICK: i64 = 2;
 
 /// Addresses and field offsets used by `phencord-loader/src/ui_tap`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,8 +36,6 @@ pub struct UiTapSigs {
     pub style_off: usize,
     /// `Interactivity` automation id, `Option<SharedString>` (the accessibility label follows it).
     pub automation_id_off: Option<usize>,
-    /// `Interactivity::click_listeners` (`Vec<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>`).
-    pub click_vec_off: Option<usize>,
 }
 
 pub(super) struct UiTapAnchors {
@@ -51,7 +45,6 @@ pub(super) struct UiTapAnchors {
     pub(super) div_child_str_va: Option<u64>,
     pub(super) div_id_va: Option<u64>,
     pub(super) div_style_mut_va: Option<u64>,
-    pub(super) mouse_down_vec_off: Option<usize>,
 }
 
 pub(super) fn locate_ui_tap(img: &BinaryImage<'_>, at: &UiTapAnchors) -> Option<UiTapSigs> {
@@ -75,7 +68,7 @@ pub(super) fn locate_ui_tap(img: &BinaryImage<'_>, at: &UiTapAnchors) -> Option<
         .div_child_str_va
         .and_then(|va| text_model_from(img, va))
         .filter(|&va| alloc_call(img, &func_decode::decode_func_at(img, va)) == Some(alloc_va));
-    let fields = interactivity_fields(img, &default_steps, at.mouse_down_vec_off);
+    let automation_id_off = interactivity_fields(img, &default_steps);
     Some(UiTapSigs {
         div_layout_rva: img.va_to_rva(div_layout_va),
         text_model_rva: text_model_va.map(|va| img.va_to_rva(va)),
@@ -83,8 +76,7 @@ pub(super) fn locate_ui_tap(img: &BinaryImage<'_>, at: &UiTapAnchors) -> Option<
         dealloc_rva: img.va_to_rva(dealloc_after(img, alloc_va)?),
         element_id_off: element_id,
         style_off: style,
-        automation_id_off: fields.0,
-        click_vec_off: fields.1,
+        automation_id_off,
     })
 }
 
@@ -354,27 +346,14 @@ fn addresses(steps: &[Step]) -> HashSet<u64> {
 }
 
 /// Reads the constants `Interactivity::default` writes. The accessibility strings are the first run
-/// of `None::<SharedString>` (`0xff`) fields, the listeners one run of empty `Vec`s (dangling
-/// pointer `8`).
-fn interactivity_fields(
-    img: &BinaryImage<'_>,
-    default_steps: &[Step],
-    mouse_down_vec_off: Option<usize>,
-) -> (Option<usize>, Option<usize>) {
+/// of `None::<SharedString>` (`0xff`) fields.
+fn interactivity_fields(img: &BinaryImage<'_>, default_steps: &[Step]) -> Option<usize> {
     let fields = constant_stores(img.arch, default_steps);
     let none_at = |o: i64| fields.get(&(o, 1)).is_some_and(|v| v & 0xff == 0xff);
-    let automation = (0..0x400)
+    (0..0x400)
         .step_by(8)
         .find(|&o| (0..4).all(|i| none_at(o + i * FIELD_STRIDE)))
-        .map(|o| o as usize);
-    let vec_at = |o: i64| fields.get(&(o + 8, 8)) == Some(&8);
-    let click = mouse_down_vec_off.and_then(|md| {
-        let md = md as i64;
-        let count = (0..).take_while(|&i| vec_at(md + i * FIELD_STRIDE)).count() as i64;
-        (count == CLICK_VEC_INDEX + 1 + VECS_AFTER_CLICK)
-            .then_some((md + CLICK_VEC_INDEX * FIELD_STRIDE) as usize)
-    });
-    (automation, click)
+        .map(|o| o as usize)
 }
 
 /// `(offset, size) -> value` of every constant a function stores through a non-stack register.

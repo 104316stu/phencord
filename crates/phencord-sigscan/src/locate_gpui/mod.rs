@@ -290,7 +290,6 @@ pub fn locate_gpui_from_refs(
             div_child_str_va: ar.div_child_str_va,
             div_id_va,
             div_style_mut_va: ar.div_style_mut_va,
-            mouse_down_vec_off,
         },
     );
 
