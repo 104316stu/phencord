@@ -17,6 +17,7 @@ pub(super) type Job = Box<dyn FnOnce() + Send + 'static>;
 /// Hard cap on pending actions to bound memory under pathological burst loads.
 const MAX_QUEUE_LEN: usize = 4096;
 /// Maximum jobs executed per UI message pump tick so bursts never stall typing or scrolling.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
 const MAX_JOBS_PER_TICK: usize = 64;
 
 static QUEUE: LazyLock<Mutex<VecDeque<Job>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
@@ -24,6 +25,7 @@ static SCHEDULED: AtomicBool = AtomicBool::new(false);
 static WAITING_FOR_APP: AtomicBool = AtomicBool::new(false);
 static WAITING_FOR_POST: AtomicBool = AtomicBool::new(false);
 static RETRY_SCHEDULE: AtomicBool = AtomicBool::new(false);
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
 static BUSY_REPOSTS: AtomicU64 = AtomicU64::new(0);
 static LOGGED_LINUX_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
 
@@ -107,6 +109,7 @@ fn is_empty() -> bool {
 }
 
 /// Runs on Discord's UI thread from `WM_APP + 0x41A` (Windows) or `dispatch_async_f` (macOS).
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
 pub(crate) fn on_ui_thread() {
     // Clear `SCHEDULED` before checking the queue so any concurrent `enqueue` posts a fresh wakeup.
     SCHEDULED.store(false, Ordering::Release);
