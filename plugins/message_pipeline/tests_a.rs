@@ -250,21 +250,15 @@ fn unsuppress_embeds_clears_flag_bit_2() {
 }
 
 #[test]
-fn message_logger_tracks_edits_deletes_filters_lru_and_css() {
-    let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+fn message_logger_tracks_edits_filters_and_lru() {
+    let _env = crate::plugins::tests_lifecycle::TestEnvGuard::acquire();
+    crate::plugins::api::set_current_user_id(1);
     let plugin = MessageLoggerPlugin::with_capacity(2);
     let mut cfg = PhencordConfig::default();
     cfg.set_plugin_setting("messageLogger", "ignoreBots", Value::Bool(true));
     cfg.set_plugin_setting("messageLogger", "ignoreUsers", Value::String("999".to_owned()));
-    cfg.set_plugin_setting("messageLogger", "deleteStyle", Value::String("overlay".to_owned()));
     cfg.set_plugin_setting("messageLogger", "inlineEdits", Value::Bool(true));
     let ctx = PluginContext::new(plugin.spec(), &cfg);
-
-    // CSS reflects overlay style.
-    let css = plugin.dynamic_css(&ctx).expect("CSS present");
-    assert!(css.contains("rgba(240, 71, 71, 0.16)"));
 
     // Ignored bot message is skipped.
     let mut bot_msg = json!({
@@ -301,17 +295,6 @@ fn message_logger_tracks_edits_deletes_filters_lru_and_css() {
     assert!(plugin.on_incoming_message(&mut m1_edit, &ctx));
     assert_eq!(m1_edit["content"], "~~hello world~~ *(edited)*\nhello rust");
     assert!(m1_edit.get("_phencord_message_logger").is_none());
-
-    // Delete event -> restores content & attachment.
-    let mut m1_del = json!({
-        "id": "101", "channel_id": "1", "guild_id": "7",
-        "author": { "id": "42", "username": "Alice" },
-        "content": "",
-        "deleted": true
-    });
-    assert!(plugin.on_incoming_message(&mut m1_del, &ctx));
-    assert_eq!(m1_del["content"], "[Deleted] hello rust");
-    assert_eq!(m1_del["attachments"].as_array().map(Vec::len), Some(1));
 
     // LRU eviction check (capacity = 2): insert 102 and 103 -> 101 evicted.
     let mut m2 = json!({ "id": "102", "channel_id": "1", "author": { "id": "42", "username": "A" }, "content": "two" });

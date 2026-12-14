@@ -155,11 +155,10 @@ impl NativePlugin for BetterGifAltTextPlugin {
                 let Some(embed_obj) = embed.as_object_mut() else {
                     continue;
                 };
-                if !is_gif_embed(embed_obj) {
-                    continue;
-                }
-                let existing = embed_obj.get("description").and_then(Value::as_str);
-                if !is_generic_gif_description(existing) {
+                // A rich (bot) embed draws its own description; Discord never draws the description of
+                // a gifv/image/video embed (0xb295060). The ALT button reads the media's description.
+                let rich = embed_obj.get("type").and_then(Value::as_str) == Some("rich");
+                if rich || !is_gif_embed(embed_obj) {
                     continue;
                 }
                 let candidate_urls = [
@@ -178,9 +177,17 @@ impl NativePlugin for BetterGifAltTextPlugin {
                         .and_then(Value::as_str),
                 ];
                 let alt = candidate_urls.into_iter().flatten().find_map(derive_gif_alt_text);
-                if let Some(alt_text) = alt {
-                    embed_obj.insert("description".to_owned(), Value::String(alt_text));
-                    modified = true;
+                let Some(alt_text) = alt else {
+                    continue;
+                };
+                for key in ["video", "thumbnail", "image"] {
+                    let Some(media) = embed_obj.get_mut(key).and_then(Value::as_object_mut) else {
+                        continue;
+                    };
+                    if is_generic_gif_description(media.get("description").and_then(Value::as_str)) {
+                        media.insert("description".to_owned(), Value::String(alt_text.clone()));
+                        modified = true;
+                    }
                 }
             }
         }

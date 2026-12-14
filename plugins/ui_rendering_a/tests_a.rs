@@ -155,7 +155,13 @@ fn better_gif_alt_text_populates_readable_descriptions() {
             {
                 "type": "gifv",
                 "url": "https://tenor.com/view/rickroll-roll-rick-never-gonna-give-you-up-gif-22954713",
-                "description": "GIF"
+                "video": { "url": "https://media.tenor.com/x/rickroll.mp4" },
+                "thumbnail": { "url": "https://media.tenor.com/x/rickroll.png", "description": "GIF" }
+            },
+            {
+                "type": "rich",
+                "description": null,
+                "image": { "url": "https://cdn.example.com/welcome_banner.gif" }
             }
         ]
     });
@@ -170,10 +176,13 @@ fn better_gif_alt_text_populates_readable_descriptions() {
         Some("Custom alt text already provided")
     );
     assert!(msg["attachments"][2].get("description").is_none());
-    assert_eq!(
-        msg["embeds"][0]["description"].as_str(),
-        Some("GIF - rickroll roll rick never gonna give you up")
-    );
+    // Embeds: the text goes to the media the ALT button reads, never to the embed's own description.
+    let alt = Some("GIF - rickroll roll rick never gonna give you up");
+    assert_eq!(msg["embeds"][0]["video"]["description"].as_str(), alt);
+    assert_eq!(msg["embeds"][0]["thumbnail"]["description"].as_str(), alt);
+    assert!(msg["embeds"][0].get("description").is_none());
+    assert!(msg["embeds"][1]["description"].is_null());
+    assert!(msg["embeds"][1]["image"].get("description").is_none());
 }
 
 #[test]
@@ -236,29 +245,24 @@ fn image_filename_honors_show_full_url_and_always_full_for_gifs() {
         })
     };
 
-    // Default showFullUrl == false: filename for PNG, full URL for GIF.
+    // The plugin changes no message: titles in the JSON were drawn as headings, not as a tooltip.
     let ctx_default = PluginContext::new(plugin.spec(), &cfg);
     let mut msg1 = make_msg();
-    assert!(plugin.on_incoming_message(&mut msg1, &ctx_default));
-    assert_eq!(msg1["attachments"][0]["title"].as_str(), Some("vacation photo.png"));
-    assert_eq!(
-        msg1["attachments"][1]["title"].as_str(),
-        Some("https://media.tenor.com/abc/party-parrot.gif")
-    );
+    assert!(!plugin.on_incoming_message(&mut msg1, &ctx_default));
+    assert_eq!(msg1, make_msg());
     assert!(plugin
         .dynamic_css(&ctx_default)
         .expect("ImageFilename CSS")
         .contains("--phencord-image-filename-full-url: 0;"));
-
-    // showFullUrl == true: full URL for both PNG and GIF.
+    // Label for the tooltip: filename for a picture, full URL for a GIF or with showFullUrl.
+    let png_url = "https://cdn.discordapp.com/attachments/1/2/vacation%20photo.png";
+    let label = |name, url, gif, full| compute_image_filename_label(Some(name), Some(url), gif, full);
+    assert_eq!(label("vacation%20photo.png", png_url, false, false).as_deref(), Some("vacation photo.png"));
+    assert_eq!(label("vacation%20photo.png", png_url, false, true).as_deref(), Some(png_url));
+    let gif_url = "https://media.tenor.com/abc/party-parrot.gif";
+    assert_eq!(label("tenor.gif", gif_url, true, false).as_deref(), Some(gif_url));
     cfg.set_plugin_setting("imageFilename", "showFullUrl", Value::Bool(true));
     let ctx_full = PluginContext::new(plugin.spec(), &cfg);
-    let mut msg2 = make_msg();
-    assert!(plugin.on_incoming_message(&mut msg2, &ctx_full));
-    assert_eq!(
-        msg2["attachments"][0]["title"].as_str(),
-        Some("https://cdn.discordapp.com/attachments/1/2/vacation%20photo.png")
-    );
     assert!(plugin
         .dynamic_css(&ctx_full)
         .expect("ImageFilename CSS")

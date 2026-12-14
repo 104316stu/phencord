@@ -1,3 +1,6 @@
+// The formatting helpers wait for a hook where Discord draws relative time; only tests call them now.
+#![cfg_attr(not(test), allow(dead_code))]
+
 use serde_json::{Value, json};
 
 use crate::plugins::api::{
@@ -5,7 +8,6 @@ use crate::plugins::api::{
     snowflake_timestamp_ms, transform_outside_code,
 };
 
-use super::gif_and_media_helpers::current_unix_ms;
 
 // ---------------------------------------------------------------------------
 // 8. DontRoundMyTimestamps
@@ -22,7 +24,9 @@ pub const DONT_ROUND_MY_TIMESTAMPS_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
+    // Discord's own relative time can only be rounded down where it is drawn. Writing a frozen
+    // "[5h ago]" into the stored text went stale and was sent back when the author edited it.
+    capabilities: HookCaps(HookCaps::DYNAMIC_THEME.0),
     settings: &[],
 };
 
@@ -277,7 +281,4 @@ impl NativePlugin for DontRoundMyTimestampsPlugin {
         )
     }
 
-    fn on_incoming_message(&self, msg: &mut Value, _ctx: &PluginContext<'_>) -> bool {
-        annotate_message_timestamps(msg, current_unix_ms())
-    }
 }

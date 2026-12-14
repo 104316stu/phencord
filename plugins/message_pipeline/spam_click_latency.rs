@@ -7,9 +7,7 @@ use crate::plugins::api::{
     SettingKind,
 };
 
-use super::helpers::{
-    clear_u64_flag_field, is_msg_self, json_str_id, MSG_FLAG_SPAM_COLLAPSE, USER_FLAG_SPAMMER,
-};
+use super::helpers::{clear_u64_flag_field, is_msg_self, json_str_id, USER_FLAG_SPAMMER};
 
 // ===========================================================================
 // 1. iLoveSpam
@@ -38,21 +36,27 @@ fn strip_spam_flags_recursive(msg: &mut Value) -> bool {
     };
     let mut modified = false;
 
-    if clear_u64_flag_field(obj, "flags", MSG_FLAG_SPAM_COLLAPSE) {
-        modified = true;
-    }
     for bool_key in ["spam", "is_spam"] {
         if obj.get(bool_key).and_then(Value::as_bool) == Some(true) {
             obj.insert(bool_key.to_owned(), Value::Bool(false));
             modified = true;
         }
     }
-    if let Some(author) = obj.get_mut("author").and_then(Value::as_object_mut) {
-        if clear_u64_flag_field(author, "public_flags", USER_FLAG_SPAMMER) {
-            modified = true;
-        }
-        if clear_u64_flag_field(author, "flags", USER_FLAG_SPAMMER) {
-            modified = true;
+    // Discord refreshes its app-wide user map from the author and from every `mentions[]` entry
+    // (MESSAGE_CREATE 0xaed1e60..0xaed1e87 -> 0xad40950), and the collapse check 0xadf3400 reads that map.
+    for (key, value) in obj.iter_mut() {
+        let users: Vec<&mut Value> = match key.as_str() {
+            "author" => vec![value],
+            "mentions" => value.as_array_mut().map(|a| a.iter_mut().collect()).unwrap_or_default(),
+            _ => continue,
+        };
+        for user in users.into_iter().filter_map(Value::as_object_mut) {
+            if clear_u64_flag_field(user, "public_flags", USER_FLAG_SPAMMER) {
+                modified = true;
+            }
+            if clear_u64_flag_field(user, "flags", USER_FLAG_SPAMMER) {
+                modified = true;
+            }
         }
     }
     if let Some(referenced) = obj.get_mut("referenced_message") {
@@ -275,13 +279,6 @@ static MESSAGE_LATENCY_SETTINGS: &[SettingDef] = &[
         kind: SettingKind::Bool { default: false },
         requires_restart: false,
     },
-    SettingDef {
-        key: "ignoreSelf",
-        label: "Ignore Self",
-        description: "Don't add indicator to your own messages",
-        kind: SettingKind::Bool { default: false },
-        requires_restart: false,
-    },
 ];
 
 static MESSAGE_LATENCY_SPEC: PluginSpec = PluginSpec {
@@ -337,35 +334,25 @@ fn compute_message_latency(msg: &Value, detect_kotlin: bool) -> Option<(u64, boo
     if msg.get("type").and_then(Value::as_u64) == Some(3) {
         return None;
     }
-
-    // Only compute send-to-ack delta when Discord's client-generated `nonce` is present.
-    let nonce_val = msg.get("nonce")?;
-    let nonce_str = json_str_id(nonce_val)?;
-    if let Ok(nonce_raw) = nonce_str.parse::<u64>() {
-        // Old Discord Android Kotlin clients sent 13-digit raw epoch ms or shifted nonces.
-        if detect_kotlin && (1_000_000_000_000..=9_999_999_999_999).contains(&nonce_raw) {
-            let delta = msg_ts_ms.saturating_sub(nonce_raw);
-            return Some((delta, true));
-        }
-        if let Some(nonce_ts_ms) = snowflake_timestamp_ms(&nonce_str) {
-            let abs_diff = msg_ts_ms.abs_diff(nonce_ts_ms);
-            // Nonce timestamp shifted by > 1 day is a classic Discord Android Kotlin quirk.
-            if abs_diff > 86_400_000 {
-                return if detect_kotlin {
-                    Some((0, true))
-                } else {
-                    None
-                };
-            }
-            let delta = msg_ts_ms.saturating_sub(nonce_ts_ms);
-            return Some((delta, false));
-        }
-    } else if detect_kotlin {
-        // Non-numeric nonce (e.g. UUID from legacy Android Kotlin client).
-        return Some((0, true));
+    // Bots rarely send a nonce, and when they do it is usually random, not a send time.
+    if msg.pointer("/author/bot").and_then(Value::as_bool) == Some(true) {
+        return None;
     }
 
-    None
+    // Only compute send-to-ack delta when Discord's client-generated `nonce` is present.
+    // A nonce that is not a send time within a day of the message is someone's random value.
+    const DAY_MS: u64 = 86_400_000;
+    let nonce_val = msg.get("nonce")?;
+    let nonce_str = json_str_id(nonce_val)?;
+    let nonce_raw = nonce_str.parse::<u64>().ok()?;
+    // Old Discord Android Kotlin clients sent 13-digit raw epoch ms.
+    if (1_000_000_000_000..=9_999_999_999_999).contains(&nonce_raw) {
+        let delta = msg_ts_ms.checked_sub(nonce_raw).filter(|d| *d <= DAY_MS)?;
+        return detect_kotlin.then_some((delta, true));
+    }
+    let nonce_ts_ms = snowflake_timestamp_ms(&nonce_str)?;
+    let delta = msg_ts_ms.checked_sub(nonce_ts_ms).filter(|d| *d <= DAY_MS)?;
+    Some((delta, false))
 }
 
 impl NativePlugin for MessageLatencyPlugin {
@@ -385,7 +372,8 @@ impl NativePlugin for MessageLatencyPlugin {
     }
 
     fn on_incoming_message(&self, msg: &mut Value, ctx: &PluginContext<'_>) -> bool {
-        if ctx.bool("ignoreSelf") && is_msg_self(msg, None) {
+        // Own messages never get the badge: their stored text fills the edit box and would be sent.
+        if is_msg_self(msg, None) {
             return false;
         }
         let detect_kotlin = ctx.bool("detectDiscordKotlin");

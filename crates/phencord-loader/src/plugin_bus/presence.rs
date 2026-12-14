@@ -5,7 +5,9 @@ use std::ffi::c_void;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use super::{ACTIVE_GATEWAY, ACTIVE_PRESENCE, ORIG_GATEWAY_DISPATCH, ORIG_PRESENCE_UPDATE};
+use super::{
+    ACTIVE_ACCOUNTS, ACTIVE_GATEWAY, ACTIVE_PRESENCE, ORIG_GATEWAY_DISPATCH, ORIG_PRESENCE_UPDATE,
+};
 
 /// Queries OS user inactivity duration in milliseconds (`CGEventSourceSecondsSinceLastEventType`
 /// on macOS, `GetLastInputInfo` on Windows) for `CustomIdle`.
@@ -288,6 +290,45 @@ pub fn is_observed_gateway_event(event: &str) -> bool {
     )
 }
 
+/// Largest `READY` or `READY_SUPPLEMENTAL` payload read; other events stop at 2 MiB.
+const MAX_READY_LEN: usize = 16 * 1024 * 1024;
+
+#[derive(serde::Deserialize)]
+struct ReadyAccount {
+    user: ReadyUser,
+}
+
+#[derive(serde::Deserialize)]
+struct ReadyUser {
+    id: serde_json::Value,
+}
+
+/// `READY.user.id`, read without building the rest of the payload (guilds, users, settings).
+pub(super) fn ready_account(raw: &[u8]) -> Option<u64> {
+    let id = serde_json::from_slice::<ReadyAccount>(raw).ok()?.user.id;
+    id.as_str()
+        .and_then(|s| s.trim().parse().ok())
+        .or_else(|| id.as_u64())
+        .filter(|&id| id != 0)
+}
+
+/// Keeps the account of a `READY` while only incoming plugins need the Gateway observer. Any other
+/// event costs one name comparison here.
+fn keep_ready_account(connection: usize, event: &[u8], raw: &[u8]) {
+    if event != b"READY" || raw.len() > MAX_READY_LEN {
+        return;
+    }
+    let started = std::time::Instant::now();
+    if let Some(user) = ready_account(raw) {
+        crate::plugins::note_ready_account(connection, user);
+        log::info!(
+            "plugin_bus: signed-in account read from READY ({} KiB in {} us)",
+            raw.len() / 1024,
+            started.elapsed().as_micros()
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe extern "C" fn detour_gateway_dispatch(
     observers_ptr: usize,
@@ -331,7 +372,8 @@ pub(super) unsafe extern "C" fn detour_gateway_dispatch(
         );
     }
 
-    if !ACTIVE_GATEWAY.load(Ordering::Relaxed)
+    let gateway_plugins = ACTIVE_GATEWAY.load(Ordering::Relaxed);
+    if !(gateway_plugins || ACTIVE_ACCOUNTS.load(Ordering::Relaxed))
         || event_ptr.is_null()
         || payload_ptr.is_null()
         || !(1..=64).contains(&event_len)
@@ -343,6 +385,12 @@ pub(super) unsafe extern "C" fn detour_gateway_dispatch(
     let _ = panic::catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: `event_ptr`/`event_len` is a valid non-null UTF-8 slice borrowed from the caller.
         let ev_bytes = unsafe { std::slice::from_raw_parts(event_ptr, event_len) };
+        if !gateway_plugins {
+            // SAFETY: `payload_ptr`/`payload_len` is a valid byte slice borrowed from the caller.
+            let raw = unsafe { std::slice::from_raw_parts(payload_ptr, payload_len) };
+            keep_ready_account(state, ev_bytes, raw);
+            return;
+        }
         let Ok(event) = std::str::from_utf8(ev_bytes) else {
             return;
         };
@@ -350,7 +398,7 @@ pub(super) unsafe extern "C" fn detour_gateway_dispatch(
             return;
         }
         let max_len = if matches!(event, "READY" | "READY_SUPPLEMENTAL") {
-            16 * 1024 * 1024
+            MAX_READY_LEN
         } else {
             2 * 1024 * 1024
         };

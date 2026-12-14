@@ -67,12 +67,6 @@ pub(super) fn shift_surface(h: f64, s: f64, base_l: f64, delta_l: f64, sat_scale
     )
 }
 
-pub(super) fn sanitize_css_attr(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect()
-}
-
 pub(super) fn color_to_rgb_u32(c: Color) -> u32 {
     (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b)
 }

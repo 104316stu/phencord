@@ -1,20 +1,18 @@
 //! NoBlockedMessages, NoUnblockToJump, and PreviewMessage plugins.
 
-use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::plugins::api::{
-    parse_id_list, transform_outside_code, HookCaps, NativePlugin, PluginContext, PluginSpec,
-    SettingDef, SettingKind,
+    transform_outside_code, HookCaps, NativePlugin, PluginContext, PluginSpec, SettingDef,
+    SettingKind,
 };
 
 use super::helpers::{
     clear_u64_flag_field, is_blocked_message_flag, is_ignored_message_flag, is_snowflake,
-    json_str_id, msg_author_id, set_u64_flag_field, MSG_FLAG_SPAM_COLLAPSE,
-    MSG_FLAG_SUPPRESS_NOTIFICATIONS,
+    json_str_id, MSG_FLAG_SPAM_COLLAPSE,
 };
 
 // ===========================================================================
@@ -49,118 +47,24 @@ static NO_BLOCKED_MESSAGES_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(
-        HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0 | HookCaps::LOCAL_STORE.0,
-    ),
+    // Discord already knows who is blocked and builds the collapsed row itself (row classifier
+    // 0xeff1d16 / 0xeff35d1). Hiding needs a hook there; blanking the message JSON only left an empty
+    // row behind, so the plugin attaches nothing until that hook exists.
+    capabilities: HookCaps(HookCaps::DYNAMIC_THEME.0),
     settings: NO_BLOCKED_MESSAGES_SETTINGS,
 };
 
-#[derive(Default)]
-pub(super) struct BlockedUsersStore {
-    pub(super) blocked_ids: HashSet<String>,
-    pub(super) ignored_ids: HashSet<String>,
-}
-
-pub(super) struct NoBlockedMessagesPlugin {
-    pub(super) store: Mutex<BlockedUsersStore>,
-}
+pub(super) struct NoBlockedMessagesPlugin;
 
 impl NoBlockedMessagesPlugin {
     pub(super) fn new() -> Self {
-        Self {
-            store: Mutex::new(BlockedUsersStore::default()),
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn add_blocked_id(&self, id: &str) {
-        let mut st = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        st.blocked_ids.insert(id.to_owned());
-    }
-
-    #[cfg(test)]
-    pub(super) fn add_ignored_id(&self, id: &str) {
-        let mut st = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        st.ignored_ids.insert(id.to_owned());
-    }
-
-    fn classify_message(&self, msg: &Value, ctx: &PluginContext<'_>) -> (bool, bool) {
-        let mut is_blocked = is_blocked_message_flag(msg);
-        let mut is_ignored = is_ignored_message_flag(msg);
-
-        if let Some(uid) = msg_author_id(msg) {
-            let st = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-            if st.blocked_ids.contains(&uid) {
-                is_blocked = true;
-            }
-            if st.ignored_ids.contains(&uid) {
-                is_ignored = true;
-            }
-            // Also respect optional extra config lists if populated by host/user.
-            let cfg_blocked = ctx
-                .config
-                .plugin_setting_str(self.spec().id, "blockedUsers", "");
-            if !cfg_blocked.is_empty() && parse_id_list(cfg_blocked).contains(&uid.as_str()) {
-                is_blocked = true;
-            }
-            let cfg_ignored = ctx
-                .config
-                .plugin_setting_str(self.spec().id, "ignoredUsers", "");
-            if !cfg_ignored.is_empty() && parse_id_list(cfg_ignored).contains(&uid.as_str()) {
-                is_ignored = true;
-            }
-        }
-        (is_blocked, is_ignored)
-    }
-
-    fn redact_message(obj: &mut Map<String, Value>, ignore_completely: bool) {
-        obj.insert("content".to_owned(), Value::String(String::new()));
-        obj.insert("embeds".to_owned(), Value::Array(Vec::new()));
-        obj.insert("attachments".to_owned(), Value::Array(Vec::new()));
-        obj.insert("sticker_items".to_owned(), Value::Array(Vec::new()));
-        obj.insert("components".to_owned(), Value::Array(Vec::new()));
-        if ignore_completely {
-            obj.insert("reactions".to_owned(), Value::Array(Vec::new()));
-            set_u64_flag_field(obj, "flags", MSG_FLAG_SUPPRESS_NOTIFICATIONS);
-        }
+        Self
     }
 }
 
 impl NativePlugin for NoBlockedMessagesPlugin {
     fn spec(&self) -> &'static PluginSpec {
         &NO_BLOCKED_MESSAGES_SPEC
-    }
-
-    fn on_enable(&self, ctx: &PluginContext<'_>) {
-        let saved = ctx.load_store();
-        if let Some(obj) = saved.as_object() {
-            let mut st = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(arr) = obj.get("blocked_users").and_then(Value::as_array) {
-                for v in arr {
-                    if let Some(id) = json_str_id(v) {
-                        st.blocked_ids.insert(id);
-                    }
-                }
-            }
-            if let Some(arr) = obj.get("ignored_users").and_then(Value::as_array) {
-                for v in arr {
-                    if let Some(id) = json_str_id(v) {
-                        st.ignored_ids.insert(id);
-                    }
-                }
-            }
-        }
-        self.sync_theme(ctx);
-    }
-
-    fn on_disable(&self, ctx: &PluginContext<'_>) {
-        {
-            let mut st = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-            st.blocked_ids.clear();
-            st.ignored_ids.clear();
-        }
-        ctx.clear_css();
-        ctx.clear_semantic_tokens();
     }
 
     fn dynamic_css(&self, ctx: &PluginContext<'_>) -> Option<String> {
@@ -173,37 +77,6 @@ impl NativePlugin for NoBlockedMessagesPlugin {
             );
         }
         Some(css)
-    }
-
-    fn on_incoming_message(&self, msg: &mut Value, ctx: &PluginContext<'_>) -> bool {
-        let apply_ignored = ctx.bool("applyToIgnoredUsers");
-        let ignore_completely = ctx.bool("ignoreMessages");
-        let mut modified = false;
-
-        let (is_blocked, is_ignored) = self.classify_message(msg, ctx);
-        if is_blocked || (apply_ignored && is_ignored) {
-            if let Some(obj) = msg.as_object_mut() {
-                Self::redact_message(obj, ignore_completely);
-                modified = true;
-            }
-        }
-
-        // Also redact nested referenced_message if from a blocked/ignored author.
-        if let Some(ref_msg) = msg.get("referenced_message") {
-            if ref_msg.is_object() {
-                let (ref_blocked, ref_ignored) = self.classify_message(ref_msg, ctx);
-                if ref_blocked || (apply_ignored && ref_ignored) {
-                    if let Some(ref_obj) =
-                        msg.get_mut("referenced_message").and_then(Value::as_object_mut)
-                    {
-                        Self::redact_message(ref_obj, ignore_completely);
-                        modified = true;
-                    }
-                }
-            }
-        }
-
-        modified
     }
 }
 

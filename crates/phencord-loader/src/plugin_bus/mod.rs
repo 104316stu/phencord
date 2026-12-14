@@ -18,6 +18,8 @@ mod presence;
 mod presence_loop;
 #[cfg(test)]
 mod tests_detours;
+#[cfg(test)]
+mod tests_gateway;
 mod wave2_ui;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -30,6 +32,8 @@ use crate::plugins::api::HookCaps;
 #[allow(unused_imports)]
 pub use audio_voice::{apply_volume_booster, process_sound_play};
 pub use install::ensure_caps;
+#[cfg(test)]
+pub use tests_gateway::observe_ready_for_tests;
 #[allow(unused_imports)]
 pub use messages::{dispatch_edit_content, dispatch_incoming_json, dispatch_outgoing_json};
 #[allow(unused_imports)]
@@ -64,6 +68,8 @@ pub(super) static ACTIVE_SOUND: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_VOICE_VOLUME: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_CALL_IDLE: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_GATEWAY: AtomicBool = AtomicBool::new(false);
+/// An enabled plugin reads incoming messages: the Gateway observer keeps the `READY` accounts.
+pub(super) static ACTIVE_ACCOUNTS: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_VOICE_JOIN: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_EXPERIMENTS: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_PRESENCE: AtomicBool = AtomicBool::new(false);

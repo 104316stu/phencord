@@ -50,6 +50,19 @@ pub fn with_dispatch_user_id<R>(account: u64, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Whether `id` is one of the accounts signed in on this client (the `READY` user of any gateway
+/// connection). With two accounts signed in, what either of them wrote is own.
+pub fn is_own_account(id: u64) -> bool {
+    crate::plugins::signed_in_accounts().contains(&id)
+}
+
+/// Whether a message by `author` comes from another user: only once a `READY` named the signed-in
+/// accounts, and only when `author` is none of them.
+pub fn is_foreign_user(author: u64) -> bool {
+    let own = crate::plugins::signed_in_accounts();
+    !own.is_empty() && !own.contains(&author)
+}
+
 #[cfg(test)]
 pub fn clear_current_user_id_for_tests() {
     CURRENT_USER_ID.store(0, Ordering::Release);
