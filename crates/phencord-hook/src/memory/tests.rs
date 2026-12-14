@@ -18,7 +18,7 @@ pub(super) mod retry_tests {
     use crate::HookError;
 
     #[cfg(all(target_arch = "x86_64", windows))]
-    const SPIN_LOOP_CODE: [u8; 16] = [
+    pub(in super::super) const SPIN_LOOP_CODE: [u8; 16] = [
         0xc6, 0x02, 0x01, 0x80, 0x39, 0x00, 0x75, 0x04, 0xf3, 0x90, 0xeb, 0xf7, 0xc3, 0x90, 0x90,
         0x90,
     ];

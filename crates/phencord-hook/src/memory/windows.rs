@@ -1,7 +1,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use super::windows_threads::{record_last_park_attempts, ParkedThreads};
+#[cfg(test)]
+use super::windows_threads::record_last_park_attempts;
+use super::windows_threads::ParkedThreads;
 use crate::{HookError, Result};
 
 static PATCH_LOCK: Mutex<()> = Mutex::new(());
@@ -89,8 +91,7 @@ unsafe fn write_code_locked(target: usize, bytes: &[u8]) -> Result<()> {
 pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
     let _guard = PATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // Park all sibling threads and verify none is executing inside `[target, target + bytes.len())`.
-    // SAFETY: `target..target+bytes.len()` is the code range about to be patched.
-    let parked = unsafe { ParkedThreads::suspend_others(target, bytes.len())? };
+    let parked = ParkedThreads::suspend_others(target, bytes.len())?;
     // SAFETY: Sibling threads are suspended outside `[target, target + bytes.len())` and caller
     // guarantees `target..target+bytes.len()` is mapped executable memory.
     let res = unsafe { write_code_locked(target, bytes) };
@@ -98,23 +99,23 @@ pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
     let park_start = parked.park_start();
     // Resume every suspended thread and release handles BEFORE logging or allocating.
     drop(parked);
+    #[cfg(test)]
     record_last_park_attempts(stats.attempts);
     let stopped_us = park_start.elapsed().as_micros();
-    if res.is_err() || stats.skipped > 0 || stats.unreadable_ctx > 0 {
+    if res.is_err() {
         log::warn!(
-            "hook: write_code target={target:#x} len={} ok={} parked={} skipped={} unreadable_ctx={} attempts={} stopped_us={stopped_us}",
+            "hook: write_code target={target:#x} len={} ok=false parked={} fast_alone={} attempts={} stopped_us={stopped_us}",
             bytes.len(),
-            res.is_ok(),
             stats.parked,
-            stats.skipped,
-            stats.unreadable_ctx,
+            stats.fast_alone,
             stats.attempts
         );
     } else {
-        log::info!(
-            "hook: write_code target={target:#x} len={} parked={} attempts={} stopped_us={stopped_us}",
+        log::debug!(
+            "hook: write_code target={target:#x} len={} parked={} fast_alone={} attempts={} stopped_us={stopped_us}",
             bytes.len(),
             stats.parked,
+            stats.fast_alone,
             stats.attempts
         );
     }

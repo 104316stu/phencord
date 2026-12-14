@@ -1,115 +1,58 @@
+#[cfg(test)]
 use std::cell::Cell;
 use std::ffi::c_void;
-use std::mem::{align_of, offset_of, size_of};
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use super::windows_threads_sys::{
+    am_i_last_thread, ntdll_api, thread_already_exited, thread_pc, CloseHandle, GetCurrentProcess,
+    GetCurrentThreadId, GetThreadId, NtGetNextThreadFn, ResumeThread, SuspendThread,
+    STATUS_NO_MORE_ENTRIES, THREAD_PARK_ACCESS,
+};
 use crate::{HookError, Result};
 
+/// Bounded retry budget for parking Windows sibling threads.
+///
+/// Each attempt walks only this process's threads via `NtGetNextThread` (zero heap locks) until
+/// the suspended set settles, then checks every thread's instruction pointer via `GetThreadContext`.
 const MAX_PARK_ATTEMPTS: u32 = 8;
+const TOTAL_PARK_BUDGET: Duration = Duration::from_millis(250);
 const YIELD_ONLY_ATTEMPTS: u32 = 4;
+const MAX_CONVERGENCE_PASSES: usize = 4;
+const MIN_SLOT_CAP: usize = 128;
 
-const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
-const THREAD_SUSPEND_RESUME: u32 = 0x0002;
-const THREAD_GET_CONTEXT: u32 = 0x0008;
-const THREAD_QUERY_LIMITED_INFORMATION: u32 = 0x0800;
-const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+#[derive(Clone, Copy)]
+struct ParkedSlot {
+    handle: usize,
+    tid: u32,
+    suspended: bool,
+}
 
-static SKIPPED_THREADS_TOTAL: AtomicU64 = AtomicU64::new(0);
+impl ParkedSlot {
+    const EMPTY: Self = Self {
+        handle: 0,
+        tid: 0,
+        suspended: false,
+    };
+}
+
+/// Reusable slot buffer guarded by `PATCH_LOCK` (allocated strictly before suspending threads).
+static PARK_BUF: Mutex<Vec<ParkedSlot>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
 static CONFLICTS_SEEN: AtomicU64 = AtomicU64::new(0);
-
+#[cfg(test)]
 thread_local! {
     static LAST_PARK_ATTEMPTS: Cell<u32> = const { Cell::new(0) };
-}
-
-#[repr(C)]
-struct ThreadEntry32 {
-    dw_size: u32,
-    cnt_usage: u32,
-    th32_thread_id: u32,
-    th32_owner_process_id: u32,
-    tp_base_pri: i32,
-    tp_delta_pri: i32,
-    dw_flags: u32,
-}
-
-#[cfg(target_arch = "x86_64")]
-const CONTEXT_CONTROL: u32 = 0x0010_0001;
-
-#[cfg(target_arch = "x86_64")]
-#[repr(C, align(16))]
-struct ThreadContext {
-    _p_home: [u64; 6],
-    context_flags: u32,
-    _mx_csr: u32,
-    _segs: [u16; 6],
-    _eflags: u32,
-    _debug_regs: [u64; 6],
-    _gprs: [u64; 16],
-    rip: u64,
-    _xmm_save: [u8; 512],
-    _vector_regs: [[u64; 2]; 26],
-    _tail: [u64; 6],
-}
-
-#[cfg(target_arch = "x86_64")]
-const _: () = {
-    assert!(size_of::<ThreadContext>() == 0x4d0);
-    assert!(align_of::<ThreadContext>() == 16);
-    assert!(offset_of!(ThreadContext, context_flags) == 0x30);
-    assert!(offset_of!(ThreadContext, rip) == 0xf8);
-};
-
-#[cfg(target_arch = "aarch64")]
-const CONTEXT_CONTROL: u32 = 0x0040_0001;
-
-#[cfg(target_arch = "aarch64")]
-#[repr(C, align(16))]
-struct ThreadContext {
-    context_flags: u32,
-    _cpsr: u32,
-    _x: [u64; 31],
-    _sp: u64,
-    pc: u64,
-    _v: [[u64; 2]; 32],
-    _fpcr: u32,
-    _fpsr: u32,
-    _bcr: [u32; 8],
-    _bvr: [u64; 8],
-    _wcr: [u32; 2],
-    _wvr: [u64; 2],
-}
-
-#[cfg(target_arch = "aarch64")]
-const _: () = {
-    assert!(size_of::<ThreadContext>() == 0x390);
-    assert!(align_of::<ThreadContext>() == 16);
-    assert!(offset_of!(ThreadContext, context_flags) == 0x0);
-    assert!(offset_of!(ThreadContext, pc) == 0x108);
-};
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetCurrentProcessId() -> u32;
-    fn GetCurrentThreadId() -> u32;
-    fn GetLastError() -> u32;
-    fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
-    fn Thread32First(h_snapshot: *mut c_void, lpte: *mut ThreadEntry32) -> i32;
-    fn Thread32Next(h_snapshot: *mut c_void, lpte: *mut ThreadEntry32) -> i32;
-    fn OpenThread(dw_desired_access: u32, b_inherit_handle: i32, dw_thread_id: u32) -> *mut c_void;
-    fn GetProcessIdOfThread(h_thread: *mut c_void) -> u32;
-    fn SuspendThread(h_thread: *mut c_void) -> u32;
-    fn ResumeThread(h_thread: *mut c_void) -> u32;
-    fn GetThreadContext(h_thread: *mut c_void, lp_context: *mut ThreadContext) -> i32;
-    fn CloseHandle(h_object: *mut c_void) -> i32;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ParkStats {
     pub parked: usize,
-    pub skipped: usize,
-    pub unreadable_ctx: usize,
     pub attempts: u32,
+    pub fast_alone: bool,
 }
 
 #[cfg(test)]
@@ -117,6 +60,7 @@ pub(crate) fn last_park_attempts() -> u32 {
     LAST_PARK_ATTEMPTS.with(Cell::get)
 }
 
+#[cfg(test)]
 pub(super) fn record_last_park_attempts(attempts: u32) {
     LAST_PARK_ATTEMPTS.with(|c| c.set(attempts));
 }
@@ -126,117 +70,111 @@ pub(crate) fn conflicts_seen() -> u64 {
     CONFLICTS_SEEN.load(Ordering::Acquire)
 }
 
-fn last_error_code() -> i32 {
-    // SAFETY: `GetLastError` reads thread-local Win32 error state and has no preconditions.
-    let err = unsafe { GetLastError() };
-    if err == 0 {
-        -1
-    } else {
-        err as i32
+fn acquire_park_buf(min_cap: usize) -> MutexGuard<'static, Vec<ParkedSlot>> {
+    let mut buf = PARK_BUF.lock().unwrap_or_else(|e| e.into_inner());
+    let needed = min_cap.max(MIN_SLOT_CAP);
+    if buf.len() < needed {
+        buf.resize(needed, ParkedSlot::EMPTY);
     }
+    buf
 }
 
-/// Collects all sibling thread IDs of the current process BEFORE any thread is suspended.
-fn collect_sibling_tids(my_pid: u32, my_tid: u32, target: usize) -> Result<Vec<u32>> {
-    // SAFETY: `CreateToolhelp32Snapshot` with `TH32CS_SNAPTHREAD` enumerates system threads.
-    // Must only be called while no sibling thread is suspended (it may take internal heap locks).
-    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    if snap.is_null() || snap == INVALID_HANDLE_VALUE {
-        return Err(HookError::MemoryProtect {
-            addr: target,
-            code: last_error_code(),
-        });
-    }
-
-    let mut tids = Vec::with_capacity(64);
-    let mut entry = ThreadEntry32 {
-        dw_size: size_of::<ThreadEntry32>() as u32,
-        cnt_usage: 0,
-        th32_thread_id: 0,
-        th32_owner_process_id: 0,
-        tp_base_pri: 0,
-        tp_delta_pri: 0,
-        dw_flags: 0,
-    };
-
-    // SAFETY: `snap` is a valid Toolhelp snapshot handle and `entry.dw_size` is initialized.
-    let mut has_entry = unsafe { Thread32First(snap, &mut entry) } != 0;
-    let min_owner_size = (offset_of!(ThreadEntry32, th32_owner_process_id) + size_of::<u32>()) as u32;
-    while has_entry {
-        if entry.dw_size >= min_owner_size
-            && entry.th32_owner_process_id == my_pid
-            && entry.th32_thread_id != my_tid
-        {
-            tids.push(entry.th32_thread_id);
-        }
-        entry.dw_size = size_of::<ThreadEntry32>() as u32;
-        // SAFETY: `snap` remains valid and `entry.dw_size` is reset before each `Thread32Next`.
-        has_entry = unsafe { Thread32Next(snap, &mut entry) } != 0;
-    }
-
-    // SAFETY: `snap` was returned by `CreateToolhelp32Snapshot` and is closed exactly once.
-    unsafe {
-        CloseHandle(snap);
-    }
-    Ok(tids)
+enum PassOutcome {
+    Done(usize),
+    Overflow,
+    PreSuspended(u32),
+    SuspendFailed,
+    EnumError,
 }
 
-/// Opens handles for sibling TIDs BEFORE any thread is suspended, filtering out threads that
-/// exited, could not be opened, or had their TID recycled to another process.
-fn open_sibling_handles(tids: &[u32], my_pid: u32) -> (Vec<*mut c_void>, usize) {
-    let access = THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION;
-    let mut handles = Vec::with_capacity(tids.len());
-    let mut skipped = 0usize;
+/// Performs one process-local `NtGetNextThread` sweep, suspending any sibling not yet in
+/// `slots[..*count]`. Takes zero user-mode heap locks and performs zero heap allocations.
+fn suspend_new_siblings(
+    get_next: NtGetNextThreadFn,
+    proc: *mut c_void,
+    my_tid: u32,
+    slots: &mut [ParkedSlot],
+    count: &mut usize,
+    confirmed_pre_suspended: &[u32],
+) -> PassOutcome {
+    let mut added = 0usize;
+    let mut cur: *mut c_void = std::ptr::null_mut();
+    let mut cur_kept = false;
 
-    for &tid in tids {
-        // SAFETY: `OpenThread` returns NULL if the thread exited or access is denied.
-        let h = unsafe { OpenThread(access, 0, tid) };
-        if h.is_null() {
-            skipped += 1;
-            continue;
-        }
-        // Guard against a TID exiting after snapshot and getting recycled by another process.
-        // SAFETY: `h` was opened with `THREAD_QUERY_LIMITED_INFORMATION`.
-        let owner_pid = unsafe { GetProcessIdOfThread(h) };
-        if owner_pid != 0 && owner_pid != my_pid {
-            // SAFETY: `h` is a valid handle we own and will not use again.
+    loop {
+        let mut next: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `proc` is `GetCurrentProcess()`, `cur` is either NULL or a valid open handle
+        // returned by the previous `NtGetNextThread` call.
+        let status = unsafe { get_next(proc, cur, THREAD_PARK_ACCESS, 0, 0, &mut next) };
+        if !cur.is_null() && !cur_kept {
+            // SAFETY: `cur` was returned by `NtGetNextThread`, not stored in `slots`, closed once.
             unsafe {
-                CloseHandle(h);
+                CloseHandle(cur);
             }
-            skipped += 1;
+        }
+        cur_kept = false;
+
+        if status == STATUS_NO_MORE_ENTRIES {
+            return PassOutcome::Done(added);
+        }
+        if status < 0 || next.is_null() {
+            return PassOutcome::EnumError;
+        }
+        cur = next;
+
+        // SAFETY: `cur` was opened with `THREAD_QUERY_LIMITED_INFORMATION`.
+        let tid = unsafe { GetThreadId(cur) };
+        if tid == 0 || tid == my_tid {
             continue;
         }
-        handles.push(h);
-    }
-    (handles, skipped)
-}
+        if slots[..*count].iter().any(|s| s.tid == tid) {
+            continue;
+        }
+        if *count >= slots.len() {
+            // SAFETY: `cur` is owned here and not stored in `slots`.
+            unsafe {
+                CloseHandle(cur);
+            }
+            return PassOutcome::Overflow;
+        }
 
-/// Reads the instruction pointer of an already-suspended sibling thread.
-///
-/// Calling `GetThreadContext` after `SuspendThread` also serves as a kernel barrier ensuring
-/// the target thread has actually stopped executing user-mode code on all CPUs.
-unsafe fn thread_pc(h: *mut c_void) -> Option<usize> {
-    // SAFETY: `ThreadContext` is POD (`repr(C, align(16))`), zero-initialization is valid.
-    let mut ctx: ThreadContext = unsafe { std::mem::zeroed() };
-    ctx.context_flags = CONTEXT_CONTROL;
-    // SAFETY: `h` is a valid suspended thread handle with `THREAD_GET_CONTEXT` and `ctx` is
-    // 16-byte aligned with `context_flags` set to `CONTEXT_CONTROL`.
-    if unsafe { GetThreadContext(h, &mut ctx) } == 0 {
-        return None;
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        Some(ctx.rip as usize)
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        Some(ctx.pc as usize)
+        // SAFETY: `cur` is an open sibling handle with `THREAD_SUSPEND_RESUME`.
+        let prev_count = unsafe { SuspendThread(cur) };
+        if prev_count != u32::MAX {
+            // A freshly observed `prev_count > 0` thread may be half-initialized inside another
+            // thread's `CreateThread(..., CREATE_SUSPENDED)`. Calling `GetThreadContext` while
+            // its creator is suspended can deadlock (observed on Wine 12). Release everyone once
+            // so any in-flight `CreateThread` finishes; if the same TID is still pre-suspended on
+            // the next attempt, treat it as a genuinely pre-suspended thread and inspect its PC.
+            if prev_count > 0 && !confirmed_pre_suspended.contains(&tid) {
+                // SAFETY: Restore the suspend count we just incremented, then release our handle.
+                unsafe {
+                    ResumeThread(cur);
+                    CloseHandle(cur);
+                }
+                return PassOutcome::PreSuspended(tid);
+            }
+            slots[*count] = ParkedSlot {
+                handle: cur as usize,
+                tid,
+                suspended: true,
+            };
+            *count += 1;
+            added += 1;
+            cur_kept = true;
+        } else if !thread_already_exited(cur) {
+            // SAFETY: `cur` was not suspended and is not stored in `slots`.
+            unsafe {
+                CloseHandle(cur);
+            }
+            return PassOutcome::SuspendFailed;
+        }
     }
 }
 
 pub(super) struct ParkedThreads {
-    handles: Vec<*mut c_void>,
-    suspended: Vec<*mut c_void>,
+    buf: Option<MutexGuard<'static, Vec<ParkedSlot>>>,
+    count: usize,
     park_start: Instant,
     stats: ParkStats,
 }
@@ -245,90 +183,185 @@ impl ParkedThreads {
     /// Suspends all other threads in the current process and verifies none has its instruction
     /// pointer inside `[target, target + patch_len)`.
     ///
-    /// Snapshot enumeration, handle opening, and `Vec` pre-allocation happen strictly *before*
-    /// suspending any thread, and `Drop` resumes every suspended thread *before* closing handles
-    /// or freeing `Vec` memory, preventing heap-lock deadlocks.
+    /// # Deadlock contract
+    /// While the returned `ParkedThreads` guard is alive, the caller MUST NOT allocate on the
+    /// heap, log, or acquire any user-space lock that a suspended sibling might hold.
     ///
-    /// Threads spawned in the tiny window between `CreateToolhelp32Snapshot` and the last
-    /// `SuspendThread` cannot be re-enumerated without calling Toolhelp while threads are
-    /// suspended (which would risk deadlocking on the process heap lock).
-    pub(super) unsafe fn suspend_others(target: usize, patch_len: usize) -> Result<Self> {
-        let patch_end = target.saturating_add(patch_len);
-        // SAFETY: `GetCurrentProcessId` and `GetCurrentThreadId` have no preconditions.
-        let my_pid = unsafe { GetCurrentProcessId() };
-        let my_tid = unsafe { GetCurrentThreadId() };
-
-        for attempt in 1..=MAX_PARK_ATTEMPTS {
-            let tids = collect_sibling_tids(my_pid, my_tid, target)?;
-            let (handles, open_skipped) = open_sibling_handles(&tids, my_pid);
-            // Free `tids` while every sibling thread is still running.
-            drop(tids);
-
-            // Pre-allocate full capacity BEFORE suspending any thread so `push` never allocates.
-            let suspended = Vec::with_capacity(handles.len());
-            let mut parked = Self {
-                handles,
-                suspended,
+    /// # Fast path and convergence
+    /// - Calls `NtQueryInformationThread(ThreadAmILastThread)` first; when the calling thread is
+    ///   the sole thread in the process (as during early bootstrap), parking is skipped at
+    ///   near-zero cost.
+    /// - Otherwise enumerates only this process's threads via `NtGetNextThread` in up to
+    ///   `MAX_CONVERGENCE_PASSES` passes until no newly spawned sibling appears, storing handles
+    ///   in a pre-allocated buffer so zero heap allocations occur while any thread is suspended.
+    /// - Any `GetThreadContext`, `SuspendThread` (on a live thread), or convergence failure is
+    ///   treated as busy: all threads are resumed, backed off, retried within the 250 ms budget,
+    ///   and failed closed (`HookError::Busy`) if the budget expires.
+    pub(super) fn suspend_others(target: usize, patch_len: usize) -> Result<Self> {
+        if am_i_last_thread() {
+            return Ok(Self {
+                buf: None,
+                count: 0,
                 park_start: Instant::now(),
                 stats: ParkStats {
                     parked: 0,
-                    skipped: open_skipped,
-                    unreadable_ctx: 0,
+                    attempts: 1,
+                    fast_alone: true,
+                },
+            });
+        }
+
+        let Some(get_next) = ntdll_api().get_next_thread else {
+            log::warn!(
+                "hook: NtGetNextThread unavailable in ntdll.dll; aborting write at {target:#x}"
+            );
+            return Err(HookError::Busy { addr: target });
+        };
+
+        let patch_end = target.saturating_add(patch_len);
+        // SAFETY: `GetCurrentProcess` and `GetCurrentThreadId` have no preconditions.
+        let proc = unsafe { GetCurrentProcess() };
+        let my_tid = unsafe { GetCurrentThreadId() };
+        let session_start = Instant::now();
+        let budget_end = session_start + TOTAL_PARK_BUDGET;
+        let mut min_cap = MIN_SLOT_CAP;
+        let mut pre_suspended_tids = [0u32; 16];
+        let mut pre_suspended_len = 0usize;
+        let mut last_reason = "sibling thread remained in patch range";
+        let mut attempts_done = 0u32;
+
+        for attempt in 1..=MAX_PARK_ATTEMPTS {
+            if attempt > 1 && Instant::now() >= budget_end {
+                break;
+            }
+            attempts_done = attempt;
+
+            // Pre-size reusable buffer strictly BEFORE suspending any thread.
+            let buf = acquire_park_buf(min_cap);
+            let mut parked = Self {
+                buf: Some(buf),
+                count: 0,
+                park_start: Instant::now(),
+                stats: ParkStats {
+                    parked: 0,
                     attempts: attempt,
+                    fast_alone: false,
                 },
             };
 
-            // Tight suspend loop: zero heap allocations, zero locks, zero logging.
-            for idx in 0..parked.handles.len() {
-                let h = parked.handles[idx];
-                // SAFETY: `h` is an open handle for a sibling thread with `THREAD_SUSPEND_RESUME`.
-                if unsafe { SuspendThread(h) } != u32::MAX {
-                    // Capacity >= `handles.len()`, so this push cannot reallocate.
-                    parked.suspended.push(h);
-                } else {
-                    parked.stats.skipped += 1;
+            let mut converged = false;
+            let mut overflowed = false;
+            let mut sweep_failed = false;
+            let mut saw_pre_suspended = 0u32;
+
+            if let Some(slots) = parked.buf.as_deref_mut() {
+                let confirmed = &pre_suspended_tids[..pre_suspended_len];
+                for _ in 0..MAX_CONVERGENCE_PASSES {
+                    match suspend_new_siblings(
+                        get_next,
+                        proc,
+                        my_tid,
+                        slots,
+                        &mut parked.count,
+                        confirmed,
+                    ) {
+                        PassOutcome::Done(0) => {
+                            converged = true;
+                            break;
+                        }
+                        PassOutcome::Done(_) => {}
+                        PassOutcome::Overflow => {
+                            overflowed = true;
+                            break;
+                        }
+                        PassOutcome::PreSuspended(tid) => {
+                            saw_pre_suspended = tid;
+                            sweep_failed = true;
+                            last_reason = "sibling thread was mid-creation (pre-suspended)";
+                            break;
+                        }
+                        PassOutcome::SuspendFailed => {
+                            sweep_failed = true;
+                            last_reason = "SuspendThread failed on a live sibling";
+                            break;
+                        }
+                        PassOutcome::EnumError => {
+                            sweep_failed = true;
+                            last_reason = "NtGetNextThread returned an error";
+                            break;
+                        }
+                    }
                 }
             }
-            parked.stats.parked = parked.suspended.len();
 
-            // Inspect every suspended thread's PC (also synchronizing suspension across cores).
-            let mut conflict = false;
-            for &h in &parked.suspended {
-                // SAFETY: `h` is a suspended sibling thread handle opened with `THREAD_GET_CONTEXT`.
-                match unsafe { thread_pc(h) } {
-                    Some(pc) if pc >= target && pc < patch_end => {
-                        conflict = true;
-                        break;
+            if overflowed {
+                drop(parked);
+                min_cap = min_cap.saturating_mul(2);
+                last_reason = "thread handle buffer overflowed";
+                continue;
+            }
+            if saw_pre_suspended != 0 && pre_suspended_len < pre_suspended_tids.len() {
+                pre_suspended_tids[pre_suspended_len] = saw_pre_suspended;
+                pre_suspended_len += 1;
+            }
+            if sweep_failed || !converged {
+                if !sweep_failed {
+                    last_reason = "new threads kept spawning across convergence passes";
+                }
+                drop(parked);
+                if attempt < MAX_PARK_ATTEMPTS && Instant::now() < budget_end {
+                    if saw_pre_suspended != 0 {
+                        // Give any creator suspended inside `CreateThread(..., CREATE_SUSPENDED)`
+                        // real scheduler time to finish spawning/resuming the new thread.
+                        std::thread::sleep(Duration::from_millis(2));
+                    } else {
+                        backoff_attempt(attempt);
                     }
-                    Some(_) => {}
-                    None => {
-                        parked.stats.unreadable_ctx += 1;
+                }
+                continue;
+            }
+
+            parked.stats.parked = parked.count;
+            let mut pc_conflict = false;
+            let mut ctx_failed = false;
+            if let Some(slots) = parked.buf.as_deref() {
+                for slot in &slots[..parked.count] {
+                    match thread_pc(slot.handle as *mut c_void) {
+                        Some(pc) if pc >= target && pc < patch_end => {
+                            pc_conflict = true;
+                            last_reason = "sibling thread PC inside patch range";
+                            break;
+                        }
+                        Some(_) => {}
+                        None => {
+                            ctx_failed = true;
+                            last_reason = "GetThreadContext failed on suspended sibling";
+                            break;
+                        }
                     }
                 }
             }
 
-            if !conflict {
-                if parked.stats.skipped > 0 {
-                    SKIPPED_THREADS_TOTAL.fetch_add(parked.stats.skipped as u64, Ordering::Relaxed);
-                }
+            if !pc_conflict && !ctx_failed {
                 return Ok(parked);
             }
 
-            // Resume every suspended thread and close handles BEFORE yielding / sleeping.
+            // Resume every suspended thread and close handles BEFORE yielding/sleeping.
             drop(parked);
-            CONFLICTS_SEEN.fetch_add(1, Ordering::Release);
-            if attempt < MAX_PARK_ATTEMPTS {
-                if attempt <= YIELD_ONLY_ATTEMPTS {
-                    std::thread::yield_now();
-                } else {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
+            if pc_conflict {
+                #[cfg(test)]
+                CONFLICTS_SEEN.fetch_add(1, Ordering::Release);
+            }
+            if attempt < MAX_PARK_ATTEMPTS && Instant::now() < budget_end {
+                backoff_attempt(attempt);
             }
         }
 
-        record_last_park_attempts(MAX_PARK_ATTEMPTS);
+        #[cfg(test)]
+        record_last_park_attempts(attempts_done);
         log::warn!(
-            "hook: write_code aborted at {target:#x} (len={patch_len}): sibling thread remained in patch range after {MAX_PARK_ATTEMPTS} attempts"
+            "hook: write_code aborted at {target:#x} (len={patch_len}) after {attempts_done} attempts ({:?}): {last_reason}",
+            session_start.elapsed()
         );
         Err(HookError::Busy { addr: target })
     }
@@ -342,21 +375,36 @@ impl ParkedThreads {
     }
 }
 
+fn backoff_attempt(attempt: u32) {
+    if attempt <= YIELD_ONLY_ATTEMPTS {
+        std::thread::yield_now();
+    } else {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 impl Drop for ParkedThreads {
     fn drop(&mut self) {
-        // Runs before `self.suspended` and `self.handles` drop, so every suspended thread is
-        // resumed before any handle is closed or heap buffer is freed.
-        for &h in &self.suspended {
-            // SAFETY: `h` was suspended by `SuspendThread` in `suspend_others`.
-            unsafe {
-                ResumeThread(h);
+        if let Some(slots) = self.buf.as_deref_mut() {
+            // Resume EVERY suspended thread strictly BEFORE closing any handle or unlocking.
+            for slot in &slots[..self.count] {
+                if slot.suspended {
+                    // SAFETY: `slot.handle` was suspended by `SuspendThread` in `suspend_others`.
+                    unsafe {
+                        ResumeThread(slot.handle as *mut c_void);
+                    }
+                }
             }
-        }
-        for &h in &self.handles {
-            // SAFETY: Every handle in `self.handles` was opened by `OpenThread` and owned by `Self`.
-            unsafe {
-                CloseHandle(h);
+            for slot in &mut slots[..self.count] {
+                if slot.handle != 0 {
+                    // SAFETY: `slot.handle` was returned by `NtGetNextThread` and owned here.
+                    unsafe {
+                        CloseHandle(slot.handle as *mut c_void);
+                    }
+                }
+                *slot = ParkedSlot::EMPTY;
             }
+            self.count = 0;
         }
     }
 }

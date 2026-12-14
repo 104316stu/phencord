@@ -24,6 +24,8 @@ use unix as os;
 mod windows;
 #[cfg(target_os = "windows")]
 mod windows_threads;
+#[cfg(target_os = "windows")]
+mod windows_threads_sys;
 #[cfg(all(test, target_os = "windows"))]
 mod windows_threads_tests;
 #[cfg(target_os = "windows")]
