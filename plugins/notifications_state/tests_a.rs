@@ -228,6 +228,10 @@ fn one_ping_per_dm_deduplicates_and_honors_mentions_and_channel_type() {
     ));
 
     // Global incoming message hook & mark_read reset.
+    // The signed-in account (current_user_id) is shared with every test under THEME_TEST_LOCK.
+    let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _guard = GLOBAL_TEST_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -310,6 +314,10 @@ fn relationship_notifier_diffs_snapshots_and_honors_all_6_settings() {
     )));
 
     // Stateful sync + manual removal + queued notices.
+    // The signed-in account (current_user_id) is shared with every test under THEME_TEST_LOCK.
+    let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _guard = GLOBAL_TEST_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);

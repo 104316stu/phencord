@@ -339,6 +339,10 @@ fn message_updater_bounds_tracked_messages_and_evicts_oldest() {
 
 #[test]
 fn api_caps_dimension_clamping_key_pruning_and_path_redaction() {
+    // Required `_api/*` plugins are also initialized by `init_at_boot` under `THEME_TEST_LOCK`.
+    let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let list = plugins();
     let cfg = PhencordConfig::default();

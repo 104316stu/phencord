@@ -97,6 +97,10 @@ fn core_api_inventory_count_uniqueness_and_visibility() {
 
 #[test]
 fn settings_plugin_schema_and_runtime_behavior() {
+    // Required plugins are also initialized by `init_at_boot` under `THEME_TEST_LOCK`.
+    let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let list = plugins();
     let plugin = find_plugin(&list, "_core/settings");
@@ -173,6 +177,10 @@ fn settings_plugin_schema_and_runtime_behavior() {
 
 #[test]
 fn no_track_settings_and_analytics_hygiene() {
+    // Required plugins are also initialized by `init_at_boot` under `THEME_TEST_LOCK`.
+    let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let list = plugins();
     let plugin = find_plugin(&list, "_core/noTrack");
