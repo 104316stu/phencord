@@ -6,14 +6,13 @@ use std::sync::PoisonError;
 use phencord_common::PhencordConfig;
 use serde_json::{json, Value};
 
-use crate::plugins::api::{NativePlugin, PluginContext};
+use crate::plugins::api::{HookCaps, NativePlugin, PluginContext};
 
 use super::helpers::{
-    days_from_civil, DISCORD_EPOCH_MS, MSG_FLAG_SUPPRESS_EMBEDS, MSG_FLAG_SUPPRESS_NOTIFICATIONS,
+    DISCORD_EPOCH_MS, MSG_FLAG_SUPPRESS_EMBEDS, MSG_FLAG_SUPPRESS_NOTIFICATIONS,
 };
 use super::message_logger::{MessageLoggerPlugin, MESSAGE_LOGGER_MAX_EDITS_PER_MSG};
 use super::plugins;
-use super::send_timestamps::{rewrite_timestamps_at, SendTimestampsPlugin};
 use super::silent_and_embeds::{
     SilentMessageTogglePlugin, UnindentPlugin, UnsuppressEmbedsPlugin,
 };
@@ -131,10 +130,10 @@ fn text_replace_string_and_regex_rules_respect_codeblocks_and_guards() {
         "¯\\_(ツ)_/¯ [42=item] secret fooo `shrug item:99` ```\nshrug item:11\n```"
     );
 
-    // With guard words on edit message: both guarded string & regex rules fire.
-    let mut edit_text = "trigger allow secret foooo `foooo`".to_owned();
-    assert!(plugin.on_edit_message(&mut edit_text, &ctx));
-    assert_eq!(edit_text, "trigger allow REDACTED BAR `foooo`");
+    // With guard words both guarded string & regex rules fire.
+    let mut guarded = json!({ "content": "trigger allow secret foooo `foooo`" });
+    assert!(plugin.on_outgoing_message(&mut guarded, &ctx));
+    assert_eq!(guarded["content"], "trigger allow REDACTED BAR `foooo`");
 }
 
 #[test]
@@ -215,48 +214,17 @@ fn silent_message_toggle_flags_auto_disable_and_channel_reset() {
 }
 
 #[test]
-fn send_timestamps_rewrites_dates_times_slash_ts_and_relative_offsets() {
-    // Fixed reference: 2026-05-01 10:00:00 UTC -> 1777629600
-    let now_unix = days_from_civil(2026, 5, 1) * 86_400 + 10 * 3600;
-    let expected_date = days_from_civil(2026, 5, 1) * 86_400 + 14 * 3600 + 30 * 60;
-
-    let out = rewrite_timestamps_at(
-        "Meet at 2026-05-01 14:30 or 14:30, in +30m, or /ts +2h:t! Keep `14:30` and https://x.test:8080/a and <t:123:f>",
-        now_unix,
-    )
-    .expect("timestamps should be rewritten");
-
-    assert_eq!(
-        out,
-        format!(
-            "Meet at <t:{expected_date}:f> or <t:{expected_date}:t>, in <t:{}:R>, or <t:{}:t>! Keep `14:30` and https://x.test:8080/a and <t:123:f>",
-            now_unix + 1800,
-            now_unix + 7200,
-        )
-    );
-
-    // Respects replaceMessageContents = false.
-    let plugin = SendTimestampsPlugin;
+fn silent_message_toggle_state_is_never_stored() {
+    // Nobody can see or switch off a stored toggle without the chat-bar button, so the state
+    // stays in memory: the plugin keeps no data file and enabling it never arms it.
+    let plugin = SilentMessageTogglePlugin::new();
+    assert_eq!(plugin.spec().capabilities.0 & HookCaps::LOCAL_STORE.0, 0);
     let mut cfg = PhencordConfig::default();
-    cfg.set_plugin_setting(
-        "sendTimestamps",
-        "replaceMessageContents",
-        Value::Bool(false),
-    );
+    cfg.set_plugin_setting("silentMessageToggle", "persistState", Value::Bool(true));
     let ctx = PluginContext::new(plugin.spec(), &cfg);
-    let mut msg = json!({ "content": "See you at 2026-05-01 14:30" });
-    assert!(!plugin.on_outgoing_message(&mut msg, &ctx));
-    assert_eq!(msg["content"], "See you at 2026-05-01 14:30");
-
-    // Enabled setting rewrites outgoing message.
-    cfg.set_plugin_setting(
-        "sendTimestamps",
-        "replaceMessageContents",
-        Value::Bool(true),
-    );
-    let ctx_on = PluginContext::new(plugin.spec(), &cfg);
-    assert!(plugin.on_outgoing_message(&mut msg, &ctx_on));
-    assert_eq!(msg["content"], format!("See you at <t:{expected_date}:f>"));
+    plugin.set_armed(true, &ctx);
+    plugin.on_enable(&ctx);
+    assert!(!plugin.is_armed());
 }
 
 #[test]

@@ -248,6 +248,8 @@ pub(super) unsafe fn attach_plugin_hooks(
     }
 
     if missing.contains(HookCaps::PRESENCE) {
+        // SAFETY: `ph.presence_loop` was located in the same live image as every other RVA in `ph`.
+        unsafe { super::presence_loop::attach_presence_loop(base_live, &ph.presence_loop) };
         if ORIG_PRESENCE_UPDATE.load(Ordering::Acquire) == 0 {
             if let Some(rva) = ph.presence_update_rva {
                 let addr = base_live.wrapping_add(rva as usize);

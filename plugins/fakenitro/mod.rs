@@ -6,8 +6,8 @@
 //!   into CDN URLs or masked hyperlinks on outgoing messages, scheduled messages, and edits.
 //! - **Transform Emojis**: transforms incoming FakeNitro emoji CDN links back into real custom
 //!   emojis (`<a:name:id>` / `<:name:id>`) and strips duplicate image embeds.
-//! - **Enable Sticker Bypass / Sticker Size**: unlocks Nitro sticker packs and rewrites `sticker_ids`
-//!   into `media.discordapp.net/stickers/{id}.png` links on outgoing messages.
+//! - **Enable Sticker Bypass / Sticker Size**: unlocks other servers' stickers and rewrites their
+//!   `sticker_ids` into `media.discordapp.net/stickers/{id}.png` (`.gif`) links on outgoing messages.
 //! - **Transform Stickers**: transforms incoming FakeNitro sticker CDN links back into native
 //!   `sticker_items` and strips duplicate image embeds.
 //! - **Transform Compound Sentence**: controls whether incoming fake emoji/sticker links inside
@@ -15,8 +15,8 @@
 //! - **Enable Stream Quality Bypass**: unlocks 1080p / 1440p / Source / 60 FPS GoLive streaming
 //!   without Nitro or server boosts.
 //! - **Use Hyper Links / Hyper Link Text**: formats fake links as `[{{NAME}}](url)` or plain URLs.
-//! - **Disable Embed Permission Check**: respects the channel's `EMBED_LINKS` (`1 << 14`) permission
-//!   when disabled (default `false`), or forces link bypass regardless when enabled.
+//! - **Disable Embed Permission Check**: when disabled (default `false`), a toast warns after links
+//!   were sent into a channel without `EMBED_LINKS` (`1 << 14`); the links are sent either way.
 //! - **Enable Client Themes & App Icons**: unlocks Nitro Client Themes, Custom Themes, and Custom
 //!   App Icons locally without spoofing server-enforced upload or character limits.
 //!
@@ -34,6 +34,11 @@ mod state;
 #[cfg(test)]
 #[forbid(unsafe_code)]
 mod tests;
+#[cfg(test)]
+#[forbid(unsafe_code)]
+mod tests_send;
+#[forbid(unsafe_code)]
+mod verdict;
 
 pub use hooks::install;
 pub use incoming::rewrite_incoming_bytes;

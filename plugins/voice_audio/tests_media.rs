@@ -85,7 +85,8 @@ fn voice_messages_handles_flag_waveform_duration_and_audio_settings() {
     assert!(decoded_long.iter().all(|&v| v == 120));
     assert_eq!(decode_waveform("!!!not-base64!!!"), None);
 
-    // Outgoing hook adds IS_VOICE_MESSAGE flag and normalizes missing waveform/duration.
+    // Recording needs a chat-bar button that does not exist yet, so an attached file is
+    // sent as the file it is: no voice flag and no made-up waveform.
     let plugin = find_plugin("voiceMessages");
     let mut cfg = PhencordConfig::default();
     cfg.set_plugin_setting("voiceMessages", "noiseSuppression", json!(false));
@@ -106,20 +107,9 @@ fn voice_messages_handles_flag_waveform_duration_and_audio_settings() {
             }
         ]
     });
-    assert!(plugin.on_outgoing_message(&mut outgoing, &ctx));
-    assert_eq!(
-        outgoing.get("flags").and_then(|v| v.as_u64()),
-        Some(IS_VOICE_MESSAGE)
-    );
-    assert_eq!(
-        outgoing["attachments"][0]["duration_secs"].as_f64(),
-        Some(0.0)
-    );
-    let wf = outgoing["attachments"][0]["waveform"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(!wf.is_empty());
-    assert!(decode_waveform(wf).is_some());
+    let before = outgoing.clone();
+    assert!(!plugin.on_outgoing_message(&mut outgoing, &ctx));
+    assert_eq!(outgoing, before);
 
     // Incoming voice message metadata extraction.
     let mut incoming = build_voice_message_payload("voice-message.ogg", 9.5, &samples);

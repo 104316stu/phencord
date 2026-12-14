@@ -13,7 +13,7 @@ use super::shared::{BoundedVoiceCache, IS_VOICE_MESSAGE, MAX_VOICE_CACHE_ENTRIES
 const VOICE_DOWNLOAD_SPEC: PluginSpec = PluginSpec {
     id: "voiceDownload",
     name: "VoiceDownload",
-    description: "Adds a download to voice messages. (Opens a new browser tab)",
+    description: "Discord already has this: right-click a voice message and choose Save File.",
     authors: &["aerosstube"],
     tags: &["Voice", "Media"],
     required: false,
@@ -21,7 +21,7 @@ const VOICE_DOWNLOAD_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
+    capabilities: HookCaps::NONE,
     settings: &[],
 };
 

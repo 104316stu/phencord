@@ -260,71 +260,45 @@ impl NativePlugin for QuickReplyPlugin {
     }
 
     fn on_outgoing_message(&self, msg: &mut Value, ctx: &PluginContext<'_>) -> bool {
-        let mut modified = false;
-
-        // Support `/reply <text>` shortcut targeting the latest replyable message in channel history.
-        if msg.get("message_reference").is_none() {
-            let quick_shortcut = msg
-                .get("content")
-                .and_then(Value::as_str)
-                .and_then(|c| c.strip_prefix("/reply "))
-                .map(str::to_owned);
-            let channel_id = msg.get("channel_id").and_then(json_str_id);
-            if let (Some(rest), Some(cid)) = (quick_shortcut, channel_id) {
-                let target_mid = {
-                    let history = self.history.lock().unwrap_or_else(PoisonError::into_inner);
-                    history.navigate(&cid, None, true, false)
-                };
-                if let (Some(mid), Some(obj)) = (target_mid, msg.as_object_mut()) {
-                    obj.insert("content".to_owned(), Value::String(rest));
-                    obj.insert(
-                        "message_reference".to_owned(),
-                        json!({ "channel_id": cid, "message_id": mid }),
-                    );
-                    modified = true;
-                }
-            }
+        // Only a reply this plugin creates gets its ping set here. Discord's own replies already
+        // carry the user's choice from the reply bar (no `allowed_mentions` = ping on), and
+        // changing it would ping, or silence, someone against that visible choice.
+        if msg.get("message_reference").is_some() {
+            return false;
         }
 
-        let has_reply_ref = msg
-            .get("message_reference")
-            .and_then(Value::as_object)
-            .and_then(|m| m.get("message_id"))
-            .is_some();
-        if !has_reply_ref {
-            return modified;
-        }
-
-        let want_ping = Self::should_ping_reply(ctx);
-        let Some(obj) = msg.as_object_mut() else {
-            return modified;
+        // `/reply <text>` answers the latest message of the channel. A normal send body has no
+        // `channel_id` (only scheduled messages carry it), so this works only where it is known.
+        let Some(rest) = msg
+            .get("content")
+            .and_then(Value::as_str)
+            .and_then(|c| c.strip_prefix("/reply "))
+            .map(str::to_owned)
+        else {
+            return false;
         };
-        let current = obj
-            .get("allowed_mentions")
-            .and_then(Value::as_object)
-            .and_then(|am| am.get("replied_user"))
-            .and_then(Value::as_bool);
-        if current == Some(want_ping) {
-            return modified;
-        }
-
-        let allowed = obj
-            .entry("allowed_mentions".to_owned())
-            .or_insert_with(|| json!({ "parse": ["users", "roles", "everyone"] }));
-        if !allowed.is_object() {
-            *allowed = json!({ "parse": ["users", "roles", "everyone"] });
-        }
-        if let Some(am_obj) = allowed.as_object_mut() {
-            if !am_obj.contains_key("parse")
-                && !am_obj.contains_key("users")
-                && !am_obj.contains_key("roles")
-            {
-                am_obj.insert("parse".to_owned(), json!(["users", "roles", "everyone"]));
-            }
-            am_obj.insert("replied_user".to_owned(), Value::Bool(want_ping));
-            true
-        } else {
-            modified
-        }
+        let Some(cid) = msg.get("channel_id").and_then(json_str_id) else {
+            return false;
+        };
+        let target_mid = {
+            let history = self.history.lock().unwrap_or_else(PoisonError::into_inner);
+            history.navigate(&cid, None, true, false)
+        };
+        let (Some(mid), Some(obj)) = (target_mid, msg.as_object_mut()) else {
+            return false;
+        };
+        obj.insert("content".to_owned(), Value::String(rest));
+        obj.insert(
+            "message_reference".to_owned(),
+            json!({ "channel_id": cid, "message_id": mid }),
+        );
+        obj.insert(
+            "allowed_mentions".to_owned(),
+            json!({
+                "parse": ["users", "roles", "everyone"],
+                "replied_user": Self::should_ping_reply(ctx),
+            }),
+        );
+        true
     }
 }

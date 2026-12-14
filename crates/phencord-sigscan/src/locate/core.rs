@@ -244,6 +244,8 @@ pub(super) fn build_mana_theme_sigs(
     }
 
     // Measure `SemanticColors` table byte length from the largest `AddImm` offset in `get_mut` / `get`.
+    // Behind the last `u32` colour sits the table's `f32` saturation. A copy that stops before it reads
+    // as saturation 0, and Discord then paints presence dots, badges and other fixed colours grey.
     let mut max_off = 0usize;
     for rva in [semantic_get_mut_rva, semantic_get_rva].into_iter().flatten() {
         let va = img.base_va + rva;
@@ -258,7 +260,7 @@ pub(super) fn build_mana_theme_sigs(
             break;
         }
     }
-    let semantic_table_bytes = if max_off > 0 { max_off + 4 } else { 0xbc0 };
+    let semantic_table_bytes = if max_off > 0 { max_off + 8 } else { 0xbc0 };
 
     ManaThemeSigs {
         mana_theme_ref_rvas: mana_funcs.iter().copied().collect(),
@@ -310,4 +312,55 @@ pub fn locate_gateway(img: &BinaryImage<'_>) -> Result<GatewaySigs, String> {
         socket_adopt_rvas: adopt_funcs.into_iter().collect(),
         dispatch_observer_rvas: dispatch_funcs.into_iter().collect(),
     })
+}
+
+#[cfg(all(test, any(target_arch = "x86_64", feature = "all-targets")))]
+mod tests {
+    use super::*;
+    use crate::image::{Arch, BinaryFormat, PointerMode, Section};
+
+    /// Builds sigs for an image whose only function is `SemanticColors::get_mut`.
+    fn table_bytes(arch: Arch, get_mut: &[u8]) -> usize {
+        let base = 0x1_4000_1000u64;
+        let img = BinaryImage {
+            format: BinaryFormat::Pe,
+            arch,
+            base_va: base,
+            slide: 0,
+            text: Section {
+                name: ".text".to_owned(),
+                va: base,
+                bytes: get_mut,
+                executable: true,
+            },
+            rodata: Vec::new(),
+            data: Vec::new(),
+            function_starts: vec![base],
+            pointer_mode: PointerMode::Direct,
+            relocs: Vec::new(),
+        };
+        build_mana_theme_sigs(&img, &BTreeSet::new(), Some(0), None, 1).semantic_table_bytes
+    }
+
+    #[test]
+    fn semantic_table_covers_the_saturation_behind_the_last_colour() {
+        let x64 = [
+            0x48, 0x8d, 0x41, 0x64, // lea rax, [rcx + 0x64]
+            0xc3, // ret
+            0x48, 0x8d, 0x81, 0xb0, 0x0b, 0x00, 0x00, // lea rax, [rcx + 0xbb0]
+            0xc3, // ret
+        ];
+        assert_eq!(table_bytes(Arch::X64, &x64), 0xbb8);
+
+        let arm64: Vec<u8> = [
+            0x9101_9000u32, // add x0, x0, #0x64
+            0xd65f_03c0,    // ret
+            0x912e_c000,    // add x0, x0, #0xbb0
+            0xd65f_03c0,    // ret
+        ]
+        .iter()
+        .flat_map(|insn| insn.to_le_bytes())
+        .collect();
+        assert_eq!(table_bytes(Arch::Arm64, &arm64), 0xbb8);
+    }
 }

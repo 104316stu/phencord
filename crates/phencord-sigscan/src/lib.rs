@@ -10,6 +10,8 @@ pub mod elf;
 pub mod func_decode;
 pub mod image;
 #[forbid(unsafe_code)]
+pub mod imports;
+#[forbid(unsafe_code)]
 pub mod locate;
 #[forbid(unsafe_code)]
 pub mod locate_fakenitro;
@@ -31,5 +33,5 @@ pub use locate::{
 };
 pub use locate_fakenitro::FakeNitroSigs;
 pub use locate_gpui::{GpuiSigs, StyleOffsets};
-pub use locate_plugins::{ClientActionSigs, CodePatch, PluginHookSigs};
+pub use locate_plugins::{ClientActionSigs, CodePatch, PluginHookSigs, PresenceLoopSigs};
 pub use locate_settings::{SettingsIcons, SettingsSigs, VisibilityGuardSig};

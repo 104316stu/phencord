@@ -1,10 +1,7 @@
 //! DirectFileDownload, FixImagesQuality, ImageLink, and oneko plugins.
 
-use std::collections::BTreeSet;
-
 use crate::plugins::api::{
-    filter_url_query_params, mutate_json_content, rewrite_urls_in_text, HookCaps, NativePlugin,
-    PluginContext, PluginSpec, SettingDef, SettingKind,
+    HookCaps, NativePlugin, PluginContext, PluginSpec, SettingDef, SettingKind,
 };
 
 use super::helpers::{
@@ -27,75 +24,19 @@ static DIRECT_FILE_DOWNLOAD_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::INCOMING_MESSAGE,
+    capabilities: HookCaps::NONE,
     settings: &[],
 };
 
+// A direct download needs a detour on Discord's "open attachment" action that saves through
+// Discord's own download path. Rewriting `url`/`proxy_url` cannot do that: clicks still open the
+// browser, while previews load as full-size originals and video posters break. So the plugin
+// attaches nothing until that action is hooked.
 pub(super) struct DirectFileDownloadPlugin;
-
-impl DirectFileDownloadPlugin {
-    fn normalize_attachment_url(url: &str) -> Option<String> {
-        let parts = parse_http_url(url)?;
-        if !is_discord_cdn_host(&parts.host_lower) {
-            return None;
-        }
-        if !parts.path.starts_with("/attachments/") && !parts.path.starts_with("/ephemeral-attachments/") {
-            return None;
-        }
-
-        let target_host = if parts.host_lower == "media.discordapp.net" {
-            "cdn.discordapp.com"
-        } else if parts.host_lower == "media.discord.com" {
-            "cdn.discord.com"
-        } else {
-            parts.authority
-        };
-
-        let rebuilt_host = rebuild_url(
-            "https",
-            target_host,
-            parts.path,
-            parts.query,
-            parts.fragment,
-        );
-        let stripped = filter_url_query_params(&rebuilt_host, |key| {
-            matches!(
-                key.to_ascii_lowercase().as_str(),
-                "width" | "height" | "format" | "quality" | "size"
-            )
-        })
-        .unwrap_or(rebuilt_host);
-
-        if stripped != url {
-            Some(stripped)
-        } else {
-            None
-        }
-    }
-}
 
 impl NativePlugin for DirectFileDownloadPlugin {
     fn spec(&self) -> &'static PluginSpec {
         &DIRECT_FILE_DOWNLOAD_SPEC
-    }
-
-    fn on_incoming_message(&self, msg: &mut serde_json::Value, _ctx: &PluginContext<'_>) -> bool {
-        let Some(attachments) = msg.get_mut("attachments").and_then(|v| v.as_array_mut()) else {
-            return false;
-        };
-        let mut changed = false;
-        for att in attachments {
-            let Some(obj) = att.as_object_mut() else {
-                continue;
-            };
-            if mutate_json_string_field(obj, "url", Self::normalize_attachment_url) {
-                changed = true;
-            }
-            if mutate_json_string_field(obj, "proxy_url", Self::normalize_attachment_url) {
-                changed = true;
-            }
-        }
-        changed
     }
 }
 
@@ -106,7 +47,7 @@ impl NativePlugin for DirectFileDownloadPlugin {
 static FIX_IMAGES_QUALITY_SETTINGS: &[SettingDef] = &[SettingDef {
     key: "originalImagesInChat",
     label: "Original Images In Chat",
-    description: "Also load the original image in Chat. WARNING: Read the caveats above",
+    description: "Also load the original image in Chat. Original files are bigger, so chats use more traffic and memory",
     kind: SettingKind::Bool { default: false },
     requires_restart: false,
 }];
@@ -127,6 +68,36 @@ static FIX_IMAGES_QUALITY_SPEC: PluginSpec = PluginSpec {
 };
 
 pub(super) struct FixImagesQualityPlugin;
+
+/// Vencord shows chat images at full resolution up to this many pixels by default. Discord
+/// rebuilds its sized preview addresses for the size on screen, so full resolution here means
+/// the original file.
+const FULL_RESOLUTION_PIXELS: u64 = 2000 * 1200;
+
+/// Whether the preview of this attachment or embed image loads the original file: always with
+/// "Original Images In Chat", otherwise for still images up to [`FULL_RESOLUTION_PIXELS`]
+/// (like Vencord's default, GIFs keep Discord's own preview there).
+fn loads_original(
+    item: &serde_json::Map<String, serde_json::Value>,
+    original_in_chat: bool,
+) -> bool {
+    if original_in_chat {
+        return true;
+    }
+    let size = |key: &str| item.get(key).and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let pixels = size("width").saturating_mul(size("height"));
+    let is_gif = item
+        .get("content_type")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|ct| ct.eq_ignore_ascii_case("image/gif"))
+        || ["url", "proxy_url"].iter().any(|key| {
+            item.get(*key)
+                .and_then(serde_json::Value::as_str)
+                .and_then(parse_http_url)
+                .is_some_and(|p| p.path.to_ascii_lowercase().ends_with(".gif"))
+        });
+    pixels > 0 && pixels <= FULL_RESOLUTION_PIXELS && !is_gif
+}
 
 impl FixImagesQualityPlugin {
     fn is_discord_image_url(parts: &UrlParts<'_>) -> bool {
@@ -227,15 +198,12 @@ impl NativePlugin for FixImagesQualityPlugin {
         &FIX_IMAGES_QUALITY_SPEC
     }
 
+    // Only `proxy_url` is touched: it is what the client loads for the preview. The message text,
+    // `url` of attachments and embeds and `embed.url` are what people open, copy and see, so they
+    // stay as sent.
     fn on_incoming_message(&self, msg: &mut serde_json::Value, ctx: &PluginContext<'_>) -> bool {
-        let original = ctx.bool("originalImagesInChat");
+        let original_in_chat = ctx.bool("originalImagesInChat");
         let mut changed = false;
-
-        if mutate_json_content(msg, |text| {
-            rewrite_urls_in_text(text, |url| Self::rewrite_image_url(url, original))
-        }) {
-            changed = true;
-        }
 
         if let Some(attachments) = msg.get_mut("attachments").and_then(|v| v.as_array_mut()) {
             for att in attachments {
@@ -254,9 +222,7 @@ impl NativePlugin for FixImagesQualityPlugin {
                 if !is_img_type && !url_looks_img {
                     continue;
                 }
-                if mutate_json_string_field(obj, "url", |u| Self::rewrite_image_url(u, original)) {
-                    changed = true;
-                }
+                let original = loads_original(obj, original_in_chat);
                 if mutate_json_string_field(obj, "proxy_url", |u| {
                     Self::rewrite_image_url(u, original)
                 }) {
@@ -272,20 +238,13 @@ impl NativePlugin for FixImagesQualityPlugin {
                 };
                 for sub_key in ["image", "thumbnail"] {
                     if let Some(sub) = obj.get_mut(sub_key).and_then(|v| v.as_object_mut()) {
-                        if mutate_json_string_field(sub, "url", |u| {
-                            Self::rewrite_image_url(u, original)
-                        }) {
-                            changed = true;
-                        }
+                        let original = loads_original(sub, original_in_chat);
                         if mutate_json_string_field(sub, "proxy_url", |u| {
                             Self::rewrite_image_url(u, original)
                         }) {
                             changed = true;
                         }
                     }
-                }
-                if mutate_json_string_field(obj, "url", |u| Self::rewrite_image_url(u, original)) {
-                    changed = true;
                 }
             }
         }
@@ -309,107 +268,19 @@ static IMAGE_LINK_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
+    capabilities: HookCaps::NONE,
     settings: &[],
 };
 
+// Discord hides the link when the text is exactly one link with one image or gifv embed. Keeping
+// it visible needs a detour on that check; appending an invisible character to the text changed
+// what people copy and edit (and got saved into Discord's message cache), so the plugin attaches
+// nothing until the check itself is hooked.
 pub(super) struct ImageLinkPlugin;
-
-impl ImageLinkPlugin {
-    fn extract_direct_image_links(msg: &serde_json::Value) -> Vec<String> {
-        let mut seen = BTreeSet::new();
-        let mut links = Vec::new();
-
-        if let Some(attachments) = msg.get("attachments").and_then(|v| v.as_array()) {
-            for att in attachments {
-                let is_img = att
-                    .get("content_type")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|ct| ct.starts_with("image/"));
-                if let Some(url) = att.get("url").and_then(|v| v.as_str()) {
-                    let Some(parts) = parse_http_url(url) else {
-                        continue;
-                    };
-                    if (is_img || is_image_path(parts.path)) && seen.insert(url.to_owned()) {
-                        links.push(url.to_owned());
-                    }
-                }
-            }
-        }
-
-        if let Some(embeds) = msg.get("embeds").and_then(|v| v.as_array()) {
-            for embed in embeds {
-                let is_image_embed = embed
-                    .get("type")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|t| t == "image");
-                let candidate = embed
-                    .get("image")
-                    .and_then(|i| i.get("url"))
-                    .and_then(|v| v.as_str())
-                    .or_else(|| {
-                        if is_image_embed {
-                            embed.get("url").and_then(|v| v.as_str())
-                        } else {
-                            None
-                        }
-                    })
-                    .or_else(|| {
-                        embed
-                            .get("thumbnail")
-                            .and_then(|t| t.get("url"))
-                            .and_then(|v| v.as_str())
-                            .filter(|u| parse_http_url(u).is_some_and(|p| is_image_path(p.path)))
-                    });
-                if let Some(url) = candidate.filter(|u| parse_http_url(u).is_some()) {
-                    if seen.insert(url.to_owned()) {
-                        links.push(url.to_owned());
-                    }
-                }
-            }
-        }
-
-        links
-    }
-}
 
 impl NativePlugin for ImageLinkPlugin {
     fn spec(&self) -> &'static PluginSpec {
         &IMAGE_LINK_SPEC
-    }
-
-    fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {
-        Some(
-            "/* Phencord: ImageLink */\n[class*='messageContent']:has(a[href]) { display: block !important; visibility: visible !important; }\n"
-                .to_owned(),
-        )
-    }
-
-    fn on_incoming_message(&self, msg: &mut serde_json::Value, _ctx: &PluginContext<'_>) -> bool {
-        let cur_content = msg
-            .get("content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let trimmed = cur_content.trim();
-        // Never leak signed CDN attachment URLs into messages that have empty content.
-        if trimmed.is_empty() || parse_http_url(trimmed).is_none() {
-            return false;
-        }
-        let links = Self::extract_direct_image_links(msg);
-        if links.is_empty() {
-            return false;
-        }
-
-        // Prevent Discord's single-image-URL suppression when message text equals an embedded image URL,
-        // inserting a space before `\u{200b}` so Discord's auto-linker terminates the URL cleanly.
-        if links.iter().any(|l| l == trimmed) && !cur_content.ends_with(" \u{200b}") {
-            let updated = format!("{trimmed} \u{200b}");
-            if let Some(obj) = msg.as_object_mut() {
-                obj.insert("content".to_owned(), serde_json::Value::String(updated));
-                return true;
-            }
-        }
-        false
     }
 }
 

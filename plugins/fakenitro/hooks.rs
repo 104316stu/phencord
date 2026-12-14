@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 
 use phencord_hook::InlineHook;
@@ -8,12 +9,18 @@ use phencord_sigscan::FakeNitroSigs;
 
 use super::state::{
     BOOT_HOOKED, CLIENT_THEMES, CURRENT_CHAT_HAS_EMBED_PERM, ChatEmojiCtx, EMOJI_BYPASS,
-    EMOJI_TRACKER, EmojiInfo, IN_CHAT_EMOJI_CTX, MASTER_ENABLED, MAX_TRACKED_EMOJIS,
-    ORIG_BUILD_USER_CAPS, ORIG_CAN_STREAM_CORE, ORIG_CHANNEL_PERMS, ORIG_CUSTOM_THEMES_NITRO,
-    ORIG_EMOJI_CTX_BUILDER, ORIG_EMOJI_DISABLED_REASON, ORIG_GOLIVE_PROMO_GUARD,
-    ORIG_HAS_PREMIUM_FEATURE, ORIG_STICKER_PACK_DISABLED, PERM_EMBED_LINKS,
-    REAL_CAN_ANIMATED_EMOJIS, REAL_CAN_CUSTOM_STICKERS, REAL_CAN_EXTERNAL_EMOJIS, STICKER_BYPASS,
-    STREAM_BYPASS, ThreadFlagGuard,
+    EMOJI_CTX_SIZE, EMOJI_TRACKER, IN_CHAT_EMOJI_CTX, INTENTION_CHAT, MASTER_ENABLED,
+    MAX_TRACKED_EMOJIS, ORIG_BUILD_USER_CAPS, ORIG_CAN_STREAM_CORE, ORIG_CHANNEL_PERMS,
+    ORIG_CUSTOM_THEMES_NITRO, ORIG_EMOJI_CTX_BUILDER, ORIG_EMOJI_DISABLED_REASON,
+    ORIG_GOLIVE_PROMO_GUARD, ORIG_HAS_PREMIUM_FEATURE, ORIG_STICKER_PACK_DISABLED,
+    MAX_TRACKED_STICKERS, ORIG_STICKER_SEND_REASON, PERM_EMBED_LINKS, REAL_CAN_ANIMATED_EMOJIS,
+    REAL_CAN_CUSTOM_STICKERS, REAL_CAN_EXTERNAL_EMOJIS, STICKER_BYPASS, STICKER_CTX_SIZE,
+    STICKER_TRACKER, STREAM_BYPASS, StickerVerdict, ThreadFlagGuard,
+};
+use super::verdict::{
+    STICKER_ID_OFFSET, STICKER_PREMIUM_LOCKED, SpoofFlags, USER_CAPS_SIZE, emoji_bypass_on,
+    emoji_check_answer, real_emoji_features, real_sticker_feature, spoof_user_caps,
+    sticker_bypass_on, sticker_check_answer, use_real_emoji_features, use_real_sticker_feature,
 };
 
 /// Installs native inline detours for `FakeNitro`.
@@ -105,6 +112,12 @@ pub unsafe fn install(base_live: usize, sigs: &FakeNitroSigs) -> Result<String, 
         "golive_promo",
         detour_golive_promo_guard,
         ORIG_GOLIVE_PROMO_GUARD
+    );
+    hook_plain!(
+        sigs.sticker_send_reason_rva,
+        "sticker_check",
+        detour_sticker_send_reason,
+        ORIG_STICKER_SEND_REASON
     );
 
     // `EMBED_LINKS` channel permission observer (`Disable Embed Permission Check`).
@@ -207,35 +220,10 @@ unsafe extern "C" fn detour_build_user_caps(sret: *mut u8, store: *const u8) -> 
         return sret;
     }
 
-    // SAFETY: Non-null `sret` points to Discord's initialized 0x58-byte `UserCapabilities` buffer.
-    let _ = panic::catch_unwind(AssertUnwindSafe(|| unsafe {
-        REAL_CAN_ANIMATED_EMOJIS.store(*sret.add(0x42) != 0, Ordering::Relaxed);
-        REAL_CAN_EXTERNAL_EMOJIS.store(*sret.add(0x43) != 0, Ordering::Relaxed);
-        REAL_CAN_CUSTOM_STICKERS.store(*sret.add(0x44) != 0, Ordering::Relaxed);
-
-        if !MASTER_ENABLED.load(Ordering::Relaxed) {
-            return;
-        }
-        if CLIENT_THEMES.load(Ordering::Relaxed) {
-            *sret.add(0x40) = 1; // has_any_nitro (App Icons + Client Themes)
-            *sret.add(0x4a) = 1; // feature_24 (Custom Themes)
-            *sret.add(0x4b) = 1; // feature_8
-            *sret.add(0x4c) = 1; // feature_10 (Client Themes)
-            *sret.add(0x4e) = 1; // has_any_nitro mirror
-        }
-        if EMOJI_BYPASS.load(Ordering::Relaxed) {
-            *sret.add(0x42) = 1; // feature_0 (Animated Emojis)
-            *sret.add(0x43) = 1; // feature_1 (External Emojis)
-        }
-        if STICKER_BYPASS.load(Ordering::Relaxed) {
-            *sret.add(0x44) = 1; // feature_2 (Custom Stickers Everywhere)
-            *sret.add(0x45) = 1; // feature_3 (Sticker Packs)
-        }
-        if STREAM_BYPASS.load(Ordering::Relaxed) {
-            *sret.add(0x4f) = 1; // stream_t1 (1080p / 60fps)
-            *sret.add(0x50) = 1; // stream_t2 (1440p / Source)
-        }
-    }));
+    // SAFETY: Non-null `sret` points to Discord's initialized 0x58-byte `UserCapabilities` buffer,
+    // exclusively ours until this detour returns.
+    let caps = unsafe { std::slice::from_raw_parts_mut(sret, USER_CAPS_SIZE) };
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| spoof_user_caps(caps, SpoofFlags::current())));
 
     sret
 }
@@ -307,7 +295,7 @@ unsafe extern "C" fn detour_emoji_ctx_builder(
     // SAFETY: `tramp` was published by `InlineHook::attach_sret_into` with matching `emoji_ctx_builder` ABI.
     let orig: unsafe extern "C" fn(*mut c_void, *const u8, u64, u8) -> *mut c_void =
         unsafe { std::mem::transmute(tramp) };
-    let _guard = if intention == 0 {
+    let _guard = if intention == INTENTION_CHAT {
         Some(ThreadFlagGuard::enter(&IN_CHAT_EMOJI_CTX))
     } else {
         None
@@ -346,80 +334,63 @@ unsafe extern "C" fn detour_emoji_disabled_reason(
     // SAFETY: `tramp` was published by `InlineHook::attach_into` with matching `emoji_disabled_reason` ABI.
     let orig: unsafe extern "C" fn(*const u8, u64, usize, usize, *const u8) -> u8 =
         unsafe { std::mem::transmute(tramp) };
-    // SAFETY: Forwarding original arguments unmodified to the relocated trampoline.
-    let orig_ret = unsafe { orig(ctx, emoji_guild_id, arg2, arg3, emoji) };
 
     if ctx.is_null() || emoji.is_null() {
-        return orig_ret;
+        // SAFETY: Forwarding original arguments unmodified to the relocated trampoline.
+        return unsafe { orig(ctx, emoji_guild_id, arg2, arg3, emoji) };
     }
 
-    // SAFETY: Non-null `ctx` and `emoji` point to live Discord emoji-check structs for the duration of this hook.
-    let override_ret = panic::catch_unwind(AssertUnwindSafe(|| unsafe {
-        let has_channel_guild = ctx.cast::<u32>().read_unaligned() != 0;
-        let channel_guild_id = ctx.add(0x08).cast::<u64>().read_unaligned();
-        let is_guild_channel = *ctx.add(0x18) != 0;
-        let has_ext_perm = *ctx.add(0x19) != 0;
-        let intention = *ctx.add(0x1c);
+    // The context's feature bytes (`+0x1A` emojis everywhere, `+0x1B` animated emojis) were filled
+    // through the spoofing `has_premium_feature` detour. Ask Discord with the real bits instead, so
+    // the answer is exactly what this account may send.
+    #[repr(C, align(8))]
+    struct AlignedCtx([u8; EMOJI_CTX_SIZE]);
+    let mut real_ctx = AlignedCtx([0u8; EMOJI_CTX_SIZE]);
+    // SAFETY: Non-null `ctx` points to Discord's 8-byte aligned 0x20-byte emoji check context;
+    // `real_ctx` is a stack-local, non-overlapping copy.
+    unsafe {
+        std::ptr::copy_nonoverlapping(ctx, real_ctx.0.as_mut_ptr(), EMOJI_CTX_SIZE);
+    }
+    use_real_emoji_features(&mut real_ctx.0, real_emoji_features());
+    // SAFETY: Original arguments with the stack copy of the context, valid for this synchronous call.
+    let real_ret = unsafe { orig(real_ctx.0.as_ptr(), emoji_guild_id, arg2, arg3, emoji) };
 
-        let emoji_id = emoji.add(0x08).cast::<u64>().read_unaligned();
-        let animated = *emoji.add(0x48) != 0;
-        let available = *emoji.add(0x4a) != 0;
+    // SAFETY: Non-null `emoji` points to a live Discord emoji struct for the duration of this hook.
+    let (emoji_id, available) = unsafe {
+        (
+            emoji.add(0x08).cast::<u64>().read_unaligned(),
+            *emoji.add(0x4a) != 0,
+        )
+    };
+    let (needs_link, answer) = emoji_check_answer(
+        real_ctx.0[0x1c],
+        available && emoji_id != 0,
+        real_ret,
+        emoji_bypass_on(),
+    );
+    let Some(needs_link) = needs_link else {
+        return answer;
+    };
 
-        // `intention == 0` is `EmojiIntention::CHAT`.
-        if intention != 0 || !available || emoji_id == 0 {
-            return orig_ret;
-        }
-
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+        let is_guild_channel = real_ctx.0[0x18] != 0;
         // DMs / group DMs always permit embedding links.
         if !is_guild_channel {
             CURRENT_CHAT_HAS_EMBED_PERM.store(true, Ordering::Relaxed);
         }
-
-        let same_guild =
-            has_channel_guild && emoji_guild_id != 0 && emoji_guild_id == channel_guild_id;
-        let real_anim = REAL_CAN_ANIMATED_EMOJIS.load(Ordering::Relaxed);
-        let real_ext = REAL_CAN_EXTERNAL_EMOJIS.load(Ordering::Relaxed);
-        let natively_usable = (!animated || real_anim)
-            && (same_guild || (real_ext && (!is_guild_channel || has_ext_perm)));
-
         if let Ok(mut tr) = EMOJI_TRACKER.lock() {
-            tr.last_ctx = ChatEmojiCtx {
-                valid: true,
-                has_channel_guild,
-                channel_guild_id,
-                is_guild_channel,
-                has_ext_perm,
-            };
-            if tr.known.len() >= MAX_TRACKED_EMOJIS && !tr.known.contains_key(&emoji_id) {
-                tr.known.clear();
+            tr.last_ctx = ChatEmojiCtx { is_guild_channel };
+            if tr.bypassed.len() >= MAX_TRACKED_EMOJIS && !tr.bypassed.contains(&emoji_id) {
                 tr.bypassed.clear();
             }
-            tr.known.insert(
-                emoji_id,
-                EmojiInfo {
-                    guild_id: emoji_guild_id,
-                    animated,
-                },
-            );
-            if natively_usable {
-                tr.bypassed.remove(&emoji_id);
-            } else {
+            if needs_link {
                 tr.bypassed.insert(emoji_id);
+            } else {
+                tr.bypassed.remove(&emoji_id);
             }
         }
-
-        // `0` = DISALLOW_EXTERNAL, `2` = PREMIUM_LOCKED -> `0xff` = None (usable in picker).
-        if MASTER_ENABLED.load(Ordering::Relaxed)
-            && EMOJI_BYPASS.load(Ordering::Relaxed)
-            && (orig_ret == 0 || orig_ret == 2)
-        {
-            0xff
-        } else {
-            orig_ret
-        }
     }));
-
-    override_ret.unwrap_or(orig_ret)
+    answer
 }
 
 unsafe extern "C" fn detour_sticker_pack_disabled(store: *const u8, a1: u8, a2: u8) -> u8 {
@@ -460,4 +431,51 @@ unsafe extern "C" fn detour_golive_promo_guard(
         unsafe { std::mem::transmute(tramp) };
     // SAFETY: Forwarding original arguments unmodified to the relocated trampoline.
     unsafe { orig(a0, a1, a2, a3) }
+}
+
+unsafe extern "C" fn detour_sticker_send_reason(ctx: *const u8, sticker: *const u8) -> u8 {
+    let tramp = ORIG_STICKER_SEND_REASON.load(Ordering::Acquire);
+    if tramp == 0 {
+        return STICKER_PREMIUM_LOCKED;
+    }
+    // SAFETY: `tramp` was published by `InlineHook::attach_into` with matching `sticker_send_reason` ABI.
+    let orig: unsafe extern "C" fn(*const u8, *const u8) -> u8 =
+        unsafe { std::mem::transmute(tramp) };
+    if ctx.is_null() || sticker.is_null() {
+        // SAFETY: Forwarding original arguments unmodified to the relocated trampoline.
+        return unsafe { orig(ctx, sticker) };
+    }
+
+    // `+0x30` ("custom stickers everywhere") was copied from the spoofed `UserCapabilities`.
+    #[repr(C, align(8))]
+    struct AlignedCtx([u8; STICKER_CTX_SIZE]);
+    let mut real_ctx = AlignedCtx([0u8; STICKER_CTX_SIZE]);
+    // SAFETY: Non-null `ctx` points to Discord's 8-byte aligned 0x38-byte sticker check context;
+    // `real_ctx` is a stack-local, non-overlapping copy.
+    unsafe {
+        std::ptr::copy_nonoverlapping(ctx, real_ctx.0.as_mut_ptr(), STICKER_CTX_SIZE);
+    }
+    use_real_sticker_feature(&mut real_ctx.0, real_sticker_feature());
+    // SAFETY: Original arguments with the stack copy of the context, valid for this synchronous call.
+    let real_ret = unsafe { orig(real_ctx.0.as_ptr(), sticker) };
+
+    // SAFETY: Non-null `sticker` points to a live Discord sticker struct (id at `+0x110`,
+    // `format_type` at `+0x11A`, read by Discord's own send validation) for this hook.
+    let (sticker_id, format) = unsafe {
+        (
+            sticker.add(STICKER_ID_OFFSET).cast::<u64>().read_unaligned(),
+            *sticker.add(0x11a),
+        )
+    };
+    let (needs_link, answer) = sticker_check_answer(real_ret, format, sticker_bypass_on());
+    if sticker_id != 0 {
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut tr = STICKER_TRACKER.lock().unwrap_or_else(PoisonError::into_inner);
+            if tr.len() >= MAX_TRACKED_STICKERS && !tr.contains_key(&sticker_id) {
+                tr.clear();
+            }
+            tr.insert(sticker_id, StickerVerdict { needs_link, format });
+        }));
+    }
+    answer
 }

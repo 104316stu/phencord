@@ -12,34 +12,10 @@ use crate::plugins::api::{
 // 24. SpotifyControls
 // ============================================================================
 
-const SPOTIFY_CONTROLS_SETTINGS: &[SettingDef] = &[
-    SettingDef {
-        key: "hoverControls",
-        label: "Hover Controls",
-        description: "Show controls on hover",
-        kind: SettingKind::Bool { default: false },
-        requires_restart: false,
-    },
-    SettingDef {
-        key: "useSpotifyUris",
-        label: "Use Spotify Uris",
-        description: "Open Spotify URIs instead of Spotify URLs. Will only work if you have Spotify installed and might not work on all platforms",
-        kind: SettingKind::Bool { default: false },
-        requires_restart: false,
-    },
-    SettingDef {
-        key: "previousButtonRestartsTrack",
-        label: "Previous Button Restarts Track",
-        description: "Restart currently playing track when pressing the previous button if playtime is >3s",
-        kind: SettingKind::Bool { default: true },
-        requires_restart: false,
-    },
-];
-
 const SPOTIFY_CONTROLS_SPEC: PluginSpec = PluginSpec {
     id: "spotifyControls",
     name: "SpotifyControls",
-    description: "Adds a Spotify player above the account panel",
+    description: "Shows the track playing in the Spotify app with Previous, Play / Pause and Next buttons in Settings > Phencord",
     authors: &["aerosstube"],
     tags: &["Media", "Activity"],
     required: false,
@@ -47,8 +23,8 @@ const SPOTIFY_CONTROLS_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::DYNAMIC_THEME.union(HookCaps::LOCAL_STORE),
-    settings: SPOTIFY_CONTROLS_SETTINGS,
+    capabilities: HookCaps::NONE,
+    settings: &[],
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -61,12 +37,6 @@ pub struct SpotifyTrackState {
     pub position_ms: u64,
     pub duration_ms: u64,
     pub is_playing: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SpotifyPrevAction {
-    RestartTrack,
-    PreviousTrack,
 }
 
 static SPOTIFY_TRACK_STATE: LazyLock<RwLock<Option<SpotifyTrackState>>> =
@@ -93,26 +63,15 @@ pub fn format_spotify_link(kind: &str, id: &str, use_spotify_uris: bool) -> Opti
         "playlist" => "playlist",
         _ => return None,
     };
+    // Spotify ids are 22 base62 characters; anything else would give a page that does not exist.
     let clean_id = id.trim();
-    if clean_id.is_empty()
-        || clean_id.len() > 64
-        || !clean_id.bytes().all(|b| b.is_ascii_alphanumeric())
-    {
+    if clean_id.len() != 22 || !clean_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return None;
     }
     if use_spotify_uris {
         Some(format!("spotify:{valid_kind}:{clean_id}"))
     } else {
         Some(format!("https://open.spotify.com/{valid_kind}/{clean_id}"))
-    }
-}
-
-/// Determines whether clicking Previous restarts the current track (>3s) or skips backward.
-pub fn spotify_previous_action(position_ms: u64, ctx: &PluginContext<'_>) -> SpotifyPrevAction {
-    if ctx.bool("previousButtonRestartsTrack") && position_ms > 3_000 {
-        SpotifyPrevAction::RestartTrack
-    } else {
-        SpotifyPrevAction::PreviousTrack
     }
 }
 
@@ -123,42 +82,12 @@ impl NativePlugin for SpotifyControlsPlugin {
         &SPOTIFY_CONTROLS_SPEC
     }
 
-    fn on_enable(&self, ctx: &PluginContext<'_>) {
-        self.sync_theme(ctx);
+    fn on_enable(&self, _ctx: &PluginContext<'_>) {
         crate::spotify::refresh_async_if_stale();
-        ctx.save_store(&json!({
-            "hoverControls": ctx.bool("hoverControls"),
-            "useSpotifyUris": ctx.bool("useSpotifyUris"),
-            "previousButtonRestartsTrack": ctx.bool("previousButtonRestartsTrack"),
-        }));
     }
 
-    fn on_settings_changed(&self, ctx: &PluginContext<'_>) {
-        self.on_enable(ctx);
-    }
-
-    fn on_disable(&self, ctx: &PluginContext<'_>) {
+    fn on_disable(&self, _ctx: &PluginContext<'_>) {
         set_spotify_track_state(None);
-        ctx.clear_css();
-    }
-
-    fn dynamic_css(&self, ctx: &PluginContext<'_>) -> Option<String> {
-        let mut css = String::from(
-            "/* Phencord: SpotifyControls */\n\
-             .phencord-spotify-player {\n\
-               display: flex;\n\
-               flex-direction: column;\n\
-               padding: 8px 10px;\n\
-               gap: 6px;\n\
-             }\n",
-        );
-        if ctx.bool("hoverControls") {
-            css.push_str(
-                ".phencord-spotify-player .phencord-spotify-controls { opacity: 0; transition: opacity 150ms ease; }\n\
-                 .phencord-spotify-player:hover .phencord-spotify-controls { opacity: 1; }\n",
-            );
-        }
-        Some(css)
     }
 }
 
@@ -239,7 +168,7 @@ impl NativePlugin for SpotifyCrackPlugin {
 const SPOTIFY_SHARE_COMMANDS_SPEC: PluginSpec = PluginSpec {
     id: "spotifyShareCommands",
     name: "SpotifyShareCommands",
-    description: "Share your current Spotify track, album or artist via slash command (/track, /album, /artist)",
+    description: "Turns /track, /album or /artist followed by a Spotify link, URI or ID into an open.spotify.com link. Without an argument it uses the track SpotifyControls last saw, which carries an ID only on macOS",
     authors: &["aerosstube"],
     tags: &["Media", "Commands"],
     required: false,
@@ -261,9 +190,14 @@ fn extract_spotify_id(kind: &str, token: &str) -> Option<String> {
         let id = rest.split(['?', '#', '/']).next().unwrap_or("");
         return format_spotify_link(kind, id, false);
     }
-    let url_marker = format!("open.spotify.com/{kind}/");
-    if let Some(pos) = t.find(&url_marker) {
-        let after = &t[pos + url_marker.len()..];
+    if let Some(pos) = t.find("open.spotify.com/") {
+        let path = &t[pos + "open.spotify.com/".len()..];
+        // Localized links carry an `intl-xx/` segment before the kind.
+        let path = match path.split_once('/') {
+            Some((lang, rest)) if lang.starts_with("intl-") => rest,
+            _ => path,
+        };
+        let after = path.strip_prefix(kind)?.strip_prefix('/')?;
         let id = after.split(['?', '#', '/']).next().unwrap_or("");
         return format_spotify_link(kind, id, false);
     }

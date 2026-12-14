@@ -200,18 +200,15 @@ fn custom_rpc_validates_and_builds_discord_activity_payload() {
         json!(["https://example.com/docs"])
     );
 
-    // Streaming requires a valid Twitch/YouTube URL.
+    // Discord's local RPC rejects Streaming, so an old Streaming setting is sent as Playing.
     cfg.set_plugin_setting("customRPC", "type", json!("1"));
-    cfg.set_plugin_setting("customRPC", "streamLink", json!("https://evil.invalid/live"));
-    let ctx_bad_stream = PluginContext::new(plugin.spec(), &cfg);
-    assert!(build_custom_rpc_activity(&ctx_bad_stream, 0, 0).is_err());
-
     cfg.set_plugin_setting("customRPC", "streamLink", json!("https://twitch.tv/phencord"));
-    let ctx_good_stream = PluginContext::new(plugin.spec(), &cfg);
-    let stream_payload = build_custom_rpc_activity(&ctx_good_stream, 0, 0)
-        .expect("valid streaming RPC")
+    let ctx_stream = PluginContext::new(plugin.spec(), &cfg);
+    let stream_payload = build_custom_rpc_activity(&ctx_stream, 0, 0)
+        .expect("valid RPC")
         .expect("presence enabled");
-    assert_eq!(stream_payload["url"], "https://twitch.tv/phencord");
+    assert_eq!(stream_payload["type"], 0);
+    assert!(stream_payload.get("url").is_none());
 
     // Disabled presence returns Ok(None).
     cfg.set_plugin_setting("customRPC", "enablePresence", json!(false));
@@ -304,42 +301,17 @@ fn better_role_dot_honors_both_styles_and_popout_copy() {
 }
 
 #[test]
-fn custom_idle_calculates_timeouts_and_remain_in_idle_transitions() {
+fn custom_idle_calculates_timeouts() {
     let list = plugins();
     let plugin = find_plugin(&list, "customIdle");
 
     let mut cfg = PhencordConfig::default();
     cfg.set_plugin_setting("customIdle", "idleTimeout", json!(15));
-    cfg.set_plugin_setting("customIdle", "remainInIdle", json!(true));
     let ctx = PluginContext::new(plugin.spec(), &cfg);
-    let policy = custom_idle_policy(&ctx);
-    assert_eq!(policy.timeout_ms, Some(900_000));
-    assert!(policy.remain_in_idle);
-
-    assert_eq!(
-        evaluate_idle_transition(899_999, false, false, policy),
-        IdleTransition::StayOnline
-    );
-    assert_eq!(
-        evaluate_idle_transition(900_000, false, false, policy),
-        IdleTransition::GoIdle
-    );
-    assert_eq!(
-        evaluate_idle_transition(1_000, true, false, policy),
-        IdleTransition::RemainIdleAwaitingConfirm
-    );
-    assert_eq!(
-        evaluate_idle_transition(1_000, true, true, policy),
-        IdleTransition::ReturnOnline
-    );
+    assert_eq!(custom_idle_policy(&ctx).timeout_ms, Some(900_000));
 
     // 0 disables auto-idle.
     cfg.set_plugin_setting("customIdle", "idleTimeout", json!(0));
     let ctx_disabled = PluginContext::new(plugin.spec(), &cfg);
-    let disabled_policy = custom_idle_policy(&ctx_disabled);
-    assert_eq!(disabled_policy.timeout_ms, None);
-    assert_eq!(
-        evaluate_idle_transition(99_999_999, false, false, disabled_policy),
-        IdleTransition::StayOnline
-    );
+    assert_eq!(custom_idle_policy(&ctx_disabled).timeout_ms, None);
 }
