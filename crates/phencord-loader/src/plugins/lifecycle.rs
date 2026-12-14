@@ -79,6 +79,34 @@ pub fn active_caps() -> HookCaps {
     HookCaps(ACTIVE_CAPS_MASK.load(Ordering::Acquire))
 }
 
+/// Returns whether `FakeNitro` should install its native hooks at boot for `cfg`.
+pub fn fakenitro_should_install(cfg: &PhencordConfig) -> bool {
+    cfg.fake_nitro.enabled && plugin_support(FAKENITRO_SPEC.id).is_working()
+}
+
+/// Computes the combined bus hook capabilities requested at boot (active native plugins plus
+/// FakeNitro's shared message pipeline only when FakeNitro is enabled and installed).
+pub(crate) fn boot_bus_caps(
+    native_caps: HookCaps,
+    cfg: &PhencordConfig,
+    fakenitro_installed: bool,
+) -> HookCaps {
+    if cfg.fake_nitro.enabled && fakenitro_installed {
+        native_caps.union(
+            HookCaps::OUTGOING_MESSAGE
+                .union(HookCaps::EDIT_MESSAGE)
+                .union(HookCaps::INCOMING_MESSAGE),
+        )
+    } else {
+        native_caps
+    }
+}
+
+/// Total active plugin count reported in the boot log (counts FakeNitro only when installed).
+pub(crate) fn boot_active_count(native_active: usize, fakenitro_installed: bool) -> usize {
+    native_active + usize::from(fakenitro_installed)
+}
+
 /// Boot-time lazy initialization: enables ONLY plugins enabled in `cfg` (plus required ones),
 /// attaches ONLY the native hook capabilities requested by enabled plugins, and records the
 /// boot snapshot so toggling `requires_restart` plugins triggers the amber restart banner.
@@ -116,21 +144,15 @@ fn init_at_boot_locked(cfg: &PhencordConfig) {
     }
     ACTIVE_CAPS_MASK.store(caps.0, Ordering::Release);
 
-    // Attach ONLY the native hooks required by enabled plugins (plus FakeNitro if enabled and available).
-    let mut total_bus_caps = caps;
-    if cfg.fake_nitro.enabled && !plugin_support(FAKENITRO_SPEC.id).is_unavailable_on_platform() {
-        total_bus_caps = total_bus_caps.union(
-            HookCaps::OUTGOING_MESSAGE
-                .union(HookCaps::EDIT_MESSAGE)
-                .union(HookCaps::INCOMING_MESSAGE),
-        );
-    }
+    // Attach ONLY the native hooks required by enabled plugins (plus FakeNitro if installed).
+    let fn_installed = fakenitro::was_hooked_at_boot();
+    let total_bus_caps = boot_bus_caps(caps, cfg, fn_installed);
     if !total_bus_caps.is_empty() {
         crate::plugin_bus::ensure_caps(total_bus_caps);
     }
 
     let total = REGISTRY.plugins.len() + 1;
-    let enabled_total = desired.len() + usize::from(cfg.fake_nitro.enabled);
+    let enabled_total = boot_active_count(desired.len(), fn_installed);
     log::info!(
         "plugins: lazy boot complete ({total} native plugins registered, {enabled_total} active, {} skipped with 0 hooks, caps={:#x})",
         total.saturating_sub(enabled_total),

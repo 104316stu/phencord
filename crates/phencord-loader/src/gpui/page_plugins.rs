@@ -22,6 +22,32 @@ fn plugins_restart_required(cfg: &PhencordConfig) -> bool {
     crate::plugins::needs_restart(cfg)
 }
 
+/// Matches a trimmed search query against a plugin card's visible metadata and badge text only.
+pub(crate) fn plugin_matches_search(
+    spec: &crate::plugins::api::PluginSpec,
+    support: &PluginSupport,
+    query: &str,
+) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    spec.name.to_ascii_lowercase().contains(&q)
+        || spec.id.to_ascii_lowercase().contains(&q)
+        || spec.description.to_ascii_lowercase().contains(&q)
+        || spec
+            .authors
+            .iter()
+            .any(|a| a.to_ascii_lowercase().contains(&q))
+        || spec
+            .tags
+            .iter()
+            .any(|t| t.to_ascii_lowercase().contains(&q))
+        || support
+            .card_badge()
+            .is_some_and(|badge| badge.to_ascii_lowercase().contains(&q))
+}
+
 pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordConfig) -> RawDiv {
     // When the outer User Settings overlay hook is active, modals float above the full dimmed
     // window in `overlay_detour`, so always render the full Plugins list behind them.
@@ -198,15 +224,8 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
             PluginFilter::Enabled => enabled,
             PluginFilter::Disabled => !enabled,
         };
-        let badge_matches = support
-            .card_badge()
-            .is_some_and(|badge| badge.to_ascii_lowercase().contains(&query))
-            || support
-                .card_tooltip()
-                .is_some_and(|tip| tip.to_ascii_lowercase().contains(&query));
         if !status_ok
-            || (!matches_query(spec.name, spec.id, spec.description, spec.authors, spec.tags)
-                && !badge_matches)
+            || !plugin_matches_search(spec, &support, &query)
             || !matches_tag(spec.tags)
         {
             continue;
@@ -310,12 +329,13 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
     let mut req_specs: Vec<_> = all_specs
         .into_iter()
         .filter(|s| s.required && !s.hidden)
-        .filter(|s| matches_query(s.name, s.id, s.description, s.authors, s.tags))
+        .map(|s| (s, plugin_support(s.id)))
+        .filter(|(s, support)| plugin_matches_search(s, support, &query))
         .collect();
-    req_specs.sort_by_key(|s| s.name.to_ascii_lowercase());
+    req_specs.sort_by_key(|(s, _)| s.name.to_ascii_lowercase());
 
     let mut req_cards = Vec::with_capacity(req_specs.len());
-    for spec in req_specs {
+    for (spec, support) in req_specs {
         req_cards.push(b.vencord_plugin_card(
             &format!("req-{}", spec.id),
             spec.name,
@@ -324,7 +344,7 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
             !spec.settings.is_empty(),
             Action::Noop,
             Action::OpenPluginInfo(spec.id.to_owned()),
-            &plugin_support(spec.id),
+            &support,
             None,
         ));
     }

@@ -341,7 +341,8 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
         "noMosaic",
         "customRPC",
         "customIdle",
-        "ircColors",
+        "streamerModeOnStream",
+        "notificationVolume",
     ] {
         assert_eq!(plugin_support(id), PluginSupport::Native, "{id} should be Native");
         assert!(plugin_support(id).is_working());
@@ -353,6 +354,9 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
         "noSystemBadge.discordDesktop",
         "openInApp",
         "spotifyControls",
+        "relationshipNotifier",
+        "ircColors",
+        "hideAttachments",
     ] {
         if cfg!(any(target_os = "macos", target_os = "windows")) {
             assert_eq!(plugin_support(id), PluginSupport::Native, "{id} should be Native");

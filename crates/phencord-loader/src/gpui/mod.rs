@@ -32,7 +32,7 @@ mod page_cloud;
 #[forbid(unsafe_code)]
 mod page_general;
 #[forbid(unsafe_code)]
-mod page_plugins;
+pub(crate) mod page_plugins;
 #[forbid(unsafe_code)]
 mod page_themes;
 #[forbid(unsafe_code)]

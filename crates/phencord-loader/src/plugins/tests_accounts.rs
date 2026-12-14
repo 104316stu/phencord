@@ -33,6 +33,9 @@ fn names(events: &[RelationshipRemovalEvent]) -> Vec<&str> {
 fn each_connection_keeps_its_own_account_and_friends() {
     let _env = TestEnvGuard::acquire();
     let _global = global_lock();
+    super::availability::set_platform_for_tests(Some(
+        super::availability::TargetPlatform::MACOS_ARM64,
+    ));
     let mut cfg = base_config_matching_boot_fakenitro();
     init_at_boot(&cfg);
     cfg.plugins.insert("relationshipNotifier".to_owned(), true);
@@ -89,6 +92,9 @@ fn each_connection_keeps_its_own_account_and_friends() {
 fn offline_removals_name_friends_and_unnamed_groups() {
     let _env = TestEnvGuard::acquire();
     let _global = global_lock();
+    super::availability::set_platform_for_tests(Some(
+        super::availability::TargetPlatform::MACOS_ARM64,
+    ));
     let mut cfg = base_config_matching_boot_fakenitro();
     init_at_boot(&cfg);
     cfg.plugins.insert("relationshipNotifier".to_owned(), true);
@@ -241,6 +247,9 @@ fn incoming_text_of_every_signed_in_account_stays_as_written() {
 fn member_lists_are_parsed_only_while_member_count_is_on() {
     let _env = TestEnvGuard::acquire();
     let _global = global_lock();
+    super::availability::set_platform_for_tests(Some(
+        super::availability::TargetPlatform::MACOS_ARM64,
+    ));
     let mut cfg = base_config_matching_boot_fakenitro();
     init_at_boot(&cfg);
 

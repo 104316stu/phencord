@@ -460,6 +460,9 @@ fn api_dependencies_follow_effective_active_set_for_requires_restart_plugins() {
 #[test]
 fn a_ui_plugin_setting_reaches_the_ui_tap_without_a_restart() {
     let _env = TestEnvGuard::acquire();
+    super::availability::set_platform_for_tests(Some(
+        super::availability::TargetPlatform::MACOS_ARM64,
+    ));
     let mut cfg = base_config_matching_boot_fakenitro();
     cfg.plugins.insert("ircColors".to_owned(), true);
     init_at_boot(&cfg);

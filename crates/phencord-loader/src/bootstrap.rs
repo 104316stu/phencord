@@ -75,6 +75,13 @@ fn on_backdrop_drawn_changed(_drawn: bool) {
     sync_backdrop_theme_state(true);
 }
 
+/// Publishes `report` for runtime per-platform/scan availability checks and decides whether
+/// `FakeNitro` should install its native hooks for `cfg`.
+pub(crate) fn prepare_plugin_boot(report: &ScanReport, cfg: &PhencordConfig) -> bool {
+    plugins::set_runtime_scan(report);
+    plugins::fakenitro_should_install(cfg)
+}
+
 fn load_or_scan_sigs(
     paths: &PhencordPaths,
     image: &BinaryImage<'_>,
@@ -265,7 +272,7 @@ pub(crate) fn bootstrap_entry() {
     };
     let base_live = image.base_va as usize;
     let report = load_or_scan_sigs(&paths, &image, exe_sha.as_deref());
-    plugins::set_runtime_scan(&report);
+    let install_fakenitro = prepare_plugin_boot(&report, &cfg);
     let _ = plugins::permissions_rpc_dev::record_startup_timing("sigscan:done");
     health::set_subsystem(
         "sigscan",
@@ -359,13 +366,8 @@ pub(crate) fn bootstrap_entry() {
         crate::system_badge::init(base_live, ph_sigs);
     }
 
-    // Boot-time lazy activation for all registered native plugins (only enabled/required ones).
-    plugins::init_at_boot(&cfg);
-    let _ = plugins::permissions_rpc_dev::record_startup_timing("plugins:boot_done");
-
     fakenitro::apply_config(&cfg.fake_nitro);
-    let fn_support = plugins::plugin_support(plugins::FAKENITRO_SPEC.id);
-    if cfg.fake_nitro.enabled && !fn_support.is_unavailable_on_platform() {
+    if install_fakenitro {
         match &report.fake_nitro {
             // SAFETY: `base_live` and `fn_sigs` were verified against the live Discord Phoenix image.
             Ok(fn_sigs) => match unsafe { fakenitro::install(base_live, fn_sigs) } {
@@ -381,7 +383,10 @@ pub(crate) fn bootstrap_entry() {
             }
         }
     } else if cfg.fake_nitro.enabled {
-        let reason = fn_support.card_tooltip().unwrap_or("unavailable on this platform");
+        let fn_support = plugins::plugin_support(plugins::FAKENITRO_SPEC.id);
+        let reason = fn_support
+            .unavailable_reason()
+            .unwrap_or("unavailable on this platform");
         log::warn!("fakenitro: skipping hook installation ({reason})");
         health::set_subsystem("fakenitro", HookState::Skipped, reason.to_owned());
     } else {
@@ -394,6 +399,11 @@ pub(crate) fn bootstrap_entry() {
             "disabled in config (0 hooks)",
         );
     }
+
+    // Boot-time lazy activation for all registered native plugins (only enabled/required working ones).
+    // Runs after FakeNitro installation so boot bus caps and active count reflect actual install state.
+    plugins::init_at_boot(&cfg);
+    let _ = plugins::permissions_rpc_dev::record_startup_timing("plugins:boot_done");
 
     // Defer UI/runtime startup to a background thread so dyld/OS loader returns immediately.
     let gw_sigs = report.gateway.clone();

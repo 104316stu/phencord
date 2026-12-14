@@ -160,12 +160,43 @@ fn streamer_mode_on_stream_is_native_when_its_hooks_are_present() {
         !NOT_YET_WORKING_IDS.contains(&"streamerModeOnStream"),
         "streamerModeOnStream works since wave 1 and must not be in NOT_YET_WORKING_IDS"
     );
+    let mut report = super::tests_availability::sample_scan_report_full();
+    let full = super::availability::ScanAvailability::from_report(&report);
+    let spec = find_spec("streamerModeOnStream").expect("streamerModeOnStream spec");
+    assert_eq!(
+        super::support::plugin_support_for(
+            spec,
+            super::availability::TargetPlatform::WINDOWS_X64,
+            Some(&full),
+        ),
+        PluginSupport::Native
+    );
+
+    // Dropping any one of streamer_set, streamer_get, or voice_tick makes it unavailable.
+    for drop_one in [
+        (|r: &mut phencord_sigscan::ScanReport| r.plugin_hooks.as_mut().unwrap().client.streamer_set_rva = None)
+            as fn(&mut phencord_sigscan::ScanReport),
+        |r| r.plugin_hooks.as_mut().unwrap().client.streamer_get_rva = None,
+        |r| r.plugin_hooks.as_mut().unwrap().client.voice_tick_rva = None,
+    ] {
+        let mut partial = report.clone();
+        drop_one(&mut partial);
+        let avail = super::availability::ScanAvailability::from_report(&partial);
+        assert!(
+            super::support::plugin_support_for(
+                spec,
+                super::availability::TargetPlatform::WINDOWS_X64,
+                Some(&avail),
+            )
+            .is_unavailable_on_platform()
+        );
+    }
+    report.plugin_hooks.as_mut().unwrap().client.streamer_set_rva = Some(0x610);
     assert_eq!(plugin_support("streamerModeOnStream"), PluginSupport::Native);
-    assert!(plugin_support("streamerModeOnStream").is_working());
 }
 
 #[test]
-fn no_middle_click_paste_stays_hidden_unmarked_and_inert_outside_linux() {
+fn no_middle_click_paste_stays_hidden_unmarked_and_inert_everywhere() {
     let _env = TestEnvGuard::acquire();
     let spec = find_spec("noMiddleClickPaste").expect("spec must exist");
     assert!(spec.hidden, "noMiddleClickPaste must remain hidden");
@@ -176,9 +207,8 @@ fn no_middle_click_paste_stays_hidden_unmarked_and_inert_outside_linux() {
     let mut cfg = base_config_matching_boot_fakenitro();
     cfg.plugins.insert("noMiddleClickPaste".to_owned(), true);
     init_at_boot(&cfg);
-    if !cfg!(target_os = "linux") {
-        assert!(!is_no_middle_click_paste_active());
-    }
+    assert!(!is_active("noMiddleClickPaste"));
+    assert!(!is_no_middle_click_paste_active());
 }
 
 #[test]

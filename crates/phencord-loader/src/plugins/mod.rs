@@ -84,6 +84,9 @@ mod tests_accounts;
 mod tests_availability;
 #[cfg(test)]
 #[forbid(unsafe_code)]
+mod tests_availability_boot;
+#[cfg(test)]
+#[forbid(unsafe_code)]
 mod tests_inventory;
 #[cfg(test)]
 #[forbid(unsafe_code)]
@@ -95,11 +98,7 @@ mod tests_pipeline;
 #[forbid(unsafe_code)]
 mod tests_support_marks;
 
-#[allow(unused_imports)]
-pub use availability::{set_runtime_scan, ScanAvailability, TargetArch, TargetOs, TargetPlatform};
-#[cfg(test)]
-#[allow(unused_imports)]
-pub use availability::{set_platform_for_tests, set_runtime_scan_for_tests};
+pub use availability::set_runtime_scan;
 #[allow(unused_imports)]
 pub use dispatch::{
     dispatch_edit_message, dispatch_gateway_event, dispatch_gateway_event_from,
@@ -109,7 +108,10 @@ pub use dispatch::{
 pub use lifecycle::reset_for_tests;
 #[allow(unused_imports)]
 pub use lifecycle::{active_count, is_active};
-pub use lifecycle::{active_caps, apply_config, has_active_cap, init_at_boot, needs_restart};
+pub use lifecycle::{
+    active_caps, apply_config, fakenitro_should_install, has_active_cap, init_at_boot,
+    needs_restart,
+};
 #[allow(unused_imports)]
 pub use registry::all_native_specs;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(unused_imports))]
@@ -117,6 +119,5 @@ pub use registry::{is_no_f1_active, is_no_middle_click_paste_active};
 pub use registry::{
     all_specs_including_fakenitro, canonical_plugin_id, find_spec, is_enabled, FAKENITRO_SPEC,
 };
-#[allow(unused_imports)]
-pub use support::{plugin_support, plugin_support_for, static_plugin_support, PluginSupport};
+pub use support::{plugin_partial_notice, plugin_support, PluginSupport};
 pub use ui_dispatch::{call_on_ui, call_on_ui_action, call_on_ui_text, ui_plugins, UiPlugin};
