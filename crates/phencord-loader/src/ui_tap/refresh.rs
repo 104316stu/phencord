@@ -262,8 +262,7 @@ mod host {
         super::tests::count_remember();
         #[cfg(all(target_os = "macos", not(test)))]
         {
-            super::super::mac_window::remember();
-            true
+            super::super::mac_window::remember()
         }
         #[cfg(target_os = "windows")]
         {

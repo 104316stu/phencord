@@ -2,45 +2,89 @@
 //!
 //! GPUI makes each `NSWindow` it opens its own delegate (`MacWindow::open`), and `MacWindow::drop`,
 //! which runs while its `gpui::Window` is dropped, sets that delegate to nil. A window being laid
-//! out is alive, so its `NSWindow` is among those of `NSApp` that are their own delegate. Keeping
-//! all of those retained and finding every one still its own delegate later proves that none of
-//! their `gpui::Window`s was dropped in between, the laid out one included, without knowing which
-//! it is. A closed or replaced window fails the check, and so does any other GPUI window closed
-//! meanwhile; the UI tap then waits until it sees the main window again.
+//! out is alive, so its `NSWindow` is among those of `NSApp` that are their own delegate. Tracking
+//! all of those with Objective-C **weak** references (`objc_initWeak` / `objc_loadWeakRetained` /
+//! `objc_destroyWeak`) never extends any `NSWindow`'s lifetime (even while the tap is off): a
+//! closed window deallocates normally (zeroing its weak slot so even address reuse cannot fool
+//! [`alive`]), and a window whose `gpui::Window` was dropped clears its delegate to nil. Either
+//! fails [`alive`], so the UI tap forgets `MAIN_WINDOW` and waits for the next `workspace` layout.
 
-use std::cell::RefCell;
+use std::cell::{RefCell, UnsafeCell};
 use std::ffi::c_void;
+use std::ptr;
 
 type Id = *mut c_void;
 
-thread_local! {
-    /// GPUI's windows when the main window was seen, retained.
-    static SEEN: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
+/// Heap-pinned Objective-C weak-reference slot.
+///
+/// `libobjc` indexes weak references by the memory address of the slot, so the `Id` must live at a
+/// stable heap address (`Box<UnsafeCell<Id>>`) that never moves when `SEEN` reallocates.
+struct WeakSlot(Box<UnsafeCell<Id>>);
+
+impl WeakSlot {
+    fn new(window: Id) -> Option<Self> {
+        let slot = Box::new(UnsafeCell::new(ptr::null_mut()));
+        let ok = objc::init_weak(slot.get(), window);
+        if ok.is_null() {
+            objc::destroy_weak(slot.get());
+            return None;
+        }
+        Some(Self(slot))
+    }
+
+    /// Loads a temporary strong reference, checks that the window is still its own delegate, and
+    /// releases that temporary reference immediately.
+    fn is_live_gpui_window(&self) -> bool {
+        let obj = objc::load_weak_retained(self.0.get());
+        if obj.is_null() {
+            return false;
+        }
+        let still_gpui = objc::delegate(obj) == obj;
+        objc::release(obj);
+        still_gpui
+    }
 }
 
-/// On the UI thread, while a window of GPUI is laid out: remembers GPUI's windows.
-pub(super) fn remember() {
+impl Drop for WeakSlot {
+    fn drop(&mut self) {
+        objc::destroy_weak(self.0.get());
+    }
+}
+
+thread_local! {
+    /// GPUI's windows when the main window was seen, held weakly so closed windows free normally.
+    static SEEN: RefCell<Vec<WeakSlot>> = const { RefCell::new(Vec::new()) };
+}
+
+/// On the UI thread, while a window of GPUI is laid out: weakly tracks GPUI's windows. Returns
+/// whether at least one GPUI window was tracked (failing closed if any weak slot fails to init).
+pub(super) fn remember() -> bool {
     forget();
-    let windows: Vec<Id> = objc::windows()
+    let mut tracked = Vec::new();
+    for w in objc::windows()
         .into_iter()
         .filter(|&w| objc::delegate(w) == w)
-        .collect();
-    for &w in &windows {
-        objc::retain(w);
+    {
+        let Some(slot) = WeakSlot::new(w) else {
+            return false;
+        };
+        tracked.push(slot);
     }
-    SEEN.set(windows);
+    let ok = !tracked.is_empty();
+    SEEN.set(tracked);
+    ok
 }
 
-/// On the UI thread: whether none of the windows remembered was dropped since.
+/// On the UI thread: whether none of the weakly tracked windows was closed or dropped since.
 pub(super) fn alive() -> bool {
-    SEEN.with_borrow(|seen| !seen.is_empty() && seen.iter().all(|&w| objc::delegate(w) == w))
+    SEEN.with_borrow(|seen| {
+        !seen.is_empty() && seen.iter().all(WeakSlot::is_live_gpui_window)
+    })
 }
 
-/// On the UI thread: releases the windows remembered.
+/// On the UI thread: destroys all tracked weak slots.
 pub(super) fn forget() {
-    for w in SEEN.take() {
-        objc::release(w);
-    }
+    SEEN.take();
 }
 
 #[cfg(not(test))]
@@ -54,7 +98,9 @@ mod objc {
         fn objc_getClass(name: *const c_char) -> Id;
         fn sel_registerName(name: *const c_char) -> Id;
         fn objc_msgSend();
-        fn objc_retain(object: Id) -> Id;
+        fn objc_initWeak(location: *mut Id, value: Id) -> Id;
+        fn objc_loadWeakRetained(location: *mut Id) -> Id;
+        fn objc_destroyWeak(location: *mut Id);
         fn objc_release(object: Id);
     }
 
@@ -97,13 +143,24 @@ mod objc {
         send(window, c"delegate")
     }
 
-    pub(super) fn retain(window: Id) {
-        // SAFETY: `window` came from `NSApp.windows` and is alive.
-        let _ = unsafe { objc_retain(window) };
+    pub(super) fn init_weak(location: *mut Id, window: Id) -> Id {
+        // SAFETY: `location` is a heap-pinned `Box<UnsafeCell<Id>>` initialized to null and
+        // `window` came from `NSApp.windows` on the main thread.
+        unsafe { objc_initWeak(location, window) }
+    }
+
+    pub(super) fn load_weak_retained(location: *mut Id) -> Id {
+        // SAFETY: `location` was registered by `objc_initWeak` and has not been destroyed yet.
+        unsafe { objc_loadWeakRetained(location) }
+    }
+
+    pub(super) fn destroy_weak(location: *mut Id) {
+        // SAFETY: `location` is a valid weak slot initialized by `objc_initWeak` or null.
+        unsafe { objc_destroyWeak(location) };
     }
 
     pub(super) fn release(window: Id) {
-        // SAFETY: balances the `retain` of `remember`.
+        // SAFETY: balances the +1 retain returned by `objc_loadWeakRetained`.
         unsafe { objc_release(window) };
     }
 }
