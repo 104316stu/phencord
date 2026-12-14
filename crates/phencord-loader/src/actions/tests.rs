@@ -454,6 +454,7 @@ fn callbacks_run_on_ui_thread_outside_discord_callback_and_confirm_deduplicates(
     HOOKS.lock().unwrap().borrow_flag = Some(-1);
     notice::deliver_confirm_answer(slot_id, true);
     notice::deliver_confirm_answer(slot_id, false);
+    assert_eq!(jobs::pending_len(), 1, "confirm trailing 0 must not enqueue a second job");
     // Must NOT have run synchronously inside Discord's callback while borrow_flag == -1!
     assert!(confirm_answers.lock().unwrap().is_empty());
     jobs::on_ui_thread();
