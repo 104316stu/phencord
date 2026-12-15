@@ -54,8 +54,8 @@ pub(super) fn load_weak_retained(location: *mut Id) -> Id {
 pub(super) fn destroy_weak(location: *mut Id) {
     // SAFETY: test-only slot owned by `WeakSlot`.
     unsafe { *location = ptr::null_mut() };
-    WEAK_SLOTS.with_borrow_mut(|m| {
-        m.remove(&(location as usize));
+    let _ = WEAK_SLOTS.try_with(|m| {
+        m.borrow_mut().remove(&(location as usize));
     });
 }
 

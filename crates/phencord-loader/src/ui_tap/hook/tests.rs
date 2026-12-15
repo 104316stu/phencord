@@ -197,9 +197,14 @@ fn reply_bar_picks_only_the_reply_author_across_cozy_compact_and_buttons() {
         ]),
         [false, false, false, false, false, false]
     );
-    // Grouped message with empty text and plain/link buttons (1 or 2 children at ordinal 2): never matches.
+    // Grouped message with empty text and plain/link buttons (1 or 2 children at ordinal 2): never matches,
+    // even if a 5-child element follows at ordinal 3 (a 1-child button must not act as a spine).
     assert_eq!(
         run_body(&[(false, false, 0), (true, true, 1), (true, true, 1)]),
+        [false, false, false]
+    );
+    assert_eq!(
+        run_body(&[(false, false, 0), (true, true, 1), (true, true, 5)]),
         [false, false, false]
     );
     assert_eq!(
