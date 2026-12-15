@@ -12,6 +12,7 @@ mod console_janitor;
 mod crash_handler;
 mod helpers;
 mod keep_current_channel;
+mod keep_current_channel_store;
 mod one_ping_per_dm;
 mod one_ping_per_dm_state;
 mod pending_typing_ack;
@@ -86,9 +87,9 @@ pub use relationship_notifier_diff::{
 #[allow(unused_imports)]
 pub use relationships_and_channel::{
     implicit_relationships_filter_and_sort, implicit_relationships_snapshot,
-    implicit_relationships_sort_by_affinity, keep_current_channel_on_select,
-    keep_current_channel_record, keep_current_channel_restore, ImplicitRelationshipEntry,
-    SavedChannelLocation, IMPLICIT_RELATIONSHIPS_SPEC, KEEP_CURRENT_CHANNEL_SPEC,
+    implicit_relationships_sort_by_affinity, keep_current_channel_record,
+    keep_current_channel_restore, ImplicitRelationshipEntry, SavedChannelLocation,
+    IMPLICIT_RELATIONSHIPS_SPEC, KEEP_CURRENT_CHANNEL_SPEC,
 };
 #[allow(unused_imports)]
 pub use silent_typing::{

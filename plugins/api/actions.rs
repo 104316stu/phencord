@@ -63,11 +63,16 @@ pub fn open_url(url: &str) -> bool {
     crate::actions::open_url(url)
 }
 
-/// Navigates Discord to a deep-link path (e.g. `/channels/<g>/<c>` or `/channels/@me/<dm>`),
-/// returning [`NavigateStatus`] so callers distinguish guard refusal from queue-full and unavailable.
+/// Navigates Discord to an allow-listed channel route (`/channels/@me/<known DM>` or
+/// `/channels/<known guild>/<known channel>`, with optional `discord://-` or
+/// `https://[ptb.|canary.]discord.com` prefix) and refuses every other route.
+///
+/// `known_route(None, dm_id)` must return `true` for a known DM, and
+/// `known_route(Some(guild_id), channel_id)` must return `true` for a known guild channel.
+/// Returns [`NavigateStatus`] so callers distinguish guard refusal from queue-full and unavailable.
 #[allow(dead_code)]
-pub fn navigate(path: &str, known_guild: impl Fn(u64) -> bool) -> NavigateStatus {
-    crate::actions::navigate(path, known_guild)
+pub fn navigate(path: &str, known_route: impl Fn(Option<u64>, u64) -> bool) -> NavigateStatus {
+    crate::actions::navigate(path, known_route)
 }
 
 /// Reads the channel ID of the currently visible chat pane and passes it to `cb` on the UI thread.

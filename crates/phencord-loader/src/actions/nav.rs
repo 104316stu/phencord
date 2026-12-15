@@ -1,4 +1,4 @@
-//! External URL opening (`App::open_url`, `https://` only) and guarded deep-link navigation.
+//! External URL opening (`App::open_url`, `https://` only) and allow-listed deep-link navigation.
 
 use crate::plugins::api::actions::NavigateStatus;
 
@@ -27,20 +27,33 @@ pub(crate) fn validate_open_url(url: &str) -> bool {
     !host.is_empty() && !host.starts_with('.') && !host.starts_with(':')
 }
 
-/// Validates and normalizes a deep-link path into a full `discord://-` or `https://discord.com`
-/// URL, refusing `/channels/<guild>/...` unless `known_guild(guild)` returns `true`.
-pub(crate) fn normalize_navigate_url(
-    path: &str,
-    known_guild: impl Fn(u64) -> bool,
-) -> Option<String> {
-    if path.is_empty() || path.len() > MAX_NAV_LEN {
+fn parse_nonzero_snowflake(seg: &str) -> Option<u64> {
+    if seg.is_empty() || seg.len() > 20 || !seg.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    if path.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+    seg.parse::<u64>().ok().filter(|&id| id != 0)
+}
+
+/// Validates and normalizes a deep-link path against the strict route allow-list (Finding 27):
+/// ONLY `/channels/@me/<known DM>` and `/channels/<known guild>/<known channel>` (with optional
+/// `discord://-` or `https://[ptb.|canary.]discord.com` prefix, no query/fragment/extra segments).
+/// Every other route (`/events/...`, `/guilds/...`, `/invite/...`, `/settings/...`, etc.) is
+/// refused and logged so Discord can never send lurker `PUT /guilds/<id>/members/@me?lurker=true`.
+pub(crate) fn normalize_navigate_url(
+    path: &str,
+    known_route: impl Fn(Option<u64>, u64) -> bool,
+) -> Option<String> {
+    if path.is_empty() || path.len() > MAX_NAV_LEN {
+        log::warn!("actions: navigate refused empty or oversized path");
+        return None;
+    }
+    if path.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'?' || b == b'#') {
+        log::warn!("actions: navigate refused disallowed characters ({path})");
         return None;
     }
     let (route, full) = if let Some(rest) = path.strip_prefix("discord://-") {
         if !rest.starts_with('/') {
+            log::warn!("actions: navigate refused malformed discord://- route ({path})");
             return None;
         }
         (rest, path.to_owned())
@@ -50,29 +63,46 @@ pub(crate) fn normalize_navigate_url(
         .or_else(|| path.strip_prefix("https://canary.discord.com"))
     {
         if !rest.starts_with('/') {
+            log::warn!("actions: navigate refused malformed https route ({path})");
             return None;
         }
         (rest, path.to_owned())
     } else if path.starts_with('/') {
         (path, format!("discord://-{path}"))
     } else {
+        log::warn!("actions: navigate refused disallowed prefix ({path})");
         return None;
     };
 
-    if let Some(after_channels) = route.strip_prefix("/channels/") {
-        let seg = after_channels
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or("");
-        match seg {
-            "@me" | "@favorites" => {}
-            other => {
-                let guild_id: u64 = other.parse().ok()?;
-                if guild_id == 0 || !known_guild(guild_id) {
-                    log::warn!("actions: navigate refused unknown guild {guild_id} ({path})");
-                    return None;
-                }
-            }
+    let Some(after_channels) = route.strip_prefix("/channels/") else {
+        log::warn!("actions: navigate refused non-allow-listed route ({path})");
+        return None;
+    };
+    let mut parts = after_channels.split('/');
+    let (Some(scope), Some(chan_seg), None) = (parts.next(), parts.next(), parts.next()) else {
+        log::warn!("actions: navigate refused route shape ({path})");
+        return None;
+    };
+    let Some(channel_id) = parse_nonzero_snowflake(chan_seg) else {
+        log::warn!("actions: navigate refused invalid channel id ({path})");
+        return None;
+    };
+
+    if scope == "@me" {
+        if !known_route(None, channel_id) {
+            log::warn!("actions: navigate refused unknown DM {channel_id} ({path})");
+            return None;
+        }
+    } else {
+        let Some(guild_id) = parse_nonzero_snowflake(scope) else {
+            log::warn!("actions: navigate refused non-allow-listed scope ({path})");
+            return None;
+        };
+        if !known_route(Some(guild_id), channel_id) {
+            log::warn!(
+                "actions: navigate refused unknown guild/channel {guild_id}/{channel_id} ({path})"
+            );
+            return None;
         }
     }
 
@@ -115,10 +145,13 @@ pub(crate) fn open_url(url: &str) -> bool {
     }))
 }
 
-/// Navigates Discord to `path` via `handle_deep_link`, reporting queue-full separately from
-/// guard-refused and missing-address / disabled-platform unavailability.
-pub(crate) fn navigate(path: &str, known_guild: impl Fn(u64) -> bool) -> NavigateStatus {
-    let Some(full_url) = normalize_navigate_url(path, known_guild) else {
+/// Navigates Discord to an allow-listed channel route via `handle_deep_link`, reporting
+/// queue-full separately from guard refusal and unavailability.
+pub(crate) fn navigate(
+    path: &str,
+    known_route: impl Fn(Option<u64>, u64) -> bool,
+) -> NavigateStatus {
+    let Some(full_url) = normalize_navigate_url(path, known_route) else {
         return NavigateStatus::Refused;
     };
     let Some(addrs) = app::addrs_if_ready() else {

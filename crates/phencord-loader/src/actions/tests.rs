@@ -3,9 +3,8 @@
 //! and view-notify coalescing.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::thread;
 use std::time::Duration;
 
 use crate::plugins::api::actions::{NavigateStatus, ToastKind};
@@ -215,6 +214,14 @@ impl Drop for EnvGuard {
     }
 }
 
+pub(crate) fn pending_jobs_for_tests() -> usize {
+    jobs::pending_len()
+}
+
+pub(super) fn set_post_result(val: bool) {
+    HOOKS.lock().unwrap_or_else(PoisonError::into_inner).post_result = val;
+}
+
 pub(super) fn post_count() -> usize {
     HOOKS.lock().unwrap_or_else(PoisonError::into_inner).post_count
 }
@@ -309,7 +316,10 @@ fn missing_addresses_make_every_action_a_safe_noop() {
     assert!(!super::confirm("x", move |_| c1.store(true, Ordering::SeqCst)));
     assert!(!super::copy_text("x"));
     assert!(!super::open_url("https://example.com"));
-    assert_eq!(super::navigate("/channels/@me", |_| true), NavigateStatus::Unavailable);
+    assert_eq!(
+        super::navigate("/channels/@me/170000000000000001", |_, _| true),
+        NavigateStatus::Unavailable
+    );
     assert!(!super::visible_channel(move |_| c2.store(true, Ordering::SeqCst)));
     assert!(!super::composer_insert("x", true));
     assert!(!super::composer_replace("x"));
@@ -328,7 +338,10 @@ fn missing_addresses_make_every_action_a_safe_noop() {
     partial.app_finish_update = None;
     app::set_addrs_for_tests(Some(partial));
     assert!(!super::open_url("https://example.com"));
-    assert_eq!(super::navigate("/channels/@me", |_| true), NavigateStatus::Unavailable);
+    assert_eq!(
+        super::navigate("/channels/@me/170000000000000001", |_, _| true),
+        NavigateStatus::Unavailable
+    );
     assert!(!super::toast("x", ToastKind::Error));
     assert!(!super::copy_text("x"));
     assert!(!super::notify_view(0x0002_0000_0001));
@@ -387,100 +400,82 @@ fn open_url_rejects_non_https_and_malformed_urls() {
 }
 
 #[test]
-fn navigate_refuses_unknown_guilds_and_normalizes_paths() {
+fn navigate_enforces_strict_route_allow_list_and_refuses_lurker_routes() {
     let _lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _env = EnvGuard::new(Some(full_fake_addrs()), 0x20_0000);
-    let known = |g: u64| g == 120000000000000001;
+    let known = |g: Option<u64>, c: u64| {
+        (g == Some(120000000000000001) && c == 130000000000000003)
+            || (g.is_none() && c == 170000000000000001)
+    };
 
-    // Unknown guilds must be refused across every prefix form so Discord never sends lurker PUT.
+    // Every non-allow-listed route, unknown guild/channel, unknown DM, query/fragment, or extra
+    // segment must be refused so Discord never triggers lurker PUT or no-access modals (Finding 27).
     for bad in [
+        "/events/999999999999999999/123456789012345678",
+        "discord://-/events/999999999999999999/123456789012345678",
+        "https://discord.com/events/999999999999999999/123456789012345678",
+        "/guilds/999999999999999999/notification-settings",
+        "/invite/somecode",
+        "/oauth2/authorize",
+        "/settings/voice",
+        "/users/110000000000000001",
+        "/channels/@me",
+        "/channels/@me/999999999999999999",
+        "/channels/@favorites",
+        "/channels/@favorites/130000000000000003",
         "/channels/999999999999999999/130000000000000003",
-        "discord://-/channels/999999999999999999/130000000000000003",
-        "https://discord.com/channels/999999999999999999/130000000000000003",
+        "/channels/120000000000000001/999999999999999999",
+        "/channels/120000000000000001/130000000000000003/140000000000000001",
+        "/channels/120000000000000001/130000000000000003?x=1",
+        "/channels/120000000000000001/130000000000000003#frag",
         "/channels/0/130000000000000003",
+        "/channels/120000000000000001/0",
+        "/channels/+120000000000000001/130000000000000003",
         "/channels/not-a-number/130000000000000003",
         "channels/120000000000000001/130000000000000003",
         "http://discord.com/channels/120000000000000001/130000000000000003",
-        "/channels/@me\nfoo",
+        "/channels/@me/170000000000000001\nfoo",
     ] {
-        assert_eq!(super::navigate(bad, known), NavigateStatus::Refused, "should refuse {bad:?}");
+        assert_eq!(
+            super::navigate(bad, known),
+            NavigateStatus::Refused,
+            "should refuse {bad:?}"
+        );
     }
     assert_eq!(jobs::pending_len(), 0);
 
-    // Known guild + DM + settings paths succeed and prepend `discord://-` when relative.
+    // Only known guild/channel and known DM routes pass and prepend `discord://-` when relative.
     assert_eq!(
         super::navigate("/channels/120000000000000001/130000000000000003", known),
         NavigateStatus::Queued
     );
     assert_eq!(
-        super::navigate("/channels/@me/170000000000000001", |_| false),
+        super::navigate("/channels/@me/170000000000000001", known),
         NavigateStatus::Queued
     );
     assert_eq!(
-        super::navigate("/settings/voice", |_| false),
+        super::navigate(
+            "https://discord.com/channels/120000000000000001/130000000000000003",
+            known
+        ),
         NavigateStatus::Queued
     );
     jobs::on_ui_thread();
     assert_eq!(
         recorded_calls(),
         vec![
-            ("navigate".to_owned(), "discord://-/channels/120000000000000001/130000000000000003".to_owned()),
-            ("navigate".to_owned(), "discord://-/channels/@me/170000000000000001".to_owned()),
-            ("navigate".to_owned(), "discord://-/settings/voice".to_owned()),
+            (
+                "navigate".to_owned(),
+                "discord://-/channels/120000000000000001/130000000000000003".to_owned()
+            ),
+            (
+                "navigate".to_owned(),
+                "discord://-/channels/@me/170000000000000001".to_owned()
+            ),
+            (
+                "navigate".to_owned(),
+                "https://discord.com/channels/120000000000000001/130000000000000003".to_owned()
+            ),
         ]
     );
-}
-
-#[test]
-fn reposted_and_batched_jobs_are_never_lost_across_window_and_app_startup() {
-    let _lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let _env = EnvGuard::new(Some(full_fake_addrs()), 0);
-
-    // 1. Enqueue while window post fails (`HWND` not yet attached) and `APP_PTR == 0`.
-    HOOKS.lock().unwrap().post_result = false;
-    super::copy_text("early-job");
-    assert_eq!(jobs::pending_len(), 1);
-    assert_eq!(post_count(), 0);
-
-    // Window attaches -> `on_host_window_changed` retries wakeup; `APP_PTR` is still 0 so job stays queued.
-    HOOKS.lock().unwrap().post_result = true;
-    jobs::on_host_window_changed();
-    assert_eq!(post_count(), 1);
-    jobs::on_ui_thread();
-    assert_eq!(jobs::pending_len(), 1, "must wait for APP_PTR without dropping");
-
-    // `record_app_ptr` records `&App` -> kicks queued job automatically.
-    super::record_app_ptr(0x20_0000 as *const std::ffi::c_void);
-    assert_eq!(post_count(), 2);
-    jobs::on_ui_thread();
-    assert_eq!(jobs::pending_len(), 0);
-    assert_eq!(recorded_calls(), vec![("copy_text".to_owned(), "early-job".to_owned())]);
-
-    // 2. Burst of 150 jobs (> MAX_JOBS_PER_TICK=64) across multiple threads -> zero dropped.
-    let done = Arc::new(AtomicUsize::new(0));
-    let mut handles = Vec::new();
-    for _ in 0..5 {
-        let d = done.clone();
-        handles.push(thread::spawn(move || {
-            for _ in 0..30 {
-                let d2 = d.clone();
-                assert!(jobs::enqueue(Box::new(move || {
-                    d2.fetch_add(1, Ordering::SeqCst);
-                })));
-            }
-        }));
-    }
-    for h in handles {
-        h.join().unwrap();
-    }
-    assert_eq!(jobs::pending_len(), 150);
-
-    let mut ticks = 0;
-    while jobs::pending_len() > 0 && ticks < 10 {
-        jobs::on_ui_thread();
-        ticks += 1;
-    }
-    assert_eq!(done.load(Ordering::SeqCst), 150);
-    assert_eq!(jobs::pending_len(), 0);
-    assert!(ticks >= 3, "expected chunked drain across >=3 ticks, got {ticks}");
 }

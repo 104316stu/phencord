@@ -1,7 +1,7 @@
 //! Tests for lost-wakeup recovery, busy-borrow back-off, per-frame watchdog, and (in later
 //! commits) real GPUI update-wrapper / ABI / heap layouts.
 
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
@@ -11,8 +11,8 @@ use super::app;
 use super::jobs;
 use super::notice;
 use super::tests::{
-    backoff_post_count, last_backoff_delay, post_count, recorded_calls, set_borrow_flag, EnvGuard,
-    ACTIONS_TEST_LOCK,
+    backoff_post_count, last_backoff_delay, post_count, recorded_calls, set_borrow_flag,
+    set_post_result, EnvGuard, ACTIONS_TEST_LOCK,
 };
 
 #[test]
@@ -200,4 +200,59 @@ fn notify_view_coalesces_duplicates_and_ignores_zero() {
             ("notify_view".to_owned(), "3:156".to_owned()),
         ]
     );
+}
+
+#[test]
+fn reposted_and_batched_jobs_are_never_lost_across_window_and_app_startup() {
+    let _lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _env = EnvGuard::full();
+    app::set_app_ptr_for_tests(0);
+
+    // 1. Enqueue while window post fails (`HWND` not yet attached) and `APP_PTR == 0`.
+    set_post_result(false);
+    assert!(super::copy_text("early-job"));
+    assert_eq!(jobs::pending_len(), 1);
+    assert_eq!(post_count(), 0);
+
+    // Window attaches -> `on_host_window_changed` retries wakeup; `APP_PTR` is still 0 so job stays queued.
+    set_post_result(true);
+    jobs::on_host_window_changed();
+    assert_eq!(post_count(), 1);
+    jobs::on_ui_thread();
+    assert_eq!(jobs::pending_len(), 1, "must wait for APP_PTR without dropping");
+
+    // `record_app_ptr` records `&App` -> kicks queued job automatically.
+    super::record_app_ptr(0x20_0000 as *const std::ffi::c_void);
+    assert_eq!(post_count(), 2);
+    jobs::on_ui_thread();
+    assert_eq!(jobs::pending_len(), 0);
+    assert_eq!(recorded_calls(), vec![("copy_text".to_owned(), "early-job".to_owned())]);
+
+    // 2. Burst of 150 jobs (> MAX_JOBS_PER_TICK=64) across multiple threads -> zero dropped.
+    let done = Arc::new(AtomicUsize::new(0));
+    let mut handles = Vec::new();
+    for _ in 0..5 {
+        let d = done.clone();
+        handles.push(thread::spawn(move || {
+            for _ in 0..30 {
+                let d2 = d.clone();
+                assert!(jobs::enqueue(Box::new(move || {
+                    d2.fetch_add(1, Ordering::SeqCst);
+                })));
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    assert_eq!(jobs::pending_len(), 150);
+
+    let mut ticks = 0;
+    while jobs::pending_len() > 0 && ticks < 10 {
+        jobs::on_ui_thread();
+        ticks += 1;
+    }
+    assert_eq!(done.load(Ordering::SeqCst), 150);
+    assert_eq!(jobs::pending_len(), 0);
+    assert!(ticks >= 3, "expected chunked drain across >=3 ticks, got {ticks}");
 }

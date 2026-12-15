@@ -216,6 +216,6 @@ impl NativePlugin for ImplicitRelationshipsPlugin {
 
 pub(super) use super::keep_current_channel::KeepCurrentChannelPlugin;
 pub use super::keep_current_channel::{
-    keep_current_channel_on_select, keep_current_channel_record, keep_current_channel_restore,
-    SavedChannelLocation, KEEP_CURRENT_CHANNEL_SPEC,
+    keep_current_channel_record, keep_current_channel_restore, SavedChannelLocation,
+    KEEP_CURRENT_CHANNEL_SPEC,
 };
