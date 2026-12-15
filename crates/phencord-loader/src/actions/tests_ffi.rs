@@ -439,3 +439,23 @@ fn probe_confirm_trampoline_polarity_and_drop_cleanup() {
     assert_eq!(*ans_ok.lock().unwrap(), Some(true));
     assert_eq!(*ans_cancel.lock().unwrap(), Some(false));
 }
+
+#[test]
+fn confirm_cleans_up_slot_when_update_wrapper_does_not_run() {
+    let _lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _env = EnvGuard::full();
+
+    // 1. Actions become uninitialized before the queued job runs -> slot must not leak.
+    assert!(super::confirm("uninit?", |_| {}));
+    assert_eq!(notice::pending_confirm_slots(), 1);
+    app::set_addrs_for_tests(None);
+    jobs::on_ui_thread();
+    assert_eq!(notice::pending_confirm_slots(), 0);
+
+    // 2. Job runs off the recorded UI thread -> `with_app_update` returns None -> slot removed.
+    app::set_addrs_for_tests(Some(super::tests::full_fake_addrs()));
+    assert!(super::confirm("wrong thread?", |_| {}));
+    assert_eq!(notice::pending_confirm_slots(), 1);
+    std::thread::spawn(jobs::on_ui_thread).join().unwrap();
+    assert_eq!(notice::pending_confirm_slots(), 0);
+}

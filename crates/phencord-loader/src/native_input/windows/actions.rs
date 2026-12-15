@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::{
-    find_ui_thread_hwnd, ui_tap, DefSubclassProc, IsWindow, PostMessageW, RemoveWindowSubclass,
-    SetWindowSubclass, ATTACHED_HWND, WM_NCDESTROY,
+    ui_tap, DefSubclassProc, IsWindow, PostMessageW, RemoveWindowSubclass, SetWindowSubclass,
+    ATTACHED_HWND, WM_NCDESTROY,
 };
 
 pub(super) const WM_PHENCORD_ACTIONS: u32 = 0x8000 + 0x041A; // WM_APP + 0x41A
@@ -83,14 +83,10 @@ pub fn ensure_attached_on_ui_thread() {
         }
         let _ = ACTIONS_HWND.compare_exchange(cur, 0, Ordering::AcqRel, Ordering::Acquire);
     }
-    // SAFETY: Invoked on Discord's UI thread; validates `HWND` before attaching our subclass.
+    // SAFETY: Invoked on Discord's UI thread; `ui_tap::target_hwnd()` validates the `HWND`
+    // against the watched main-window set before returning it.
     unsafe {
-        let preferred = ui_tap::main_hwnd();
-        let hwnd = if preferred != 0 && IsWindow(preferred as *mut c_void) != 0 {
-            preferred as *mut c_void
-        } else {
-            find_ui_thread_hwnd()
-        };
+        let hwnd = ui_tap::target_hwnd();
         if hwnd.is_null() {
             return;
         }

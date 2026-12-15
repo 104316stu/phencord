@@ -193,7 +193,7 @@ pub(crate) fn confirm(text: &str, on_answer: impl FnOnce(bool) + Send + 'static)
 
     let owned = text.to_owned();
     let queued = jobs::enqueue(Box::new(move || {
-        app::with_app_update(|app_ptr, a| {
+        let ran = app::with_app_update(|app_ptr, a| {
             #[cfg(test)]
             if super::tests::record_action_call("confirm", &format!("{slot_id}:{owned}")) {
                 return;
@@ -235,6 +235,9 @@ pub(crate) fn confirm(text: &str, on_answer: impl FnOnce(bool) + Send + 'static)
                 );
             }
         });
+        if ran.is_none() {
+            remove_confirm_slot(slot_id);
+        }
     }));
     if !queued {
         remove_confirm_slot(slot_id);
