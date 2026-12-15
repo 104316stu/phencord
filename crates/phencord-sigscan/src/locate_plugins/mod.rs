@@ -16,6 +16,8 @@ mod composer_hooks;
 mod message_gates;
 #[cfg(test)]
 mod tests_message_gates;
+#[cfg(test)]
+mod tests_message_gates_extra;
 mod upload_slots;
 mod presence;
 #[cfg(test)]

@@ -7,7 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::func_decode::{
-    decode_func_at, find_callers, func_calls, is_stack_reg, through_outlined, Step, StepOp,
+    decode_func, decode_func_at, find_callers, func_calls, is_stack_reg, through_outlined, Step,
+    StepOp,
 };
 use crate::image::BinaryImage;
 
@@ -62,11 +63,11 @@ fn decode_upload_builder(img: &BinaryImage<'_>, fn_va: u64) -> Option<UploadSlot
         let Some(bytes) = img.read_va(target, 24) else {
             continue;
         };
-        if id_idx.is_none() && matches_key_at(&steps[idx..], bytes, b"id") {
+        if id_idx.is_none() && matches_key_at(img, &steps[idx..], bytes, b"id") {
             id_idx = Some(idx);
         } else if id_idx.is_some()
             && filename_idx.is_none()
-            && matches_key_at(&steps[idx..], bytes, b"filename")
+            && matches_key_at(img, &steps[idx..], bytes, b"filename")
         {
             filename_idx = Some(idx);
             break;
@@ -77,7 +78,10 @@ fn decode_upload_builder(img: &BinaryImage<'_>, fn_va: u64) -> Option<UploadSlot
     let id_calls: Vec<u64> = steps[id_i..fn_i]
         .iter()
         .filter_map(|s| match s.op {
-            StepOp::Call { target } => Some(through_outlined(img, target)),
+            StepOp::Call { target } => {
+                let resolved = through_outlined(img, target);
+                (!is_outlined_leaf_ret(img, resolved)).then_some(resolved)
+            }
             _ => None,
         })
         .collect();
@@ -94,7 +98,11 @@ fn decode_upload_builder(img: &BinaryImage<'_>, fn_va: u64) -> Option<UploadSlot
     for s in &steps[fn_i + 1..] {
         match s.op {
             StepOp::Call { target } => {
-                fn_calls_after.push(through_outlined(img, target));
+                let resolved = through_outlined(img, target);
+                if is_outlined_leaf_ret(img, resolved) {
+                    continue;
+                }
+                fn_calls_after.push(resolved);
                 if fn_calls_after.len() >= 4 {
                     break;
                 }
@@ -129,37 +137,106 @@ fn decode_upload_builder(img: &BinaryImage<'_>, fn_va: u64) -> Option<UploadSlot
     })
 }
 
-/// Checks that `bytes` begins with `key` and either has a matching length immediate before the
-/// following call or is standalone/merged with the adjacent upload-slot key literal.
-fn matches_key_at(tail: &[Step], bytes: &[u8], key: &[u8]) -> bool {
+/// Returns `true` if `fn_va` is a tiny compiler-outlined leaf helper (`size <= 32`, zero
+/// `Call`/`Jump`/`CondBranch` instructions, terminating in `Ret`).
+fn is_outlined_leaf_ret(img: &BinaryImage<'_>, fn_va: u64) -> bool {
+    let Some(range) = img.find_function(fn_va) else {
+        return false;
+    };
+    let effective_start = fn_va.max(range.start);
+    let size = range.end.saturating_sub(effective_start);
+    if size == 0 || size > 32 {
+        return false;
+    }
+    let steps = decode_func(img, effective_start, range.end);
+    let mut saw_ret = false;
+    for s in &steps {
+        match s.op {
+            StepOp::Call { .. } | StepOp::Jump { .. } | StepOp::CondBranch => return false,
+            StepOp::Ret => {
+                saw_ret = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    saw_ret
+}
+
+/// Inspects up to 4 chained tiny tail-jump thunks starting at `target` for `MovImm { value: want_len }`,
+/// handling LLVM ARM64 outlined `mov w1, #len; b real_fn` stubs reached via branch islands.
+fn outlined_thunk_has_len_imm(img: &BinaryImage<'_>, mut target: u64, want_len: u64) -> bool {
+    for _ in 0..4 {
+        let Some(range) = img.find_function(target) else {
+            break;
+        };
+        let effective_start = target.max(range.start);
+        let size = range.end.saturating_sub(effective_start);
+        if size == 0 || size > 32 {
+            break;
+        }
+        let steps = decode_func(img, effective_start, range.end);
+        let mut next_tail = None;
+        for (i, s) in steps.iter().enumerate() {
+            if i > 6 {
+                break;
+            }
+            match s.op {
+                StepOp::MovImm { value, .. } if value == want_len => return true,
+                StepOp::Jump { target: dst } => {
+                    next_tail = Some(dst);
+                    break;
+                }
+                StepOp::Call { .. } | StepOp::Ret | StepOp::CondBranch => return false,
+                _ => {}
+            }
+        }
+        match next_tail {
+            Some(dst) if dst != target => target = dst,
+            _ => break,
+        }
+    }
+    false
+}
+
+fn is_key_boundary(rest: &[u8], merged_next: &[u8]) -> bool {
+    rest.is_empty()
+        || rest[0] == 0
+        || rest.starts_with(merged_next)
+        || (!rest[0].is_ascii_alphanumeric() && rest[0] != b'_')
+}
+
+/// Checks that `bytes` begins with `key` and either has a matching length immediate (inline or
+/// inside an outlined tail-jump thunk before the following call) or ends at a key boundary.
+fn matches_key_at(img: &BinaryImage<'_>, tail: &[Step], bytes: &[u8], key: &[u8]) -> bool {
     if !bytes.starts_with(key) {
         return false;
     }
     let want_len = key.len() as u64;
-    let has_len_imm = tail
-        .iter()
-        .skip(1)
-        .take(6)
-        .take_while(|s| !matches!(s.op, StepOp::Call { .. }))
-        .any(|s| matches!(s.op, StepOp::MovImm { value, .. } if value == want_len));
-    if has_len_imm {
+    let mut next_call = None;
+    for s in tail.iter().skip(1).take(6) {
+        match s.op {
+            StepOp::MovImm { value, .. } if value == want_len => return true,
+            StepOp::Call { target } => {
+                next_call = Some(target);
+                break;
+            }
+            _ => {}
+        }
+    }
+    if next_call.is_some_and(|t| outlined_thunk_has_len_imm(img, t, want_len)) {
         return true;
     }
     let rest = &bytes[key.len()..];
     match key {
-        b"id" => rest.is_empty() || rest[0] == 0 || rest.starts_with(b"filename"),
-        b"filename" => rest.is_empty() || rest[0] == 0 || rest.starts_with(b"file_size"),
+        b"id" => is_key_boundary(rest, b"filename"),
+        b"filename" => is_key_boundary(rest, b"file_size"),
         _ => true,
     }
 }
 
-fn is_filename_key_literal(bytes: &[u8]) -> bool {
-    let key = b"filename";
-    if !bytes.starts_with(key) {
-        return false;
-    }
-    let rest = &bytes[key.len()..];
-    rest.is_empty() || rest[0] == 0 || rest.starts_with(b"file_size")
+fn is_filename_key_literal(img: &BinaryImage<'_>, tail: &[Step], bytes: &[u8]) -> bool {
+    matches_key_at(img, tail, bytes, b"filename")
 }
 
 fn locate_upload_slot_alt(
@@ -200,7 +277,7 @@ fn locate_upload_slot_alt(
             let mut has_drop = false;
             let mut has_fn_off = false;
             let mut has_fn_key = false;
-            for s in &steps {
+            for (idx, s) in steps.iter().enumerate() {
                 match s.op {
                     StepOp::Call { target } => {
                         let resolved = through_outlined(img, target);
@@ -210,7 +287,7 @@ fn locate_upload_slot_alt(
                     }
                     StepOp::Addr { target, .. } => {
                         if let Some(b) = img.read_va(target, 24) {
-                            if is_filename_key_literal(b) {
+                            if is_filename_key_literal(img, &steps[idx..], b) {
                                 has_fn_key = true;
                             }
                         }

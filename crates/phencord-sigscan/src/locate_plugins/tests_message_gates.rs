@@ -12,12 +12,14 @@ const RODATA_VA: u64 = 0x20_0000;
 const DATA_VA: u64 = 0x30_0000;
 
 #[derive(Clone, Copy)]
-enum Op {
+pub(super) enum Op {
     Call(&'static str),
     Jump(&'static str),
     Text(&'static str),
+    /// Raw rodata bytes placed verbatim (without a trailing NUL byte).
+    RawBytes(&'static [u8]),
     Vtable(&'static str),
-    /// Loads a small immediate length into an argument register (`r8` on x64, `x2` on arm64).
+    /// Loads a small immediate length into an argument register (`r8` on x64, `x1` on arm64).
     LenImm(u8),
     /// Computes `&base + off` into a non-stack register (`rsi`/`x19`).
     FieldAddr(u16),
@@ -26,19 +28,19 @@ enum Op {
     Pad(usize),
 }
 
-struct VtableDef {
-    name: &'static str,
-    size: u64,
-    align: u64,
-    drop_fn: &'static str,
-    call_once: &'static str,
-    call_mut: &'static str,
-    call_fn: &'static str,
+pub(super) struct VtableDef {
+    pub(super) name: &'static str,
+    pub(super) size: u64,
+    pub(super) align: u64,
+    pub(super) drop_fn: &'static str,
+    pub(super) call_once: &'static str,
+    pub(super) call_mut: &'static str,
+    pub(super) call_fn: &'static str,
 }
 
-type Program = Vec<(&'static str, Vec<Op>)>;
+pub(super) type Program = Vec<(&'static str, Vec<Op>)>;
 
-fn archs() -> Vec<Arch> {
+pub(super) fn archs() -> Vec<Arch> {
     if cfg!(any(target_arch = "x86_64", feature = "all-targets")) {
         vec![Arch::Arm64, Arch::X64]
     } else {
@@ -56,14 +58,14 @@ fn encode(arch: Arch, op: Op, pc: u64, target: u64) -> Vec<u8> {
         (Arch::Arm64, Op::Jump(_)) => {
             words(&[0x1400_0000 | (((target as i64 - pc as i64) >> 2) as u32 & 0x03ff_ffff)])
         }
-        (Arch::Arm64, Op::Text(_) | Op::Vtable(_)) => {
+        (Arch::Arm64, Op::Text(_) | Op::RawBytes(_) | Op::Vtable(_)) => {
             let pages = ((target >> 12) as i64 - (pc >> 12) as i64) as u32;
             words(&[
                 0x9000_0000 | ((pages & 3) << 29) | (((pages >> 2) & 0x7_ffff) << 5),
                 0x9100_0000 | (((target & 0xfff) as u32) << 10),
             ])
         }
-        (Arch::Arm64, Op::LenImm(n)) => words(&[0x5280_0002 | ((n as u32) << 5)]), // mov w2, #n
+        (Arch::Arm64, Op::LenImm(n)) => words(&[0x5280_0001 | ((n as u32) << 5)]), // mov w1, #n
         (Arch::Arm64, Op::FieldAddr(off)) => {
             // add x1, x19, #off
             words(&[0x9100_0261 | (((off as u32) & 0xfff) << 10)])
@@ -75,7 +77,9 @@ fn encode(arch: Arch, op: Op, pc: u64, target: u64) -> Vec<u8> {
         (Arch::Arm64, Op::Pad(n)) => words(&vec![0xd503_201f; n / 4]),
         (Arch::X64, Op::Call(_)) => [&[0xe8][..], &rel32(5)].concat(),
         (Arch::X64, Op::Jump(_)) => [&[0xe9][..], &rel32(5)].concat(),
-        (Arch::X64, Op::Text(_) | Op::Vtable(_)) => [&[0x48, 0x8d, 0x15][..], &rel32(7)].concat(),
+        (Arch::X64, Op::Text(_) | Op::RawBytes(_) | Op::Vtable(_)) => {
+            [&[0x48, 0x8d, 0x15][..], &rel32(7)].concat()
+        }
         (Arch::X64, Op::LenImm(n)) => vec![0x6a, n, 0x41, 0x58], // push imm8; pop r8
         (Arch::X64, Op::FieldAddr(off)) => {
             // leaq disp32(%rsi), %rdx
@@ -96,7 +100,7 @@ fn ret(arch: Arch) -> &'static [u8] {
     }
 }
 
-fn scan_fixture(
+pub(super) fn scan_fixture(
     arch: Arch,
     program: &Program,
     vtables: &[VtableDef],
@@ -121,16 +125,25 @@ fn scan_fixture(
     };
 
     let mut rodata = Vec::new();
-    let mut texts: Vec<(&'static str, u64)> = Vec::new();
+    let mut texts: Vec<(&'static [u8], u64)> = Vec::new();
     for (_, ops) in program {
         for op in ops {
-            if let Op::Text(s) = *op {
-                if !texts.iter().any(|(k, _)| *k == s) {
-                    let tva = RODATA_VA + rodata.len() as u64;
-                    rodata.extend_from_slice(s.as_bytes());
-                    rodata.push(0);
-                    texts.push((s, tva));
+            match *op {
+                Op::Text(s) => {
+                    let b = s.as_bytes();
+                    if !texts.iter().any(|(k, _)| *k == b) {
+                        let tva = RODATA_VA + rodata.len() as u64;
+                        rodata.extend_from_slice(b);
+                        rodata.push(0);
+                        texts.push((b, tva));
+                    }
                 }
+                Op::RawBytes(b) if !texts.iter().any(|(k, _)| *k == b) => {
+                    let tva = RODATA_VA + rodata.len() as u64;
+                    rodata.extend_from_slice(b);
+                    texts.push((b, tva));
+                }
+                _ => {}
             }
         }
     }
@@ -158,7 +171,8 @@ fn scan_fixture(
         for op in ops {
             let target = match *op {
                 Op::Call(n) | Op::Jump(n) => fn_va(n),
-                Op::Text(s) => texts.iter().find(|(k, _)| *k == s).unwrap().1,
+                Op::Text(s) => texts.iter().find(|(k, _)| *k == s.as_bytes()).unwrap().1,
+                Op::RawBytes(b) => texts.iter().find(|(k, _)| *k == b).unwrap().1,
                 Op::Vtable(n) => vt_vas.iter().find(|(k, _)| *k == n).unwrap().1,
                 Op::LenImm(_) | Op::FieldAddr(_) | Op::StackAddr(_) | Op::Pad(_) => pc,
             };
@@ -221,18 +235,18 @@ fn scan_fixture(
     (sigs, lookup)
 }
 
-fn full_program(pad: usize) -> (Program, Vec<VtableDef>) {
+pub(super) fn full_program(pad: usize) -> (Program, Vec<VtableDef>) {
     let program: Program = vec![
-        ("alloc_fn", vec![Op::Pad(16)]),
-        ("app_defer", vec![Op::Pad(32)]),
-        ("drop_stub", vec![Op::Pad(16)]),
-        ("parse_json_value", vec![Op::Pad(32)]),
-        ("str_from", vec![Op::Pad(16)]),
-        ("val_from_str", vec![Op::Pad(16)]),
-        ("map_insert", vec![Op::Pad(16)]),
-        ("drop_opt_val", vec![Op::Pad(16)]),
-        ("str_clone", vec![Op::Pad(16)]),
-        ("val_from_id_alt", vec![Op::Pad(16)]),
+        ("alloc_fn", vec![Op::Pad(48)]),
+        ("app_defer", vec![Op::Pad(48)]),
+        ("drop_stub", vec![Op::Pad(48)]),
+        ("parse_json_value", vec![Op::Pad(48)]),
+        ("str_from", vec![Op::Pad(48)]),
+        ("val_from_str", vec![Op::Pad(48)]),
+        ("map_insert", vec![Op::Pad(48)]),
+        ("drop_opt_val", vec![Op::Pad(48)]),
+        ("str_clone", vec![Op::Pad(48)]),
+        ("val_from_id_alt", vec![Op::Pad(48)]),
         (
             "defer_confirm",
             vec![Op::Pad(24), Op::Call("alloc_fn"), Op::Jump("app_defer")],
@@ -465,26 +479,5 @@ fn rejects_ambiguous_or_mismatched_decoys() {
         assert!(!sigs.has_jump_gate());
         assert_eq!(sigs.upload_slot_req_rva, None, "{arch:?}");
         assert!(!sigs.has_upload_slot_rename());
-    }
-}
-
-#[test]
-fn forum_post_fallback_works_without_attachment_pointer_anchor() {
-    for arch in archs() {
-        let (mut program, vtables) = full_program(0);
-        program.retain(|(n, _)| *n != "forum_post_caller");
-        let (sigs, at) = scan_fixture(
-            arch,
-            &program,
-            &vtables,
-            Some("parse_json_value"),
-            Some("create_msg_to_val"),
-            None,
-        );
-        assert_eq!(
-            sigs.forum_post_to_value_rva,
-            at("forum_post_to_val"),
-            "{arch:?}"
-        );
     }
 }
