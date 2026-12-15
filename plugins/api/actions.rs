@@ -4,8 +4,8 @@
 //! Discord's UI thread and runs inside a GPUI `App` update once `[App - 8] == 0`. Callbacks run on
 //! Discord's UI thread outside any Discord callback. Jobs and callbacks are tagged with the active
 //! plugin id and dropped automatically when that plugin is disabled. Missing scanner addresses,
-//! failed runtime sanity checks, or disabled platforms (Linux, and macOS by default) turn every
-//! action into a logged no-op.
+//! failed runtime sanity checks, or unsupported platforms (Linux, Intel Mac, Windows arm64) turn
+//! every action into a logged no-op.
 
 /// Visual style of Discord's bottom toast notification.
 #[allow(dead_code)]

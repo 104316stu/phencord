@@ -261,11 +261,11 @@ fn reposted_and_batched_jobs_are_never_lost_across_window_and_app_startup() {
 }
 
 #[test]
-fn probe_unsupported_platform_and_macos_default_off_return_false() {
+fn probe_unsupported_platform_and_macos_arch_gate() {
     let _lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _env = EnvGuard::full();
 
-    // Forced unsupported platform (simulating Linux or disabled macOS).
+    // Forced unsupported platform (simulating Linux, Intel Mac, or Windows arm64).
     set_forced_platform(Some(false));
     assert!(!jobs::enqueue(Box::new(|| panic!("must never run"))));
     assert!(!super::toast("x", ToastKind::Plain));
@@ -276,11 +276,16 @@ fn probe_unsupported_platform_and_macos_default_off_return_false() {
     );
     assert_eq!(jobs::pending_len(), 0);
 
-    // On macOS, default off-switch (`ACTIONS_ENABLED_ON_MACOS == false`) disables actions when no
-    // test hook overrides platform support.
-    #[cfg(target_os = "macos")]
+    // On macOS arm64, `ACTIONS_ENABLED_ON_MACOS == true` enables actions; Intel Mac stays off.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        const { assert!(!addrs::ACTIONS_ENABLED_ON_MACOS) };
+        const { assert!(addrs::ACTIONS_ENABLED_ON_MACOS) };
+        reset_hooks_to_real();
+        assert!(app::platform_actions_enabled());
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        const { assert!(addrs::ACTIONS_ENABLED_ON_MACOS) };
         reset_hooks_to_real();
         assert!(!app::platform_actions_enabled());
     }
