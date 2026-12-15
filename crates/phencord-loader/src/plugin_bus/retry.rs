@@ -6,7 +6,7 @@
 //! coalesced worker retries on [`RETRY_DELAYS_MS`]; if the conflict persists after the final
 //! attempt, subsystem health transitions to `Failed`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -58,25 +58,56 @@ static WORKER: LazyLock<(Mutex<WorkerState>, Condvar)> = LazyLock::new(|| {
     )
 });
 
-static CAPS_RETRY_NEEDED: AtomicBool = AtomicBool::new(false);
-static TELEMETRY_RETRY_NEEDED: AtomicBool = AtomicBool::new(false);
+static NEXT_RETRY_GEN: AtomicU64 = AtomicU64::new(0);
+static CAPS_RETRY_GEN: AtomicU64 = AtomicU64::new(0);
+static TELEMETRY_RETRY_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn next_retry_gen() -> u64 {
+    loop {
+        let g = NEXT_RETRY_GEN.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if g != 0 {
+            return g;
+        }
+    }
+}
 
 pub(super) fn schedule_caps_retry() {
-    CAPS_RETRY_NEEDED.store(true, Ordering::Release);
+    let g = next_retry_gen();
+    CAPS_RETRY_GEN.store(g, Ordering::Release);
     wake_worker();
 }
 
 pub(super) fn clear_caps_retry() {
-    CAPS_RETRY_NEEDED.store(false, Ordering::Release);
+    CAPS_RETRY_GEN.store(0, Ordering::Release);
 }
 
 pub(super) fn schedule_telemetry_retry() {
-    TELEMETRY_RETRY_NEEDED.store(true, Ordering::Release);
+    let g = next_retry_gen();
+    TELEMETRY_RETRY_GEN.store(g, Ordering::Release);
     wake_worker();
 }
 
 pub(super) fn clear_telemetry_retry() {
-    TELEMETRY_RETRY_NEEDED.store(false, Ordering::Release);
+    TELEMETRY_RETRY_GEN.store(0, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(super) fn wait_worker_idle(timeout: Duration) -> bool {
+    let (lock, _) = &*WORKER;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let running = lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .worker_running;
+        if !running {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn wake_worker() {
@@ -106,23 +137,49 @@ fn run_retry_step(is_final: bool) -> RetryOutcome {
     let mut any_busy = false;
     let mut any_failed = false;
 
-    if CAPS_RETRY_NEEDED.load(Ordering::Acquire) {
+    let caps_gen = CAPS_RETRY_GEN.load(Ordering::Acquire);
+    if caps_gen != 0 {
         match super::install::retry_desired_caps(is_final) {
-            RetryOutcome::Synced => CAPS_RETRY_NEEDED.store(false, Ordering::Release),
+            RetryOutcome::Synced => {
+                let _ = CAPS_RETRY_GEN.compare_exchange(
+                    caps_gen,
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
             RetryOutcome::Busy => any_busy = true,
             RetryOutcome::Failed => {
-                CAPS_RETRY_NEEDED.store(false, Ordering::Release);
+                let _ = CAPS_RETRY_GEN.compare_exchange(
+                    caps_gen,
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
                 any_failed = true;
             }
         }
     }
 
-    if TELEMETRY_RETRY_NEEDED.load(Ordering::Acquire) {
+    let tel_gen = TELEMETRY_RETRY_GEN.load(Ordering::Acquire);
+    if tel_gen != 0 {
         match super::telemetry::retry_if_busy(is_final) {
-            RetryOutcome::Synced => TELEMETRY_RETRY_NEEDED.store(false, Ordering::Release),
+            RetryOutcome::Synced => {
+                let _ = TELEMETRY_RETRY_GEN.compare_exchange(
+                    tel_gen,
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
             RetryOutcome::Busy => any_busy = true,
             RetryOutcome::Failed => {
-                TELEMETRY_RETRY_NEEDED.store(false, Ordering::Release);
+                let _ = TELEMETRY_RETRY_GEN.compare_exchange(
+                    tel_gen,
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
                 any_failed = true;
             }
         }
@@ -252,5 +309,31 @@ mod tests {
             code: 5,
         });
         assert!(!o2.busy && o2.failed);
+    }
+
+    #[test]
+    fn retry_generation_cas_preserves_newer_concurrent_schedule() {
+        let _guard = crate::plugins::api::THEME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(wait_worker_idle(Duration::from_secs(3)));
+
+        let g1 = next_retry_gen();
+        CAPS_RETRY_GEN.store(g1, Ordering::Release);
+        let g2 = next_retry_gen();
+        assert_ne!(g1, g2);
+        CAPS_RETRY_GEN.store(g2, Ordering::Release);
+
+        // Stale worker finishing `g1` must NOT clear newer `g2`.
+        assert!(CAPS_RETRY_GEN
+            .compare_exchange(g1, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_err());
+        assert_eq!(CAPS_RETRY_GEN.load(Ordering::Acquire), g2);
+
+        // Matching `g2` clears cleanly.
+        assert!(CAPS_RETRY_GEN
+            .compare_exchange(g2, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok());
+        assert_eq!(CAPS_RETRY_GEN.load(Ordering::Acquire), 0);
     }
 }

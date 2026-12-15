@@ -106,8 +106,9 @@ pub(super) fn hooks_for(needed: HookCaps, incoming_plugins: bool) -> HookCaps {
 /// Only touches targets previously validated and registered via `unsafe` `init` / `init_plugin_hooks`.
 /// Transient `HookError::Busy` errors trigger a bounded background retry and surface in `health`.
 pub fn ensure_caps(needed: HookCaps) {
+    let _attach_guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     DESIRED_CAPS.store(needed.0, Ordering::Release);
-    if sync_caps_once(needed, false) == RetryOutcome::Busy {
+    if sync_caps_locked(needed, false) == RetryOutcome::Busy {
         schedule_caps_retry();
     } else {
         clear_caps_retry();
@@ -116,11 +117,14 @@ pub fn ensure_caps(needed: HookCaps) {
 
 /// Re-applies the latest desired capabilities from the bounded background retry worker.
 pub(super) fn retry_desired_caps(is_final: bool) -> RetryOutcome {
+    let _attach_guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let desired = HookCaps(DESIRED_CAPS.load(Ordering::Acquire));
-    sync_caps_once(desired, is_final)
+    sync_caps_locked(desired, is_final)
 }
 
-fn sync_caps_once(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
+/// Synchronizes active capability flags, reversible code patches, and lazy hooks.
+/// Caller MUST hold `ATTACH_LOCK` so `DESIRED_CAPS`, active flags, and retry state stay ordered.
+fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
     // Preserve every capability required by currently active native plugins so partial callers
     // (such as `FakeNitro` asking only for its shared message hooks) never wipe other flags or
     // restore active reversible patches.
@@ -135,7 +139,6 @@ fn sync_caps_once(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
     );
     crate::open_in_app::sync_active(effective_needed.contains(HookCaps::OPEN_URL));
 
-    let _attach_guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let ph_targets = {
         let guard = PLUGIN_HOOK_TARGETS
             .lock()
@@ -422,4 +425,4 @@ unsafe fn attach_edit_message_poll(addr: usize) -> phencord_hook::Result<InlineH
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -191,10 +191,6 @@ pub(super) unsafe fn attach_plugin_hooks(
                 &mut outcome,
             )
         };
-        if poll_ok {
-            newly_attached = newly_attached.union(HookCaps::CALL_IDLE);
-            log::info!("plugin_bus: lazily attached CALL_IDLE hook (call_idle_poll)");
-        }
         let c = &ph.client;
         // SAFETY: Both AFK bodies are validated entries returning nothing; the detours forward
         // six argument words.
@@ -218,7 +214,20 @@ pub(super) unsafe fn attach_plugin_hooks(
                 ),
             )
         };
-        log::info!("plugin_bus: AFK hooks (move, disconnect) attached: {afk:?}");
+        let move_ok = c.afk_move_rva.is_none() || afk.0;
+        let disc_ok = c.afk_disconnect_rva.is_none() || afk.1;
+        if poll_ok && move_ok && disc_ok {
+            newly_attached = newly_attached.union(HookCaps::CALL_IDLE);
+            log::info!(
+                "plugin_bus: lazily attached CALL_IDLE hooks (call_idle_poll, afk_move={}, afk_disconnect={})",
+                afk.0,
+                afk.1
+            );
+        } else {
+            log::warn!(
+                "plugin_bus: CALL_IDLE hooks incomplete (poll_ok={poll_ok}, move_ok={move_ok}, disc_ok={disc_ok}); keeping CALL_IDLE pending"
+            );
+        }
     }
 
     if missing.contains(HookCaps::GATEWAY) {
@@ -290,9 +299,11 @@ pub(super) unsafe fn attach_plugin_hooks(
 
     if missing.contains(HookCaps::PRESENCE) {
         // SAFETY: `ph.presence_loop` was located in the same live image as every other RVA in `ph`.
-        outcome.merge(unsafe { super::presence_loop::attach_presence_loop(base_live, &ph.presence_loop) });
+        let loop_outcome =
+            unsafe { super::presence_loop::attach_presence_loop(base_live, &ph.presence_loop) };
+        outcome.merge(loop_outcome);
         // SAFETY: `PresenceUpdate::to_value` is a validated `sret` entry matching detour.
-        if unsafe {
+        let update_ok = unsafe {
             attach_once(
                 base_live,
                 ph.presence_update_rva,
@@ -301,9 +312,18 @@ pub(super) unsafe fn attach_plugin_hooks(
                 true,
                 &mut outcome,
             )
-        } {
+        };
+        if update_ok && !loop_outcome.busy && !loop_outcome.failed {
             newly_attached = newly_attached.union(HookCaps::PRESENCE);
-            log::info!("plugin_bus: lazily attached PRESENCE hook (PresenceUpdate::to_value)");
+            log::info!(
+                "plugin_bus: lazily attached PRESENCE hooks (PresenceUpdate::to_value + loop)"
+            );
+        } else if update_ok {
+            log::warn!(
+                "plugin_bus: PRESENCE loop hooks incomplete (busy={}, failed={}); keeping PRESENCE pending",
+                loop_outcome.busy,
+                loop_outcome.failed
+            );
         }
     }
 

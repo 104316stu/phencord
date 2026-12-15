@@ -23,6 +23,7 @@ use super::retry::{
 use super::{ATTACH_LOCK, PLUGIN_HOOK_TARGETS};
 
 static BLOCKING: AtomicBool = AtomicBool::new(false);
+static REPORTED_HEALTH: AtomicBool = AtomicBool::new(false);
 
 /// One hooked upload future.
 struct Upload {
@@ -62,23 +63,34 @@ type UnitPoll = unsafe extern "C" fn(*const u8, *mut c_void) -> u8;
 
 /// Turns upload blocking on or off. The first time it turns on, attaches the located hooks.
 pub fn set_blocking(on: bool) {
+    let _attach_guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     BLOCKING.store(on, Ordering::Release);
     if on {
-        if attach_located(false) == RetryOutcome::Busy {
+        if attach_located_locked(false) == RetryOutcome::Busy {
             schedule_telemetry_retry();
         } else {
             clear_telemetry_retry();
         }
     } else {
         clear_telemetry_retry();
+        if REPORTED_HEALTH.load(Ordering::Acquire) {
+            let is_pending = health::snapshot()
+                .subsystems
+                .get("no_track")
+                .is_some_and(|s| s.state == HookState::Pending);
+            if is_pending {
+                health::set_subsystem("no_track", HookState::Skipped, "blocking disabled");
+            }
+        }
     }
 }
 
 pub(super) fn retry_if_busy(is_final: bool) -> RetryOutcome {
+    let _attach_guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     if !BLOCKING.load(Ordering::Acquire) {
         return RetryOutcome::Synced;
     }
-    attach_located(is_final)
+    attach_located_locked(is_final)
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -86,8 +98,7 @@ pub fn is_blocking() -> bool {
     BLOCKING.load(Ordering::Acquire)
 }
 
-fn attach_located(is_final_retry: bool) -> RetryOutcome {
-    let _attach_guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+fn attach_located_locked(is_final_retry: bool) -> RetryOutcome {
     let located = {
         let guard = PLUGIN_HOOK_TARGETS
             .lock()
@@ -95,6 +106,7 @@ fn attach_located(is_final_retry: bool) -> RetryOutcome {
         guard.as_ref().map(|t| (t.base_live, t.sigs.telemetry))
     };
     let Some((base_live, sigs)) = located else {
+        REPORTED_HEALTH.store(true, Ordering::Release);
         health::set_subsystem("no_track", HookState::Failed, "uploads not located");
         return RetryOutcome::Failed;
     };
@@ -126,6 +138,7 @@ fn attach_located(is_final_retry: bool) -> RetryOutcome {
         .filter(|u| u.orig.load(Ordering::Acquire) == 0)
         .map(|u| u.name)
         .collect();
+    REPORTED_HEALTH.store(true, Ordering::Release);
     if missing.is_empty() {
         health::set_subsystem("no_track", HookState::Active, "science, beaker, metrics");
         RetryOutcome::Synced

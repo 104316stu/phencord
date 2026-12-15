@@ -236,5 +236,23 @@ pub(super) unsafe fn attach_presence_loop(
 }
 
 #[cfg(test)]
+pub(super) fn orig_idle_poll_for_tests() -> usize {
+    ORIG_IDLE_POLL.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub(super) fn orig_note_activity_for_tests() -> usize {
+    ORIG_NOTE_ACTIVITY.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub(super) fn reset_for_tests() {
+    ORIG_IDLE_POLL.store(0, Ordering::Release);
+    ORIG_NOTE_ACTIVITY.store(0, Ordering::Release);
+    PUBLISH_FN.store(0, Ordering::Release);
+    STOCK_IDLE_MS.store(0, Ordering::Release);
+}
+
+#[cfg(test)]
 #[path = "presence_loop_tests.rs"]
 mod tests;
