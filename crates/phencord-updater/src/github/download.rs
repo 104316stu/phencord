@@ -123,7 +123,7 @@ fn read_response_with_progress(
     resp: ureq::Response,
     url: &str,
     max_bytes: usize,
-    on_progress: &impl Fn(u64, Option<u64>),
+    on_progress: &dyn Fn(u64, Option<u64>),
 ) -> Result<Vec<u8>> {
     let content_len = resp
         .header("Content-Length")
@@ -170,7 +170,7 @@ fn read_response_with_progress(
 fn download_github_bytes_with_progress(
     initial_url: &str,
     max_bytes: usize,
-    on_progress: &impl Fn(u64, Option<u64>),
+    on_progress: &dyn Fn(u64, Option<u64>),
 ) -> Result<Vec<u8>> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
@@ -203,18 +203,22 @@ fn download_github_bytes_with_progress(
     bail!("too many redirects while downloading from GitHub")
 }
 
-fn download_github_bytes(initial_url: &str, max_bytes: usize) -> Result<Vec<u8>> {
-    download_github_bytes_with_progress(initial_url, max_bytes, &|_, _| {})
-}
-
-fn download_verified_named_asset(
+/// Single shared verified-download implementation used by both production GitHub downloads
+/// and local HTTP E2E tests (guarantees SHA-256 verification and asset-name validation are
+/// never duplicated or bypassed in tests).
+fn download_verified_named_asset_with<F>(
     asset_name: &str,
     asset_url: &str,
     checksums_url: &str,
-    on_progress: &impl Fn(u64, Option<u64>),
-) -> Result<(String, Vec<u8>)> {
+    on_progress: &dyn Fn(u64, Option<u64>),
+    mut fetch: F,
+) -> Result<(String, Vec<u8>)>
+where
+    F: FnMut(&str, usize, &dyn Fn(u64, Option<u64>)) -> Result<Vec<u8>>,
+{
     validate_release_asset_name(asset_name)?;
-    let checksums_bytes = download_github_bytes(checksums_url, MAX_CHECKSUMS_BYTES)
+    let noop = |_, _| {};
+    let checksums_bytes = fetch(checksums_url, MAX_CHECKSUMS_BYTES, &noop)
         .context("Failed to download checksums.sha256")?;
     let checksums_text =
         std::str::from_utf8(&checksums_bytes).context("checksums.sha256 is not valid UTF-8")?;
@@ -223,10 +227,25 @@ fn download_verified_named_asset(
         .get(asset_name)
         .with_context(|| format!("checksums.sha256 does not list {asset_name}"))?;
 
-    let bytes = download_github_bytes_with_progress(asset_url, MAX_RELEASE_ASSET_BYTES, on_progress)
+    let bytes = fetch(asset_url, MAX_RELEASE_ASSET_BYTES, on_progress)
         .with_context(|| format!("Failed to download {asset_name}"))?;
     verify_bytes_sha256(&bytes, expected_sha)?;
     Ok((asset_name.to_owned(), bytes))
+}
+
+fn download_verified_named_asset(
+    asset_name: &str,
+    asset_url: &str,
+    checksums_url: &str,
+    on_progress: &dyn Fn(u64, Option<u64>),
+) -> Result<(String, Vec<u8>)> {
+    download_verified_named_asset_with(
+        asset_name,
+        asset_url,
+        checksums_url,
+        on_progress,
+        download_github_bytes_with_progress,
+    )
 }
 
 /// Downloads the platform release asset for `rel` and strictly verifies its SHA-256 against
@@ -282,34 +301,35 @@ pub fn download_verified_archive_asset(rel: &ReleaseInfo) -> Result<(String, Vec
 }
 
 #[cfg(test)]
+pub(crate) fn fetch_local_test_url_capped(
+    url: &str,
+    max_bytes: usize,
+    on_progress: &dyn Fn(u64, Option<u64>),
+) -> Result<Vec<u8>> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(10))
+        .redirects(0)
+        .build();
+    let resp = agent
+        .get(url)
+        .call()
+        .with_context(|| format!("test server GET failed for {url}"))?;
+    read_response_with_progress(resp, url, max_bytes, on_progress)
+}
+
+#[cfg(test)]
 pub(crate) fn download_verified_asset_from_local_test_server(
     asset_name: &str,
     asset_url: &str,
     checksums_url: &str,
     on_progress: impl Fn(u64, Option<u64>),
 ) -> Result<(String, Vec<u8>)> {
-    validate_release_asset_name(asset_name)?;
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(5))
-        .timeout_read(Duration::from_secs(10))
-        .redirects(0)
-        .build();
-    let cs_resp = agent
-        .get(checksums_url)
-        .call()
-        .context("test server checksums GET failed")?;
-    let cs_bytes = read_response_with_progress(cs_resp, checksums_url, MAX_CHECKSUMS_BYTES, &|_, _| {})?;
-    let cs_text = std::str::from_utf8(&cs_bytes)?;
-    let checksums = parse_checksums(cs_text);
-    let expected_sha = checksums
-        .get(asset_name)
-        .with_context(|| format!("checksums.sha256 does not list {asset_name}"))?;
-
-    let asset_resp = agent
-        .get(asset_url)
-        .call()
-        .context("test server asset GET failed")?;
-    let bytes = read_response_with_progress(asset_resp, asset_url, MAX_RELEASE_ASSET_BYTES, &on_progress)?;
-    verify_bytes_sha256(&bytes, expected_sha)?;
-    Ok((asset_name.to_owned(), bytes))
+    download_verified_named_asset_with(
+        asset_name,
+        asset_url,
+        checksums_url,
+        &on_progress,
+        fetch_local_test_url_capped,
+    )
 }

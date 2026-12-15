@@ -276,11 +276,19 @@ fn read_entry_capped<R: Read>(reader: R, declared_size: u64, cap: usize, label: 
 }
 
 fn extract_tar_gz(bytes: &[u8], target: ArchiveTarget) -> Result<ExtractedUpdate> {
+    extract_tar_gz_with_limit(bytes, target, MAX_TAR_STREAM_BYTES)
+}
+
+fn extract_tar_gz_with_limit(
+    bytes: &[u8],
+    target: ArchiveTarget,
+    stream_limit: u64,
+) -> Result<ExtractedUpdate> {
     let gz = GzDecoder::new(Cursor::new(bytes));
     let bounded = BoundedReader {
         inner: gz,
         read_so_far: 0,
-        limit: MAX_TAR_STREAM_BYTES,
+        limit: stream_limit,
     };
     let mut archive = tar::Archive::new(bounded);
 

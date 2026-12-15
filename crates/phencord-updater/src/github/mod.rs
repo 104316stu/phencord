@@ -16,7 +16,9 @@ pub use download::{
     validate_release_asset_name, verify_bytes_sha256,
 };
 #[cfg(test)]
-pub(crate) use download::download_verified_asset_from_local_test_server;
+pub(crate) use download::{
+    download_verified_asset_from_local_test_server, fetch_local_test_url_capped,
+};
 pub use semver::is_newer_semver;
 
 use semver::{is_nightly_tag, parse_semver, SemVer};

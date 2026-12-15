@@ -400,3 +400,100 @@ fn rejects_oversized_decompression_bomb_in_zip_header() {
         .expect_err("oversized zip entry must be rejected");
     assert!(err.to_string().contains("safety limit"), "unexpected err: {err}");
 }
+
+#[test]
+fn rejects_lying_zip_deflate_bomb_via_streaming_take_cap() {
+    // Compress > MAX_LOADER_BYTES of zeros, then chop the final EOB block bytes so an unbounded
+    // `DeflateDecoder::read_to_end` hits UnexpectedEof instead of stopping at `take(cap + 1)`.
+    // Set CD `uncomp_size = 128` to bypass the upfront header check and test the streaming `.take()`.
+    let mut enc = DeflateEncoder::new(Vec::new(), Compression::fast());
+    let zero_chunk = vec![0u8; 256 * 1024];
+    let total_chunks = (MAX_LOADER_BYTES / zero_chunk.len()) + 2;
+    for _ in 0..total_chunks {
+        enc.write_all(&zero_chunk).unwrap();
+    }
+    let mut deflated = enc.finish().unwrap();
+    assert!(deflated.len() > 32, "deflated stream should be non-trivial");
+    deflated.truncate(deflated.len() - 16);
+
+    let name_b = b"phencord.dll";
+    let comp_sz = deflated.len() as u32;
+    let fake_uncomp_sz: u32 = 128;
+    let mut buf = Vec::new();
+
+    // Local File Header
+    buf.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+    buf.extend_from_slice(&20u16.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&8u16.to_le_bytes()); // Deflate
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&comp_sz.to_le_bytes());
+    buf.extend_from_slice(&fake_uncomp_sz.to_le_bytes());
+    buf.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(name_b);
+    buf.extend_from_slice(&deflated);
+
+    // Central Directory Header (lying `uncomp_size = 128`)
+    let cd_off = buf.len() as u32;
+    let mut cd = Vec::new();
+    cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+    cd.extend_from_slice(&20u16.to_le_bytes());
+    cd.extend_from_slice(&20u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&8u16.to_le_bytes());
+    cd.extend_from_slice(&0u32.to_le_bytes());
+    cd.extend_from_slice(&0u32.to_le_bytes());
+    cd.extend_from_slice(&comp_sz.to_le_bytes());
+    cd.extend_from_slice(&fake_uncomp_sz.to_le_bytes());
+    cd.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u32.to_le_bytes());
+    cd.extend_from_slice(&0u32.to_le_bytes());
+    cd.extend_from_slice(name_b);
+    let cd_size = cd.len() as u32;
+    buf.extend_from_slice(&cd);
+
+    // End of Central Directory
+    buf.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&1u16.to_le_bytes());
+    buf.extend_from_slice(&1u16.to_le_bytes());
+    buf.extend_from_slice(&cd_size.to_le_bytes());
+    buf.extend_from_slice(&cd_off.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+
+    let err = extract_release_archive_for_target("lying-bomb.zip", &buf, ArchiveTarget::Windows)
+        .expect_err("lying zip deflate bomb must stop at streaming take(cap + 1)");
+    assert!(
+        err.to_string().contains("safety limit"),
+        "must fail via streaming safety limit (not EOF or size mismatch): {err:#}"
+    );
+}
+
+#[test]
+fn rejects_tar_gz_stream_exceeding_bounded_reader_limit() {
+    let padding = vec![0u8; 32 * 1024];
+    let loader = fake_macho(b"bounded-loader");
+    let tar_bytes = build_tar_gz(&[
+        ("ignored-padding.bin", EntryType::Regular, &padding, None),
+        ("libphencord.dylib", EntryType::Regular, &loader, None),
+    ]);
+
+    let err = extract_tar_gz_with_limit(&tar_bytes, ArchiveTarget::MacOs, 16 * 1024)
+        .expect_err("tar stream exceeding BoundedReader limit must fail");
+    let chain = format!("{err:#}");
+    assert!(
+        chain.contains("safety limit"),
+        "expected BoundedReader safety limit error, got: {chain}"
+    );
+
+    let ok = extract_tar_gz_with_limit(&tar_bytes, ArchiveTarget::MacOs, 64 * 1024)
+        .expect("tar stream within BoundedReader limit must succeed");
+    assert_eq!(ok.loader_bytes, loader);
+}

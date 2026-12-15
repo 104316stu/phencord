@@ -6,7 +6,9 @@ use tar::EntryType;
 
 use super::tests::{build_tar_gz, build_zip, fake_fat_macho, fake_macho, fake_pe, sha256_hex, ZipSpec};
 use super::*;
-use crate::github::download_verified_asset_from_local_test_server;
+use crate::github::{
+    download_verified_asset_from_local_test_server, fetch_local_test_url_capped,
+};
 
 fn spawn_local_http_server(
     routes: Vec<(String, Vec<u8>)>,
@@ -157,4 +159,33 @@ fn local_http_e2e_verifies_sha256_streams_progress_and_extracts() {
     assert!(missing_err.to_string().contains("does not list"));
 
     handle.join().unwrap();
+}
+
+#[test]
+fn streaming_download_enforces_max_bytes_without_content_length() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}/stream.bin");
+    let cap: usize = 64 * 1024;
+
+    let server = std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut req_buf = [0u8; 1024];
+        let _ = stream.read(&mut req_buf);
+        // Deliberately omit Content-Length so only the streaming `downloaded > max_bytes` cap fires.
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+        let payload = vec![0xABu8; cap + 8192];
+        let _ = stream.write_all(&payload);
+        let _ = stream.flush();
+    });
+
+    let err = fetch_local_test_url_capped(&url, cap, &|_, _| {})
+        .expect_err("response exceeding streaming max_bytes without Content-Length must fail");
+    assert!(
+        err.to_string().contains("safety limit"),
+        "expected streaming safety limit error, got: {err:#}"
+    );
+    server.join().unwrap();
 }
