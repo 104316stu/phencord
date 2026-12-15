@@ -305,7 +305,7 @@ impl Builder {
                 self.pal.text_error,
             ),
         };
-        let mut pill = self.style_div(self.raw_div(), |s| {
+        let pill = self.style_div(self.raw_div(), |s| {
             s.padding(2.0, 8.0, 2.0, 8.0);
             s.border_widths(1.0, 1.0, 1.0, 1.0);
             s.corner_radii(999.0, 999.0, 999.0, 999.0);
@@ -316,7 +316,7 @@ impl Builder {
             s.font_weight(600.0);
             s.text_color(fg);
         });
-        pill = self.push_str(pill, label);
+        let pill = self.push_str(pill, label);
         let row = self.push_div(self.h_row_auto(0.0, false), pill);
         Some(row)
     }

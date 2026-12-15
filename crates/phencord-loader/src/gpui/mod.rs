@@ -32,7 +32,7 @@ mod page_cloud;
 #[forbid(unsafe_code)]
 mod page_general;
 #[forbid(unsafe_code)]
-pub(crate) mod page_plugins;
+mod page_plugins;
 #[forbid(unsafe_code)]
 mod page_themes;
 #[forbid(unsafe_code)]
@@ -64,6 +64,8 @@ pub use state::{
     selected_tab, Tab,
 };
 pub use symbols::{init, supports_floating_modal};
+#[cfg(test)]
+pub(crate) use page_plugins::plugin_matches_search;
 pub(crate) use ui_kit::{build_ui, push_child, ui_color};
 
 use builder::Builder;

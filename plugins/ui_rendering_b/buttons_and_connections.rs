@@ -90,17 +90,6 @@ const SHOW_CONNECTIONS_SETTINGS: &[SettingDef] = &[
     },
 ];
 
-static LIVE_CONNECTIONS: std::sync::LazyLock<std::sync::Mutex<Vec<(String, String, bool)>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
-
-/// Returns live `(platform_type, account_name, verified)` connections captured from Gateway `READY`.
-pub fn live_connections_snapshot() -> Vec<(String, String, bool)> {
-    LIVE_CONNECTIONS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-}
-
 pub struct ShowConnectionsPlugin;
 
 pub const SHOW_CONNECTIONS_SPEC: PluginSpec = PluginSpec {
@@ -123,43 +112,7 @@ impl NativePlugin for ShowConnectionsPlugin {
         &SHOW_CONNECTIONS_SPEC
     }
 
-    fn on_gateway_event(&self, event: &str, data: &serde_json::Value, _ctx: &PluginContext<'_>) {
-        if event != "READY" {
-            return;
-        }
-        let Some(arr) = data.get("connected_accounts").and_then(|v| v.as_array()) else {
-            return;
-        };
-        let mut out = Vec::new();
-        for item in arr.iter().take(32) {
-            let kind = item
-                .get("type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("account")
-                .to_owned();
-            let name = item
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_owned();
-            let verified = item
-                .get("verified")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if !name.is_empty() {
-                out.push((kind, name, verified));
-            }
-        }
-        *LIVE_CONNECTIONS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = out;
-    }
-
     fn on_disable(&self, ctx: &PluginContext<'_>) {
-        LIVE_CONNECTIONS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
         ctx.clear_css();
         ctx.clear_semantic_tokens();
     }

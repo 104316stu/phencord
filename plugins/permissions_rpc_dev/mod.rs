@@ -40,8 +40,8 @@ pub use custom_rpc::build_custom_rpc_activity;
 pub use devtools_and_urls::{
     clear_local_experiment_buckets, f8_break_trigger_count, format_console_shortcut_list,
     format_user_url, format_user_url_from_json, get_local_experiment_bucket,
-    recent_user_urls_snapshot, resolve_console_shortcut, set_local_experiment_bucket,
-    should_trigger_f8_break, ConsoleShortcut, CONSOLE_SHORTCUT_CATALOG,
+    resolve_console_shortcut, set_local_experiment_bucket, should_trigger_f8_break,
+    ConsoleShortcut, CONSOLE_SHORTCUT_CATALOG,
 };
 #[allow(unused_imports)]
 pub use game_activity_toggle::{
@@ -67,9 +67,9 @@ pub use music_rich_presence::{
 };
 #[allow(unused_imports)]
 pub use permissions_viewer::{
-    decode_permissions, live_permissions_snapshot, parse_permissions_bitfield,
-    permissions_sort_order_from_ctx, resolve_role_permissions, GrantedPermission, PermissionFlag,
-    PermissionsSortOrder, RolePermissionInput, DISCORD_PERMISSIONS,
+    decode_permissions, parse_permissions_bitfield, permissions_sort_order_from_ctx,
+    resolve_role_permissions, GrantedPermission, PermissionFlag, PermissionsSortOrder,
+    RolePermissionInput, DISCORD_PERMISSIONS,
 };
 #[allow(unused_imports)]
 pub use presence_status::{

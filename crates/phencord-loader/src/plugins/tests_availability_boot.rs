@@ -176,7 +176,7 @@ fn availability_cache_reuses_snapshot_until_scan_updates() {
 
 #[test]
 fn plugin_search_reaches_required_plugins_and_matches_visible_text_only() {
-    use crate::gpui::page_plugins::plugin_matches_search;
+    use crate::gpui::plugin_matches_search;
 
     let _env = TestEnvGuard::acquire();
     let mut scan = ScanAvailability::all_present();

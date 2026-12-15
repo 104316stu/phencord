@@ -87,7 +87,7 @@ pub(in crate::plugins) fn evaluate(
     // 1. OS-level unavailability (no backend or UI-thread bridge on this OS).
     let mut os_missing: Vec<&'static str> = Vec::new();
     match spec.id {
-        "noMiddleClickPaste" => push_unique(&mut os_missing, "an OS middle-click paste hook"),
+        "noMiddleClickPaste" => push_unique(&mut os_missing, "a Linux middle-click paste hook"),
         "noF1" if !platform.has_desktop_os_hooks() => {
             push_unique(&mut os_missing, "an OS keyboard hook");
         }

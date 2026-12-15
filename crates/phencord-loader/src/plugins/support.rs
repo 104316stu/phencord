@@ -39,7 +39,7 @@ impl PluginSupport {
     }
 
     /// Returns `true` when this platform or running Discord build lacks what the plugin needs.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn is_unavailable_on_platform(&self) -> bool {
         matches!(self, Self::UnavailableOnPlatform { .. })
     }

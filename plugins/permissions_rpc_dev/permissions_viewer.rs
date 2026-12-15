@@ -1,10 +1,5 @@
 //! PermissionsViewer plugin and Discord permission bitfield decoder.
 
-use std::collections::BTreeMap;
-use std::sync::{LazyLock, RwLock};
-
-use serde_json::Value;
-
 use crate::plugins::api::{
     HookCaps, NativePlugin, PluginContext, PluginSpec, SelectChoice, SettingDef, SettingKind,
 };
@@ -51,33 +46,6 @@ const PERMISSIONS_VIEWER_SPEC: PluginSpec = PluginSpec {
     capabilities: HookCaps::GATEWAY.union(HookCaps::DYNAMIC_THEME),
     settings: PERMISSIONS_VIEWER_SETTINGS,
 };
-
-type GuildRolesMap = BTreeMap<String, (String, Vec<RolePermissionInput>)>;
-
-static LIVE_GUILD_ROLES: LazyLock<RwLock<GuildRolesMap>> =
-    LazyLock::new(|| RwLock::new(BTreeMap::new()));
-
-/// Returns live `(guild_name, permissions_summary)` rows collected from Gateway data.
-pub fn live_permissions_snapshot() -> Vec<(String, String)> {
-    let Ok(map) = LIVE_GUILD_ROLES.read() else {
-        return Vec::new();
-    };
-    map.values()
-        .take(8)
-        .map(|(name, roles)| {
-            let granted =
-                resolve_role_permissions(roles, PermissionsSortOrder::HighestRole);
-            let sample: Vec<&str> = granted.iter().take(4).map(|g| g.flag.name).collect();
-            let line = format!(
-                "{} role(s), {} permission(s) ({})",
-                roles.len(),
-                granted.len(),
-                sample.join(", ")
-            );
-            (name.clone(), line)
-        })
-        .collect()
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PermissionFlag {
@@ -254,74 +222,7 @@ impl NativePlugin for PermissionsViewerPlugin {
         &PERMISSIONS_VIEWER_SPEC
     }
 
-    fn on_gateway_event(&self, event: &str, data: &Value, _ctx: &PluginContext<'_>) {
-        fn ingest_guild_roles(
-            map: &mut BTreeMap<String, (String, Vec<RolePermissionInput>)>,
-            g: &Value,
-        ) {
-            let Some(gid) = g.get("id").and_then(Value::as_str) else {
-                return;
-            };
-            let gname = g
-                .get("properties")
-                .and_then(|p| p.get("name"))
-                .or_else(|| g.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or(gid)
-                .to_owned();
-            let Some(arr) = g.get("roles").and_then(Value::as_array) else {
-                return;
-            };
-            let roles: Vec<RolePermissionInput> = arr
-                .iter()
-                .filter_map(|r| {
-                    let id = r.get("id").and_then(Value::as_str)?.to_owned();
-                    let name = r.get("name").and_then(Value::as_str).unwrap_or("").to_owned();
-                    let pos = r.get("position").and_then(Value::as_i64).unwrap_or(0) as i32;
-                    let perms = r
-                        .get("permissions")
-                        .and_then(|v| {
-                            v.as_u64()
-                                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-                        })
-                        .unwrap_or(0);
-                    Some(RolePermissionInput {
-                        id,
-                        name,
-                        position: pos,
-                        permissions: perms,
-                    })
-                })
-                .collect();
-            if map.len() < 64 || map.contains_key(gid) {
-                map.insert(gid.to_owned(), (gname, roles));
-            }
-        }
-        let Ok(mut map) = LIVE_GUILD_ROLES.write() else {
-            return;
-        };
-        match event {
-            "READY" => {
-                if let Some(guilds) = data.get("guilds").and_then(Value::as_array) {
-                    for g in guilds {
-                        ingest_guild_roles(&mut map, g);
-                    }
-                }
-            }
-            "GUILD_CREATE" | "GUILD_UPDATE" => ingest_guild_roles(&mut map, data),
-            "GUILD_DELETE" => {
-                if let Some(id) = data.get("id").and_then(Value::as_str) {
-                    map.remove(id);
-                }
-            }
-            _ => {}
-        }
-    }
-
     fn on_disable(&self, ctx: &PluginContext<'_>) {
-        if let Ok(mut map) = LIVE_GUILD_ROLES.write() {
-            map.clear();
-        }
         ctx.clear_css();
     }
 

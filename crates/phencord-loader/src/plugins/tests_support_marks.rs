@@ -196,13 +196,14 @@ fn streamer_mode_on_stream_is_native_when_its_hooks_are_present() {
 }
 
 #[test]
-fn no_middle_click_paste_stays_hidden_unmarked_and_inert_everywhere() {
+fn no_middle_click_paste_stays_hidden_unavailable_and_inert_everywhere() {
     let _env = TestEnvGuard::acquire();
     let spec = find_spec("noMiddleClickPaste").expect("spec must exist");
     assert!(spec.hidden, "noMiddleClickPaste must remain hidden");
     assert!(!NOT_YET_WORKING_IDS.contains(&spec.id));
     assert!(!UNSUPPORTED_ON_PHOENIX_IDS.contains(&spec.id));
     assert!(!BUILT_INTO_DISCORD_IDS.contains(&spec.id));
+    assert!(plugin_support(spec.id).is_unavailable_on_platform());
 
     let mut cfg = base_config_matching_boot_fakenitro();
     cfg.plugins.insert("noMiddleClickPaste".to_owned(), true);

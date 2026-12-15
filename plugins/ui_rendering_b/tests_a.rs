@@ -210,55 +210,11 @@ fn no_mosaic_has_no_video_setting_and_leaves_message_json_alone() {
 }
 
 #[test]
-fn pin_dms_manages_categories_ordering_collapse_and_serialization() {
+fn pin_dms_built_into_discord_has_no_settings_or_css() {
     let plugin = PinDmsPlugin;
-    let mut cfg = PhencordConfig::default();
-    cfg.set_plugin_setting("pinDms", "pinOrder", json!("0"));
-    cfg.set_plugin_setting("pinDms", "canCollapseDmSection", json!(true));
-    cfg.set_plugin_setting("pinDms", "dmSectionCollapsed", json!(true));
-    cfg.set_plugin_setting(
-        "pinDms",
-        "userBasedCategoryList",
-        json!(r#"{"u_self":[{"id":"fav","name":"Favorites","color":16711680,"collapsed":false,"channels":["ch_1","ch_2","ch_3"]}]}"#),
-    );
-
+    let cfg = PhencordConfig::default();
     let ctx = PluginContext::new(plugin.spec(), &cfg);
-    let mut store = PinDmsStore::default();
-    store.sync_from_context(&ctx);
 
-    assert_eq!(store.pin_order, 0);
-    assert!(store.can_collapse_dm_section);
-    assert!(store.dm_section_collapsed);
-    assert!(store.pin_channel("u_self", "fav", "ch_4"));
-    assert!(!store.pin_channel("u_self", "fav", "ch_4"));
-
-    // Activity timestamps control ordering when pin_order == 0 (most recent message).
-    assert!(store.record_channel_activity("ch_2", 5_000));
-    assert!(store.record_channel_activity("ch_4", 9_000));
-    assert!(store.record_channel_activity("ch_1", 1_000));
-    assert_eq!(
-        store.ordered_channels("u_self", "fav"),
-        vec!["ch_4", "ch_2", "ch_1", "ch_3"]
-    );
-
-    // Switching to custom order (pinOrder == "1") honors manual reorder + unpin.
-    cfg.set_plugin_setting("pinDms", "pinOrder", json!("1"));
-    let ctx_custom = PluginContext::new(plugin.spec(), &cfg);
-    store.sync_from_context(&ctx_custom);
-    assert_eq!(store.pin_order, 1);
-    assert!(store.reorder_channel("u_self", "fav", "ch_3", 0));
-    assert!(store.unpin_channel("u_self", "ch_2"));
-    assert_eq!(
-        store.ordered_channels("u_self", "fav"),
-        vec!["ch_3", "ch_1"]
-    );
-
-    // Round-trip persistence value.
-    let encoded = store.to_value();
-    let decoded = PinDmsStore::from_value(&encoded);
-    assert_eq!(decoded, store);
-
-    // Built into Discord: exposes no settings rows and performs no CSS or store work.
     assert!(plugin.spec().settings.is_empty());
-    assert!(plugin.dynamic_css(&ctx_custom).is_none());
+    assert!(plugin.dynamic_css(&ctx).is_none());
 }

@@ -151,21 +151,6 @@ pub fn build_view_icon_url(cdn_base: &str, hash: &str, format: &str, size: &str)
     }
 }
 
-static LIVE_VIEW_ICONS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::BTreeMap<String, (String, String)>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
-
-/// Returns recent `(label, cdn_url)` avatar/icon/banner links captured by `ViewIcons`.
-pub fn live_icons_snapshot() -> Vec<(String, String)> {
-    LIVE_VIEW_ICONS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .values()
-        .take(12)
-        .cloned()
-        .collect()
-}
-
 pub struct ViewIconsPlugin;
 
 pub const VIEW_ICONS_SPEC: PluginSpec = PluginSpec {
@@ -190,93 +175,7 @@ impl NativePlugin for ViewIconsPlugin {
         &VIEW_ICONS_SPEC
     }
 
-    fn on_gateway_event(&self, event: &str, data: &serde_json::Value, ctx: &PluginContext<'_>) {
-        let fmt = setting_select_value(ctx, "format");
-        let size = setting_select_value(ctx, "imgSize");
-        let mut map = LIVE_VIEW_ICONS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut record_guild = |g: &serde_json::Value| {
-            let Some(id) = g.get("id").and_then(|v| v.as_str()) else {
-                return;
-            };
-            let name = g
-                .get("properties")
-                .and_then(|p| p.get("name"))
-                .or_else(|| g.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or(id);
-            let icon = g
-                .get("properties")
-                .and_then(|p| p.get("icon"))
-                .or_else(|| g.get("icon"))
-                .and_then(|v| v.as_str());
-            if let Some(hash) = icon {
-                if !hash.is_empty() && (map.len() < 48 || map.contains_key(id)) {
-                    let url = build_view_icon_url(
-                        &format!("https://cdn.discordapp.com/icons/{id}"),
-                        hash,
-                        &fmt,
-                        &size,
-                    );
-                    map.insert(id.to_owned(), (format!("Server: {name}"), url));
-                }
-            }
-        };
-        match event {
-            "READY" => {
-                if let Some(guilds) = data.get("guilds").and_then(|v| v.as_array()) {
-                    for g in guilds {
-                        record_guild(g);
-                    }
-                }
-            }
-            "GUILD_CREATE" | "GUILD_UPDATE" => record_guild(data),
-            _ => {}
-        }
-    }
-
-    fn on_incoming_message(&self, msg: &mut serde_json::Value, ctx: &PluginContext<'_>) -> bool {
-        let Some(a) = msg.get("author") else {
-            return false;
-        };
-        let (Some(id), Some(hash)) = (
-            a.get("id").and_then(|v| v.as_str()),
-            a.get("avatar").and_then(|v| v.as_str()),
-        ) else {
-            return false;
-        };
-        if hash.is_empty() {
-            return false;
-        }
-        let name = a
-            .get("global_name")
-            .or_else(|| a.get("username"))
-            .and_then(|v| v.as_str())
-            .unwrap_or(id);
-        let fmt = setting_select_value(ctx, "format");
-        let size = setting_select_value(ctx, "imgSize");
-        let url = build_view_icon_url(
-            &format!("https://cdn.discordapp.com/avatars/{id}"),
-            hash,
-            &fmt,
-            &size,
-        );
-        let mut map = LIVE_VIEW_ICONS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = format!("user:{id}");
-        if map.len() < 48 || map.contains_key(&key) {
-            map.insert(key, (format!("Avatar: {name}"), url));
-        }
-        false
-    }
-
     fn on_disable(&self, ctx: &PluginContext<'_>) {
-        LIVE_VIEW_ICONS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
         ctx.clear_css();
         ctx.clear_semantic_tokens();
     }
