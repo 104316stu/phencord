@@ -286,9 +286,11 @@ pub fn apply_config(cfg: &PhencordConfig) {
         let p = &REGISTRY.plugins[idx];
         let id = p.spec().id;
         crate::actions::drop_plugin_jobs(id);
+        crate::menus::unregister_plugin(id);
         let ctx = PluginContext::new(p.spec(), cfg);
         crate::actions::with_plugin_scope(id, || p.on_disable(&ctx));
         crate::actions::drop_plugin_jobs(id);
+        crate::menus::unregister_plugin(id);
         super::dispatch::note_disabled(id);
     }
     // Mark newly enabled plugins active in `st.active` BEFORE calling `on_enable` so UI-thread
@@ -404,6 +406,7 @@ pub fn reset_for_tests() {
         p.on_disable(&ctx);
     }
     crate::plugin_bus::reset_for_tests();
+    crate::menus::reset_for_tests();
     super::api::clear_current_user_id_for_tests();
     super::availability::reset_for_tests();
     super::dispatch::reset_gateway_state_for_tests();

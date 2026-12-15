@@ -92,7 +92,7 @@ pub(crate) unsafe fn push_child(children: *mut c_void, mut elem: RawAnyElement) 
 }
 
 /// Looks a Mana icon up by name (`Language`, `Copy`, ...).
-fn icon_id(name: &str) -> Option<u16> {
+pub(crate) fn icon_id(name: &str) -> Option<u16> {
     let names = &SYMBOLS.get()?.icons.as_ref()?.names;
     u16::try_from(names.iter().position(|n| n == name)?).ok()
 }

@@ -8,6 +8,7 @@ pub(crate) mod actions;
 mod boot_gate;
 mod bootstrap;
 mod gpui;
+pub(crate) mod menus;
 pub(crate) mod narrator;
 mod native_input;
 pub(crate) mod open_in_app;
