@@ -5,12 +5,12 @@ use phencord_common::PhencordConfig;
 use serde_json::{json, Value};
 
 use crate::actions::tests_store::StoreActionsTestGuard;
-use crate::plugins::api::{NativePlugin, PluginContext, Ui, UiAction};
+use crate::plugins::api::{HookCaps, NativePlugin, PluginContext, Ui, UiAction};
 use crate::plugins::tests_lifecycle::{base_config_matching_boot_fakenitro, TestEnvGuard};
 
 use super::attachments::{
     anonymise_upload_filename, is_anonymise_file_names_active, reset_anonymise_state_for_tests,
-    AnonymiseFileNames,
+    slot_rename_key_count_for_tests, AnonymiseFileNames,
 };
 use super::copy_file_contents::{
     decode_copyable_text, match_attachment_for_row, CopyFileContents, ACTION_COPY_FILE_BASE,
@@ -83,6 +83,34 @@ fn anonymise_upload_slot_renames_and_matches_outgoing_and_forum_posts() {
         Some("cleanname.txt")
     );
 
+    // Trailing spaces and dots exposed after stripping `/` and `..` are trimmed cleanly.
+    cfg.set_plugin_setting(
+        "anonymiseFileNames",
+        "consistent",
+        Value::String("foo/ ".to_owned()),
+    );
+    plugin.on_settings_changed(&PluginContext::new(plugin.spec(), &cfg));
+    assert_eq!(
+        anonymise_upload_filename("notes.txt").as_deref(),
+        Some("foo.txt")
+    );
+    cfg.set_plugin_setting(
+        "anonymiseFileNames",
+        "consistent",
+        Value::String(".. .".to_owned()),
+    );
+    plugin.on_settings_changed(&PluginContext::new(plugin.spec(), &cfg));
+    assert_eq!(
+        anonymise_upload_filename("notes.txt").as_deref(),
+        Some("image.txt")
+    );
+
+    // Total unique keys in `slot_renames` remain bounded at 64 within TTL.
+    for i in 0..80 {
+        let _ = anonymise_upload_filename(&format!("file_{i}.txt"));
+    }
+    assert!(slot_rename_key_count_for_tests() <= 64);
+
     // anonymiseByDefault=false turns upload-slot rename into a no-op.
     cfg.set_plugin_setting("anonymiseFileNames", "anonymiseByDefault", Value::Bool(false));
     let ctx3 = PluginContext::new(plugin.spec(), &cfg);
@@ -138,6 +166,8 @@ fn copy_file_contents_button_fetches_validates_utf8_copies_and_toasts() {
     let plugin = CopyFileContents::new();
     let cfg = PhencordConfig::default();
     let ctx = PluginContext::new(plugin.spec(), &cfg);
+    assert!(!plugin.spec().capabilities.contains(HookCaps::DYNAMIC_THEME));
+    assert!(plugin.dynamic_css(&ctx).is_none());
 
     // Binary image attachment is ignored; text attachment is cached.
     let mut img_only = json!({
@@ -238,9 +268,14 @@ fn copy_file_contents_button_fetches_validates_utf8_copies_and_toasts() {
     assert_eq!(fetches.len(), 1);
     assert!(fetches[0].0.ends_with("/notes.txt"));
 
+    // Deliver Discord's FetchedMedia header string (which is MIME content_type, not filename):
+    // toast must still display the cached attachment filename (`notes.txt`), never the MIME type.
     g.deliver_fetch(
         fetches[0].1,
-        Ok(("notes.txt".to_owned(), b"Lab text file\nsecond line\n".to_vec())),
+        Ok((
+            "text/plain; charset=utf-8".to_owned(),
+            b"Lab text file\nsecond line\n".to_vec(),
+        )),
     );
     g.drain();
     let actions = g.take_action_calls();
@@ -249,7 +284,7 @@ fn copy_file_contents_button_fetches_validates_utf8_copies_and_toasts() {
         .any(|(k, v)| k == "copy_text" && v == "Lab text file\nsecond line\n"));
     assert!(actions
         .iter()
-        .any(|(k, v)| k == "toast" && v.contains("Copied notes.txt")));
+        .any(|(k, v)| k == "toast" && v.contains("Copied notes.txt") && !v.contains("text/plain")));
 
     // Oversized attachment is rejected before issuing any network fetch.
     crate::actions::with_plugin_scope("copyFileContents", || {
@@ -272,4 +307,74 @@ fn copy_file_contents_button_fetches_validates_utf8_copies_and_toasts() {
     // Disabling clears cache cleanly.
     plugin.on_disable(&ctx);
     assert!(plugin.cached_attachments(140000000000000011).is_none());
+}
+
+#[test]
+fn copy_file_contents_hardens_urls_row_matching_and_omitted_size() {
+    let g = StoreActionsTestGuard::new();
+    g.set_full_addrs();
+    g.enable_fetch_intercept();
+    g.set_plugin_active("copyFileContents", true);
+
+    let plugin = CopyFileContents::new();
+    let cfg = PhencordConfig::default();
+    let ctx = PluginContext::new(plugin.spec(), &cfg);
+
+    // 1. Non-Discord HTTPS attachment URLs are rejected at parse time (never cached).
+    let mut non_discord = json!({
+        "id": "140000000000000021",
+        "attachments": [{
+            "id": "150000000000000021",
+            "filename": "evil.txt",
+            "content_type": "text/plain",
+            "size": 16,
+            "url": "https://evil.example.com/attachments/1/2/evil.txt"
+        }]
+    });
+    assert!(!plugin.on_incoming_message(&mut non_discord, &ctx));
+    assert!(plugin.cached_attachments(140000000000000021).is_none());
+
+    // 2. Omitted `"size"` is stored as `None` and rejected before issuing a network fetch.
+    let mut missing_size = json!({
+        "id": "140000000000000022",
+        "attachments": [{
+            "id": "150000000000000022",
+            "filename": "nosize.txt",
+            "content_type": "text/plain",
+            "url": "https://cdn.discordapp.com/attachments/130000000000000002/150000000000000022/nosize.txt"
+        }]
+    });
+    assert!(!plugin.on_incoming_message(&mut missing_size, &ctx));
+    let cached = plugin.cached_attachments(140000000000000022).expect("cached");
+    assert_eq!(cached[0].size, None);
+
+    // 3. Unrecognized `chat-row-*` IDs, `None`, and non-matching `.ktext-<idx>.1` return `None`.
+    assert!(match_attachment_for_row(&cached, None).is_none());
+    assert!(match_attachment_for_row(&cached, Some("chat-row-140000000000000022")).is_none());
+    assert!(match_attachment_for_row(&cached, Some("chat-row-140000000000000022.2.0")).is_none());
+    assert!(match_attachment_for_row(&cached, Some("chat-row-unrelated-0")).is_none());
+    assert!(
+        match_attachment_for_row(&cached, Some("chat-row-140000000000000022.3.0.0.ktext-5.1"))
+            .is_none()
+    );
+    assert!(
+        match_attachment_for_row(&cached, Some("chat-row-140000000000000022.3.0.0.ktext-0.1"))
+            .is_some()
+    );
+
+    crate::actions::with_plugin_scope("copyFileContents", || {
+        plugin.on_ui_action(
+            UiAction::new(ACTION_COPY_FILE_BASE, 140000000000000022),
+            &ctx,
+        );
+    });
+    g.drain();
+    assert!(
+        g.take_fetch_calls().is_empty(),
+        "omitted size must not trigger unbounded fetch_attachment"
+    );
+    let toasts = g.take_action_calls();
+    assert!(toasts
+        .iter()
+        .any(|(k, v)| k == "toast" && v.contains("unknown size")));
 }

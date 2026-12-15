@@ -419,5 +419,19 @@ unsafe extern "C" fn detour_hover_bar_shift(
 }
 
 #[cfg(test)]
+pub(super) fn reset_for_tests() {
+    ORIG_GIF_PICKER_SEND.store(0, Ordering::Release);
+    GIF_PICKER_STATE_OFF.store(0, Ordering::Release);
+    ORIG_STICKER_PICKER_SEND.store(0, Ordering::Release);
+    STICKER_PICKER_STATE_OFF.store(0, Ordering::Release);
+    ORIG_MASKED_URL_PASTE.store(0, Ordering::Release);
+    ORIG_BURST_PLAYING_COUNT.store(0, Ordering::Release);
+    ORIG_OPEN_EMOJI_PICKER.store(0, Ordering::Release);
+    TOGGLE_BURST_FN.store(0, Ordering::Release);
+    ORIG_QUICK_REACTIONS_TAKE.store(0, Ordering::Release);
+    ORIG_HOVER_BAR_SHIFT.store(0, Ordering::Release);
+}
+
+#[cfg(test)]
 #[path = "tests_composer_detours.rs"]
 pub(crate) mod tests;

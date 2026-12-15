@@ -78,6 +78,7 @@ impl StoreActionsTestGuard {
     }
 
     pub(crate) fn set_full_addrs(&self) { set_store_addrs_for_tests(Some(full_store_addrs())); }
+    pub(crate) fn set_visible_channel(&self, ch: Option<u64>) { self.env.set_visible_channel(ch); }
     pub(crate) fn set_plugin_active(&self, id: &'static str, active: bool) { tests::set_fake_plugin_active(id, active); }
     pub(crate) fn arm_inline_drain_on_next_post(&self) { tests::set_drain_once_on_post(true); }
     pub(crate) fn drain(&self) { self.env.drain(); }

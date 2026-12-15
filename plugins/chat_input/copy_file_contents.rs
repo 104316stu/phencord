@@ -33,9 +33,7 @@ static COPY_FILE_CONTENTS_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(
-        HookCaps::INCOMING_MESSAGE.0 | HookCaps::UI.0 | HookCaps::DYNAMIC_THEME.0,
-    ),
+    capabilities: HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::UI.0),
     settings: &[],
 };
 
@@ -45,7 +43,7 @@ pub(super) struct TextAttachmentMeta {
     pub(super) id: String,
     pub(super) filename: String,
     pub(super) url: String,
-    pub(super) size: u64,
+    pub(super) size: Option<u64>,
 }
 
 #[derive(Default)]
@@ -146,11 +144,15 @@ fn parse_text_attachments(msg: &Value) -> Option<(u64, Vec<TextAttachmentMeta>)>
         let url = att
             .get("url")
             .and_then(Value::as_str)
-            .or_else(|| att.get("proxy_url").and_then(Value::as_str))
-            .unwrap_or("");
-        if !url.starts_with("https://") {
+            .filter(|u| actions::is_valid_attachment_url(u))
+            .or_else(|| {
+                att.get("proxy_url")
+                    .and_then(Value::as_str)
+                    .filter(|u| actions::is_valid_attachment_url(u))
+            });
+        let Some(url) = url else {
             continue;
-        }
+        };
         let filename = att
             .get("filename")
             .and_then(Value::as_str)
@@ -161,7 +163,7 @@ fn parse_text_attachments(msg: &Value) -> Option<(u64, Vec<TextAttachmentMeta>)>
             .get("id")
             .and_then(json_id_string)
             .unwrap_or_default();
-        let size = att.get("size").and_then(Value::as_u64).unwrap_or(0);
+        let size = att.get("size").and_then(Value::as_u64);
         items.push(TextAttachmentMeta {
             att_index,
             id,
@@ -183,9 +185,10 @@ pub(super) fn decode_copyable_text(bytes: Vec<u8>) -> Result<String, &'static st
 
 /// Selects which cached text attachment in `items` corresponds to a `chat-row-*` element id.
 ///
-/// Matches Discord Phoenix's plaintext preview controls row (`.ktext-<att_idx>.1`) and generic
-/// file rows while rejecting preview bodies (`.ktext-<att_idx>.0`), embeds (`.kembed-`), and
-/// inline message/embed links (`.r<N>`).
+/// Requires an explicit match against Discord Phoenix's plaintext preview controls row
+/// (`.ktext-<att_idx>.1`), attachment id, or `chat-row-<msg_id>-<att_idx>` suffix. Rejects
+/// preview bodies (`.ktext-<att_idx>.0`), embeds (`.kembed-`), inline links (`.r<N>`), and any
+/// unrecognized `chat-row-*` element.
 pub(super) fn match_attachment_for_row<'a>(
     items: &'a [TextAttachmentMeta],
     row_id: Option<&str>,
@@ -193,59 +196,48 @@ pub(super) fn match_attachment_for_row<'a>(
     if items.is_empty() {
         return None;
     }
-    if let Some(id_str) = row_id {
-        if id_str.contains(".kembed-") {
+    let id_str = row_id?;
+    if id_str.contains(".kembed-") {
+        return None;
+    }
+    if let Some((_, tail)) = id_str.rsplit_once('.') {
+        if tail
+            .strip_prefix('r')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        {
             return None;
         }
-        if let Some((_, tail)) = id_str.rsplit_once('.') {
-            if tail
-                .strip_prefix('r')
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-            {
-                return None;
-            }
+    }
+    if let Some((_, after_ktext)) = id_str.split_once(".ktext-") {
+        let (idx_str, part) = after_ktext.split_once('.')?;
+        // `.ktext-<idx>.0` is the preview text area; `.ktext-<idx>.1` is the controls footer.
+        if part != "1" {
+            return None;
         }
-        if let Some((_, after_ktext)) = id_str.split_once(".ktext-") {
-            let (idx_str, part) = after_ktext.split_once('.')?;
-            // `.ktext-<idx>.0` is the preview text area; `.ktext-<idx>.1` is the controls footer.
-            if part != "1" {
-                return None;
-            }
-            if let Ok(att_idx) = idx_str.parse::<usize>() {
-                if let Some((pos, att)) = items
-                    .iter()
-                    .enumerate()
-                    .find(|(_, a)| a.att_index == att_idx)
-                {
-                    return Some((pos, att));
-                }
-                if let Some(att) = items.get(att_idx) {
-                    return Some((att_idx, att));
-                }
-            }
-            return Some((0, &items[0]));
-        }
-        if let Some((idx, att)) = items
+        let att_idx = idx_str.parse::<usize>().ok()?;
+        return items
             .iter()
             .enumerate()
-            .find(|(_, a)| !a.id.is_empty() && id_str.contains(&a.id))
-        {
-            return Some((idx, att));
-        }
-        if let Some((_, suffix)) = id_str.rsplit_once('-') {
+            .find(|(_, a)| a.att_index == att_idx);
+    }
+    if let Some((idx, att)) = items
+        .iter()
+        .enumerate()
+        .find(|(_, a)| !a.id.is_empty() && id_str.contains(&a.id))
+    {
+        return Some((idx, att));
+    }
+    if let Some((prefix, suffix)) = id_str.rsplit_once('-') {
+        let is_msg_row = prefix
+            .strip_prefix("chat-row-")
+            .is_some_and(|s| s.len() >= 16 && s.bytes().all(|b| b.is_ascii_digit()));
+        if is_msg_row {
             if let Ok(idx) = suffix.parse::<usize>() {
-                if let Some((pos, att)) =
-                    items.iter().enumerate().find(|(_, a)| a.att_index == idx)
-                {
-                    return Some((pos, att));
-                }
-                if let Some(att) = items.get(idx) {
-                    return Some((idx, att));
-                }
+                return items.iter().enumerate().find(|(_, a)| a.att_index == idx);
             }
         }
     }
-    Some((0, &items[0]))
+    None
 }
 
 pub(super) struct CopyFileContents {
@@ -292,15 +284,6 @@ impl NativePlugin for CopyFileContents {
         TARGETS
     }
 
-    fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {
-        Some(
-            ".vc-cfc-button { position: absolute; top: 8px; right: 40px; opacity: 0.85; cursor: pointer; \
-             border-radius: 4px; padding: 4px; background: var(--background-secondary); }\n\
-             .vc-cfc-button:hover { opacity: 1; background: var(--background-modifier-hover); }\n"
-                .to_owned(),
-        )
-    }
-
     fn on_disable(&self, ctx: &PluginContext<'_>) {
         self.cache
             .lock()
@@ -344,40 +327,37 @@ impl NativePlugin for CopyFileContents {
         else {
             return;
         };
-        if att.size > MAX_COPY_FILE_BYTES as u64 {
-            actions::toast(
-                "File is too large to copy (512 KiB limit)",
-                ToastKind::Error,
-            );
-            return;
+        match att.size {
+            Some(sz) if sz > MAX_COPY_FILE_BYTES as u64 => {
+                actions::toast(
+                    "File is too large to copy (512 KiB limit)",
+                    ToastKind::Error,
+                );
+                return;
+            }
+            None => {
+                actions::toast(
+                    "Cannot copy file with unknown size (512 KiB limit)",
+                    ToastKind::Error,
+                );
+                return;
+            }
+            Some(_) => {}
         }
-        let fallback_name = att.filename;
+        let display_name = att.filename;
         let queued = actions::fetch_attachment(&att.url, move |res| match res {
-            Ok((fetched_name, bytes)) => {
-                let display_name = if fetched_name.is_empty() {
-                    fallback_name
-                } else {
-                    fetched_name
-                };
-                match decode_copyable_text(bytes) {
-                    Ok(text) => {
-                        if actions::copy_text(&text) {
-                            actions::toast(
-                                &format!("Copied {display_name}"),
-                                ToastKind::Success,
-                            );
-                        } else {
-                            actions::toast(
-                                "Failed to write to clipboard",
-                                ToastKind::Error,
-                            );
-                        }
-                    }
-                    Err(reason) => {
-                        actions::toast(reason, ToastKind::Error);
+            Ok((_content_type, bytes)) => match decode_copyable_text(bytes) {
+                Ok(text) => {
+                    if actions::copy_text(&text) {
+                        actions::toast(&format!("Copied {display_name}"), ToastKind::Success);
+                    } else {
+                        actions::toast("Failed to write to clipboard", ToastKind::Error);
                     }
                 }
-            }
+                Err(reason) => {
+                    actions::toast(reason, ToastKind::Error);
+                }
+            },
             Err(()) => {
                 actions::toast("Failed to fetch attachment", ToastKind::Error);
             }

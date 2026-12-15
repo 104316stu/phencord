@@ -8,6 +8,9 @@ use serde_json::Value;
 
 use super::helpers::{is_snowflake, is_valid_avatar_hash, json_str_id, truncate_utf8_bytes};
 
+#[cfg(test)]
+pub(super) const WHO_REACTED_CACHE_CAPACITY: usize = 512;
+#[cfg(not(test))]
 const WHO_REACTED_CACHE_CAPACITY: usize = 512;
 const WHO_REACTED_MAX_REACTORS_PER_ENTRY: usize = 25;
 const WHO_REACTED_MAX_DISPLAY_NAMES: usize = 3;
@@ -50,12 +53,10 @@ pub(super) struct WhoReactedCache {
     fetched_at: HashMap<(String, String), Instant>,
     pub(super) msg_channels: HashMap<String, String>,
     msg_order: VecDeque<String>,
-    msg_emojis: HashMap<String, Vec<ReactionEmojiMeta>>,
+    pub(super) msg_emojis: HashMap<String, Vec<ReactionEmojiMeta>>,
     pub(super) in_flight: HashSet<(String, String)>,
     pub(super) backoff_until: Option<Instant>,
     pub(super) generation: u64,
-    pub(super) visible_channel: Option<String>,
-    pub(super) visible_channel_pending: bool,
 }
 
 impl WhoReactedCache {
@@ -68,8 +69,6 @@ impl WhoReactedCache {
         self.msg_emojis.clear();
         self.in_flight.clear();
         self.backoff_until = None;
-        self.visible_channel = None;
-        self.visible_channel_pending = false;
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -79,16 +78,20 @@ impl WhoReactedCache {
         channel_id: Option<String>,
         emojis: Vec<ReactionEmojiMeta>,
     ) {
-        if let Some(cid) = channel_id.filter(|c| is_snowflake(c)) {
-            if !self.msg_channels.contains_key(&msg_id) {
-                self.msg_order.push_back(msg_id.clone());
-                while self.msg_order.len() > WHO_REACTED_CACHE_CAPACITY {
-                    if let Some(old) = self.msg_order.pop_front() {
-                        self.msg_channels.remove(&old);
-                        self.msg_emojis.remove(&old);
-                    }
+        let valid_cid = channel_id.filter(|c| is_snowflake(c));
+        if valid_cid.is_none() && emojis.is_empty() {
+            return;
+        }
+        if !self.msg_channels.contains_key(&msg_id) && !self.msg_emojis.contains_key(&msg_id) {
+            self.msg_order.push_back(msg_id.clone());
+            while self.msg_order.len() > WHO_REACTED_CACHE_CAPACITY {
+                if let Some(old) = self.msg_order.pop_front() {
+                    self.msg_channels.remove(&old);
+                    self.msg_emojis.remove(&old);
                 }
             }
+        }
+        if let Some(cid) = valid_cid {
             self.msg_channels.insert(msg_id.clone(), cid);
         }
         if !emojis.is_empty() {

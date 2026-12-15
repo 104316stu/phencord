@@ -23,8 +23,8 @@ use super::{
     TARGETS, TYPING_DOTS_ANIM_PATCHED, TYPING_DOTS_LEAF_ANIM_PATCHED,
 };
 
-static DESIRED_CAPS: AtomicU32 = AtomicU32::new(0);
-static BUS_HEALTH_REPORTED: AtomicBool = AtomicBool::new(false);
+pub(super) static DESIRED_CAPS: AtomicU32 = AtomicU32::new(0);
+pub(super) static BUS_HEALTH_REPORTED: AtomicBool = AtomicBool::new(false);
 
 /// Applies or restores a reversible in-memory [`phencord_sigscan::CodePatch`] lazily.
 /// Never touches executable memory when `enable == false` and the patch was never applied.
@@ -229,9 +229,11 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
 
     let already = HookCaps(ATTACHED_CAPS.load(Ordering::Acquire));
     let missing = HookCaps(hooks_for(effective_needed, incoming_plugins).0 & !already.0);
+    let want_jump_gate = effective_needed.contains(HookCaps::CLIENT_GATES)
+        && crate::plugins::message_pipeline::is_no_unblock_to_jump_active();
     let want_upload_slot = crate::plugins::chat_input::is_anonymise_file_names_active();
     let want_forum_post = effective_needed.contains(HookCaps::OUTGOING_MESSAGE);
-    if !missing.is_empty() || want_upload_slot || want_forum_post {
+    if !missing.is_empty() || want_jump_gate || want_upload_slot || want_forum_post {
         let targets = {
             let guard = TARGETS.lock().unwrap_or_else(PoisonError::into_inner);
             guard.as_ref().map(|t| (t.base_live, t.sigs.clone()))
@@ -261,7 +263,7 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
                 super::message_gates::sync_message_gate_hooks(
                     base_live,
                     &ph,
-                    missing,
+                    want_jump_gate,
                     want_upload_slot,
                     &mut bus_outcome,
                 )

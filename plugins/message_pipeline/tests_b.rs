@@ -323,7 +323,9 @@ fn message_link_embeds_valid_reply_valid_user_and_helpers() {
         assert_eq!(cached[0].username, "Dana");
         assert!(cached[0].avatar_url.contains("cdn.discordapp.com/avatars/123456789012345678/abc123.webp"));
     }
-    assert!(wr.dynamic_css(&wr_ctx).unwrap_or_default().contains("cursor: pointer"));
+    assert!(wr.dynamic_css(&wr_ctx).is_none());
+    assert!(!wr.spec().capabilities.contains(crate::plugins::api::HookCaps::DYNAMIC_THEME));
+    assert!(wr.spec().settings.is_empty());
 
     // Verify on_disable clears in-memory caches cleanly on remaining stateful plugins.
     qr.on_disable(&qr_ctx);

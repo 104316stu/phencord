@@ -32,6 +32,8 @@ mod tests_c;
 mod tests_d;
 #[cfg(test)]
 mod tests_message_actions;
+#[cfg(test)]
+mod tests_message_actions_extra;
 
 use crate::plugins::api::NativePlugin;
 

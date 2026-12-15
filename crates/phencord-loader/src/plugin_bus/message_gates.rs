@@ -296,14 +296,18 @@ unsafe fn call_sret_3(f: usize, out: *mut u8, a0: usize, a1: usize, a2: usize) {
 pub(super) unsafe fn sync_message_gate_hooks(
     base_live: usize,
     ph: &PluginHookSigs,
-    missing: HookCaps,
+    want_jump_gate: bool,
     want_upload_slot: bool,
     outcome: &mut SyncOutcome,
 ) -> HookCaps {
     let mut newly_attached = HookCaps::NONE;
     let mg = &ph.message_gates;
 
-    if missing.contains(HookCaps::CLIENT_GATES) && mg.has_jump_gate() {
+    if want_jump_gate
+        && crate::plugins::message_pipeline::is_no_unblock_to_jump_active()
+        && ORIG_JUMP_GATE.load(Ordering::Acquire) == 0
+        && mg.has_jump_gate()
+    {
         if let Some(defer_rva) = mg.jump_confirm_defer_rva {
             JUMP_CONFIRM_DEFER_FN.store(base_live.wrapping_add(defer_rva as usize), Ordering::Release);
         }
@@ -391,3 +395,7 @@ pub(super) unsafe fn sync_message_gate_hooks(
 
     newly_attached
 }
+
+#[cfg(test)]
+#[path = "tests_message_gates_detours.rs"]
+mod tests;

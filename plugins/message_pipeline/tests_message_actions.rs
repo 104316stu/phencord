@@ -226,6 +226,21 @@ fn unsuppress_embeds_hover_button_sends_patch_and_updates_cache() {
     assert!(!UnsuppressEmbedsPlugin::cached_meta(140000000000000002)
         .unwrap()
         .is_suppressed());
+
+    // Gateway MESSAGE_UPDATE clearing both embeds and SUPPRESS_EMBEDS removes the hover button.
+    plugin.on_gateway_event(
+        "MESSAGE_UPDATE",
+        &json!({
+            "id": "140000000000000002",
+            "channel_id": "130000000000000001",
+            "flags": 0,
+            "embeds": []
+        }),
+        &ctx,
+    );
+    let cleared = UnsuppressEmbedsPlugin::cached_meta(140000000000000002).unwrap();
+    assert!(!cleared.has_embeds && !cleared.is_suppressed());
+    assert!(UnsuppressEmbedsPlugin::hover_button_for(140000000000000002).is_none());
 }
 
 #[test]

@@ -186,15 +186,18 @@ impl Default for AnonSettingsSnapshot {
 
 impl AnonSettingsSnapshot {
     fn from_ctx(ctx: &PluginContext<'_>) -> Self {
-        let consistent_raw = ctx.str("consistent").trim();
-        let cleaned: String = consistent_raw
+        let cleaned: String = ctx
+            .str("consistent")
             .chars()
             .filter(|&c| {
                 !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
             })
             .collect();
         let cleaned = cleaned.replace("..", "");
-        let consistent = if cleaned.is_empty() || cleaned == "." {
+        let cleaned = cleaned
+            .trim_matches(|c: char| c.is_whitespace() || c == '.')
+            .to_owned();
+        let consistent = if cleaned.is_empty() {
             "image".to_owned()
         } else {
             cleaned
@@ -240,6 +243,7 @@ struct AnonRuntimeState {
     /// Maps original filename -> anonymized filename generated at upload-slot time so the
     /// subsequent message POST uses the exact same anonymized name.
     slot_renames: HashMap<String, VecDeque<(String, Instant)>>,
+    slot_rename_order: VecDeque<String>,
     generated_names: HashSet<String>,
     generated_order: VecDeque<(String, Instant)>,
 }
@@ -247,6 +251,7 @@ struct AnonRuntimeState {
 impl AnonRuntimeState {
     fn clear_cache(&mut self) {
         self.slot_renames.clear();
+        self.slot_rename_order.clear();
         self.generated_names.clear();
         self.generated_order.clear();
     }
@@ -273,10 +278,20 @@ impl AnonRuntimeState {
             }
             !q.is_empty()
         });
+        self.slot_rename_order
+            .retain(|k| self.slot_renames.contains_key(k));
     }
 
     fn remember_slot_rename(&mut self, orig: &str, anon: &str, now: Instant) {
         self.prune(now);
+        if !self.slot_renames.contains_key(orig) {
+            self.slot_rename_order.push_back(orig.to_owned());
+            while self.slot_rename_order.len() > MAX_RECENT_UPLOAD_RENAMES {
+                if let Some(old_key) = self.slot_rename_order.pop_front() {
+                    self.slot_renames.remove(&old_key);
+                }
+            }
+        }
         let q = self.slot_renames.entry(orig.to_owned()).or_default();
         if q.len() >= 8 {
             q.pop_front();
@@ -297,6 +312,7 @@ impl AnonRuntimeState {
         let (anon, _) = q.pop_front()?;
         if q.is_empty() {
             self.slot_renames.remove(orig);
+            self.slot_rename_order.retain(|k| k != orig);
         }
         Some(anon)
     }
@@ -327,6 +343,15 @@ pub fn anonymise_upload_filename(orig_name: &str) -> Option<String> {
     let new_name = st.settings.anonymise_one(orig_name, seq)?;
     st.remember_slot_rename(orig_name, &new_name, Instant::now());
     Some(new_name)
+}
+
+#[cfg(test)]
+pub(super) fn slot_rename_key_count_for_tests() -> usize {
+    ANON_STATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .slot_renames
+        .len()
 }
 
 #[cfg(test)]

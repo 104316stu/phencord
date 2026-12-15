@@ -244,4 +244,36 @@ fn message_gate_and_attachment_plugins_report_truthful_partial_availability() {
         assert_eq!(e.support, PluginSupport::Native, "{id}");
         assert!(e.partial.unwrap().body.contains("Gateway dispatch"), "{id}");
     }
+
+    // Missing `jump_gate` must only mark `noUnblockToJump` unavailable and leave sibling
+    // `HookCaps::CLIENT_GATES` plugins unaffected.
+    let mut no_jump_gate = full;
+    no_jump_gate.jump_gate = false;
+    assert!(
+        support_entry(
+            find_spec("noUnblockToJump").unwrap(),
+            TargetPlatform::WINDOWS_X64,
+            Some(&no_jump_gate),
+        )
+        .support
+        .is_unavailable_on_platform()
+    );
+    for sibling in [
+        "noMaskedUrlPaste",
+        "moreQuickReactions",
+        "showAllMessageButtons",
+        "superReactionTweaks",
+    ] {
+        let e = support_entry(
+            find_spec(sibling).unwrap(),
+            TargetPlatform::WINDOWS_X64,
+            Some(&no_jump_gate),
+        );
+        assert_eq!(
+            e.support,
+            PluginSupport::Native,
+            "{sibling} must stay Native when only jump_gate is missing"
+        );
+        assert!(e.partial.is_none(), "{sibling} should have no partial notice");
+    }
 }

@@ -47,7 +47,7 @@ pub(crate) use clipboard::copy_text;
 pub(crate) use composer::{
     composer_insert, composer_mention, composer_replace, composer_text, visible_channel,
 };
-pub(crate) use files::{fetch_attachment, save_to_downloads};
+pub(crate) use files::{fetch_attachment, save_to_downloads, validate_attachment_url};
 #[cfg(target_os = "windows")]
 pub(crate) use jobs::on_host_window_changed;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(unused_imports))]
