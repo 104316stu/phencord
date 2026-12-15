@@ -17,6 +17,8 @@ mod tests;
 mod tests_irc;
 #[cfg(test)]
 mod tests_irc_edge;
+#[cfg(test)]
+mod tests_plain_folder_icon;
 mod user_colors;
 
 use crate::plugins::api::NativePlugin;

@@ -21,6 +21,8 @@ mod relationship_notifier_diff;
 mod relationships_and_channel;
 mod silent_typing;
 mod typing_display;
+mod typing_roles;
+mod typing_state;
 mod xsoverlay;
 mod xsoverlay_payload;
 mod xsoverlay_ws;
@@ -33,6 +35,8 @@ pub(crate) use tests_a::GLOBAL_TEST_LOCK;
 mod tests_b;
 #[cfg(test)]
 mod tests_c;
+#[cfg(test)]
+mod tests_typing_ui;
 #[cfg(test)]
 mod tests_wave2_p1;
 #[cfg(test)]
@@ -106,6 +110,8 @@ pub use typing_display::{
     format_typing_users, typing_indicator_mode, TypingIndicatorMode, TypingUserDisplay,
     TypingUserInfo, TYPING_INDICATOR_SPEC, TYPING_TWEAKS_SPEC,
 };
+#[allow(unused_imports)]
+pub use typing_state::tracked_channel_view;
 #[allow(unused_imports)]
 pub use xsoverlay::xsoverlay_last_payload;
 #[allow(unused_imports)]

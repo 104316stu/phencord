@@ -1,4 +1,6 @@
-use crate::plugins::api::{HookCaps, NativePlugin, PluginContext, PluginSpec};
+use crate::plugins::api::{
+    HookCaps, NativePlugin, PluginContext, PluginSpec, Ui, UiColor, UiNode, UiTarget,
+};
 
 // ---------------------------------------------------------------------------
 // 5. FixCodeblockGap (`fixCodeblockGap`)
@@ -64,18 +66,50 @@ const PLAIN_FOLDER_ICON_SPEC: PluginSpec = PluginSpec {
     tags: &["Appearance", "Customisation"],
     required: false,
     hidden: false,
-    requires_restart: true,
+    requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::DYNAMIC_THEME,
+    capabilities: HookCaps(HookCaps::UI.0 | HookCaps::DYNAMIC_THEME.0),
     settings: &[],
 };
+
+const NAV_ITEM_TEXT: UiTarget = UiTarget::Id("nav-item-text");
+const PLAIN_FOLDER_TARGETS: &[UiTarget] = &[UiTarget::ParentOf(&NAV_ITEM_TEXT)];
+const FOLDER_FACE_ICON_PX: f32 = 24.0;
+
+/// Builds the non-interactive folder glyph rendered in place of the mini-guild preview grid.
+pub(super) fn plain_folder_icon_ui(tint_rgb: Option<u32>) -> Ui {
+    let color = tint_rgb
+        .filter(|&rgb| rgb != 0)
+        .map(UiColor::Rgb)
+        .unwrap_or(UiColor::Normal);
+    Ui::icon("Folder", FOLDER_FACE_ICON_PX).color(color)
+}
 
 pub(super) struct PlainFolderIconPlugin;
 
 impl NativePlugin for PlainFolderIconPlugin {
     fn spec(&self) -> &'static PluginSpec {
         &PLAIN_FOLDER_ICON_SPEC
+    }
+
+    fn ui_targets(&self) -> &'static [UiTarget] {
+        PLAIN_FOLDER_TARGETS
+    }
+
+    fn on_ui(&self, node: &mut UiNode<'_>, _ctx: &PluginContext<'_>) {
+        // Match only the inner 48x48 face wrapper inside a guild rail `folder#<id>` tile,
+        // leaving Home and standalone guild icons untouched.
+        if !node.has_ancestor(UiTarget::Id("folder")) || node.len() < 2 {
+            return;
+        }
+        // Child 0 is the 1x1 `nav-item-text` label; child 1 holds the BlobMask mini-guild preview.
+        // Removing child 1 and inserting a non-interactive `Ui::Icon` preserves `folder#<id>`'s
+        // native mouse-down toggle handler.
+        let tint = node.background();
+        if node.remove(1) {
+            let _ = node.push(&plain_folder_icon_ui(tint));
+        }
     }
 
     fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {

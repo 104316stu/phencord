@@ -8,6 +8,7 @@
 
 #![cfg_attr(not(test), allow(dead_code))]
 
+mod better_role_dot;
 mod custom_rpc;
 mod custom_rpc_spec;
 mod devtools_and_urls;
@@ -32,6 +33,8 @@ mod tests_a;
 mod tests_b;
 #[cfg(test)]
 mod tests_presence;
+#[cfg(test)]
+mod tests_role_dot_ui;
 #[cfg(test)]
 mod tests_wave2_p1;
 #[cfg(test)]
@@ -83,9 +86,11 @@ pub use presence_status::{
     IdlePolicy,
 };
 #[allow(unused_imports)]
+pub use better_role_dot::role_dot_copy_color;
+#[allow(unused_imports)]
 pub use roles_and_context::{
     build_role_context_actions, build_role_icon_url, full_search_context_actions,
-    role_dot_copy_color, should_show_owner_crown, RoleContextActions,
+    should_show_owner_crown, RoleContextActions,
 };
 #[allow(unused_imports)]
 pub use server_and_diagnostics::{
@@ -120,7 +125,7 @@ pub fn plugins() -> Vec<Box<dyn NativePlugin>> {
         Box::new(roles_and_context::AlwaysExpandRolesPlugin),
         Box::new(presence_status::AutoDndWhilePlayingPlugin),
         Box::new(roles_and_context::BetterRoleContextPlugin),
-        Box::new(roles_and_context::BetterRoleDotPlugin),
+        Box::new(better_role_dot::BetterRoleDotPlugin),
         Box::new(devtools_and_urls::ConsoleShortcutsPlugin),
         Box::new(devtools_and_urls::CopyUserUrlsPlugin),
         Box::new(presence_status::CustomIdlePlugin),
