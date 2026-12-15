@@ -33,7 +33,7 @@ pub use locate::{
     AccessGateSigs, GatewaySigs, ManaThemeSigs, ScanReport, SemanticTokenEntry,
     SCAN_SCHEMA_VERSION, locate_all,
 };
-pub use locate_actions::ActionSigs;
+pub use locate_actions::{ActionSigs, OpsActionSigs, RestActionSigs, StoreActionSigs};
 pub use locate_fakenitro::FakeNitroSigs;
 pub use locate_gpui::{GpuiSigs, StyleOffsets, UiTapSigs};
 pub use locate_plugins::{ClientActionSigs, CodePatch, PluginHookSigs, PresenceLoopSigs};

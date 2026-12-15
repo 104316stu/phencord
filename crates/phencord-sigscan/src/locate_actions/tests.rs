@@ -61,7 +61,7 @@ fn locates_all_41_fields_even_when_every_line_number_is_shifted() {
     assert_eq!(sigs.chat_pane_insert_slot, Some(0xc8));
     assert_eq!(sigs.chat_pane_get_text_slot, Some(0x118));
     assert_eq!(sigs.chat_pane_replace_slot, Some(0x120));
-    assert_eq!(sigs.resolved_count(), ActionSigs::TOTAL_FIELDS);
+    assert_eq!(sigs.core_and_layout_resolved_count(), ActionSigs::CORE_AND_LAYOUT_FIELDS);
 }
 
 #[test]

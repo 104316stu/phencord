@@ -57,6 +57,7 @@ fn sample_action_sigs_full() -> ActionSigs {
         chat_pane_insert_slot: Some(0xc8),
         chat_pane_get_text_slot: Some(0x118),
         chat_pane_replace_slot: Some(0x120),
+        ..ActionSigs::default()
     }
 }
 
