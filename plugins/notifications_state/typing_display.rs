@@ -193,8 +193,12 @@ impl NativePlugin for TypingIndicatorPlugin {
     }
 
     fn on_gateway_event(&self, event: &str, data: &Value, ctx: &PluginContext<'_>) {
-        if typing_state::ingest_indicator_gateway(event, data) {
-            ctx.refresh_ui();
+        if let Some(channel_id) = typing_state::ingest_indicator_gateway(event, data) {
+            let notified = typing_state::tracked_channel_view(channel_id)
+                .is_some_and(crate::plugins::api::actions::notify_view);
+            if !notified {
+                ctx.refresh_ui();
+            }
         }
     }
 

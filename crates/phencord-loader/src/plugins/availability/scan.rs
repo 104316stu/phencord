@@ -11,6 +11,8 @@ pub struct ScanAvailability {
     pub ui_tap_div: bool,
     pub ui_tap_text: bool,
     pub ui_tap_display: bool,
+    pub ui_tap_listeners: bool,
+    pub ui_tap_icons: bool,
     pub nitro_premium_feature: bool,
     pub nitro_user_caps: bool,
     pub nitro_stream_quality: bool,
@@ -79,6 +81,20 @@ impl ScanAvailability {
             out.ui_tap_div = gpui.ui_tap.is_some() && gpui.div_interactivity_rva.is_some();
             out.ui_tap_text = gpui.ui_tap.and_then(|t| t.text_model_rva).is_some();
             out.ui_tap_display = gpui.style.as_ref().and_then(|s| s.display).is_some();
+            out.ui_tap_listeners = gpui.style.is_some()
+                && gpui.ui_tap.is_some_and(|t| {
+                    t.click_vec_off.is_some()
+                        && t.aux_click_vec_off.is_some()
+                        && t.mouse_down_vec_off.is_some()
+                        && t.mouse_up_vec_off.is_some()
+                        && t.app_propagate_off.is_some()
+                        && (t.hitbox_is_hovered_rva.is_some()
+                            || gpui.hitbox_is_hovered_rva.is_some())
+                        && t.window_id_stack_off.is_some()
+                });
+            out.ui_tap_icons = report.settings.as_ref().is_ok_and(|s| s.icons.is_some())
+                && gpui.button_icon_off.is_some()
+                && gpui.button_icon_only_off.is_some();
         }
 
         if let Ok(fn_sigs) = &report.fake_nitro {
@@ -163,7 +179,7 @@ impl ScanAvailability {
     pub const fn all_present() -> Self {
         Self {
             access_gate: true, mana_theme: true, settings: true, ui_tap_div: true,
-            ui_tap_text: true, ui_tap_display: true,
+            ui_tap_text: true, ui_tap_display: true, ui_tap_listeners: true, ui_tap_icons: true,
             nitro_premium_feature: true, nitro_user_caps: true, nitro_stream_quality: true,
             nitro_golive_promo: true, nitro_custom_themes: true, nitro_emoji_picker: true,
             nitro_sticker_picker: true, nitro_sticker_check: true, nitro_embed_perms: true,

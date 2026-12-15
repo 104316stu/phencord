@@ -174,17 +174,18 @@ pub(super) fn visible_typers_for_channel(
     filter_channel_typers(&ch_str, current_str.as_deref(), muted, &raw_typers, ctx)
 }
 
-/// Ingests Gateway events for `TypingIndicator`. Returns `true` when active typers changed.
-pub(super) fn ingest_indicator_gateway(event: &str, data: &Value) -> bool {
+/// Ingests Gateway events for `TypingIndicator`. Returns `Some(channel_id)` when active typers
+/// changed for a channel.
+pub(super) fn ingest_indicator_gateway(event: &str, data: &Value) -> Option<u64> {
     let mut cache = INDICATOR.write().unwrap_or_else(PoisonError::into_inner);
     match event {
         "READY" => {
             ingest_ready_indicator(&mut cache, data);
-            false
+            None
         }
         "GUILD_CREATE" => {
             ingest_guild_channels(&mut cache, data);
-            false
+            None
         }
         "CHANNEL_CREATE" | "CHANNEL_UPDATE" => {
             if let (Some(cid), Some(gid), Some(name)) = (
@@ -198,7 +199,7 @@ pub(super) fn ingest_indicator_gateway(event: &str, data: &Value) -> bool {
                     bound_insert(&mut cache.channel_guild, cid, gid, MAX_CHANNEL_MAP);
                 }
             }
-            false
+            None
         }
         "CHANNEL_DELETE" => {
             if let Some(cid) = data.get("id").and_then(parse_u64_id) {
@@ -206,11 +207,11 @@ pub(super) fn ingest_indicator_gateway(event: &str, data: &Value) -> bool {
                 cache.channel_views.remove(&cid);
                 cache.channel_guild.remove(&cid);
             }
-            false
+            None
         }
         "RELATIONSHIP_ADD" => {
             ingest_relationship(&mut cache, data);
-            false
+            None
         }
         "RELATIONSHIP_REMOVE" => {
             if let Some(uid) = data
@@ -221,10 +222,10 @@ pub(super) fn ingest_indicator_gateway(event: &str, data: &Value) -> bool {
                 cache.blocked_users.remove(&uid);
                 cache.ignored_users.remove(&uid);
             }
-            false
+            None
         }
         "TYPING_START" => record_typing_start(&mut cache, data),
-        _ => false,
+        _ => None,
     }
 }
 
@@ -302,13 +303,9 @@ fn ingest_relationship(cache: &mut IndicatorCache, rel: &Value) {
     }
 }
 
-fn record_typing_start(cache: &mut IndicatorCache, data: &Value) -> bool {
-    let Some(cid) = data.get("channel_id").and_then(parse_u64_id) else {
-        return false;
-    };
-    let Some(uid) = data.get("user_id").and_then(parse_u64_id) else {
-        return false;
-    };
+fn record_typing_start(cache: &mut IndicatorCache, data: &Value) -> Option<u64> {
+    let cid = data.get("channel_id").and_then(parse_u64_id)?;
+    let uid = data.get("user_id").and_then(parse_u64_id)?;
     if let Some(gid) = data.get("guild_id").and_then(parse_u64_id) {
         bound_insert(&mut cache.channel_guild, cid, gid, MAX_CHANNEL_MAP);
     }
@@ -323,7 +320,7 @@ fn record_typing_start(cache: &mut IndicatorCache, data: &Value) -> bool {
     if list.len() < 16 {
         list.push((uid, now));
     }
-    true
+    Some(cid)
 }
 
 pub(super) fn clear_indicator_state() {

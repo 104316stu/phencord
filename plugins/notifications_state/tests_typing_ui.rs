@@ -3,6 +3,7 @@
 use phencord_common::PhencordConfig;
 use serde_json::json;
 
+use crate::actions::tests::{EnvGuard, ACTIONS_TEST_LOCK};
 use crate::plugins::api::{HookCaps, NativePlugin, PluginContext, TextContext, UiTarget};
 use crate::theme_hook::rgba_u32_to_hsla;
 use crate::ui_tap::{with_test_ui_node, with_test_ui_text_runs, TestNodeSpec, TestPathEntry};
@@ -21,6 +22,9 @@ fn approx_color(a: [f32; 4], b: [f32; 4]) -> bool {
 #[test]
 fn typing_indicator_tracks_view_id_maps_channel_rows_and_honors_filters() {
     let _guard = GLOBAL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _actions_guard = ACTIONS_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     typing_state::reset_all_for_tests();
@@ -286,4 +290,81 @@ fn typing_tweaks_colors_only_name_runs_with_highest_role_color_and_respects_sett
         |t| plugin.on_ui_text(t, &ctx_on),
     );
     assert!(approx_color(still_colored[0], rgba_u32_to_hsla(0xe74c_3cff)));
+}
+
+#[test]
+fn typing_indicator_notifies_tracked_channel_view_via_actions() {
+    let _guard = GLOBAL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _actions_guard = ACTIONS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    typing_state::reset_all_for_tests();
+    let env = EnvGuard::full();
+
+    let plugin = TypingIndicatorPlugin;
+    let cfg = PhencordConfig::default();
+    let ctx = PluginContext::new(plugin.spec(), &cfg);
+
+    let tracked_ch = 120_000_000_000_000_011u64;
+    let untracked_ch = 120_000_000_000_000_012u64;
+    let alice_id = 100_000_000_000_000_002u64;
+    let row_view_lo = 0x0000_0001u32;
+    let row_view_hi = 625u32;
+    let row_view = (u64::from(row_view_hi) << 32) | u64::from(row_view_lo);
+
+    // Visit the channel row once so `TypingIndicator` records its `ElementId::View`.
+    with_test_ui_node(
+        &TestNodeSpec {
+            target: UiTarget::Id("ch-wrap"),
+            id_name: Some("ch-wrap"),
+            id_number: Some(tracked_ch),
+            label: None,
+            background_rgb: None,
+            own_path: &[
+                TestPathEntry::View(row_view),
+                TestPathEntry::NamedInt("ch-wrap", tracked_ch),
+            ],
+            around_path: &[],
+            child_count: 1,
+        },
+        |node| plugin.on_ui(node, &ctx),
+    );
+    assert_eq!(tracked_channel_view(tracked_ch), Some(row_view));
+    // `on_ui` must never schedule `notify_view` during the draw/layout pass.
+    env.drain();
+    assert!(env.take_calls().is_empty());
+
+    // `TYPING_START` for the tracked channel repaints strictly that view via `actions::notify_view`.
+    plugin.on_gateway_event(
+        "TYPING_START",
+        &json!({
+            "channel_id": tracked_ch.to_string(),
+            "user_id": alice_id.to_string()
+        }),
+        &ctx,
+    );
+    env.drain();
+    assert_eq!(
+        env.take_calls(),
+        vec![(
+            "notify_view".to_owned(),
+            format!("{row_view_lo}:{row_view_hi}")
+        )]
+    );
+
+    // `TYPING_START` for an untracked channel falls back cleanly without scheduling `notify_view`.
+    plugin.on_gateway_event(
+        "TYPING_START",
+        &json!({
+            "channel_id": untracked_ch.to_string(),
+            "user_id": alice_id.to_string()
+        }),
+        &ctx,
+    );
+    env.drain();
+    assert!(env.take_calls().is_empty());
+
+    plugin.on_disable(&ctx);
 }

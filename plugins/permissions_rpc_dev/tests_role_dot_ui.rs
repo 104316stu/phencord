@@ -4,6 +4,7 @@
 use phencord_common::PhencordConfig;
 use serde_json::json;
 
+use crate::actions::tests::{EnvGuard, ACTIONS_TEST_LOCK};
 use crate::plugins::api::{
     take_test_clipboard, HookCaps, NativePlugin, PluginContext, TextContext, UiAction, UiTarget,
 };
@@ -18,6 +19,9 @@ fn approx_color(a: [f32; 4], b: [f32; 4]) -> bool {
 
 #[test]
 fn better_role_dot_attaches_click_listener_and_copies_hex_color() {
+    let _actions_guard = ACTIONS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let plugin = BetterRoleDotPlugin;
     assert!(plugin.spec().capabilities.contains(HookCaps::UI));
     assert!(!plugin.spec().requires_restart);
@@ -198,4 +202,29 @@ fn better_role_dot_attaches_click_listener_on_hosted_role_dot_wrapper() {
     );
     assert_eq!(wrapper.click_listeners, 1);
     assert_eq!(wrapper.mouse_down_listeners, 0);
+}
+
+#[test]
+fn better_role_dot_uses_actions_copy_text_when_actions_ready() {
+    let _actions_guard = ACTIONS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let env = EnvGuard::full();
+
+    let plugin = BetterRoleDotPlugin;
+    let cfg = PhencordConfig::default();
+    let ctx = PluginContext::new(plugin.spec(), &cfg);
+
+    let _ = take_test_clipboard();
+    plugin.on_ui_action(UiAction::new(1, 0x2ecc71), &ctx);
+    env.drain();
+    assert_eq!(
+        env.take_calls(),
+        vec![("copy_text".to_owned(), "#2ecc71".to_owned())]
+    );
+    assert_eq!(
+        take_test_clipboard(),
+        None,
+        "must not fall through to OS clipboard when actions::copy_text succeeded"
+    );
 }

@@ -25,6 +25,10 @@ fn os_and_arch_rules_use_precise_platform_names_and_keep_notification_volume_nat
         "noSystemBadge.discordDesktop",
         "ircColors",
         "hideAttachments",
+        "plainFolderIcon",
+        "typingIndicator",
+        "typingTweaks",
+        "betterRoleDot",
     ];
     for (plat, scan_for_plat, expect_native) in [
         (TargetPlatform::WINDOWS_X64, full, true),

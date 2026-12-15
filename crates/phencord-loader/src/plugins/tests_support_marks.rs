@@ -78,10 +78,14 @@ fn audited_broken_plugins_are_marked_not_yet_working() {
         "betterSessions",
         "autoDndWhilePlaying.discordDesktop",
         "serverInfo",
+        "plainFolderIcon",
+        "typingIndicator",
+        "typingTweaks",
+        "betterRoleDot",
     ] {
         assert!(
             !NOT_YET_WORKING_IDS.contains(&working_pilot),
-            "{working_pilot} is implemented natively and must not be in NOT_YET_WORKING_IDS"
+            "{working_pilot} has native Phoenix support and must not be in NOT_YET_WORKING_IDS"
         );
         assert_eq!(
             support::static_plugin_support(working_pilot),

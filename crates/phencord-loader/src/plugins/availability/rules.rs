@@ -354,7 +354,8 @@ pub(in crate::plugins) fn evaluate(
         }
     }
 
-    // Live UI tap requirements (`ircColors`, `hideAttachments`).
+    // Live UI tap requirements (`ircColors`, `hideAttachments`, `plainFolderIcon`,
+    // `typingIndicator`, `typingTweaks`, `betterRoleDot`).
     if caps.contains(HookCaps::UI) {
         if !s.ui_tap_div {
             push_unique(&mut scan_missing, "the UI layout tap hook");
@@ -372,6 +373,15 @@ pub(in crate::plugins) fn evaluate(
         }
         if spec.id == "hideAttachments" && !s.ui_tap_display {
             push_unique(&mut scan_missing, "the element display style offset");
+        }
+        if spec.id == "plainFolderIcon" && !s.ui_tap_icons {
+            push_unique(&mut scan_missing, "the GPUI icon builder hooks");
+        }
+        if spec.id == "typingTweaks" && !s.ui_tap_text {
+            push_unique(&mut scan_missing, "the UI text model hook");
+        }
+        if spec.id == "betterRoleDot" && !s.ui_tap_listeners {
+            push_unique(&mut scan_missing, "the UI element listener hooks");
         }
     }
 

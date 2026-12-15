@@ -113,8 +113,12 @@ impl<'a> PluginContext<'a> {
         let _ = (title, body);
     }
 
-    /// Copies `text` to the system clipboard (captured in unit tests via [`take_test_clipboard`]).
+    /// Copies `text` to the system clipboard via Discord's GPUI clipboard action when available,
+    /// falling back to the OS clipboard helper (captured in unit tests via [`take_test_clipboard`]).
     pub fn copy_text(&self, text: &str) -> bool {
+        if crate::actions::copy_text(text) {
+            return true;
+        }
         #[cfg(test)]
         {
             TEST_CLIPBOARD.with(|slot| *slot.borrow_mut() = Some(text.to_owned()));

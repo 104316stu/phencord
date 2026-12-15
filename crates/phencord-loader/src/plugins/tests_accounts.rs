@@ -140,9 +140,9 @@ fn gateway_plugins_turned_on_while_running_wait_for_the_next_ready() {
     assert!(!dispatch::waiting_for_ready());
 
     // Non-Native gateway plugins never activate and do not wait for READY.
-    cfg.plugins.insert("typingIndicator".to_owned(), true);
+    cfg.plugins.insert("callTimer".to_owned(), true);
     apply_config(&cfg);
-    assert!(!is_active("typingIndicator"));
+    assert!(!is_active("callTimer"));
     assert!(!dispatch::waiting_for_ready());
 
     cfg.plugins.insert("memberCount".to_owned(), true);
