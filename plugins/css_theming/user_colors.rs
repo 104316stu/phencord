@@ -220,10 +220,10 @@ impl NativePlugin for IrcColorsPlugin {
                 }
                 (channel.is_some_and(is_dm), false, false)
             }
-            NameIn::Reply { channel, message } => (
+            NameIn::Reply(channel) => (
                 channel.is_some_and(is_dm),
                 false,
-                irc_reply_state::should_strip_reply_at(message, text.text()),
+                irc_reply_state::should_strip_reply_at(text.text()),
             ),
             NameIn::MemberList => {
                 if irc_reply_state::remember_at_name(text.text()) {

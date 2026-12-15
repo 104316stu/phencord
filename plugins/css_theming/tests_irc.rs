@@ -208,10 +208,7 @@ fn irc_colors_matches_reply_authors_thread_cards_and_slash_invokers_only() {
     };
 
     // Ping and silent reply authors (`g01-general.txt` line 36, `r02-replies-bottom.txt` lines 2,5,8).
-    let expected_reply = Some(NameIn::Reply {
-        channel: ch,
-        message: msg_id,
-    });
+    let expected_reply = Some(NameIn::Reply(ch));
     assert_eq!(
         match_name("@Ally", &direct_body_el, reply_ctx, &body_el_divs("@Ally"), msg, ch),
         expected_reply
@@ -225,10 +222,7 @@ fn irc_colors_matches_reply_authors_thread_cards_and_slash_invokers_only() {
     let cfg = PhencordConfig::default();
     let plugin = irc_colors();
     let pctx = PluginContext::new(plugin.spec(), &cfg);
-    let reply_place = NameIn::Reply {
-        channel: ch,
-        message: msg_id,
-    };
+    let reply_place = NameIn::Reply(ch);
     assert_eq!(hash_name(reply_place, "@Ally", true), "Ally");
     assert_eq!(hash_name(reply_place, "Ally", false), "Ally");
     assert_eq!(hash_name(reply_place, "@@home", true), "@home");

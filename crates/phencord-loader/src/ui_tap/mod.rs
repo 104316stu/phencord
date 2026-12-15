@@ -19,6 +19,8 @@ mod raw;
 mod refresh;
 mod table;
 mod text;
+#[cfg(test)]
+mod text_fixture;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
@@ -31,9 +33,11 @@ pub use node::UiNode;
 #[cfg(target_os = "windows")]
 pub use refresh::{forget_window, input_window_destroyed};
 pub use refresh::request_refresh;
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(test)]
 pub(crate) use refresh::tests as refresh_tests;
 pub use text::{TextContext, UiText};
+#[cfg(test)]
+pub(crate) use text_fixture::with_test_ui_text;
 
 use table::Table;
 

@@ -258,15 +258,8 @@ pub(super) unsafe extern "C" fn detour_presence_update_to_value(
 /// Fast pre-filter so unrelated Gateway events incur zero JSON parsing overhead.
 pub fn is_observed_gateway_event(event: &str) -> bool {
     if event == "GUILD_MEMBER_LIST_UPDATE" {
-        // Sent for every member list Discord shows, often in big servers; only memberCount and
-        // ircColors read it.
-        return crate::plugins::is_active("memberCount") || crate::plugins::is_active("ircColors");
-    }
-    if matches!(
-        event,
-        "MESSAGE_CREATE" | "MESSAGE_UPDATE" | "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE"
-    ) {
-        return crate::plugins::is_active("ircColors");
+        // Sent for every member list Discord shows, often in big servers; only memberCount reads it.
+        return crate::plugins::is_active("memberCount");
     }
     matches!(
         event,

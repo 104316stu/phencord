@@ -14,8 +14,8 @@ pub(super) const DISPLAY_NAME_COMPONENT: &str =
 pub(super) enum NameIn {
     /// Message header (cozy or compact), thread-card last author, or slash-command invoker.
     Chat(Option<u64>),
-    /// Reply preview author (carrying channel and reply message id).
-    Reply { channel: Option<u64>, message: u64 },
+    /// Reply preview author (carrying the enclosing channel id, if known).
+    Reply(Option<u64>),
     /// Member list row (regular or Nitro `DisplayName`).
     MemberList,
 }
@@ -25,10 +25,14 @@ pub(super) enum NameIn {
 /// Strips one leading `@` only when Discord itself prepended it for a reply mention
 /// (`strip_reply_at`), so a user whose own display name starts with `@` keeps the same colour in
 /// quiet replies (`@home`) and ping replies (`@@home`) as in their message header (`@home`).
+///
+/// Known narrow REST-history edge cases (see `irc_reply_state`): a ping reply to `X` (`@X`)
+/// collides if another user is literally named `@X`, and a quiet reply to an unseen `@far` strips
+/// `@` until `@far`'s header or member-list row renders and triggers a one-shot relayout.
 pub(super) fn hash_name(place: NameIn, text: &str, strip_reply_at: bool) -> &str {
     match place {
-        NameIn::Reply { .. } if strip_reply_at => text.strip_prefix('@').unwrap_or(text),
-        NameIn::Reply { .. } | NameIn::Chat(_) | NameIn::MemberList => text,
+        NameIn::Reply(_) if strip_reply_at => text.strip_prefix('@').unwrap_or(text),
+        NameIn::Reply(_) | NameIn::Chat(_) | NameIn::MemberList => text,
     }
 }
 
@@ -114,13 +118,8 @@ fn match_chat_el<'a>(
             }
             Some("{}/reveal") => {
                 // Reply preview author: …/{}/reveal/el/el (gated by reply-bar state).
-                if ctx.is_reply_author && is_direct_body_el(text, divs) {
-                    if let Some(msg) = message() {
-                        return Some(NameIn::Reply {
-                            channel: channel(),
-                            message: msg,
-                        });
-                    }
+                if ctx.is_reply_author && is_direct_body_el(text, divs) && message().is_some() {
+                    return Some(NameIn::Reply(channel()));
                 }
                 None
             }

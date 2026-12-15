@@ -197,7 +197,7 @@ pub(super) fn ms(ms: u64) -> Duration {
 }
 
 /// Delivers the posted messages the way the UI thread would, until none is left.
-pub(super) fn deliver() {
+pub(crate) fn deliver() {
     for _ in 0..=MAX_REFRESH_RETRIES + 1 {
         if !REFRESH_PENDING.load(Ordering::Acquire) {
             return;
