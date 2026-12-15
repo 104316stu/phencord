@@ -3,7 +3,7 @@
 //! GPUI makes each `NSWindow` it opens its own delegate (`MacWindow::open`), and `MacWindow::drop`,
 //! which runs while its `gpui::Window` is dropped, sets that delegate to nil. A window being laid
 //! out is alive, so its `NSWindow` is among those of `NSApp` that are their own delegate. Tracking
-//! all of those with Objective-C **weak** references (`objc_initWeak` / `objc_loadWeakRetained` /
+//! all of those with Objective-C **weak** references (`objc_initWeakOrNil` / `objc_loadWeakRetained` /
 //! `objc_destroyWeak`) never extends any `NSWindow`'s lifetime (even while the tap is off): a
 //! closed window deallocates normally (zeroing its weak slot so even address reuse cannot fool
 //! [`alive`]), and a window whose `gpui::Window` was dropped clears its delegate to nil. Either
@@ -11,11 +11,12 @@
 //!
 //! `NSWindow` and `NSPanel` have supported ARC weak references since macOS 10.11 (AppKit itself
 //! declares `NSWindow.parentWindow` and `NSWindow.delegate` as `weak`, and GPUI/Phencord target
-//! macOS 13.0+). Every window passed to [`WeakSlot::new`] comes from `NSApp.windows` on the main
-//! thread while `delegate == self` (before `MacWindow::drop`), so it is live and weak-capable.
-//! Every [`WeakSlot::new`] pairs `objc_initWeak` 1-to-1 with `objc_destroyWeak` (immediately on
-//! null return, or in `Drop`), and every non-null `objc_loadWeakRetained` in
-//! [`WeakSlot::is_live_gpui_window`] pairs 1-to-1 with an immediate `objc_release`.
+//! macOS 13.0+). Using `objc_initWeakOrNil` ensures that even if an object refuses weak references
+//! (`!allowsWeakReference`) or is deallocating, `libobjc` returns `nil` cleanly instead of calling
+//! `_objc_fatal`, matching our fail-closed `if ok.is_null()` path. Every [`WeakSlot::new`] pairs
+//! `objc_initWeakOrNil` 1-to-1 with `objc_destroyWeak` (immediately on null return, or in `Drop`),
+//! and every non-null `objc_loadWeakRetained` in [`WeakSlot::is_live_gpui_window`] pairs 1-to-1
+//! with an immediate `objc_release`.
 
 use std::cell::{RefCell, UnsafeCell};
 use std::ffi::c_void;
@@ -106,7 +107,7 @@ mod objc {
         fn objc_getClass(name: *const c_char) -> Id;
         fn sel_registerName(name: *const c_char) -> Id;
         fn objc_msgSend();
-        fn objc_initWeak(location: *mut Id, value: Id) -> Id;
+        fn objc_initWeakOrNil(location: *mut Id, value: Id) -> Id;
         fn objc_loadWeakRetained(location: *mut Id) -> Id;
         fn objc_destroyWeak(location: *mut Id);
         fn objc_release(object: Id);
@@ -153,17 +154,18 @@ mod objc {
 
     pub(super) fn init_weak(location: *mut Id, window: Id) -> Id {
         // SAFETY: `location` is a heap-pinned `Box<UnsafeCell<Id>>` initialized to null and
-        // `window` came from `NSApp.windows` on the main thread.
-        unsafe { objc_initWeak(location, window) }
+        // `window` came from `NSApp.windows` on the main thread; `objc_initWeakOrNil` returns
+        // null cleanly (without aborting) if `window` refuses weak references or is deallocating.
+        unsafe { objc_initWeakOrNil(location, window) }
     }
 
     pub(super) fn load_weak_retained(location: *mut Id) -> Id {
-        // SAFETY: `location` was registered by `objc_initWeak` and has not been destroyed yet.
+        // SAFETY: `location` was registered by `objc_initWeakOrNil` and has not been destroyed yet.
         unsafe { objc_loadWeakRetained(location) }
     }
 
     pub(super) fn destroy_weak(location: *mut Id) {
-        // SAFETY: `location` is a valid weak slot initialized by `objc_initWeak` or null.
+        // SAFETY: `location` is a valid weak slot initialized by `objc_initWeakOrNil` or null.
         unsafe { objc_destroyWeak(location) };
     }
 

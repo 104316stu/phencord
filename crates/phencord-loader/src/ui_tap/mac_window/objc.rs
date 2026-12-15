@@ -13,7 +13,8 @@ thread_local! {
     pub(super) static WEAK_SLOTS: RefCell<HashMap<usize, Id>> = RefCell::new(HashMap::new());
     /// Strong retains not yet released, by window. Must always return to 0.
     pub(super) static RETAINED: RefCell<HashMap<usize, i32>> = RefCell::new(HashMap::new());
-    /// When set, `init_weak` refuses this window id (simulating `!allowsWeakReference`).
+    /// When set, `init_weak` returns null for this window id (matching `objc_initWeakOrNil` when
+    /// `!allowsWeakReference` or the object is deallocating).
     pub(super) static REFUSE_WEAK: Cell<usize> = const { Cell::new(0) };
 }
 
