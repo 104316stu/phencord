@@ -37,11 +37,14 @@ const DEFAULT_PITCH: u32 = 0;
 const PS_SOLID: i32 = 0;
 const PS_NULL: i32 = 5;
 
+// SAFETY: Standard Windows SDK `user32.dll` symbol declarations matching Win32 ABI.
 #[link(name = "user32")]
 unsafe extern "system" {
     fn DrawTextW(hdc: *mut c_void, text: *const u16, len: i32, rect: *mut Rect, fmt: u32) -> i32;
+    fn FillRect(hdc: *mut c_void, rect: *const Rect, brush: *mut c_void) -> i32;
 }
 
+// SAFETY: Standard Windows SDK `gdi32.dll` symbol declarations matching Win32 ABI.
 #[link(name = "gdi32")]
 unsafe extern "system" {
     pub(super) fn CreateCompatibleBitmap(hdc: *mut c_void, cx: i32, cy: i32) -> *mut c_void;
@@ -100,6 +103,7 @@ pub(super) enum WinRenderMode {
         displayed_progress: f64,
         shimmer_pos: f64,
         icon_bob_px: f64,
+        medallion_pulse: f64,
     },
 }
 
@@ -113,6 +117,17 @@ pub(super) fn to_rect(r: PromptRect, dpi: u32) -> Rect {
         top: s(r.y, dpi),
         right: s(r.x + r.width, dpi),
         bottom: s(r.y + r.height, dpi),
+    }
+}
+
+pub(super) unsafe fn fill_rect(hdc: *mut c_void, rc: Rect, fill: Color) {
+    // SAFETY: Caller passes a valid paint DC; created brush is checked and deleted cleanly.
+    unsafe {
+        let brush = CreateSolidBrush(fill.colorref_over_card());
+        if !brush.is_null() {
+            let _ = FillRect(hdc, &rc, brush);
+            DeleteObject(brush);
+        }
     }
 }
 
@@ -271,29 +286,61 @@ pub(super) unsafe fn draw_medallion(
     is_complete: bool,
     is_error: bool,
     bob_px: f64,
+    pulse: f64,
 ) {
+    let p = pulse.clamp(0.0, 1.0);
     let (bg, ring, fg) = if is_complete {
         (MEDALLION_GREEN_BG, MEDALLION_GREEN_RING, MEDALLION_GREEN_FG)
     } else if is_error {
         (MEDALLION_RED_BG, MEDALLION_RED_RING, MEDALLION_RED_FG)
     } else {
-        (MEDALLION_BLURPLE_BG, MEDALLION_BLURPLE_RING, MEDALLION_BLURPLE_FG)
+        (
+            Color::rgba(
+                MEDALLION_BLURPLE_BG.r,
+                MEDALLION_BLURPLE_BG.g,
+                MEDALLION_BLURPLE_BG.b,
+                MEDALLION_BLURPLE_BG.a + 0.12 * p,
+            ),
+            Color::rgba(
+                MEDALLION_BLURPLE_RING.r,
+                MEDALLION_BLURPLE_RING.g,
+                MEDALLION_BLURPLE_RING.b,
+                MEDALLION_BLURPLE_RING.a + 0.24 * p,
+            ),
+            MEDALLION_BLURPLE_FG,
+        )
     };
     let rc = to_rect(r, dpi);
     let cx = (rc.left + rc.right) / 2;
     let cy = (rc.top + rc.bottom) / 2;
     let sw = scale_px(2, dpi).max(1);
-    // SAFETY: Draws circular medallion + vector glyph inside valid paint DC.
+    // SAFETY: Draws circular medallion + vector glyph inside valid paint DC; guards null handles.
     unsafe {
         let brush = CreateSolidBrush(bg.colorref_over_card());
         let pen = CreatePen(PS_SOLID, scale_px(1, dpi).max(1), ring.colorref_over_card());
-        let old_b = SelectObject(hdc, brush);
-        let old_p = SelectObject(hdc, pen);
+        let old_b = if !brush.is_null() {
+            SelectObject(hdc, brush)
+        } else {
+            ptr::null_mut()
+        };
+        let old_p = if !pen.is_null() {
+            SelectObject(hdc, pen)
+        } else {
+            ptr::null_mut()
+        };
         let _ = Ellipse(hdc, rc.left, rc.top, rc.right, rc.bottom);
-        SelectObject(hdc, old_b);
-        SelectObject(hdc, old_p);
-        DeleteObject(brush);
-        DeleteObject(pen);
+        if !old_b.is_null() {
+            SelectObject(hdc, old_b);
+        }
+        if !old_p.is_null() {
+            SelectObject(hdc, old_p);
+        }
+        if !brush.is_null() {
+            DeleteObject(brush);
+        }
+        if !pen.is_null() {
+            DeleteObject(pen);
+        }
 
         if is_complete {
             draw_line(hdc, cx - s(5.0, dpi), cy, cx - s(1.5, dpi), cy + s(4.0, dpi), sw, fg);

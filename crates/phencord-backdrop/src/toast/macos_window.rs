@@ -114,16 +114,16 @@ unsafe fn apply_window_anim(win: Id, resting: ToastRect, alpha: f64, y_slide_dow
 pub(super) extern "C" fn anim_timer_tick(_this: Id, _cmd: Sel, _timer: Id) {
     let _ = panic::catch_unwind(AssertUnwindSafe(|| {
         let now = Instant::now();
-        let (state_out, exited, keep_running) = {
+        let (state_out, transform_changed, exited, keep_running) = {
             let mut guard = ACTIVE_SESSION
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let Some(sess) = guard.as_mut() else {
                 return;
             };
-            sess.anim.tick(now);
+            let moved = sess.anim.tick(now);
             let out = (sess.resting_frame, sess.anim.alpha, sess.anim.y_slide_down);
-            (out, sess.anim.is_exited(), sess.anim.needs_tick())
+            (out, moved, sess.anim.is_exited(), sess.anim.needs_tick())
         };
         // SAFETY: Main thread timer callback inside an autorelease pool.
         unsafe {
@@ -133,9 +133,11 @@ pub(super) extern "C" fn anim_timer_tick(_this: Id, _cmd: Sel, _timer: Id) {
                 dismiss_active_toast(app);
                 return;
             }
-            let win = ACTIVE_TOAST.load(Ordering::Acquire) as Id;
+            if transform_changed {
+                let win = ACTIVE_TOAST.load(Ordering::Acquire) as Id;
+                apply_window_anim(win, state_out.0, state_out.1, state_out.2);
+            }
             let view = ACTIVE_VIEW.load(Ordering::Acquire) as Id;
-            apply_window_anim(win, state_out.0, state_out.1, state_out.2);
             if !view.is_null() {
                 msg_send!(view, sel(c"setNeedsDisplay:"); (1i8, i8) => ());
             }
@@ -147,34 +149,69 @@ pub(super) extern "C" fn anim_timer_tick(_this: Id, _cmd: Sel, _timer: Id) {
 }
 
 pub(super) extern "C" fn begin_exit_if_matching(raw_gen: *mut c_void) {
-    let target_gen = raw_gen as usize as u64;
-    let should_teardown = TOAST_LIFECYCLE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .should_teardown_for_gen(target_gen);
-    if !should_teardown {
-        return;
-    }
-    let started = {
-        let mut guard = ACTIVE_SESSION
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        guard
-            .as_mut()
-            .filter(|s| s.gen == target_gen)
-            .is_some_and(|s| s.anim.start_exit(Instant::now()))
-    };
-    if started {
-        // SAFETY: Main thread; starts 140ms fade-out animation timer.
-        unsafe {
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+        let target_gen = raw_gen as usize as u64;
+        let should_teardown = {
+            let mut lc = TOAST_LIFECYCLE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let ok = lc.should_teardown_for_gen(target_gen);
+            if ok {
+                lc.mark_prompt_dismissing(target_gen);
+            }
+            ok
+        };
+        if !should_teardown {
+            return;
+        }
+        // SAFETY: Main thread; queries live frame so exit glides smoothly even after dragging Discord.
+        let live_frame = unsafe {
             let _pool = AutoreleasePool::new();
             let win = ACTIVE_TOAST.load(Ordering::Acquire) as Id;
             if !win.is_null() {
-                msg_send!(win, sel(c"setIgnoresMouseEvents:"); (1i8, i8) => ());
+                let r: ToastRect = msg_send_rect(win, sel(c"frame")).into();
+                r.is_valid().then_some(r)
+            } else {
+                None
             }
-            ensure_anim_timer();
+        };
+        let started = {
+            let mut guard = ACTIVE_SESSION
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard
+                .as_mut()
+                .filter(|s| s.gen == target_gen)
+                .is_some_and(|s| {
+                    let now = Instant::now();
+                    let ok = s.anim.start_exit(now);
+                    if ok {
+                        if let Some(lf) = live_frame {
+                            s.resting_frame = ToastRect {
+                                y: lf.y + s.anim.y_slide_down,
+                                ..lf
+                            };
+                        }
+                    }
+                    ok
+                })
+        };
+        if started {
+            // SAFETY: Main thread; resets hover cursor, ignores clicks, starts 140ms fade-out timer.
+            unsafe {
+                let _pool = AutoreleasePool::new();
+                let cursor: Id = msg_send!(cls(c"NSCursor"), sel(c"arrowCursor") => Id);
+                if !cursor.is_null() {
+                    msg_send!(cursor, sel(c"set") => ());
+                }
+                let win = ACTIVE_TOAST.load(Ordering::Acquire) as Id;
+                if !win.is_null() {
+                    msg_send!(win, sel(c"setIgnoresMouseEvents:"); (1i8, i8) => ());
+                }
+                ensure_anim_timer();
+            }
         }
-    }
+    }));
 }
 
 unsafe fn find_visible_host_window(app: Id) -> Option<(Id, ToastRect)> {
@@ -206,167 +243,175 @@ unsafe fn find_visible_host_window(app: Id) -> Option<(Id, ToastRect)> {
 }
 
 pub(super) extern "C" fn show_on_main(raw: *mut c_void) {
-    // SAFETY: `raw` was produced by `Box::into_raw(Box<ShowRequest>)`.
-    let req = unsafe { Box::from_raw(raw as *mut ShowRequest) };
-    let still_current = TOAST_LIFECYCLE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .should_present(req.gen);
-    if !still_current {
-        return;
-    }
-    // SAFETY: Main thread AppKit window creation; +1 refs balanced in `dismiss_active_toast`.
-    unsafe {
-        let _pool = AutoreleasePool::new();
-        let app: Id = msg_send!(cls(c"NSApplication"), sel(c"sharedApplication") => Id);
-        if app.is_null() {
-            return;
-        }
-        let app_hidden: bool = msg_send!(app, sel(c"isHidden") => i8) != 0;
-        let host = if app_hidden { None } else { find_visible_host_window(app) };
-        let screen_frame = if host.is_none() { fallback_screen_visible_frame() } else { None };
-        let Some(placement) = resolve_toast_placement_sized(
-            app_hidden,
-            host.map(|(_, r)| r),
-            screen_frame,
-            req.width,
-            req.height,
-        ) else {
-            dismiss_active_toast(app);
-            return;
-        };
-
-        let resting = placement.frame();
-        let anim = ToastAnimState::new_entering(Instant::now());
-        let start_frame = CGRect::new(
-            resting.x,
-            resting.y - anim.y_slide_down,
-            resting.width,
-            resting.height,
-        );
-        let (win_cls_name, style_mask, is_panel) = toast_window_spec(placement);
-        let win_cls = cls(win_cls_name);
-        let win_alloc: Id = if !win_cls.is_null() {
-            msg_send!(win_cls, sel(c"alloc") => Id)
-        } else {
-            ptr::null_mut()
-        };
-        let toast_win: Id = if !win_alloc.is_null() {
-            msg_send!(
-                win_alloc,
-                sel(c"initWithContentRect:styleMask:backing:defer:");
-                (start_frame, CGRect), (style_mask, usize), (2usize, usize), (0i8, i8)
-                => Id
-            )
-        } else {
-            ptr::null_mut()
-        };
-        if toast_win.is_null() {
-            dismiss_active_toast(app);
-            return;
-        }
-        if is_panel {
-            msg_send!(toast_win, sel(c"setBecomesKeyOnlyIfNeeded:"); (1i8, i8) => ());
-        }
-        msg_send!(toast_win, sel(c"setReleasedWhenClosed:"); (0i8, i8) => ());
-        msg_send!(toast_win, sel(c"setOpaque:"); (0i8, i8) => ());
-        msg_send!(toast_win, sel(c"setAcceptsMouseMovedEvents:"); (1i8, i8) => ());
-        let clear: Id = msg_send!(cls(c"NSColor"), sel(c"clearColor") => Id);
-        msg_send!(toast_win, sel(c"setBackgroundColor:"); (clear, Id) => ());
-        msg_send!(toast_win, sel(c"setHasShadow:"); (1i8, i8) => ());
-        msg_send!(toast_win, sel(c"setAlphaValue:"); (0.0f64, f64) => ());
-
-        let view_cls = toast_view_class(view_callbacks());
-        let view_alloc: Id = if !view_cls.is_null() {
-            msg_send!(view_cls, sel(c"alloc") => Id)
-        } else {
-            ptr::null_mut()
-        };
-        let custom_view: Id = if !view_alloc.is_null() {
-            msg_send!(
-                view_alloc,
-                sel(c"initWithFrame:");
-                (CGRect::new(0.0, 0.0, req.width, req.height), CGRect)
-                => Id
-            )
-        } else {
-            ptr::null_mut()
-        };
-        if custom_view.is_null() {
-            msg_send!(toast_win, sel(c"close") => ());
-            msg_send!(toast_win, sel(c"release") => ());
-            dismiss_active_toast(app);
-            return;
-        }
-        msg_send!(toast_win, sel(c"setContentView:"); (custom_view, Id) => ());
-        msg_send!(custom_view, sel(c"release") => ());
-
-        dismiss_active_toast(app);
-        let marked = TOAST_LIFECYCLE
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `raw` was produced by `Box::into_raw(Box<ShowRequest>)`.
+        let req = unsafe { Box::from_raw(raw as *mut ShowRequest) };
+        let still_current = TOAST_LIFECYCLE
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .mark_shown(req.gen, toast_win as usize);
-        if !marked {
-            msg_send!(toast_win, sel(c"close") => ());
-            msg_send!(toast_win, sel(c"release") => ());
+            .should_present(req.gen);
+        if !still_current {
             return;
         }
+        // SAFETY: Main thread AppKit window creation; +1 refs balanced in `dismiss_active_toast`.
+        unsafe {
+            let _pool = AutoreleasePool::new();
+            let app: Id = msg_send!(cls(c"NSApplication"), sel(c"sharedApplication") => Id);
+            if app.is_null() {
+                TOAST_LIFECYCLE
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clear_active_window();
+                return;
+            }
+            let app_hidden: bool = msg_send!(app, sel(c"isHidden") => i8) != 0;
+            let host = if app_hidden { None } else { find_visible_host_window(app) };
+            let screen_frame = if host.is_none() { fallback_screen_visible_frame() } else { None };
+            let Some(placement) = resolve_toast_placement_sized(
+                app_hidden,
+                host.map(|(_, r)| r),
+                screen_frame,
+                req.width,
+                req.height,
+            ) else {
+                dismiss_active_toast(app);
+                return;
+            };
 
-        let is_interactive = matches!(req.content, ActiveContent::Prompt { .. });
-        *ACTIVE_SESSION
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(ActiveSession {
-            gen: req.gen,
-            content: req.content,
-            anim,
-            hover: PromptHit::None,
-            resting_frame: resting,
-            is_interactive,
-        });
-        ACTIVE_TOAST.store(toast_win as usize, Ordering::Release);
-        ACTIVE_VIEW.store(custom_view as usize, Ordering::Release);
+            let resting = placement.frame();
+            let anim = ToastAnimState::new_entering(Instant::now());
+            let start_frame = CGRect::new(
+                resting.x,
+                resting.y - anim.y_slide_down,
+                resting.width,
+                resting.height,
+            );
+            let (win_cls_name, style_mask, is_panel) = toast_window_spec(placement);
+            let win_cls = cls(win_cls_name);
+            let win_alloc: Id = if !win_cls.is_null() {
+                msg_send!(win_cls, sel(c"alloc") => Id)
+            } else {
+                ptr::null_mut()
+            };
+            let toast_win: Id = if !win_alloc.is_null() {
+                msg_send!(
+                    win_alloc,
+                    sel(c"initWithContentRect:styleMask:backing:defer:");
+                    (start_frame, CGRect), (style_mask, usize), (2usize, usize), (0i8, i8)
+                    => Id
+                )
+            } else {
+                ptr::null_mut()
+            };
+            if toast_win.is_null() {
+                dismiss_active_toast(app);
+                return;
+            }
+            if is_panel {
+                msg_send!(toast_win, sel(c"setBecomesKeyOnlyIfNeeded:"); (1i8, i8) => ());
+            }
+            msg_send!(toast_win, sel(c"setReleasedWhenClosed:"); (0i8, i8) => ());
+            msg_send!(toast_win, sel(c"setOpaque:"); (0i8, i8) => ());
+            msg_send!(toast_win, sel(c"setAcceptsMouseMovedEvents:"); (1i8, i8) => ());
+            let clear: Id = msg_send!(cls(c"NSColor"), sel(c"clearColor") => Id);
+            msg_send!(toast_win, sel(c"setBackgroundColor:"); (clear, Id) => ());
+            msg_send!(toast_win, sel(c"setHasShadow:"); (1i8, i8) => ());
+            msg_send!(toast_win, sel(c"setAlphaValue:"); (0.0f64, f64) => ());
 
-        match placement {
-            ToastPlacement::ChildOfHost { .. } => {
-                if let Some((host_win, _)) = host {
-                    let retained_host: Id = msg_send!(host_win, sel(c"retain") => Id);
-                    msg_send!(host_win, sel(c"addChildWindow:ordered:"); (toast_win, Id), (1isize, isize) => ());
-                    msg_send!(toast_win, sel(c"orderFront:"); (ptr::null_mut(), Id) => ());
-                    ACTIVE_HOST.store(retained_host as usize, Ordering::Release);
+            let view_cls = toast_view_class(view_callbacks());
+            let view_alloc: Id = if !view_cls.is_null() {
+                msg_send!(view_cls, sel(c"alloc") => Id)
+            } else {
+                ptr::null_mut()
+            };
+            let custom_view: Id = if !view_alloc.is_null() {
+                msg_send!(
+                    view_alloc,
+                    sel(c"initWithFrame:");
+                    (CGRect::new(0.0, 0.0, req.width, req.height), CGRect)
+                    => Id
+                )
+            } else {
+                ptr::null_mut()
+            };
+            if custom_view.is_null() {
+                msg_send!(toast_win, sel(c"close") => ());
+                msg_send!(toast_win, sel(c"release") => ());
+                dismiss_active_toast(app);
+                return;
+            }
+            msg_send!(toast_win, sel(c"setContentView:"); (custom_view, Id) => ());
+            msg_send!(custom_view, sel(c"release") => ());
+
+            dismiss_active_toast(app);
+            let marked = TOAST_LIFECYCLE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .mark_shown(req.gen, toast_win as usize);
+            if !marked {
+                msg_send!(toast_win, sel(c"close") => ());
+                msg_send!(toast_win, sel(c"release") => ());
+                return;
+            }
+
+            let is_interactive = matches!(req.content, ActiveContent::Prompt { .. });
+            *ACTIVE_SESSION
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(ActiveSession {
+                gen: req.gen,
+                content: req.content,
+                anim,
+                hover: PromptHit::None,
+                resting_frame: resting,
+                is_interactive,
+            });
+            ACTIVE_TOAST.store(toast_win as usize, Ordering::Release);
+            ACTIVE_VIEW.store(custom_view as usize, Ordering::Release);
+
+            match placement {
+                ToastPlacement::ChildOfHost { .. } => {
+                    if let Some((host_win, _)) = host {
+                        let retained_host: Id = msg_send!(host_win, sel(c"retain") => Id);
+                        msg_send!(host_win, sel(c"addChildWindow:ordered:"); (toast_win, Id), (1isize, isize) => ());
+                        msg_send!(toast_win, sel(c"orderFront:"); (ptr::null_mut(), Id) => ());
+                        ACTIVE_HOST.store(retained_host as usize, Ordering::Release);
+                    }
+                }
+                ToastPlacement::StandaloneOnScreen { .. } => {
+                    msg_send!(toast_win, sel(c"setCanHide:"); (0i8, i8) => ());
+                    msg_send!(toast_win, sel(c"setHidesOnDeactivate:"); (0i8, i8) => ());
+                    msg_send!(toast_win, sel(c"setLevel:"); (NS_FLOATING_WINDOW_LEVEL, isize) => ());
+                    msg_send!(toast_win, sel(c"setCollectionBehavior:"); (STANDALONE_COLLECTION_BEHAVIOR, usize) => ());
+                    msg_send!(toast_win, sel(c"orderFrontRegardless") => ());
+                    ACTIVE_HOST.store(0, Ordering::Release);
                 }
             }
-            ToastPlacement::StandaloneOnScreen { .. } => {
-                msg_send!(toast_win, sel(c"setCanHide:"); (0i8, i8) => ());
-                msg_send!(toast_win, sel(c"setHidesOnDeactivate:"); (0i8, i8) => ());
-                msg_send!(toast_win, sel(c"setLevel:"); (NS_FLOATING_WINDOW_LEVEL, isize) => ());
-                msg_send!(toast_win, sel(c"setCollectionBehavior:"); (STANDALONE_COLLECTION_BEHAVIOR, usize) => ());
-                msg_send!(toast_win, sel(c"orderFrontRegardless") => ());
-                ACTIVE_HOST.store(0, Ordering::Release);
+            msg_send!(custom_view, sel(c"setNeedsDisplay:"); (1i8, i8) => ());
+            ensure_anim_timer();
+            if req.auto_dismiss {
+                schedule_coalesced_dismiss(req.gen);
             }
         }
-        msg_send!(custom_view, sel(c"setNeedsDisplay:"); (1i8, i8) => ());
-        ensure_anim_timer();
-        if req.auto_dismiss {
-            schedule_coalesced_dismiss(req.gen);
-        }
-    }
+    }));
 }
 
 pub(super) extern "C" fn refresh_prompt_on_main(_ctx: *mut c_void) {
-    let needs_timer = ACTIVE_SESSION
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .is_some_and(|s| s.anim.needs_tick());
-    // SAFETY: Main thread AppKit redraw & optional animation timer start.
-    unsafe {
-        let _pool = AutoreleasePool::new();
-        let view = ACTIVE_VIEW.load(Ordering::Acquire) as Id;
-        if !view.is_null() {
-            msg_send!(view, sel(c"setNeedsDisplay:"); (1i8, i8) => ());
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+        let needs_timer = ACTIVE_SESSION
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|s| s.anim.needs_tick());
+        // SAFETY: Main thread AppKit redraw & optional animation timer start.
+        unsafe {
+            let _pool = AutoreleasePool::new();
+            let view = ACTIVE_VIEW.load(Ordering::Acquire) as Id;
+            if !view.is_null() {
+                msg_send!(view, sel(c"setNeedsDisplay:"); (1i8, i8) => ());
+            }
+            if needs_timer {
+                ensure_anim_timer();
+            }
         }
-        if needs_timer {
-            ensure_anim_timer();
-        }
-    }
+    }));
 }

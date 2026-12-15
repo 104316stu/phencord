@@ -2,7 +2,9 @@
 
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(any(unix, test))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -63,13 +65,45 @@ fn resolve_loaded_module_path() -> Option<PathBuf> {
     }
     // SAFETY: `info.dli_fname` is a valid NUL-terminated C string returned by `dladdr`.
     let cstr = unsafe { CStr::from_ptr(info.dli_fname) };
-    let path = PathBuf::from(cstr.to_string_lossy().into_owned());
+    let raw = PathBuf::from(cstr.to_string_lossy().into_owned());
+    let path = if raw.is_absolute() {
+        raw
+    } else {
+        anchor_relative_path(raw, &env::current_dir().ok()?)
+    };
+    if !path.is_absolute() {
+        return None;
+    }
     let name = path.file_name()?.to_string_lossy();
     if name == loader_filename() && path.exists() {
         Some(path)
     } else {
         None
     }
+}
+
+/// Anchors a relative path against `cwd` and lexically normalizes `.`/`..` components without
+/// resolving a final symlink so the caller's `symlink_metadata` check still catches symlinks.
+#[cfg(unix)]
+pub(super) fn anchor_relative_path(path: PathBuf, cwd: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let joined = if path.is_absolute() {
+        path
+    } else {
+        cwd.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for comp in joined.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let _ = normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
 }
 
 #[cfg(target_os = "windows")]
@@ -81,6 +115,7 @@ fn resolve_loaded_module_path() -> Option<PathBuf> {
     const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x0000_0004;
     const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
 
+    // SAFETY: Standard Windows SDK `kernel32.dll` symbol declarations matching Win32 ABI.
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetModuleHandleExW(flags: u32, name: *const c_void, hmod: *mut *mut c_void) -> i32;
@@ -132,8 +167,28 @@ pub(super) fn current_relaunch_target() -> Result<PathBuf> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        Ok(exe)
+        Ok(resolve_linux_relaunch_target(&exe))
     }
+}
+
+/// On patched Linux installs, Discord runs via a wrapper script that exports `LD_PRELOAD` and
+/// execs `<exe>.phencord-orig`. When `current_exe()` points at `<exe>.phencord-orig` and the
+/// sibling regular non-symlink wrapper exists, relaunch the wrapper so `LD_PRELOAD` stays intact.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+pub(super) fn resolve_linux_relaunch_target(exe: &Path) -> PathBuf {
+    if let Some(name) = exe.file_name().and_then(|n| n.to_str()) {
+        if let Some(wrapper_name) = name.strip_suffix(".phencord-orig") {
+            if !wrapper_name.is_empty() {
+                let wrapper = exe.with_file_name(wrapper_name);
+                if fs::symlink_metadata(&wrapper)
+                    .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+                {
+                    return wrapper;
+                }
+            }
+        }
+    }
+    exe.to_path_buf()
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -220,6 +275,7 @@ pub(super) fn request_graceful_quit() {
         use std::ffi::c_void;
 
         const WM_CLOSE: u32 = 0x0010;
+        // SAFETY: Standard Windows SDK `user32.dll` symbol declarations matching Win32 ABI.
         #[link(name = "user32")]
         unsafe extern "system" {
             fn IsWindow(hwnd: *mut c_void) -> i32;

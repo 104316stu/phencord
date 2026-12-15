@@ -62,6 +62,7 @@ pub(super) fn spawn_update_check(paths: &PhencordPaths) {
             .unwrap_or_else(|| format!("Up to Date! (v{CURRENT_VERSION} · {})", channel.label()));
         let show_prompt = banner.kind != UpdateKind::UpToDate;
         let banner_for_prompt = banner.clone();
+        self_update::clear_update_status();
         set_banner(banner);
         set_notice(msg);
         if show_prompt {

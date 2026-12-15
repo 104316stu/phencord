@@ -68,6 +68,12 @@ impl From<CGRect> for ToastRect {
     }
 }
 
+#[repr(C)]
+pub(super) struct ObjcSuper {
+    pub(super) receiver: Id,
+    pub(super) super_class: Id,
+}
+
 #[link(name = "AppKit", kind = "framework")]
 #[link(name = "objc")]
 extern "C" {
@@ -84,6 +90,7 @@ extern "C" {
     #[cfg(test)]
     pub(super) fn class_getMethodImplementation(cls: Id, name: Sel) -> *const c_void;
     pub(super) fn objc_msgSend();
+    pub(super) fn objc_msgSendSuper();
     #[cfg(target_arch = "x86_64")]
     pub(super) fn objc_msgSend_stret();
     fn objc_autoreleasePoolPush() -> *mut c_void;

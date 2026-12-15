@@ -17,7 +17,7 @@ use super::macos_objc::{cls, dispatch_async_f, msg_send, sel, Id, Sel, _dispatch
 use super::macos_window::{
     anim_timer_tick, begin_exit_if_matching, refresh_prompt_on_main, show_on_main, ShowRequest,
 };
-use super::{PromptCallback, PromptProgress, UpdatePromptSpec};
+use super::{DismissCallback, PromptCallback, PromptProgress, UpdatePromptSpec};
 
 pub(super) enum ActiveContent {
     Plain {
@@ -31,7 +31,7 @@ pub(super) enum ActiveContent {
         secondary_label: String,
         sm: PromptStateMachine,
         on_update: PromptCallback,
-        on_dismiss: PromptCallback,
+        on_dismiss: DismissCallback,
     },
 }
 
@@ -199,11 +199,13 @@ pub(super) unsafe fn ensure_anim_timer() {
     }
 }
 
-fn dispatch_show(content: ActiveContent, width: f64, height: f64, auto_dismiss: bool) {
-    let gen = TOAST_LIFECYCLE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .begin_show();
+fn dispatch_show_gen(
+    gen: u64,
+    content: ActiveContent,
+    width: f64,
+    height: f64,
+    auto_dismiss: bool,
+) {
     let boxed = Box::new(ShowRequest {
         gen,
         content,
@@ -222,7 +224,16 @@ fn dispatch_show(content: ActiveContent, width: f64, height: f64, auto_dismiss: 
 }
 
 pub fn show_update_toast(title: &str, body: &str) {
-    dispatch_show(
+    let Some(gen) = TOAST_LIFECYCLE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .begin_show_plain()
+    else {
+        log::debug!("toast(macos): keeping active update prompt; skipping transient toast '{title}'");
+        return;
+    };
+    dispatch_show_gen(
+        gen,
         ActiveContent::Plain {
             title: title.to_owned(),
             body: body.to_owned(),
@@ -234,8 +245,13 @@ pub fn show_update_toast(title: &str, body: &str) {
 }
 
 pub fn show_update_prompt(spec: UpdatePromptSpec) {
+    let gen = TOAST_LIFECYCLE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .begin_show_prompt();
     let sm = PromptStateMachine::new(spec.body, spec.primary_label);
-    dispatch_show(
+    dispatch_show_gen(
+        gen,
         ActiveContent::Prompt {
             title: spec.title,
             current_version: spec.current_version,
@@ -282,10 +298,14 @@ pub fn update_prompt_status(text: &str, progress: PromptProgress, is_error: bool
 }
 
 pub fn dismiss_update_prompt() {
-    let gen = TOAST_LIFECYCLE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .current_gen();
+    let gen = {
+        let mut lc = TOAST_LIFECYCLE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let g = lc.current_gen();
+        lc.mark_prompt_dismissing(g);
+        g
+    };
     if gen == 0 {
         return;
     }

@@ -47,7 +47,7 @@ fn launcher_staged_name() -> &'static str {
     }
 }
 
-fn write_atomic_file(dir: &Path, final_name: &str, bytes: &[u8], executable: bool) -> Result<PathBuf> {
+fn write_atomic_file(dir: &Path, final_name: &str, bytes: &[u8]) -> Result<PathBuf> {
     let dest = dir.join(final_name);
     if fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) {
         bail!("refusing to overwrite symlink at {}", dest.display());
@@ -60,7 +60,7 @@ fn write_atomic_file(dir: &Path, final_name: &str, bytes: &[u8], executable: boo
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(if executable { 0o755 } else { 0o600 });
+            opts.mode(0o755);
         }
         let mut f = opts
             .open(&tmp)
@@ -74,7 +74,7 @@ fn write_atomic_file(dir: &Path, final_name: &str, bytes: &[u8], executable: boo
         return Err(err);
     }
     #[cfg(unix)]
-    if executable {
+    {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
     }
@@ -115,10 +115,10 @@ pub(super) fn stage_extracted_update(
         let _ = fs::set_permissions(&stage_dir, fs::Permissions::from_mode(0o700));
     }
 
-    let loader = write_atomic_file(&stage_dir, loader_staged_name(), &extracted.loader_bytes, true)?;
+    let loader = write_atomic_file(&stage_dir, loader_staged_name(), &extracted.loader_bytes)?;
     let launcher = match extracted.launcher_bytes.as_deref() {
         Some(bytes) => {
-            let p = write_atomic_file(&stage_dir, launcher_staged_name(), bytes, true)?;
+            let p = write_atomic_file(&stage_dir, launcher_staged_name(), bytes)?;
             #[cfg(target_os = "macos")]
             {
                 let _ = Command::new("/usr/bin/codesign")
@@ -145,6 +145,8 @@ fn launcher_supports_apply_update(launcher: &Path) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    #[cfg(all(unix, not(target_os = "macos")))]
+    cmd.env_remove("LD_PRELOAD");
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -199,6 +201,8 @@ pub(super) fn apply_and_schedule_relaunch(
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        #[cfg(all(unix, not(target_os = "macos")))]
+        cmd.env_remove("LD_PRELOAD");
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
@@ -285,8 +289,8 @@ pub(super) fn fallback_swap_file(staged_loader: &Path, live_loader: &Path) -> Re
                 .status()
                 .context("failed to execute /usr/bin/codesign")?;
             if !status.success() {
+                let _ = fs::remove_file(live_loader);
                 if had_existing {
-                    let _ = fs::remove_file(live_loader);
                     let _ = fs::rename(&sibling_bak, live_loader);
                 }
                 bail!("codesign failed for {} (rolled back previous dylib)", live_loader.display());
@@ -302,25 +306,47 @@ pub(super) fn fallback_swap_file(staged_loader: &Path, live_loader: &Path) -> Re
 
     #[cfg(target_os = "windows")]
     {
-        // NTFS permits renaming a loaded DLL while mapped; cleanup runs on next loader boot.
-        let mut old_os = live_loader.as_os_str().to_os_string();
-        old_os.push(".phencord-old");
-        let old_path = PathBuf::from(old_os);
-        let _ = fs::remove_file(&old_path);
+        // Stage into an exclusive sibling temp file first, move mapped DLL to a unique
+        // `.phencord-old.<pid>.<seq>` backup (NTFS allows renaming a loaded DLL), then atomically
+        // rename temp -> live. Cleanup of `.phencord-old.*` runs on next loader boot.
+        let bytes = fs::read(staged_loader)
+            .with_context(|| format!("failed reading staged loader {}", staged_loader.display()))?;
+        let sibling_new = parent.join(format!(".{fname}.phencord-new.{pid}.{seq}"));
+        let old_path = parent.join(format!("{fname}.phencord-old.{pid}.{seq}"));
+
+        let write_res = (|| -> Result<()> {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&sibling_new)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = write_res {
+            let _ = fs::remove_file(&sibling_new);
+            return Err(err);
+        }
 
         let had_existing = live_loader.exists();
         if had_existing {
-            fs::rename(live_loader, &old_path)
-                .with_context(|| format!("failed moving loaded DLL to {}", old_path.display()))?;
+            if let Err(err) = fs::rename(live_loader, &old_path) {
+                let _ = fs::remove_file(&sibling_new);
+                return Err(err).with_context(|| {
+                    format!("failed moving loaded DLL to {}", old_path.display())
+                });
+            }
         }
-        if let Err(err) = fs::copy(staged_loader, live_loader) {
+        if let Err(err) = fs::rename(&sibling_new, live_loader) {
+            let _ = fs::remove_file(&sibling_new);
             if had_existing {
                 let _ = fs::rename(&old_path, live_loader);
             }
-            return Err(err).with_context(|| format!("failed writing updated DLL to {}", live_loader.display()));
+            return Err(err).with_context(|| {
+                format!("failed renaming updated DLL to {}", live_loader.display())
+            });
         }
         let _ = fs::remove_file(staged_loader);
-        let _ = (parent, fname, seq, pid);
         Ok(())
     }
 }
@@ -353,6 +379,7 @@ fn spawn_detached_relaunch(wait_pid: u32, relaunch_target: &Path) -> Result<()> 
         Command::new("/bin/sh")
             .args(["-c", script, "phencord-relaunch", &wait_pid.to_string()])
             .arg(relaunch_target)
+            .env_remove("LD_PRELOAD")
             .env_remove("PHENCORD_SAFE_MODE")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -392,87 +419,5 @@ fn spawn_detached_relaunch(wait_pid: u32, relaunch_target: &Path) -> Result<()> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp_root(label: &str) -> PathBuf {
-        let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "phencord-self-upd-{label}-{}-{seq}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn stage_and_cleanup_handle_contained_dir_and_reject_symlink() {
-        let root = temp_root("stage");
-        let paths = PhencordPaths::from_root(root.clone());
-        paths.ensure_dirs().unwrap();
-
-        let extracted = ExtractedUpdate {
-            loader_bytes: b"LOADER-PAYLOAD".to_vec(),
-            launcher_bytes: None,
-        };
-        let staged = stage_extracted_update(&paths, &extracted).unwrap();
-        assert_eq!(fs::read(&staged.loader).unwrap(), b"LOADER-PAYLOAD");
-        assert!(staged.launcher.is_none());
-
-        super::super::cleanup_stale_update_artifacts(&paths);
-        assert!(!paths.cache_dir.join("staged-update").exists());
-
-        #[cfg(unix)]
-        {
-            let outside = root.join("outside");
-            fs::create_dir_all(&outside).unwrap();
-            std::os::unix::fs::symlink(&outside, paths.cache_dir.join("staged-update")).unwrap();
-            assert!(stage_extracted_update(&paths, &extracted).is_err());
-        }
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn fallback_swap_replaces_binary_rolls_back_on_error_and_rejects_symlinks() {
-        let root = temp_root("swap");
-        let staged = root.join("staged.lib");
-        let live = root.join("live.lib");
-        fs::write(&live, b"OLD-LIB-BYTES").unwrap();
-
-        // Use current test executable as a real signed/signable platform binary.
-        let real_bin = std::env::current_exe().unwrap();
-        let real_bytes = fs::read(&real_bin).unwrap();
-        fs::write(&staged, &real_bytes).unwrap();
-
-        fallback_swap_file(&staged, &live).unwrap();
-        assert!(!staged.exists(), "staged file must be cleaned up after swap");
-        assert_ne!(fs::read(&live).unwrap(), b"OLD-LIB-BYTES");
-
-        #[cfg(target_os = "macos")]
-        {
-            // Corrupted Mach-O fails codesign and rolls back to previous live binary.
-            let prev = fs::read(&live).unwrap();
-            let mut bad_macho = vec![0u8; 64];
-            bad_macho[0..4].copy_from_slice(&0xfeed_facfu32.to_le_bytes());
-            bad_macho[4..8].copy_from_slice(&0x0100_000cu32.to_le_bytes());
-            bad_macho[12..16].copy_from_slice(&6u32.to_le_bytes());
-            bad_macho[16..20].copy_from_slice(&999u32.to_le_bytes());
-            bad_macho[20..24].copy_from_slice(&99_999u32.to_le_bytes());
-            fs::write(&staged, &bad_macho).unwrap();
-            assert!(fallback_swap_file(&staged, &live).is_err());
-            assert_eq!(fs::read(&live).unwrap(), prev);
-        }
-
-        #[cfg(unix)]
-        {
-            let sym = root.join("sym.lib");
-            std::os::unix::fs::symlink(&live, &sym).unwrap();
-            fs::write(&staged, &real_bytes).unwrap();
-            assert!(fallback_swap_file(&staged, &sym).is_err());
-        }
-
-        let _ = fs::remove_dir_all(&root);
-    }
-}
+#[path = "swap_tests.rs"]
+mod tests;

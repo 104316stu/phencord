@@ -10,6 +10,7 @@ mod anim;
 #[forbid(unsafe_code)]
 mod layout;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 #[forbid(unsafe_code)]
 mod style;
 
@@ -36,8 +37,20 @@ mod windows_paint;
 #[cfg(target_os = "windows")]
 mod windows_proc;
 
-/// Callback invoked on a background worker thread when the user interacts with the update popup.
+/// Callback invoked on a background worker thread when the user starts an update from the popup.
 pub type PromptCallback = Arc<dyn Fn() + Send + Sync>;
+
+/// How the user dismissed the interactive update popup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DismissKind {
+    /// Clicked the secondary `Later` button (caller may persist dismissal for this version).
+    Later,
+    /// Clicked the top-right `×` close icon (dismiss for current session only).
+    Close,
+}
+
+/// Callback invoked on a background worker thread when the user dismisses the update popup.
+pub type DismissCallback = Arc<dyn Fn(DismissKind) + Send + Sync>;
 
 /// Visual progress indicator state rendered inside the interactive update popup.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -65,7 +78,7 @@ pub struct UpdatePromptSpec {
     pub primary_label: String,
     pub secondary_label: String,
     pub on_update: PromptCallback,
-    pub on_dismiss: PromptCallback,
+    pub on_dismiss: DismissCallback,
 }
 
 #[cfg(target_os = "macos")]

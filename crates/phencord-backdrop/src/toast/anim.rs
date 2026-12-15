@@ -40,6 +40,10 @@ pub(super) struct ToastAnimState {
     pub(super) alpha: f64,
     /// Vertical slide offset in logical points (positive = shifted downward from resting position).
     pub(super) y_slide_down: f64,
+    /// Alpha captured when `Exiting` begins so mid-entrance dismiss fades smoothly without snapping.
+    exit_start_alpha: f64,
+    /// Vertical offset captured when `Exiting` begins so mid-entrance dismiss glides smoothly.
+    exit_start_y: f64,
     /// Smoothed determinate progress in `0.0..=1.0`.
     pub(super) displayed_progress: f64,
     /// Target determinate progress in `0.0..=1.0`.
@@ -63,6 +67,8 @@ impl ToastAnimState {
             last_tick: now,
             alpha: 0.0,
             y_slide_down: ENTRANCE_SLIDE_PX,
+            exit_start_alpha: 1.0,
+            exit_start_y: 0.0,
             displayed_progress: 0.0,
             target_progress: 0.0,
             shimmer_pos: 0.0,
@@ -73,7 +79,7 @@ impl ToastAnimState {
     }
 
     /// Creates a fully settled snapshot at `now` for offscreen rendering tests.
-    #[cfg(test)]
+    #[cfg(all(target_os = "macos", test))]
     pub(super) fn settled(progress: &PromptProgress) -> Self {
         let now = Instant::now();
         let mut st = Self::new_entering(now);
@@ -97,6 +103,11 @@ impl ToastAnimState {
         if matches!(self.phase, WindowPhase::Exiting | WindowPhase::Exited) {
             return false;
         }
+        if self.phase == WindowPhase::Entering {
+            let _ = self.tick(now);
+        }
+        self.exit_start_alpha = self.alpha.clamp(0.0, 1.0);
+        self.exit_start_y = self.y_slide_down;
         self.phase = WindowPhase::Exiting;
         self.phase_started = now;
         self.last_tick = now;
@@ -148,12 +159,16 @@ impl ToastAnimState {
     }
 
     /// Advances entrance/exit curves, progress smoothing, shimmer glide, and medallion bob.
-    pub(super) fn tick(&mut self, now: Instant) {
+    /// Returns `true` only when the window's alpha or vertical slide transform changed
+    /// (`Entering` / `Exiting`), so `Visible` progress ticks never snap a dragged host window.
+    pub(super) fn tick(&mut self, now: Instant) -> bool {
         let dt = now
             .saturating_duration_since(self.last_tick)
             .as_secs_f64()
             .clamp(0.0, 0.1);
         self.last_tick = now;
+        let window_transform_changed =
+            matches!(self.phase, WindowPhase::Entering | WindowPhase::Exiting);
 
         match self.phase {
             WindowPhase::Entering => {
@@ -176,12 +191,12 @@ impl ToastAnimState {
                 let raw = now.saturating_duration_since(self.phase_started).as_secs_f64()
                     / EXIT_DURATION.as_secs_f64();
                 let eased = ease_out_cubic(raw);
-                self.alpha = (1.0 - eased).clamp(0.0, 1.0);
-                self.y_slide_down = EXIT_SLIDE_PX * eased;
+                self.alpha = (self.exit_start_alpha * (1.0 - eased)).clamp(0.0, 1.0);
+                self.y_slide_down = self.exit_start_y + EXIT_SLIDE_PX * eased;
                 if raw >= 1.0 {
                     self.phase = WindowPhase::Exited;
                     self.alpha = 0.0;
-                    self.y_slide_down = EXIT_SLIDE_PX;
+                    self.y_slide_down = self.exit_start_y + EXIT_SLIDE_PX;
                 }
             }
             WindowPhase::Exited => {
@@ -209,6 +224,7 @@ impl ToastAnimState {
             self.icon_bob_px = 0.0;
             self.medallion_pulse = 0.0;
         }
+        window_transform_changed
     }
 }
 
@@ -224,21 +240,26 @@ mod tests {
         assert_eq!(st.alpha, 0.0);
         assert!((st.y_slide_down - ENTRANCE_SLIDE_PX).abs() < 1e-6);
 
-        st.tick(t0 + Duration::from_millis(100));
+        assert!(st.tick(t0 + Duration::from_millis(100)));
         assert!(st.alpha > 0.7 && st.alpha < 0.95);
         assert!(st.y_slide_down > 0.0 && st.y_slide_down < 4.0);
+        assert!(!st.is_exiting());
 
-        st.tick(t0 + Duration::from_millis(210));
+        assert!(st.tick(t0 + Duration::from_millis(210)));
         assert_eq!(st.alpha, 1.0);
         assert_eq!(st.y_slide_down, 0.0);
         assert!(!st.needs_tick(), "idle Ready prompt must stop 60fps animation timer");
+        assert!(
+            !st.tick(t0 + Duration::from_millis(240)),
+            "settled Visible ticks must not touch window frame"
+        );
     }
 
     #[test]
     fn progress_interpolates_smoothly_and_exit_fades_out() {
         let t0 = Instant::now();
         let mut st = ToastAnimState::new_entering(t0);
-        st.tick(t0 + Duration::from_millis(220));
+        assert!(st.tick(t0 + Duration::from_millis(220)));
 
         st.sync_progress(
             &PromptProgress::Determinate {
@@ -249,25 +270,68 @@ mod tests {
             t0 + Duration::from_millis(220),
         );
         assert!(st.needs_tick());
-        st.tick(t0 + Duration::from_millis(280));
+        assert!(
+            !st.tick(t0 + Duration::from_millis(280)),
+            "Visible progress ticks must never reposition the window"
+        );
         assert!(st.displayed_progress > 0.1 && st.displayed_progress < 0.65);
+        assert!(st.shimmer_pos >= 0.0 && st.shimmer_pos <= 1.0);
+        assert!(st.medallion_pulse >= 0.0 && st.medallion_pulse <= 1.0);
 
         let mut now = t0 + Duration::from_millis(280);
         for _ in 0..30 {
             now += Duration::from_millis(20);
-            st.tick(now);
+            assert!(!st.tick(now));
         }
         assert!((st.displayed_progress - 0.65).abs() < 0.01);
 
         st.sync_progress(&PromptProgress::Complete, true, now);
         assert_eq!(st.displayed_progress, 1.0);
         assert_eq!(st.icon_bob_px, 0.0);
+        assert_eq!(st.medallion_pulse, 0.0);
 
         assert!(st.start_exit(now));
+        assert!(st.is_exiting());
         assert!(!st.start_exit(now), "duplicate exit start must be idempotent");
-        st.tick(now + Duration::from_millis(70));
+        assert!(st.tick(now + Duration::from_millis(70)));
         assert!(st.alpha > 0.0 && st.alpha < 0.5);
-        st.tick(now + Duration::from_millis(150));
+        assert!(st.tick(now + Duration::from_millis(150)));
+        assert!(st.is_exited());
+        assert_eq!(st.alpha, 0.0);
+    }
+
+    #[test]
+    fn mid_entrance_dismiss_fades_monotonically_from_live_alpha() {
+        let t0 = Instant::now();
+        let mut st = ToastAnimState::new_entering(t0);
+        let mid = t0 + Duration::from_millis(40);
+        assert!(st.tick(mid));
+        let alpha_at_mid = st.alpha;
+        let y_at_mid = st.y_slide_down;
+        assert!(alpha_at_mid > 0.2 && alpha_at_mid < 0.65);
+        assert!(y_at_mid > 4.0);
+
+        assert!(st.start_exit(mid));
+        assert!(st.is_exiting());
+        let mut prev_alpha = alpha_at_mid;
+        let mut prev_y = y_at_mid;
+        for step_ms in [20u64, 50, 90, 140] {
+            assert!(st.tick(mid + Duration::from_millis(step_ms)));
+            assert!(
+                st.alpha <= prev_alpha + 1e-9,
+                "mid-entrance exit must never snap alpha upward: {} > {}",
+                st.alpha,
+                prev_alpha
+            );
+            assert!(
+                st.y_slide_down >= prev_y - 1e-9,
+                "mid-entrance exit must glide downward smoothly: {} < {}",
+                st.y_slide_down,
+                prev_y
+            );
+            prev_alpha = st.alpha;
+            prev_y = st.y_slide_down;
+        }
         assert!(st.is_exited());
         assert_eq!(st.alpha, 0.0);
     }

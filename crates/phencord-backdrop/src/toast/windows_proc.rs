@@ -15,12 +15,12 @@ use crate::windows::win32::{
 
 use super::layout::{PromptHit, PromptLayout};
 use super::windows::{
-    dismiss_update_prompt, handle_anim_tick, session_lock, show_on_worker, WinContent, WinSession,
-    ANIM_INTERVAL_MS, TIMER_ANIM_ID, TIMER_DISMISS_ID, TOAST_HWND, WM_APP_HIDE, WM_APP_SHOW,
-    WM_APP_STATUS,
+    dismiss_update_prompt, handle_anim_tick, refresh_resting_pos_for_exit, session_lock,
+    show_on_worker, WinContent, WinSession, ANIM_INTERVAL_MS, TIMER_ANIM_ID, TIMER_DISMISS_ID,
+    TOAST_HWND, WM_APP_HIDE, WM_APP_SHOW, WM_APP_STATUS,
 };
 use super::windows_paint::paint_toast_buffered;
-use super::PromptCallback;
+use super::{DismissCallback, DismissKind, PromptCallback};
 
 const WM_SETCURSOR: u32 = 0x0020;
 const WM_MOUSEMOVE: u32 = 0x0200;
@@ -40,6 +40,7 @@ struct TrackMouseEventStruct {
     dw_hover_time: u32,
 }
 
+// SAFETY: Standard Windows SDK `user32.dll` symbol declarations matching Win32 ABI.
 #[link(name = "user32")]
 unsafe extern "system" {
     fn TrackMouseEvent(tme: *mut TrackMouseEventStruct) -> i32;
@@ -82,8 +83,9 @@ pub(super) unsafe extern "system" fn wnd_proc(
             0
         }
         WM_APP_HIDE => {
-            // SAFETY: Starts exit fade-out timer.
+            // SAFETY: Anchors exit fade at live window bounds and starts fade-out timer.
             unsafe {
+                refresh_resting_pos_for_exit(hwnd);
                 let _ = KillTimer(hwnd, TIMER_DISMISS_ID);
                 let _ = SetTimer(hwnd, TIMER_ANIM_ID, ANIM_INTERVAL_MS, ptr::null());
             }
@@ -199,7 +201,7 @@ pub(super) unsafe extern "system" fn wnd_proc(
         }
         WM_LBUTTONUP => {
             let mut fire_update: Option<PromptCallback> = None;
-            let mut fire_dismiss: Option<PromptCallback> = None;
+            let mut fire_dismiss: Option<(DismissCallback, DismissKind)> = None;
             let mut start_exit = false;
             let mut redraw_anim = false;
             {
@@ -223,9 +225,17 @@ pub(super) unsafe extern "system" fn wnd_proc(
                                     fire_update = Some(Arc::clone(on_update));
                                     redraw_anim = true;
                                 }
-                                PromptHit::SecondaryButton | PromptHit::CloseButton => {
+                                PromptHit::SecondaryButton => {
                                     if sess.anim.start_exit(Instant::now()) {
-                                        fire_dismiss = Some(Arc::clone(on_dismiss));
+                                        fire_dismiss =
+                                            Some((Arc::clone(on_dismiss), DismissKind::Later));
+                                        start_exit = true;
+                                    }
+                                }
+                                PromptHit::CloseButton => {
+                                    if sess.anim.start_exit(Instant::now()) {
+                                        fire_dismiss =
+                                            Some((Arc::clone(on_dismiss), DismissKind::Close));
                                         start_exit = true;
                                     }
                                 }
@@ -234,6 +244,10 @@ pub(super) unsafe extern "system" fn wnd_proc(
                         }
                     }
                 }
+            }
+            if start_exit {
+                // SAFETY: Worker thread owns `hwnd`; refresh live coordinates before fade-out.
+                unsafe { refresh_resting_pos_for_exit(hwnd) };
             }
             if redraw_anim || start_exit {
                 // SAFETY: Worker thread owns `hwnd`.
@@ -247,10 +261,10 @@ pub(super) unsafe extern "system" fn wnd_proc(
                     .name("phencord-prompt-action".to_owned())
                     .spawn(move || cb());
             }
-            if let Some(cb) = fire_dismiss {
+            if let Some((cb, kind)) = fire_dismiss {
                 let _ = std::thread::Builder::new()
                     .name("phencord-prompt-dismiss".to_owned())
-                    .spawn(move || cb());
+                    .spawn(move || cb(kind));
             }
             0
         }

@@ -17,10 +17,10 @@ use super::style::{
     TRACK_FILL_GREEN, TRACK_FILL_SHIMMER,
 };
 use super::windows_gdi::{
-    draw_line, draw_medallion, draw_round_box, draw_text, measure_text_width, s, to_rect,
-    CreateCompatibleBitmap, SetBkMode, TextStyle, WinRenderMode, DT_CENTER, DT_END_ELLIPSIS,
-    DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FW_BOLD, FW_MEDIUM,
-    FW_NORMAL, FW_SEMIBOLD, TRANSPARENT_BK,
+    draw_line, draw_medallion, draw_round_box, draw_text, fill_rect, measure_text_width, s,
+    to_rect, CreateCompatibleBitmap, SetBkMode, TextStyle, WinRenderMode, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
+    FW_BOLD, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, TRANSPARENT_BK,
 };
 use super::PromptProgress;
 
@@ -130,10 +130,11 @@ unsafe fn paint_into_dc(hdc: *mut c_void, rc: Rect, dpi: u32, mode: &WinRenderMo
     // SAFETY: All GDI drawing runs on an owned offscreen compatible DC.
     unsafe {
         SetBkMode(hdc, TRANSPARENT_BK);
+        fill_rect(hdc, rc, CARD_BG);
         draw_round_box(hdc, rc, s(CARD_RADIUS, dpi), CARD_BG, Some((CARD_BORDER, scale_px(1, dpi))));
         match mode {
             WinRenderMode::Plain { title, body } => {
-                draw_medallion(hdc, PromptRect::new(14.0, 26.0, 32.0, 32.0), dpi, false, false, 0.0);
+                draw_medallion(hdc, PromptRect::new(14.0, 26.0, 32.0, 32.0), dpi, false, false, 0.0, 0.0);
                 let mut t_rc = Rect {
                     left: s(56.0, dpi),
                     top: s(14.0, dpi),
@@ -174,9 +175,18 @@ unsafe fn paint_into_dc(hdc: *mut c_void, rc: Rect, dpi: u32, mode: &WinRenderMo
                 displayed_progress,
                 shimmer_pos,
                 icon_bob_px,
+                medallion_pulse,
             } => {
                 let l = PromptLayout::STANDARD;
-                draw_medallion(hdc, l.medallion, dpi, *is_complete, *is_error, *icon_bob_px);
+                draw_medallion(
+                    hdc,
+                    l.medallion,
+                    dpi,
+                    *is_complete,
+                    *is_error,
+                    *icon_bob_px,
+                    *medallion_pulse,
+                );
                 let mut title_rc = to_rect(l.title, dpi);
                 draw_text(hdc, title, &face, &mut title_rc, TextStyle {
                     px: s(15.0, dpi),

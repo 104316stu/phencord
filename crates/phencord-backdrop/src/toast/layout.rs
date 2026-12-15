@@ -7,10 +7,13 @@ pub(super) const TOAST_WIDTH: f64 = 368.0;
 pub(super) const TOAST_HEIGHT: f64 = 84.0;
 pub(super) const PROMPT_WIDTH: f64 = 368.0;
 pub(super) const PROMPT_HEIGHT: f64 = 156.0;
+#[cfg(any(target_os = "macos", test))]
 pub(super) const TOAST_MARGIN: f64 = 18.0;
+#[cfg(any(target_os = "macos", test))]
 pub(super) const TOAST_MIN_PAD: f64 = 8.0;
 
 /// Window or screen rectangle in bottom-left origin points (AppKit coordinate space).
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ToastRect {
     pub(super) x: f64,
@@ -19,6 +22,7 @@ pub(super) struct ToastRect {
     pub(super) height: f64,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl ToastRect {
     pub(super) fn is_valid(self) -> bool {
         self.x.is_finite()
@@ -209,6 +213,7 @@ impl PromptStateMachine {
 }
 
 /// How the toast window should be positioned and attached.
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum ToastPlacement {
     ChildOfHost { frame: ToastRect },
@@ -225,6 +230,7 @@ impl ToastPlacement {
 }
 
 /// Anchors a card of `(width, height)` to the bottom-right corner of `anchor`.
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn anchor_bottom_right_sized(anchor: ToastRect, width: f64, height: f64) -> ToastRect {
     let x = (anchor.x + anchor.width - width - TOAST_MARGIN).max(anchor.x + TOAST_MIN_PAD);
     let max_y = (anchor.y + anchor.height - height - TOAST_MIN_PAD).max(anchor.y);
@@ -260,14 +266,15 @@ pub(super) fn resolve_toast_placement_sized(
         })
 }
 
-/// Tracks toast generations, active window identity, and click-to-dismiss idempotency so rapid
-/// updates, timers, and clicks never race or dismiss the wrong toast.
+/// Tracks toast generations, active window identity, interactive prompt priority, and
+/// click-to-dismiss idempotency so transient notifications never clobber an active update prompt.
 #[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Default)]
 pub(super) struct ToastLifecycle {
     current_gen: u64,
     active_window: Option<usize>,
     click_dismissed: bool,
+    prompt_active: bool,
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -277,15 +284,30 @@ impl ToastLifecycle {
             current_gen: 0,
             active_window: None,
             click_dismissed: false,
+            prompt_active: false,
         }
     }
 
-    pub(super) fn begin_show(&mut self) -> u64 {
+    fn next_gen(&mut self) -> u64 {
         self.current_gen = self.current_gen.wrapping_add(1);
         if self.current_gen == 0 {
             self.current_gen = 1;
         }
         self.current_gen
+    }
+
+    /// Starts a new interactive update prompt generation (always takes priority over plain toasts).
+    pub(super) fn begin_show_prompt(&mut self) -> u64 {
+        self.prompt_active = true;
+        self.next_gen()
+    }
+
+    /// Starts a plain notification toast generation unless an interactive update prompt is active.
+    pub(super) fn begin_show_plain(&mut self) -> Option<u64> {
+        if self.prompt_active {
+            return None;
+        }
+        Some(self.next_gen())
     }
 
     pub(super) fn current_gen(&self) -> u64 {
@@ -305,9 +327,16 @@ impl ToastLifecycle {
         true
     }
 
+    pub(super) fn mark_prompt_dismissing(&mut self, gen: u64) {
+        if self.current_gen == gen {
+            self.prompt_active = false;
+        }
+    }
+
     pub(super) fn request_click_dismiss(&mut self, window_id: usize) -> Option<u64> {
         if self.active_window == Some(window_id) && !self.click_dismissed {
             self.click_dismissed = true;
+            self.prompt_active = false;
             Some(self.current_gen)
         } else {
             None
@@ -321,6 +350,7 @@ impl ToastLifecycle {
     pub(super) fn clear_active_window(&mut self) {
         self.active_window = None;
         self.click_dismissed = false;
+        self.prompt_active = false;
     }
 
     #[cfg(test)]
@@ -330,140 +360,5 @@ impl ToastLifecycle {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const HOST: ToastRect = ToastRect {
-        x: 100.0,
-        y: 120.0,
-        width: 1280.0,
-        height: 800.0,
-    };
-    const SCREEN: ToastRect = ToastRect {
-        x: 0.0,
-        y: 44.0,
-        width: 1512.0,
-        height: 910.0,
-    };
-
-    #[test]
-    fn placement_attaches_to_host_and_falls_back_to_screen() {
-        let child =
-            resolve_toast_placement_sized(false, Some(HOST), Some(SCREEN), TOAST_WIDTH, TOAST_HEIGHT)
-                .unwrap();
-        assert_eq!(
-            child,
-            ToastPlacement::ChildOfHost {
-                frame: ToastRect {
-                    x: 100.0 + 1280.0 - TOAST_WIDTH - TOAST_MARGIN,
-                    y: 120.0 + TOAST_MARGIN,
-                    width: TOAST_WIDTH,
-                    height: TOAST_HEIGHT,
-                }
-            }
-        );
-
-        let hidden = resolve_toast_placement_sized(
-            true,
-            Some(HOST),
-            Some(SCREEN),
-            PROMPT_WIDTH,
-            PROMPT_HEIGHT,
-        )
-        .unwrap();
-        assert_eq!(
-            hidden,
-            ToastPlacement::StandaloneOnScreen {
-                frame: ToastRect {
-                    x: 1512.0 - PROMPT_WIDTH - TOAST_MARGIN,
-                    y: 44.0 + TOAST_MARGIN,
-                    width: PROMPT_WIDTH,
-                    height: PROMPT_HEIGHT,
-                }
-            }
-        );
-        assert_eq!(
-            resolve_toast_placement_sized(false, None, None, PROMPT_WIDTH, PROMPT_HEIGHT),
-            None
-        );
-    }
-
-    #[test]
-    fn prompt_layout_hit_testing_matches_buttons_in_both_coordinate_spaces() {
-        let l = PromptLayout::STANDARD;
-        // Primary button center (top-left and AppKit Y-up).
-        assert_eq!(l.hit_test_top_left(128.0, 126.0), PromptHit::PrimaryButton);
-        assert_eq!(l.hit_test_appkit(128.0, PROMPT_HEIGHT - 126.0), PromptHit::PrimaryButton);
-        // Secondary button center.
-        assert_eq!(l.hit_test_top_left(300.0, 126.0), PromptHit::SecondaryButton);
-        assert_eq!(l.hit_test_appkit(300.0, PROMPT_HEIGHT - 126.0), PromptHit::SecondaryButton);
-        // Close button center.
-        assert_eq!(l.hit_test_top_left(346.0, 22.0), PromptHit::CloseButton);
-        assert_eq!(l.hit_test_appkit(346.0, PROMPT_HEIGHT - 22.0), PromptHit::CloseButton);
-        // Empty card area & button gap.
-        assert_eq!(l.hit_test_top_left(246.0, 126.0), PromptHit::None);
-        assert_eq!(l.hit_test_top_left(100.0, 75.0), PromptHit::None);
-    }
-
-    #[test]
-    fn prompt_state_machine_blocks_double_click_and_allows_retry_after_error() {
-        let mut sm = PromptStateMachine::new(
-            "Ready to update.".to_owned(),
-            "Update & Restart".to_owned(),
-        );
-        assert!(!sm.is_busy());
-        assert!(!sm.is_error());
-        assert_eq!(sm.primary_label(), "Update & Restart");
-
-        // First click transitions Ready -> Busy.
-        assert!(sm.on_primary_click());
-        assert!(sm.is_busy());
-        assert_eq!(sm.primary_label(), "Updating...");
-        assert_eq!(*sm.progress(), PromptProgress::Indeterminate);
-
-        // Double click while busy MUST be ignored.
-        assert!(!sm.on_primary_click());
-
-        // Determinate download update.
-        sm.apply_status(
-            "Downloading v1.0.2...",
-            PromptProgress::Determinate {
-                fraction: 0.65,
-                meta: Some("65% · 4.2 / 6.5 MB".to_owned()),
-            },
-            false,
-            true,
-        );
-        assert!(sm.is_busy());
-        assert_eq!(sm.body_text(), "Downloading v1.0.2...");
-
-        // Failure transitions to Error and re-enables Retry.
-        sm.apply_status("SHA-256 mismatch", PromptProgress::Hidden, true, false);
-        assert!(!sm.is_busy());
-        assert!(sm.is_error());
-        assert_eq!(sm.primary_label(), "Retry Update");
-        assert_eq!(sm.body_text(), "SHA-256 mismatch");
-
-        // Retry succeeds and transitions back to Busy -> Complete.
-        assert!(sm.on_primary_click());
-        assert!(sm.is_busy());
-        sm.apply_status("Verified — restarting Discord...", PromptProgress::Complete, false, true);
-        assert!(sm.is_complete());
-        assert_eq!(sm.primary_label(), "Restarting...");
-    }
-
-    #[test]
-    fn lifecycle_coalesces_bursts_and_dismisses_cleanly() {
-        let mut lc = ToastLifecycle::new();
-        let g1 = lc.begin_show();
-        let g2 = lc.begin_show();
-        assert!(!lc.should_present(g1));
-        assert!(lc.should_present(g2));
-        assert!(lc.mark_shown(g2, 0x2002));
-        assert_eq!(lc.active_window(), Some(0x2002));
-        assert_eq!(lc.request_click_dismiss(0x2002), Some(g2));
-        assert_eq!(lc.request_click_dismiss(0x2002), None);
-        lc.clear_active_window();
-        assert_eq!(lc.active_window(), None);
-    }
-}
+#[path = "layout_tests.rs"]
+mod tests;

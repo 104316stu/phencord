@@ -35,7 +35,7 @@ pub(super) const CHILDID_SELF: i32 = 0;
 
 pub(super) const GW_HWNDNEXT: u32 = 2;
 pub(super) const GW_OWNER: u32 = 4;
-pub(super) const SRCCOPY: u32 = 0x00CC_0020;
+pub(crate) const SRCCOPY: u32 = 0x00CC_0020;
 pub(super) const HALFTONE: i32 = 4;
 pub(super) const BI_RGB: u32 = 0;
 pub(super) const DIB_RGB_COLORS: u32 = 0;
@@ -242,8 +242,8 @@ unsafe extern "system" {
 // SAFETY: Standard Windows SDK `gdi32.dll` symbol declarations matching Win32 ABI.
 #[link(name = "gdi32")]
 unsafe extern "system" {
-    pub(super) fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
-    pub(super) fn DeleteDC(hdc: *mut c_void) -> i32;
+    pub(crate) fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+    pub(crate) fn DeleteDC(hdc: *mut c_void) -> i32;
     pub(super) fn CreateDIBSection(
         hdc: *mut c_void,
         bmi: *const BitmapInfo,
@@ -254,7 +254,7 @@ unsafe extern "system" {
     ) -> *mut c_void;
     pub(crate) fn SelectObject(hdc: *mut c_void, obj: *mut c_void) -> *mut c_void;
     pub(crate) fn DeleteObject(obj: *mut c_void) -> i32;
-    pub(super) fn BitBlt(
+    pub(crate) fn BitBlt(
         dst: *mut c_void,
         x: i32,
         y: i32,

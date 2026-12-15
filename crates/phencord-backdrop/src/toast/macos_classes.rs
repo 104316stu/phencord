@@ -9,8 +9,8 @@ use super::layout::ToastRect;
 #[cfg(test)]
 use super::macos_objc::{ns_str_from_str, CGSize};
 use super::macos_objc::{
-    class_addMethod, cls, msg_send, msg_send_rect, objc_allocateClassPair, objc_registerClassPair,
-    sel, AutoreleasePool, CGRect, Id, Sel,
+    class_addMethod, cls, msg_send, msg_send_rect, objc_allocateClassPair, objc_msgSendSuper,
+    objc_registerClassPair, sel, AutoreleasePool, CGRect, Id, ObjcSuper, Sel,
 };
 
 /// `NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect`.
@@ -60,12 +60,22 @@ extern "C" fn is_flipped(_this: Id, _cmd: Sel) -> i8 {
     1
 }
 
-extern "C" fn update_tracking_areas(this: Id, _cmd: Sel) {
-    // SAFETY: Attaches an `NSTrackingArea` covering `this`'s visible rect for hover feedback.
+extern "C" fn update_tracking_areas(this: Id, cmd: Sel) {
+    // SAFETY: Calls `[super updateTrackingAreas]` then attaches an `NSTrackingArea` covering `this`.
     unsafe {
         let _pool = AutoreleasePool::new();
         if this.is_null() {
             return;
+        }
+        let ns_view_cls = cls(c"NSView");
+        if !ns_view_cls.is_null() {
+            let sup = ObjcSuper {
+                receiver: this,
+                super_class: ns_view_cls,
+            };
+            let f: unsafe extern "C" fn(*const ObjcSuper, Sel) =
+                std::mem::transmute(objc_msgSendSuper as *const ());
+            f(&sup, cmd);
         }
         let areas: Id = msg_send!(this, sel(c"trackingAreas") => Id);
         if !areas.is_null() {

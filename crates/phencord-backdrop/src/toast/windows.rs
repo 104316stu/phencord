@@ -8,18 +8,20 @@ use std::time::Instant;
 
 use crate::windows::win32::{
     apply_rounded_corners, find_discord_host_hwnd, scale_px, visible_window_rect, window_dpi,
-    CreateWindowExW, DispatchMessageW, GetMessageW, GetModuleHandleW, InvalidateRect, KillTimer,
-    Msg, PostMessageW, Rect, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, WndClassExW,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DeleteObject, DispatchMessageW, GetMessageW, GetModuleHandleW, InvalidateRect,
+    KillTimer, Msg, PostMessageW, Rect, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow,
+    WndClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 
 use super::anim::ToastAnimState;
 use super::layout::{
     PromptHit, PromptStateMachine, PROMPT_HEIGHT, PROMPT_WIDTH, TOAST_HEIGHT, TOAST_WIDTH,
 };
+use super::style::CARD_RADIUS;
 use super::windows_gdi::WinRenderMode;
 use super::windows_proc::wnd_proc;
-use super::{PromptCallback, PromptProgress, UpdatePromptSpec};
+use super::{DismissCallback, PromptCallback, PromptProgress, UpdatePromptSpec};
 
 const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_EX_LAYERED: u32 = 0x0008_0000;
@@ -36,11 +38,19 @@ const TOAST_DISMISS_MS: u32 = 7_000;
 pub(super) const ANIM_INTERVAL_MS: u32 = 16;
 const SPI_GETWORKAREA: u32 = 0x0030;
 
+// SAFETY: Standard Windows SDK `user32.dll` symbol declarations matching Win32 ABI.
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetSystemMetrics(index: i32) -> i32;
     fn SystemParametersInfoW(action: u32, param: u32, pv_param: *mut c_void, winini: u32) -> i32;
     fn SetLayeredWindowAttributes(hwnd: *mut c_void, cr_key: u32, alpha: u8, flags: u32) -> i32;
+    fn SetWindowRgn(hwnd: *mut c_void, hrgn: *mut c_void, redraw: i32) -> i32;
+}
+
+// SAFETY: Standard Windows SDK `gdi32.dll` symbol declarations matching Win32 ABI.
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> *mut c_void;
 }
 
 pub(super) enum WinContent {
@@ -55,7 +65,7 @@ pub(super) enum WinContent {
         secondary_label: String,
         sm: PromptStateMachine,
         on_update: PromptCallback,
-        on_dismiss: PromptCallback,
+        on_dismiss: DismissCallback,
     },
 }
 
@@ -105,6 +115,7 @@ impl WinSession {
                 displayed_progress: self.anim.displayed_progress,
                 shimmer_pos: self.anim.shimmer_pos,
                 icon_bob_px: self.anim.icon_bob_px,
+                medallion_pulse: self.anim.medallion_pulse,
             },
         }
     }
@@ -134,23 +145,35 @@ fn ensure_worker_and_post(msg: u32) {
 }
 
 pub fn show_update_toast(title: &str, body: &str) {
-    *session_lock()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(WinSession {
-        content: WinContent::Plain {
-            title: title.to_owned(),
-            body: body.to_owned(),
-        },
-        anim: ToastAnimState::new_entering(Instant::now()),
-        hover: PromptHit::None,
-        pressed: PromptHit::None,
-        tracking_mouse: false,
-        resting_x: 0,
-        resting_y: 0,
-        width_px: TOAST_WIDTH as i32,
-        height_px: TOAST_HEIGHT as i32,
-        dpi: 96,
-    });
+    {
+        let mut guard = session_lock()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard
+            .as_ref()
+            .is_some_and(|s| s.is_interactive() && !s.anim.is_exiting())
+        {
+            log::debug!(
+                "toast(windows): keeping active update prompt; skipping transient toast '{title}'"
+            );
+            return;
+        }
+        *guard = Some(WinSession {
+            content: WinContent::Plain {
+                title: title.to_owned(),
+                body: body.to_owned(),
+            },
+            anim: ToastAnimState::new_entering(Instant::now()),
+            hover: PromptHit::None,
+            pressed: PromptHit::None,
+            tracking_mouse: false,
+            resting_x: 0,
+            resting_y: 0,
+            width_px: TOAST_WIDTH as i32,
+            height_px: TOAST_HEIGHT as i32,
+            dpi: 96,
+        });
+    }
     ensure_worker_and_post(WM_APP_SHOW);
 }
 
@@ -292,14 +315,32 @@ pub(super) unsafe fn show_on_worker(hwnd: *mut c_void) {
         sess.anim = ToastAnimState::new_entering(Instant::now());
         (sess.is_interactive(), x, y, w, h, dpi, sess.anim.alpha, sess.anim.y_slide_down)
     };
-    // SAFETY: Configures timers and shows layered window on worker thread.
+    // SAFETY: Applies rounded window clip region (Win10/Win11), timers, and shows layered window.
     unsafe {
+        let diam = (scale_px(CARD_RADIUS as i32, dpi) * 2).max(2);
+        let hrgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, diam, diam);
+        if !hrgn.is_null() && SetWindowRgn(hwnd, hrgn, 1) == 0 {
+            DeleteObject(hrgn);
+        }
         let _ = KillTimer(hwnd, TIMER_DISMISS_ID);
         apply_win_anim(hwnd, x, y, w, h, dpi, alpha, slide, true);
         let _ = InvalidateRect(hwnd, ptr::null(), 0);
         let _ = SetTimer(hwnd, TIMER_ANIM_ID, ANIM_INTERVAL_MS, ptr::null());
         if !interactive {
             let _ = SetTimer(hwnd, TIMER_DISMISS_ID, TOAST_DISMISS_MS, ptr::null());
+        }
+    }
+}
+
+pub(super) unsafe fn refresh_resting_pos_for_exit(hwnd: *mut c_void) {
+    // SAFETY: Queries live `hwnd` bounds on the worker thread so exit fades from live coordinates.
+    let live = unsafe { visible_window_rect(hwnd) };
+    if let Some(rc) = live {
+        let mut g = session_lock().lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(sess) = g.as_mut() {
+            let y_off = scale_px(sess.anim.y_slide_down.round() as i32, sess.dpi);
+            sess.resting_x = rc.left;
+            sess.resting_y = rc.top - y_off;
         }
     }
 }
@@ -311,7 +352,7 @@ pub(super) unsafe fn handle_anim_tick(hwnd: *mut c_void) {
         let Some(sess) = g.as_mut() else {
             return;
         };
-        sess.anim.tick(now);
+        let transform_changed = sess.anim.tick(now);
         let out = (
             sess.resting_x,
             sess.resting_y,
@@ -320,25 +361,28 @@ pub(super) unsafe fn handle_anim_tick(hwnd: *mut c_void) {
             sess.dpi,
             sess.anim.alpha,
             sess.anim.y_slide_down,
+            transform_changed,
             sess.anim.is_exited(),
             sess.anim.needs_tick(),
         );
-        if out.7 {
+        if out.8 {
             *g = None;
         }
         out
     };
     // SAFETY: Runs on toast worker thread owning `hwnd`.
     unsafe {
-        if step.7 {
+        if step.8 {
             let _ = KillTimer(hwnd, TIMER_ANIM_ID);
             let _ = KillTimer(hwnd, TIMER_DISMISS_ID);
             ShowWindow(hwnd, SW_HIDE);
             return;
         }
-        apply_win_anim(hwnd, step.0, step.1, step.2, step.3, step.4, step.5, step.6, false);
+        if step.7 {
+            apply_win_anim(hwnd, step.0, step.1, step.2, step.3, step.4, step.5, step.6, false);
+        }
         let _ = InvalidateRect(hwnd, ptr::null(), 0);
-        if !step.8 {
+        if !step.9 {
             let _ = KillTimer(hwnd, TIMER_ANIM_ID);
         }
     }

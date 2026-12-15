@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use phencord_backdrop::toast::{
-    show_update_prompt, update_prompt_status, PromptProgress, UpdatePromptSpec,
+    show_update_prompt, update_prompt_status, DismissKind, PromptProgress, UpdatePromptSpec,
 };
 use phencord_common::config::UpdateConfig;
 use phencord_common::health::{self, HookState};
@@ -55,6 +55,15 @@ pub(crate) fn current_update_status() -> Option<String> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
+}
+
+/// Clears any stale error status after a fresh update check (no-op while an update is active).
+pub(crate) fn clear_update_status() {
+    if !is_update_in_flight() {
+        *UPDATE_STATUS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
 }
 
 fn broadcast_progress(text: &str, progress: PromptProgress, is_error: bool, busy: bool) {
@@ -112,12 +121,24 @@ pub(crate) fn cleanup_stale_update_artifacts(paths: &PhencordPaths) {
     }
     #[cfg(target_os = "windows")]
     if let Ok(live) = platform::current_loader_path() {
-        for suffix in [".phencord-old", ".old"] {
-            let mut old = live.as_os_str().to_os_string();
-            old.push(suffix);
-            let p = std::path::PathBuf::from(old);
-            if p.is_file() {
-                let _ = fs::remove_file(p);
+        if let (Some(parent), Some(fname)) =
+            (live.parent(), live.file_name().and_then(|n| n.to_str()))
+        {
+            let prefix = format!("{fname}.phencord-old");
+            let legacy = format!("{fname}.old");
+            if let Ok(entries) = fs::read_dir(parent) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    let name_str = name.to_string_lossy();
+                    if name_str == legacy || name_str.starts_with(&prefix) {
+                        let p = entry.path();
+                        if fs::symlink_metadata(&p)
+                            .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+                        {
+                            let _ = fs::remove_file(p);
+                        }
+                    }
+                }
             }
         }
     }
@@ -137,6 +158,25 @@ fn format_version_pill(version: &str, channel: UpdateChannel) -> String {
         format!("v{trimmed}")
     };
     format!("{prefixed} · {}", channel.label())
+}
+
+fn persist_dismissed_version(paths: &PhencordPaths, version: &str) {
+    let trimmed = version.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let mut cfg = PhencordConfig::load_or_default(&paths.config_file).unwrap_or_default();
+    if cfg.updates.dismissed_version.as_deref() == Some(trimmed) {
+        return;
+    }
+    cfg.updates.dismissed_version = Some(trimmed.to_owned());
+    let prev_write = crate::mark_self_config_write(&cfg);
+    if let Err(err) = cfg.save(&paths.config_file) {
+        crate::restore_self_config_write(prev_write);
+        log::warn!("self_update: failed to persist dismissed_version: {err}");
+    } else {
+        gpui::invalidate_ui_caches();
+    }
 }
 
 /// Shows the persistent Discord-styled interactive update popup wired to native in-place self-update.
@@ -163,7 +203,13 @@ pub(crate) fn present_update_prompt(
         _ => "Download the verified update in place and restart Discord automatically.".to_owned(),
     };
 
-    let paths_for_update = paths;
+    let paths_for_update = paths.clone();
+    let paths_for_dismiss = paths;
+    let dismiss_ver = if banner.kind == UpdateKind::NewRelease {
+        banner.latest_version.clone()
+    } else {
+        None
+    };
     show_update_prompt(UpdatePromptSpec {
         title,
         current_version,
@@ -174,8 +220,13 @@ pub(crate) fn present_update_prompt(
         on_update: Arc::new(move || {
             let _ = start_native_update(paths_for_update.clone());
         }),
-        on_dismiss: Arc::new(|| {
+        on_dismiss: Arc::new(move |kind| {
             dismiss_banner();
+            if kind == DismissKind::Later {
+                if let Some(ref ver) = dismiss_ver {
+                    persist_dismissed_version(&paths_for_dismiss, ver);
+                }
+            }
         }),
     });
 }
@@ -244,6 +295,8 @@ pub(crate) fn start_native_update(paths: PhencordPaths) -> bool {
             if let Err(err) = run_native_update(&paths) {
                 let msg = format!("Update failed: {err}");
                 log::warn!("self_update: {msg}");
+                // Release `UPDATE_IN_FLIGHT` BEFORE refreshing Settings UI so the button re-enables immediately.
+                drop(guard);
                 broadcast_progress(&msg, PromptProgress::Hidden, true, false);
                 return;
             }
@@ -309,46 +362,5 @@ fn run_native_update(paths: &PhencordPaths) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::*;
-
-    #[test]
-    fn formats_download_progress_determinate_and_indeterminate() {
-        let (lbl, prog) = format_download_progress("v1.0.2", 4_404_019, Some(6_815_744));
-        assert_eq!(lbl, "Downloading v1.0.2...");
-        match prog {
-            PromptProgress::Determinate { fraction, meta } => {
-                assert!((fraction - 0.646).abs() < 0.01);
-                let m = meta.unwrap();
-                assert!(m.contains("65%") && m.contains("4.2 / 6.5 MB"), "meta={m}");
-            }
-            other => panic!("expected Determinate, got {other:?}"),
-        }
-
-        let (lbl2, prog2) = format_download_progress("v1.0.2", 2_097_152, None);
-        assert!(lbl2.contains("2.0 MB"));
-        assert_eq!(prog2, PromptProgress::Indeterminate);
-    }
-
-    #[test]
-    fn resolves_enclosing_macos_app_bundle() {
-        let exe = Path::new("/Applications/Discord Development.app/Contents/MacOS/Discord Development");
-        assert_eq!(
-            platform::enclosing_macos_app_bundle(exe).as_deref(),
-            Some(Path::new("/Applications/Discord Development.app"))
-        );
-        assert_eq!(platform::enclosing_macos_app_bundle(Path::new("/usr/bin/discord")), None);
-    }
-
-    #[test]
-    fn formats_version_pill_without_double_v_prefix() {
-        assert_eq!(format_version_pill("1.0.2", UpdateChannel::Stable), "v1.0.2 · Stable");
-        assert_eq!(format_version_pill("v1.0.2", UpdateChannel::Beta), "v1.0.2 · Beta");
-        assert_eq!(
-            format_version_pill("nightly-deadbee", UpdateChannel::Nightly),
-            "nightly-deadbee · Nightly"
-        );
-    }
-}
+#[path = "tests.rs"]
+mod tests;

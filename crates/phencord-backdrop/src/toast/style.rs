@@ -18,17 +18,17 @@ impl Color {
         Self { r, g, b, a }
     }
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(target_os = "macos")]
     pub(super) fn rf(self) -> f64 {
         f64::from(self.r) / 255.0
     }
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(target_os = "macos")]
     pub(super) fn gf(self) -> f64 {
         f64::from(self.g) / 255.0
     }
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(target_os = "macos")]
     pub(super) fn bf(self) -> f64 {
         f64::from(self.b) / 255.0
     }
