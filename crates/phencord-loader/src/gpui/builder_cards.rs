@@ -292,14 +292,14 @@ impl Builder {
         card
     }
 
-    pub(super) fn support_badge_pill(&self, support: PluginSupport) -> Option<RawDiv> {
+    pub(super) fn support_badge_pill(&self, support: &PluginSupport) -> Option<RawDiv> {
         let label = support.card_badge()?;
         let (bg, border, fg) = match support {
             PluginSupport::Native => return None,
             PluginSupport::NotYetWorking | PluginSupport::BuiltIntoDiscord => {
                 (self.pal.warn_bg, self.pal.warn_border, AMBER_BTN_BG)
             }
-            PluginSupport::UnsupportedOnPhoenix => (
+            PluginSupport::UnsupportedOnPhoenix | PluginSupport::UnavailableOnPlatform { .. } => (
                 [0.992, 0.55, 0.48, 0.14],
                 [0.992, 0.55, 0.52, 0.45],
                 self.pal.text_error,
@@ -321,8 +321,16 @@ impl Builder {
         Some(row)
     }
 
+    pub(super) fn push_plugin_modal_notice(&self, body: RawDiv, plugin_id: &str) -> RawDiv {
+        if let Some((title, desc)) = crate::plugins::plugin_modal_notice(plugin_id) {
+            self.push_div(body, self.warning_card(Some(&title), &desc))
+        } else {
+            body
+        }
+    }
+
     /// Compact 1-to-1 Vencord plugin card:
-    /// Top row: `[Bold Title (left)]` + `[24px Icon-only Gear/Info + 16px gap + Bare Switch (right)]`
+    /// Top row: `[Bold Title (left)]` + `[24px Icon-only Gear/Info + optional 14.5px gap + Bare Switch (right)]`
     /// Bottom row: `[Full-width crisp 2-line description]` + optional Phoenix support badge
     #[allow(clippy::too_many_arguments)]
     pub(super) fn vencord_plugin_card(
@@ -330,11 +338,10 @@ impl Builder {
         id: &str,
         title: &str,
         description: &str,
-        checked: bool,
+        switch: Option<(bool, Action)>,
         has_settings: bool,
-        toggle_action: Action,
         open_action: Action,
-        support: PluginSupport,
+        support: &PluginSupport,
         error: Option<&str>,
     ) -> RawDiv {
         let mut card = self.card(8.0, 14.0, 12.0, self.pal.card_bg, self.pal.card_border);
@@ -378,10 +385,12 @@ impl Builder {
             CARD_ICON_PX,
         );
         right = self.push_button(right, ico_btn);
-        right = self.push_div(
-            right,
-            self.bare_switch(&format!("pc-sw-{id}"), checked, toggle_action),
-        );
+        if let Some((checked, toggle_action)) = switch {
+            right = self.push_div(
+                right,
+                self.bare_switch(&format!("pc-sw-{id}"), checked, toggle_action),
+            );
+        }
         top = self.push_div(top, right);
         card = self.push_div(card, top);
 

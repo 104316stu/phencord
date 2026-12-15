@@ -1,5 +1,3 @@
-use std::sync::Mutex;
-
 use phencord_common::PhencordConfig;
 
 use super::irc_match::{
@@ -8,9 +6,6 @@ use super::irc_match::{
 use super::plugins;
 use super::user_colors::{irc_color_for_user, is_dm, MAX_DM_CHANNELS};
 use crate::plugins::api::{HookCaps, NativePlugin, PluginContext, TextContext, UiTarget};
-
-/// Serialises tests that mutate `IrcColorsPlugin`'s process-global gateway state.
-pub(super) static GATEWAY_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 pub(super) fn irc_colors() -> Box<dyn NativePlugin> {
     plugins()
@@ -426,7 +421,9 @@ fn irc_colors_matches_member_list_whole_name_excludes_bot_tag_and_supports_displ
 
 #[test]
 fn irc_colors_tracks_dm_channels_from_the_gateway() {
-    let _g = GATEWAY_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _g = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let plugin = irc_colors();
     let cfg = PhencordConfig::default();
     let ctx = PluginContext::new(plugin.spec(), &cfg);

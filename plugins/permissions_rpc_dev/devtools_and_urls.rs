@@ -140,7 +140,7 @@ impl NativePlugin for ConsoleShortcutsPlugin {
 const COPY_USER_URLS_SPEC: PluginSpec = PluginSpec {
     id: "copyUserURLs",
     name: "CopyUserURLs",
-    description: "Adds a 'Copy User URL' option to the user context menu.",
+    description: "Discord already has this: with Developer Mode on, open a profile menu, Copy User Info > Copy Profile Link.",
     authors: &["aerosstube"],
     tags: &["Utility", "Friends"],
     required: false,
@@ -148,37 +148,9 @@ const COPY_USER_URLS_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::GATEWAY.union(HookCaps::INCOMING_MESSAGE),
+    capabilities: HookCaps::NONE,
     settings: &[],
 };
-
-static RECENT_USER_URLS: LazyLock<RwLock<BTreeMap<String, (String, String)>>> =
-    LazyLock::new(|| RwLock::new(BTreeMap::new()));
-
-/// Returns up to 16 recent `(display_name, canonical_user_url)` entries captured live.
-pub fn recent_user_urls_snapshot() -> Vec<(String, String)> {
-    RECENT_USER_URLS
-        .read()
-        .map(|m| m.values().take(16).cloned().collect())
-        .unwrap_or_default()
-}
-
-fn record_recent_user_url(user_id: &str, name: &str) {
-    let Some(url) = format_user_url(user_id) else {
-        return;
-    };
-    if let Ok(mut m) = RECENT_USER_URLS.write() {
-        if !m.contains_key(user_id) && m.len() >= 64 {
-            let _ = m.pop_first();
-        }
-        let label = if name.trim().is_empty() {
-            user_id.to_owned()
-        } else {
-            name.trim().to_owned()
-        };
-        m.insert(user_id.to_owned(), (label, url));
-    }
-}
 
 /// Generates the canonical `<https://discord.com/users/{id}>` link for a validated user snowflake.
 pub fn format_user_url(user_id: &str) -> Option<String> {
@@ -201,41 +173,6 @@ pub(super) struct CopyUserUrlsPlugin;
 impl NativePlugin for CopyUserUrlsPlugin {
     fn spec(&self) -> &'static PluginSpec {
         &COPY_USER_URLS_SPEC
-    }
-
-    fn on_gateway_event(&self, event: &str, data: &Value, _ctx: &PluginContext<'_>) {
-        if event == "READY" {
-            if let Some(u) = data.get("user") {
-                if let Some(id) = u.get("id").and_then(Value::as_str) {
-                    let name = u
-                        .get("global_name")
-                        .or_else(|| u.get("username"))
-                        .and_then(Value::as_str)
-                        .unwrap_or(id);
-                    record_recent_user_url(id, name);
-                }
-            }
-        }
-    }
-
-    fn on_incoming_message(&self, msg: &mut Value, _ctx: &PluginContext<'_>) -> bool {
-        if let Some(a) = msg.get("author") {
-            if let Some(id) = a.get("id").and_then(Value::as_str) {
-                let name = a
-                    .get("global_name")
-                    .or_else(|| a.get("username"))
-                    .and_then(Value::as_str)
-                    .unwrap_or(id);
-                record_recent_user_url(id, name);
-            }
-        }
-        false
-    }
-
-    fn on_disable(&self, _ctx: &PluginContext<'_>) {
-        if let Ok(mut m) = RECENT_USER_URLS.write() {
-            m.clear();
-        }
     }
 }
 

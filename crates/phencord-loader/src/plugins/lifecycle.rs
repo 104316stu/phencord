@@ -79,15 +79,59 @@ pub fn active_caps() -> HookCaps {
     HookCaps(ACTIVE_CAPS_MASK.load(Ordering::Acquire))
 }
 
-/// Boot-time lazy initialization: enables ONLY plugins enabled in `cfg` (plus required ones),
-/// attaches ONLY the native hook capabilities requested by enabled plugins, and records the
-/// boot snapshot so toggling `requires_restart` plugins triggers the amber restart banner.
-pub fn init_at_boot(cfg: &PhencordConfig) {
-    let _apply_guard = APPLY_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    init_at_boot_locked(cfg);
+/// Returns whether `FakeNitro` should install its native hooks at boot for `cfg`.
+pub fn fakenitro_should_install(cfg: &PhencordConfig) -> bool {
+    cfg.fake_nitro.enabled && plugin_support(FAKENITRO_SPEC.id).is_working()
 }
 
-fn init_at_boot_locked(cfg: &PhencordConfig) {
+/// Computes the combined bus hook capabilities requested at boot (active native plugins plus
+/// FakeNitro's shared message pipeline only when FakeNitro is enabled and installed).
+pub(crate) fn boot_bus_caps(
+    native_caps: HookCaps,
+    cfg: &PhencordConfig,
+    fakenitro_installed: bool,
+) -> HookCaps {
+    if cfg.fake_nitro.enabled && fakenitro_installed {
+        native_caps.union(
+            HookCaps::OUTGOING_MESSAGE
+                .union(HookCaps::EDIT_MESSAGE)
+                .union(HookCaps::INCOMING_MESSAGE),
+        )
+    } else {
+        native_caps
+    }
+}
+
+/// Total active plugin count reported in the boot log (counts FakeNitro only when installed).
+pub(crate) fn boot_active_count(native_active: usize, fakenitro_installed: bool) -> usize {
+    native_active + usize::from(fakenitro_installed)
+}
+
+/// Summary returned by boot-time plugin initialization.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BootSummary {
+    pub fakenitro_installed: bool,
+    pub bus_caps: HookCaps,
+    pub active_count: usize,
+    pub partial_plugins: Vec<&'static str>,
+}
+
+/// Boot-time lazy initialization reading `FakeNitro` boot status from `fakenitro::was_hooked_at_boot()`.
+#[cfg(test)]
+pub fn init_at_boot(cfg: &PhencordConfig) -> BootSummary {
+    init_at_boot_with_fakenitro(cfg, fakenitro::was_hooked_at_boot())
+}
+
+/// Boot-time initialization taking the explicit `fakenitro_installed` outcome from bootstrap.
+pub fn init_at_boot_with_fakenitro(
+    cfg: &PhencordConfig,
+    fakenitro_installed: bool,
+) -> BootSummary {
+    let _apply_guard = APPLY_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    init_at_boot_locked(cfg, fakenitro_installed)
+}
+
+fn init_at_boot_locked(cfg: &PhencordConfig, fakenitro_installed: bool) -> BootSummary {
     let desired = compute_desired_active(cfg);
 
     // Invoke `on_enable` BEFORE publishing enabled indices into `st.active_*` so no concurrent
@@ -116,26 +160,43 @@ fn init_at_boot_locked(cfg: &PhencordConfig) {
     }
     ACTIVE_CAPS_MASK.store(caps.0, Ordering::Release);
 
-    // Attach ONLY the native hooks required by enabled plugins (plus FakeNitro if enabled).
-    let mut total_bus_caps = caps;
-    if cfg.fake_nitro.enabled {
-        total_bus_caps = total_bus_caps.union(
-            HookCaps::OUTGOING_MESSAGE
-                .union(HookCaps::EDIT_MESSAGE)
-                .union(HookCaps::INCOMING_MESSAGE),
-        );
-    }
+    // Attach ONLY the native hooks required by enabled plugins (plus FakeNitro if installed).
+    let total_bus_caps = boot_bus_caps(caps, cfg, fakenitro_installed);
     if !total_bus_caps.is_empty() {
         crate::plugin_bus::ensure_caps(total_bus_caps);
     }
 
+    // Log one line per active plugin running with partial availability on this platform/build.
+    let mut partial_plugins = Vec::new();
+    if fakenitro_installed {
+        if let Some((_, body)) = super::support::plugin_partial_notice(FAKENITRO_SPEC.id) {
+            log::info!("plugins: {} partial at boot: {body}", FAKENITRO_SPEC.id);
+            partial_plugins.push(FAKENITRO_SPEC.id);
+        }
+    }
+    for p in &REGISTRY.plugins {
+        let id = p.spec().id;
+        if desired.contains(id) {
+            if let Some((_, body)) = super::support::plugin_partial_notice(id) {
+                log::info!("plugins: {id} partial at boot: {body}");
+                partial_plugins.push(id);
+            }
+        }
+    }
+
     let total = REGISTRY.plugins.len() + 1;
-    let enabled_total = desired.len() + usize::from(cfg.fake_nitro.enabled);
+    let enabled_total = boot_active_count(desired.len(), fakenitro_installed);
     log::info!(
         "plugins: lazy boot complete ({total} native plugins registered, {enabled_total} active, {} skipped with 0 hooks, caps={:#x})",
         total.saturating_sub(enabled_total),
         total_bus_caps.0
     );
+    BootSummary {
+        fakenitro_installed,
+        bus_caps: total_bus_caps,
+        active_count: enabled_total,
+        partial_plugins,
+    }
 }
 
 /// Synchronizes live enabled/disabled transitions and settings changes when `config.json` updates.
@@ -149,7 +210,7 @@ pub fn apply_config(cfg: &PhencordConfig) {
 
         if !st.boot_initialized {
             drop(st);
-            init_at_boot_locked(cfg);
+            let _ = init_at_boot_locked(cfg, fakenitro::was_hooked_at_boot());
             return;
         }
 
@@ -159,6 +220,9 @@ pub fn apply_config(cfg: &PhencordConfig) {
         for p in &REGISTRY.plugins {
             let spec = p.spec();
             if spec.id.starts_with("_api/") && !spec.required {
+                continue;
+            }
+            if !plugin_support(spec.id).is_working() {
                 continue;
             }
             let effective_on = if !spec.requires_restart {
@@ -272,7 +336,9 @@ pub fn needs_restart(cfg: &PhencordConfig) -> bool {
     {
         return true;
     }
-    if cfg.fake_nitro.enabled != fakenitro::was_hooked_at_boot() {
+    if cfg.fake_nitro.enabled != fakenitro::was_hooked_at_boot()
+        && plugin_support(FAKENITRO_SPEC.id).is_working()
+    {
         return true;
     }
     let Ok(st) = STATE.read() else {
@@ -296,12 +362,32 @@ pub fn needs_restart(cfg: &PhencordConfig) -> bool {
 
 #[cfg(test)]
 pub fn reset_for_tests() {
+    // Disable every active plugin before clearing manager state so module-level static state
+    // (e.g. `VolumeBooster`, `SilentTyping`) is restored even when a test assertion panics.
+    let (to_disable, cfg) = {
+        let st = STATE.read().unwrap_or_else(PoisonError::into_inner);
+        let ids: Vec<usize> = REGISTRY
+            .plugins
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| st.active.contains(p.spec().id))
+            .map(|(idx, _)| idx)
+            .collect();
+        (ids, Arc::clone(&st.last_config))
+    };
     if let Ok(mut st) = STATE.write() {
         *st = ManagerState::default();
     }
     ACTIVE_CAPS_MASK.store(0, Ordering::Release);
+    for idx in to_disable {
+        let p = &REGISTRY.plugins[idx];
+        let ctx = PluginContext::new(p.spec(), &cfg);
+        p.on_disable(&ctx);
+    }
     crate::plugin_bus::reset_for_tests();
     super::api::clear_current_user_id_for_tests();
+    super::availability::reset_for_tests();
     super::dispatch::reset_gateway_state_for_tests();
+    crate::plugin_bus::telemetry::reset_crash_block_asked_for_tests();
     phencord_themes::ThemeEngine::global().clear_plugin_overrides();
 }

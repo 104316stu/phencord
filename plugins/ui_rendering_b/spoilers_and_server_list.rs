@@ -235,24 +235,6 @@ pub fn format_server_list_indicators(
     out
 }
 
-#[derive(Default)]
-struct ServerListLiveState {
-    guild_ids: std::collections::BTreeSet<String>,
-    friend_ids: std::collections::BTreeSet<String>,
-    online_friend_ids: std::collections::BTreeSet<String>,
-}
-
-static SERVER_LIST_LIVE: std::sync::LazyLock<std::sync::Mutex<ServerListLiveState>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(ServerListLiveState::default()));
-
-/// Returns live `(online_friends, server_count)` observed from Gateway events.
-pub fn live_server_list_counts() -> (usize, usize) {
-    let st = SERVER_LIST_LIVE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    (st.online_friend_ids.len(), st.guild_ids.len())
-}
-
 pub struct ServerListIndicatorsPlugin;
 
 pub const SERVER_LIST_INDICATORS_SPEC: PluginSpec = PluginSpec {
@@ -275,112 +257,7 @@ impl NativePlugin for ServerListIndicatorsPlugin {
         &SERVER_LIST_INDICATORS_SPEC
     }
 
-    fn on_gateway_event(&self, event: &str, data: &serde_json::Value, _ctx: &PluginContext<'_>) {
-        let mut st = SERVER_LIST_LIVE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match event {
-            "READY" => {
-                st.guild_ids.clear();
-                st.friend_ids.clear();
-                st.online_friend_ids.clear();
-                if let Some(guilds) = data.get("guilds").and_then(|v| v.as_array()) {
-                    for g in guilds {
-                        if let Some(id) = g.get("id").and_then(|v| v.as_str()) {
-                            st.guild_ids.insert(id.to_owned());
-                        }
-                    }
-                }
-                if let Some(rels) = data.get("relationships").and_then(|v| v.as_array()) {
-                    for rel in rels {
-                        if rel.get("type").and_then(|v| v.as_u64()) == Some(1) {
-                            if let Some(id) = rel
-                                .get("id")
-                                .or_else(|| rel.get("user").and_then(|u| u.get("id")))
-                                .and_then(|v| v.as_str())
-                            {
-                                st.friend_ids.insert(id.to_owned());
-                            }
-                        }
-                    }
-                }
-                if let Some(presences) = data.get("presences").and_then(|v| v.as_array()) {
-                    for p in presences {
-                        let uid = p
-                            .get("user_id")
-                            .or_else(|| p.get("user").and_then(|u| u.get("id")))
-                            .and_then(|v| v.as_str());
-                        let online = p
-                            .get("status")
-                            .and_then(|v| v.as_str())
-                            .is_some_and(|s| s != "offline");
-                        if let Some(uid) = uid {
-                            if online && st.friend_ids.contains(uid) {
-                                st.online_friend_ids.insert(uid.to_owned());
-                            }
-                        }
-                    }
-                }
-            }
-            "GUILD_CREATE" => {
-                if let Some(id) = data.get("id").and_then(|v| v.as_str()) {
-                    st.guild_ids.insert(id.to_owned());
-                }
-            }
-            "GUILD_DELETE" => {
-                if let Some(id) = data.get("id").and_then(|v| v.as_str()) {
-                    st.guild_ids.remove(id);
-                }
-            }
-            "RELATIONSHIP_ADD" => {
-                if data.get("type").and_then(|v| v.as_u64()) == Some(1) {
-                    if let Some(id) = data
-                        .get("id")
-                        .or_else(|| data.get("user").and_then(|u| u.get("id")))
-                        .and_then(|v| v.as_str())
-                    {
-                        st.friend_ids.insert(id.to_owned());
-                    }
-                }
-            }
-            "RELATIONSHIP_REMOVE" => {
-                if let Some(id) = data.get("id").and_then(|v| v.as_str()) {
-                    st.friend_ids.remove(id);
-                    st.online_friend_ids.remove(id);
-                }
-            }
-            "PRESENCE_UPDATE" => {
-                let uid = data
-                    .get("user")
-                    .and_then(|u| u.get("id"))
-                    .or_else(|| data.get("user_id"))
-                    .and_then(|v| v.as_str());
-                let status = data
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("offline");
-                if let Some(uid) = uid {
-                    if st.friend_ids.contains(uid) {
-                        if status == "offline" {
-                            st.online_friend_ids.remove(uid);
-                        } else {
-                            st.online_friend_ids.insert(uid.to_owned());
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
     fn on_disable(&self, ctx: &PluginContext<'_>) {
-        let mut st = SERVER_LIST_LIVE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        st.guild_ids.clear();
-        st.friend_ids.clear();
-        st.online_friend_ids.clear();
-        drop(st);
         ctx.clear_css();
         ctx.clear_semantic_tokens();
     }

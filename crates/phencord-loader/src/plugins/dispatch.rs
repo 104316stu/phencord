@@ -91,9 +91,6 @@ static CONNECTIONS: LazyLock<Mutex<VecDeque<(usize, u64)>>> =
 static WAITING_FOR_READY: LazyLock<Mutex<BTreeSet<&'static str>>> =
     LazyLock::new(|| Mutex::new(BTreeSet::new()));
 
-/// Gateway plugins that only react to live events and need nothing from `READY`.
-const LIVE_ONLY_GATEWAY_PLUGINS: &[&str] = &["typingIndicator"];
-
 fn ready_user_id(data: &serde_json::Value) -> Option<u64> {
     let id = data.get("user")?.get("id")?;
     id.as_str()
@@ -191,8 +188,7 @@ pub fn dispatch_gateway_event_from(connection: usize, event: &str, data: &serde_
 /// known, since it changes nothing until it can tell other users' messages from own ones.
 pub(super) fn note_enabled_at_runtime(spec: &'static api::PluginSpec) {
     let caps = spec.capabilities;
-    let needs_ready =
-        caps.contains(api::HookCaps::GATEWAY) && !LIVE_ONLY_GATEWAY_PLUGINS.contains(&spec.id);
+    let needs_ready = caps.contains(api::HookCaps::GATEWAY);
     let needs_account =
         caps.contains(api::HookCaps::INCOMING_MESSAGE) && api::current_user_id().is_none();
     if needs_ready || needs_account {

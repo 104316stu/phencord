@@ -31,7 +31,7 @@ use crate::plugins::api::NativePlugin;
 #[allow(unused_imports)]
 pub use buttons_and_connections::{
     SHOW_ALL_MESSAGE_BUTTONS_SPEC, SHOW_CONNECTIONS_SPEC, ShowAllMessageButtonsPlugin,
-    ShowConnectionsPlugin, live_connections_snapshot,
+    ShowConnectionsPlugin,
 };
 #[allow(unused_imports)]
 pub use mosaic_onboarding_forum::{
@@ -51,7 +51,7 @@ pub use names_and_zoom::{
     format_smyn_name, set_friend_nickname,
 };
 #[allow(unused_imports)]
-pub use pin_dms::{PIN_DMS_SPEC, PinDmCategory, PinDmsPlugin, PinDmsStore, pin_dms_snapshot};
+pub use pin_dms::{PIN_DMS_SPEC, PinDmsPlugin};
 #[allow(unused_imports)]
 pub use platform_and_reply::{
     PLATFORM_INDICATORS_SPEC, PlatformIndicatorsPlugin, REPLY_TIMESTAMP_SPEC,
@@ -65,14 +65,13 @@ pub use pronouns::{
 #[allow(unused_imports)]
 pub use spoilers_and_server_list::{
     REVEAL_ALL_SPOILERS_SPEC, RevealAllSpoilersPlugin, SERVER_LIST_INDICATORS_SPEC,
-    ServerListIndicatorsPlugin, format_server_list_indicators, live_server_list_counts,
-    mark_message_spoilers_revealed, reveal_message_spoilers, reveal_spoilers_in_text,
-    strip_spoiler_filename_prefix,
+    ServerListIndicatorsPlugin, format_server_list_indicators, mark_message_spoilers_revealed,
+    reveal_message_spoilers, reveal_spoilers_in_text, strip_spoiler_filename_prefix,
 };
 #[allow(unused_imports)]
 pub use toolbox_and_icons::{
     VENCORD_TOOLBOX_SPEC, VIEW_ICONS_SPEC, VencordToolboxPlugin, ViewIconsPlugin,
-    build_view_icon_url, live_icons_snapshot, toolbox_quick_actions,
+    build_view_icon_url, toolbox_quick_actions,
 };
 
 // ===========================================================================

@@ -106,7 +106,7 @@ fn incoming_plugins_get_the_gateway_observer_but_fakenitro_alone_does_not() {
     let mut cfg = PhencordConfig::default();
     cfg.fake_nitro.enabled = crate::plugins::fakenitro::was_hooked_at_boot();
     crate::plugins::init_at_boot(&cfg);
-    cfg.plugins.insert("revealAllSpoilers".to_owned(), true);
+    cfg.plugins.insert("messageLogger".to_owned(), true);
     crate::plugins::apply_config(&cfg);
     ensure_caps(fakenitro);
     assert!(ACTIVE_ACCOUNTS.load(Ordering::Acquire));

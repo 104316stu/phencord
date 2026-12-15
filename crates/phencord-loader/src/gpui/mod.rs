@@ -64,6 +64,8 @@ pub use state::{
     selected_tab, Tab,
 };
 pub use symbols::{init, supports_floating_modal};
+#[cfg(test)]
+pub(crate) use page_plugins::{plugin_matches_search, required_cards};
 pub(crate) use ui_kit::{build_ui, push_child, ui_color};
 
 use builder::Builder;

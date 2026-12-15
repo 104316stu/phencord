@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::native_input::{self, InputField};
+use crate::native_input;
 
 struct NoticeState {
     text: String,
@@ -274,12 +274,6 @@ pub fn select_tab(tab: Tab) {
     };
     if switched || tab != Tab::Plugins {
         close_modal_immediate();
-    }
-    if tab == Tab::Plugins
-        && !has_active_modal()
-        && crate::plugins::is_active("betterSettings")
-    {
-        native_input::focus(InputField::PluginSearch, "");
     }
 }
 

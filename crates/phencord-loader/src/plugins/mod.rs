@@ -65,6 +65,8 @@ pub mod notifications_state;
 pub mod permissions_rpc_dev;
 
 #[forbid(unsafe_code)]
+mod availability;
+#[forbid(unsafe_code)]
 mod dispatch;
 #[forbid(unsafe_code)]
 mod lifecycle;
@@ -79,6 +81,15 @@ mod ui_dispatch;
 mod tests_accounts;
 #[cfg(test)]
 #[forbid(unsafe_code)]
+mod tests_availability;
+#[cfg(test)]
+#[forbid(unsafe_code)]
+mod tests_availability_boot;
+#[cfg(test)]
+#[forbid(unsafe_code)]
+mod tests_availability_partial;
+#[cfg(test)]
+#[forbid(unsafe_code)]
 mod tests_inventory;
 #[cfg(test)]
 #[forbid(unsafe_code)]
@@ -86,17 +97,27 @@ mod tests_lifecycle;
 #[cfg(test)]
 #[forbid(unsafe_code)]
 mod tests_pipeline;
+#[cfg(test)]
+#[forbid(unsafe_code)]
+mod tests_support_marks;
 
+pub use availability::set_runtime_scan;
+#[cfg(test)]
+pub(crate) use availability::{set_platform_for_tests, TargetPlatform};
 #[allow(unused_imports)]
 pub use dispatch::{
     dispatch_edit_message, dispatch_gateway_event, dispatch_gateway_event_from,
     dispatch_incoming_message, dispatch_outgoing_message, note_ready_account, signed_in_accounts,
 };
 #[cfg(test)]
-pub use lifecycle::reset_for_tests;
+pub use lifecycle::{init_at_boot, reset_for_tests};
 #[allow(unused_imports)]
-pub use lifecycle::{active_count, is_active};
-pub use lifecycle::{active_caps, apply_config, has_active_cap, init_at_boot, needs_restart};
+pub use lifecycle::{active_count, is_active, BootSummary};
+pub use lifecycle::{
+    active_caps, apply_config, fakenitro_should_install, has_active_cap,
+    init_at_boot_with_fakenitro,
+    needs_restart,
+};
 #[allow(unused_imports)]
 pub use registry::all_native_specs;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(unused_imports))]
@@ -104,5 +125,7 @@ pub use registry::{is_no_f1_active, is_no_middle_click_paste_active};
 pub use registry::{
     all_specs_including_fakenitro, canonical_plugin_id, find_spec, is_enabled, FAKENITRO_SPEC,
 };
-pub use support::{plugin_support, PluginSupport};
+#[cfg(test)]
+pub use support::plugin_partial_notice;
+pub use support::{plugin_modal_notice, plugin_support, PluginSupport};
 pub use ui_dispatch::{call_on_ui, call_on_ui_action, call_on_ui_text, ui_plugins, UiPlugin};

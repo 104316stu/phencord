@@ -217,47 +217,20 @@ pub(super) fn render_general_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
         root = b.push_div(root, st_sec);
     }
 
-    // 5. Optional live Server & Member telemetry card (shown only when `serverListIndicators` or `memberCount` is active)
-    let show_sli = crate::plugins::is_active("serverListIndicators");
-    let show_mc = crate::plugins::is_active("memberCount");
-    if show_sli || show_mc {
-        let mut rows: Vec<String> = Vec::new();
-        if show_sli {
-            let (online_friends, servers) =
-                crate::plugins::ui_rendering_b::live_server_list_counts();
-            if online_friends > 0 || servers > 0 {
-                let mode_bits = cfg
-                    .plugin_settings
-                    .get("serverListIndicators")
-                    .and_then(|m| m.get("mode"))
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| s.parse::<u8>().ok())
-                    .unwrap_or(2);
-                let labels = crate::plugins::ui_rendering_b::format_server_list_indicators(
-                    mode_bits,
-                    online_friends,
-                    servers,
-                );
-                if !labels.is_empty() {
-                    rows.push(format!("Server List: {}", labels.join(" • ")));
-                }
-            }
-        }
-        if show_mc {
-            let show_voice = cfg
-                .plugin_settings
-                .get("memberCount")
-                .and_then(|m| m.get("voiceActivity"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            for (gname, summary) in
-                crate::plugins::ui_rendering_a::live_member_counts_snapshot(show_voice)
-                    .into_iter()
-                    .take(8)
-            {
-                rows.push(format!("{gname}: {summary}"));
-            }
-        }
+    // 5. Optional live Member telemetry card (shown only when `memberCount` is active)
+    if crate::plugins::is_active("memberCount") {
+        let show_voice = cfg
+            .plugin_settings
+            .get("memberCount")
+            .and_then(|m| m.get("voiceActivity"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let rows: Vec<String> =
+            crate::plugins::ui_rendering_a::live_member_counts_snapshot(show_voice)
+                .into_iter()
+                .take(8)
+                .map(|(gname, summary)| format!("{gname}: {summary}"))
+                .collect();
         if !rows.is_empty() {
             root = b.push_div(root, b.divider());
             let mut stats_sec = b.v_stack(8.0);
@@ -322,129 +295,67 @@ pub(super) fn render_general_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
         root = b.push_div(root, sp_sec);
     }
 
-    // 7. Optional Game Activity & Phencord Toolbox quick toggles
-    let show_gat = crate::plugins::is_active("gameActivityToggle");
-    let show_tb = crate::plugins::is_active("vencordToolbox");
-    if show_gat || show_tb {
+    // 7. Optional Game Activity quick toggles
+    if crate::plugins::is_active("gameActivityToggle") {
         root = b.push_div(root, b.divider());
         let mut tb_sec = b.v_stack(8.0);
         tb_sec = b.push_div(tb_sec, b.section_heading("Phencord Toolbox"));
         let mut tb_card = b.dark_card(8.0);
-        if show_gat {
-            let gat = crate::plugins::permissions_rpc_dev::game_activity_state();
-            let mut row = b.h_row(8.0, false, true);
-            row = b.push_button(
-                row,
-                b.button(
-                    "pc-gat-game",
-                    if gat.show_current_game {
-                        "Game Activity: ON"
-                    } else {
-                        "Game Activity: HIDDEN"
-                    },
-                    if gat.show_current_game {
-                        BtnVariant::Primary
-                    } else {
-                        BtnVariant::Secondary
-                    },
-                    BtnSize::Sm,
-                    Action::ToggleGameActivity,
-                ),
-            );
-            row = b.push_button(
-                row,
-                b.button(
-                    "pc-gat-spotify",
-                    if gat.show_spotify_activity {
-                        "Spotify Activity: ON"
-                    } else {
-                        "Spotify Activity: HIDDEN"
-                    },
-                    if gat.show_spotify_activity {
-                        BtnVariant::Primary
-                    } else {
-                        BtnVariant::Secondary
-                    },
-                    BtnSize::Sm,
-                    Action::ToggleSpotifyActivity,
-                ),
-            );
-            tb_card = b.push_div(tb_card, row);
-        }
-        if show_tb {
-            let active_n = crate::plugins::active_count();
-            tb_card = b.push_div(
-                tb_card,
-                b.muted_text(&format!(
-                    "{active_n} native plugin module(s) active. Use quick actions above to reload, edit QuickCSS, or open folders."
-                )),
-            );
-        }
+        let gat = crate::plugins::permissions_rpc_dev::game_activity_state();
+        let mut row = b.h_row(8.0, false, true);
+        row = b.push_button(
+            row,
+            b.button(
+                "pc-gat-game",
+                if gat.show_current_game {
+                    "Game Activity: ON"
+                } else {
+                    "Game Activity: HIDDEN"
+                },
+                if gat.show_current_game {
+                    BtnVariant::Primary
+                } else {
+                    BtnVariant::Secondary
+                },
+                BtnSize::Sm,
+                Action::ToggleGameActivity,
+            ),
+        );
+        row = b.push_button(
+            row,
+            b.button(
+                "pc-gat-spotify",
+                if gat.show_spotify_activity {
+                    "Spotify Activity: ON"
+                } else {
+                    "Spotify Activity: HIDDEN"
+                },
+                if gat.show_spotify_activity {
+                    BtnVariant::Primary
+                } else {
+                    BtnVariant::Secondary
+                },
+                BtnSize::Sm,
+                Action::ToggleSpotifyActivity,
+            ),
+        );
+        tb_card = b.push_div(tb_card, row);
         tb_sec = b.push_div(tb_sec, tb_card);
         root = b.push_div(root, tb_sec);
     }
 
-    // 8. Optional Server Info, Permissions Viewer, Connections, ViewIcons & CopyUserURLs inspectors
-    let show_si = crate::plugins::is_active("serverInfo");
-    let show_pv = crate::plugins::is_active("permissionsViewer");
-    let show_sc = crate::plugins::is_active("showConnections");
-    let show_vi = crate::plugins::is_active("viewIcons");
-    let show_cu = crate::plugins::is_active("copyUserURLs");
-    if show_si || show_pv || show_sc || show_vi || show_cu {
-        let mut lines: Vec<String> = Vec::new();
-        if show_si {
-            for s in crate::plugins::permissions_rpc_dev::live_server_info_snapshot()
-                .into_iter()
-                .take(4)
-            {
-                lines.push(format!(
+    // 8. Optional Server Info inspector
+    if crate::plugins::is_active("serverInfo") {
+        let lines: Vec<String> = crate::plugins::permissions_rpc_dev::live_server_info_snapshot()
+            .into_iter()
+            .take(4)
+            .map(|s| {
+                format!(
                     "[ServerInfo] {} ({}) — {} members, {} channels, {} roles, Tier {}",
                     s.name, s.id, s.member_count, s.channel_count, s.role_count, s.boost_tier
-                ));
-            }
-        }
-        if show_pv {
-            for (gname, summary) in
-                crate::plugins::permissions_rpc_dev::live_permissions_snapshot()
-                    .into_iter()
-                    .take(4)
-            {
-                lines.push(format!("[Permissions] {gname}: {summary}"));
-            }
-        }
-        if show_sc {
-            let conns = crate::plugins::ui_rendering_b::live_connections_snapshot();
-            if !conns.is_empty() {
-                let joined: Vec<String> = conns
-                    .into_iter()
-                    .take(6)
-                    .map(|(t, n, v)| {
-                        if v {
-                            format!("{t}:{n} ✓")
-                        } else {
-                            format!("{t}:{n}")
-                        }
-                    })
-                    .collect();
-                lines.push(format!("[Connections] {}", joined.join(" • ")));
-            }
-        }
-        if show_vi {
-            for (lbl, url) in crate::plugins::ui_rendering_b::live_icons_snapshot()
-                .into_iter()
-                .take(4)
-            {
-                lines.push(format!("[ViewIcons] {lbl} — {url}"));
-            }
-        }
-        if show_cu {
-            for (lbl, url) in crate::plugins::permissions_rpc_dev::recent_user_urls_snapshot()
-                .into_iter()
-                .take(4)
-            {
-                lines.push(format!("[UserURL] {lbl} — {url}"));
-            }
-        }
+                )
+            })
+            .collect();
         if !lines.is_empty() {
             root = b.push_div(root, b.divider());
             let mut insp_sec = b.v_stack(8.0);

@@ -65,16 +65,13 @@ fn strict_lazy_loading_activates_only_required_and_disabled_plugins_never_mutate
     // `init_at_boot` itself never attaches inline hooks in test mode.
     assert_eq!(crate::plugin_bus::attached_caps(), caps_before);
 
-    // Only required plugins (9) + their transitive `_api/*` dependencies (`_api/userSettings`) are active.
-    assert!(
-        active_count() <= 12,
-        "expected <= 12 active plugins at default boot, got {}",
-        active_count()
-    );
+    // Only Native required plugins (4: accessGate, settings, noTrack, supportHelper) + their
+    // transitive `_api/*` dependency (`_api/userSettings`) activate; non-Native required
+    // placeholders (`NotYetWorking`) stay inactive with 0 hooks.
     assert_eq!(
         active_count(),
-        10,
-        "expected 9 required plugins + _api/userSettings"
+        5,
+        "expected 4 Native required plugins + _api/userSettings"
     );
     assert!(is_active("_api/userSettings"));
 
@@ -98,16 +95,16 @@ fn strict_lazy_loading_activates_only_required_and_disabled_plugins_never_mutate
     }
 
     for spec in all_native_specs() {
-        if spec.required {
+        if spec.required && plugin_support(spec.id).is_working() {
             assert!(
                 is_active(spec.id),
-                "required plugin '{}' must be active at boot",
+                "working required plugin '{}' must be active at boot",
                 spec.id
             );
-        } else if !spec.id.starts_with("_api/") {
+        } else if !spec.id.starts_with("_api/") || !plugin_support(spec.id).is_working() {
             assert!(
                 !is_active(spec.id),
-                "non-required user plugin '{}' must NOT be active under default config",
+                "disabled or non-Native plugin '{}' must NOT be active under default config",
                 spec.id
             );
         }
@@ -187,7 +184,7 @@ fn hot_reload_enable_disable_updates_runtime_and_cleans_up_without_restart() {
     let hot_plugins = [
         "clearURLs",
         "clientTheme",
-        "silentMessageToggle",
+        "unindent",
         "textReplace",
         "sendTimestamps",
     ];
@@ -201,7 +198,6 @@ fn hot_reload_enable_disable_updates_runtime_and_cleans_up_without_restart() {
     }
     cfg.set_plugin_setting("clientTheme", "color", json!("2244aa"));
     cfg.set_plugin_setting("textReplace", "stringRules", json!("brb=>be right back"));
-    cfg.set_plugin_setting("silentMessageToggle", "autoDisable", json!(false));
 
     apply_config(&cfg);
 
@@ -241,17 +237,16 @@ fn hot_reload_enable_disable_updates_runtime_and_cleans_up_without_restart() {
     // Outgoing & incoming message transformations work immediately while enabled.
     let mut out_msg = json!({
         "channel_id": "42",
-        "content": "@silent brb https://example.com/x?a=1&utm_source=ref at /ts 2026-01-15 12:30Z:f",
+        "content": "brb https://example.com/x?a=1&utm_source=ref at /ts 2026-01-15 12:30Z:f\n```rs\n    let x = 1;\n```",
         "flags": 0
     });
     assert!(dispatch_outgoing_message(&mut out_msg));
     let out_content = out_msg["content"].as_str().unwrap();
-    assert!(!out_content.starts_with("@silent "));
     assert!(out_content.contains("be right back"));
     assert!(out_content.contains("https://example.com/x?a=1"));
     assert!(!out_content.contains("utm_source"));
     assert!(out_content.contains("<t:1768480200:f>"));
-    assert_eq!(out_msg["flags"].as_u64().unwrap() & 4096, 4096);
+    assert!(out_content.contains("```rs\nlet x = 1;\n```"));
 
     // What others sent is shown as sent: clearURLs only cleans your own links.
     let mut in_msg = json!({
@@ -306,7 +301,7 @@ fn requires_restart_plugins_set_banner_and_defer_activation_until_relaunch() {
     init_at_boot(&cfg);
     assert!(!needs_restart(&cfg));
 
-    for restart_id in ["betterFolders", "imageZoom", "showHiddenChannels"] {
+    for restart_id in ["blurNsfw", "betterFolders", "imageZoom", "showHiddenChannels"] {
         let spec = find_spec(restart_id).expect("spec must exist");
         assert!(
             spec.requires_restart,
@@ -342,23 +337,25 @@ fn requires_restart_plugins_set_banner_and_defer_activation_until_relaunch() {
     cfg.fake_nitro.enabled = fakenitro::was_hooked_at_boot();
     assert!(!needs_restart(&cfg));
 
-    // Booting with a `requires_restart` plugin already enabled activates it, and disabling
-    // mid-session keeps it active until relaunch.
+    // Booting with a working `requires_restart` plugin already enabled activates it, and disabling
+    // mid-session keeps it active until relaunch. Non-Native plugins stay inactive even at boot.
     reset_for_tests();
+    cfg.plugins.insert("blurNsfw".to_owned(), true);
     cfg.plugins.insert("betterFolders".to_owned(), true);
     init_at_boot(&cfg);
-    assert!(is_active("betterFolders"));
+    assert!(is_active("blurNsfw"));
+    assert!(!is_active("betterFolders"));
     assert!(!needs_restart(&cfg));
 
-    cfg.plugins.insert("betterFolders".to_owned(), false);
+    cfg.plugins.insert("blurNsfw".to_owned(), false);
     apply_config(&cfg);
-    assert_eq!(needs_restart(&cfg), plugin_support("betterFolders").is_working());
+    assert!(needs_restart(&cfg));
     assert!(
-        is_active("betterFolders"),
+        is_active("blurNsfw"),
         "requires_restart plugin enabled at boot must remain active until relaunch"
     );
 
-    cfg.plugins.insert("betterFolders".to_owned(), true);
+    cfg.plugins.insert("blurNsfw".to_owned(), true);
     apply_config(&cfg);
     assert!(!needs_restart(&cfg));
 }
@@ -393,6 +390,7 @@ fn api_dependencies_follow_effective_active_set_for_requires_restart_plugins() {
     let target = all_native_specs().into_iter().find(|s| {
         s.requires_restart
             && !s.required
+            && plugin_support(s.id).is_working()
             && s.dependencies.iter().any(|&dep| {
                 dep.starts_with("_api/")
                     && find_spec(dep).is_some_and(|ds| !ds.required)
@@ -441,27 +439,30 @@ fn api_dependencies_follow_effective_active_set_for_requires_restart_plugins() {
             target.id
         );
     } else {
-        // All `_api/*` consumers are hot-reloadable: verify lazy dependency activation/deactivation directly.
+        // All working `_api/*` consumers are hot-reloadable: verify lazy dependency lifecycle directly.
         let mut cfg = base_config_matching_boot_fakenitro();
         init_at_boot(&cfg);
-        assert!(!is_active("viewIcons"));
-        assert!(!is_active("_api/dynamicImageModalApi"));
+        assert!(!is_active("messageLogger"));
+        assert!(!is_active("_api/messageUpdater"));
 
-        cfg.plugins.insert("viewIcons".to_owned(), true);
+        cfg.plugins.insert("messageLogger".to_owned(), true);
         apply_config(&cfg);
-        assert!(is_active("viewIcons"));
-        assert!(is_active("_api/dynamicImageModalApi"));
+        assert!(is_active("messageLogger"));
+        assert!(is_active("_api/messageUpdater"));
 
-        cfg.plugins.insert("viewIcons".to_owned(), false);
+        cfg.plugins.insert("messageLogger".to_owned(), false);
         apply_config(&cfg);
-        assert!(!is_active("viewIcons"));
-        assert!(!is_active("_api/dynamicImageModalApi"));
+        assert!(!is_active("messageLogger"));
+        assert!(!is_active("_api/messageUpdater"));
     }
 }
 
 #[test]
 fn a_ui_plugin_setting_reaches_the_ui_tap_without_a_restart() {
     let _env = TestEnvGuard::acquire();
+    super::availability::set_platform_for_tests(Some(
+        super::availability::TargetPlatform::MACOS_ARM64,
+    ));
     let mut cfg = base_config_matching_boot_fakenitro();
     cfg.plugins.insert("ircColors".to_owned(), true);
     init_at_boot(&cfg);

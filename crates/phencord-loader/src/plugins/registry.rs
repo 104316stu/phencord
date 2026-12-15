@@ -148,19 +148,25 @@ pub fn is_enabled(cfg: &PhencordConfig, spec: &PluginSpec) -> bool {
     spec.default_enabled
 }
 
-/// Expands transitive `_api/*` (and non-restart dependency) closure starting from `seeds`.
-pub(super) fn expand_dependencies(seeds: HashSet<&'static str>) -> HashSet<&'static str> {
+pub(super) fn expand_dependencies_with<'a, F>(
+    seeds: HashSet<&'static str>,
+    mut deps_of: F,
+) -> HashSet<&'static str>
+where
+    F: FnMut(&'static str) -> &'a [&'static str],
+{
     let mut result = seeds;
     let mut stack: Vec<&'static str> = result.iter().copied().collect();
 
     while let Some(id) = stack.pop() {
-        if let Some(&idx) = REGISTRY.by_id.get(id) {
-            for &dep in REGISTRY.plugins[idx].spec().dependencies {
-                if let Some(&dep_idx) = REGISTRY.by_id.get(dep) {
-                    let dep_id = REGISTRY.plugins[dep_idx].spec().id;
-                    if result.insert(dep_id) {
-                        stack.push(dep_id);
-                    }
+        for &dep in deps_of(id) {
+            if let Some(&dep_idx) = REGISTRY.by_id.get(dep) {
+                let dep_id = REGISTRY.plugins[dep_idx].spec().id;
+                if !super::support::plugin_support(dep_id).is_working() {
+                    continue;
+                }
+                if result.insert(dep_id) {
+                    stack.push(dep_id);
                 }
             }
         }
@@ -169,12 +175,28 @@ pub(super) fn expand_dependencies(seeds: HashSet<&'static str>) -> HashSet<&'sta
     result
 }
 
+/// Expands transitive `_api/*` (and non-restart dependency) closure starting from `seeds`,
+/// skipping any dependency whose support status is not `Native`.
+pub(super) fn expand_dependencies(seeds: HashSet<&'static str>) -> HashSet<&'static str> {
+    expand_dependencies_with(seeds, |id| {
+        REGISTRY
+            .by_id
+            .get(id)
+            .map_or(&[], |&idx| REGISTRY.plugins[idx].spec().dependencies)
+    })
+}
+
 /// Resolves the desired active set including transitive `_api/*` dependencies.
+/// Non-Native plugins (NotYetWorking, UnsupportedOnPhoenix, BuiltIntoDiscord, and
+/// UnavailableOnPlatform) never activate so they attach no hooks and do no work.
 pub(super) fn compute_desired_active(cfg: &PhencordConfig) -> HashSet<&'static str> {
     let mut seeds: HashSet<&'static str> = HashSet::new();
 
     for p in &REGISTRY.plugins {
         let spec = p.spec();
+        if !super::support::plugin_support(spec.id).is_working() {
+            continue;
+        }
         if is_enabled(cfg, spec) {
             seeds.insert(spec.id);
         }

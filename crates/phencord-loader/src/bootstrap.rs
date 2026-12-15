@@ -75,6 +75,63 @@ fn on_backdrop_drawn_changed(_drawn: bool) {
     sync_backdrop_theme_state(true);
 }
 
+/// Runs the plugin bootstrap sequence: publishes `report`, configures and installs or skips
+/// `FakeNitro` (updating health), and lazily activates all enabled working native plugins.
+pub(crate) fn run_plugin_boot<F>(
+    report: &ScanReport,
+    cfg: &PhencordConfig,
+    install_fakenitro: F,
+) -> plugins::BootSummary
+where
+    F: FnOnce(&phencord_sigscan::FakeNitroSigs) -> Result<String, String>,
+{
+    plugins::set_runtime_scan(report);
+    fakenitro::apply_config(&cfg.fake_nitro);
+
+    let fakenitro_installed = if !cfg.fake_nitro.enabled {
+        log::info!(
+            "fakenitro: disabled in config — skipping native hook installation (0 hooks attached)"
+        );
+        health::set_subsystem(
+            "fakenitro",
+            HookState::Skipped,
+            "disabled in config (0 hooks)",
+        );
+        false
+    } else if let Some(fn_sigs) = report
+        .fake_nitro
+        .as_ref()
+        .ok()
+        .filter(|_| plugins::fakenitro_should_install(cfg))
+    {
+        match install_fakenitro(fn_sigs) {
+            Ok(summary) => {
+                health::set_subsystem("fakenitro", HookState::Active, summary);
+                true
+            }
+            Err(e) => {
+                log::warn!("fakenitro: hook install failed: {e}");
+                health::set_subsystem("fakenitro", HookState::Failed, e);
+                false
+            }
+        }
+    } else {
+        let reason = match &report.fake_nitro {
+            Err(e) => e.clone(),
+            Ok(_) => plugins::plugin_support(plugins::FAKENITRO_SPEC.id)
+                .unavailable_reason()
+                .unwrap_or("Nitro capability hooks not found")
+                .to_owned(),
+        };
+        log::warn!("fakenitro: {reason}");
+        health::set_subsystem("fakenitro", HookState::Failed, reason);
+        false
+    };
+
+    // Runs after FakeNitro installation so boot bus caps and active count reflect install state.
+    plugins::init_at_boot_with_fakenitro(cfg, fakenitro_installed)
+}
+
 fn load_or_scan_sigs(
     paths: &PhencordPaths,
     image: &BinaryImage<'_>,
@@ -358,36 +415,11 @@ pub(crate) fn bootstrap_entry() {
         crate::system_badge::init(base_live, ph_sigs);
     }
 
-    // Boot-time lazy activation for all registered native plugins (only enabled/required ones).
-    plugins::init_at_boot(&cfg);
+    // SAFETY: `base_live` and `fn_sigs` were verified against the live Discord Phoenix image.
+    let _ = run_plugin_boot(&report, &cfg, |fn_sigs| unsafe {
+        fakenitro::install(base_live, fn_sigs)
+    });
     let _ = plugins::permissions_rpc_dev::record_startup_timing("plugins:boot_done");
-
-    fakenitro::apply_config(&cfg.fake_nitro);
-    if cfg.fake_nitro.enabled {
-        match &report.fake_nitro {
-            // SAFETY: `base_live` and `fn_sigs` were verified against the live Discord Phoenix image.
-            Ok(fn_sigs) => match unsafe { fakenitro::install(base_live, fn_sigs) } {
-                Ok(summary) => health::set_subsystem("fakenitro", HookState::Active, summary),
-                Err(e) => {
-                    log::warn!("fakenitro: hook install failed: {e}");
-                    health::set_subsystem("fakenitro", HookState::Failed, e);
-                }
-            },
-            Err(e) => {
-                log::warn!("fakenitro: {e}");
-                health::set_subsystem("fakenitro", HookState::Failed, e.clone());
-            }
-        }
-    } else {
-        log::info!(
-            "fakenitro: disabled in config — skipping native hook installation (0 hooks attached)"
-        );
-        health::set_subsystem(
-            "fakenitro",
-            HookState::Skipped,
-            "disabled in config (0 hooks)",
-        );
-    }
 
     // Defer UI/runtime startup to a background thread so dyld/OS loader returns immediately.
     let gw_sigs = report.gateway.clone();
