@@ -22,6 +22,8 @@ mod timestamps;
 mod tests_a;
 #[cfg(test)]
 mod tests_b;
+#[cfg(test)]
+mod tests_search_settings;
 
 use crate::plugins::api::NativePlugin;
 
@@ -66,8 +68,9 @@ pub use members_and_mentions::{
 };
 #[allow(unused_imports)]
 pub use search_and_settings::{
+    better_search_policy_from_ctx, organize_settings_menu_enabled, settings_section_group,
     BETTER_SEARCH_SPEC, BETTER_SETTINGS_SPEC, BetterSearchPlugin, BetterSettingsPlugin,
-    EXTENDED_SEARCH_FILTERS,
+    EXTENDED_SEARCH_FILTERS, ORGANIZED_SETTINGS_GROUPS,
 };
 #[allow(unused_imports)]
 pub use timestamps::{

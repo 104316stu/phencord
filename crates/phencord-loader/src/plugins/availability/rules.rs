@@ -7,7 +7,7 @@ use super::plugin_rules::{
     actions_platform_supported, actions_platform_unavailable_label, apply_plugin_scan_rules,
     uses_discord_actions,
 };
-use super::{PartialNotice, ScanAvailability, TargetOs, TargetPlatform, UnavailabilityKind};
+use super::{menus, PartialNotice, ScanAvailability, TargetOs, TargetPlatform, UnavailabilityKind};
 use crate::plugins::api::{HookCaps, PluginSpec};
 
 /// Full unavailability result (rendered as a crimson badge pill; plugin attaches nothing).
@@ -113,9 +113,11 @@ pub(in crate::plugins) fn evaluate(
             push_unique(&mut os_missing, "the macOS Discord actions runtime");
         }
     }
+    menus::check_os_missing(spec.id, platform, &mut os_missing);
     if caps.contains(HookCaps::UI)
         && !platform.has_desktop_os_hooks()
         && !uses_discord_actions(spec.id)
+        && !menus::uses_menu_or_motion_layout(spec.id)
     {
         push_unique(&mut os_missing, "UI-thread refresh support");
     }
@@ -136,6 +138,9 @@ pub(in crate::plugins) fn evaluate(
     }
     if uses_discord_actions(spec.id) && !platform.has_actions_layout() {
         return unavail(platform, UnavailabilityKind::Arch, &["Discord actions layout"]);
+    }
+    if let Some(arch_reason) = menus::check_arch_missing(spec.id, platform) {
+        return unavail(platform, UnavailabilityKind::Arch, &[arch_reason]);
     }
 
     let mut partial_notes: Vec<String> = Vec::new();
@@ -220,32 +225,31 @@ pub(in crate::plugins) fn evaluate(
     let mut scan_missing: Vec<&'static str> = Vec::new();
     apply_plugin_scan_rules(spec.id, platform, s, &mut scan_missing, &mut partial_notes);
 
-    // Windows-specific scan targets for `OPEN_URL` and `SYSTEM_BADGE` (macOS uses ObjC swizzles).
+    menus::evaluate_scan(
+        spec.id,
+        actions_platform_supported(platform),
+        s,
+        &mut scan_missing,
+        &mut partial_notes,
+    );
+
     if platform.os == TargetOs::Windows {
         if caps.contains(HookCaps::OPEN_URL) && !s.shell_execute_slots {
             push_unique(&mut scan_missing, "the ShellExecuteW import slot");
         }
         if caps.contains(HookCaps::SYSTEM_BADGE) {
             match (s.taskbar_overlay_patch, s.tray_unread_patch) {
-                (false, false) => {
-                    push_unique(&mut scan_missing, "the taskbar overlay and tray unread patches");
-                }
-                (true, false) => partial_notes.push(
-                    "The tray unread icon patch was not found, so only the taskbar overlay badge is hidden."
-                        .to_owned(),
-                ),
-                (false, true) => partial_notes.push(
-                    "The taskbar overlay patch was not found, so only the tray unread icon is hidden."
-                        .to_owned(),
-                ),
+                (false, false) => push_unique(&mut scan_missing, "the taskbar overlay and tray unread patches"),
+                (true, false) => partial_notes.push("The tray unread icon patch was not found, so only the taskbar overlay badge is hidden.".to_owned()),
+                (false, true) => partial_notes.push("The taskbar overlay patch was not found, so only the tray unread icon is hidden.".to_owned()),
                 (true, true) => {}
             }
         }
     }
 
     // Live UI tap requirements (`ircColors`, `hideAttachments`, `plainFolderIcon`,
-    // `typingIndicator`, `typingTweaks`, `betterRoleDot`).
-    if caps.contains(HookCaps::UI) {
+    // `typingIndicator`, `typingTweaks`, `betterRoleDot`; `betterSearch` is handled in `menus`).
+    if caps.contains(HookCaps::UI) && spec.id != "betterSearch" {
         if !s.ui_tap_div {
             push_unique(&mut scan_missing, "the UI layout tap hook");
         }

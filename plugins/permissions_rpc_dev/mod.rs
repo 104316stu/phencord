@@ -9,6 +9,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 mod better_role_dot;
+mod context_menus;
 mod custom_rpc;
 mod custom_rpc_spec;
 mod devtools_and_urls;
@@ -26,6 +27,7 @@ mod server_info_store;
 mod show_timeout_duration;
 mod spotify;
 mod view_raw;
+mod view_raw_menu;
 
 #[cfg(test)]
 mod tests_a;
@@ -39,6 +41,8 @@ mod tests_role_dot_ui;
 mod tests_wave2_p1;
 #[cfg(test)]
 mod tests_actions_store;
+#[cfg(test)]
+mod tests_menus;
 
 use crate::plugins::api::NativePlugin;
 

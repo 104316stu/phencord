@@ -82,12 +82,12 @@ const BETTER_ROLE_CONTEXT_SETTINGS: &[SettingDef] = &[SettingDef {
 const BETTER_ROLE_CONTEXT_SPEC: PluginSpec = PluginSpec {
     id: "betterRoleContext",
     name: "BetterRoleContext",
-    description: "Adds options to copy role color / edit role / view role icon when right clicking roles in the user profile or in the member list",
+    description: "Adds options to copy role ID, copy role color, and view role permissions when right-clicking roles",
     authors: &["aerosstube"],
     tags: &["Roles", "Appearance"],
     required: false,
     hidden: false,
-    requires_restart: true,
+    requires_restart: false,
     default_enabled: false,
     dependencies: &["_api/userSettings"],
     capabilities: HookCaps::DYNAMIC_THEME,
@@ -139,6 +139,19 @@ pub(super) struct BetterRoleContextPlugin;
 impl NativePlugin for BetterRoleContextPlugin {
     fn spec(&self) -> &'static PluginSpec {
         &BETTER_ROLE_CONTEXT_SPEC
+    }
+
+    fn on_enable(&self, _ctx: &PluginContext<'_>) {
+        super::context_menus::register_better_role_context_menu();
+    }
+
+    fn on_settings_changed(&self, _ctx: &PluginContext<'_>) {
+        super::context_menus::register_better_role_context_menu();
+    }
+
+    fn on_disable(&self, ctx: &PluginContext<'_>) {
+        crate::plugins::api::menus::unregister_plugin("betterRoleContext");
+        ctx.clear_css();
     }
 
     fn dynamic_css(&self, ctx: &PluginContext<'_>) -> Option<String> {
@@ -221,7 +234,7 @@ const FULL_SEARCH_CONTEXT_SPEC: PluginSpec = PluginSpec {
     tags: &["Utility"],
     required: false,
     hidden: false,
-    requires_restart: true,
+    requires_restart: false,
     default_enabled: false,
     dependencies: &[],
     capabilities: HookCaps::DYNAMIC_THEME,
@@ -256,6 +269,15 @@ pub(super) struct FullSearchContextPlugin;
 impl NativePlugin for FullSearchContextPlugin {
     fn spec(&self) -> &'static PluginSpec {
         &FULL_SEARCH_CONTEXT_SPEC
+    }
+
+    fn on_enable(&self, _ctx: &PluginContext<'_>) {
+        super::context_menus::register_full_search_context_menu();
+    }
+
+    fn on_disable(&self, ctx: &PluginContext<'_>) {
+        crate::plugins::api::menus::unregister_plugin("fullSearchContext");
+        ctx.clear_css();
     }
 
     fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {

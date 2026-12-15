@@ -11,11 +11,10 @@ use super::support::{
 use super::tests_lifecycle::{base_config_matching_boot_fakenitro, TestEnvGuard};
 use super::*;
 
-const AUDITED_NOT_YET_WORKING_34: &[&str] = &[
+const AUDITED_NOT_YET_WORKING_33: &[&str] = &[
     "addAttachments",
     "alwaysAnimate",
     "alwaysTrust",
-    "betterSettings",
     "callTimer",
     "copyEmojiMarkdown",
     "copyFileContents",
@@ -51,8 +50,8 @@ const AUDITED_NOT_YET_WORKING_34: &[&str] = &[
 #[test]
 fn audited_broken_plugins_are_marked_not_yet_working() {
     let _env = TestEnvGuard::acquire();
-    assert_eq!(AUDITED_NOT_YET_WORKING_34.len(), 34);
-    for &id in AUDITED_NOT_YET_WORKING_34 {
+    assert_eq!(AUDITED_NOT_YET_WORKING_33.len(), 33);
+    for &id in AUDITED_NOT_YET_WORKING_33 {
         assert!(
             NOT_YET_WORKING_IDS.contains(&id),
             "{id} must be listed in NOT_YET_WORKING_IDS"
@@ -84,6 +83,10 @@ fn audited_broken_plugins_are_marked_not_yet_working() {
         "typingIndicator",
         "typingTweaks",
         "betterRoleDot",
+        "betterRoleContext",
+        "fullSearchContext",
+        "betterSearch",
+        "betterSettings",
     ] {
         assert!(
             !NOT_YET_WORKING_IDS.contains(&working),

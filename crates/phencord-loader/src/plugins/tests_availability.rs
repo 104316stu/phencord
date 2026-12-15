@@ -6,9 +6,8 @@ use phencord_sigscan::locate_gpui::UiTapSigs;
 use phencord_sigscan::locate_plugins::{PollSite, TelemetrySigs};
 use phencord_sigscan::{
     AccessGateSigs, ActionSigs, ClientActionSigs, CodePatch, ComposerHookSigs, FakeNitroSigs,
-    GatewaySigs, GpuiSigs, ManaThemeSigs, MenuSigs, OpsActionSigs, PluginHookSigs,
-    PresenceLoopSigs, RestActionSigs, ScanReport, SettingsIcons, SettingsSigs, StoreActionSigs,
-    StyleOffsets,
+    GatewaySigs, GpuiSigs, ManaThemeSigs, OpsActionSigs, PluginHookSigs, PresenceLoopSigs,
+    RestActionSigs, ScanReport, SettingsIcons, SettingsSigs, StoreActionSigs, StyleOffsets,
 };
 
 use super::availability::{
@@ -239,7 +238,7 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
             ..PluginHookSigs::default()
         }),
         actions: Ok(sample_action_sigs_full()),
-        menus: Ok(MenuSigs::default()),
+        menus: Ok(super::tests_availability_menus::sample_menu_sigs_full()),
     }
 }
 

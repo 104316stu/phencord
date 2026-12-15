@@ -283,6 +283,7 @@ impl NativePlugin for ServerInfoPlugin {
 
     fn on_enable(&self, _ctx: &PluginContext<'_>) {
         super::server_info_store::set_server_info_active(true);
+        super::server_info_store::register_server_info_menu();
         super::server_info_store::refresh_server_info_from_store();
     }
 
@@ -321,6 +322,7 @@ impl NativePlugin for ServerInfoPlugin {
     }
 
     fn on_disable(&self, ctx: &PluginContext<'_>) {
+        crate::plugins::api::menus::unregister_plugin("serverInfo");
         super::server_info_store::set_server_info_active(false);
         if let Ok(mut map) = LIVE_SERVER_INFO.write() {
             map.clear();

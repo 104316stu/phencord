@@ -87,6 +87,9 @@ mod tests_availability;
 mod tests_availability_boot;
 #[cfg(test)]
 #[forbid(unsafe_code)]
+mod tests_availability_menus;
+#[cfg(test)]
+#[forbid(unsafe_code)]
 mod tests_availability_partial;
 #[cfg(test)]
 #[forbid(unsafe_code)]
