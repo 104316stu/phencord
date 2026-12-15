@@ -12,42 +12,80 @@ use super::tests_lifecycle::{base_config_matching_boot_fakenitro, TestEnvGuard};
 use super::*;
 
 #[test]
-fn bootstrap_prepare_plugin_boot_publishes_scan_and_gates_fakenitro_install() {
+fn bootstrap_run_plugin_boot_publishes_scan_gates_fakenitro_and_records_health() {
+    use phencord_common::health::{self, HookState};
+
     let _env = TestEnvGuard::acquire();
     set_platform_for_tests(Some(TargetPlatform::WINDOWS_X64));
 
     let mut cfg = base_config_matching_boot_fakenitro();
     cfg.fake_nitro.enabled = true;
+    let fn_bus = HookCaps::OUTGOING_MESSAGE
+        .union(HookCaps::EDIT_MESSAGE)
+        .union(HookCaps::INCOMING_MESSAGE);
 
-    // 1. Full scan: FakeNitro installs and vcDoubleClick is Native.
+    // 1. Full scan: scan published BEFORE install; FakeNitro installs BEFORE init_at_boot.
     let full_report = sample_scan_report_full();
-    assert!(crate::bootstrap::prepare_plugin_boot(&full_report, &cfg));
+    let mut install_calls = 0usize;
+    let boot = crate::bootstrap::run_plugin_boot(&full_report, &cfg, |_| {
+        install_calls += 1;
+        // Must run before init_at_boot activates plugins.
+        assert!(!is_active("_core/noTrack"));
+        Ok("10 nitro hooks".to_owned())
+    });
+    assert_eq!(install_calls, 1);
+    assert!(boot.fakenitro_installed);
+    assert!(boot.bus_caps.contains(fn_bus));
+    assert_eq!(boot.active_count, active_count() + 1);
+    assert!(boot.partial_plugins.is_empty());
     assert_eq!(plugin_support("vcDoubleClick"), PluginSupport::Native);
     assert_eq!(plugin_support(FAKENITRO_SPEC.id), PluginSupport::Native);
-    assert!(plugin_partial_notice(FAKENITRO_SPEC.id).is_none());
+    assert_eq!(
+        health::snapshot().subsystems.get("fakenitro").map(|s| s.state),
+        Some(HookState::Active)
+    );
 
-    // 2. Missing voice_join_guard_rva in report -> published into runtime support immediately.
-    let mut no_vc = full_report.clone();
-    no_vc.plugin_hooks.as_mut().unwrap().voice_join_guard_rva = None;
-    assert!(crate::bootstrap::prepare_plugin_boot(&no_vc, &cfg));
-    assert!(plugin_support("vcDoubleClick").is_unavailable_on_platform());
-
-    // 3. Partial FakeNitro (edit hook missing, Nitro hooks present): still installs, modal gets note.
+    // 2. Partial FakeNitro (missing outgoing + custom themes): still installs, reports partial at boot.
     let mut partial_fn = full_report.clone();
-    partial_fn.fake_nitro.as_mut().unwrap().edit_message_poll_rva = None;
-    assert!(crate::bootstrap::prepare_plugin_boot(&partial_fn, &cfg));
-    assert_eq!(plugin_support(FAKENITRO_SPEC.id), PluginSupport::Native);
+    partial_fn.fake_nitro.as_mut().unwrap().parse_json_value_rva = None;
+    partial_fn.fake_nitro.as_mut().unwrap().custom_themes_nitro_rva = None;
+    let boot_partial = crate::bootstrap::run_plugin_boot(&partial_fn, &cfg, |_| {
+        Ok("9 nitro hooks".to_owned())
+    });
+    assert!(boot_partial.fakenitro_installed);
+    assert!(boot_partial.partial_plugins.contains(&FAKENITRO_SPEC.id));
     let (_, body) = plugin_partial_notice(FAKENITRO_SPEC.id)
         .expect("partial FakeNitro must expose a modal note");
-    assert!(body.contains("edit message hook"));
+    assert!(body.contains("custom themes") && body.contains("outgoing message hook"));
 
-    // 4. Unavailable FakeNitro (no Nitro capability hooks): install skipped.
-    let mut no_fn = full_report;
-    let fn_sigs = no_fn.fake_nitro.as_mut().unwrap();
-    fn_sigs.has_premium_feature_rva = None;
-    fn_sigs.build_user_caps_rva = None;
-    assert!(!crate::bootstrap::prepare_plugin_boot(&no_fn, &cfg));
-    assert!(plugin_support(FAKENITRO_SPEC.id).is_unavailable_on_platform());
+    // 3. Scanner Err for fake_nitro: install skipped, health = Failed with scanner error text,
+    //    no OUT/EDIT/IN bus caps requested, FakeNitro not counted active.
+    let mut err_fn = full_report.clone();
+    err_fn.fake_nitro = Err("has_premium_feature anchor not found".to_owned());
+    let mut err_calls = 0usize;
+    let boot_err = crate::bootstrap::run_plugin_boot(&err_fn, &cfg, |_| {
+        err_calls += 1;
+        Ok("unreachable".to_owned())
+    });
+    assert_eq!(err_calls, 0);
+    assert!(!boot_err.fakenitro_installed);
+    assert!(!boot_err.bus_caps.contains(HookCaps::OUTGOING_MESSAGE));
+    assert_eq!(boot_err.active_count, active_count());
+    let snap = health::snapshot();
+    let fn_health = snap.subsystems.get("fakenitro").expect("fakenitro health");
+    assert_eq!(fn_health.state, HookState::Failed);
+    assert!(fn_health.detail.contains("has_premium_feature anchor not found"));
+
+    // 4. Disabled FakeNitro: skipped with HookState::Skipped and 0 bus caps.
+    cfg.fake_nitro.enabled = false;
+    let boot_off = crate::bootstrap::run_plugin_boot(&full_report, &cfg, |_| {
+        panic!("disabled FakeNitro must not call installer")
+    });
+    assert!(!boot_off.fakenitro_installed);
+    assert_eq!(
+        health::snapshot().subsystems.get("fakenitro").map(|s| s.state),
+        Some(HookState::Skipped)
+    );
 }
 
 #[test]
@@ -77,15 +115,18 @@ fn boot_bus_caps_active_count_and_restart_banner_follow_fakenitro_availability()
 
     // Unavailable FakeNitro suppresses the restart banner when toggled.
     let mut scan = ScanAvailability::all_present();
-    scan.nitro_capabilities = false;
+    scan.clear_all_nitro_hooks();
     set_platform_for_tests(Some(TargetPlatform::WINDOWS_X64));
     set_runtime_scan_for_tests(Some(scan));
     cfg.fake_nitro.enabled = !fakenitro::was_hooked_at_boot();
-    init_at_boot(&cfg);
+    let summary = init_at_boot(&cfg);
+    assert!(!summary.fakenitro_installed);
+    assert!(!summary.bus_caps.contains(HookCaps::OUTGOING_MESSAGE));
+    assert_eq!(summary.active_count, active_count());
     assert!(!needs_restart(&cfg));
 
     // Partial FakeNitro (edit hook missing, nitro hooks present) keeps restart banner active.
-    scan.nitro_capabilities = true;
+    scan.nitro_premium_feature = true;
     scan.edit_message = false;
     set_runtime_scan_for_tests(Some(scan));
     assert!(needs_restart(&cfg));

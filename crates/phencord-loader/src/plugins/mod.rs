@@ -87,6 +87,9 @@ mod tests_availability;
 mod tests_availability_boot;
 #[cfg(test)]
 #[forbid(unsafe_code)]
+mod tests_availability_partial;
+#[cfg(test)]
+#[forbid(unsafe_code)]
 mod tests_inventory;
 #[cfg(test)]
 #[forbid(unsafe_code)]
@@ -105,11 +108,12 @@ pub use dispatch::{
     dispatch_incoming_message, dispatch_outgoing_message, note_ready_account, signed_in_accounts,
 };
 #[cfg(test)]
-pub use lifecycle::reset_for_tests;
+pub use lifecycle::{init_at_boot, reset_for_tests};
 #[allow(unused_imports)]
-pub use lifecycle::{active_count, is_active};
+pub use lifecycle::{active_count, is_active, BootSummary};
 pub use lifecycle::{
-    active_caps, apply_config, fakenitro_should_install, has_active_cap, init_at_boot,
+    active_caps, apply_config, fakenitro_should_install, has_active_cap,
+    init_at_boot_with_fakenitro,
     needs_restart,
 };
 #[allow(unused_imports)]

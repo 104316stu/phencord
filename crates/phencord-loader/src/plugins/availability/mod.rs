@@ -166,7 +166,15 @@ pub struct ScanAvailability {
     pub ui_tap_div: bool,
     pub ui_tap_text: bool,
     pub ui_tap_display: bool,
-    pub nitro_capabilities: bool,
+    pub nitro_premium_feature: bool,
+    pub nitro_user_caps: bool,
+    pub nitro_stream_quality: bool,
+    pub nitro_golive_promo: bool,
+    pub nitro_custom_themes: bool,
+    pub nitro_emoji_picker: bool,
+    pub nitro_sticker_picker: bool,
+    pub nitro_sticker_check: bool,
+    pub nitro_embed_perms: bool,
     pub outgoing_message: bool,
     pub edit_message: bool,
     pub incoming_message: bool,
@@ -223,19 +231,16 @@ impl ScanAvailability {
         }
 
         if let Ok(fn_sigs) = &report.fake_nitro {
-            out.nitro_capabilities = [
-                fn_sigs.has_premium_feature_rva,
-                fn_sigs.build_user_caps_rva,
-                fn_sigs.can_stream_core_rva,
-                fn_sigs.custom_themes_nitro_rva,
-                fn_sigs.emoji_disabled_reason_rva,
-                fn_sigs.sticker_pack_disabled_rva,
-                fn_sigs.golive_promo_guard_rva,
-                fn_sigs.sticker_send_reason_rva,
-            ]
-            .into_iter()
-            .any(|r| r.is_some())
-                || (fn_sigs.emoji_ctx_builder_rva.is_some() && fn_sigs.channel_perms_rva.is_some());
+            out.nitro_premium_feature = fn_sigs.has_premium_feature_rva.is_some();
+            out.nitro_user_caps = fn_sigs.build_user_caps_rva.is_some();
+            out.nitro_stream_quality = fn_sigs.can_stream_core_rva.is_some();
+            out.nitro_golive_promo = fn_sigs.golive_promo_guard_rva.is_some();
+            out.nitro_custom_themes = fn_sigs.custom_themes_nitro_rva.is_some();
+            out.nitro_emoji_picker = fn_sigs.emoji_disabled_reason_rva.is_some();
+            out.nitro_sticker_picker = fn_sigs.sticker_pack_disabled_rva.is_some();
+            out.nitro_sticker_check = fn_sigs.sticker_send_reason_rva.is_some();
+            out.nitro_embed_perms =
+                fn_sigs.emoji_ctx_builder_rva.is_some() && fn_sigs.channel_perms_rva.is_some();
             out.outgoing_message = fn_sigs.parse_json_value_rva.is_some()
                 && (fn_sigs.create_message_to_value_rva.is_some()
                     || fn_sigs.sched_message_to_value_rva.is_some());
@@ -282,11 +287,27 @@ impl ScanAvailability {
         out
     }
 
+    /// Whether at least one of FakeNitro's 8 functional Nitro bypass hooks was located.
+    /// (`nitro_embed_perms` alone only observes channel permissions and unlocks no Nitro features.)
+    pub const fn has_any_core_nitro_hook(&self) -> bool {
+        self.nitro_premium_feature
+            || self.nitro_user_caps
+            || self.nitro_stream_quality
+            || self.nitro_golive_promo
+            || self.nitro_custom_themes
+            || self.nitro_emoji_picker
+            || self.nitro_sticker_picker
+            || self.nitro_sticker_check
+    }
+
     #[cfg(test)]
     pub const fn all_present() -> Self {
         Self {
             access_gate: true, mana_theme: true, settings: true, ui_tap_div: true,
-            ui_tap_text: true, ui_tap_display: true, nitro_capabilities: true,
+            ui_tap_text: true, ui_tap_display: true,
+            nitro_premium_feature: true, nitro_user_caps: true, nitro_stream_quality: true,
+            nitro_golive_promo: true, nitro_custom_themes: true, nitro_emoji_picker: true,
+            nitro_sticker_picker: true, nitro_sticker_check: true, nitro_embed_perms: true,
             outgoing_message: true, edit_message: true, incoming_message: true,
             trigger_typing: true, sound_cmd_send: true, remote_volume: true,
             call_idle_poll: true, afk_move: true, afk_disconnect: true,
@@ -298,6 +319,19 @@ impl ScanAvailability {
             taskbar_overlay_patch: true, tray_unread_patch: true,
             telemetry_science: true, telemetry_beaker: true, telemetry_metrics: true,
         }
+    }
+
+    #[cfg(test)]
+    pub fn clear_all_nitro_hooks(&mut self) {
+        self.nitro_premium_feature = false;
+        self.nitro_user_caps = false;
+        self.nitro_stream_quality = false;
+        self.nitro_golive_promo = false;
+        self.nitro_custom_themes = false;
+        self.nitro_emoji_picker = false;
+        self.nitro_sticker_picker = false;
+        self.nitro_sticker_check = false;
+        self.nitro_embed_perms = false;
     }
 }
 

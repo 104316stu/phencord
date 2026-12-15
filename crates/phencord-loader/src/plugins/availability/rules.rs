@@ -25,11 +25,11 @@ pub(in crate::plugins) type CapCheck = (HookCaps, fn(&ScanAvailability) -> bool,
 
 /// Maps each scan-backed [`HookCaps`] bit whose absence makes a single-purpose plugin unusable
 /// to its [`ScanAvailability`] predicate and lowercase reason phrase.
+/// (`EDIT_MESSAGE` and `NITRO_CAPABILITIES` are handled by the dedicated `fakeNitro` and
+/// dual-send rules below so every row here is live and reachable.)
 pub(in crate::plugins) const CAP_SCAN_CHECKS: &[CapCheck] = &[
     (HookCaps::OUTGOING_MESSAGE, |s| s.outgoing_message, "the outgoing message hook"),
-    (HookCaps::EDIT_MESSAGE, |s| s.edit_message, "the edit message hook"),
     (HookCaps::INCOMING_MESSAGE, |s| s.incoming_message, "the incoming message hook"),
-    (HookCaps::NITRO_CAPABILITIES, |s| s.nitro_capabilities, "Nitro capability hooks"),
     (HookCaps::TYPING, |s| s.trigger_typing, "the typing trigger hook"),
     (HookCaps::SOUND, |s| s.sound_cmd_send, "the sound command hook"),
     (HookCaps::VOICE_VOLUME, |s| s.remote_volume, "the remote voice volume hook"),
@@ -145,8 +145,30 @@ pub(in crate::plugins) fn evaluate(
 
     // 3. Dedicated plugin rules with partial-availability semantics.
     if spec.id == "fakeNitro" {
-        if !s.nitro_capabilities {
+        if !s.has_any_core_nitro_hook() {
             return unavail(platform, UnavailabilityKind::Scan, &["Nitro capability hooks"]);
+        }
+        let mut missing_nitro = Vec::new();
+        for (present, label) in [
+            (s.nitro_premium_feature, "premium feature"),
+            (s.nitro_user_caps, "user capabilities"),
+            (s.nitro_stream_quality, "stream quality"),
+            (s.nitro_golive_promo, "Go Live promo"),
+            (s.nitro_custom_themes, "custom themes"),
+            (s.nitro_emoji_picker, "emoji picker"),
+            (s.nitro_sticker_picker, "sticker picker"),
+            (s.nitro_sticker_check, "sticker send check"),
+            (s.nitro_embed_perms, "embed permission check"),
+        ] {
+            if !present {
+                missing_nitro.push(label);
+            }
+        }
+        if !missing_nitro.is_empty() {
+            partial_notes.push(format!(
+                "Some Nitro hooks were not found ({}), so those FakeNitro features are disabled.",
+                missing_nitro.join(", ")
+            ));
         }
         if !s.outgoing_message {
             partial_notes.push(
@@ -156,7 +178,7 @@ pub(in crate::plugins) fn evaluate(
         }
         if !s.edit_message {
             partial_notes.push(
-                "The edit message hook was not found, so fake emoji and sticker rewriting when editing messages is disabled."
+                "The edit message hook was not found, so fake emoji are not rewritten when editing messages."
                     .to_owned(),
             );
         }
@@ -308,7 +330,7 @@ pub(in crate::plugins) fn evaluate(
             push_unique(&mut scan_missing, "the presence update hook");
         } else if !s.presence_force_publish {
             partial_notes.push(
-                "The forced presence publish hook was not found, so activity filter changes apply on Discord's next presence update."
+                "The forced presence publish hook was not found, so presence changes apply on Discord's next presence update."
                     .to_owned(),
             );
         }
