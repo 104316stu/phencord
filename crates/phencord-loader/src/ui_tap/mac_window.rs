@@ -8,6 +8,14 @@
 //! closed window deallocates normally (zeroing its weak slot so even address reuse cannot fool
 //! [`alive`]), and a window whose `gpui::Window` was dropped clears its delegate to nil. Either
 //! fails [`alive`], so the UI tap forgets `MAIN_WINDOW` and waits for the next `workspace` layout.
+//!
+//! `NSWindow` and `NSPanel` have supported ARC weak references since macOS 10.11 (AppKit itself
+//! declares `NSWindow.parentWindow` and `NSWindow.delegate` as `weak`, and GPUI/Phencord target
+//! macOS 13.0+). Every window passed to [`WeakSlot::new`] comes from `NSApp.windows` on the main
+//! thread while `delegate == self` (before `MacWindow::drop`), so it is live and weak-capable.
+//! Every [`WeakSlot::new`] pairs `objc_initWeak` 1-to-1 with `objc_destroyWeak` (immediately on
+//! null return, or in `Drop`), and every non-null `objc_loadWeakRetained` in
+//! [`WeakSlot::is_live_gpui_window`] pairs 1-to-1 with an immediate `objc_release`.
 
 use std::cell::{RefCell, UnsafeCell};
 use std::ffi::c_void;
