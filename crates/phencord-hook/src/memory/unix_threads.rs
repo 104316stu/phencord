@@ -1,9 +1,7 @@
 #[cfg(target_os = "linux")]
 mod linux_impl {
     #[cfg(test)]
-    use std::cell::Cell;
-    #[cfg(test)]
-    use std::sync::atomic::{AtomicU64, AtomicUsize};
+    use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize};
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
@@ -35,9 +33,9 @@ mod linux_impl {
     #[cfg(test)]
     static ON_CONFLICT_HOOK: AtomicUsize = AtomicUsize::new(0);
     #[cfg(test)]
-    thread_local! {
-        static LAST_PARK_ATTEMPTS: Cell<u32> = const { Cell::new(0) };
-    }
+    static AFTER_PASS1_HOOK: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(test)]
+    static LAST_PARK_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
 
     #[derive(Clone, Copy, Debug)]
     pub(in super::super) struct ParkStats {
@@ -64,12 +62,12 @@ mod linux_impl {
 
     #[cfg(test)]
     pub(crate) fn last_park_attempts() -> u32 {
-        LAST_PARK_ATTEMPTS.with(Cell::get)
+        LAST_PARK_ATTEMPTS.load(Ordering::Acquire)
     }
 
     #[cfg(test)]
     pub(in super::super) fn record_last_park_attempts(attempts: u32) {
-        LAST_PARK_ATTEMPTS.with(|c| c.set(attempts));
+        LAST_PARK_ATTEMPTS.store(attempts, Ordering::Release);
     }
 
     #[cfg(test)]
@@ -88,6 +86,21 @@ mod linux_impl {
         let addr = ON_CONFLICT_HOOK.load(Ordering::Acquire);
         if addr != 0 {
             // SAFETY: `addr` was stored from a valid `fn()` pointer in `set_on_conflict_hook`.
+            let f: fn() = unsafe { std::mem::transmute(addr) };
+            f();
+        }
+    }
+
+    #[cfg(test)]
+    pub(in super::super) fn set_after_pass1_hook(hook: Option<fn()>) {
+        AFTER_PASS1_HOOK.store(hook.map_or(0, |f| f as usize), Ordering::Release);
+    }
+
+    #[cfg(test)]
+    fn run_after_pass1_hook() {
+        let addr = AFTER_PASS1_HOOK.load(Ordering::Acquire);
+        if addr != 0 {
+            // SAFETY: `addr` was stored from a valid `fn()` pointer in `set_after_pass1_hook`.
             let f: fn() = unsafe { std::mem::transmute(addr) };
             f();
         }
@@ -263,6 +276,10 @@ mod linux_impl {
                             };
                             wait_for_range_acks(pid, slots, gen, count, new_count, pass_deadline);
                             count = new_count;
+                            #[cfg(test)]
+                            if pass == 0 {
+                                run_after_pass1_hook();
+                            }
                         }
                         Err(_) => {
                             fatal_err = Some("failed to read /proc/self/task during park");
@@ -396,7 +413,9 @@ pub(super) use linux_impl::ParkedThreads;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use linux_impl::{conflicts_seen, last_park_attempts};
 #[cfg(all(test, target_os = "linux"))]
-pub(super) use linux_impl::{record_last_park_attempts, set_on_conflict_hook};
+pub(super) use linux_impl::{
+    record_last_park_attempts, set_after_pass1_hook, set_on_conflict_hook,
+};
 
 #[cfg(not(target_os = "linux"))]
 mod fallback {

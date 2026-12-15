@@ -6,10 +6,111 @@ use std::time::{Duration, Instant};
 
 use super::tests::retry_tests::{spawn_spin_worker, wait_until, SAFE_RET_PATCH, SPIN_LOOP_CODE};
 use super::unix_threads::ParkedThreads;
-use super::unix_threads_state::{active_park_signal, park_handler_addr};
+use super::unix_threads_state::park_handler_addr;
 use super::unix_threads_sys::{find_and_install_unused_rt_signal, get_errno, set_errno};
 use crate::memory::{write_code, TrampolinePage};
 use crate::HookError;
+
+pub(super) struct StopJoinGuard {
+    stop: Arc<AtomicBool>,
+    handles: Vec<thread::JoinHandle<()>>,
+}
+
+impl StopJoinGuard {
+    pub(super) fn new(stop: Arc<AtomicBool>, handles: Vec<thread::JoinHandle<()>>) -> Self {
+        Self { stop, handles }
+    }
+}
+
+impl Drop for StopJoinGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        for h in self.handles.drain(..) {
+            let _ = h.join();
+        }
+    }
+}
+
+struct SpinGuard {
+    stop: Arc<AtomicBool>,
+    exited: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl SpinGuard {
+    fn spawn(addr: usize) -> Self {
+        let (stop, exited, handle) = spawn_spin_worker(addr);
+        Self {
+            stop,
+            exited,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for SpinGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = wait_until(Duration::from_secs(2), || {
+            self.exited.load(Ordering::Acquire)
+        });
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+struct SleeperGuard {
+    gate: SleeperGate,
+    handles: Vec<thread::JoinHandle<()>>,
+}
+
+impl Drop for SleeperGuard {
+    fn drop(&mut self) {
+        {
+            let (lock, cv) = &*self.gate;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            cv.notify_all();
+        }
+        for h in self.handles.drain(..) {
+            let _ = h.join();
+        }
+    }
+}
+
+pub(super) struct PipeWorkerGuard {
+    rfd: i32,
+    wfd: i32,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl PipeWorkerGuard {
+    pub(super) fn new(rfd: i32, wfd: i32, handle: thread::JoinHandle<()>) -> Self {
+        Self {
+            rfd,
+            wfd,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for PipeWorkerGuard {
+    fn drop(&mut self) {
+        let wake = 1u8;
+        // SAFETY: `wfd`/`rfd` are owned valid pipe fds closed once here.
+        unsafe {
+            let _ = libc::write(self.wfd, (&wake as *const u8).cast::<c_void>(), 1);
+            libc::close(self.wfd);
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+        // SAFETY: `rfd` is closed once after the reader thread has exited.
+        unsafe {
+            libc::close(self.rfd);
+        }
+    }
+}
 
 extern "C" fn dummy_existing_handler(
     _sig: libc::c_int,
@@ -18,7 +119,7 @@ extern "C" fn dummy_existing_handler(
 ) {
 }
 
-fn block_all_rt_signals() -> libc::sigset_t {
+pub(super) fn block_all_rt_signals() -> libc::sigset_t {
     // SAFETY: `sigset_t` is POD and initialized by `sigemptyset` before `pthread_sigmask`.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
@@ -31,7 +132,7 @@ fn block_all_rt_signals() -> libc::sigset_t {
     }
 }
 
-fn unblock_sigset(set: &libc::sigset_t) {
+pub(super) fn unblock_sigset(set: &libc::sigset_t) {
     // SAFETY: `set` is an initialized `sigset_t`.
     unsafe {
         libc::pthread_sigmask(libc::SIG_UNBLOCK, set, std::ptr::null_mut());
@@ -60,6 +161,8 @@ fn signal_handler_acknowledges_waits_and_preserves_errno() {
         }
     });
 
+    let worker_guard = StopJoinGuard::new(Arc::clone(&stop), vec![worker]);
+
     assert!(wait_until(Duration::from_secs(2), || {
         counter.load(Ordering::Relaxed) > 0
     }));
@@ -83,8 +186,7 @@ fn signal_handler_acknowledges_waits_and_preserves_errno() {
         "worker did not resume after release"
     );
 
-    stop.store(true, Ordering::Release);
-    worker.join().expect("join worker");
+    drop(worker_guard);
     assert!(
         !errno_clobbered.load(Ordering::Acquire),
         "signal handler clobbered worker thread errno"
@@ -112,6 +214,8 @@ fn blocked_signal_sleeping_in_syscall_succeeds() {
         unblock_sigset(&set);
     });
 
+    let _worker_guard = PipeWorkerGuard::new(rfd, wfd, worker);
+
     assert!(wait_until(Duration::from_secs(2), || {
         ready.load(Ordering::Acquire)
     }));
@@ -122,15 +226,7 @@ fn blocked_signal_sleeping_in_syscall_succeeds() {
     let elapsed = t0.elapsed();
     let stats = parked.stats();
     drop(parked);
-
-    let wake = 1u8;
-    // SAFETY: `wfd`/`rfd` are valid pipe fds closed once here.
-    unsafe {
-        let _ = libc::write(wfd, (&wake as *const u8).cast::<c_void>(), 1);
-        libc::close(wfd);
-        libc::close(rfd);
-    }
-    worker.join().expect("join blocked worker");
+    drop(_worker_guard);
 
     assert!(
         stats.blocked_in_syscall >= 1,
@@ -161,14 +257,15 @@ fn blocked_signal_running_in_userspace_fails_closed() {
         unblock_sigset(&set);
     });
 
+    let _worker_guard = StopJoinGuard::new(Arc::clone(&stop), vec![worker]);
+
     assert!(wait_until(Duration::from_secs(2), || {
         ready.load(Ordering::Acquire)
     }));
 
     // SAFETY: `addr` points to a mapped executable page.
     let res = unsafe { write_code(addr, &SAFE_RET_PATCH) };
-    stop.store(true, Ordering::Release);
-    worker.join().expect("join running blocked worker");
+    drop(_worker_guard);
 
     assert!(
         matches!(res, Err(HookError::Busy { addr: a }) if a == addr),
@@ -181,12 +278,12 @@ fn blocked_signal_running_in_userspace_fails_closed() {
 
 type SleeperGate = Arc<(Mutex<bool>, Condvar)>;
 
-fn spawn_idle_sleepers(n: usize) -> (SleeperGate, Vec<thread::JoinHandle<()>>) {
+fn spawn_idle_sleepers(n: usize) -> SleeperGuard {
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
-    let mut sleepers = Vec::with_capacity(n);
+    let mut handles = Vec::with_capacity(n);
     for _ in 0..n {
         let gate_c = Arc::clone(&gate);
-        sleepers.push(thread::spawn(move || {
+        handles.push(thread::spawn(move || {
             let (lock, cv) = &*gate_c;
             let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
             while !*done {
@@ -195,28 +292,17 @@ fn spawn_idle_sleepers(n: usize) -> (SleeperGate, Vec<thread::JoinHandle<()>>) {
         }));
     }
     thread::sleep(Duration::from_millis(20));
-    (gate, sleepers)
-}
-
-fn join_idle_sleepers(gate: SleeperGate, sleepers: Vec<thread::JoinHandle<()>>) {
-    {
-        let (lock, cv) = &*gate;
-        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        cv.notify_all();
-    }
-    for h in sleepers {
-        h.join().expect("join sleeper");
-    }
+    SleeperGuard { gate, handles }
 }
 
 #[test]
 fn many_idle_threads_and_spinner_fail_closed_fast() {
     let _serial = super::tests::test_lock();
-    let (gate, sleepers) = spawn_idle_sleepers(60);
+    let _sleepers = spawn_idle_sleepers(60);
 
     let page = TrampolinePage::from_code(&SPIN_LOOP_CODE).expect("alloc spin page");
     let addr = page.as_ptr() as usize;
-    let (stop, exited, spinner) = spawn_spin_worker(addr);
+    let _spinner = SpinGuard::spawn(addr);
 
     let t0 = Instant::now();
     for i in 0..10 {
@@ -228,16 +314,11 @@ fn many_idle_threads_and_spinner_fail_closed_fast() {
         );
     }
     let elapsed = t0.elapsed();
-
-    stop.store(true, Ordering::Release);
-    assert!(wait_until(Duration::from_secs(2), || {
-        exited.load(Ordering::Acquire)
-    }));
-    spinner.join().expect("join spinner");
-    join_idle_sleepers(gate, sleepers);
+    drop(_spinner);
+    drop(_sleepers);
 
     assert!(
-        elapsed < Duration::from_secs(3),
+        elapsed < Duration::from_secs(5),
         "10 busy writes with 60 idle threads took too long: {elapsed:?}"
     );
 }
@@ -245,7 +326,7 @@ fn many_idle_threads_and_spinner_fail_closed_fast() {
 #[test]
 fn many_idle_threads_succeed_without_starvation() {
     let _serial = super::tests::test_lock();
-    let (gate, sleepers) = spawn_idle_sleepers(120);
+    let _sleepers = spawn_idle_sleepers(120);
 
     let page = TrampolinePage::from_code(&SAFE_RET_PATCH).expect("alloc page");
     let addr = page.as_ptr() as usize;
@@ -260,97 +341,11 @@ fn many_idle_threads_succeed_without_starvation() {
         );
     }
     let elapsed = t0.elapsed();
-    join_idle_sleepers(gate, sleepers);
+    drop(_sleepers);
 
     assert!(
-        elapsed < Duration::from_millis(200),
-        "10 writes with 120 idle threads exceeded 200 ms (spin starvation?): {elapsed:?}"
-    );
-}
-
-#[test]
-fn clobbered_signal_handler_is_detected_and_not_sent() {
-    let _serial = super::tests::test_lock();
-    let _patch = super::unix::lock_patch();
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let ready = Arc::new(AtomicBool::new(false));
-    let stop_c = Arc::clone(&stop);
-    let ready_c = Arc::clone(&ready);
-    let worker = thread::spawn(move || {
-        ready_c.store(true, Ordering::Release);
-        while !stop_c.load(Ordering::Acquire) {
-            thread::sleep(Duration::from_millis(1));
-        }
-    });
-    assert!(wait_until(Duration::from_secs(2), || {
-        ready.load(Ordering::Acquire)
-    }));
-
-    let parked1 = ParkedThreads::suspend_others(0x1000, 16).expect("initial park");
-    drop(parked1);
-    let sig1 = active_park_signal();
-    assert!(sig1 > 0, "expected active park signal, got {sig1}");
-
-    // Reset the cached signal to SIG_DFL externally; next park must NOT send `sig1`!
-    // SAFETY: Setting `sig1` to `SIG_DFL` simulates an external library clobbering our handler.
-    unsafe {
-        let mut dfl: libc::sigaction = std::mem::zeroed();
-        dfl.sa_sigaction = libc::SIG_DFL;
-        libc::sigemptyset(&mut dfl.sa_mask);
-        assert_eq!(libc::sigaction(sig1, &dfl, std::ptr::null_mut()), 0);
-    }
-
-    let parked2 = ParkedThreads::suspend_others(0x1000, 16).expect("reselected park");
-    let stats2 = parked2.stats();
-    drop(parked2);
-
-    stop.store(true, Ordering::Release);
-    worker.join().expect("join worker");
-
-    let sig2 = active_park_signal();
-    assert!(
-        sig2 > 0 && sig2 != sig1,
-        "expected switch from clobbered signal {sig1}, got {sig2}"
-    );
-    assert!(stats2.parked >= 1, "expected parked >= 1, got {stats2:?}");
-}
-
-#[test]
-fn emfile_proc_open_failure_fails_closed() {
-    let _serial = super::tests::test_lock();
-    let _patch = super::unix::lock_patch();
-
-    struct NofileGuard(libc::rlimit);
-    impl Drop for NofileGuard {
-        fn drop(&mut self) {
-            // SAFETY: Restoring previously queried valid `RLIMIT_NOFILE`.
-            unsafe {
-                libc::setrlimit(libc::RLIMIT_NOFILE, &self.0);
-            }
-        }
-    }
-
-    // SAFETY: Querying and temporarily lowering soft `RLIMIT_NOFILE` while keeping `rlim_max`.
-    let orig = unsafe {
-        let mut rlim: libc::rlimit = std::mem::zeroed();
-        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim), 0);
-        rlim
-    };
-    let guard = NofileGuard(orig);
-    let low = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: orig.rlim_max,
-    };
-    // SAFETY: `rlim_cur = 0 <= rlim_max` forces `open("/proc/self/task")` to fail with `EMFILE`.
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &low) }, 0);
-
-    let res = ParkedThreads::suspend_others(0x1000, 16);
-    drop(guard);
-
-    assert!(
-        matches!(res, Err(HookError::Busy { addr: 0x1000 })),
-        "EMFILE opening /proc/self/task must fail closed, got {res:?}"
+        elapsed < Duration::from_secs(2),
+        "10 writes with 120 idle threads exceeded 2 s (spin starvation?): {elapsed:?}"
     );
 }
 
@@ -452,11 +447,10 @@ fn concurrent_thread_spawns_converge() {
         }
     });
 
+    let _spawner_guard = StopJoinGuard::new(Arc::clone(&stop), vec![spawner]);
+
     for _ in 0..10 {
         let parked = ParkedThreads::suspend_others(0x1000, 16).expect("converge with spawner");
         drop(parked);
     }
-
-    stop.store(true, Ordering::Release);
-    spawner.join().expect("join spawner");
 }

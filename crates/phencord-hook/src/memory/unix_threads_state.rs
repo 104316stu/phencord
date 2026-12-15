@@ -60,10 +60,17 @@ pub(super) static SLOT_COUNT: AtomicUsize = AtomicUsize::new(0);
 static WARNED_UNKNOWN_TIDS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 #[cfg(test)]
 static AFTER_CLAIM_HOOK: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static SUPPRESS_ACK_FOR_TID: AtomicI32 = AtomicI32::new(0);
 
 #[cfg(test)]
 pub(super) fn set_after_claim_hook(hook: Option<fn()>) {
     AFTER_CLAIM_HOOK.store(hook.map_or(0, |f| f as usize), Ordering::Release);
+}
+
+#[cfg(test)]
+pub(super) fn set_suppress_ack_for_tid(tid: i32) {
+    SUPPRESS_ACK_FOR_TID.store(tid, Ordering::Release);
 }
 
 #[cfg(test)]
@@ -137,38 +144,49 @@ extern "C" fn park_signal_handler(
             .min(SLOTS_CAP.load(Ordering::Acquire));
         if !ptr.is_null() && count > 0 {
             let my_tid = current_tid();
-            let signaled = pack_gen_state(gen, SLOT_SIGNALED);
-            let claiming = pack_gen_state(gen, SLOT_CLAIMING);
-            let parked = pack_gen_state(gen, SLOT_PARKED);
-            // SAFETY: `SLOT_BUF` is only resized while `ACTIVE_GEN == 0 && IN_HANDLER == 0`,
-            // and `IN_HANDLER` was incremented (`SeqCst`) before reading `ACTIVE_GEN != 0`.
-            let slots = unsafe { std::slice::from_raw_parts(ptr, count) };
-            for slot in slots {
-                if slot.tid.load(Ordering::Relaxed) == my_tid {
-                    if slot
-                        .gen_state
-                        .compare_exchange(signaled, claiming, Ordering::AcqRel, Ordering::Relaxed)
-                        .is_ok()
-                    {
-                        #[cfg(test)]
-                        run_after_claim_hook();
-                        // SAFETY: `uctx` is the kernel-provided `ucontext_t` for this frame.
-                        let pc = unsafe { extract_pc(uctx) };
-                        slot.pc.store(pc, Ordering::Relaxed);
-                        // Publish `SLOT_PARKED` with Release strictly AFTER `slot.pc` is stored
-                        // so any Acquire reader of `SLOT_PARKED` observes the true PC.
-                        slot.gen_state.store(parked, Ordering::Release);
-                        let prev = ACK_COUNT.fetch_add(1, Ordering::AcqRel);
-                        if prev.wrapping_add(1) >= EXPECTED_ACKS.load(Ordering::Acquire) {
-                            futex_wake_all(&ACK_COUNT);
-                        }
-                        while RELEASE_WORD.load(Ordering::Acquire) != gen
-                            && ACTIVE_GEN.load(Ordering::Acquire) == gen
+            #[cfg(test)]
+            let suppressed = SUPPRESS_ACK_FOR_TID.load(Ordering::Acquire) == my_tid;
+            #[cfg(not(test))]
+            let suppressed = false;
+            if !suppressed {
+                let signaled = pack_gen_state(gen, SLOT_SIGNALED);
+                let claiming = pack_gen_state(gen, SLOT_CLAIMING);
+                let parked = pack_gen_state(gen, SLOT_PARKED);
+                // SAFETY: `SLOT_BUF` is only resized while `ACTIVE_GEN == 0 && IN_HANDLER == 0`,
+                // and `IN_HANDLER` was incremented (`SeqCst`) before reading `ACTIVE_GEN != 0`.
+                let slots = unsafe { std::slice::from_raw_parts(ptr, count) };
+                for slot in slots {
+                    if slot.tid.load(Ordering::Relaxed) == my_tid {
+                        if slot
+                            .gen_state
+                            .compare_exchange(
+                                signaled,
+                                claiming,
+                                Ordering::AcqRel,
+                                Ordering::Relaxed,
+                            )
+                            .is_ok()
                         {
-                            futex_wait(&RELEASE_WORD, 0, HANDLER_FUTEX_TIMEOUT_NS);
+                            #[cfg(test)]
+                            run_after_claim_hook();
+                            // SAFETY: `uctx` is the kernel-provided `ucontext_t` for this frame.
+                            let pc = unsafe { extract_pc(uctx) };
+                            slot.pc.store(pc, Ordering::Relaxed);
+                            // Publish `SLOT_PARKED` with Release strictly AFTER `slot.pc` is stored
+                            // so any Acquire reader of `SLOT_PARKED` observes the true PC.
+                            slot.gen_state.store(parked, Ordering::Release);
+                            let prev = ACK_COUNT.fetch_add(1, Ordering::AcqRel);
+                            if prev.wrapping_add(1) >= EXPECTED_ACKS.load(Ordering::Acquire) {
+                                futex_wake_all(&ACK_COUNT);
+                            }
+                            while RELEASE_WORD.load(Ordering::Acquire) != gen
+                                && ACTIVE_GEN.load(Ordering::Acquire) == gen
+                            {
+                                futex_wait(&RELEASE_WORD, 0, HANDLER_FUTEX_TIMEOUT_NS);
+                            }
                         }
+                        break;
                     }
-                    break;
                 }
             }
         }

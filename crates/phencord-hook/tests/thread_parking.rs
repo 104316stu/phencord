@@ -48,19 +48,17 @@ const HOOKABLE_TARGET_CODE: [u8; 32] = [
 ];
 
 #[cfg(target_arch = "aarch64")]
-const SPIN_LOOP_CODE: [u8; 24] = [
-    0x22, 0x00, 0x80, 0x52, // mov w2, #1
-    0x22, 0xfc, 0x9f, 0x08, // stlrb w2, [x1]
-    0x02, 0xfc, 0xdf, 0x08, // ldarb w2, [x0]
-    0x42, 0x00, 0x00, 0x35, // cbnz w2, +8 -> ret
-    0xfe, 0xff, 0xff, 0x17, // b -8 -> ldarb
-    0xc0, 0x03, 0x5f, 0xd6, // ret
+const SPIN_LOOP_CODE: [u8; 16] = [
+    0x22, 0xfc, 0x9f, 0x08, // +0:  stlrb w2, [x1]  (entered = 1; w2 = 1 passed as arg 2)
+    0x02, 0xfc, 0xdf, 0x08, // +4:  ldarb w2, [x0]  (load stop)
+    0xe2, 0xff, 0xff, 0x34, // +8:  cbz   w2, -4    (loop strictly inside DETOUR_BYTES = 16)
+    0xc0, 0x03, 0x5f, 0xd6, // +12: ret
 ];
 
 #[cfg(target_arch = "aarch64")]
-const SAFE_RET_PATCH: [u8; 24] = [
+const SAFE_RET_PATCH: [u8; 16] = [
     0xc0, 0x03, 0x5f, 0xd6, 0xc0, 0x03, 0x5f, 0xd6, 0xc0, 0x03, 0x5f, 0xd6, 0xc0, 0x03, 0x5f,
-    0xd6, 0xc0, 0x03, 0x5f, 0xd6, 0xc0, 0x03, 0x5f, 0xd6,
+    0xd6,
 ];
 
 #[cfg(target_arch = "aarch64")]
@@ -143,34 +141,85 @@ fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
     pred()
 }
 
-fn spawn_spin_worker(
-    code_addr: usize,
-) -> (
-    Arc<AtomicBool>,
-    Arc<AtomicBool>,
-    Arc<AtomicBool>,
-    thread::JoinHandle<()>,
-) {
-    let stop = Arc::new(AtomicBool::new(false));
-    let entered = Arc::new(AtomicBool::new(false));
-    let exited = Arc::new(AtomicBool::new(false));
-    let stop_c = Arc::clone(&stop);
-    let entered_c = Arc::clone(&entered);
-    let exited_c = Arc::clone(&exited);
+struct SpinGuard {
+    stop: Arc<AtomicBool>,
+    exited: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
 
-    let handle = thread::spawn(move || {
-        // SAFETY: `code_addr` points to `SPIN_LOOP_CODE` on an executable `TrampolinePage`
-        // matching `extern "C" fn(*const AtomicBool, *const AtomicBool)`.
-        let spin_fn: extern "C" fn(*const AtomicBool, *const AtomicBool) =
-            unsafe { std::mem::transmute(code_addr) };
-        spin_fn(Arc::as_ptr(&stop_c), Arc::as_ptr(&entered_c));
-        exited_c.store(true, Ordering::Release);
-    });
-    assert!(
-        wait_until(Duration::from_secs(2), || entered.load(Ordering::Acquire)),
-        "spin worker never entered executable page"
-    );
-    (stop, entered, exited, handle)
+impl SpinGuard {
+    fn spawn(code_addr: usize) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(AtomicBool::new(false));
+        let exited = Arc::new(AtomicBool::new(false));
+        let stop_c = Arc::clone(&stop);
+        let entered_c = Arc::clone(&entered);
+        let exited_c = Arc::clone(&exited);
+
+        let handle = thread::spawn(move || {
+            #[cfg(target_arch = "aarch64")]
+            {
+                // SAFETY: `code_addr` points to 16-byte `SPIN_LOOP_CODE` taking `(stop, entered, 1u32)`.
+                let spin_fn: extern "C" fn(*const AtomicBool, *const AtomicBool, u32) =
+                    unsafe { std::mem::transmute(code_addr) };
+                spin_fn(Arc::as_ptr(&stop_c), Arc::as_ptr(&entered_c), 1);
+            }
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                // SAFETY: `code_addr` points to `SPIN_LOOP_CODE` on an executable `TrampolinePage`.
+                let spin_fn: extern "C" fn(*const AtomicBool, *const AtomicBool) =
+                    unsafe { std::mem::transmute(code_addr) };
+                spin_fn(Arc::as_ptr(&stop_c), Arc::as_ptr(&entered_c));
+            }
+            exited_c.store(true, Ordering::Release);
+        });
+        assert!(
+            wait_until(Duration::from_secs(2), || entered.load(Ordering::Acquire)),
+            "spin worker never entered executable page"
+        );
+        Self {
+            stop,
+            exited,
+            handle: Some(handle),
+        }
+    }
+
+    fn stop_and_assert_exit(mut self, msg: &str) {
+        self.stop.store(true, Ordering::Release);
+        let exited = wait_until(Duration::from_secs(2), || {
+            self.exited.load(Ordering::Acquire)
+        });
+        if let Some(h) = self.handle.take() {
+            h.join().expect("join spin worker");
+        }
+        assert!(exited, "{msg}");
+    }
+}
+
+impl Drop for SpinGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = wait_until(Duration::from_secs(2), || {
+            self.exited.load(Ordering::Acquire)
+        });
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+struct StopJoinGuard {
+    stop: Arc<AtomicBool>,
+    handles: Vec<thread::JoinHandle<()>>,
+}
+
+impl Drop for StopJoinGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        for h in self.handles.drain(..) {
+            let _ = h.join();
+        }
+    }
 }
 
 fn run_in_child(env_key: &str, test_name: &str) {
@@ -194,21 +243,16 @@ fn write_code_detects_thread_spinning_in_target_range() {
     let _serial = test_lock();
     let page = TrampolinePage::from_code(&SPIN_LOOP_CODE).expect("alloc spin page");
     let addr = page.as_ptr() as usize;
-    let (stop, _entered, exited, handle) = spawn_spin_worker(addr);
+    let spinner = SpinGuard::spawn(addr);
 
     let t0 = Instant::now();
     // SAFETY: `addr` points to a mapped executable page of at least `SAFE_RET_PATCH.len()` bytes.
     let res = unsafe { write_code(addr, &SAFE_RET_PATCH) };
     let elapsed = t0.elapsed();
 
-    stop.store(true, Ordering::Release);
-    let worker_exited = wait_until(Duration::from_secs(2), || exited.load(Ordering::Acquire));
-
-    assert!(
-        worker_exited,
-        "spin worker stayed stuck (likely left suspended) after write_code returned"
+    spinner.stop_and_assert_exit(
+        "spin worker stayed stuck (likely left suspended) after write_code returned",
     );
-    handle.join().expect("join spin worker");
 
     assert!(
         matches!(res, Err(HookError::Busy { addr: err_addr }) if err_addr == addr),
@@ -247,6 +291,10 @@ fn write_code_resumes_all_threads_on_success_and_error() {
             }
         }));
     }
+    let _hb_guard = StopJoinGuard {
+        stop: Arc::clone(&hb_stop),
+        handles: hb_handles,
+    };
 
     let assert_all_advancing = |phase: &str| {
         let snap: Vec<u64> = counters.iter().map(|c| c.load(Ordering::Relaxed)).collect();
@@ -261,15 +309,10 @@ fn write_code_resumes_all_threads_on_success_and_error() {
     assert_all_advancing("initial startup");
 
     // 1) Error path: conflict retries exhausted while spin worker stays in target range.
-    let (spin_stop, _entered, spin_exited, spin_handle) = spawn_spin_worker(addr);
+    let spinner = SpinGuard::spawn(addr);
     // SAFETY: `addr` points to a mapped executable page.
     let conflict_res = unsafe { write_code(addr, &SAFE_RET_PATCH) };
-    spin_stop.store(true, Ordering::Release);
-    assert!(
-        wait_until(Duration::from_secs(2), || spin_exited.load(Ordering::Acquire)),
-        "spin worker was left suspended after conflict error"
-    );
-    spin_handle.join().expect("join spin worker");
+    spinner.stop_and_assert_exit("spin worker was left suspended after conflict error");
     assert!(conflict_res.is_err(), "expected conflict error, got {conflict_res:?}");
     assert_all_advancing("conflict error path");
 
@@ -287,11 +330,6 @@ fn write_code_resumes_all_threads_on_success_and_error() {
     // SAFETY: `addr` points to a mapped executable page and spin worker has exited.
     unsafe { write_code(addr, &SAFE_RET_PATCH) }.expect("write_code on idle page");
     assert_all_advancing("success path");
-
-    hb_stop.store(true, Ordering::Release);
-    for h in hb_handles {
-        h.join().expect("join heartbeat worker");
-    }
 }
 
 #[test]
@@ -382,21 +420,16 @@ fn drop_leaks_trampoline_when_detach_is_busy() {
         .expect("attach hook");
     let tramp_addr = hook.trampoline();
 
-    // Place a spin loop at `target_addr` so a worker stays inside `[target, target + stolen)`
+    // Place a spin loop at `target_addr` so a worker stays strictly inside `[target, target + stolen)`
     // when `InlineHook::drop` calls `detach()`.
     // SAFETY: `target_addr` is our own mapped `TrampolinePage`.
     unsafe { write_code(target_addr, &SPIN_LOOP_CODE) }.expect("install spin stub");
-    let (stop, _entered, exited, worker) = spawn_spin_worker(target_addr);
+    let spinner = SpinGuard::spawn(target_addr);
 
     // `Drop::drop` attempts `detach()`, receives `HookError::Busy`, and MUST leak the trampoline.
     drop(hook);
 
-    stop.store(true, Ordering::Release);
-    assert!(
-        wait_until(Duration::from_secs(2), || exited.load(Ordering::Acquire)),
-        "spin worker stuck after hook drop"
-    );
-    worker.join().expect("join spin worker");
+    spinner.stop_and_assert_exit("spin worker stuck after hook drop");
 
     // Restore valid tail code at `target_addr`, then call the leaked trampoline.
     // If `InlineHook::drop` had unmapped the trampoline, this call crashes with SIGSEGV/AV.

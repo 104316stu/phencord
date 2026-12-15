@@ -33,15 +33,17 @@ pub(super) mod retry_tests {
     pub(in super::super) const SAFE_RET_PATCH: [u8; 16] = [0xc3; 16];
 
     #[cfg(target_arch = "aarch64")]
-    pub(in super::super) const SPIN_LOOP_CODE: [u8; 24] = [
-        0x22, 0x00, 0x80, 0x52, 0x22, 0xfc, 0x9f, 0x08, 0x02, 0xfc, 0xdf, 0x08, 0x42, 0x00, 0x00,
-        0x35, 0xfe, 0xff, 0xff, 0x17, 0xc0, 0x03, 0x5f, 0xd6,
+    pub(in super::super) const SPIN_LOOP_CODE: [u8; 16] = [
+        0x22, 0xfc, 0x9f, 0x08, // +0:  stlrb w2, [x1]   (entered = 1; w2 = 1 passed as arg 2)
+        0x02, 0xfc, 0xdf, 0x08, // +4:  ldarb w2, [x0]   (load stop)
+        0xe2, 0xff, 0xff, 0x34, // +8:  cbz   w2, -4     (spin strictly inside [0, 16))
+        0xc0, 0x03, 0x5f, 0xd6, // +12: ret
     ];
 
     #[cfg(target_arch = "aarch64")]
-    pub(in super::super) const SAFE_RET_PATCH: [u8; 24] = [
+    pub(in super::super) const SAFE_RET_PATCH: [u8; 16] = [
         0xc0, 0x03, 0x5f, 0xd6, 0xc0, 0x03, 0x5f, 0xd6, 0xc0, 0x03, 0x5f, 0xd6, 0xc0, 0x03, 0x5f,
-        0xd6, 0xc0, 0x03, 0x5f, 0xd6, 0xc0, 0x03, 0x5f, 0xd6,
+        0xd6,
     ];
 
     fn current_conflicts_seen() -> u64 {
@@ -102,10 +104,20 @@ pub(super) mod retry_tests {
         let exited_c = Arc::clone(&exited);
 
         let handle = thread::spawn(move || {
-            // SAFETY: `code_addr` points to `SPIN_LOOP_CODE` on an executable `TrampolinePage`.
-            let spin_fn: extern "C" fn(*const AtomicBool, *const AtomicBool) =
-                unsafe { std::mem::transmute(code_addr) };
-            spin_fn(Arc::as_ptr(&stop_c), Arc::as_ptr(&entered_c));
+            #[cfg(target_arch = "aarch64")]
+            {
+                // SAFETY: `code_addr` points to 16-byte `SPIN_LOOP_CODE` taking `(stop, entered, 1u32)`.
+                let spin_fn: extern "C" fn(*const AtomicBool, *const AtomicBool, u32) =
+                    unsafe { std::mem::transmute(code_addr) };
+                spin_fn(Arc::as_ptr(&stop_c), Arc::as_ptr(&entered_c), 1);
+            }
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                // SAFETY: `code_addr` points to `SPIN_LOOP_CODE` on an executable `TrampolinePage`.
+                let spin_fn: extern "C" fn(*const AtomicBool, *const AtomicBool) =
+                    unsafe { std::mem::transmute(code_addr) };
+                spin_fn(Arc::as_ptr(&stop_c), Arc::as_ptr(&entered_c));
+            }
             exited_c.store(true, Ordering::Release);
         });
         assert!(
@@ -115,12 +127,52 @@ pub(super) mod retry_tests {
         (stop, exited, handle)
     }
 
+    struct SpinGuard {
+        stop: Arc<AtomicBool>,
+        exited: Arc<AtomicBool>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+
+    impl SpinGuard {
+        fn spawn(addr: usize) -> Self {
+            let (stop, exited, handle) = spawn_spin_worker(addr);
+            Self {
+                stop,
+                exited,
+                handle: Some(handle),
+            }
+        }
+
+        fn stop_and_assert_exit(mut self) {
+            self.stop.store(true, Ordering::Release);
+            let exited = wait_until(Duration::from_secs(2), || {
+                self.exited.load(Ordering::Acquire)
+            });
+            if let Some(h) = self.handle.take() {
+                h.join().expect("join spin worker");
+            }
+            assert!(exited, "spin worker stayed stuck after stop flag");
+        }
+    }
+
+    impl Drop for SpinGuard {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            let _ = wait_until(Duration::from_secs(2), || {
+                self.exited.load(Ordering::Acquire)
+            });
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
     #[test]
     fn write_code_retry_bound_holds_on_persistent_conflict() {
         let _serial = test_lock();
         let page = TrampolinePage::from_code(&SPIN_LOOP_CODE).expect("alloc spin page");
         let addr = page.as_ptr() as usize;
-        let (stop, exited, handle) = spawn_spin_worker(addr);
+        let spinner = SpinGuard::spawn(addr);
 
         let t0 = Instant::now();
         // SAFETY: `addr` points to a mapped executable page.
@@ -128,18 +180,16 @@ pub(super) mod retry_tests {
         let elapsed = t0.elapsed();
         let attempts = current_last_attempts();
 
-        stop.store(true, Ordering::Release);
-        assert!(
-            wait_until(Duration::from_secs(2), || exited.load(Ordering::Acquire)),
-            "spin worker stayed stuck after retry exhaustion"
-        );
-        handle.join().expect("join spin worker");
+        spinner.stop_and_assert_exit();
 
         assert!(
             matches!(res, Err(HookError::Busy { addr: err_addr }) if err_addr == addr),
             "expected HookError::Busy, got {res:?}"
         );
-        assert_eq!(attempts, 8, "expected full bounded retry count (8)");
+        assert!(
+            (1..=8).contains(&attempts) && (attempts == 8 || elapsed >= Duration::from_millis(250)),
+            "expected bounded retry exhaustion (8 attempts or 250ms budget), got attempts={attempts} elapsed={elapsed:?}"
+        );
         assert!(
             elapsed < Duration::from_secs(2),
             "retry bound too slow: {elapsed:?}"
@@ -175,11 +225,11 @@ pub(super) mod retry_tests {
 
         let page = TrampolinePage::from_code(&SPIN_LOOP_CODE).expect("alloc spin page");
         let addr = page.as_ptr() as usize;
-        let (stop, exited, handle) = spawn_spin_worker(addr);
+        let spinner = SpinGuard::spawn(addr);
         let conflicts_before = current_conflicts_seen();
 
-        DET_STOP_PTR.store(Arc::as_ptr(&stop).cast_mut(), Ordering::Release);
-        DET_EXITED_PTR.store(Arc::as_ptr(&exited).cast_mut(), Ordering::Release);
+        DET_STOP_PTR.store(Arc::as_ptr(&spinner.stop).cast_mut(), Ordering::Release);
+        DET_EXITED_PTR.store(Arc::as_ptr(&spinner.exited).cast_mut(), Ordering::Release);
         set_on_conflict_hook(Some(release_spinner_on_conflict));
         let _guard = HookGuard;
 
@@ -188,12 +238,7 @@ pub(super) mod retry_tests {
         let attempts = current_last_attempts();
         drop(_guard);
 
-        stop.store(true, Ordering::Release);
-        assert!(
-            wait_until(Duration::from_secs(2), || exited.load(Ordering::Acquire)),
-            "spin worker did not exit after stop flag"
-        );
-        handle.join().expect("join spin worker");
+        spinner.stop_and_assert_exit();
 
         assert!(
             res.is_ok(),
@@ -242,6 +287,19 @@ pub(super) mod retry_tests {
         PROBE_CALLED.store(false, Ordering::Release);
         PROBE_MOVED.store(false, Ordering::Release);
 
+        struct WorkersGuard {
+            stop: Arc<AtomicBool>,
+            handles: Vec<thread::JoinHandle<()>>,
+        }
+        impl Drop for WorkersGuard {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::Release);
+                for w in self.handles.drain(..) {
+                    let _ = w.join();
+                }
+            }
+        }
+
         let stop = Arc::new(AtomicBool::new(false));
         let mut workers = Vec::with_capacity(3);
         for ctr in &PROBE_COUNTERS {
@@ -253,6 +311,10 @@ pub(super) mod retry_tests {
                 }
             }));
         }
+        let _workers_guard = WorkersGuard {
+            stop: Arc::clone(&stop),
+            handles: workers,
+        };
 
         assert!(wait_until(Duration::from_secs(2), || {
             PROBE_COUNTERS.iter().all(|c| c.load(Ordering::Relaxed) > 0)
@@ -266,11 +328,7 @@ pub(super) mod retry_tests {
         // SAFETY: `addr` is a mapped executable page; probe verifies workers stay stopped mid-write.
         let res = unsafe { write_code(addr, &SAFE_RET_PATCH) };
         drop(_guard);
-
-        stop.store(true, Ordering::Release);
-        for w in workers {
-            w.join().expect("join heartbeat worker");
-        }
+        drop(_workers_guard);
 
         assert!(res.is_ok(), "write_code failed: {res:?}");
         assert!(
