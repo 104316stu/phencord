@@ -1,0 +1,72 @@
+//! Human-readable `phencord check` formatter for `ActionSigs` (core RVAs + derived layouts).
+
+use std::fmt::Write as _;
+
+use phencord_sigscan::ActionSigs;
+
+/// Formats the `actions` section of `phencord check`, showing core (`n/25`) and total (`m/41`)
+/// counts plus an explicit `[OK]` or `[FAIL]` line for every field.
+pub(crate) fn format_actions_report(actions: &Result<ActionSigs, String>) -> String {
+    let mut out = String::new();
+    match actions {
+        Ok(a) => {
+            let core_ok = a.core_resolved_count();
+            let total_ok = a.resolved_count();
+            let total = ActionSigs::TOTAL_FIELDS;
+            let status = if core_ok == 25 && total_ok == total {
+                "[OK]  "
+            } else {
+                "[FAIL]"
+            };
+            let _ = writeln!(
+                out,
+                "{status} actions      -> ({core_ok}/25 core, {total_ok}/{total} total)"
+            );
+            for (name, val) in a.all_fields() {
+                match val {
+                    Some(v) => {
+                        let _ = writeln!(out, "       [OK]   {name:<30} = {v:#x}");
+                    }
+                    None => {
+                        let _ = writeln!(out, "       [FAIL] {name:<30} = NONE");
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[FAIL] actions      -> {e}");
+        }
+    }
+    out
+}
+
+pub(crate) fn print_actions_report(actions: &Result<ActionSigs, String>) {
+    print!("{}", format_actions_report(actions));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_every_action_field_with_ok_or_fail_and_counts() {
+        let sigs = ActionSigs {
+            app_borrow_mut_rva: Some(0x1234),
+            entity_map_off: Some(0x28),
+            ..ActionSigs::default()
+        };
+        let text = format_actions_report(&Ok(sigs));
+        assert!(text.starts_with("[FAIL] actions      -> (1/25 core, 2/41 total)\n"));
+        assert!(text.contains("[OK]   app_borrow_mut_rva             = 0x1234\n"));
+        assert!(text.contains("[OK]   entity_map_off                 = 0x28\n"));
+        assert!(text.contains("[FAIL] toast_rva                      = NONE\n"));
+        // 1 summary line + 41 field lines.
+        assert_eq!(text.lines().count(), 1 + ActionSigs::TOTAL_FIELDS);
+    }
+
+    #[test]
+    fn formats_err_as_single_fail_line() {
+        let text = format_actions_report(&Err("no action anchors resolved".to_owned()));
+        assert_eq!(text, "[FAIL] actions      -> no action anchors resolved\n");
+    }
+}

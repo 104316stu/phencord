@@ -1,5 +1,6 @@
 #![cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
 
+mod check_actions;
 mod platform;
 
 use std::env;
@@ -86,7 +87,6 @@ fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
-
     println!("Binary:     {}", exe_path.display());
     println!("SHA-256:    {sha}");
     println!(
@@ -319,7 +319,7 @@ fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> {
         }
         Err(e) => println!("[FAIL] plugin_hooks -> {e}"),
     }
-
+    check_actions::print_actions_report(&report.actions);
     Ok(())
 }
 
