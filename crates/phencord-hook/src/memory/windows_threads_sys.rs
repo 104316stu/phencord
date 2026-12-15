@@ -1,7 +1,7 @@
-#[cfg(test)]
-use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::{align_of, offset_of, size_of};
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 pub(super) const THREAD_SUSPEND_RESUME: u32 = 0x0002;
@@ -38,13 +38,11 @@ pub(super) struct NtdllApi {
 static NTDLL: OnceLock<NtdllApi> = OnceLock::new();
 
 #[cfg(test)]
-thread_local! {
-    static FORCE_CTX_FAIL: Cell<bool> = const { Cell::new(false) };
-}
+static FORCE_CTX_FAIL: AtomicBool = AtomicBool::new(false);
 
 #[cfg(test)]
 pub(super) fn set_force_ctx_fail(enabled: bool) {
-    FORCE_CTX_FAIL.with(|c| c.set(enabled));
+    FORCE_CTX_FAIL.store(enabled, Ordering::Release);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -179,7 +177,7 @@ pub(super) fn thread_already_exited(h: *mut c_void) -> bool {
 /// the target thread has stopped executing user-mode code on all CPUs.
 pub(super) fn thread_pc(h: *mut c_void) -> Option<usize> {
     #[cfg(test)]
-    if FORCE_CTX_FAIL.with(Cell::get) {
+    if FORCE_CTX_FAIL.load(Ordering::Acquire) {
         return None;
     }
     // SAFETY: `ThreadContext` is POD (`repr(C, align(16))`), zero-initialization is valid.

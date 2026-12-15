@@ -1,8 +1,6 @@
-#[cfg(test)]
-use std::cell::Cell;
 use std::ffi::c_void;
 #[cfg(test)]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -22,6 +20,9 @@ const TOTAL_PARK_BUDGET: Duration = Duration::from_millis(250);
 const YIELD_ONLY_ATTEMPTS: u32 = 4;
 const MAX_CONVERGENCE_PASSES: usize = 4;
 const MIN_SLOT_CAP: usize = 128;
+/// Sightings across separate unparked backoff cycles before treating a `prev_count > 0` thread as
+/// permanently pre-suspended rather than mid-`CreateThread(..., CREATE_SUSPENDED)`.
+const PRE_SUSPENDED_CONFIRM_SIGHTINGS: u8 = 4;
 
 #[derive(Clone, Copy)]
 struct ParkedSlot {
@@ -44,10 +45,11 @@ static PARK_BUF: Mutex<Vec<ParkedSlot>> = Mutex::new(Vec::new());
 #[cfg(test)]
 static CONFLICTS_SEEN: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
-thread_local! {
-    static LAST_PARK_ATTEMPTS: Cell<u32> = const { Cell::new(0) };
-    static ON_CONFLICT_HOOK: Cell<usize> = const { Cell::new(0) };
-}
+static LAST_PARK_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
+#[cfg(test)]
+static ON_CONFLICT_HOOK: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static AFTER_PASS1_HOOK: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ParkStats {
@@ -58,12 +60,12 @@ pub(super) struct ParkStats {
 
 #[cfg(test)]
 pub(crate) fn last_park_attempts() -> u32 {
-    LAST_PARK_ATTEMPTS.with(Cell::get)
+    LAST_PARK_ATTEMPTS.load(Ordering::Acquire)
 }
 
 #[cfg(test)]
 pub(super) fn record_last_park_attempts(attempts: u32) {
-    LAST_PARK_ATTEMPTS.with(|c| c.set(attempts));
+    LAST_PARK_ATTEMPTS.store(attempts, Ordering::Release);
 }
 
 #[cfg(test)]
@@ -73,18 +75,52 @@ pub(crate) fn conflicts_seen() -> u64 {
 
 #[cfg(test)]
 pub(super) fn set_on_conflict_hook(hook: Option<fn()>) {
-    let addr = hook.map_or(0, |f| f as usize);
-    ON_CONFLICT_HOOK.with(|c| c.set(addr));
+    ON_CONFLICT_HOOK.store(hook.map_or(0, |f| f as usize), Ordering::Release);
 }
 
 #[cfg(test)]
 fn run_on_conflict_hook() {
-    let addr = ON_CONFLICT_HOOK.with(Cell::get);
+    let addr = ON_CONFLICT_HOOK.load(Ordering::Acquire);
     if addr != 0 {
         // SAFETY: `addr` was stored from a valid `fn()` pointer in `set_on_conflict_hook`.
         let f: fn() = unsafe { std::mem::transmute(addr) };
         f();
     }
+}
+
+#[cfg(test)]
+pub(super) fn set_after_pass1_hook(hook: Option<fn()>) {
+    AFTER_PASS1_HOOK.store(hook.map_or(0, |f| f as usize), Ordering::Release);
+}
+
+#[cfg(test)]
+fn run_after_pass1_hook() {
+    let addr = AFTER_PASS1_HOOK.load(Ordering::Acquire);
+    if addr != 0 {
+        // SAFETY: `addr` was stored from a valid `fn()` pointer in `set_after_pass1_hook`.
+        let f: fn() = unsafe { std::mem::transmute(addr) };
+        f();
+    }
+}
+
+fn is_confirmed_pre_suspended(table: &[(u32, u8)], tid: u32) -> bool {
+    table
+        .iter()
+        .any(|&(t, sightings)| t == tid && sightings >= PRE_SUSPENDED_CONFIRM_SIGHTINGS)
+}
+
+fn record_pre_suspended(table: &mut [(u32, u8); 16], tid: u32) -> u8 {
+    for entry in table.iter_mut() {
+        if entry.0 == tid {
+            entry.1 = entry.1.saturating_add(1);
+            return entry.1;
+        }
+        if entry.0 == 0 {
+            *entry = (tid, 1);
+            return 1;
+        }
+    }
+    1
 }
 
 fn acquire_park_buf(min_cap: usize) -> MutexGuard<'static, Vec<ParkedSlot>> {
@@ -112,7 +148,7 @@ fn suspend_new_siblings(
     my_tid: u32,
     slots: &mut [ParkedSlot],
     count: &mut usize,
-    confirmed_pre_suspended: &[u32],
+    pre_suspended: &[(u32, u8)],
 ) -> PassOutcome {
     let mut added = 0usize;
     let mut cur: *mut c_void = std::ptr::null_mut();
@@ -163,7 +199,7 @@ fn suspend_new_siblings(
             // its creator is suspended can deadlock (observed on Wine 12). Release everyone once
             // so any in-flight `CreateThread` finishes; if the same TID is still pre-suspended on
             // the next attempt, treat it as a genuinely pre-suspended thread and inspect its PC.
-            if prev_count > 0 && !confirmed_pre_suspended.contains(&tid) {
+            if prev_count > 0 && !is_confirmed_pre_suspended(pre_suspended, tid) {
                 // SAFETY: Restore the suspend count we just incremented, then release our handle.
                 unsafe {
                     ResumeThread(cur);
@@ -242,8 +278,7 @@ impl ParkedThreads {
         let session_start = Instant::now();
         let budget_end = session_start + TOTAL_PARK_BUDGET;
         let mut min_cap = MIN_SLOT_CAP;
-        let mut pre_suspended_tids = [0u32; 16];
-        let mut pre_suspended_len = 0usize;
+        let mut pre_suspended = [(0u32, 0u8); 16];
         let mut last_reason = "sibling thread remained in patch range";
         let mut attempts_done = 0u32;
 
@@ -272,16 +307,20 @@ impl ParkedThreads {
             let mut saw_pre_suspended = 0u32;
 
             if let Some(slots) = parked.buf.as_deref_mut() {
-                let confirmed = &pre_suspended_tids[..pre_suspended_len];
-                for _ in 0..MAX_CONVERGENCE_PASSES {
-                    match suspend_new_siblings(
+                for _pass in 0..MAX_CONVERGENCE_PASSES {
+                    let outcome = suspend_new_siblings(
                         get_next,
                         proc,
                         my_tid,
                         slots,
                         &mut parked.count,
-                        confirmed,
-                    ) {
+                        &pre_suspended,
+                    );
+                    #[cfg(test)]
+                    if _pass == 0 && matches!(outcome, PassOutcome::Done(n) if n > 0) {
+                        run_after_pass1_hook();
+                    }
+                    match outcome {
                         PassOutcome::Done(0) => {
                             converged = true;
                             break;
@@ -317,20 +356,22 @@ impl ParkedThreads {
                 last_reason = "thread handle buffer overflowed";
                 continue;
             }
-            if saw_pre_suspended != 0 && pre_suspended_len < pre_suspended_tids.len() {
-                pre_suspended_tids[pre_suspended_len] = saw_pre_suspended;
-                pre_suspended_len += 1;
-            }
             if sweep_failed || !converged {
                 if !sweep_failed {
                     last_reason = "new threads kept spawning across convergence passes";
                 }
                 drop(parked);
+                let sightings = if saw_pre_suspended != 0 {
+                    record_pre_suspended(&mut pre_suspended, saw_pre_suspended)
+                } else {
+                    0
+                };
                 if attempt < MAX_PARK_ATTEMPTS && Instant::now() < budget_end {
-                    if saw_pre_suspended != 0 {
+                    if sightings > 0 {
                         // Give any creator suspended inside `CreateThread(..., CREATE_SUSPENDED)`
-                        // real scheduler time to finish spawning/resuming the new thread.
-                        std::thread::sleep(Duration::from_millis(2));
+                        // growing unparked windows (2, 4, 8, 16 ms) before confirming the TID.
+                        let delay_ms = 2u64 << sightings.saturating_sub(1).min(3);
+                        std::thread::sleep(Duration::from_millis(delay_ms));
                     } else {
                         backoff_attempt(attempt);
                     }
