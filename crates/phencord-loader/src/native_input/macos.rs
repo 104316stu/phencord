@@ -212,6 +212,14 @@ pub(super) unsafe fn write_clipboard(text: &str) {
     }
 }
 
+unsafe fn edit_shortcut_for_event(ns_event: *mut c_void, key_code: u16) -> Option<EditShortcut> {
+    // SAFETY: `ns_event` is a live `NSEvent*` key-down event.
+    let chars_ns = unsafe { msg0_ptr(ns_event, c"charactersIgnoringModifiers") };
+    // SAFETY: `chars_ns` is an `NSString*` (or null) from `charactersIgnoringModifiers`.
+    let chars = unsafe { nsstring_to_rust(chars_ns) };
+    map_edit_shortcut(chars.as_deref(), key_code)
+}
+
 unsafe extern "C" fn key_down_monitor_invoke(
     _block: *const c_void,
     ns_event: *mut c_void,
@@ -292,9 +300,7 @@ unsafe extern "C" fn key_down_monitor_invoke(
         }
 
         if cmd_or_ctrl {
-            let chars_ns = msg0_ptr(ns_event, c"charactersIgnoringModifiers");
-            let chars = nsstring_to_rust(chars_ns);
-            match map_edit_shortcut(chars.as_deref(), key_code) {
+            match edit_shortcut_for_event(ns_event, key_code) {
                 Some(EditShortcut::SelectAll) => {
                     let _ = apply_edit(KeyEdit::SelectAll);
                 }
@@ -384,76 +390,5 @@ pub fn install() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const MOD_CAPS: u64 = 1 << 16;
-    const MOD_SHIFT: u64 = 1 << 17;
-    const MOD_FN: u64 = 1 << 23;
-
-    #[test]
-    fn edit_shortcut_matches_ascii_and_azerty_dvorak_layouts() {
-        // US QWERTY (lower and upper case).
-        assert_eq!(map_edit_shortcut(Some("a"), 0), Some(EditShortcut::SelectAll));
-        assert_eq!(map_edit_shortcut(Some("A"), 0), Some(EditShortcut::SelectAll));
-        assert_eq!(map_edit_shortcut(Some("x"), 7), Some(EditShortcut::Cut));
-        assert_eq!(map_edit_shortcut(Some("X"), 7), Some(EditShortcut::Cut));
-        assert_eq!(map_edit_shortcut(Some("c"), 8), Some(EditShortcut::Copy));
-        assert_eq!(map_edit_shortcut(Some("C"), 8), Some(EditShortcut::Copy));
-        assert_eq!(map_edit_shortcut(Some("v"), 9), Some(EditShortcut::Paste));
-        assert_eq!(map_edit_shortcut(Some("V"), 9), Some(EditShortcut::Paste));
-
-        // AZERTY: 'a' is on keyCode 12 (physical Q), while keyCode 0 (physical A) is 'q'.
-        assert_eq!(map_edit_shortcut(Some("a"), 12), Some(EditShortcut::SelectAll));
-        assert_eq!(map_edit_shortcut(Some("q"), 0), None);
-
-        // Dvorak: c/x/v sit on keyCodes 34/11/47, while ANSI 7/8/9 produce q/j/k.
-        assert_eq!(map_edit_shortcut(Some("c"), 34), Some(EditShortcut::Copy));
-        assert_eq!(map_edit_shortcut(Some("x"), 11), Some(EditShortcut::Cut));
-        assert_eq!(map_edit_shortcut(Some("v"), 47), Some(EditShortcut::Paste));
-        assert_eq!(map_edit_shortcut(Some("q"), 7), None);
-        assert_eq!(map_edit_shortcut(Some("j"), 8), None);
-        assert_eq!(map_edit_shortcut(Some("k"), 9), None);
-    }
-
-    #[test]
-    fn edit_shortcut_falls_back_to_ansi_keycode_for_non_latin_and_empty() {
-        // Cyrillic layout: non-ASCII characters fall back to physical ANSI keyCodes.
-        assert_eq!(map_edit_shortcut(Some("ф"), 0), Some(EditShortcut::SelectAll));
-        assert_eq!(map_edit_shortcut(Some("Ф"), 0), Some(EditShortcut::SelectAll));
-        assert_eq!(map_edit_shortcut(Some("ч"), 7), Some(EditShortcut::Cut));
-        assert_eq!(map_edit_shortcut(Some("с"), 8), Some(EditShortcut::Copy));
-        assert_eq!(map_edit_shortcut(Some("м"), 9), Some(EditShortcut::Paste));
-        assert_eq!(map_edit_shortcut(Some("й"), 12), None);
-
-        // Empty or missing charactersIgnoringModifiers fall back to physical ANSI keyCodes.
-        assert_eq!(map_edit_shortcut(Some(""), 0), Some(EditShortcut::SelectAll));
-        assert_eq!(map_edit_shortcut(None, 7), Some(EditShortcut::Cut));
-        assert_eq!(map_edit_shortcut(Some(""), 8), Some(EditShortcut::Copy));
-        assert_eq!(map_edit_shortcut(None, 9), Some(EditShortcut::Paste));
-        assert_eq!(map_edit_shortcut(None, 12), None);
-
-        // Fallback must NOT trigger when an ASCII character was already resolved.
-        assert_eq!(map_edit_shortcut(Some("q"), 0), None);
-        assert_eq!(map_edit_shortcut(Some("j"), 8), None);
-    }
-
-    #[test]
-    fn no_f1_gates_on_cmd_ctrl_opt_modifiers() {
-        assert!(should_suppress_f1(KEY_CODE_F1, 0, true));
-        assert!(should_suppress_f1(KEY_CODE_F1, MOD_FN, true));
-        assert!(should_suppress_f1(KEY_CODE_F1, MOD_SHIFT | MOD_FN, true));
-        assert!(should_suppress_f1(KEY_CODE_F1, MOD_CAPS | MOD_FN, true));
-
-        assert!(!should_suppress_f1(KEY_CODE_F1, MOD_CMD, true));
-        assert!(!should_suppress_f1(KEY_CODE_F1, MOD_CMD | MOD_FN, true));
-        assert!(!should_suppress_f1(KEY_CODE_F1, MOD_OPT, true));
-        assert!(!should_suppress_f1(KEY_CODE_F1, MOD_OPT | MOD_FN, true));
-        assert!(!should_suppress_f1(KEY_CODE_F1, MOD_CTRL, true));
-        assert!(!should_suppress_f1(KEY_CODE_F1, MOD_CTRL | MOD_FN, true));
-
-        assert!(!should_suppress_f1(KEY_CODE_F1, 0, false));
-        assert!(!should_suppress_f1(53, 0, true));
-        assert!(!should_suppress_f1(0, 0, true));
-    }
-}
+#[path = "macos_tests.rs"]
+mod tests;
