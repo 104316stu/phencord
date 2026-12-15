@@ -13,9 +13,8 @@ use super::helpers::{
 };
 use super::message_logger::{MessageLoggerPlugin, MESSAGE_LOGGER_MAX_EDITS_PER_MSG};
 use super::plugins;
-use super::silent_and_embeds::{
-    SilentMessageTogglePlugin, UnindentPlugin, UnsuppressEmbedsPlugin,
-};
+use super::silent_and_embeds::{SilentMessageTogglePlugin, UnindentPlugin};
+use super::unsuppress_embeds::UnsuppressEmbedsPlugin;
 use super::text_replace::TextReplacePlugin;
 
 pub(super) fn make_snowflake_for_ms(ts_ms: u64) -> String {
@@ -152,10 +151,10 @@ fn unindent_strips_common_leading_indent_on_send_and_edit() {
     // Already unindented returns false.
     assert!(!plugin.on_outgoing_message(&mut msg, &ctx));
 
-    // Edit hook works identically (including tab expansion).
+    // Edit hook works identically while preserving remaining literal tabs.
     let mut edit = "```py\n\t\tdef f():\n\t\t\treturn 1\n```".to_owned();
     assert!(plugin.on_edit_message(&mut edit, &ctx));
-    assert_eq!(edit, "```py\ndef f():\n    return 1\n```");
+    assert_eq!(edit, "```py\ndef f():\n\treturn 1\n```");
 }
 
 #[test]
@@ -228,25 +227,27 @@ fn silent_message_toggle_state_is_never_stored() {
 }
 
 #[test]
-fn unsuppress_embeds_clears_flag_bit_2() {
+fn unsuppress_embeds_caches_embed_state_without_mutating_wire_json() {
+    let _actions_lock = crate::actions::tests_store::StoreActionsTestGuard::new();
     let plugin = UnsuppressEmbedsPlugin;
     let cfg = PhencordConfig::default();
     let ctx = PluginContext::new(plugin.spec(), &cfg);
+    UnsuppressEmbedsPlugin::clear_cache_for_tests();
 
     let mut msg = json!({
         "id": "123456789012345678",
+        "channel_id": "223456789012345678",
         "flags": MSG_FLAG_SUPPRESS_EMBEDS | MSG_FLAG_SUPPRESS_NOTIFICATIONS,
-        "referenced_message": {
-            "id": "123456789012345670",
-            "flags": MSG_FLAG_SUPPRESS_EMBEDS
-        }
+        "embeds": []
     });
-    assert!(plugin.on_incoming_message(&mut msg, &ctx));
-    assert_eq!(msg["flags"].as_u64(), Some(MSG_FLAG_SUPPRESS_NOTIFICATIONS));
-    assert_eq!(msg["referenced_message"]["flags"].as_u64(), Some(0));
-
-    // Second pass does nothing.
     assert!(!plugin.on_incoming_message(&mut msg, &ctx));
+    assert_eq!(
+        msg["flags"].as_u64(),
+        Some(MSG_FLAG_SUPPRESS_EMBEDS | MSG_FLAG_SUPPRESS_NOTIFICATIONS)
+    );
+    assert!(UnsuppressEmbedsPlugin::hover_button_for(123456789012345678).is_some());
+    plugin.on_disable(&ctx);
+    assert!(UnsuppressEmbedsPlugin::hover_button_for(123456789012345678).is_none());
 }
 
 #[test]

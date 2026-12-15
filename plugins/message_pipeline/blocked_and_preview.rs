@@ -1,5 +1,6 @@
 //! NoBlockedMessages, NoUnblockToJump, and PreviewMessage plugins.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -10,10 +11,7 @@ use crate::plugins::api::{
     SettingKind,
 };
 
-use super::helpers::{
-    clear_u64_flag_field, is_blocked_message_flag, is_ignored_message_flag, is_snowflake,
-    json_str_id, MSG_FLAG_SPAM_COLLAPSE,
-};
+use super::helpers::{is_snowflake, json_str_id};
 
 // ===========================================================================
 // 6. NoBlockedMessages
@@ -95,9 +93,17 @@ static NO_UNBLOCK_TO_JUMP_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
+    capabilities: HookCaps::CLIENT_GATES,
     settings: &[],
 };
+
+static NO_UNBLOCK_TO_JUMP_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Returns whether `NoUnblockToJump` is currently enabled so the lazy jump-gate detour can
+/// bypass the blocked/ignored/spam jump modal directly.
+pub fn is_no_unblock_to_jump_active() -> bool {
+    NO_UNBLOCK_TO_JUMP_ACTIVE.load(Ordering::Acquire)
+}
 
 pub(super) struct NoUnblockToJumpPlugin;
 
@@ -126,54 +132,14 @@ impl NativePlugin for NoUnblockToJumpPlugin {
         &NO_UNBLOCK_TO_JUMP_SPEC
     }
 
-    fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {
-        Some(
-            "[class*=\"blockedAction\"], [class*=\"repliedMessage\"][class*=\"blocked\"] {\n\
-               pointer-events: auto !important;\n\
-               cursor: pointer !important;\n\
-             }"
-            .to_owned(),
-        )
+    fn on_enable(&self, _ctx: &PluginContext<'_>) {
+        NO_UNBLOCK_TO_JUMP_ACTIVE.store(true, Ordering::Release);
     }
 
-    fn on_incoming_message(&self, msg: &mut Value, _ctx: &PluginContext<'_>) -> bool {
-        let Some(obj) = msg.as_object_mut() else {
-            return false;
-        };
-        let mut modified = false;
-
-        for gate in ["requires_unblock", "unblock_to_jump", "jump_blocked"] {
-            if obj.get(gate).and_then(Value::as_bool) == Some(true) {
-                obj.insert(gate.to_owned(), Value::Bool(false));
-                modified = true;
-            }
-        }
-
-        let is_restricted_ref = obj.get("referenced_message").is_some_and(|r| {
-            is_blocked_message_flag(r)
-                || is_ignored_message_flag(r)
-                || (r.get("flags").and_then(Value::as_u64).unwrap_or(0) & MSG_FLAG_SPAM_COLLAPSE)
-                    != 0
-        });
-
-        if is_restricted_ref {
-            if let Some(ref_obj) = obj
-                .get_mut("referenced_message")
-                .and_then(Value::as_object_mut)
-            {
-                if clear_u64_flag_field(ref_obj, "flags", MSG_FLAG_SPAM_COLLAPSE) {
-                    modified = true;
-                }
-                for gate in ["requires_unblock", "unblock_to_jump", "jump_blocked"] {
-                    if ref_obj.get(gate).and_then(Value::as_bool) == Some(true) {
-                        ref_obj.insert(gate.to_owned(), Value::Bool(false));
-                        modified = true;
-                    }
-                }
-            }
-        }
-
-        modified
+    fn on_disable(&self, ctx: &PluginContext<'_>) {
+        NO_UNBLOCK_TO_JUMP_ACTIVE.store(false, Ordering::Release);
+        ctx.clear_css();
+        ctx.clear_semantic_tokens();
     }
 }
 

@@ -93,6 +93,9 @@ mod tests_availability_menus;
 mod tests_availability_partial;
 #[cfg(test)]
 #[forbid(unsafe_code)]
+mod tests_availability_rules;
+#[cfg(test)]
+#[forbid(unsafe_code)]
 mod tests_inventory;
 #[cfg(test)]
 #[forbid(unsafe_code)]

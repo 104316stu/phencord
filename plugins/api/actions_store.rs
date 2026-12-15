@@ -324,6 +324,12 @@ pub fn restore_status_on_disable(s: Status) -> bool {
     crate::actions::restore_status_on_disable(s)
 }
 
+/// Validates that `url` targets a Discord attachment CDN host over HTTPS.
+#[allow(dead_code)]
+pub fn is_valid_attachment_url(url: &str) -> bool {
+    crate::actions::validate_attachment_url(url)
+}
+
 /// Fetches a Discord attachment URL (refreshing signed URLs through Discord) and delivers
 /// `Ok((file_name, bytes))` or `Err(())` to `cb` on Discord's UI thread. Returns `true` iff queued.
 #[allow(dead_code)]

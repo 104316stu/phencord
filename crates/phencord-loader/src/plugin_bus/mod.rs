@@ -17,6 +17,7 @@ pub(crate) mod composer_hooks;
 mod install;
 mod install_plugin_hooks;
 mod mac_notifications;
+mod message_gates;
 mod messages;
 mod presence;
 mod presence_loop;
@@ -46,7 +47,9 @@ pub use install::ensure_caps;
 #[cfg(test)]
 pub use tests_gateway::observe_ready_for_tests;
 #[allow(unused_imports)]
-pub use messages::{dispatch_edit_content, dispatch_incoming_json, dispatch_outgoing_json};
+pub use messages::{
+    dispatch_edit_content, dispatch_forum_post_json, dispatch_incoming_json, dispatch_outgoing_json,
+};
 #[allow(unused_imports)]
 pub use presence::{
     is_observed_gateway_event, os_idle_duration_ms, outgoing_activity_flags,
@@ -177,6 +180,10 @@ pub fn set_active_caps(caps: HookCaps) {
         alert_queue::clear_message_alerts();
     }
     ACTIVE_STREAMER_MODE.store(caps.contains(HookCaps::STREAMER_MODE), Ordering::Release);
+    message_gates::ACTIVE_CLIENT_GATES.store(
+        caps.contains(HookCaps::CLIENT_GATES),
+        Ordering::Release,
+    );
 }
 
 #[cfg(test)]

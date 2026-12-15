@@ -7,6 +7,7 @@
 mod attachments;
 mod commands;
 mod composer_and_links;
+mod copy_file_contents;
 mod emojis;
 mod helpers;
 mod input_and_mentions;
@@ -16,21 +17,23 @@ mod super_reactions;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_attachments_live;
+#[cfg(test)]
 mod tests_composer;
 
 use crate::plugins::api::NativePlugin;
 
-use self::attachments::{
-    AddAttachments, AnonymiseFileNames, BetterUploadButton, CopyFileContents,
-};
+use self::attachments::{AddAttachments, AnonymiseFileNames, BetterUploadButton};
 use self::commands::CustomCommands;
 use self::composer_and_links::{CharacterCounter, GifPaste, NoMaskedUrlPaste};
+use self::copy_file_contents::CopyFileContents;
 use self::emojis::{CopyEmojiMarkdown, ExpressionManager, FavoriteEmojiFirst, NoServerEmojis};
 use self::input_and_mentions::{NoF1, NoMiddleClickPaste, NoReplyMention};
 use self::social_commands::{FriendInvites, Petpet, QuickMention};
 use self::stickers_and_reactions::{GreetStickerPicker, MoreQuickReactions, StickerPaste};
 use self::super_reactions::SuperReactionTweaks;
 
+pub use self::attachments::{anonymise_upload_filename, is_anonymise_file_names_active};
 #[allow(unused_imports)]
 pub use self::composer_and_links::{
     CharCountDiag, handle_gif_picker_url, is_gif_paste_active, is_no_masked_url_paste_active,
@@ -57,7 +60,7 @@ pub fn plugins() -> Vec<Box<dyn NativePlugin>> {
         Box::new(BetterUploadButton),
         Box::new(CharacterCounter),
         Box::new(CopyEmojiMarkdown),
-        Box::new(CopyFileContents),
+        Box::new(CopyFileContents::new()),
         Box::new(CustomCommands),
         Box::new(ExpressionManager),
         Box::new(FavoriteEmojiFirst),

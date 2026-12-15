@@ -339,6 +339,9 @@ fn discord_actions_pilots_gate_by_os_arch_and_scan() {
         "gifPaste",
         "stickerPaste",
         "quickMention",
+        "unsuppressEmbeds",
+        "whoReacted",
+        "copyFileContents",
     ] {
         let spec = find_spec(id).unwrap();
 
@@ -395,6 +398,7 @@ fn discord_actions_pilots_gate_by_os_arch_and_scan() {
         mac_missing.actions_composer_insert = false;
         mac_missing.actions_composer_mention = false;
         mac_missing.actions_composer_text = false;
+        mac_missing.actions_fetch_attachment = false;
         let mac_scan_fail = support_entry(spec, TargetPlatform::MACOS_ARM64, Some(&mac_missing));
         assert!(
             matches!(
@@ -417,58 +421,5 @@ fn discord_actions_pilots_gate_by_os_arch_and_scan() {
             mac_x64.support
         );
         assert_eq!(mac_x64.support.card_badge(), Some("Not available on Intel Mac"));
-    }
-}
-
-#[test]
-fn server_info_degrades_cleanly_between_live_store_and_gateway_across_platforms() {
-    let full = ScanAvailability::all_present();
-    let spec = find_spec("serverInfo").unwrap();
-
-    // Windows x64 and macOS arm64 (with actions enabled) -> Native, no partial notice;
-    // missing store or missing Gateway degrades cleanly with a truthful partial notice.
-    for full_plat in [TargetPlatform::WINDOWS_X64, TargetPlatform::MACOS_ARM64] {
-        let plat_full = support_entry(spec, full_plat, Some(&full));
-        assert_eq!(plat_full.support, PluginSupport::Native, "serverInfo on {full_plat:?}");
-        assert!(plat_full.partial.is_none());
-
-        let mut no_store = full;
-        no_store.actions_store = false;
-        let plat_no_store = support_entry(spec, full_plat, Some(&no_store));
-        assert_eq!(plat_no_store.support, PluginSupport::Native);
-        assert!(plat_no_store.partial.unwrap().body.contains("Gateway events only"));
-
-        let mut no_gw = full;
-        no_gw.gateway_dispatch = false;
-        let plat_no_gw = support_entry(spec, full_plat, Some(&no_gw));
-        assert_eq!(plat_no_gw.support, PluginSupport::Native);
-        assert!(plat_no_gw.partial.unwrap().body.contains("live store only"));
-    }
-
-    let mut no_gw = full;
-    no_gw.gateway_dispatch = false;
-    // Linux, Windows arm64, and Intel Mac stay Native via Gateway with a truthful
-    // platform partial note, and become Scan-unavailable if Gateway is also missing.
-    let degraded_targets = [
-        (TargetPlatform::LINUX_X64, "Linux"),
-        (TargetPlatform::WINDOWS_ARM64, "Windows arm64"),
-        (TargetPlatform::MACOS_X64, "Intel Mac"),
-    ];
-    for (plat, expected_label) in degraded_targets {
-        let entry = support_entry(spec, plat, Some(&full));
-        assert_eq!(entry.support, PluginSupport::Native, "serverInfo on {plat:?}");
-        let note = entry.partial.expect("degraded platform note");
-        assert!(note.title.contains(expected_label), "{plat:?}: {}", note.title);
-        assert!(note.body.contains("Gateway events only"), "{plat:?}: {}", note.body);
-
-        let broken = support_entry(spec, plat, Some(&no_gw));
-        assert!(
-            matches!(
-                broken.support,
-                PluginSupport::UnavailableOnPlatform { kind: UnavailabilityKind::Scan, .. }
-            ),
-            "serverInfo without Gateway on {plat:?} must be Scan-unavailable, got {:?}",
-            broken.support
-        );
     }
 }

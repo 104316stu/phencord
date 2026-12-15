@@ -78,7 +78,7 @@ fn is_allowed_discord_attachment_host(host: &str) -> bool {
 
 /// Validates an attachment URL (`https://` only, bounded length, no control/whitespace/userinfo,
 /// optional `:443` only, no IP/private hosts, Discord attachment/CDN domains only).
-pub(super) fn validate_attachment_url(url: &str) -> bool {
+pub(crate) fn validate_attachment_url(url: &str) -> bool {
     if !url.starts_with("https://") || url.len() <= 8 || url.len() > MAX_URL_BYTES {
         return false;
     }

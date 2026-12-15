@@ -1,4 +1,4 @@
-//! SilentMessageToggle, Unindent, and UnsuppressEmbeds plugins.
+//! SilentMessageToggle and Unindent plugins.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -8,10 +8,7 @@ use crate::plugins::api::{
     mutate_json_content, HookCaps, NativePlugin, PluginContext, PluginSpec, SettingDef, SettingKind,
 };
 
-use super::helpers::{
-    clear_u64_flag_field, json_str_id, set_u64_flag_field, MSG_FLAG_SUPPRESS_EMBEDS,
-    MSG_FLAG_SUPPRESS_NOTIFICATIONS,
-};
+use super::helpers::{json_str_id, set_u64_flag_field, MSG_FLAG_SUPPRESS_NOTIFICATIONS};
 
 // ===========================================================================
 // 11. SilentMessageToggle
@@ -179,27 +176,157 @@ static UNINDENT_SPEC: PluginSpec = PluginSpec {
 
 pub(super) struct UnindentPlugin;
 
-fn unindent_body(body: &str) -> String {
-    let expanded = body.replace('\t', "    ");
-    let min_indent = expanded
-        .split('\n')
-        .filter(|line| line.chars().any(|c| !c.is_whitespace()))
-        .map(|line| line.bytes().take_while(|&b| b == b' ').count())
+const TAB_WIDTH: usize = 4;
+
+fn leading_indent_cols(line: &str) -> usize {
+    let mut cols = 0usize;
+    for b in line.bytes() {
+        match b {
+            b' ' => cols += 1,
+            b'\t' => cols += TAB_WIDTH,
+            _ => break,
+        }
+    }
+    cols
+}
+
+fn strip_leading_cols(line: &str, cols_to_strip: usize) -> String {
+    let mut removed = 0usize;
+    let mut byte_idx = 0usize;
+    let bytes = line.as_bytes();
+    while byte_idx < bytes.len() && removed < cols_to_strip {
+        match bytes[byte_idx] {
+            b' ' => {
+                removed += 1;
+                byte_idx += 1;
+            }
+            b'\t' => {
+                if removed + TAB_WIDTH <= cols_to_strip {
+                    removed += TAB_WIDTH;
+                    byte_idx += 1;
+                } else {
+                    // Splitting a single leading tab for mixed space+tab blocks preserves any
+                    // following tabs and interior tabs verbatim.
+                    let remaining_spaces = (removed + TAB_WIDTH) - cols_to_strip;
+                    byte_idx += 1;
+                    let mut out = String::with_capacity(remaining_spaces + (line.len() - byte_idx));
+                    for _ in 0..remaining_spaces {
+                        out.push(' ');
+                    }
+                    out.push_str(&line[byte_idx..]);
+                    return out;
+                }
+            }
+            _ => break,
+        }
+    }
+    line[byte_idx..].to_owned()
+}
+
+/// Counts single-line blockquote depth (`>` repeated with optional single space after each `>`,
+/// excluding `>>>` multi-line quote openers) on the line prefix immediately before an opening fence.
+fn quote_prefix_depth(prefix: &str) -> usize {
+    let bytes = prefix.as_bytes();
+    if bytes.starts_with(b">>>") {
+        return 0;
+    }
+    let mut idx = 0usize;
+    let mut depth = 0usize;
+    while idx < bytes.len() {
+        if bytes[idx] == b'>' {
+            depth += 1;
+            idx += 1;
+            if idx < bytes.len() && bytes[idx] == b' ' {
+                idx += 1;
+            }
+        } else {
+            return 0;
+        }
+    }
+    depth
+}
+
+/// Strips exactly `depth` leading blockquote markers (`>` + optional single space) from `line`,
+/// returning `(quote_prefix, code_remainder)` if the line matches that quote depth.
+fn split_quote_prefix(line: &str, depth: usize) -> Option<(&str, &str)> {
+    if depth == 0 {
+        return Some(("", line));
+    }
+    let bytes = line.as_bytes();
+    let mut idx = 0usize;
+    for _ in 0..depth {
+        if idx >= bytes.len() || bytes[idx] != b'>' {
+            return None;
+        }
+        idx += 1;
+        if idx < bytes.len() && bytes[idx] == b' ' {
+            idx += 1;
+        }
+    }
+    Some((&line[..idx], &line[idx..]))
+}
+
+/// Trims common leading indentation across lines in `body`, preserving literal tabs and handling
+/// fenced code blocks inside Markdown blockquotes (`> `).
+fn unindent_body(body: &str, quote_depth: usize) -> String {
+    let lines: Vec<&str> = body.split('\n').collect();
+    if lines.is_empty() {
+        return body.to_owned();
+    }
+
+    // When a code block sits inside a blockquote, strip matching quote prefixes per line while
+    // keeping any trailing quote-prefix-only line immediately preceding the closing fence intact.
+    let mut effective_depth = quote_depth;
+    if effective_depth > 0 {
+        let all_match = lines.iter().all(|line| {
+            line.is_empty() || split_quote_prefix(line, effective_depth).is_some()
+        });
+        if !all_match {
+            effective_depth = 0;
+        }
+    }
+
+    let last_idx = lines.len() - 1;
+    let mut split_lines: Vec<(&str, &str, bool)> = Vec::with_capacity(lines.len());
+    for (idx, &line) in lines.iter().enumerate() {
+        if effective_depth > 0 {
+            if let Some((qpref, rest)) = split_quote_prefix(line, effective_depth) {
+                let is_closing_prefix =
+                    idx == last_idx && rest.bytes().all(|b| b == b' ' || b == b'\t');
+                split_lines.push((qpref, rest, is_closing_prefix));
+            } else {
+                split_lines.push(("", line, false));
+            }
+        } else {
+            let is_closing_ws = idx == last_idx && line.bytes().all(|b| b == b' ' || b == b'\t');
+            split_lines.push(("", line, is_closing_ws));
+        }
+    }
+
+    let min_cols = split_lines
+        .iter()
+        .filter(|(_, code, is_closing)| {
+            !*is_closing && code.chars().any(|c| !c.is_whitespace())
+        })
+        .map(|(_, code, _)| leading_indent_cols(code))
         .min()
         .unwrap_or(0);
 
-    if min_indent == 0 {
-        return expanded;
+    if min_cols == 0 {
+        return body.to_owned();
     }
 
-    let mut out = String::with_capacity(expanded.len());
-    for (idx, line) in expanded.split('\n').enumerate() {
+    let mut out = String::with_capacity(body.len());
+    for (idx, &(qpref, code, is_closing)) in split_lines.iter().enumerate() {
         if idx > 0 {
             out.push('\n');
         }
-        let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
-        let strip = leading_spaces.min(min_indent);
-        out.push_str(&line[strip..]);
+        out.push_str(qpref);
+        if is_closing {
+            out.push_str(code);
+        } else {
+            out.push_str(&strip_leading_cols(code, min_cols));
+        }
     }
     out
 }
@@ -221,6 +348,8 @@ pub fn unindent_codeblocks(text: &str) -> Option<String> {
                 ticks += 1;
             }
             if ticks >= 3 {
+                let line_start = text[..i].rfind('\n').map_or(0, |p| p + 1);
+                let quote_depth = quote_prefix_depth(&text[line_start..i]);
                 let open_end = i + ticks;
                 let mut j = open_end;
                 let mut close_pos = None;
@@ -250,13 +379,13 @@ pub fn unindent_codeblocks(text: &str) -> Option<String> {
                             out.push_str(header);
                             out.push('\n');
                             let body = &inner[nl + 1..];
-                            let unindented = unindent_body(body);
+                            let unindented = unindent_body(body, quote_depth);
                             if unindented != body {
                                 changed = true;
                             }
                             out.push_str(&unindented);
                         } else {
-                            let unindented = unindent_body(inner);
+                            let unindented = unindent_body(inner, quote_depth);
                             if unindented != inner {
                                 changed = true;
                             }
@@ -304,49 +433,5 @@ impl NativePlugin for UnindentPlugin {
         } else {
             false
         }
-    }
-}
-
-// ===========================================================================
-// 14. UnsuppressEmbeds
-// ===========================================================================
-
-static UNSUPPRESS_EMBEDS_SPEC: PluginSpec = PluginSpec {
-    id: "unsuppressEmbeds",
-    name: "UnsuppressEmbeds",
-    description: "Allows you to unsuppress embeds in messages",
-    authors: &["aerosstube"],
-    tags: &["Chat", "Utility"],
-    required: false,
-    hidden: false,
-    requires_restart: false,
-    default_enabled: false,
-    dependencies: &[],
-    capabilities: HookCaps::INCOMING_MESSAGE,
-    settings: &[],
-};
-
-pub(super) struct UnsuppressEmbedsPlugin;
-
-fn unsuppress_recursive(msg: &mut Value) -> bool {
-    let Some(obj) = msg.as_object_mut() else {
-        return false;
-    };
-    let mut modified = clear_u64_flag_field(obj, "flags", MSG_FLAG_SUPPRESS_EMBEDS);
-    if let Some(referenced) = obj.get_mut("referenced_message") {
-        if unsuppress_recursive(referenced) {
-            modified = true;
-        }
-    }
-    modified
-}
-
-impl NativePlugin for UnsuppressEmbedsPlugin {
-    fn spec(&self) -> &'static PluginSpec {
-        &UNSUPPRESS_EMBEDS_SPEC
-    }
-
-    fn on_incoming_message(&self, msg: &mut Value, _ctx: &PluginContext<'_>) -> bool {
-        unsuppress_recursive(msg)
     }
 }

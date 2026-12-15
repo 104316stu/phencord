@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use phencord_sigscan::{ActionSigs, ComposerHookSigs, MenuSigs, ScanReport};
+use phencord_sigscan::{ActionSigs, ComposerHookSigs, MenuSigs, MessageGateSigs, ScanReport};
 
 /// Formats the `actions` section of `phencord check`, showing core (`n/25`) and total (`m/75`)
 /// counts plus an explicit `[OK]` or `[FAIL]` line for every field.
@@ -83,6 +83,26 @@ pub(crate) fn format_menus_report(menus: &Result<MenuSigs, String>) -> String {
 pub(crate) fn print_extended_reports(report: &ScanReport) {
     print!("{}", format_actions_report(&report.actions));
     print!("{}", format_menus_report(&report.menus));
+}
+
+pub(crate) fn format_message_gates_report(mg: &MessageGateSigs) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "       msg_gates    -> jump_alert={:?}, jump_gate={:?}, jump_defer={:?}, forum_post={:?}, upload_slot=({:?}, alt={:?}, fn_off={:?}, str={:?}, val={:?}, ins={:?}, drop={:?})",
+        mg.jump_alert_rva.map(|r| format!("{r:#x}")),
+        mg.jump_gate_rva.map(|r| format!("{r:#x}")),
+        mg.jump_confirm_defer_rva.map(|r| format!("{r:#x}")),
+        mg.forum_post_to_value_rva.map(|r| format!("{r:#x}")),
+        mg.upload_slot_req_rva.map(|r| format!("{r:#x}")),
+        mg.upload_slot_req_alt_rva.map(|r| format!("{r:#x}")),
+        mg.upload_filename_off.map(|o| format!("{o:#x}")),
+        mg.upload_string_from_rva.map(|r| format!("{r:#x}")),
+        mg.upload_value_from_str_rva.map(|r| format!("{r:#x}")),
+        mg.upload_map_insert_rva.map(|r| format!("{r:#x}")),
+        mg.upload_drop_opt_val_rva.map(|r| format!("{r:#x}")),
+    );
+    out
 }
 
 pub(crate) fn format_composer_hooks_report(c: &ComposerHookSigs) -> String {

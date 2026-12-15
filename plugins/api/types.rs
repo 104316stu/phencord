@@ -132,7 +132,8 @@ impl HookCaps {
     pub const STREAMER_MODE: Self = Self(1 << 24);
     /// Intercept GIF and sticker picker send futures (`GifPaste`, `StickerPaste`).
     pub const PICKER_SEND: Self = Self(1 << 25);
-    /// Native client gates for paste masking, super reactions, quick reactions, and hover bar buttons.
+    /// Native client gates for paste masking, super reactions, quick reactions, hover bar buttons,
+    /// and blocked/ignored message jump confirmation dialogs.
     pub const CLIENT_GATES: Self = Self(1 << 26);
 
     #[inline]

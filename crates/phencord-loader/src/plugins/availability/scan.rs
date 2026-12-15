@@ -71,6 +71,10 @@ pub struct ScanAvailability {
     pub menus_pipeline2: bool,
     pub search_serializer: bool,
     pub motion_fade: bool,
+    pub actions_fetch_attachment: bool,
+    pub jump_gate: bool,
+    pub forum_post_to_value: bool,
+    pub upload_slot_rename: bool,
 }
 
 impl ScanAvailability {
@@ -172,6 +176,9 @@ impl ScanAvailability {
                 && ph.composer.toggle_burst_rva.is_some();
             out.quick_reactions_take = ph.composer.quick_reactions_take_rva.is_some();
             out.hover_bar_shift = ph.composer.hover_bar_shift_rva.is_some();
+            out.jump_gate = ph.message_gates.has_jump_gate();
+            out.forum_post_to_value = ph.message_gates.forum_post_to_value_rva.is_some();
+            out.upload_slot_rename = ph.message_gates.has_upload_slot_rename();
         }
         if let Ok(act) = &report.actions {
             out.actions_view_raw = crate::actions::has_view_raw_sigs(act);
@@ -183,6 +190,7 @@ impl ScanAvailability {
             out.actions_composer_insert = crate::actions::has_composer_insert_sigs(act);
             out.actions_composer_mention = crate::actions::has_composer_mention_sigs(act);
             out.actions_composer_text = crate::actions::has_composer_text_sigs(act);
+            out.actions_fetch_attachment = crate::actions::has_fetch_attachment_sigs(act);
         }
         if let Ok(menus) = &report.menus {
             out.menus_pipeline1 = menus.has_pipeline1();
@@ -231,7 +239,8 @@ impl ScanAvailability {
             actions_toast: true, actions_rest: true, actions_store: true, actions_set_status: true,
             actions_composer_insert: true, actions_composer_mention: true,
             actions_composer_text: true, menus_pipeline1: true, menus_pipeline2: true,
-            search_serializer: true, motion_fade: true,
+            search_serializer: true, motion_fade: true, actions_fetch_attachment: true,
+            jump_gate: true, forum_post_to_value: true, upload_slot_rename: true,
         }
     }
 

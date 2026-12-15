@@ -287,6 +287,7 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
                 p.mosaic_row_grow_rva.map(|r| format!("{r:#x}")),
             );
             check_actions::print_composer_hooks_report(p);
+            print!("{}", check_actions::format_message_gates_report(&p.message_gates));
         }
         Err(e) => println!("[FAIL] plugin_hooks -> {e}"),
     }

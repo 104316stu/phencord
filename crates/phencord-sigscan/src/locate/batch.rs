@@ -275,6 +275,9 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     let pl_composer = locate_plugins::ComposerHookAnchors::collect(img);
     pl_composer.extend_targets(&mut all_targets);
 
+    let pl_message_gates = locate_plugins::MessageGateAnchors::collect(img);
+    pl_message_gates.extend_targets(&mut all_targets);
+
     let action_anchors = locate_actions::ActionAnchors::collect(img);
     action_anchors.extend_targets(&mut all_targets);
 
@@ -444,6 +447,9 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     let app_notify_rva = settings.as_ref().ok().and_then(|s| s.app_notify_rva);
     let ui_tap_sigs = gpui.as_ref().ok().and_then(|g| g.ui_tap);
     let fn_sigs_ok = fake_nitro.as_ref().ok();
+    let parse_json_value_rva = fn_sigs_ok.and_then(|f| f.parse_json_value_rva);
+    let create_message_to_value_rva = fn_sigs_ok.and_then(|f| f.create_message_to_value_rva);
+    let sched_message_to_value_rva = fn_sigs_ok.and_then(|f| f.sched_message_to_value_rva);
     let actions = action_anchors.locate_all_actions(
         img,
         &refs,
@@ -451,7 +457,7 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         translate_rva,
         ui_tap_sigs.map(|t| t.alloc_rva),
         ui_tap_sigs.map(|t| t.dealloc_rva),
-        fn_sigs_ok.and_then(|f| f.parse_json_value_rva),
+        parse_json_value_rva,
         fn_sigs_ok.and_then(|f| f.trigger_typing_rva),
     );
     let menus = menu_anchors.locate(
@@ -477,6 +483,14 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         plugin_hooks: plugin_hooks.map(|mut hooks| {
             hooks.telemetry = locate_plugins::locate_telemetry(img, &pl_telemetry, &refs);
             hooks.composer = pl_composer.locate(img, &refs);
+            hooks.message_gates = locate_plugins::locate_message_gates(
+                img,
+                &pl_message_gates,
+                &refs,
+                parse_json_value_rva,
+                create_message_to_value_rva,
+                sched_message_to_value_rva,
+            );
             hooks
         }),
         actions,

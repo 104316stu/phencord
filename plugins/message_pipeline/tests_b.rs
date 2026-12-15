@@ -105,9 +105,13 @@ fn no_blocked_messages_and_no_unblock_to_jump_work_as_configured() {
     assert_eq!(blocked["content"], "x");
     assert!(!blocker.spec().capabilities.contains(crate::plugins::api::HookCaps::INCOMING_MESSAGE));
 
-    // NoUnblockToJump clears jump gates and validates snowflakes in direct jump URLs.
+    // NoUnblockToJump uses CLIENT_GATES lazy hook without mutating wire JSON, and validates jump URLs.
     let jump = NoUnblockToJumpPlugin;
     let jump_ctx = PluginContext::new(jump.spec(), &cfg);
+    assert_eq!(
+        jump.spec().capabilities,
+        crate::plugins::api::HookCaps::CLIENT_GATES
+    );
     let mut reply = json!({
         "id": "99",
         "message_reference": {
@@ -117,9 +121,8 @@ fn no_blocked_messages_and_no_unblock_to_jump_work_as_configured() {
         },
         "referenced_message": { "id": "300000000000000030", "blocked": true, "flags": MSG_FLAG_SPAM_COLLAPSE }
     });
-    assert!(jump.on_incoming_message(&mut reply, &jump_ctx));
-    assert_eq!(reply["referenced_message"]["flags"].as_u64(), Some(0));
-    assert!(reply.get("_phencord_direct_jump").is_none());
+    assert!(!jump.on_incoming_message(&mut reply, &jump_ctx));
+    assert_eq!(reply["referenced_message"]["flags"].as_u64(), Some(MSG_FLAG_SPAM_COLLAPSE));
     assert_eq!(
         build_direct_jump_url(reply["message_reference"].as_object().unwrap()).as_deref(),
         Some("https://discord.com/channels/100000000000000010/200000000000000020/300000000000000030")
@@ -320,7 +323,9 @@ fn message_link_embeds_valid_reply_valid_user_and_helpers() {
         assert_eq!(cached[0].username, "Dana");
         assert!(cached[0].avatar_url.contains("cdn.discordapp.com/avatars/123456789012345678/abc123.webp"));
     }
-    assert!(wr.dynamic_css(&wr_ctx).unwrap_or_default().contains("cursor: pointer"));
+    assert!(wr.dynamic_css(&wr_ctx).is_none());
+    assert!(!wr.spec().capabilities.contains(crate::plugins::api::HookCaps::DYNAMIC_THEME));
+    assert!(wr.spec().settings.is_empty());
 
     // Verify on_disable clears in-memory caches cleanly on remaining stateful plugins.
     qr.on_disable(&qr_ctx);
