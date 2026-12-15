@@ -105,6 +105,7 @@ fn valid_offset(off: Option<usize>, max: usize) -> Option<usize> {
 }
 
 impl ResolvedActions {
+    #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
     pub(super) fn from_sigs(base_live: usize, s: &ActionSigs) -> Self {
         let live = |rva: Option<u64>| rva.map(|r| base_live.wrapping_add(r as usize));
         Self {
@@ -249,26 +250,18 @@ pub(super) fn warn_once(bit: u64, msg: &str) {
 /// Returns whether the actions runtime is enabled on this OS (off on Linux; off by default on
 /// macOS until live Mac verification flips [`ACTIONS_ENABLED_ON_MACOS`]).
 pub(super) fn platform_actions_enabled() -> bool {
+    let os_enabled =
+        cfg!(target_os = "windows") || (cfg!(target_os = "macos") && ACTIONS_ENABLED_ON_MACOS);
     #[cfg(test)]
-    if let Some(forced) = super::tests::forced_platform_supported() {
-        return forced;
-    }
-    #[cfg(test)]
-    if super::tests::has_fake_post() {
-        return true;
-    }
-    #[cfg(target_os = "windows")]
     {
-        true
+        if let Some(forced) = super::tests::forced_platform_supported() {
+            return forced;
+        }
+        if super::tests::has_fake_post() {
+            return true;
+        }
     }
-    #[cfg(target_os = "macos")]
-    {
-        ACTIONS_ENABLED_ON_MACOS
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        false
-    }
+    os_enabled
 }
 
 /// Returns resolved addresses if actions are enabled on this OS and initialized, logging at most
@@ -312,7 +305,6 @@ pub(super) fn store_from_sigs(base_live: usize, sigs: &ActionSigs) {
         let _ = (base_live, sigs);
         *ADDRS.write().unwrap_or_else(PoisonError::into_inner) = None;
         log::info!("actions: disabled on Linux (no UI-thread dispatch)");
-        return;
     }
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
