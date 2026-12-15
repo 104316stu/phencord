@@ -33,6 +33,7 @@ fn test_syms() -> TapSyms {
         app_propagate_off: Some(0x5f0),
         hitbox_is_hovered: Some(dummy_hovered),
         window_id_stack_off: None,
+        occlude_off: Some(0x43f),
     }
 }
 
@@ -441,4 +442,38 @@ fn grows_listener_vec_past_initial_capacity_without_leaking_old_buffer() {
     assert_eq!(deallocs, 8);
     assert_eq!(live, 0);
     assert_eq!(mismatches, 0);
+}
+
+#[test]
+fn strip_icon_interactivity_drops_mouse_listeners_and_clears_occlude() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn count_drop(_: *mut c_void) {
+        DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+    let zst_vtbl: [usize; 6] = [count_drop as *const () as usize, 0, 1, 0, 0, 0];
+    // Rust omits drop_in_place (slot 0 = 0) for `!needs_drop::<T>()` closures.
+    static NO_DROP_VTBL: [usize; 6] = [0, 0, 1, 0, 0, 0];
+
+    DROPS.store(0, Ordering::SeqCst);
+    let alloc_guard = AllocGuard::install();
+    let syms = test_syms();
+    let mut inter = make_interactivity(true);
+    inter[0x43f] = 1; // HitboxBehavior::BlockMouse
+
+    // SAFETY: `inter` is a valid fake `Interactivity` matching `syms`.
+    unsafe {
+        let act = UiMouseAction::new(MouseButton::Left, DispatchPhase::Bubble, UiAction::new(1, 1));
+        assert!(push_mouse(inter.as_mut_ptr(), &syms, 1, act, false));
+        assert!(push_fat_ptr(inter.as_mut_ptr().add(0x1b0), [1, zst_vtbl.as_ptr() as usize]));
+        assert!(push_fat_ptr(inter.as_mut_ptr().add(0x198), [1, (&raw const NO_DROP_VTBL) as usize]));
+        strip_icon_interactivity(inter.as_mut_ptr(), &syms);
+        assert_eq!(read_vec(inter.as_ptr().add(0x198)).unwrap().2, 0);
+        assert_eq!(read_vec(inter.as_ptr().add(0x1b0)).unwrap().2, 0);
+        assert_eq!(inter[0x43f], 0);
+        drop_box_vec(inter.as_mut_ptr().add(0x198));
+        drop_box_vec(inter.as_mut_ptr().add(0x1b0));
+    }
+    assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+    assert_eq!(alloc_guard.stats(), (3, 3, 0, 0));
 }

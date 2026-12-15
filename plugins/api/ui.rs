@@ -33,6 +33,9 @@ pub enum UiTarget {
     /// can be learned. Nested, it goes further up: `ParentOf(&ParentOf(&x))` is the element
     /// around that container (four levels at most).
     ParentOf(&'static UiTarget),
+    /// Every `Div` inside an element or component picked by the inner target, including anonymous
+    /// `Div`s that carry no element id of their own.
+    Within(&'static UiTarget),
 }
 
 /// Text colour from Discord's live theme, or a fixed `0xRRGGBB`.

@@ -33,6 +33,7 @@ static TEST_SYMS: TapSyms = TapSyms {
     app_propagate_off: None,
     hitbox_is_hovered: None,
     window_id_stack_off: None,
+    occlude_off: None,
 };
 
 fn static_shared(s: &str) -> [u64; 3] {

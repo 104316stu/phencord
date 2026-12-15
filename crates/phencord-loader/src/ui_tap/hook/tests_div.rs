@@ -33,6 +33,7 @@ static SYMS: TapSyms = TapSyms {
     app_propagate_off: None,
     hitbox_is_hovered: None,
     window_id_stack_off: None,
+    occlude_off: None,
 };
 
 fn make_div(name: Option<&str>, label: Option<&str>, children: usize) -> [u8; 0x100] {
@@ -228,4 +229,114 @@ fn window_id_stack_reads_inline_and_heap_smallvec_and_rejects_corrupt_len() {
     unsafe { sv.add(8).cast::<usize>().write_unaligned(99) };
     // SAFETY: `win` is live.
     assert!(unsafe { IdPath::from_window_stack(win.as_ptr(), 0x40) }.is_none());
+}
+
+fn write_name_id(dst: *mut u8, name: &str) {
+    // SAFETY: caller provides a 40-byte `ElementId` slot at `dst`.
+    unsafe {
+        let w = dst.cast::<u64>();
+        w.write_unaligned(2); // ElementId::Name
+        w.add(1).write_unaligned(0x18);
+        w.add(2).write_unaligned(name.as_ptr() as u64);
+        w.add(3).write_unaligned(name.len() as u64);
+    }
+}
+
+fn build_gid_arc(names: &[&str]) -> Vec<u64> {
+    let mut inner = vec![0u64; 2 + names.len() * 5];
+    for (idx, name) in names.iter().enumerate() {
+        write_name_id(inner[2 + idx * 5..].as_mut_ptr().cast(), name);
+    }
+    inner
+}
+
+/// Regression test for wrapper-depth deduplication across an anonymous `Div` + named child `Div`,
+/// and for `UiTarget::Within` inheritance onto anonymous descendant `Div`s.
+#[test]
+fn wrapper_component_matches_anonymous_div_once_and_within_propagates_to_anonymous_children() {
+    static SYMS_WITH_STACK: TapSyms = TapSyms {
+        window_id_stack_off: Some(0x40),
+        ..SYMS
+    };
+    const WRAPPER: UiTarget = UiTarget::Id("HostedWrapper");
+    const PARENT_OF_WRAPPER: UiTarget = UiTarget::ParentOf(&WRAPPER);
+    const WITHIN_WRAPPER: UiTarget = UiTarget::Within(&WRAPPER);
+
+    let _g = crate::ui_tap::refresh::tests::setup(Some(true), Some(true));
+    let plugins = vec![UiPlugin {
+        index: 1,
+        id: "wrapper-test",
+        targets: &[PARENT_OF_WRAPPER, WITHIN_WRAPPER],
+        text_scopes: &[],
+    }];
+    *TABLE.write().unwrap_or_else(PoisonError::into_inner) =
+        Some(Arc::new(Table::new(plugins, Arc::default())));
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+    STACK.with_borrow_mut(Vec::clear);
+    LOCAL.with_borrow_mut(|l| l.learned = Default::default());
+
+    let mut win = vec![0u8; 0x600];
+    let sv = win.as_mut_ptr().wrapping_add(0x40);
+    // Window stack holds `["outer", "HostedWrapper"]` while anonymous `B` is laid out.
+    write_name_id(sv, "outer");
+    write_name_id(sv.wrapping_add(0x28), "HostedWrapper");
+    // SAFETY: `win` is 0x600 bytes; `+0x40 + 0x500` is the inline cap field.
+    unsafe { sv.add(0x500).cast::<usize>().write_unaligned(2) };
+
+    // 1. Named `outer` Div (path = ["outer"], len = 1).
+    let outer_arc = build_gid_arc(&["outer"]);
+    let outer_gid = [outer_arc.as_ptr() as u64, 1];
+    let outer_gid_ptr = outer_gid.as_ptr() as usize;
+    let mut div_outer = make_div(Some("outer"), None, 1);
+    let cl_outer = [div_outer.as_mut_ptr() as usize, 0, (&raw const outer_gid_ptr) as usize];
+    // SAFETY: test buffers live across the `before_div_with` call.
+    assert!(unsafe { before_div_with(win.as_mut_ptr().cast(), cl_outer.as_ptr(), &SYMS_WITH_STACK) });
+    let _g_outer = PopGuard;
+
+    // 2. Anonymous `B` inside `HostedWrapper`: matches `HostedWrapper` via `window_id_stack`,
+    //    learns `ParentOf(HostedWrapper)` on `outer`, and enters `Within(HostedWrapper)`.
+    let mut div_anon = make_div(None, None, 1);
+    let cl_anon = [div_anon.as_mut_ptr() as usize, 0, 0];
+    // SAFETY: test buffers live across the call.
+    assert!(unsafe { before_div_with(win.as_mut_ptr().cast(), cl_anon.as_ptr(), &SYMS_WITH_STACK) });
+    let _g_anon = PopGuard;
+    let anon_key = path_key(id_key("outer", None), 1);
+
+    // 3. Named child `inner` inside anonymous `B` (path = ["outer", "HostedWrapper", "inner"]).
+    //    Because `outer` and `outer_stack` are combined (`max(1, 2) = 2`), `HostedWrapper` MUST
+    //    NOT match a second time on `inner` (so `div_anon` must NOT be learned as `ParentOf`).
+    let inner_arc = build_gid_arc(&["outer", "HostedWrapper", "inner"]);
+    let inner_gid = [inner_arc.as_ptr() as u64, 3];
+    let inner_gid_ptr = inner_gid.as_ptr() as usize;
+    let mut div_inner = make_div(Some("inner"), None, 1);
+    let cl_inner = [div_inner.as_mut_ptr() as usize, 0, (&raw const inner_gid_ptr) as usize];
+    // SAFETY: test buffers live across the call.
+    assert!(unsafe { before_div_with(win.as_mut_ptr().cast(), cl_inner.as_ptr(), &SYMS_WITH_STACK) });
+    let _g_inner = PopGuard;
+
+    // 4. Anonymous leaf `dot` inside `inner`: inherits `Within(HostedWrapper)` bit `1`!
+    let mut div_dot = make_div(None, None, 0);
+    let cl_dot = [div_dot.as_mut_ptr() as usize, 0, 0];
+    // SAFETY: test buffers live across the call.
+    assert!(unsafe { before_div_with(win.as_mut_ptr().cast(), cl_dot.as_ptr(), &SYMS_WITH_STACK) });
+    let _g_dot = PopGuard;
+    let dot_within = STACK.with_borrow(|s| s.last().map(|f| f.meta.within));
+    assert_eq!(dot_within, Some(1), "anonymous descendant must inherit Within bit");
+
+    drop(_g_dot);
+    drop(_g_inner);
+    drop(_g_anon);
+    drop(_g_outer);
+
+    let (outer_learned, anon_learned) = LOCAL.with_borrow(|l| {
+        (
+            l.learned.get(id_key("outer", None)).is_some(),
+            l.learned.get(anon_key).is_some(),
+        )
+    });
+    assert!(outer_learned, "outer Div must learn ParentOf(HostedWrapper) from anonymous child");
+    assert!(
+        !anon_learned,
+        "anonymous Div must NOT spuriously learn ParentOf(HostedWrapper) from its named child"
+    );
 }

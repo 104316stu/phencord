@@ -35,7 +35,9 @@ pub(crate) use alloc::{owned_shared_string, rc_box};
 pub(crate) use listen::decode_click_event;
 pub use node::UiNode;
 #[cfg(test)]
-pub(crate) use node_fixture::{with_test_ui_node, TestNodeSpec, TestPathEntry};
+pub(crate) use node_fixture::{
+    with_test_ui_node, with_test_ui_node_failing_push, TestNodeSpec, TestPathEntry,
+};
 #[cfg(target_os = "windows")]
 pub use refresh::{forget_window, input_window_destroyed};
 pub use refresh::request_refresh;
@@ -66,6 +68,7 @@ pub(crate) struct TapSyms {
     app_propagate_off: Option<usize>,
     hitbox_is_hovered: Option<listen::HitboxIsHoveredFn>,
     window_id_stack_off: Option<usize>,
+    occlude_off: Option<usize>,
 }
 
 static SYMS: OnceLock<TapSyms> = OnceLock::new();
@@ -134,6 +137,7 @@ pub unsafe fn init(base_live: usize, sigs: &GpuiSigs) {
         app_propagate_off: enable_listeners.then_some(t.app_propagate_off).flatten(),
         hitbox_is_hovered,
         window_id_stack_off: t.window_id_stack_off,
+        occlude_off: sigs.interactivity_occlude_off,
     });
 }
 

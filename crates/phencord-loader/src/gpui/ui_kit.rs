@@ -13,8 +13,12 @@ use crate::theme_hook::{hsla_to_rgba_u32, rgba_u32_to_hsla, Hsla, LivePalette};
 use super::actions::Action;
 use super::builder::Builder;
 use super::raw_div::{RawAnyElement, RawButton, RawDiv, RcFnVtbl, SharedString};
-use super::style::{BtnSize, BtnVariant, ALIGN_CENTER, FG_ICON_MUTED};
+use super::style::{gpui_frac, BtnSize, BtnVariant, ALIGN_CENTER, FG_ICON_MUTED, JUSTIFY_CENTER};
 use super::symbols::SYMBOLS;
+
+/// Prefix on `ElementId`s of decorative [`Ui::Icon`] elements so `ui_tap` strips button mouse
+/// listeners and lets clicks fall through to their host container.
+pub(crate) const UI_ICON_ID_PREFIX: &str = "phencord-ui-icon-";
 
 /// Value of the `Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>` behind an inserted button.
 #[repr(C)]
@@ -118,7 +122,7 @@ impl Builder {
             }
             Ui::Icon { icon, size, color } => {
                 let icon_num = icon_id(icon)?;
-                let id = format!("phencord-ui-icon-{plugin}-{icon}");
+                let id = format!("{UI_ICON_ID_PREFIX}{plugin}-{icon}");
                 let px = if size.is_finite() {
                     size.clamp(4.0, 256.0)
                 } else {
@@ -145,7 +149,12 @@ impl Builder {
                         btn.put(off + 4, packed);
                     }
                 }
-                self.push_button(self.raw_div(), btn)
+                let wrap = self.style_div(self.flex(self.raw_div()), |s| {
+                    s.size(gpui_frac(1.0), gpui_frac(1.0));
+                    s.align_items(ALIGN_CENTER);
+                    s.justify_content(JUSTIFY_CENTER);
+                });
+                self.push_button(wrap, btn)
             }
             Ui::IconButton {
                 icon,

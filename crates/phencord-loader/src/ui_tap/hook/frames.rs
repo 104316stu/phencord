@@ -26,6 +26,8 @@ pub(super) struct FrameMeta {
     pub(super) is_member: bool,
     /// Plugins whose text scope includes this `Div`.
     pub(super) scopes: u64,
+    /// `Table::within_hits` bits active on this `Div` and inherited by its descendants.
+    pub(super) within: u64,
 }
 
 /// Access to the pure [`FrameMeta`] inside either the hook's `Frame` or a test stack of
@@ -95,6 +97,7 @@ pub(super) fn enter_div<F: HasMeta>(
         is_el,
         is_member,
         scopes: 0,
+        within: 0,
     }
 }
 

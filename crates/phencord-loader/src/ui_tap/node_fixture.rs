@@ -2,15 +2,16 @@
 //! `StyleRefinement`, and `GlobalElementId` buffers so `#[forbid(unsafe_code)]` plugins and core
 //! `ui_tap` unit tests can exercise `background()`, `view_id()`, `on_click()`, etc. end-to-end.
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr;
 
-use crate::plugins::api::UiTarget;
+use crate::plugins::api::{Ui, UiTarget};
 use crate::theme_hook::rgba_u32_to_hsla;
 
 use super::alloc::test_hooks::Guard as AllocGuard;
 use super::node::UiNode;
-use super::raw::IdPath;
+use super::raw::{self, IdPath};
 use super::TapSyms;
 
 const STYLE_BG_OFF: usize = 0x150;
@@ -46,6 +47,7 @@ static NODE_TEST_SYMS: TapSyms = TapSyms {
     app_propagate_off: Some(0x5f0),
     hitbox_is_hovered: Some(dummy_hovered),
     window_id_stack_off: None,
+    occlude_off: None,
 };
 
 /// Describes a synthetic `ElementId` entry in a `GlobalElementId` path.
@@ -69,13 +71,69 @@ pub(crate) struct TestNodeSpec<'a> {
 }
 
 /// Summary of mutations performed on a synthetic `UiNode`.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct TestNodeOutcome {
     pub(crate) click_listeners: usize,
     pub(crate) aux_click_listeners: usize,
     pub(crate) mouse_down_listeners: usize,
     pub(crate) mouse_up_listeners: usize,
     pub(crate) hidden: bool,
+    pub(crate) child_count: usize,
+    pub(crate) pushed_ui: Vec<(usize, Ui)>,
+}
+
+struct TestInsertState {
+    div: *mut u8,
+    flag: *mut usize,
+    fail_push: bool,
+    pushed_ui: Vec<(usize, Ui)>,
+}
+
+thread_local! {
+    static TEST_INSERT: RefCell<Option<TestInsertState>> = const { RefCell::new(None) };
+}
+
+struct InsertGuard;
+
+impl Drop for InsertGuard {
+    fn drop(&mut self) {
+        TEST_INSERT.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+/// Intercepts `UiNode::insert` while running inside [`with_test_ui_node`], mutating the synthetic
+/// `Div`'s heap `SmallVec` children and recording the inserted [`Ui`] value.
+pub(super) fn try_test_insert(div: *mut u8, index: usize, ui: &Ui) -> Option<bool> {
+    TEST_INSERT.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let state = guard.as_mut()?;
+        if state.div != div {
+            return None;
+        }
+        if state.fail_push {
+            return Some(false);
+        }
+        // SAFETY: `with_test_ui_node` backs `div`'s `SmallVec` at `+0x40` in heap mode with
+        // capacity `cap > len` and a live 3-word validity flag at `state.flag`.
+        unsafe {
+            let sv = div.add(0x40);
+            let cap = sv.add(0x40).cast::<usize>().read_unaligned();
+            let data = sv.cast::<*mut [u8; 0x20]>().read_unaligned();
+            let len = sv.add(8).cast::<usize>().read_unaligned();
+            if data.is_null() || len >= cap {
+                return Some(false);
+            }
+            let pos = index.min(len);
+            let slice = std::slice::from_raw_parts_mut(data, len + 1);
+            slice[len] = [0u8; 0x20];
+            slice[len][0..8].copy_from_slice(&(state.flag as usize).to_ne_bytes());
+            slice[pos..].rotate_right(1);
+            sv.add(8).cast::<usize>().write_unaligned(len + 1);
+            *state.flag += 1;
+            state.pushed_ui.push((pos, ui.clone()));
+        }
+        Some(true)
+    })
 }
 
 fn static_shared(s: &str) -> [u64; 3] {
@@ -139,15 +197,36 @@ pub(crate) fn with_test_ui_node(
     spec: &TestNodeSpec<'_>,
     f: impl FnOnce(&mut UiNode<'_>),
 ) -> TestNodeOutcome {
+    run_test_ui_node(spec, false, f)
+}
+
+/// Variant of [`with_test_ui_node`] where every `UiNode::insert` / `UiNode::push` returns `false`,
+/// verifying plugins do not remove existing children if building the replacement fails.
+pub(crate) fn with_test_ui_node_failing_push(
+    spec: &TestNodeSpec<'_>,
+    f: impl FnOnce(&mut UiNode<'_>),
+) -> TestNodeOutcome {
+    run_test_ui_node(spec, true, f)
+}
+
+fn run_test_ui_node(
+    spec: &TestNodeSpec<'_>,
+    fail_push: bool,
+    f: impl FnOnce(&mut UiNode<'_>),
+) -> TestNodeOutcome {
     let _alloc = AllocGuard::install();
     let mut div = [0u8; 0x90];
-    // `SmallVec<[AnyElement; 2]>` at `+0x40`: inline len at `+0x80`, or heap len at `+0x48` when > 2.
-    if spec.child_count <= 2 {
-        div[0x80..0x88].copy_from_slice(&spec.child_count.to_ne_bytes());
-    } else {
-        div[0x80..0x88].copy_from_slice(&8usize.to_ne_bytes());
-        div[0x48..0x50].copy_from_slice(&spec.child_count.to_ne_bytes());
+    // Synthetic arena validity flag: `[strong >= 2, weak == 1, alive == 1]`.
+    let mut flag = [spec.child_count + 2, 1usize, 1usize];
+    let heap_cap = spec.child_count.max(4) + 8;
+    let mut children = vec![[0u8; 0x20]; heap_cap];
+    for elem in children.iter_mut().take(spec.child_count) {
+        elem[0..8].copy_from_slice(&(flag.as_mut_ptr() as usize).to_ne_bytes());
     }
+    // Heap-mode `SmallVec<[AnyElement; 2]>` at `+0x40`: `(ptr @0x40, len @0x48, cap @0x80 > 2)`.
+    div[0x40..0x48].copy_from_slice(&(children.as_mut_ptr() as usize).to_ne_bytes());
+    div[0x48..0x50].copy_from_slice(&spec.child_count.to_ne_bytes());
+    div[0x80..0x88].copy_from_slice(&heap_cap.to_ne_bytes());
 
     let mut style = vec![0u8; 0x290];
     // Default `background`: non-zero padding at +0, tag 2 (None) at +4 to catch padding bugs!
@@ -196,6 +275,16 @@ pub(crate) fn with_test_ui_node(
         .then(|| unsafe { IdPath::read(around_gid.as_ptr().cast()) })
         .flatten();
 
+    TEST_INSERT.with(|slot| {
+        *slot.borrow_mut() = Some(TestInsertState {
+            div: div.as_mut_ptr(),
+            flag: flag.as_mut_ptr(),
+            fail_push,
+            pushed_ui: Vec::new(),
+        });
+    });
+    let _insert_guard = InsertGuard;
+
     // SAFETY: all buffers remain live and unaliased for the duration of `f`.
     let mut node = unsafe {
         UiNode::new(
@@ -211,6 +300,14 @@ pub(crate) fn with_test_ui_node(
     };
     f(&mut node);
 
+    let pushed_ui = TEST_INSERT.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.pushed_ui))
+            .unwrap_or_default()
+    });
+    // SAFETY: `div` is still live until the end of this function.
+    let child_count = unsafe { raw::children_len(div.as_mut_ptr()) };
     let vec_len = |off: usize| usize::from_ne_bytes(inter[off + 16..off + 24].try_into().unwrap());
     TestNodeOutcome {
         click_listeners: vec_len(INTER_CLICK_VEC_OFF),
@@ -218,6 +315,8 @@ pub(crate) fn with_test_ui_node(
         mouse_down_listeners: vec_len(INTER_MD_VEC_OFF),
         mouse_up_listeners: vec_len(INTER_MU_VEC_OFF),
         hidden: style[0x277] == 3,
+        child_count,
+        pushed_ui,
     }
 }
 

@@ -51,7 +51,7 @@ impl Index {
                 self.id_prefix.push((prefix, hit));
                 return;
             }
-            UiTarget::ParentOf(_) => return,
+            UiTarget::ParentOf(_) | UiTarget::Within(_) => return,
         };
         map.entry(key).or_default().push(hit);
     }
@@ -94,6 +94,9 @@ pub(super) struct Table {
     pub(super) inner: Index,
     /// Text scopes; the hit's `slot` is the bit of the plugin.
     pub(super) scopes: Index,
+    /// Descendant scopes (`UiTarget::Within(inner)`); the hit's `slot` indexes [`Self::within_hits`].
+    pub(super) within: Index,
+    pub(super) within_hits: Vec<Hit>,
 }
 
 impl Table {
@@ -101,6 +104,8 @@ impl Table {
         let mut direct = Index::default();
         let mut inner = Index::default();
         let mut scopes = Index::default();
+        let mut within = Index::default();
+        let mut within_hits = Vec::new();
         for (slot, plugin) in plugins.iter().enumerate() {
             for (target, &t) in plugin.targets.iter().enumerate() {
                 let hit = Hit { slot, target };
@@ -109,6 +114,23 @@ impl Table {
                         (child, 1..=MAX_PARENT_LEVELS) => inner.add(child, hit),
                         _ => log::warn!("ui_tap: plugin #{} nests ParentOf too deep", plugin.index),
                     },
+                    UiTarget::Within(&scope) => {
+                        if matches!(scope, UiTarget::ParentOf(_) | UiTarget::Within(_)) {
+                            log::warn!(
+                                "ui_tap: plugin #{} uses unsupported nested Within target",
+                                plugin.index
+                            );
+                        } else if within_hits.len() < MAX_TEXT_PLUGINS {
+                            let idx = within_hits.len();
+                            within_hits.push(hit);
+                            within.add(scope, Hit { slot: idx, target: 0 });
+                        } else {
+                            log::warn!(
+                                "ui_tap: more than {MAX_TEXT_PLUGINS} Within targets, ignoring plugin #{}",
+                                plugin.index
+                            );
+                        }
+                    }
                     _ => direct.add(t, hit),
                 }
             }
@@ -126,6 +148,8 @@ impl Table {
             direct,
             inner,
             scopes,
+            within,
+            within_hits,
         }
     }
 
@@ -144,6 +168,16 @@ impl Table {
         }
         scratch.clear();
         self.scopes.find(names, scratch);
+        scratch.iter().fold(0, |mask, hit| mask | (1 << hit.slot))
+    }
+
+    /// Bits of [`Self::within_hits`] entered by an element with these names.
+    pub(super) fn within_mask(&self, names: Names<'_>, scratch: &mut Vec<Hit>) -> u64 {
+        if self.within.is_empty() {
+            return 0;
+        }
+        scratch.clear();
+        self.within.find(names, scratch);
         scratch.iter().fold(0, |mask, hit| mask | (1 << hit.slot))
     }
 
@@ -357,5 +391,29 @@ mod tests {
         assert_ne!(path_key(5, 1), path_key(5, 2));
         assert_ne!(path_key(5, 1), path_key(6, 1));
         assert_eq!(path_key(5, 1), path_key(5, 1));
+    }
+
+    #[test]
+    fn within_targets_index_scope_and_ignore_nested_modifiers() {
+        const SCOPE: UiTarget = UiTarget::Id("Hosted<RolesMsg>");
+        const WITHIN: UiTarget = UiTarget::Within(&SCOPE);
+        const BAD_NESTED: UiTarget = UiTarget::Within(&WITHIN);
+        let plugins = vec![UiPlugin {
+            index: 4,
+            id: "roles",
+            targets: &[WITHIN, BAD_NESTED],
+            text_scopes: &[],
+        }];
+        let t = Table::new(plugins, Arc::default());
+        assert_eq!(t.within_hits, [Hit { slot: 0, target: 0 }]);
+        let mut scratch = Vec::new();
+        assert_eq!(
+            t.within_mask(names(Some("Hosted<RolesMsg>"), None, None), &mut scratch),
+            1
+        );
+        assert_eq!(
+            t.within_mask(names(Some("other"), None, None), &mut scratch),
+            0
+        );
     }
 }

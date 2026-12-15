@@ -29,6 +29,7 @@ static SYMS: TapSyms = TapSyms {
     app_propagate_off: None,
     hitbox_is_hovered: None,
     window_id_stack_off: None,
+    occlude_off: None,
 };
 
 /// `drawn_in(plain)` over a model whose runs are drawn in `runs`.
@@ -238,6 +239,7 @@ fn ancestor_divs_yields_id_names_and_labels_nearest_first() {
         app_propagate_off: None,
         hitbox_is_hovered: None,
         window_id_stack_off: None,
+        occlude_off: None,
     };
     let shared = |s: &str| [0x18u64, s.as_ptr() as u64, s.len() as u64];
     let make_inter = |name: Option<&str>, label: Option<&str>| {

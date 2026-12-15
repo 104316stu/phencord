@@ -45,7 +45,7 @@ pub(super) fn matches(
         UiTarget::IdPrefix(prefix) => id.is_some_and(|i| i.name.starts_with(prefix)),
         UiTarget::Automation(name) => automation == Some(name),
         UiTarget::Label(name) => label == Some(name),
-        UiTarget::ParentOf(_) => false,
+        UiTarget::ParentOf(_) | UiTarget::Within(_) => false,
     }
 }
 
@@ -234,6 +234,10 @@ impl<'a> UiNode<'a> {
 
     /// Inserts `ui` before the child at `index` (at the end when `index >= len`).
     pub fn insert(&mut self, index: usize, ui: &Ui) -> bool {
+        #[cfg(test)]
+        if let Some(ok) = super::node_fixture::try_test_insert(self.div, index, ui) {
+            return ok;
+        }
         let Some(elem) = crate::gpui::build_ui(ui, self.plugin) else {
             return false;
         };

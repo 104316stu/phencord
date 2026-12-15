@@ -148,6 +148,10 @@ unsafe fn before_div_with(
     }
     // SAFETY: `inter` is live for the whole layout of `div`.
     let (id, automation, label) = unsafe { names_of(inter, syms) };
+    if id.is_some_and(|i| i.name.starts_with(crate::gpui::UI_ICON_ID_PREFIX)) {
+        // SAFETY: `inter` is a live `Interactivity` of a decorative `Ui::Icon` `Div` not yet laid out.
+        unsafe { super::listen::strip_icon_interactivity(inter, syms) };
+    }
     // SAFETY: `closure` is the layout closure of `div`; its id path lives as long as the layout.
     let path = unsafe { global_id(closure) };
     if id.is_some_and(|id| id.name == "workspace") {
@@ -165,25 +169,40 @@ unsafe fn before_div_with(
         automation,
         label,
     };
-    let (parent_key, parent_scopes, mut meta, outer, outer_stack, up) = STACK.with_borrow_mut(|s| {
-        let outer = s.iter().rev().find_map(|f| f.path).map(IdPath::len);
-        let outer_stack = s.last().and_then(|f| f.stack_len);
-        // Keys of the `Div`s around, nearest first, for nested `ParentOf`s.
-        let mut up = [None; MAX_PARENT_LEVELS];
-        for (slot, f) in up.iter_mut().zip(s.iter().rev()) {
-            *slot = Some(f.key);
-        }
-        let parent_key = s.last().map(|p| p.key);
-        let parent_scopes = s.last().map(|p| p.meta.scopes);
-        let meta = frames::enter_div(
-            s,
-            id.map(|i| i.name),
-            label,
-            // SAFETY: `div` is a live `Div` not yet laid out (see `before_div`).
-            || unsafe { super::raw::children_len(div) },
-        );
-        (parent_key, parent_scopes, meta, outer, outer_stack, up)
-    });
+    let (parent_key, parent_scopes, parent_within, mut meta, outer_depth, up) =
+        STACK.with_borrow_mut(|s| {
+            let outer = s.iter().rev().find_map(|f| f.path).map(IdPath::len);
+            let outer_stack = s.last().and_then(|f| f.stack_len);
+            // Combine named-ancestor depth and immediate stack depth so wrapper components already
+            // matched on an anonymous `Div` are not matched a second time on a named child `Div`.
+            let outer_depth = match (outer, outer_stack) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+            // Keys of the `Div`s around, nearest first, for nested `ParentOf`s.
+            let mut up = [None; MAX_PARENT_LEVELS];
+            for (slot, f) in up.iter_mut().zip(s.iter().rev()) {
+                *slot = Some(f.key);
+            }
+            let parent_key = s.last().map(|p| p.key);
+            let parent_scopes = s.last().map(|p| p.meta.scopes);
+            let parent_within = s.last().map(|p| p.meta.within);
+            let meta = frames::enter_div(
+                s,
+                id.map(|i| i.name),
+                label,
+                // SAFETY: `div` is a live `Div` not yet laid out (see `before_div`).
+                || unsafe { super::raw::children_len(div) },
+            );
+            (
+                parent_key,
+                parent_scopes,
+                parent_within,
+                meta,
+                outer_depth,
+                up,
+            )
+        });
     let key = element_key(
         id.map(|i| (i.name, i.number)),
         parent_key.map(|k| (k, meta.ordinal)),
@@ -199,14 +218,14 @@ unsafe fn before_div_with(
     let stack_len = path
         .map(IdPath::len)
         .or_else(|| stack_path.map(IdPath::len))
-        .or(outer_stack);
+        .or(outer_depth);
     // The `Div` answers for itself and for the components between it and the `Div` around it,
     // whose ids sit in its path between the two (`embed-article-…`, `RoleDot`, etc.).
     let each_name = |f: &mut dyn FnMut(Names<'_>)| {
         f(names);
-        let (src, range) = match (path, stack_path, outer, outer_stack) {
-            (Some(p), _, o, _) => (Some(p), wrapper_depths(p.len(), o)),
-            (None, Some(sp), _, Some(from)) if from < sp.len() => (Some(sp), from..sp.len()),
+        let (src, range) = match (path, stack_path, outer_depth) {
+            (Some(p), _, o) => (Some(p), wrapper_depths(p.len(), o)),
+            (None, Some(sp), Some(from)) if from < sp.len() => (Some(sp), from..sp.len()),
             _ => (None, 0..0),
         };
         if let Some(p) = src {
@@ -224,7 +243,7 @@ unsafe fn before_div_with(
 
     let mut hits = Vec::new();
     each_name(&mut |n| table.direct.find(n, &mut hits));
-    meta.scopes = LOCAL.with_borrow_mut(|l| {
+    let (scopes, within) = LOCAL.with_borrow_mut(|l| {
         if let Some(learned) = l.learned.get(key) {
             hits.extend_from_slice(learned);
         }
@@ -241,14 +260,47 @@ unsafe fn before_div_with(
             (0..p.len().saturating_sub(1)).filter_map(move |i| unsafe { p.get(i) })
         });
         let inherited = inherited_scopes(&table, parent_scopes, around.map(|a| a.name), &mut scratch);
+        let within = if table.within.is_empty() {
+            0
+        } else {
+            let mut own_within = 0;
+            each_name(&mut |n| own_within |= table.within_mask(n, &mut scratch));
+            let inherited_within = match parent_within {
+                Some(mask) => mask,
+                None => path.or(stack_path).into_iter().flat_map(|p| {
+                    let end = if path.is_some() { p.len().saturating_sub(1) } else { p.len() };
+                    // SAFETY: the path/stack is live for the layout of `div` and `i < len`.
+                    (0..end).filter_map(move |i| unsafe { p.get(i) })
+                }).fold(0, |mask, a| {
+                    mask | table.within_mask(
+                        Names {
+                            id: Some(a.name),
+                            ..Names::default()
+                        },
+                        &mut scratch,
+                    )
+                }),
+            };
+            inherited_within | own_within
+        };
         l.scratch = scratch;
-        inherited | own
+        (inherited | own, within)
     });
+    meta.scopes = scopes;
+    meta.within = within;
+    let mut wm = within;
+    while wm != 0 {
+        let bit = wm.trailing_zeros() as usize;
+        if let Some(&hit) = table.within_hits.get(bit) {
+            hits.push(hit);
+        }
+        wm &= wm - 1;
+    }
 
     if !hits.is_empty() {
         hits.sort_unstable();
         hits.dedup();
-        call_plugins(&table, syms, div, inter, path, &hits);
+        call_plugins(&table, syms, div, inter, path, stack_path, &hits);
     }
     STACK.with_borrow_mut(|s| {
         s.push(Frame {
@@ -352,11 +404,12 @@ fn call_plugins(
     div: *mut u8,
     inter: *mut u8,
     path: Option<IdPath>,
+    stack_path: Option<IdPath>,
     hits: &[Hit],
 ) {
     let (ancestors, outer) = ancestors();
-    // Without its own id, the `Div`'s path names everything around it.
-    let around = path.map(IdPath::without_last).or(outer);
+    // Without its own id, the live window id stack (or outer Div path) names everything around it.
+    let around = path.map(IdPath::without_last).or(stack_path).or(outer);
     for &hit in hits {
         let plugin = table.plugins[hit.slot];
         // SAFETY: `div` and `inter` stay live and unborrowed until the original lays `div` out,
