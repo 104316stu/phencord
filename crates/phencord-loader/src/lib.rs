@@ -21,6 +21,10 @@ pub(crate) mod system_badge;
 mod theme_hook;
 #[forbid(unsafe_code)]
 mod watcher;
+#[cfg(windows)]
+pub(crate) mod win_pipe;
+#[cfg(all(test, windows))]
+pub(crate) mod win_pipe_test;
 
 pub(crate) use bootstrap::apply_all_user_config;
 pub(crate) use plugins::fakenitro;
