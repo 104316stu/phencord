@@ -7,8 +7,7 @@ use phencord_common::PhencordConfig;
 use super::irc_match::{hash_name, name_in, NameIn, DISPLAY_NAME_COMPONENT};
 use super::irc_reply_state::{self, ReplyAtState, MAX_AT_NAMES};
 use super::tests_irc::{
-    body_el_divs, header_divs, irc_colors, match_name, msg_path, DivFrame, GATEWAY_TEST_LOCK,
-    MSG_ROW_PREFIX,
+    body_el_divs, header_divs, irc_colors, match_name, msg_path, DivFrame, MSG_ROW_PREFIX,
 };
 use super::user_colors::irc_color_for_user;
 use crate::plugins::api::{PluginContext, TextContext};
@@ -181,7 +180,9 @@ fn reply_at_stripping_preserves_at_prefixed_display_names_and_enforces_cap() {
 
 #[test]
 fn irc_colors_on_ui_text_remembers_at_names_refreshes_once_and_never_learns_from_replies() {
-    let _gw = GATEWAY_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _gw = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _tap = refresh_tests::setup(Some(true), Some(true));
     refresh_tests::set_main_window(0x1000);
 
