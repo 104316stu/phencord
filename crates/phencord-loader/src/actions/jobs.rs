@@ -145,6 +145,12 @@ pub(super) fn enqueue(job: Job) -> bool {
     enqueue_status(job) == EnqueueStatus::Queued
 }
 
+/// Enqueues a loader-internal cleanup job without a plugin owner tag (used for plugin teardown
+/// restoration such as `restore_status_on_disable`, which runs right before `drop_plugin_jobs`).
+pub(super) fn enqueue_unowned(job: Job) -> bool {
+    enqueue_with_owner(None, job) == EnqueueStatus::Queued
+}
+
 fn record_queue_full_drop(st: &mut QueueState) {
     st.total_dropped += 1;
     let now = Instant::now();
@@ -175,7 +181,8 @@ fn record_queue_full_drop(st: &mut QueueState) {
     }
 }
 
-/// Drops all queued jobs, pending confirm callbacks, and pending view repaints owned by `plugin_id`.
+/// Drops all queued jobs, pending confirm/REST/fetch callbacks, and pending view repaints owned
+/// by `plugin_id`.
 pub(crate) fn drop_plugin_jobs(plugin_id: &'static str) {
     {
         let mut st = QUEUE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -183,6 +190,8 @@ pub(crate) fn drop_plugin_jobs(plugin_id: &'static str) {
         PENDING_COUNT.store(st.jobs.len(), Ordering::Release);
     }
     super::notice::drop_confirm_slots_for_plugin(plugin_id);
+    super::rest::drop_rest_slots_for_plugin(plugin_id);
+    super::files::drop_fetch_slots_for_plugin(plugin_id);
     super::notify::drop_views_for_plugin(plugin_id);
 }
 

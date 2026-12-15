@@ -41,12 +41,14 @@ pub fn ui_plugins() -> (Vec<UiPlugin>, Arc<PhencordConfig>) {
 }
 
 pub fn call_on_ui(index: usize, node: &mut UiNode<'_>, cfg: &PhencordConfig) {
+    let _hook = crate::actions::enter_hook_scope();
     let p = &REGISTRY.plugins[index];
     let ctx = PluginContext::new(p.spec(), cfg);
     crate::actions::with_plugin_scope(p.spec().id, || p.on_ui(node, &ctx));
 }
 
 pub fn call_on_ui_text(index: usize, text: &mut UiText<'_>, cfg: &PhencordConfig) {
+    let _hook = crate::actions::enter_hook_scope();
     let p = &REGISTRY.plugins[index];
     let ctx = PluginContext::new(p.spec(), cfg);
     crate::actions::with_plugin_scope(p.spec().id, || p.on_ui_text(text, &ctx));
@@ -64,6 +66,7 @@ pub fn call_on_ui_action(index: usize, action: UiAction) {
         }
         Arc::clone(&st.last_config)
     };
+    let _hook = crate::actions::enter_hook_scope();
     let p = &REGISTRY.plugins[index];
     let ctx = PluginContext::new(p.spec(), &cfg);
     crate::actions::with_plugin_scope(p.spec().id, || p.on_ui_action(action, &ctx));

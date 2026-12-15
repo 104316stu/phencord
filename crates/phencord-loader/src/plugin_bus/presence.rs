@@ -183,6 +183,7 @@ pub(super) unsafe extern "C" fn detour_presence_update_to_value(
     };
 
     let rewritten = panic::catch_unwind(AssertUnwindSafe(|| {
+        let _hook = crate::actions::enter_hook_scope();
         let mut has_playing_game = false;
         let mut kept_indices: Vec<usize> = Vec::with_capacity(raw.activities_len);
         let mut filtered_any = false;

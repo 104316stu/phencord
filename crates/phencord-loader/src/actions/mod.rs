@@ -1,16 +1,24 @@
 //! Core Discord Phoenix actions layer: UI-thread job queue, App update wrapper, native toasts,
 //! confirm dialogs, Discord clipboard, external URLs, guarded deep-link navigation, visible
-//! composer access, and one-view cached repaints.
+//! composer access, one-view cached repaints, authenticated REST requests, read-guarded `State`
+//! store snapshots, native client ops, and attachment download helpers.
 
 mod abi;
 mod addrs;
 mod app;
 mod clipboard;
 mod composer;
+mod files;
 mod jobs;
 mod nav;
 mod notice;
 mod notify;
+mod ops;
+mod rest;
+mod rest_decode;
+mod store;
+mod store_addrs;
+mod store_read;
 mod workspace;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -20,6 +28,10 @@ mod tests_ffi;
 mod tests_ffi_heap;
 #[cfg(test)]
 mod tests_ffi_workspace;
+#[cfg(test)]
+pub(crate) mod tests_store;
+#[cfg(test)]
+mod tests_store_extra;
 
 use std::ffi::c_void;
 
@@ -32,6 +44,7 @@ pub(crate) use clipboard::copy_text;
 pub(crate) use composer::{
     composer_insert, composer_mention, composer_replace, composer_text, visible_channel,
 };
+pub(crate) use files::{fetch_attachment, save_to_downloads};
 #[cfg(target_os = "windows")]
 pub(crate) use jobs::on_host_window_changed;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(unused_imports))]
@@ -40,6 +53,9 @@ pub(crate) use jobs::{drop_plugin_jobs, with_plugin_scope};
 pub(crate) use nav::{navigate, open_url};
 pub(crate) use notice::{confirm, toast};
 pub(crate) use notify::notify_view;
+pub(crate) use ops::{mark_channel_read, mark_guilds_read, restore_status_on_disable, set_status};
+pub(crate) use rest::rest;
+pub(crate) use store::{enter_hook_scope, read, StoreBackend};
 
 /// Initializes live action addresses from the verified `ScanReport` at loader bootstrap.
 ///
@@ -47,7 +63,10 @@ pub(crate) use notify::notify_view;
 /// `sigs` must come from a `ScanReport` of the current process image mapped at `base_live`.
 pub(crate) unsafe fn init(base_live: usize, sigs: &ActionSigs) {
     // SAFETY: forwarded from bootstrap.
-    unsafe { app::init(base_live, sigs) };
+    unsafe {
+        app::init(base_live, sigs);
+        store::init(base_live, sigs);
+    }
 }
 
 /// Records the live `&App` pointer from `theme_hook::active_theme_detour`.

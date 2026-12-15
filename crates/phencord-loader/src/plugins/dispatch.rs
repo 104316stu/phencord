@@ -18,6 +18,7 @@ pub fn dispatch_outgoing_message(msg: &mut serde_json::Value) -> bool {
         }
         (st.active_outgoing.clone(), Arc::clone(&st.last_config))
     };
+    let _hook = crate::actions::enter_hook_scope();
     let mut modified = false;
     for idx in indices {
         let p = &REGISTRY.plugins[idx];
@@ -40,6 +41,7 @@ pub fn dispatch_edit_message(content: &mut String) -> bool {
         }
         (st.active_edit.clone(), Arc::clone(&st.last_config))
     };
+    let _hook = crate::actions::enter_hook_scope();
     let mut modified = false;
     for idx in indices {
         let p = &REGISTRY.plugins[idx];
@@ -62,6 +64,7 @@ pub fn dispatch_incoming_message(msg: &mut serde_json::Value) -> bool {
         }
         (st.active_incoming.clone(), Arc::clone(&st.last_config))
     };
+    let _hook = crate::actions::enter_hook_scope();
     let mut modified = false;
     for idx in indices {
         let p = &REGISTRY.plugins[idx];
@@ -168,6 +171,7 @@ pub fn dispatch_gateway_event_from(connection: usize, event: &str, data: &serde_
         }
         (st.active_gateway.clone(), Arc::clone(&st.last_config))
     };
+    let _hook = crate::actions::enter_hook_scope();
     api::with_dispatch_user_id(account, || {
         for idx in indices {
             let p = &REGISTRY.plugins[idx];

@@ -30,6 +30,13 @@ pub(super) const WARN_NOTIFY_VIEW: u64 = 1 << 12;
 pub(super) const WARN_OFF_UI_THREAD: u64 = 1 << 13;
 pub(super) const WARN_NO_VISIBLE_PANE: u64 = 1 << 14;
 pub(super) const WARN_AMBIGUOUS_ACCOUNT: u64 = 1 << 15;
+pub(super) const WARN_STORE_READ: u64 = 1 << 16;
+pub(super) const WARN_REST: u64 = 1 << 17;
+pub(super) const WARN_MARK_CHANNEL_READ: u64 = 1 << 18;
+pub(super) const WARN_MARK_GUILDS_READ: u64 = 1 << 19;
+pub(super) const WARN_SET_STATUS: u64 = 1 << 20;
+pub(super) const WARN_FETCH_ATTACHMENT: u64 = 1 << 21;
+pub(super) const WARN_SAVE_TO_DOWNLOADS: u64 = 1 << 22;
 
 /// Validated `ChatPane` and `Workspace` vtable slots derived from the running Discord binary.
 #[derive(Clone, Copy, Debug)]
@@ -230,17 +237,22 @@ impl ResolvedActions {
         })
     }
 
-    /// Whether all action addresses and layouts required by `viewRaw` (`copy_text` + `toast`) resolved.
-    pub(super) fn has_view_raw_actions(&self) -> bool {
+    /// Whether all action addresses required for `actions::toast` resolved.
+    pub(super) fn has_toast_actions(&self) -> bool {
         self.has_update_wrapper()
-            && self.clipboard_new_string.is_some()
-            && self.write_to_clipboard.is_some()
-            && self.task_detach.is_some()
             && self.try_global_accounts.is_some()
             && self.first_account.is_some()
             && self.account_key.is_some()
             && self.toast.is_some()
             && self.alloc.is_some()
+    }
+
+    /// Whether all action addresses and layouts required by `viewRaw` (`copy_text` + `toast`) resolved.
+    pub(super) fn has_view_raw_actions(&self) -> bool {
+        self.has_toast_actions()
+            && self.clipboard_new_string.is_some()
+            && self.write_to_clipboard.is_some()
+            && self.task_detach.is_some()
     }
 
     /// Whether all action addresses and layouts required by `keepCurrentChannel` (`navigate` + `visible_channel`) resolved.
