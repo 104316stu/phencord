@@ -13,6 +13,7 @@
 mod alert_queue;
 mod audio_voice;
 mod client_actions;
+pub(crate) mod composer_hooks;
 mod install;
 mod install_plugin_hooks;
 mod mac_notifications;

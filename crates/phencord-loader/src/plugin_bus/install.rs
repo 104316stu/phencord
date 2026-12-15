@@ -206,6 +206,25 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
                 )
             };
         }
+
+        // Sync per-plugin composer & client-gate detours (strictly lazy: each detour attaches
+        // only when its own plugin is active, even when sibling plugins share a HookCaps bit).
+        if effective_needed.contains(HookCaps::PICKER_SEND)
+            || effective_needed.contains(HookCaps::CLIENT_GATES)
+        {
+            // SAFETY: `ph.composer` was validated and registered via `unsafe init_plugin_hooks`.
+            let composer_attached = unsafe {
+                super::composer_hooks::sync_composer_hooks(
+                    base_live,
+                    &ph.composer,
+                    effective_needed,
+                    &mut bus_outcome,
+                )
+            };
+            if !composer_attached.is_empty() {
+                ATTACHED_CAPS.fetch_or(composer_attached.0, Ordering::AcqRel);
+            }
+        }
     }
 
     let already = HookCaps(ATTACHED_CAPS.load(Ordering::Acquire));

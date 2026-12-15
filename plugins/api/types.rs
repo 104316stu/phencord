@@ -130,6 +130,10 @@ impl HookCaps {
     pub const MESSAGE_ALERT: Self = Self(1 << 23);
     /// Switch Discord's streamer mode from the UI thread (`StreamerModeOnStream`).
     pub const STREAMER_MODE: Self = Self(1 << 24);
+    /// Intercept GIF and sticker picker send futures (`GifPaste`, `StickerPaste`).
+    pub const PICKER_SEND: Self = Self(1 << 25);
+    /// Native client gates for paste masking, super reactions, quick reactions, and hover bar buttons.
+    pub const CLIENT_GATES: Self = Self(1 << 26);
 
     #[inline]
     pub const fn union(self, other: Self) -> Self {
@@ -269,6 +273,8 @@ mod tests {
             HookCaps::UI,
             HookCaps::MESSAGE_ALERT,
             HookCaps::STREAMER_MODE,
+            HookCaps::PICKER_SEND,
+            HookCaps::CLIENT_GATES,
         ];
         let mut seen = 0u32;
         for cap in caps {
@@ -277,6 +283,8 @@ mod tests {
             seen |= cap.0;
         }
         assert_eq!(HookCaps::UI.0, 1 << 22);
-        assert_eq!(seen, (1 << 25) - 1);
+        assert_eq!(HookCaps::PICKER_SEND.0, 1 << 25);
+        assert_eq!(HookCaps::CLIENT_GATES.0, 1 << 26);
+        assert_eq!(seen, (1 << 27) - 1);
     }
 }

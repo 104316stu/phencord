@@ -5,9 +5,9 @@ use phencord_sigscan::image::{Arch, BinaryFormat};
 use phencord_sigscan::locate_gpui::UiTapSigs;
 use phencord_sigscan::locate_plugins::{PollSite, TelemetrySigs};
 use phencord_sigscan::{
-    AccessGateSigs, ActionSigs, ClientActionSigs, CodePatch, FakeNitroSigs, GatewaySigs, GpuiSigs,
-    ManaThemeSigs, OpsActionSigs, PluginHookSigs, PresenceLoopSigs, RestActionSigs, ScanReport,
-    SettingsSigs, StoreActionSigs, StyleOffsets,
+    AccessGateSigs, ActionSigs, ClientActionSigs, CodePatch, ComposerHookSigs, FakeNitroSigs,
+    GatewaySigs, GpuiSigs, ManaThemeSigs, OpsActionSigs, PluginHookSigs, PresenceLoopSigs,
+    RestActionSigs, ScanReport, SettingsSigs, StoreActionSigs, StyleOffsets,
 };
 
 use super::availability::{
@@ -211,6 +211,16 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
                 beaker: Some(poll),
                 metrics: Some(poll),
             },
+            composer: ComposerHookSigs {
+                gif_picker_send: Some(poll),
+                sticker_picker_send: Some(poll),
+                masked_url_paste_rva: Some(0x630),
+                burst_playing_count_rva: Some(0x638),
+                open_emoji_picker_rva: Some(0x63c),
+                toggle_burst_rva: Some(0x640),
+                quick_reactions_take_rva: Some(0x644),
+                hover_bar_shift_rva: Some(0x648),
+            },
             ..PluginHookSigs::default()
         }),
         actions: Ok(sample_action_sigs_full()),
@@ -297,15 +307,25 @@ fn from_report_checks_every_field_and_multi_field_conjunction() {
         ("telemetry science", |r| r.plugin_hooks.as_mut().unwrap().telemetry.science = None, |s| !s.telemetry_science),
         ("telemetry beaker", |r| r.plugin_hooks.as_mut().unwrap().telemetry.beaker = None, |s| !s.telemetry_beaker),
         ("telemetry metrics", |r| r.plugin_hooks.as_mut().unwrap().telemetry.metrics = None, |s| !s.telemetry_metrics),
-        ("actions err", |r| r.actions = Err("missing".into()), |s| !s.actions_view_raw && !s.actions_keep_current_channel && !s.actions_toast && !s.actions_rest && !s.actions_store && !s.actions_set_status),
+        ("actions err", |r| r.actions = Err("missing".into()), |s| !s.actions_view_raw && !s.actions_keep_current_channel && !s.actions_toast && !s.actions_rest && !s.actions_store && !s.actions_set_status && !s.actions_composer_insert && !s.actions_composer_mention && !s.actions_composer_text),
         ("actions toast", |r| r.actions.as_mut().unwrap().toast_rva = None, |s| !s.actions_view_raw && !s.actions_toast && s.actions_keep_current_channel && s.actions_rest),
         ("actions clipboard", |r| r.actions.as_mut().unwrap().write_to_clipboard_rva = None, |s| !s.actions_view_raw && s.actions_toast && s.actions_keep_current_channel),
         ("actions deep_link", |r| r.actions.as_mut().unwrap().deep_link_rva = None, |s| s.actions_view_raw && !s.actions_keep_current_channel),
-        ("actions pane slot", |r| r.actions.as_mut().unwrap().chat_pane_channel_slot = None, |s| s.actions_view_raw && !s.actions_keep_current_channel),
-        ("actions wrapper weak_self", |r| r.actions.as_mut().unwrap().app_weak_self_off = None, |s| !s.actions_view_raw && !s.actions_keep_current_channel && !s.actions_rest && !s.actions_store && !s.actions_set_status),
+        ("actions pane slot", |r| r.actions.as_mut().unwrap().chat_pane_channel_slot = None, |s| s.actions_view_raw && !s.actions_keep_current_channel && !s.actions_composer_insert && !s.actions_composer_text),
+        ("actions get_text slot", |r| r.actions.as_mut().unwrap().chat_pane_get_text_slot = None, |s| !s.actions_composer_text && !s.actions_composer_insert),
+        ("actions mention", |r| r.actions.as_mut().unwrap().composer_mention_rva = None, |s| s.actions_composer_insert && s.actions_composer_text && !s.actions_composer_mention),
+        ("actions wrapper weak_self", |r| r.actions.as_mut().unwrap().app_weak_self_off = None, |s| !s.actions_view_raw && !s.actions_keep_current_channel && !s.actions_rest && !s.actions_store && !s.actions_set_status && !s.actions_composer_insert && !s.actions_composer_mention && !s.actions_composer_text),
         ("actions rest request", |r| r.actions.as_mut().unwrap().rest.request_rva = None, |s| !s.actions_rest && s.actions_store && s.actions_set_status),
         ("actions store read_lock", |r| r.actions.as_mut().unwrap().store.read_lock_rva = None, |s| s.actions_rest && !s.actions_store && s.actions_set_status),
         ("actions ops pick_status", |r| r.actions.as_mut().unwrap().ops.pick_status_rva = None, |s| s.actions_rest && s.actions_store && !s.actions_set_status),
+        ("composer gif_send", |r| r.plugin_hooks.as_mut().unwrap().composer.gif_picker_send = None, |s| !s.gif_picker_send),
+        ("composer sticker_send", |r| r.plugin_hooks.as_mut().unwrap().composer.sticker_picker_send = None, |s| !s.sticker_picker_send),
+        ("composer masked_paste", |r| r.plugin_hooks.as_mut().unwrap().composer.masked_url_paste_rva = None, |s| !s.masked_url_paste),
+        ("composer burst_count", |r| r.plugin_hooks.as_mut().unwrap().composer.burst_playing_count_rva = None, |s| !s.burst_playing_count),
+        ("composer open_picker", |r| r.plugin_hooks.as_mut().unwrap().composer.open_emoji_picker_rva = None, |s| !s.super_react_default),
+        ("composer toggle_burst", |r| r.plugin_hooks.as_mut().unwrap().composer.toggle_burst_rva = None, |s| !s.super_react_default),
+        ("composer quick_react", |r| r.plugin_hooks.as_mut().unwrap().composer.quick_reactions_take_rva = None, |s| !s.quick_reactions_take),
+        ("composer hover_shift", |r| r.plugin_hooks.as_mut().unwrap().composer.hover_bar_shift_rva = None, |s| !s.hover_bar_shift),
     ];
 
     for &(name, mutate, check) in cases {
@@ -370,6 +390,20 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
         ("autoDndWhilePlaying.discordDesktop", |s| s.presence_update = false, "presence update hook"),
         ("autoDndWhilePlaying.discordDesktop", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
         ("serverInfo", |s| { s.actions_store = false; s.gateway_dispatch = false; }, "Discord store action hooks"),
+        ("characterCounter", |s| s.ui_tap_div = false, "UI layout tap hook"),
+        ("characterCounter", |s| s.actions_composer_text = false, "Discord composer text action hooks"),
+        ("gifPaste", |s| s.gif_picker_send = false, "GIF picker send hook"),
+        ("gifPaste", |s| s.actions_composer_insert = false, "Discord composer insert action hooks"),
+        ("stickerPaste", |s| s.sticker_picker_send = false, "sticker picker send hook"),
+        ("stickerPaste", |s| s.actions_composer_insert = false, "Discord composer insert action hooks"),
+        ("stickerPaste", |s| s.outgoing_message = false, "outgoing message hook"),
+        ("quickMention", |s| s.actions_composer_mention = false, "Discord composer mention action hooks"),
+        ("quickMention", |s| s.ui_tap_div = false, "UI layout tap hook"),
+        ("quickMention", |s| s.incoming_message = false, "incoming message hook"),
+        ("noMaskedUrlPaste", |s| s.masked_url_paste = false, "masked URL paste hook"),
+        ("moreQuickReactions", |s| s.quick_reactions_take = false, "quick reactions hook"),
+        ("showAllMessageButtons", |s| s.hover_bar_shift = false, "hover bar visibility hook"),
+        ("superReactionTweaks", |s| { s.burst_playing_count = false; s.super_react_default = false; }, "super reaction hooks"),
     ];
 
     for &(id, drop_hook, expected_phrase) in cases {
@@ -405,6 +439,19 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
     no_presence.presence_update = false;
     assert_eq!(
         support_entry(find_spec("customIdle").unwrap(), TargetPlatform::WINDOWS_X64, Some(&no_presence)).support,
+        PluginSupport::Native
+    );
+
+    // `characterCounter` polls `actions::composer_text` from `on_ui` and does NOT depend on `ui_tap_text`.
+    let mut no_text_tap = full;
+    no_text_tap.ui_tap_text = false;
+    assert_eq!(
+        support_entry(
+            find_spec("characterCounter").unwrap(),
+            TargetPlatform::WINDOWS_X64,
+            Some(&no_text_tap),
+        )
+        .support,
         PluginSupport::Native
     );
 }

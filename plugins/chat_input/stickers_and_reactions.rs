@@ -1,11 +1,42 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 use serde_json::{Value, json};
 
+use crate::plugins::api::actions;
 use crate::plugins::api::{
     HookCaps, NativePlugin, PluginContext, PluginSpec, SelectChoice, SettingDef, SettingKind,
     transform_outside_code,
 };
 
 use super::helpers::is_snowflake;
+
+static STICKER_PASTE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static QUICK_REACTION_COUNT: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// Returns the active quick-reaction count override (`0..=42`), or `None` when disabled.
+pub fn quick_reaction_count_override() -> Option<usize> {
+    let raw = QUICK_REACTION_COUNT.load(Ordering::Acquire);
+    (raw != usize::MAX).then_some(raw.min(42))
+}
+
+/// Returns whether `StickerPaste` is currently active and intercepting sticker picker sends.
+pub fn is_sticker_paste_active() -> bool {
+    STICKER_PASTE_ACTIVE.load(Ordering::Acquire)
+}
+
+/// Validates a sticker snowflake ID and builds the composer marker converted back on send.
+pub fn format_sticker_marker(sticker_id: u64) -> Option<String> {
+    let id_str = sticker_id.to_string();
+    is_snowflake(&id_str).then(|| format!("sticker:{id_str} "))
+}
+
+/// Validates a sticker ID from the picker send future and inserts its marker into the composer.
+pub fn handle_sticker_picker_id(sticker_id: u64) -> bool {
+    let Some(marker) = format_sticker_marker(sticker_id) else {
+        return false;
+    };
+    actions::composer_insert(&marker, true)
+}
 
 const GREET_STICKER_IDS: [&str; 3] = [
     "749054660769218631",
@@ -138,10 +169,10 @@ static MORE_QUICK_REACTIONS_SPEC: PluginSpec = PluginSpec {
     tags: &["Emotes", "Reactions", "Customisation", "Shortcuts"],
     required: false,
     hidden: false,
-    requires_restart: true,
+    requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::DYNAMIC_THEME,
+    capabilities: HookCaps::CLIENT_GATES,
     settings: MORE_QUICK_REACTIONS_SETTINGS,
 };
 
@@ -150,21 +181,16 @@ impl NativePlugin for MoreQuickReactions {
         &MORE_QUICK_REACTIONS_SPEC
     }
 
-    fn dynamic_css(&self, ctx: &PluginContext<'_>) -> Option<String> {
-        let count = ctx.usize("reactionCount").clamp(0, 42);
-        if count == 0 {
-            Some(
-                ":root { --vc-quick-reaction-count: 0; }\n\
-                 [class*=\"popoverReactionHoverBar\"] [class*=\"emoji\"] { display: none; }\n"
-                    .to_owned(),
-            )
-        } else {
-            let max_width = (count.min(12) * 34 + 64).max(200);
-            Some(format!(
-                ":root {{ --vc-quick-reaction-count: {count}; }}\n\
-                 [class*=\"popoverReactionHoverBar\"] {{ flex-wrap: wrap; max-width: {max_width}px; }}\n"
-            ))
-        }
+    fn on_enable(&self, ctx: &PluginContext<'_>) {
+        QUICK_REACTION_COUNT.store(ctx.usize("reactionCount").clamp(0, 42), Ordering::Release);
+    }
+
+    fn on_settings_changed(&self, ctx: &PluginContext<'_>) {
+        QUICK_REACTION_COUNT.store(ctx.usize("reactionCount").clamp(0, 42), Ordering::Release);
+    }
+
+    fn on_disable(&self, _ctx: &PluginContext<'_>) {
+        QUICK_REACTION_COUNT.store(usize::MAX, Ordering::Release);
     }
 }
 
@@ -185,7 +211,7 @@ static STICKER_PASTE_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(HookCaps::OUTGOING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
+    capabilities: HookCaps(HookCaps::PICKER_SEND.0 | HookCaps::OUTGOING_MESSAGE.0),
     settings: &[],
 };
 
@@ -194,12 +220,12 @@ impl NativePlugin for StickerPaste {
         &STICKER_PASTE_SPEC
     }
 
-    fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {
-        Some(
-            ":root { --vc-sticker-paste: 1; }\n\
-             [class*=\"stickerPicker\"] [class*=\"stickerAsset\"]:hover { outline: 1px solid var(--brand-experiment); }\n"
-                .to_owned(),
-        )
+    fn on_enable(&self, _ctx: &PluginContext<'_>) {
+        STICKER_PASTE_ACTIVE.store(true, Ordering::Release);
+    }
+
+    fn on_disable(&self, _ctx: &PluginContext<'_>) {
+        STICKER_PASTE_ACTIVE.store(false, Ordering::Release);
     }
 
     fn on_outgoing_message(&self, msg: &mut Value, _ctx: &PluginContext<'_>) -> bool {
@@ -305,130 +331,5 @@ impl NativePlugin for StickerPaste {
             }
         }
         true
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 22. SuperReactionTweaks
-// ---------------------------------------------------------------------------
-
-pub(super) struct SuperReactionTweaks;
-
-static SUPER_REACTION_TWEAKS_SETTINGS: &[SettingDef] = &[
-    SettingDef {
-        key: "superReactByDefault",
-        label: "Super React By Default",
-        description: "Reaction picker will default to Super Reactions",
-        kind: SettingKind::Bool { default: true },
-        requires_restart: false,
-    },
-    SettingDef {
-        key: "unlimitedSuperReactionPlaying",
-        label: "Unlimited Super Reaction Playing",
-        description: "Remove the limit on Super Reactions playing at once",
-        kind: SettingKind::Bool { default: false },
-        requires_restart: false,
-    },
-    SettingDef {
-        key: "superReactionPlayingLimit",
-        label: "Super Reaction Playing Limit",
-        description: "Max Super Reactions to play at once. 0 to disable playing Super Reactions",
-        kind: SettingKind::Number {
-            default: 20.0,
-            min: 0.0,
-            max: 100.0,
-            step: 1.0,
-            unit: "",
-        },
-        requires_restart: false,
-    },
-];
-
-static SUPER_REACTION_TWEAKS_SPEC: PluginSpec = PluginSpec {
-    id: "superReactionTweaks",
-    name: "SuperReactionTweaks",
-    description: "Customize the limit of Super Reactions playing at once, and super react by default",
-    authors: &["aerosstube"],
-    tags: &["Reactions", "Emotes"],
-    required: false,
-    hidden: false,
-    requires_restart: false,
-    default_enabled: false,
-    dependencies: &[],
-    capabilities: HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
-    settings: SUPER_REACTION_TWEAKS_SETTINGS,
-};
-
-impl NativePlugin for SuperReactionTweaks {
-    fn spec(&self) -> &'static PluginSpec {
-        &SUPER_REACTION_TWEAKS_SPEC
-    }
-
-    fn dynamic_css(&self, ctx: &PluginContext<'_>) -> Option<String> {
-        let super_default = ctx.bool("superReactByDefault");
-        let unlimited = ctx.bool("unlimitedSuperReactionPlaying");
-        let limit = ctx.usize("superReactionPlayingLimit").clamp(0, 100);
-
-        let mut css = format!(
-            ":root {{ --vc-super-react-default: {}; --vc-super-reaction-unlimited: {}; --vc-super-reaction-limit: {}; }}\n",
-            u8::from(super_default),
-            u8::from(unlimited),
-            if unlimited {
-                "unlimited".to_owned()
-            } else {
-                limit.to_string()
-            }
-        );
-
-        if !unlimited && limit == 0 {
-            css.push_str(
-                "[class*=\"burstGlow\"], [class*=\"effectsWrapper\"], [class*=\"reactionBurst\"] { \
-                 animation: none !important; transition: none !important; display: none !important; }\n",
-            );
-        } else if !unlimited {
-            css.push_str(
-                "[class*=\"burstGlow\"], [class*=\"reactionBurst\"] { \
-                 animation-iteration-count: 1; animation-duration: 0.35s; }\n",
-            );
-        }
-
-        if super_default {
-            css.push_str(
-                "[class*=\"burstToggle\"] { border-color: var(--brand-experiment); }\n",
-            );
-        }
-        Some(css)
-    }
-
-    fn on_incoming_message(&self, msg: &mut Value, ctx: &PluginContext<'_>) -> bool {
-        if ctx.bool("unlimitedSuperReactionPlaying") {
-            return false;
-        }
-        let limit = ctx.usize("superReactionPlayingLimit").clamp(0, 100);
-        let Some(reactions) = msg.get_mut("reactions").and_then(|v| v.as_array_mut()) else {
-            return false;
-        };
-
-        let mut playing_bursts = 0usize;
-        let mut modified = false;
-        for reaction in reactions.iter_mut() {
-            let Some(obj) = reaction.as_object_mut() else {
-                continue;
-            };
-            let has_burst_colors = obj
-                .get("burst_colors")
-                .and_then(|v| v.as_array())
-                .is_some_and(|a| !a.is_empty());
-            if !has_burst_colors {
-                continue;
-            }
-            if playing_bursts >= limit {
-                obj.insert("burst_colors".to_owned(), Value::Array(Vec::new()));
-                modified = true;
-            } else {
-                playing_bursts += 1;
-            }
-        }
-        modified
     }
 }
