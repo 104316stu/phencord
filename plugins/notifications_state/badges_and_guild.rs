@@ -5,6 +5,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 
 use serde_json::Value;
 
+use crate::plugins::api::actions::{self, Method};
 use crate::plugins::api::{
     HookCaps, NativePlugin, PluginContext, PluginSpec, SelectChoice, SettingDef, SettingKind,
 };
@@ -70,7 +71,6 @@ impl NativePlugin for MutedServersActivityBadgePlugin {
         )
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // 7. NewGuildSettings
@@ -213,6 +213,16 @@ pub fn new_guild_settings_active() -> bool {
 
 pub(super) struct NewGuildSettingsPlugin;
 
+fn extract_guild_id(v: &Value) -> Option<String> {
+    let raw = v.get("id").and_then(|id| {
+        id.as_str()
+            .map(str::to_owned)
+            .or_else(|| id.as_u64().map(|n| n.to_string()))
+    })?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit())).then(|| trimmed.to_owned())
+}
+
 impl NativePlugin for NewGuildSettingsPlugin {
     fn spec(&self) -> &'static PluginSpec {
         &NEW_GUILD_SETTINGS_SPEC
@@ -223,6 +233,9 @@ impl NativePlugin for NewGuildSettingsPlugin {
     }
 
     fn on_gateway_event(&self, event: &str, data: &Value, ctx: &PluginContext<'_>) {
+        if !NEW_GUILD_SETTINGS_ACTIVE.load(Ordering::Acquire) {
+            return;
+        }
         match event {
             "READY" => {
                 let mut guard = NEW_GUILD_KNOWN_IDS
@@ -230,16 +243,18 @@ impl NativePlugin for NewGuildSettingsPlugin {
                     .unwrap_or_else(PoisonError::into_inner);
                 guard.0 = true;
                 guard.1.clear();
+                // Record every guild READY lists — including `unavailable: true` guilds — so their
+                // deferred `GUILD_CREATE` is never mistaken for a new server join.
                 if let Some(guilds) = data.get("guilds").and_then(Value::as_array) {
                     for g in guilds {
-                        if let Some(id) = g.get("id").and_then(Value::as_str) {
-                            guard.1.insert(id.to_owned());
+                        if let Some(id) = extract_guild_id(g) {
+                            guard.1.insert(id);
                         }
                     }
                 }
             }
             "GUILD_CREATE" => {
-                let Some(id) = data.get("id").and_then(Value::as_str) else {
+                let Some(id) = extract_guild_id(data) else {
                     return;
                 };
                 let is_newly_joined = {
@@ -247,32 +262,41 @@ impl NativePlugin for NewGuildSettingsPlugin {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
                     if !guard.0 {
-                        guard.1.insert(id.to_owned());
+                        guard.1.insert(id.clone());
                         false
                     } else {
-                        guard.1.insert(id.to_owned())
+                        guard.1.insert(id.clone())
                     }
                 };
                 if is_newly_joined {
                     let payload = build_new_guild_settings_payload(ctx);
-                    let name = data
-                        .get("properties")
-                        .and_then(|p| p.get("name"))
-                        .or_else(|| data.get("name"))
-                        .and_then(Value::as_str)
-                        .unwrap_or(id);
-                    log::debug!(
-                        "newGuildSettings: observed joined guild {name} ({id}), computed policy payload={payload}"
-                    );
+                    let path = format!("/users/@me/guilds/{id}/settings");
+                    let gid = id.clone();
+                    log::info!("newGuildSettings: applying settings to newly joined guild {id}");
+                    if !actions::rest(Method::Patch, &path, Some(payload), move |res| match res {
+                        Ok(resp) => log::info!(
+                            "newGuildSettings: PATCH guild {gid} settings -> HTTP {}",
+                            resp.status
+                        ),
+                        Err(err) => {
+                            log::warn!("newGuildSettings: PATCH guild {gid} settings failed: {err:?}")
+                        }
+                    }) {
+                        log::warn!("newGuildSettings: could not queue PATCH for guild {id}");
+                    }
                 }
             }
             "GUILD_DELETE" => {
-                if let Some(id) = data.get("id").and_then(Value::as_str) {
+                // Temporary guild outages (`unavailable: true`) are NOT server leaves.
+                if data.get("unavailable").and_then(Value::as_bool) == Some(true) {
+                    return;
+                }
+                if let Some(id) = extract_guild_id(data) {
                     NEW_GUILD_KNOWN_IDS
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .1
-                        .remove(id);
+                        .remove(&id);
                 }
             }
             _ => {}
@@ -288,7 +312,6 @@ impl NativePlugin for NewGuildSettingsPlugin {
         guard.1.clear();
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // 8. NoDevtoolsWarning
@@ -349,7 +372,6 @@ impl NativePlugin for NoDevtoolsWarningPlugin {
         NO_DEVTOOLS_WARNING_ACTIVE.store(false, Ordering::Release);
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // 10. NoSystemBadge (noSystemBadge.discordDesktop)

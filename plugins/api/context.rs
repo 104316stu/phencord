@@ -116,20 +116,7 @@ impl<'a> PluginContext<'a> {
     /// Path to this plugin's persistent JSON data file (`<phencord_home>/plugin-data/<safe_id>.json`).
     #[cfg_attr(test, allow(dead_code))]
     pub fn store_path(&self) -> Option<PathBuf> {
-        let paths = PhencordPaths::resolve().ok()?;
-        let safe_id: String = self
-            .spec
-            .id
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        Some(paths.root.join("plugin-data").join(format!("{safe_id}.json")))
+        plugin_store_path(self.spec.id)
     }
 
     /// Reads this plugin's persisted JSON store value (returns `Value::Null` if absent).
@@ -167,15 +154,37 @@ impl<'a> PluginContext<'a> {
     /// Coalesces and persists a JSON value asynchronously on a single lazy background writer so
     /// hot Gateway callbacks never perform synchronous disk I/O (no-op in unit tests).
     pub fn save_store_async(&self, val: serde_json::Value) {
-        #[cfg(test)]
-        {
-            let _ = val;
-        }
-        #[cfg(not(test))]
-        {
-            if let Some(path) = self.store_path() {
-                enqueue_async_store_write(path, val);
+        save_plugin_store_async(self.spec.id, val);
+    }
+}
+
+/// Resolves `<phencord_home>/plugin-data/<safe_id>.json` for `plugin_id`.
+#[cfg_attr(test, allow(dead_code))]
+pub fn plugin_store_path(plugin_id: &str) -> Option<PathBuf> {
+    let paths = PhencordPaths::resolve().ok()?;
+    let safe_id: String = plugin_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
             }
+        })
+        .collect();
+    Some(paths.root.join("plugin-data").join(format!("{safe_id}.json")))
+}
+
+/// Coalesces and persists a plugin's JSON store asynchronously without needing a `PhencordConfig`.
+pub fn save_plugin_store_async(plugin_id: &str, val: serde_json::Value) {
+    #[cfg(test)]
+    {
+        let _ = (plugin_id, val);
+    }
+    #[cfg(not(test))]
+    {
+        if let Some(path) = plugin_store_path(plugin_id) {
+            enqueue_async_store_write(path, val);
         }
     }
 }

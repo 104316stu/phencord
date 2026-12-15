@@ -21,6 +21,7 @@ mod permissions_viewer;
 mod presence_status;
 mod roles_and_context;
 mod server_and_diagnostics;
+mod server_info_store;
 mod show_timeout_duration;
 mod spotify;
 mod view_raw;
@@ -33,6 +34,8 @@ mod tests_b;
 mod tests_presence;
 #[cfg(test)]
 mod tests_wave2_p1;
+#[cfg(test)]
+mod tests_actions_store;
 
 use crate::plugins::api::NativePlugin;
 
@@ -75,8 +78,9 @@ pub use permissions_viewer::{
 };
 #[allow(unused_imports)]
 pub use presence_status::{
-    active_custom_idle_policy, auto_dnd_status_override, custom_idle_policy,
-    normalize_online_status, resolve_auto_dnd_transition, AutoDndState, IdlePolicy,
+    active_custom_idle_policy, auto_dnd_on_presence_game, auto_dnd_status_override,
+    custom_idle_policy, normalize_online_status, resolve_auto_dnd_transition, AutoDndState,
+    IdlePolicy,
 };
 #[allow(unused_imports)]
 pub use roles_and_context::{
@@ -88,6 +92,11 @@ pub use server_and_diagnostics::{
     decode_minified_react_error, extract_server_info, format_startup_timings_report,
     live_server_info_snapshot, record_startup_timing, startup_timings_snapshot, ServerInfoSummary,
     StartupTimingMark,
+};
+#[allow(unused_imports)]
+pub use server_info_store::{
+    refresh_server_info_from_store, refresh_server_info_if_stale, select_server_info_guild,
+    server_info_picker_snapshot, summary_from_store_guild, ServerInfoExtra,
 };
 #[allow(unused_imports)]
 pub use show_timeout_duration::{

@@ -306,6 +306,17 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
                 "Spotify activity hidden from outbound presence."
             });
         }
+        Action::SelectServerInfo(guild_id) => {
+            crate::plugins::permissions_rpc_dev::select_server_info_guild(&guild_id);
+        }
+        Action::RefreshServerInfo => {
+            crate::plugins::permissions_rpc_dev::refresh_server_info_from_store();
+        }
+        Action::OpenServerInfoUrl(url) => {
+            if !crate::actions::open_url(&url) && crate::actions::validate_open_url(&url) {
+                open_path_or_url(&url);
+            }
+        }
         Action::TestNotification => {
             phencord_backdrop::toast::show_update_toast(
                 "Phencord Notification Test",

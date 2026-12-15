@@ -143,6 +143,19 @@ pub(super) unsafe fn resolve_active_window_handle(
     unsafe { resolve_active_entry(app_ptr, a).map(|e| e.win_handle_ptr) }
 }
 
+/// Resolves the live `*mut Window` pointer of the active account window (never slot 0).
+///
+/// # Safety
+/// Must be called on Discord's UI thread inside an `App` update wrapper with scanner-verified
+/// `platform_state`, `platform_state_layout`, and `windows_slot_layout`.
+pub(super) unsafe fn resolve_active_window_ptr(
+    app_ptr: usize,
+    a: &ResolvedActions,
+) -> Option<usize> {
+    // SAFETY: forwarded to `resolve_active_entry` under the same UI-thread & update preconditions.
+    unsafe { resolve_active_entry(app_ptr, a).map(|e| e.window_ptr) }
+}
+
 /// Releases the weak reference cloned into a `WeakEntity<Workspace>` out-buffer (`[8..16]`).
 ///
 /// # Safety

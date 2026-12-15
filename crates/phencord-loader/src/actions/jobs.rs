@@ -120,29 +120,52 @@ pub(super) fn enqueue_status(job: Job) -> EnqueueStatus {
 
 /// Enqueues `job` tagged with an explicit owning plugin id (`None` for loader-internal jobs).
 pub(super) fn enqueue_with_owner(owner: Option<&'static str>, run: Job) -> EnqueueStatus {
+    match try_enqueue_with_owner(owner, run) {
+        Ok(()) => EnqueueStatus::Queued,
+        Err((status, dropped)) => {
+            // Drop `run` strictly outside `QUEUE.lock()` so any slot drop guard cannot deadlock.
+            drop(dropped);
+            status
+        }
+    }
+}
+
+/// Attempts to enqueue `run` with the current thread's plugin id, returning `Err(run)` on failure
+/// so the caller can remove registered slots BEFORE dropping `run` (and its slot drop guard).
+pub(super) fn try_enqueue(run: Job) -> Result<(), Job> {
+    try_enqueue_with_owner(current_plugin_id(), run).map_err(|(_, job)| job)
+}
+
+fn try_enqueue_with_owner(owner: Option<&'static str>, run: Job) -> Result<(), (EnqueueStatus, Job)> {
     if !app::platform_actions_enabled() {
         app::warn_once(
             app::WARN_UNSUPPORTED,
             "actions: disabled on this platform; actions are logged no-ops",
         );
-        return EnqueueStatus::Unavailable;
+        return Err((EnqueueStatus::Unavailable, run));
     }
     {
         let mut st = QUEUE.lock().unwrap_or_else(PoisonError::into_inner);
         if st.jobs.len() >= MAX_QUEUE_LEN {
             record_queue_full_drop(&mut st);
-            return EnqueueStatus::QueueFull;
+            return Err((EnqueueStatus::QueueFull, run));
         }
         st.jobs.push_back(QueuedJob { owner, run });
         PENDING_COUNT.store(st.jobs.len(), Ordering::Release);
     }
     schedule_drain();
-    EnqueueStatus::Queued
+    Ok(())
 }
 
 /// Convenience wrapper returning `true` iff `job` was queued.
 pub(super) fn enqueue(job: Job) -> bool {
     enqueue_status(job) == EnqueueStatus::Queued
+}
+
+/// Enqueues a loader-internal cleanup job without a plugin owner tag (used for plugin teardown
+/// restoration such as `restore_status_on_disable`, which runs right before `drop_plugin_jobs`).
+pub(super) fn enqueue_unowned(job: Job) -> bool {
+    enqueue_with_owner(None, job) == EnqueueStatus::Queued
 }
 
 fn record_queue_full_drop(st: &mut QueueState) {
@@ -175,15 +198,30 @@ fn record_queue_full_drop(st: &mut QueueState) {
     }
 }
 
-/// Drops all queued jobs, pending confirm callbacks, and pending view repaints owned by `plugin_id`.
+/// Drops all queued jobs, pending confirm/REST/fetch callbacks, and pending view repaints owned
+/// by `plugin_id`. Dropped job closures are destroyed outside `QUEUE.lock()` after slots are
+/// purged so slot drop guards neither re-enter `QUEUE` nor invoke callbacks for a disabled plugin.
 pub(crate) fn drop_plugin_jobs(plugin_id: &'static str) {
-    {
-        let mut st = QUEUE.lock().unwrap_or_else(PoisonError::into_inner);
-        st.jobs.retain(|j| j.owner != Some(plugin_id));
-        PENDING_COUNT.store(st.jobs.len(), Ordering::Release);
-    }
     super::notice::drop_confirm_slots_for_plugin(plugin_id);
+    super::rest::drop_rest_slots_for_plugin(plugin_id);
+    super::files::drop_fetch_slots_for_plugin(plugin_id);
     super::notify::drop_views_for_plugin(plugin_id);
+    let dropped: Vec<QueuedJob> = {
+        let mut st = QUEUE.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept = VecDeque::with_capacity(st.jobs.len());
+        let mut removed = Vec::new();
+        while let Some(job) = st.jobs.pop_front() {
+            if job.owner == Some(plugin_id) {
+                removed.push(job);
+            } else {
+                kept.push_back(job);
+            }
+        }
+        st.jobs = kept;
+        PENDING_COUNT.store(st.jobs.len(), Ordering::Release);
+        removed
+    };
+    drop(dropped);
 }
 
 /// Ensures at most one immediate UI-thread wakeup is in flight for queued jobs.
@@ -366,7 +404,10 @@ pub(super) fn queue_full_log_count() -> u64 {
 
 #[cfg(test)]
 pub(super) fn reset_for_tests() {
-    *QUEUE.lock().unwrap_or_else(PoisonError::into_inner) = QueueState::default();
+    let old = {
+        let mut st = QUEUE.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *st)
+    };
     PENDING_COUNT.store(0, Ordering::Release);
     SCHEDULED.store(false, Ordering::Release);
     BACKOFF_ARMED.store(false, Ordering::Release);
@@ -376,4 +417,5 @@ pub(super) fn reset_for_tests() {
     STALLED_FRAMES.store(0, Ordering::Release);
     BUSY_REPOSTS.store(0, Ordering::Release);
     CURRENT_PLUGIN_ID.with(|c| c.set(None));
+    drop(old);
 }

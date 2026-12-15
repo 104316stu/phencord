@@ -419,13 +419,16 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
 
     let app_notify_rva = settings.as_ref().ok().and_then(|s| s.app_notify_rva);
     let ui_tap_sigs = gpui.as_ref().ok().and_then(|g| g.ui_tap);
-    let actions = action_anchors.locate(
+    let fn_sigs_ok = fake_nitro.as_ref().ok();
+    let actions = action_anchors.locate_all_actions(
         img,
         &refs,
         app_notify_rva,
         translate_rva,
         ui_tap_sigs.map(|t| t.alloc_rva),
         ui_tap_sigs.map(|t| t.dealloc_rva),
+        fn_sigs_ok.and_then(|f| f.parse_json_value_rva),
+        fn_sigs_ok.and_then(|f| f.trigger_typing_rva),
     );
 
     ScanReport {

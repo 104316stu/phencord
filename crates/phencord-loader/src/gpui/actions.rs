@@ -95,6 +95,9 @@ pub(super) enum Action {
     SpotifyNext,
     ToggleGameActivity,
     ToggleSpotifyActivity,
+    SelectServerInfo(String),
+    RefreshServerInfo,
+    OpenServerInfoUrl(String),
 }
 
 struct ActionTable {

@@ -115,3 +115,8 @@ pub fn composer_mention(channel: u64, user: u64) -> bool {
 pub fn notify_view(view: u64) -> bool {
     crate::actions::notify_view(view)
 }
+
+#[path = "actions_store.rs"]
+mod store;
+#[allow(unused_imports)]
+pub use store::*;

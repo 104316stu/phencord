@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use phencord_sigscan::ActionSigs;
 
-/// Formats the `actions` section of `phencord check`, showing core (`n/25`) and total (`m/41`)
+/// Formats the `actions` section of `phencord check`, showing core (`n/25`) and total (`m/75`)
 /// counts plus an explicit `[OK]` or `[FAIL]` line for every field.
 pub(crate) fn format_actions_report(actions: &Result<ActionSigs, String>) -> String {
     let mut out = String::new();
@@ -13,22 +13,23 @@ pub(crate) fn format_actions_report(actions: &Result<ActionSigs, String>) -> Str
             let core_ok = a.core_resolved_count();
             let total_ok = a.resolved_count();
             let total = ActionSigs::TOTAL_FIELDS;
-            let status = if core_ok == 25 && total_ok == total {
+            let status = if core_ok == ActionSigs::CORE_FIELDS && total_ok == total {
                 "[OK]  "
             } else {
                 "[FAIL]"
             };
             let _ = writeln!(
                 out,
-                "{status} actions      -> ({core_ok}/25 core, {total_ok}/{total} total)"
+                "{status} actions      -> ({core_ok}/{} core, {total_ok}/{total} total)",
+                ActionSigs::CORE_FIELDS
             );
             for (name, val) in a.all_fields() {
                 match val {
                     Some(v) => {
-                        let _ = writeln!(out, "       [OK]   {name:<30} = {v:#x}");
+                        let _ = writeln!(out, "       [OK]   {name:<34} = {v:#x}");
                     }
                     None => {
-                        let _ = writeln!(out, "       [FAIL] {name:<30} = NONE");
+                        let _ = writeln!(out, "       [FAIL] {name:<34} = NONE");
                     }
                 }
             }
@@ -50,17 +51,23 @@ mod tests {
 
     #[test]
     fn formats_every_action_field_with_ok_or_fail_and_counts() {
-        let sigs = ActionSigs {
+        let mut sigs = ActionSigs {
             app_borrow_mut_rva: Some(0x1234),
             entity_map_off: Some(0x28),
             ..ActionSigs::default()
         };
+        sigs.rest.request_rva = Some(0x5678);
+        sigs.store.read_lock_rva = Some(0x9abc);
+        sigs.ops.pick_status_rva = Some(0xdef0);
         let text = format_actions_report(&Ok(sigs));
-        assert!(text.starts_with("[FAIL] actions      -> (1/25 core, 2/41 total)\n"));
-        assert!(text.contains("[OK]   app_borrow_mut_rva             = 0x1234\n"));
-        assert!(text.contains("[OK]   entity_map_off                 = 0x28\n"));
-        assert!(text.contains("[FAIL] toast_rva                      = NONE\n"));
-        // 1 summary line + 41 field lines.
+        assert!(text.starts_with("[FAIL] actions      -> (1/25 core, 5/75 total)\n"));
+        assert!(text.contains("[OK]   app_borrow_mut_rva                 = 0x1234\n"));
+        assert!(text.contains("[OK]   entity_map_off                     = 0x28\n"));
+        assert!(text.contains("[OK]   rest.request_rva                   = 0x5678\n"));
+        assert!(text.contains("[OK]   store.read_lock_rva                = 0x9abc\n"));
+        assert!(text.contains("[OK]   ops.pick_status_rva                = 0xdef0\n"));
+        assert!(text.contains("[FAIL] toast_rva                          = NONE\n"));
+        // 1 summary line + 75 field lines.
         assert_eq!(text.lines().count(), 1 + ActionSigs::TOTAL_FIELDS);
     }
 

@@ -301,3 +301,178 @@ pub(super) unsafe fn call_sret_2(f: usize, out: *mut u8, a0: usize, a1: usize) {
         );
     }
 }
+
+/// Calls a 0-arg indirect-return (`sret`) function (`rcx`/`rdi` = out on x64, `x8` = out on arm64).
+///
+/// # Safety
+/// - `f` must be a valid executable function pointer writing an indirect return value to `out`.
+/// - `out` must point to a writable, properly aligned buffer large enough for the callee's return type.
+pub(super) unsafe fn call_sret_0(f: usize, out: *mut u8) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: On x86_64 (Win64 & SysV), the hidden `sret` pointer is the first integer arg.
+    unsafe {
+        let func: unsafe extern "C" fn(*mut u8) = std::mem::transmute(f);
+        func(out);
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: On AAPCS64, the hidden `sret` pointer is passed in `x8`.
+    unsafe {
+        std::arch::asm!(
+            "blr {f}",
+            f = in(reg) f,
+            inout("x8") out => _,
+            clobber_abi("C"),
+        );
+    }
+}
+
+/// Calls an indirect-return (`sret`) function taking `(out, a0, a1, a2, a3)`.
+///
+/// # Safety
+/// - `f` must be a valid executable function pointer matching `(out, a0, a1, a2, a3)`.
+/// - `out` must point to a writable, aligned buffer (e.g. [`OutBuf`]) large enough for the return type.
+/// - `a0..=a3` must satisfy all preconditions of `f`.
+pub(super) unsafe fn call_sret_4(
+    f: usize,
+    out: *mut u8,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: On x86_64, `sret` is arg 0 and `a0..=a3` occupy integer/stack slots 1..=4.
+    unsafe {
+        let func: unsafe extern "C" fn(*mut u8, usize, usize, usize, usize) =
+            std::mem::transmute(f);
+        func(out, a0, a1, a2, a3);
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: On AAPCS64, `sret` is passed in `x8` and `a0..=a3` in `x0..=x3`.
+    unsafe {
+        std::arch::asm!(
+            "blr {f}",
+            f = in(reg) f,
+            inout("x8") out => _,
+            inout("x0") a0 => _,
+            inout("x1") a1 => _,
+            inout("x2") a2 => _,
+            inout("x3") a3 => _,
+            clobber_abi("C"),
+        );
+    }
+}
+
+/// Calls an indirect-return (`sret`) function taking `(out, a0, a1, a2, a3, a4)`.
+///
+/// # Safety
+/// - `f` must be a valid executable function pointer matching `(out, a0, a1, a2, a3, a4)`.
+/// - `out` must point to a writable, aligned buffer (e.g. [`OutBuf`]) large enough for the return type.
+/// - `a0..=a4` must satisfy all preconditions of `f`.
+pub(super) unsafe fn call_sret_5(
+    f: usize,
+    out: *mut u8,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+    a4: usize,
+) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: On x86_64, `sret` is arg 0 and `a0..=a4` occupy integer/stack slots 1..=5.
+    unsafe {
+        let func: unsafe extern "C" fn(*mut u8, usize, usize, usize, usize, usize) =
+            std::mem::transmute(f);
+        func(out, a0, a1, a2, a3, a4);
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: On AAPCS64, `sret` is passed in `x8` and `a0..=a4` in `x0..=x4`.
+    unsafe {
+        std::arch::asm!(
+            "blr {f}",
+            f = in(reg) f,
+            inout("x8") out => _,
+            inout("x0") a0 => _,
+            inout("x1") a1 => _,
+            inout("x2") a2 => _,
+            inout("x3") a3 => _,
+            inout("x4") a4 => _,
+            clobber_abi("C"),
+        );
+    }
+}
+
+/// Calls a 6-arg Rust-ABI function returning two 64-bit words in `rax:rdx` (x64) / `x0:x1` (arm64).
+///
+/// # Safety
+/// - `f` must be a valid executable non-unwinding function pointer matching
+///   `fn(usize, usize, usize, usize, usize, usize) -> (usize, usize)`.
+/// - `a0..=a5` must satisfy all preconditions of `f`.
+pub(super) unsafe fn call_ret2_6(
+    f: usize,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+    a4: usize,
+    a5: usize,
+) -> (usize, usize) {
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    // SAFETY: Win64 passes `a0..=a3` in `rcx,rdx,r8,r9` and `a4,a5` at `[rsp+0x20]/[rsp+0x28]`
+    // above 32-byte shadow space (`sub rsp, 0x30` preserves 16-byte stack alignment); returns `rax:rdx`.
+    unsafe {
+        let (r0, r1): (usize, usize);
+        std::arch::asm!(
+            "sub rsp, 0x30",
+            "mov [rsp + 0x20], {a4}",
+            "mov [rsp + 0x28], {a5}",
+            "call {f}",
+            "add rsp, 0x30",
+            f = in(reg) f,
+            a4 = in(reg) a4,
+            a5 = in(reg) a5,
+            inout("rcx") a0 => _,
+            inout("rdx") a1 => r1,
+            inout("r8") a2 => _,
+            inout("r9") a3 => _,
+            lateout("rax") r0,
+            clobber_abi("win64"),
+        );
+        (r0, r1)
+    }
+    #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
+    // SAFETY: SysV x64 passes `a0..=a5` in `rdi,rsi,rdx,rcx,r8,r9` and returns `rax:rdx`.
+    unsafe {
+        let (r0, r1): (usize, usize);
+        std::arch::asm!(
+            "call {f}",
+            f = in(reg) f,
+            inout("rdi") a0 => _,
+            inout("rsi") a1 => _,
+            inout("rdx") a2 => r1,
+            inout("rcx") a3 => _,
+            inout("r8") a4 => _,
+            inout("r9") a5 => _,
+            lateout("rax") r0,
+            clobber_abi("sysv64"),
+        );
+        (r0, r1)
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: AAPCS64 passes `a0..=a5` in `x0..=x5` and returns two 64-bit words in `x0:x1`.
+    unsafe {
+        let (r0, r1): (usize, usize);
+        std::arch::asm!(
+            "blr {f}",
+            f = in(reg) f,
+            inout("x0") a0 => r0,
+            inout("x1") a1 => r1,
+            inout("x2") a2 => _,
+            inout("x3") a3 => _,
+            inout("x4") a4 => _,
+            inout("x5") a5 => _,
+            clobber_abi("C"),
+        );
+        (r0, r1)
+    }
+}

@@ -258,7 +258,6 @@ fn partial_availability_keeps_plugins_native_and_describes_missing_parts() {
     for (id, needle) in [
         ("loadingQuotes", "loading-quote branch patch"),
         ("gameActivityToggle", "presence changes apply on Discord's next presence update"),
-        ("autoDndWhilePlaying.discordDesktop", "presence changes apply on Discord's next presence update"),
         ("ircColors", "DM-only"),
         ("noReplyMention", "allowlists"),
     ] {
@@ -268,6 +267,16 @@ fn partial_availability_keeps_plugins_native_and_describes_missing_parts() {
         let note = e.partial.unwrap();
         assert!(note.body.contains(needle), "{id}: {}", note.body);
     }
+    let mut no_force_publish = full;
+    no_force_publish.presence_force_publish = false;
+    let ad_spec = find_spec("autoDndWhilePlaying.discordDesktop").unwrap();
+    let ad_entry = support_entry(ad_spec, TargetPlatform::WINDOWS_X64, Some(&no_force_publish));
+    assert_eq!(ad_entry.support, PluginSupport::Native);
+    assert!(ad_entry
+        .partial
+        .unwrap()
+        .body
+        .contains("presence changes apply on Discord's next presence update"));
     let mut no_pres = full;
     no_pres.presence_update = false;
     let mrp = find_spec("musicRichPresence").unwrap();
@@ -302,7 +311,13 @@ fn static_marks_stay_primary_even_for_plugins_with_missing_scan_backed_hooks() {
 fn discord_actions_pilots_gate_by_os_arch_and_scan() {
     let full = ScanAvailability::all_present();
 
-    for id in ["viewRaw", "keepCurrentChannel"] {
+    for id in [
+        "viewRaw",
+        "keepCurrentChannel",
+        "newGuildSettings",
+        "betterSessions",
+        "autoDndWhilePlaying.discordDesktop",
+    ] {
         let spec = find_spec(id).unwrap();
 
         // Windows x64 with full scan -> Native.
@@ -352,6 +367,9 @@ fn discord_actions_pilots_gate_by_os_arch_and_scan() {
         let mut mac_missing = full;
         mac_missing.actions_view_raw = false;
         mac_missing.actions_keep_current_channel = false;
+        mac_missing.actions_rest = false;
+        mac_missing.actions_toast = false;
+        mac_missing.actions_set_status = false;
         let mac_scan_fail = support_entry(spec, TargetPlatform::MACOS_ARM64, Some(&mac_missing));
         assert!(
             matches!(
@@ -374,5 +392,58 @@ fn discord_actions_pilots_gate_by_os_arch_and_scan() {
             mac_x64.support
         );
         assert_eq!(mac_x64.support.card_badge(), Some("Not available on Intel Mac"));
+    }
+}
+
+#[test]
+fn server_info_degrades_cleanly_between_live_store_and_gateway_across_platforms() {
+    let full = ScanAvailability::all_present();
+    let spec = find_spec("serverInfo").unwrap();
+
+    // Windows x64 and macOS arm64 (with actions enabled) -> Native, no partial notice;
+    // missing store or missing Gateway degrades cleanly with a truthful partial notice.
+    for full_plat in [TargetPlatform::WINDOWS_X64, TargetPlatform::MACOS_ARM64] {
+        let plat_full = support_entry(spec, full_plat, Some(&full));
+        assert_eq!(plat_full.support, PluginSupport::Native, "serverInfo on {full_plat:?}");
+        assert!(plat_full.partial.is_none());
+
+        let mut no_store = full;
+        no_store.actions_store = false;
+        let plat_no_store = support_entry(spec, full_plat, Some(&no_store));
+        assert_eq!(plat_no_store.support, PluginSupport::Native);
+        assert!(plat_no_store.partial.unwrap().body.contains("Gateway events only"));
+
+        let mut no_gw = full;
+        no_gw.gateway_dispatch = false;
+        let plat_no_gw = support_entry(spec, full_plat, Some(&no_gw));
+        assert_eq!(plat_no_gw.support, PluginSupport::Native);
+        assert!(plat_no_gw.partial.unwrap().body.contains("live store only"));
+    }
+
+    let mut no_gw = full;
+    no_gw.gateway_dispatch = false;
+    // Linux, Windows arm64, and Intel Mac stay Native via Gateway with a truthful
+    // platform partial note, and become Scan-unavailable if Gateway is also missing.
+    let degraded_targets = [
+        (TargetPlatform::LINUX_X64, "Linux"),
+        (TargetPlatform::WINDOWS_ARM64, "Windows arm64"),
+        (TargetPlatform::MACOS_X64, "Intel Mac"),
+    ];
+    for (plat, expected_label) in degraded_targets {
+        let entry = support_entry(spec, plat, Some(&full));
+        assert_eq!(entry.support, PluginSupport::Native, "serverInfo on {plat:?}");
+        let note = entry.partial.expect("degraded platform note");
+        assert!(note.title.contains(expected_label), "{plat:?}: {}", note.title);
+        assert!(note.body.contains("Gateway events only"), "{plat:?}: {}", note.body);
+
+        let broken = support_entry(spec, plat, Some(&no_gw));
+        assert!(
+            matches!(
+                broken.support,
+                PluginSupport::UnavailableOnPlatform { kind: UnavailabilityKind::Scan, .. }
+            ),
+            "serverInfo without Gateway on {plat:?} must be Scan-unavailable, got {:?}",
+            broken.support
+        );
     }
 }
