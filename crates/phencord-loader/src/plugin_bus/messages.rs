@@ -8,14 +8,19 @@ use std::sync::atomic::Ordering;
 
 use crate::plugins::api::HookCaps;
 
+use super::message_gates::ORIG_FORUM_POST_TO_VALUE;
 use super::{
     ACTIVE_EDIT, ACTIVE_INCOMING, ACTIVE_OUTGOING, ACTIVE_TYPING, ORIG_CREATE_MSG_TO_VALUE,
     ORIG_EDIT_MSG_POLL, ORIG_FROM_STR_MESSAGE, ORIG_JSON_STR_TO_VALUE, ORIG_PARSE_JSON_VALUE,
     ORIG_SCHED_MSG_TO_VALUE, ORIG_TRIGGER_TYPING,
 };
 
+const OUTGOING_MODE_NONE: u8 = 0;
+const OUTGOING_MODE_MESSAGE: u8 = 1;
+const OUTGOING_MODE_FORUM_POST: u8 = 2;
+
 thread_local! {
-    static IN_MESSAGE_JSON: Cell<bool> = const { Cell::new(false) };
+    static OUTGOING_JSON_MODE: Cell<u8> = const { Cell::new(OUTGOING_MODE_NONE) };
     static IN_EDIT_POLL: Cell<bool> = const { Cell::new(false) };
     /// Rewritten JSON of the last capturing `from_str_message` call on this thread (see `parse_rewritten_message`).
     static CAPTURE_SOURCE: Cell<Option<Vec<u8>>> = const { Cell::new(None) };
@@ -83,6 +88,24 @@ impl Drop for ThreadFlagGuard {
     }
 }
 
+struct ThreadModeGuard {
+    cell: &'static std::thread::LocalKey<Cell<u8>>,
+    prev: u8,
+}
+
+impl ThreadModeGuard {
+    fn enter(cell: &'static std::thread::LocalKey<Cell<u8>>, mode: u8) -> Self {
+        let prev = cell.with(|c| c.replace(mode));
+        Self { cell, prev }
+    }
+}
+
+impl Drop for ThreadModeGuard {
+    fn drop(&mut self) {
+        self.cell.with(|c| c.set(self.prev));
+    }
+}
+
 pub(super) unsafe extern "C" fn detour_create_message_to_value(
     sret: *mut c_void,
     req: *const c_void,
@@ -95,7 +118,7 @@ pub(super) unsafe extern "C" fn detour_create_message_to_value(
     let orig: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void =
         unsafe { std::mem::transmute(tramp) };
     let _guard = if ACTIVE_OUTGOING.load(Ordering::Relaxed) {
-        Some(ThreadFlagGuard::enter(&IN_MESSAGE_JSON))
+        Some(ThreadModeGuard::enter(&OUTGOING_JSON_MODE, OUTGOING_MODE_MESSAGE))
     } else {
         None
     };
@@ -116,7 +139,31 @@ pub(super) unsafe extern "C" fn detour_sched_message_to_value(
     let orig: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void =
         unsafe { std::mem::transmute(tramp) };
     let _guard = if ACTIVE_OUTGOING.load(Ordering::Relaxed) {
-        Some(ThreadFlagGuard::enter(&IN_MESSAGE_JSON))
+        Some(ThreadModeGuard::enter(&OUTGOING_JSON_MODE, OUTGOING_MODE_MESSAGE))
+    } else {
+        None
+    };
+    // SAFETY: Forwarding original host arguments to the trampoline.
+    unsafe { orig(sret, req) };
+    sret
+}
+
+pub(super) unsafe extern "C" fn detour_forum_post_to_value(
+    sret: *mut c_void,
+    req: *const c_void,
+) -> *mut c_void {
+    let tramp = ORIG_FORUM_POST_TO_VALUE.load(Ordering::Acquire);
+    if tramp == 0 {
+        return sret;
+    }
+    // SAFETY: `ORIG_FORUM_POST_TO_VALUE` was published by `attach_sret_into` for `forum_post_to_value`.
+    let orig: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void =
+        unsafe { std::mem::transmute(tramp) };
+    let _guard = if ACTIVE_OUTGOING.load(Ordering::Relaxed) {
+        Some(ThreadModeGuard::enter(
+            &OUTGOING_JSON_MODE,
+            OUTGOING_MODE_FORUM_POST,
+        ))
     } else {
         None
     };
@@ -138,7 +185,8 @@ pub(super) unsafe extern "C" fn detour_parse_json_value(
     let orig: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> *mut c_void =
         unsafe { std::mem::transmute(tramp) };
 
-    if !IN_MESSAGE_JSON.with(Cell::get) || ptr.is_null() || len == 0 {
+    let mode = OUTGOING_JSON_MODE.with(Cell::get);
+    if mode == OUTGOING_MODE_NONE || ptr.is_null() || len == 0 {
         // SAFETY: Forwarding original host arguments to the trampoline.
         unsafe { orig(sret, ptr, len) };
         return sret;
@@ -147,7 +195,10 @@ pub(super) unsafe extern "C" fn detour_parse_json_value(
     let rewritten = panic::catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: `ptr`/`len` is a valid non-null JSON slice borrowed from Discord.
         let raw = unsafe { std::slice::from_raw_parts(ptr, len) };
-        dispatch_outgoing_json(raw)
+        match mode {
+            OUTGOING_MODE_FORUM_POST => dispatch_forum_post_json(raw),
+            _ => dispatch_outgoing_json(raw),
+        }
     }))
     .ok()
     .flatten();
@@ -310,6 +361,20 @@ pub fn dispatch_outgoing_json(raw: &[u8]) -> Option<Vec<u8>> {
         }
     }
     current
+}
+
+/// Runs outgoing message plugins on the nested `"message"` object inside a forum post payload.
+pub fn dispatch_forum_post_json(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut outer: serde_json::Value = serde_json::from_slice(raw).ok()?;
+    let inner_val = outer.get("message")?;
+    if !inner_val.is_object() {
+        return None;
+    }
+    let inner_bytes = serde_json::to_vec(inner_val).ok()?;
+    let rewritten_bytes = dispatch_outgoing_json(&inner_bytes)?;
+    let rewritten_inner: serde_json::Value = serde_json::from_slice(&rewritten_bytes).ok()?;
+    outer.as_object_mut()?.insert("message".to_owned(), rewritten_inner);
+    serde_json::to_vec(&outer).ok()
 }
 
 /// Runs `FakeNitro` + all enabled native edit-message plugins on edited message text.

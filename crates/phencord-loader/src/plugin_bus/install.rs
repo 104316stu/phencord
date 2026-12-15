@@ -229,7 +229,9 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
 
     let already = HookCaps(ATTACHED_CAPS.load(Ordering::Acquire));
     let missing = HookCaps(hooks_for(effective_needed, incoming_plugins).0 & !already.0);
-    if !missing.is_empty() {
+    let want_upload_slot = crate::plugins::chat_input::is_anonymise_file_names_active();
+    let want_forum_post = effective_needed.contains(HookCaps::OUTGOING_MESSAGE);
+    if !missing.is_empty() || want_upload_slot || want_forum_post {
         let targets = {
             let guard = TARGETS.lock().unwrap_or_else(PoisonError::into_inner);
             guard.as_ref().map(|t| (t.base_live, t.sigs.clone()))
@@ -237,19 +239,34 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
 
         let mut newly_attached = HookCaps::NONE;
 
-        if let Some((base_live, sigs)) = targets {
-            // SAFETY: `targets` were registered via `unsafe init` with validated Discord Phoenix RVAs.
-            let (attached, outcome) =
-                unsafe { attach_message_and_typing_hooks(base_live, &sigs, missing) };
-            newly_attached = newly_attached.union(attached);
-            bus_outcome.merge(outcome);
+        if !missing.is_empty() {
+            if let Some((base_live, sigs)) = targets {
+                // SAFETY: `targets` were registered via `unsafe init` with validated Discord Phoenix RVAs.
+                let (attached, outcome) =
+                    unsafe { attach_message_and_typing_hooks(base_live, &sigs, missing) };
+                newly_attached = newly_attached.union(attached);
+                bus_outcome.merge(outcome);
+            }
         }
 
         if let Some((base_live, ph)) = ph_targets {
+            if !missing.is_empty() {
+                // SAFETY: `ph_targets` were registered via `unsafe init_plugin_hooks` with validated RVAs.
+                let (attached, outcome) = unsafe { attach_plugin_hooks(base_live, &ph, missing) };
+                newly_attached = newly_attached.union(attached);
+                bus_outcome.merge(outcome);
+            }
             // SAFETY: `ph_targets` were registered via `unsafe init_plugin_hooks` with validated RVAs.
-            let (attached, outcome) = unsafe { attach_plugin_hooks(base_live, &ph, missing) };
-            newly_attached = newly_attached.union(attached);
-            bus_outcome.merge(outcome);
+            let mg_attached = unsafe {
+                super::message_gates::sync_message_gate_hooks(
+                    base_live,
+                    &ph,
+                    missing,
+                    want_upload_slot,
+                    &mut bus_outcome,
+                )
+            };
+            newly_attached = newly_attached.union(mg_attached);
         }
 
         if !newly_attached.is_empty() {

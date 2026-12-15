@@ -59,7 +59,9 @@ pub(crate) use notify::notify_view;
 pub(crate) use ops::{mark_channel_read, mark_guilds_read, restore_status_on_disable, set_status};
 pub(crate) use rest::rest;
 pub(crate) use store::{enter_hook_scope, read, StoreBackend};
-pub(crate) use store_addrs::{has_rest_sigs, has_set_status_sigs, has_store_sigs};
+pub(crate) use store_addrs::{
+    has_fetch_attachment_sigs, has_rest_sigs, has_set_status_sigs, has_store_sigs,
+};
 
 #[cfg(test)]
 pub(crate) fn clear_store_addrs_for_tests() {

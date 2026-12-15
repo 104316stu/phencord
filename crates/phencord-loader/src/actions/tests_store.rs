@@ -125,6 +125,10 @@ impl StoreActionsTestGuard {
     pub(crate) fn deliver_rest(&self, slot_id: u64, res: Result<RestResponse, RestError>) {
         rest::deliver_rest_for_tests(slot_id, res);
     }
+
+    pub(crate) fn deliver_fetch(&self, slot_id: u64, res: Result<(String, Vec<u8>), ()>) {
+        files::deliver_fetch_for_tests(slot_id, res);
+    }
 }
 
 impl Drop for StoreActionsTestGuard {

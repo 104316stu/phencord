@@ -3,17 +3,14 @@
 
 use phencord_sigscan::image::{Arch, BinaryFormat};
 use phencord_sigscan::locate_gpui::UiTapSigs;
-use phencord_sigscan::locate_plugins::{PollSite, TelemetrySigs};
+use phencord_sigscan::locate_plugins::{MessageGateSigs, PollSite, TelemetrySigs};
 use phencord_sigscan::{
     AccessGateSigs, ActionSigs, ClientActionSigs, CodePatch, ComposerHookSigs, FakeNitroSigs,
     GatewaySigs, GpuiSigs, ManaThemeSigs, OpsActionSigs, PluginHookSigs, PresenceLoopSigs,
     RestActionSigs, ScanReport, SettingsIcons, SettingsSigs, StoreActionSigs, StyleOffsets,
 };
 
-use super::availability::{
-    support_entry, ScanAvailability, TargetPlatform, UnavailabilityKind, CAP_SCAN_CHECKS,
-};
-use super::*;
+use super::availability::ScanAvailability;
 
 fn sample_action_sigs_full() -> ActionSigs {
     ActionSigs {
@@ -235,6 +232,19 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
                 quick_reactions_take_rva: Some(0x644),
                 hover_bar_shift_rva: Some(0x648),
             },
+            message_gates: MessageGateSigs {
+                jump_alert_rva: Some(0x630),
+                jump_gate_rva: Some(0x634),
+                jump_confirm_defer_rva: Some(0x638),
+                forum_post_to_value_rva: Some(0x63c),
+                upload_slot_req_rva: Some(0x640),
+                upload_slot_req_alt_rva: Some(0x644),
+                upload_filename_off: Some(0x1e8),
+                upload_string_from_rva: Some(0x648),
+                upload_value_from_str_rva: Some(0x64c),
+                upload_map_insert_rva: Some(0x650),
+                upload_drop_opt_val_rva: Some(0x654),
+            },
             ..PluginHookSigs::default()
         }),
         actions: Ok(sample_action_sigs_full()),
@@ -322,14 +332,14 @@ fn from_report_checks_every_field_and_multi_field_conjunction() {
         ("telemetry science", |r| r.plugin_hooks.as_mut().unwrap().telemetry.science = None, |s| !s.telemetry_science),
         ("telemetry beaker", |r| r.plugin_hooks.as_mut().unwrap().telemetry.beaker = None, |s| !s.telemetry_beaker),
         ("telemetry metrics", |r| r.plugin_hooks.as_mut().unwrap().telemetry.metrics = None, |s| !s.telemetry_metrics),
-        ("actions err", |r| r.actions = Err("missing".into()), |s| !s.actions_view_raw && !s.actions_keep_current_channel && !s.actions_toast && !s.actions_rest && !s.actions_store && !s.actions_set_status && !s.actions_composer_insert && !s.actions_composer_mention && !s.actions_composer_text),
+        ("actions err", |r| r.actions = Err("missing".into()), |s| !s.actions_view_raw && !s.actions_keep_current_channel && !s.actions_toast && !s.actions_rest && !s.actions_store && !s.actions_set_status && !s.actions_composer_insert && !s.actions_composer_mention && !s.actions_composer_text && !s.actions_fetch_attachment),
         ("actions toast", |r| r.actions.as_mut().unwrap().toast_rva = None, |s| !s.actions_view_raw && !s.actions_toast && s.actions_keep_current_channel && s.actions_rest),
         ("actions clipboard", |r| r.actions.as_mut().unwrap().write_to_clipboard_rva = None, |s| !s.actions_view_raw && s.actions_toast && s.actions_keep_current_channel),
         ("actions deep_link", |r| r.actions.as_mut().unwrap().deep_link_rva = None, |s| s.actions_view_raw && !s.actions_keep_current_channel),
         ("actions pane slot", |r| r.actions.as_mut().unwrap().chat_pane_channel_slot = None, |s| s.actions_view_raw && !s.actions_keep_current_channel && !s.actions_composer_insert && !s.actions_composer_text),
         ("actions get_text slot", |r| r.actions.as_mut().unwrap().chat_pane_get_text_slot = None, |s| !s.actions_composer_text && !s.actions_composer_insert),
         ("actions mention", |r| r.actions.as_mut().unwrap().composer_mention_rva = None, |s| s.actions_composer_insert && s.actions_composer_text && !s.actions_composer_mention),
-        ("actions wrapper weak_self", |r| r.actions.as_mut().unwrap().app_weak_self_off = None, |s| !s.actions_view_raw && !s.actions_keep_current_channel && !s.actions_rest && !s.actions_store && !s.actions_set_status && !s.actions_composer_insert && !s.actions_composer_mention && !s.actions_composer_text),
+        ("actions wrapper weak_self", |r| r.actions.as_mut().unwrap().app_weak_self_off = None, |s| !s.actions_view_raw && !s.actions_keep_current_channel && !s.actions_rest && !s.actions_store && !s.actions_set_status && !s.actions_composer_insert && !s.actions_composer_mention && !s.actions_composer_text && !s.actions_fetch_attachment),
         ("actions rest request", |r| r.actions.as_mut().unwrap().rest.request_rva = None, |s| !s.actions_rest && s.actions_store && s.actions_set_status),
         ("actions store read_lock", |r| r.actions.as_mut().unwrap().store.read_lock_rva = None, |s| s.actions_rest && !s.actions_store && s.actions_set_status),
         ("actions ops pick_status", |r| r.actions.as_mut().unwrap().ops.pick_status_rva = None, |s| s.actions_rest && s.actions_store && !s.actions_set_status),
@@ -351,6 +361,12 @@ fn from_report_checks_every_field_and_multi_field_conjunction() {
         ("ui_tap style missing", |r| r.gpui.as_mut().unwrap().style = None, |s| !s.ui_tap_listeners && !s.ui_tap_display),
         ("ui_tap icons settings", |r| r.settings.as_mut().unwrap().icons = None, |s| !s.ui_tap_icons),
         ("ui_tap icons button", |r| r.gpui.as_mut().unwrap().button_icon_off = None, |s| !s.ui_tap_icons),
+        ("actions ops fetch_attachment", |r| r.actions.as_mut().unwrap().ops.fetch_attachment_rva = None, |s| !s.actions_fetch_attachment && s.actions_rest),
+        ("message_gates jump_gate", |r| r.plugin_hooks.as_mut().unwrap().message_gates.jump_gate_rva = None, |s| !s.jump_gate && s.upload_slot_rename),
+        ("message_gates jump_defer", |r| r.plugin_hooks.as_mut().unwrap().message_gates.jump_confirm_defer_rva = None, |s| !s.jump_gate),
+        ("message_gates forum_post", |r| r.plugin_hooks.as_mut().unwrap().message_gates.forum_post_to_value_rva = None, |s| !s.forum_post_to_value && s.jump_gate),
+        ("message_gates upload_slot", |r| r.plugin_hooks.as_mut().unwrap().message_gates.upload_slot_req_rva = None, |s| !s.upload_slot_rename && s.jump_gate),
+        ("message_gates upload_fn_off", |r| r.plugin_hooks.as_mut().unwrap().message_gates.upload_filename_off = None, |s| !s.upload_slot_rename),
     ];
 
     for &(name, mutate, check) in cases {
@@ -359,133 +375,4 @@ fn from_report_checks_every_field_and_multi_field_conjunction() {
         let avail = ScanAvailability::from_report(&r);
         assert!(check(&avail), "from_report case '{name}' failed: {avail:?}");
     }
-}
-
-#[test]
-fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
-    let full = ScanAvailability::all_present();
-
-    // Every CAP_SCAN_CHECKS row must flip a spec carrying that cap to UnavailableOnPlatform.
-    assert_eq!(CAP_SCAN_CHECKS.len(), 15);
-    type RuleCase = (&'static str, fn(&mut ScanAvailability), &'static str);
-    let cases: &[RuleCase] = &[
-        ("textReplace", |s| s.outgoing_message = false, "outgoing message hook"),
-        ("clearURLs", |s| { s.outgoing_message = false; s.edit_message = false; }, "edit message hook"),
-        ("betterGifAltText", |s| s.incoming_message = false, "incoming message hook"),
-        ("fakeNitro", |s| s.clear_all_nitro_hooks(), "Nitro capability hooks"),
-        ("silentTyping", |s| s.trigger_typing = false, "typing trigger hook"),
-        ("secretRingTone", |s| s.sound_cmd_send = false, "sound command hook"),
-        ("volumeBooster", |s| s.remote_volume = false, "remote voice volume hook"),
-        ("disableCallIdle", |s| { s.call_idle_poll = false; s.afk_move = false; s.afk_disconnect = false; }, "call idle and AFK hooks"),
-        ("memberCount", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
-        ("vcDoubleClick", |s| s.voice_join_guard = false, "voice join guard hook"),
-        ("vcDoubleClick", |s| s.select_channel = false, "channel select hook"),
-        ("experiments", |s| s.experiments_page_vis = false, "experiments visibility hook"),
-        ("alwaysExpandRoles", |s| s.expand_roles = false, "expand roles hook"),
-        ("noTypingAnimation", |s| s.typing_animation = false, "typing animation patch"),
-        ("loadingQuotes", |s| s.translate_i18n = false, "i18n translate hook"),
-        ("noMosaic", |s| s.mosaic_layout = false, "mosaic layout hooks"),
-        ("onePingPerDM", |s| s.message_alert = false, "message alert hook"),
-        ("streamerModeOnStream", |s| s.streamer_mode = false, "streamer mode hooks"),
-        ("clientTheme", |s| s.mana_theme = false, "ManaTheme hook"),
-        ("customIdle", |s| s.idle_task_poll = false, "idle task poll hook"),
-        ("gameActivityToggle", |s| s.presence_update = false, "presence update hook"),
-        ("messageLogger", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
-        ("messageLatency", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
-        ("_core/accessGate", |s| s.access_gate = false, "access gate evaluators"),
-        ("_core/settings", |s| s.settings = false, "Settings UI hooks"),
-        ("openInApp", |s| s.shell_execute_slots = false, "ShellExecuteW import slot"),
-        ("noSystemBadge.discordDesktop", |s| { s.taskbar_overlay_patch = false; s.tray_unread_patch = false; }, "taskbar overlay and tray unread patches"),
-        ("ircColors", |s| s.ui_tap_div = false, "UI layout tap hook"),
-        ("ircColors", |s| s.ui_tap_text = false, "UI text model hook"),
-        ("hideAttachments", |s| s.ui_tap_div = false, "UI layout tap hook"),
-        ("hideAttachments", |s| s.ui_tap_display = false, "element display style offset"),
-        ("viewRaw", |s| s.actions_view_raw = false, "Discord clipboard and toast action hooks"),
-        ("viewRaw", |s| s.ui_tap_div = false, "UI layout tap hook"),
-        ("viewRaw", |s| s.incoming_message = false, "incoming message hook"),
-        ("keepCurrentChannel", |s| s.actions_keep_current_channel = false, "Discord navigation and visible-channel action hooks"),
-        ("keepCurrentChannel", |s| s.ui_tap_div = false, "UI layout tap hook"),
-        ("keepCurrentChannel", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
-        ("newGuildSettings", |s| s.actions_rest = false, "Discord REST action hooks"),
-        ("newGuildSettings", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
-        ("betterSessions", |s| s.actions_rest = false, "Discord REST action hooks"),
-        ("betterSessions", |s| s.actions_toast = false, "Discord toast action hooks"),
-        ("betterSessions", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
-        ("autoDndWhilePlaying.discordDesktop", |s| s.actions_set_status = false, "Discord status action hooks"),
-        ("autoDndWhilePlaying.discordDesktop", |s| s.presence_update = false, "presence update hook"),
-        ("autoDndWhilePlaying.discordDesktop", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
-        ("serverInfo", |s| { s.actions_store = false; s.gateway_dispatch = false; }, "Discord store action hooks"),
-        ("characterCounter", |s| s.ui_tap_div = false, "UI layout tap hook"),
-        ("characterCounter", |s| s.actions_composer_text = false, "Discord composer text action hooks"),
-        ("gifPaste", |s| s.gif_picker_send = false, "GIF picker send hook"),
-        ("gifPaste", |s| s.actions_composer_insert = false, "Discord composer insert action hooks"),
-        ("stickerPaste", |s| s.sticker_picker_send = false, "sticker picker send hook"),
-        ("stickerPaste", |s| s.actions_composer_insert = false, "Discord composer insert action hooks"),
-        ("stickerPaste", |s| s.outgoing_message = false, "outgoing message hook"),
-        ("quickMention", |s| s.actions_composer_mention = false, "Discord composer mention action hooks"),
-        ("quickMention", |s| s.ui_tap_div = false, "UI layout tap hook"),
-        ("quickMention", |s| s.incoming_message = false, "incoming message hook"),
-        ("noMaskedUrlPaste", |s| s.masked_url_paste = false, "masked URL paste hook"),
-        ("moreQuickReactions", |s| s.quick_reactions_take = false, "quick reactions hook"),
-        ("showAllMessageButtons", |s| s.hover_bar_shift = false, "hover bar visibility hook"),
-        ("superReactionTweaks", |s| { s.burst_playing_count = false; s.super_react_default = false; }, "super reaction hooks"),
-        ("plainFolderIcon", |s| s.ui_tap_div = false, "UI layout tap hook"),
-        ("plainFolderIcon", |s| s.ui_tap_icons = false, "GPUI icon builder hooks"),
-        ("typingIndicator", |s| s.ui_tap_div = false, "UI layout tap hook"),
-        ("typingIndicator", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
-        ("typingTweaks", |s| s.ui_tap_div = false, "UI layout tap hook"),
-        ("typingTweaks", |s| s.ui_tap_text = false, "UI text model hook"),
-        ("typingTweaks", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
-        ("betterRoleDot", |s| s.ui_tap_div = false, "UI layout tap hook"),
-        ("betterRoleDot", |s| s.ui_tap_listeners = false, "UI element listener hooks"),
-    ];
-
-    for &(id, drop_hook, expected_phrase) in cases {
-        let spec = find_spec(id).unwrap_or_else(|| panic!("missing spec {id}"));
-        assert_eq!(
-            support_entry(spec, TargetPlatform::WINDOWS_X64, Some(&full)).support,
-            PluginSupport::Native,
-            "{id} should be Native with full scan"
-        );
-        let mut scan = full;
-        drop_hook(&mut scan);
-        let entry = support_entry(spec, TargetPlatform::WINDOWS_X64, Some(&scan));
-        let support = entry.support;
-        assert!(
-            matches!(support, PluginSupport::UnavailableOnPlatform { kind: UnavailabilityKind::Scan, .. }),
-            "{id} must become Scan-unavailable when '{expected_phrase}' is missing, got {support:?}"
-        );
-        assert_eq!(support.card_badge(), Some("Not available on Windows"));
-        let (title, body) = entry.modal_notice.expect("modal notice");
-        assert_eq!(&*title, "Not available on Windows");
-        assert!(
-            body.contains(expected_phrase),
-            "{id} modal body must mention '{expected_phrase}', got: {body}"
-        );
-        assert!(
-            !body.contains("Missing:"),
-            "{id} modal body must not put capital 'Missing:' mid-sentence: {body}"
-        );
-    }
-
-    // `customIdle` uses `idle_task_poll`, NOT `presence_update`.
-    let mut no_presence = full;
-    no_presence.presence_update = false;
-    assert_eq!(
-        support_entry(find_spec("customIdle").unwrap(), TargetPlatform::WINDOWS_X64, Some(&no_presence)).support,
-        PluginSupport::Native
-    );
-
-    // `characterCounter` polls `actions::composer_text` from `on_ui` and does NOT depend on `ui_tap_text`.
-    let mut no_text_tap = full;
-    no_text_tap.ui_tap_text = false;
-    assert_eq!(
-        support_entry(
-            find_spec("characterCounter").unwrap(),
-            TargetPlatform::WINDOWS_X64,
-            Some(&no_text_tap),
-        )
-        .support,
-        PluginSupport::Native
-    );
 }

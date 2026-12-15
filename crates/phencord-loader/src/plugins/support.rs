@@ -137,7 +137,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
     "callTimer",
     "colorSighted",
     "copyEmojiMarkdown",
-    "copyFileContents",
     "dearrow",
     "decor",
     "directFileDownload.desktop",
@@ -165,7 +164,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
     "noPendingCount",
     "noProfileThemes",
     "noServerEmojis",
-    "noUnblockToJump",
     "oneko",
     "overrideForumDefaults",
     "pauseInvitesForever",
@@ -190,7 +188,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
     "sortFriendRequests",
     "translate",
     "unlockedAvatarZoom",
-    "unsuppressEmbeds",
     "userMessagesPronouns",
     "usrbg",
     "validReply",
@@ -198,7 +195,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
     "vencordToolbox",
     "viewIcons",
     "voiceMessages",
-    "whoReacted",
 ];
 
 /// Plugins whose feature Discord Phoenix already has on its own.

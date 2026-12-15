@@ -11,13 +11,12 @@ use super::support::{
 use super::tests_lifecycle::{base_config_matching_boot_fakenitro, TestEnvGuard};
 use super::*;
 
-const AUDITED_NOT_YET_WORKING_33: &[&str] = &[
+const AUDITED_NOT_YET_WORKING_29: &[&str] = &[
     "addAttachments",
     "alwaysAnimate",
     "alwaysTrust",
     "callTimer",
     "copyEmojiMarkdown",
-    "copyFileContents",
     "dearrow",
     "decor",
     "editUsers",
@@ -27,7 +26,6 @@ const AUDITED_NOT_YET_WORKING_33: &[&str] = &[
     "greetStickerPicker",
     "mutualGroupDMs",
     "noProfileThemes",
-    "noUnblockToJump",
     "permissionsViewer",
     "petpet",
     "previewMessage",
@@ -39,19 +37,17 @@ const AUDITED_NOT_YET_WORKING_33: &[&str] = &[
     "showConnections",
     "showTimeoutDuration",
     "translate",
-    "unsuppressEmbeds",
     "userMessagesPronouns",
     "usrbg",
     "vencordToolbox",
     "viewIcons",
-    "whoReacted",
 ];
 
 #[test]
 fn audited_broken_plugins_are_marked_not_yet_working() {
     let _env = TestEnvGuard::acquire();
-    assert_eq!(AUDITED_NOT_YET_WORKING_33.len(), 33);
-    for &id in AUDITED_NOT_YET_WORKING_33 {
+    assert_eq!(AUDITED_NOT_YET_WORKING_29.len(), 29);
+    for &id in AUDITED_NOT_YET_WORKING_29 {
         assert!(
             NOT_YET_WORKING_IDS.contains(&id),
             "{id} must be listed in NOT_YET_WORKING_IDS"
@@ -87,6 +83,11 @@ fn audited_broken_plugins_are_marked_not_yet_working() {
         "fullSearchContext",
         "betterSearch",
         "betterSettings",
+        "noUnblockToJump",
+        "unsuppressEmbeds",
+        "whoReacted",
+        "anonymiseFileNames",
+        "copyFileContents",
     ] {
         assert!(
             !NOT_YET_WORKING_IDS.contains(&working),

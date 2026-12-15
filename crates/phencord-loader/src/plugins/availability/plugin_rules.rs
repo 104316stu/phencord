@@ -17,6 +17,9 @@ pub(super) fn uses_discord_actions(id: &str) -> bool {
             | "gifPaste"
             | "stickerPaste"
             | "quickMention"
+            | "unsuppressEmbeds"
+            | "whoReacted"
+            | "copyFileContents"
     )
 }
 
@@ -56,6 +59,9 @@ pub(super) fn apply_plugin_scan_rules(
         "_core/settings" if !s.settings => {
             push_unique(scan_missing, "the Settings UI hooks");
         }
+        "noUnblockToJump" if !s.jump_gate => {
+            push_unique(scan_missing, "the blocked-message jump gate hook");
+        }
         "viewRaw" if !s.actions_view_raw => {
             push_unique(scan_missing, "the Discord clipboard and toast action hooks");
         }
@@ -76,6 +82,70 @@ pub(super) fn apply_plugin_scan_rules(
                 push_unique(scan_missing, "the Discord toast action hooks");
             }
         }
+        "unsuppressEmbeds" => {
+            if !s.actions_rest {
+                push_unique(scan_missing, "the Discord REST action hooks");
+            }
+            if !s.actions_toast {
+                push_unique(scan_missing, "the Discord toast action hooks");
+            }
+            if !s.gateway_dispatch {
+                partial_notes.push(
+                    "The Gateway dispatch hook was not found, so live embed flag updates from other devices require a refresh."
+                        .to_owned(),
+                );
+            }
+        }
+        "whoReacted" => {
+            if !s.actions_rest {
+                push_unique(scan_missing, "the Discord REST action hooks");
+            }
+            if !s.gateway_dispatch {
+                partial_notes.push(
+                    "The Gateway dispatch hook was not found, so live reaction updates may wait until cache expiry."
+                        .to_owned(),
+                );
+            }
+        }
+        "copyFileContents" => {
+            if !s.actions_fetch_attachment {
+                push_unique(scan_missing, "the Discord attachment fetch action hooks");
+            }
+            if !s.actions_view_raw {
+                push_unique(scan_missing, "the Discord clipboard and toast action hooks");
+            }
+        }
+        "anonymiseFileNames" => match (s.outgoing_message, s.upload_slot_rename) {
+            (false, false) => {
+                push_unique(scan_missing, "the outgoing message and upload-slot hooks");
+            }
+            (true, false) => {
+                partial_notes.push(
+                    "The upload-slot rename hook was not found, so filenames are anonymized only on message send."
+                        .to_owned(),
+                );
+                if !s.forum_post_to_value {
+                    partial_notes.push(
+                        "The forum post serializer hook was not found, so new forum post attachments are not anonymized on send."
+                            .to_owned(),
+                    );
+                }
+            }
+            (false, true) => {
+                partial_notes.push(
+                    "The outgoing message hook was not found, so filenames are anonymized only at upload-slot creation."
+                        .to_owned(),
+                );
+            }
+            (true, true) => {
+                if !s.forum_post_to_value {
+                    partial_notes.push(
+                        "The forum post serializer hook was not found, so new forum post attachments are not anonymized on send."
+                            .to_owned(),
+                    );
+                }
+            }
+        },
         "autoDndWhilePlaying.discordDesktop" if !s.actions_set_status => {
             push_unique(scan_missing, "the Discord status action hooks");
         }

@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 pub(super) const MSG_FLAG_SUPPRESS_EMBEDS: u64 = 1 << 2;
 #[cfg(test)]
 pub(super) const MSG_FLAG_EPHEMERAL: u64 = 1 << 6;
+#[cfg(test)]
 pub(super) const MSG_FLAG_SPAM_COLLAPSE: u64 = 1 << 10;
 pub(super) const MSG_FLAG_SUPPRESS_NOTIFICATIONS: u64 = 1 << 12;
 pub(super) const USER_FLAG_SPAMMER: u64 = 1 << 20;

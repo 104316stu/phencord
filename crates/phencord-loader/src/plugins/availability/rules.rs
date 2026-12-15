@@ -365,10 +365,17 @@ pub(in crate::plugins) fn evaluate(
         if dual_send_edit && (cap == HookCaps::OUTGOING_MESSAGE || cap == HookCaps::EDIT_MESSAGE) {
             continue;
         }
+        if spec.id == "anonymiseFileNames" && cap == HookCaps::OUTGOING_MESSAGE {
+            continue;
+        }
         if no_reply_mention && cap == HookCaps::INCOMING_MESSAGE {
             continue;
         }
-        if matches!(spec.id, "ircColors" | "plainFolderIcon" | "serverInfo") && cap == HookCaps::GATEWAY {
+        if matches!(
+            spec.id,
+            "ircColors" | "plainFolderIcon" | "serverInfo" | "unsuppressEmbeds" | "whoReacted"
+        ) && cap == HookCaps::GATEWAY
+        {
             continue;
         }
         if caps.contains(cap) && !check(s) {
