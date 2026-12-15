@@ -367,6 +367,9 @@ fn discord_actions_pilots_gate_by_os_arch_and_scan() {
         let mut mac_missing = full;
         mac_missing.actions_view_raw = false;
         mac_missing.actions_keep_current_channel = false;
+        mac_missing.actions_rest = false;
+        mac_missing.actions_toast = false;
+        mac_missing.actions_set_status = false;
         let mac_scan_fail = support_entry(spec, TargetPlatform::MACOS_ARM64, Some(&mac_missing));
         assert!(
             matches!(
@@ -397,41 +400,35 @@ fn server_info_degrades_cleanly_between_live_store_and_gateway_across_platforms(
     let full = ScanAvailability::all_present();
     let spec = find_spec("serverInfo").unwrap();
 
-    // Windows x64 with full scan -> Native, no partial notice.
-    let win_full = support_entry(spec, TargetPlatform::WINDOWS_X64, Some(&full));
-    assert_eq!(win_full.support, PluginSupport::Native);
-    assert!(win_full.partial.is_none());
+    // Windows x64 and macOS arm64 (with actions enabled) -> Native, no partial notice;
+    // missing store or missing Gateway degrades cleanly with a truthful partial notice.
+    for full_plat in [TargetPlatform::WINDOWS_X64, TargetPlatform::MACOS_ARM64] {
+        let plat_full = support_entry(spec, full_plat, Some(&full));
+        assert_eq!(plat_full.support, PluginSupport::Native, "serverInfo on {full_plat:?}");
+        assert!(plat_full.partial.is_none());
 
-    // Windows x64 missing store hooks only -> Native with Gateway-only partial note.
-    let mut no_store = full;
-    no_store.actions_store = false;
-    let win_no_store = support_entry(spec, TargetPlatform::WINDOWS_X64, Some(&no_store));
-    assert_eq!(win_no_store.support, PluginSupport::Native);
-    assert!(win_no_store.partial.unwrap().body.contains("Gateway events only"));
+        let mut no_store = full;
+        no_store.actions_store = false;
+        let plat_no_store = support_entry(spec, full_plat, Some(&no_store));
+        assert_eq!(plat_no_store.support, PluginSupport::Native);
+        assert!(plat_no_store.partial.unwrap().body.contains("Gateway events only"));
 
-    // Windows x64 missing Gateway only -> Native with store-only partial note.
+        let mut no_gw = full;
+        no_gw.gateway_dispatch = false;
+        let plat_no_gw = support_entry(spec, full_plat, Some(&no_gw));
+        assert_eq!(plat_no_gw.support, PluginSupport::Native);
+        assert!(plat_no_gw.partial.unwrap().body.contains("live store only"));
+    }
+
     let mut no_gw = full;
     no_gw.gateway_dispatch = false;
-    let win_no_gw = support_entry(spec, TargetPlatform::WINDOWS_X64, Some(&no_gw));
-    assert_eq!(win_no_gw.support, PluginSupport::Native);
-    assert!(win_no_gw.partial.unwrap().body.contains("live store only"));
-
-    // Linux, Windows arm64, and macOS (while actions off) stay Native via Gateway with a truthful
+    // Linux, Windows arm64, and Intel Mac stay Native via Gateway with a truthful
     // platform partial note, and become Scan-unavailable if Gateway is also missing.
-    let degraded_targets: Vec<(TargetPlatform, &str)> = if crate::actions::ACTIONS_ENABLED_ON_MACOS {
-        vec![
-            (TargetPlatform::LINUX_X64, "Linux"),
-            (TargetPlatform::WINDOWS_ARM64, "Windows arm64"),
-            (TargetPlatform::MACOS_X64, "Intel Mac"),
-        ]
-    } else {
-        vec![
-            (TargetPlatform::LINUX_X64, "Linux"),
-            (TargetPlatform::WINDOWS_ARM64, "Windows arm64"),
-            (TargetPlatform::MACOS_ARM64, "macOS"),
-            (TargetPlatform::MACOS_X64, "macOS"),
-        ]
-    };
+    let degraded_targets = [
+        (TargetPlatform::LINUX_X64, "Linux"),
+        (TargetPlatform::WINDOWS_ARM64, "Windows arm64"),
+        (TargetPlatform::MACOS_X64, "Intel Mac"),
+    ];
     for (plat, expected_label) in degraded_targets {
         let entry = support_entry(spec, plat, Some(&full));
         assert_eq!(entry.support, PluginSupport::Native, "serverInfo on {plat:?}");

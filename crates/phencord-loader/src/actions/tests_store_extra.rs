@@ -140,13 +140,16 @@ fn fetch_attachment_fails_closed_when_platform_or_window_layout_is_missing() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn macos_init_keeps_store_addrs_disabled_while_master_switch_is_off() {
+fn macos_init_stores_addrs_on_arm64_and_fails_closed_on_intel() {
     use phencord_sigscan::ActionSigs;
 
     let _g = StoreActionsTestGuard::new();
-    const { assert!(!super::ACTIONS_ENABLED_ON_MACOS) };
-    // SAFETY: test-only synthetic sigs; master switch prevents storing or calling any address.
+    const { assert!(super::ACTIONS_ENABLED_ON_MACOS) };
+    // SAFETY: test-only default sigs; no function pointer is called.
     unsafe { super::init(0, &ActionSigs::default()) };
+    #[cfg(target_arch = "aarch64")]
+    assert!(store::store_addrs().is_some());
+    #[cfg(target_arch = "x86_64")]
     assert!(store::store_addrs().is_none());
 }
 

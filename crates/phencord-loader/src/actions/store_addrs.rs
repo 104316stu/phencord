@@ -201,26 +201,33 @@ pub(crate) fn has_set_status_sigs(sigs: &ActionSigs) -> bool {
 
 static STORE_ADDRS: RwLock<Option<ResolvedStoreActions>> = RwLock::new(None);
 
-/// Stores validated live store/REST/ops addresses resolved at bootstrap (disabled on Linux and on
-/// macOS while `!ACTIONS_ENABLED_ON_MACOS`).
+/// Stores validated live store/REST/ops addresses resolved at bootstrap (enabled on `Windows x64`,
+/// and `macOS arm64` when `ACTIONS_ENABLED_ON_MACOS` is true; fail-closed on Linux, Intel Mac,
+/// and Windows arm64).
 pub(super) fn store_from_sigs(base_live: usize, sigs: &ActionSigs) {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if !super::addrs::ACTIONS_ENABLED_ON_MACOS {
         *STORE_ADDRS.write().unwrap_or_else(PoisonError::into_inner) = None;
         log::info!(
-            "actions: store/REST/ops disabled by default on macOS (rest={}/12, store={}/12, ops={}/10 scanned)",
+            "actions: store/REST/ops disabled on macOS arm64 (rest={}/12, store={}/12, ops={}/10 scanned)",
             sigs.rest.resolved_count(),
             sigs.store.resolved_count(),
             sigs.ops.resolved_count(),
         );
         return;
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+    )))]
     {
         let _ = (base_live, sigs);
         *STORE_ADDRS.write().unwrap_or_else(PoisonError::into_inner) = None;
     }
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+    ))]
     {
         let resolved = ResolvedStoreActions::from_sigs(base_live, sigs);
         *STORE_ADDRS.write().unwrap_or_else(PoisonError::into_inner) = Some(resolved);
