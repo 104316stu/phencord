@@ -224,6 +224,7 @@ impl NativePlugin for VcNarratorPlugin {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        crate::narrator::stop();
         ctx.clear_css();
         ctx.clear_semantic_tokens();
     }
