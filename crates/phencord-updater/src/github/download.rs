@@ -6,11 +6,13 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
-use super::ReleaseInfo;
+use super::{is_platform_archive_asset, ReleaseInfo};
 
 const MAX_CHECKSUMS_BYTES: usize = 1024 * 1024;
 const MAX_RELEASE_ASSET_BYTES: usize = 128 * 1024 * 1024;
 const MAX_GITHUB_REDIRECTS: usize = 3;
+const DOWNLOAD_CHUNK_BYTES: usize = 32 * 1024;
+const PROGRESS_NOTIFY_STEP_BYTES: u64 = 48 * 1024;
 
 /// Validates that a GitHub release asset filename is a single plain filename
 /// (no path separators, traversal segments, leading `-`, drive/ADS `:`, or control/whitespace).
@@ -117,7 +119,59 @@ pub fn verify_bytes_sha256(bytes: &[u8], expected_hex: &str) -> Result<()> {
     Ok(())
 }
 
-fn download_github_bytes(initial_url: &str, max_bytes: usize) -> Result<Vec<u8>> {
+fn read_response_with_progress(
+    resp: ureq::Response,
+    url: &str,
+    max_bytes: usize,
+    on_progress: &impl Fn(u64, Option<u64>),
+) -> Result<Vec<u8>> {
+    let content_len = resp
+        .header("Content-Length")
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    if let Some(len) = content_len {
+        if len > max_bytes as u64 {
+            bail!("download Content-Length ({len} bytes) exceeded {max_bytes} byte safety limit");
+        }
+    }
+
+    let initial_cap = content_len
+        .map(|n| (n as usize).min(4 * 1024 * 1024))
+        .unwrap_or(0);
+    let mut buf = Vec::with_capacity(initial_cap);
+    let mut chunk = vec![0u8; DOWNLOAD_CHUNK_BYTES];
+    let mut reader = resp.into_reader();
+    let mut downloaded: u64 = 0;
+    let mut last_notified: u64 = 0;
+
+    on_progress(0, content_len);
+    loop {
+        let n = reader
+            .read(&mut chunk)
+            .with_context(|| format!("failed reading response body from {url}"))?;
+        if n == 0 {
+            break;
+        }
+        downloaded = downloaded.saturating_add(n as u64);
+        if downloaded > max_bytes as u64 {
+            bail!("downloaded file exceeded {max_bytes} byte safety limit");
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if downloaded.saturating_sub(last_notified) >= PROGRESS_NOTIFY_STEP_BYTES {
+            on_progress(downloaded, content_len);
+            last_notified = downloaded;
+        }
+    }
+    if downloaded != last_notified {
+        on_progress(downloaded, content_len);
+    }
+    Ok(buf)
+}
+
+fn download_github_bytes_with_progress(
+    initial_url: &str,
+    max_bytes: usize,
+    on_progress: &impl Fn(u64, Option<u64>),
+) -> Result<Vec<u8>> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(60))
@@ -144,36 +198,22 @@ fn download_github_bytes(initial_url: &str, max_bytes: usize) -> Result<Vec<u8>>
         if !(200..300).contains(&status) {
             bail!("GitHub download returned HTTP {status} for {current_url}");
         }
-        let mut buf = Vec::new();
-        resp.into_reader()
-            .take((max_bytes + 1) as u64)
-            .read_to_end(&mut buf)
-            .with_context(|| format!("failed reading response body from {current_url}"))?;
-        if buf.len() > max_bytes {
-            bail!("downloaded file exceeded {max_bytes} byte safety limit");
-        }
-        return Ok(buf);
+        return read_response_with_progress(resp, &current_url, max_bytes, on_progress);
     }
     bail!("too many redirects while downloading from GitHub")
 }
 
-/// Downloads the platform release asset for `rel` and strictly verifies its SHA-256 against
-/// the release's `checksums.sha256` before returning `(asset_name, verified_bytes)`.
-pub fn download_verified_release_asset(rel: &ReleaseInfo) -> Result<(String, Vec<u8>)> {
-    let asset_name = rel
-        .platform_asset_name
-        .as_deref()
-        .context("Release does not contain a matching installer asset for this platform")?;
-    validate_release_asset_name(asset_name)?;
-    let asset_url = rel
-        .platform_asset_url
-        .as_deref()
-        .context("Release is missing platform asset download URL")?;
-    let checksums_url = rel
-        .checksums_url
-        .as_deref()
-        .context("Release is missing checksums.sha256; refusing unverified download")?;
+fn download_github_bytes(initial_url: &str, max_bytes: usize) -> Result<Vec<u8>> {
+    download_github_bytes_with_progress(initial_url, max_bytes, &|_, _| {})
+}
 
+fn download_verified_named_asset(
+    asset_name: &str,
+    asset_url: &str,
+    checksums_url: &str,
+    on_progress: &impl Fn(u64, Option<u64>),
+) -> Result<(String, Vec<u8>)> {
+    validate_release_asset_name(asset_name)?;
     let checksums_bytes = download_github_bytes(checksums_url, MAX_CHECKSUMS_BYTES)
         .context("Failed to download checksums.sha256")?;
     let checksums_text =
@@ -183,8 +223,93 @@ pub fn download_verified_release_asset(rel: &ReleaseInfo) -> Result<(String, Vec
         .get(asset_name)
         .with_context(|| format!("checksums.sha256 does not list {asset_name}"))?;
 
-    let bytes = download_github_bytes(asset_url, MAX_RELEASE_ASSET_BYTES)
+    let bytes = download_github_bytes_with_progress(asset_url, MAX_RELEASE_ASSET_BYTES, on_progress)
         .with_context(|| format!("Failed to download {asset_name}"))?;
+    verify_bytes_sha256(&bytes, expected_sha)?;
+    Ok((asset_name.to_owned(), bytes))
+}
+
+/// Downloads the platform release asset for `rel` and strictly verifies its SHA-256 against
+/// the release's `checksums.sha256` before returning `(asset_name, verified_bytes)`.
+pub fn download_verified_release_asset(rel: &ReleaseInfo) -> Result<(String, Vec<u8>)> {
+    let asset_name = rel
+        .platform_asset_name
+        .as_deref()
+        .context("Release does not contain a matching installer asset for this platform")?;
+    let asset_url = rel
+        .platform_asset_url
+        .as_deref()
+        .context("Release is missing platform asset download URL")?;
+    let checksums_url = rel
+        .checksums_url
+        .as_deref()
+        .context("Release is missing checksums.sha256; refusing unverified download")?;
+
+    download_verified_named_asset(asset_name, asset_url, checksums_url, &|_, _| {})
+}
+
+/// Downloads the platform archive asset (`.tar.gz` on macOS/Linux, `.zip` on Windows) for `rel`
+/// while streaming `(downloaded_bytes, total_bytes)` progress updates, and strictly verifies its
+/// SHA-256 against `checksums.sha256` BEFORE returning.
+pub fn download_verified_archive_asset_with_progress(
+    rel: &ReleaseInfo,
+    on_progress: impl Fn(u64, Option<u64>),
+) -> Result<(String, Vec<u8>)> {
+    let asset_name = rel
+        .archive_asset_name
+        .as_deref()
+        .context("Release does not contain a matching archive asset for this platform")?;
+    validate_release_asset_name(asset_name)?;
+    if !is_platform_archive_asset(asset_name) {
+        bail!("Refusing non-archive release asset for in-place update: {asset_name}");
+    }
+    let asset_url = rel
+        .archive_asset_url
+        .as_deref()
+        .context("Release is missing archive asset download URL")?;
+    let checksums_url = rel
+        .checksums_url
+        .as_deref()
+        .context("Release is missing checksums.sha256; refusing unverified download")?;
+
+    download_verified_named_asset(asset_name, asset_url, checksums_url, &on_progress)
+}
+
+/// Downloads the platform archive asset for `rel` and strictly verifies its SHA-256 against
+/// `checksums.sha256` before returning `(archive_name, verified_bytes)`.
+pub fn download_verified_archive_asset(rel: &ReleaseInfo) -> Result<(String, Vec<u8>)> {
+    download_verified_archive_asset_with_progress(rel, |_, _| {})
+}
+
+#[cfg(test)]
+pub(crate) fn download_verified_asset_from_local_test_server(
+    asset_name: &str,
+    asset_url: &str,
+    checksums_url: &str,
+    on_progress: impl Fn(u64, Option<u64>),
+) -> Result<(String, Vec<u8>)> {
+    validate_release_asset_name(asset_name)?;
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(10))
+        .redirects(0)
+        .build();
+    let cs_resp = agent
+        .get(checksums_url)
+        .call()
+        .context("test server checksums GET failed")?;
+    let cs_bytes = read_response_with_progress(cs_resp, checksums_url, MAX_CHECKSUMS_BYTES, &|_, _| {})?;
+    let cs_text = std::str::from_utf8(&cs_bytes)?;
+    let checksums = parse_checksums(cs_text);
+    let expected_sha = checksums
+        .get(asset_name)
+        .with_context(|| format!("checksums.sha256 does not list {asset_name}"))?;
+
+    let asset_resp = agent
+        .get(asset_url)
+        .call()
+        .context("test server asset GET failed")?;
+    let bytes = read_response_with_progress(asset_resp, asset_url, MAX_RELEASE_ASSET_BYTES, &on_progress)?;
     verify_bytes_sha256(&bytes, expected_sha)?;
     Ok((asset_name.to_owned(), bytes))
 }

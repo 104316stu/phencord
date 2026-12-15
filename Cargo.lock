@@ -2092,6 +2092,8 @@ version = "1.0.1"
 dependencies = [
  "anyhow",
  "brotli",
+ "crc32fast",
+ "flate2",
  "log",
  "serde",
  "serde_json",
