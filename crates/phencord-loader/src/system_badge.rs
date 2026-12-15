@@ -19,13 +19,14 @@ pub fn init(base_live: usize, sigs: &phencord_sigscan::PluginHookSigs) {
 }
 
 /// Synchronizes native system-badge suppression with the current `NoSystemBadge` enabled state.
-#[cfg_attr(test, allow(dead_code))]
 pub fn sync_active(enabled: bool) {
+    #[cfg(test)]
+    test_recorder::record(enabled);
     #[cfg(all(target_os = "macos", not(test)))]
     macos::sync_active(enabled);
     #[cfg(all(target_os = "windows", not(test)))]
     windows::sync_active(enabled);
-    #[cfg(not(all(any(target_os = "macos", target_os = "windows"), not(test))))]
+    #[cfg(all(not(any(target_os = "macos", target_os = "windows")), not(test)))]
     let _ = enabled;
 }
 
@@ -241,5 +242,44 @@ mod windows {
             };
             health::set_subsystem("system_badge", state, format!("{applied}/2 patches"));
         }
+    }
+}
+
+#[cfg(test)]
+pub use test_recorder::{
+    last_sync_active_for_tests, reset_for_tests as reset_sync_active_for_tests,
+    saw_sync_false_for_tests,
+};
+
+#[cfg(test)]
+mod test_recorder {
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+    // 0 = uncalled, 1 = Some(false), 2 = Some(true)
+    static LAST_SYNC_ACTIVE: AtomicU8 = AtomicU8::new(0);
+    static SAW_SYNC_FALSE: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn record(enabled: bool) {
+        LAST_SYNC_ACTIVE.store(if enabled { 2 } else { 1 }, Ordering::Release);
+        if !enabled {
+            SAW_SYNC_FALSE.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn reset_for_tests() {
+        LAST_SYNC_ACTIVE.store(0, Ordering::Release);
+        SAW_SYNC_FALSE.store(false, Ordering::Release);
+    }
+
+    pub fn last_sync_active_for_tests() -> Option<bool> {
+        match LAST_SYNC_ACTIVE.load(Ordering::Acquire) {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+
+    pub fn saw_sync_false_for_tests() -> bool {
+        SAW_SYNC_FALSE.load(Ordering::Acquire)
     }
 }

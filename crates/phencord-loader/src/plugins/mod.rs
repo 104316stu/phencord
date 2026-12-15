@@ -94,7 +94,7 @@ pub use dispatch::{
 pub use lifecycle::reset_for_tests;
 #[allow(unused_imports)]
 pub use lifecycle::{active_count, is_active};
-pub use lifecycle::{apply_config, has_active_cap, init_at_boot, needs_restart};
+pub use lifecycle::{active_caps, apply_config, has_active_cap, init_at_boot, needs_restart};
 #[allow(unused_imports)]
 pub use registry::all_native_specs;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(unused_imports))]

@@ -43,4 +43,6 @@ mod verdict;
 pub use hooks::install;
 pub use incoming::rewrite_incoming_bytes;
 pub use outgoing::{rewrite_edit_text, rewrite_outgoing_bytes};
+#[cfg(test)]
+pub use state::set_hooked_at_boot_for_tests;
 pub use state::{MEDIA_SIZES, apply_config, was_hooked_at_boot};

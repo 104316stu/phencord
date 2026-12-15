@@ -21,6 +21,8 @@ pub(crate) mod telemetry;
 mod tests_detours;
 #[cfg(test)]
 mod tests_gateway;
+#[cfg(test)]
+mod tests_startup;
 mod wave2_ui;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -163,4 +165,10 @@ pub fn set_active_caps(caps: HookCaps) {
     ACTIVE_NO_MOSAIC.store(caps.contains(HookCaps::NO_MOSAIC), Ordering::Release);
     ACTIVE_MESSAGE_ALERT.store(caps.contains(HookCaps::MESSAGE_ALERT), Ordering::Release);
     ACTIVE_STREAMER_MODE.store(caps.contains(HookCaps::STREAMER_MODE), Ordering::Release);
+}
+
+#[cfg(test)]
+pub fn reset_for_tests() {
+    set_active_caps(HookCaps::NONE);
+    ACTIVE_ACCOUNTS.store(false, Ordering::Release);
 }
