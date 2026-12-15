@@ -15,6 +15,7 @@ pub(crate) mod plugin_bus;
 pub(crate) mod plugins;
 #[forbid(unsafe_code)]
 pub(crate) mod rpc_ipc;
+pub(crate) mod self_update;
 mod settings;
 #[cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
 pub(crate) mod spotify;

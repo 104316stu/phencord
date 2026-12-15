@@ -186,6 +186,8 @@ fn self_update_gate_blocks_archives_and_contained_cache_rejects_traversal_and_sy
         platform_asset_url: Some(
             "https://github.com/phencord/phencord/releases/download/v1.0.2/asset".to_owned(),
         ),
+        archive_asset_name: None,
+        archive_asset_url: None,
         checksums_url: Some(
             "https://github.com/phencord/phencord/releases/download/v1.0.2/checksums.sha256"
                 .to_owned(),

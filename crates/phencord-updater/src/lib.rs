@@ -2,6 +2,7 @@
 //! official Discord Phoenix `full.distro` downloader (`phoenix-download` feature).
 #![forbid(unsafe_code)]
 
+pub mod archive;
 pub mod github;
 #[cfg(feature = "phoenix-download")]
 pub mod phoenix;
@@ -10,10 +11,16 @@ use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
+pub use archive::{
+    extract_release_archive, extract_release_archive_for_target, validate_binary_magic,
+    ArchiveTarget, ExtractedUpdate,
+};
 pub use github::{
-    check_latest_release, check_release, download_verified_release_asset, is_newer_semver,
-    is_standalone_installer_asset, is_update_available, parse_checksums,
-    validate_release_asset_name, verify_bytes_sha256, ReleaseInfo, UpdateChannel,
+    check_latest_release, check_release, download_verified_archive_asset,
+    download_verified_archive_asset_with_progress, download_verified_release_asset,
+    is_newer_semver, is_platform_archive_asset, is_standalone_installer_asset,
+    is_update_available, parse_checksums, validate_release_asset_name, verify_bytes_sha256,
+    ReleaseInfo, UpdateChannel,
 };
 #[cfg(feature = "phoenix-download")]
 pub use phoenix::{
@@ -159,7 +166,12 @@ pub fn compute_banner_for_channel(
             };
             state.title = Some(label);
             state.message = Some(format!(
-                "Current build is v{current_version} ({current_build_channel}), channel is {}. Open Phencord Installer to upgrade.",
+                "Update to {} on the {} channel and restart Discord automatically.",
+                if rel.channel == UpdateChannel::Nightly {
+                    rel.version.clone()
+                } else {
+                    format!("v{}", rel.version)
+                },
                 channel.label()
             ));
             if dismissed_version == Some(rel.version.as_str()) {

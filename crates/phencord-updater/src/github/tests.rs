@@ -167,6 +167,8 @@ fn nightly_commit_extraction_and_update_detection() {
         published_at: Some("2026-12-10T03:00:00Z".to_owned()),
         platform_asset_name: None,
         platform_asset_url: None,
+        archive_asset_name: None,
+        archive_asset_url: None,
         checksums_url: None,
     };
     assert!(!is_update_available(
@@ -201,6 +203,8 @@ fn nightly_commit_extraction_and_update_detection() {
         published_at: None,
         platform_asset_name: None,
         platform_asset_url: None,
+        archive_asset_name: None,
+        archive_asset_url: None,
         checksums_url: None,
     };
     assert!(is_update_available(
@@ -275,6 +279,9 @@ fn validates_release_asset_names_and_standalone_selection() {
 
     assert!(is_standalone_installer_asset(&standalone));
     assert!(!is_standalone_installer_asset(&archive));
+    assert!(is_platform_archive_asset(&archive));
+    assert!(!is_platform_archive_asset(&standalone));
+    assert!(!is_platform_archive_asset(&format!("../{archive}")));
     assert!(!is_standalone_installer_asset(&format!("../{standalone}")));
 
     // Rejects malicious asset name in GitHub release JSON.
@@ -320,6 +327,11 @@ fn validates_release_asset_names_and_standalone_selection() {
     };
     let info = gh_release_to_info(ok_gh, UpdateChannel::Stable).unwrap();
     assert_eq!(info.platform_asset_name.as_deref(), Some(standalone.as_str()));
+    assert_eq!(info.archive_asset_name.as_deref(), Some(archive.as_str()));
+    assert!(info
+        .archive_asset_url
+        .as_deref()
+        .is_some_and(|u| u.ends_with(&archive)));
 
     // Rejects traversal asset_name in download_verified_release_asset before network I/O.
     let bad_rel = ReleaseInfo {
@@ -335,12 +347,18 @@ fn validates_release_asset_names_and_standalone_selection() {
         platform_asset_url: Some(
             "https://github.com/phencord/phencord/releases/download/v1.0.2/a".to_owned(),
         ),
+        archive_asset_name: Some(standalone.clone()),
+        archive_asset_url: Some(
+            "https://github.com/phencord/phencord/releases/download/v1.0.2/a".to_owned(),
+        ),
         checksums_url: Some(
             "https://github.com/phencord/phencord/releases/download/v1.0.2/checksums.sha256"
                 .to_owned(),
         ),
     };
     assert!(download_verified_release_asset(&bad_rel).is_err());
+    // Refuses non-archive asset in download_verified_archive_asset before network I/O.
+    assert!(download_verified_archive_asset(&bad_rel).is_err());
 }
 
 #[test]

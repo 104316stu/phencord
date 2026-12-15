@@ -2033,6 +2033,8 @@ dependencies = [
 name = "phencord-loader"
 version = "1.0.1"
 dependencies = [
+ "anyhow",
+ "libc",
  "log",
  "notify",
  "phencord-backdrop",
@@ -2092,6 +2094,8 @@ version = "1.0.1"
 dependencies = [
  "anyhow",
  "brotli",
+ "crc32fast",
+ "flate2",
  "log",
  "serde",
  "serde_json",

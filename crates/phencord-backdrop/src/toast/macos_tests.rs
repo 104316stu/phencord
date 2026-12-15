@@ -1,80 +1,191 @@
-//! macOS runtime unit tests for toast click-view overrides and non-activating `NSPanel` setup.
+//! macOS runtime unit tests for custom flipped `PhencordToastView`, non-activating `NSPanel`,
+//! and offscreen 2x Retina PNG visual proof rendering (NEVER opens a visible window on screen).
 
 use std::ffi::c_void;
+use std::fs;
+use std::path::PathBuf;
 use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use super::super::layout::{ToastPlacement, ToastRect, TOAST_HEIGHT, TOAST_WIDTH};
+use super::super::anim::ToastAnimState;
+use super::super::layout::{
+    PromptHit, PromptLayout, PromptStateMachine, ToastPlacement, ToastRect, PROMPT_HEIGHT,
+    PROMPT_WIDTH, TOAST_HEIGHT, TOAST_WIDTH,
+};
+use super::super::macos_classes::{render_view_to_retina_png, toast_view_class};
+use super::super::macos_draw_card::RenderMode;
+use super::super::macos_events::{dispatch_click_for_window, toast_view_mouse_down, view_callbacks};
 use super::super::macos_objc::{
-    class_getMethodImplementation, click_view_class, cls, msg_send, sel, AutoreleasePool, CGPoint,
-    CGRect, CGSize, Id, Sel,
+    class_getMethodImplementation, cls, msg_send, sel, AutoreleasePool, CGPoint, CGRect, Id, Sel,
 };
+use super::super::macos_window::{
+    toast_window_spec, NS_WINDOW_STYLE_BORDERLESS, NS_WINDOW_STYLE_NONACTIVATING_PANEL,
+};
+use super::super::{DismissKind, PromptProgress};
 use super::{
-    toast_click_mouse_down, toast_window_spec, NS_WINDOW_STYLE_BORDERLESS,
-    NS_WINDOW_STYLE_NONACTIVATING_PANEL,
+    show_update_toast, ActiveContent, ActiveSession, ACTIVE_SESSION, TEST_RENDER_OVERRIDE,
+    TOAST_LIFECYCLE,
 };
+
+static MACOS_TOAST_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
-fn macos_click_view_overrides_accepts_first_mouse_and_mouse_down() {
-    // SAFETY: Registers `PhencordToastClickView`, compares method IMPs against `NSView`, and
-    // instantiates offscreen views inside an autorelease pool without opening any window.
+fn macos_toast_view_overrides_flipped_first_mouse_and_mouse_down() {
+    // SAFETY: Registers `PhencordToastView` and inspects IMPs on offscreen views without any window.
     unsafe {
         let _pool = AutoreleasePool::new();
         let ns_view_cls = cls(c"NSView");
         assert!(!ns_view_cls.is_null(), "NSView class must exist");
-        let view_cls = click_view_class(toast_click_mouse_down);
-        assert!(!view_cls.is_null(), "PhencordToastClickView must register");
+        let view_cls = toast_view_class(view_callbacks());
+        assert!(!view_cls.is_null(), "PhencordToastView must register");
 
         let sel_first = sel(c"acceptsFirstMouse:");
         let sel_down = sel(c"mouseDown:");
-        let base_first_imp = class_getMethodImplementation(ns_view_cls, sel_first);
-        let click_first_imp = class_getMethodImplementation(view_cls, sel_first);
-        assert_ne!(
-            click_first_imp, base_first_imp,
-            "PhencordToastClickView must override NSView's acceptsFirstMouse:"
-        );
+        let sel_flip = sel(c"isFlipped");
 
-        let base_down_imp = class_getMethodImplementation(ns_view_cls, sel_down);
-        let click_down_imp = class_getMethodImplementation(view_cls, sel_down);
         assert_ne!(
-            click_down_imp, base_down_imp,
-            "PhencordToastClickView must override NSView's mouseDown:"
+            class_getMethodImplementation(view_cls, sel_first),
+            class_getMethodImplementation(ns_view_cls, sel_first),
+            "PhencordToastView must override acceptsFirstMouse:"
         );
         assert_eq!(
-            click_down_imp,
-            toast_click_mouse_down as *const c_void,
-            "PhencordToastClickView mouseDown: must invoke toast_click_mouse_down"
+            class_getMethodImplementation(view_cls, sel_down),
+            toast_view_mouse_down as *const c_void,
+            "PhencordToastView mouseDown: must invoke toast_view_mouse_down"
         );
 
-        let frame = CGRect {
-            origin: CGPoint { x: 0.0, y: 0.0 },
-            size: CGSize {
-                width: TOAST_WIDTH,
-                height: TOAST_HEIGHT,
-            },
-        };
-        let plain_alloc: Id = msg_send!(ns_view_cls, sel(c"alloc") => Id);
-        let plain_view: Id = msg_send!(plain_alloc, sel(c"initWithFrame:"); (frame, CGRect) => Id);
-        let click_alloc: Id = msg_send!(view_cls, sel(c"alloc") => Id);
-        let click_view: Id = msg_send!(click_alloc, sel(c"initWithFrame:"); (frame, CGRect) => Id);
-        assert!(!plain_view.is_null());
-        assert!(!click_view.is_null());
+        let frame = CGRect::new(0.0, 0.0, PROMPT_WIDTH, PROMPT_HEIGHT);
+        let alloc: Id = msg_send!(view_cls, sel(c"alloc") => Id);
+        let view: Id = msg_send!(alloc, sel(c"initWithFrame:"); (frame, CGRect) => Id);
+        assert!(!view.is_null());
 
-        let plain_accepts: i8 =
-            msg_send!(plain_view, sel_first; (ptr::null_mut(), Id) => i8);
-        let click_accepts: i8 =
-            msg_send!(click_view, sel_first; (ptr::null_mut(), Id) => i8);
-        assert_eq!(plain_accepts, 0, "plain NSView rejects first mouse click");
-        assert_ne!(
-            click_accepts, 0,
-            "PhencordToastClickView must accept first mouse click when inactive"
-        );
+        let flipped: i8 = msg_send!(view, sel_flip => i8);
+        assert_ne!(flipped, 0, "PhencordToastView must be top-left flipped");
+        let accepts: i8 = msg_send!(view, sel_first; (ptr::null_mut(), Id) => i8);
+        assert_ne!(accepts, 0, "PhencordToastView must accept first mouse click");
 
-        // Exercising `mouseDown:` on an unattached view hits `toast_click_mouse_down` cleanly.
-        msg_send!(click_view, sel_down; (ptr::null_mut(), Id) => ());
+        // Exercise `[super updateTrackingAreas]` + NSTrackingArea setup cleanly on an offscreen view.
+        msg_send!(view, sel(c"updateTrackingAreas") => ());
 
-        msg_send!(plain_view, sel(c"release") => ());
-        msg_send!(click_view, sel(c"release") => ());
+        // Unattached mouseDown: handles null window cleanly.
+        msg_send!(view, sel_down; (ptr::null_mut(), Id) => ());
+        msg_send!(view, sel(c"release") => ());
     }
+}
+
+#[test]
+fn macos_click_dispatch_routes_update_later_close_and_blocks_plain_toast_clobber() {
+    let _serial = MACOS_TOAST_TEST_LOCK.lock().unwrap();
+    let l = PromptLayout::STANDARD;
+    let fake_win = 0xDEAD_BEEFusize;
+
+    let setup_prompt = |win_id: usize| {
+        let update_hits = Arc::new(AtomicUsize::new(0));
+        let (dismiss_tx, dismiss_rx) = mpsc::channel::<DismissKind>();
+        let (upd_tx, upd_rx) = mpsc::channel::<()>();
+
+        let mut lc = TOAST_LIFECYCLE.lock().unwrap();
+        let gen = lc.begin_show_prompt();
+        lc.clear_active_window();
+        assert!(lc.mark_shown(gen, win_id, true));
+        drop(lc);
+
+        let uh = Arc::clone(&update_hits);
+        *ACTIVE_SESSION.lock().unwrap() = Some(ActiveSession {
+            gen,
+            content: ActiveContent::Prompt {
+                title: "Phencord Update Available".to_owned(),
+                current_version: "v1.0.1".to_owned(),
+                target_version: "v1.0.2 · Stable".to_owned(),
+                secondary_label: "Later".to_owned(),
+                sm: PromptStateMachine::new("Ready".to_owned(), "Update & Restart".to_owned()),
+                on_update: Arc::new(move || {
+                    uh.fetch_add(1, Ordering::SeqCst);
+                    let _ = upd_tx.send(());
+                }),
+                on_dismiss: Arc::new(move |kind| {
+                    let _ = dismiss_tx.send(kind);
+                }),
+            },
+            anim: ToastAnimState::new_entering(Instant::now()),
+            hover: PromptHit::None,
+            resting_frame: ToastRect {
+                x: 0.0,
+                y: 0.0,
+                width: PROMPT_WIDTH,
+                height: PROMPT_HEIGHT,
+            },
+            is_interactive: true,
+        });
+        (gen, update_hits, upd_rx, dismiss_rx)
+    };
+
+    // 1. Primary click fires `on_update` once; double-click is ignored while busy.
+    //    Transient `show_update_toast` MUST NOT advance generation or replace the active prompt.
+    let (gen1, update_hits, upd_rx, dismiss_rx) = setup_prompt(fake_win);
+    show_update_toast("Friend online", "Someone joined");
+    assert_eq!(
+        TOAST_LIFECYCLE.lock().unwrap().current_gen(),
+        gen1,
+        "transient show_update_toast must not clobber an active UpdatePrompt"
+    );
+    let pri_pt = CGPoint {
+        x: l.primary_btn.x + l.primary_btn.width * 0.5,
+        y: l.primary_btn.y + l.primary_btn.height * 0.5,
+    };
+    // SAFETY: Null view skips AppKit `setNeedsDisplay:` while exercising live click routing.
+    unsafe {
+        dispatch_click_for_window(fake_win, ptr::null_mut(), pri_pt);
+        dispatch_click_for_window(fake_win, ptr::null_mut(), pri_pt);
+    }
+    upd_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("on_update callback must fire on Update & Restart click");
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(update_hits.load(Ordering::SeqCst), 1, "double-click must be ignored");
+
+    // 2. Clicking Later fires `on_dismiss(DismissKind::Later)` once; second click is ignored.
+    let later_pt = CGPoint {
+        x: l.secondary_btn.x + l.secondary_btn.width * 0.5,
+        y: l.secondary_btn.y + l.secondary_btn.height * 0.5,
+    };
+    // SAFETY: Null view tests pure callback & lifecycle routing without opening a window.
+    unsafe {
+        dispatch_click_for_window(fake_win, ptr::null_mut(), later_pt);
+        dispatch_click_for_window(fake_win, ptr::null_mut(), later_pt);
+    }
+    assert_eq!(
+        dismiss_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("on_dismiss(Later) must fire"),
+        DismissKind::Later
+    );
+    assert!(
+        dismiss_rx.recv_timeout(Duration::from_millis(60)).is_err(),
+        "second Later click must be idempotently ignored"
+    );
+
+    // 3. Clicking top-right `×` fires `on_dismiss(DismissKind::Close)` once.
+    let (_gen2, _uh2, _urx2, dismiss_rx2) = setup_prompt(fake_win + 1);
+    let close_pt = CGPoint {
+        x: l.close_btn.x + l.close_btn.width * 0.5,
+        y: l.close_btn.y + l.close_btn.height * 0.5,
+    };
+    // SAFETY: Null view tests `×` close-button callback routing cleanly.
+    unsafe {
+        dispatch_click_for_window(fake_win + 1, ptr::null_mut(), close_pt);
+    }
+    assert_eq!(
+        dismiss_rx2
+            .recv_timeout(Duration::from_secs(2))
+            .expect("on_dismiss(Close) must fire"),
+        DismissKind::Close
+    );
+
+    *ACTIVE_SESSION.lock().unwrap() = None;
+    TOAST_LIFECYCLE.lock().unwrap().clear_active_window();
 }
 
 #[test]
@@ -113,5 +224,108 @@ fn macos_standalone_toast_uses_nonactivating_nspanel() {
             responds, 0,
             "NSPanel must respond to setBecomesKeyOnlyIfNeeded:"
         );
+    }
+}
+
+#[test]
+fn macos_offscreen_renders_discord_update_popup_ready_and_progress_pngs() {
+    let _serial = MACOS_TOAST_TEST_LOCK.lock().unwrap();
+    // Render both Ready and Active-Progress states completely offscreen via `cacheDisplayInRect:toBitmapImageRep:`
+    // so NO window ever appears on screen. Optionally writes PNGs when PHENCORD_CAPTURE_POPUP_DIR is set.
+    let capture_dir = std::env::var_os("PHENCORD_CAPTURE_POPUP_DIR").map(PathBuf::from);
+    if let Some(ref dir) = capture_dir {
+        let _ = fs::create_dir_all(dir);
+    }
+
+    let ready_mode = RenderMode::InteractivePrompt {
+        title: "Phencord Update Available".to_owned(),
+        current_version: "v1.0.1".to_owned(),
+        target_version: "v1.0.2 · Stable".to_owned(),
+        body: "Download the verified update in place and restart Discord automatically.".to_owned(),
+        primary_label: "Update & Restart".to_owned(),
+        secondary_label: "Later".to_owned(),
+        progress: PromptProgress::Hidden,
+        is_busy: false,
+        is_error: false,
+        is_complete: false,
+        hover: PromptHit::None,
+        displayed_progress: 0.0,
+        shimmer_pos: 0.0,
+        icon_bob_px: 0.0,
+        medallion_pulse: 0.0,
+    };
+
+    let prog_state = PromptProgress::Determinate {
+        fraction: 0.65,
+        meta: Some("65% · 4.2 / 6.5 MB".to_owned()),
+    };
+    let anim = ToastAnimState::settled(&prog_state);
+    let progress_mode = RenderMode::InteractivePrompt {
+        title: "Updating Phencord".to_owned(),
+        current_version: "v1.0.1".to_owned(),
+        target_version: "v1.0.2 · Stable".to_owned(),
+        body: "Downloading verified update...".to_owned(),
+        primary_label: "Updating...".to_owned(),
+        secondary_label: "Later".to_owned(),
+        progress: prog_state,
+        is_busy: true,
+        is_error: false,
+        is_complete: false,
+        hover: PromptHit::None,
+        displayed_progress: anim.displayed_progress,
+        shimmer_pos: anim.shimmer_pos,
+        icon_bob_px: 0.8,
+        medallion_pulse: 0.6,
+    };
+
+    // SAFETY: Offscreen `NSView` + `NSBitmapImageRep` capture inside an autorelease pool; zero windows opened.
+    unsafe {
+        let _pool = AutoreleasePool::new();
+        let view_cls = toast_view_class(view_callbacks());
+        let frame = CGRect::new(0.0, 0.0, PROMPT_WIDTH, PROMPT_HEIGHT);
+        let alloc: Id = msg_send!(view_cls, sel(c"alloc") => Id);
+        let view: Id = msg_send!(alloc, sel(c"initWithFrame:"); (frame, CGRect) => Id);
+        assert!(!view.is_null());
+
+        let complete_mode = RenderMode::InteractivePrompt {
+            title: "Update Verified".to_owned(),
+            current_version: "v1.0.1".to_owned(),
+            target_version: "v1.0.2 · Stable".to_owned(),
+            body: "Verified — restarting Discord...".to_owned(),
+            primary_label: "Restarting...".to_owned(),
+            secondary_label: "Later".to_owned(),
+            progress: PromptProgress::Complete,
+            is_busy: true,
+            is_error: false,
+            is_complete: true,
+            hover: PromptHit::None,
+            displayed_progress: 1.0,
+            shimmer_pos: 0.0,
+            icon_bob_px: 0.0,
+            medallion_pulse: 0.0,
+        };
+
+        for (fname, mode, write_disk) in [
+            ("update-popup-ready.png", ready_mode, true),
+            ("update-popup-progress.png", progress_mode, true),
+            ("update-popup-complete.png", complete_mode, false),
+        ] {
+            *TEST_RENDER_OVERRIDE.lock().unwrap() = Some(mode);
+            let png = render_view_to_retina_png(view, PROMPT_WIDTH, PROMPT_HEIGHT)
+                .expect("offscreen Retina PNG render must succeed");
+            assert!(png.len() > 2048, "PNG {fname} unexpectedly tiny ({} bytes)", png.len());
+            assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n", "{fname} must be valid PNG");
+            // Check 2x Retina IHDR dimensions: 368*2 = 736, 156*2 = 312.
+            let w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+            let h = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+            assert_eq!((w, h), (736, 312), "expected 2x Retina dimensions for {fname}");
+            if write_disk {
+                if let Some(ref dir) = capture_dir {
+                    fs::write(dir.join(fname), &png).unwrap();
+                }
+            }
+        }
+        *TEST_RENDER_OVERRIDE.lock().unwrap() = None;
+        msg_send!(view, sel(c"release") => ());
     }
 }

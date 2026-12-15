@@ -11,8 +11,13 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 pub use download::{
+    download_verified_archive_asset, download_verified_archive_asset_with_progress,
     download_verified_release_asset, parse_checksums, validate_github_repo, validate_github_url,
     validate_release_asset_name, verify_bytes_sha256,
+};
+#[cfg(test)]
+pub(crate) use download::{
+    download_verified_asset_from_local_test_server, fetch_local_test_url_capped,
 };
 pub use semver::is_newer_semver;
 
@@ -68,6 +73,10 @@ pub struct ReleaseInfo {
     pub published_at: Option<String>,
     pub platform_asset_name: Option<String>,
     pub platform_asset_url: Option<String>,
+    #[serde(default)]
+    pub archive_asset_name: Option<String>,
+    #[serde(default)]
+    pub archive_asset_url: Option<String>,
     pub checksums_url: Option<String>,
 }
 
@@ -115,6 +124,23 @@ pub fn expected_release_asset_pattern() -> &'static str {
     #[cfg(all(unix, not(target_os = "macos"), target_arch = "aarch64"))]
     {
         "linux-aarch64"
+    }
+}
+
+/// Returns `true` when `name` is a safe platform archive asset for in-place self-updating
+/// (`.tar.gz` on macOS/Linux, `.zip` on Windows).
+pub fn is_platform_archive_asset(name: &str) -> bool {
+    if validate_release_asset_name(name).is_err() || !name.contains(expected_release_asset_pattern())
+    {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        name.ends_with(".zip")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        name.ends_with(".tar.gz")
     }
 }
 
@@ -211,6 +237,8 @@ fn gh_release_to_info(gh: GhRelease, channel: UpdateChannel) -> Result<ReleaseIn
     let pat = expected_release_asset_pattern();
     let mut platform_asset_name = None;
     let mut platform_asset_url = None;
+    let mut archive_asset_name = None;
+    let mut archive_asset_url = None;
     let mut checksums_url = None;
 
     for a in gh.assets {
@@ -220,6 +248,10 @@ fn gh_release_to_info(gh: GhRelease, channel: UpdateChannel) -> Result<ReleaseIn
         } else if a.name.contains(pat) && !a.name.ends_with(".sha256") {
             validate_release_asset_name(&a.name)?;
             validate_github_url(&a.browser_download_url)?;
+            if is_platform_archive_asset(&a.name) && archive_asset_name.is_none() {
+                archive_asset_name = Some(a.name.clone());
+                archive_asset_url = Some(a.browser_download_url.clone());
+            }
             // Prefer standalone installer binaries on macOS/Windows/Linux when available alongside archives.
             let is_preferred =
                 platform_asset_name.is_none() || is_standalone_installer_asset(&a.name);
@@ -241,6 +273,8 @@ fn gh_release_to_info(gh: GhRelease, channel: UpdateChannel) -> Result<ReleaseIn
         published_at: gh.published_at,
         platform_asset_name,
         platform_asset_url,
+        archive_asset_name,
+        archive_asset_url,
         checksums_url,
     })
 }

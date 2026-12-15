@@ -6,14 +6,16 @@ license.workspace = true
 
 [features]
 default = []
-phoenix-download = ["dep:brotli", "dep:tar"]
+phoenix-download = ["dep:brotli"]
 
 [dependencies]
 anyhow.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tar.workspace = true
 ureq.workspace = true
 brotli = { workspace = true, optional = true }
-tar = { workspace = true, optional = true }

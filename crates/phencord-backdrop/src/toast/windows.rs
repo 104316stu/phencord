@@ -1,109 +1,135 @@
-//! Native Windows floating bottom-right update toast anchored to Discord Phoenix's window.
-//!
-//! Strictly lazy: zero threads or windows are created until `show_update_toast` is called.
+//! Native Windows Discord-styled interactive update popup state, worker loop, and public API.
 
 use std::ffi::c_void;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::Instant;
 
 use crate::windows::win32::{
     apply_rounded_corners, find_discord_host_hwnd, scale_px, visible_window_rect, window_dpi,
-    BeginPaint, CreateWindowExW, DefWindowProcW, DeleteObject, DispatchMessageW, EndPaint,
-    GetClientRect, GetMessageW, GetModuleHandleW, InvalidateRect, KillTimer, Msg, PaintStruct,
-    PostMessageW, PostQuitMessage, Rect, RegisterClassExW, SelectObject, SetTimer, SetWindowPos,
-    ShowWindow, WndClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_DESTROY, WM_ERASEBKGND,
-    WM_PAINT, WM_TIMER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DeleteObject, DispatchMessageW, GetMessageW, GetModuleHandleW, InvalidateRect,
+    KillTimer, Msg, PostMessageW, Rect, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow,
+    WndClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 
+use super::anim::ToastAnimState;
+use super::layout::{
+    PromptHit, PromptStateMachine, PROMPT_HEIGHT, PROMPT_WIDTH, TOAST_HEIGHT, TOAST_WIDTH,
+};
+use super::style::CARD_RADIUS;
+use super::windows_gdi::WinRenderMode;
+use super::windows_proc::wnd_proc;
+use super::{DismissCallback, PromptCallback, PromptProgress, UpdatePromptSpec};
+
 const WS_EX_TOPMOST: u32 = 0x0000_0008;
+const WS_EX_LAYERED: u32 = 0x0008_0000;
+const LWA_ALPHA: u32 = 0x0000_0002;
 const HWND_TOPMOST: *mut c_void = -1isize as *mut c_void;
-const WM_LBUTTONDOWN: u32 = 0x0201;
-const WM_APP_SHOW: u32 = 0x8000 + 0x0112;
-const TIMER_DISMISS_ID: usize = 1;
+
+pub(super) const WM_APP_SHOW: u32 = 0x8000 + 0x0112;
+pub(super) const WM_APP_STATUS: u32 = 0x8000 + 0x0113;
+pub(super) const WM_APP_HIDE: u32 = 0x8000 + 0x0114;
+
+pub(super) const TIMER_DISMISS_ID: usize = 1;
+pub(super) const TIMER_ANIM_ID: usize = 2;
 const TOAST_DISMISS_MS: u32 = 7_000;
-
-const TRANSPARENT_BK: i32 = 1;
-const DT_LEFT: u32 = 0x0000;
-const DT_SINGLELINE: u32 = 0x0020;
-const DT_NOPREFIX: u32 = 0x0800;
-const DT_WORDBREAK: u32 = 0x0010;
-const DT_END_ELLIPSIS: u32 = 0x8000;
-const FW_NORMAL: i32 = 400;
-const FW_BOLD: i32 = 700;
-const DEFAULT_CHARSET: u32 = 1;
-const OUT_DEFAULT_PRECIS: u32 = 0;
-const CLIP_DEFAULT_PRECIS: u32 = 0;
-const CLEARTYPE_QUALITY: u32 = 5;
-const DEFAULT_PITCH: u32 = 0;
-const PS_SOLID: i32 = 0;
-
-// COLORREF is 0x00BBGGRR.
-const COLOR_BG: u32 = 0x0029_1A17;
-const COLOR_BORDER: u32 = 0x00FF_5C7D;
-const COLOR_TITLE: u32 = 0x00FF_FFFF;
-const COLOR_BODY: u32 = 0x00CC_B0A6;
+pub(super) const ANIM_INTERVAL_MS: u32 = 16;
+const SPI_GETWORKAREA: u32 = 0x0030;
 
 // SAFETY: Standard Windows SDK `user32.dll` symbol declarations matching Win32 ABI.
 #[link(name = "user32")]
 unsafe extern "system" {
-    fn DrawTextW(hdc: *mut c_void, text: *const u16, len: i32, rect: *mut Rect, fmt: u32) -> i32;
     fn GetSystemMetrics(index: i32) -> i32;
+    fn SystemParametersInfoW(action: u32, param: u32, pv_param: *mut c_void, winini: u32) -> i32;
+    fn SetLayeredWindowAttributes(hwnd: *mut c_void, cr_key: u32, alpha: u8, flags: u32) -> i32;
+    fn SetWindowRgn(hwnd: *mut c_void, hrgn: *mut c_void, redraw: i32) -> i32;
 }
 
 // SAFETY: Standard Windows SDK `gdi32.dll` symbol declarations matching Win32 ABI.
 #[link(name = "gdi32")]
 unsafe extern "system" {
-    fn CreateSolidBrush(color: u32) -> *mut c_void;
-    fn CreatePen(style: i32, width: i32, color: u32) -> *mut c_void;
-    fn Rectangle(hdc: *mut c_void, left: i32, top: i32, right: i32, bottom: i32) -> i32;
-    fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
-    fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
-    fn CreateFontW(
-        height: i32,
-        width: i32,
-        escapement: i32,
-        orientation: i32,
-        weight: i32,
-        italic: u32,
-        underline: u32,
-        strikeout: u32,
-        charset: u32,
-        out_prec: u32,
-        clip_prec: u32,
-        quality: u32,
-        pitch: u32,
-        face: *const u16,
-    ) -> *mut c_void;
+    fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> *mut c_void;
 }
 
-struct ToastContent {
-    title: String,
-    body: String,
+pub(super) enum WinContent {
+    Plain {
+        title: String,
+        body: String,
+    },
+    Prompt {
+        title: String,
+        current_version: String,
+        target_version: String,
+        secondary_label: String,
+        sm: PromptStateMachine,
+        on_update: PromptCallback,
+        on_dismiss: DismissCallback,
+    },
 }
 
-static CONTENT: OnceLock<Mutex<ToastContent>> = OnceLock::new();
-static TOAST_HWND: AtomicUsize = AtomicUsize::new(0);
+pub(super) struct WinSession {
+    pub(super) content: WinContent,
+    pub(super) anim: ToastAnimState,
+    pub(super) hover: PromptHit,
+    pub(super) pressed: PromptHit,
+    pub(super) tracking_mouse: bool,
+    pub(super) resting_x: i32,
+    pub(super) resting_y: i32,
+    pub(super) width_px: i32,
+    pub(super) height_px: i32,
+    pub(super) dpi: u32,
+}
+
+impl WinSession {
+    pub(super) fn is_interactive(&self) -> bool {
+        matches!(self.content, WinContent::Prompt { .. })
+    }
+
+    pub(super) fn snapshot(&self) -> WinRenderMode {
+        match &self.content {
+            WinContent::Plain { title, body } => WinRenderMode::Plain {
+                title: title.clone(),
+                body: body.clone(),
+            },
+            WinContent::Prompt {
+                title,
+                current_version,
+                target_version,
+                secondary_label,
+                sm,
+                ..
+            } => WinRenderMode::Prompt {
+                title: title.clone(),
+                current_version: current_version.clone(),
+                target_version: target_version.clone(),
+                body: sm.body_text().to_owned(),
+                primary_label: sm.primary_label().to_owned(),
+                secondary_label: secondary_label.clone(),
+                progress: sm.progress().clone(),
+                is_busy: sm.is_busy(),
+                is_error: sm.is_error(),
+                is_complete: sm.is_complete(),
+                hover: self.hover,
+                displayed_progress: self.anim.displayed_progress,
+                shimmer_pos: self.anim.shimmer_pos,
+                icon_bob_px: self.anim.icon_bob_px,
+                medallion_pulse: self.anim.medallion_pulse,
+            },
+        }
+    }
+}
+
+static SESSION: OnceLock<Mutex<Option<WinSession>>> = OnceLock::new();
+pub(super) static TOAST_HWND: AtomicUsize = AtomicUsize::new(0);
 static WORKER_STARTED: OnceLock<()> = OnceLock::new();
 
-fn content_slot() -> &'static Mutex<ToastContent> {
-    CONTENT.get_or_init(|| {
-        Mutex::new(ToastContent {
-            title: String::new(),
-            body: String::new(),
-        })
-    })
+pub(super) fn session_lock() -> &'static Mutex<Option<WinSession>> {
+    SESSION.get_or_init(|| Mutex::new(None))
 }
 
-pub fn show_update_toast(title: &str, body: &str) {
-    {
-        let mut g = content_slot()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        g.title = title.to_owned();
-        g.body = body.to_owned();
-    }
+fn ensure_worker_and_post(msg: u32) {
     WORKER_STARTED.get_or_init(|| {
         let _ = std::thread::Builder::new()
             .name("phencord-toast-win32".to_owned())
@@ -111,266 +137,275 @@ pub fn show_update_toast(title: &str, body: &str) {
     });
     let hwnd = TOAST_HWND.load(Ordering::Acquire) as *mut c_void;
     if !hwnd.is_null() {
-        // SAFETY: `PostMessageW` safely rejects invalid handles; `WM_APP_SHOW` has no pointer payload.
+        // SAFETY: `PostMessageW` safely rejects invalid handles; custom `WM_APP_*` carry no pointers.
         unsafe {
-            let _ = PostMessageW(hwnd, WM_APP_SHOW, 0, 0);
+            let _ = PostMessageW(hwnd, msg, 0, 0);
         }
     }
 }
 
-/// # Safety
-/// Must be called on the toast worker thread for its live `hwnd`.
-unsafe fn show_on_worker(hwnd: *mut c_void) {
-    // SAFETY: Queries Discord's host HWND and monitor DPI on the toast worker thread.
-    let (host, dpi) = unsafe {
-        let host = find_discord_host_hwnd(hwnd);
-        let dpi = window_dpi(if !host.is_null() { host } else { hwnd });
-        (host, dpi)
-    };
-    let w = scale_px(380, dpi);
-    let h = scale_px(92, dpi);
-    let margin = scale_px(18, dpi);
-    let pad = scale_px(8, dpi);
-
-    let (x, y) = if let Some(r) = (!host.is_null())
-        .then(|| {
-            // SAFETY: `host` is a non-null window handle discovered in this process.
-            unsafe { visible_window_rect(host) }
-        })
-        .flatten()
+pub(super) fn try_replace_with_plain_toast(
+    slot: &mut Option<WinSession>,
+    title: &str,
+    body: &str,
+) -> bool {
+    if slot
+        .as_ref()
+        .is_some_and(|s| s.is_interactive() && !s.anim.is_exiting())
     {
-        (
-            (r.right - w - margin).max(r.left + pad),
-            (r.bottom - h - margin).max(r.top + pad),
-        )
-    } else {
-        let taskbar = scale_px(48, dpi);
-        // SAFETY: `GetSystemMetrics` (`SM_CXSCREEN`/`SM_CYSCREEN`) has no safety preconditions.
-        let (sw, sh) = unsafe {
-            (
-                GetSystemMetrics(0).max(w + margin),
-                GetSystemMetrics(1).max(h + margin + taskbar),
-            )
-        };
-        (sw - w - margin, sh - h - margin - taskbar)
-    };
-
-    // SAFETY: `hwnd` is owned by the current worker thread.
-    unsafe {
-        let _ = KillTimer(hwnd, TIMER_DISMISS_ID);
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            x,
-            y,
-            w,
-            h,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        log::debug!(
+            "toast(windows): keeping active update prompt; skipping transient toast '{title}'"
         );
-        let _ = InvalidateRect(hwnd, ptr::null(), 1);
-        let _ = SetTimer(hwnd, TIMER_DISMISS_ID, TOAST_DISMISS_MS, ptr::null());
+        return false;
     }
+    *slot = Some(WinSession {
+        content: WinContent::Plain {
+            title: title.to_owned(),
+            body: body.to_owned(),
+        },
+        anim: ToastAnimState::new_entering(Instant::now()),
+        hover: PromptHit::None,
+        pressed: PromptHit::None,
+        tracking_mouse: false,
+        resting_x: 0,
+        resting_y: 0,
+        width_px: TOAST_WIDTH as i32,
+        height_px: TOAST_HEIGHT as i32,
+        dpi: 96,
+    });
+    true
 }
 
-struct LabelStyle {
-    font_px: i32,
-    weight: i32,
-    color: u32,
-    fmt: u32,
-}
-
-/// # Safety
-/// `hdc` must be a valid paint device context and `face_w` must be NUL-terminated UTF-16.
-unsafe fn draw_label_with_font(
-    hdc: *mut c_void,
-    text: &str,
-    face_w: &[u16],
-    rect: &mut Rect,
-    style: LabelStyle,
-) {
-    if text.is_empty() {
-        return;
-    }
-    let text_w: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-    let len = i32::try_from(text_w.len().saturating_sub(1)).unwrap_or(i32::MAX);
-    if len == 0 {
-        return;
-    }
-    // SAFETY: `hdc` is valid during `WM_PAINT`, `face_w` and `text_w` are NUL-terminated UTF-16,
-    // and any created `HFONT` is deselected from `hdc` before calling `DeleteObject`.
-    unsafe {
-        let font = CreateFontW(
-            -style.font_px,
-            0,
-            0,
-            0,
-            style.weight,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            DEFAULT_PITCH,
-            face_w.as_ptr(),
-        );
-        let old_font = if !font.is_null() {
-            SelectObject(hdc, font)
-        } else {
-            ptr::null_mut()
-        };
-        SetTextColor(hdc, style.color);
-        let _ = DrawTextW(hdc, text_w.as_ptr(), len, rect, style.fmt);
-        if !old_font.is_null() {
-            SelectObject(hdc, old_font);
-        }
-        if !font.is_null() {
-            DeleteObject(font);
-        }
-    }
-}
-
-/// # Safety
-/// Must be called during `WM_PAINT` with a valid toast `hwnd` and paint `hdc`.
-unsafe fn paint_toast(hwnd: *mut c_void, hdc: *mut c_void) {
-    let mut rc = Rect::default();
-    // SAFETY: Queries client rect and DPI for the live toast `hwnd`.
-    let dpi = unsafe {
-        if GetClientRect(hwnd, &mut rc) == 0 {
-            return;
-        }
-        window_dpi(hwnd)
-    };
-
-    let (title, body) = {
-        let g = content_slot()
+pub fn show_update_toast(title: &str, body: &str) {
+    {
+        let mut guard = session_lock()
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        (g.title.clone(), g.body.clone())
+        if !try_replace_with_plain_toast(&mut guard, title, body) {
+            return;
+        }
+    }
+    ensure_worker_and_post(WM_APP_SHOW);
+}
+
+pub fn show_update_prompt(spec: UpdatePromptSpec) {
+    let sm = PromptStateMachine::new(spec.body, spec.primary_label);
+    *session_lock()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(WinSession {
+        content: WinContent::Prompt {
+            title: spec.title,
+            current_version: spec.current_version,
+            target_version: spec.target_version,
+            secondary_label: spec.secondary_label,
+            sm,
+            on_update: spec.on_update,
+            on_dismiss: spec.on_dismiss,
+        },
+        anim: ToastAnimState::new_entering(Instant::now()),
+        hover: PromptHit::None,
+        pressed: PromptHit::None,
+        tracking_mouse: false,
+        resting_x: 0,
+        resting_y: 0,
+        width_px: PROMPT_WIDTH as i32,
+        height_px: PROMPT_HEIGHT as i32,
+        dpi: 96,
+    });
+    ensure_worker_and_post(WM_APP_SHOW);
+}
+
+pub fn update_prompt_status(text: &str, progress: PromptProgress, is_error: bool, busy: bool) {
+    let updated = {
+        let mut g = session_lock()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(sess) = g.as_mut() {
+            if let WinContent::Prompt { sm, .. } = &mut sess.content {
+                sm.apply_status(text, progress, is_error, busy);
+                sess.anim
+                    .sync_progress(sm.progress(), sm.is_busy(), Instant::now());
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
     };
-
-    let border_w = scale_px(2, dpi).max(1);
-    let pad_x = scale_px(14, dpi);
-    // SAFETY: Each created GDI brush/pen is deselected before `DeleteObject` (guarding null returns).
-    unsafe {
-        let brush = CreateSolidBrush(COLOR_BG);
-        let pen = CreatePen(PS_SOLID, border_w, COLOR_BORDER);
-        let old_brush = if !brush.is_null() {
-            SelectObject(hdc, brush)
-        } else {
-            ptr::null_mut()
-        };
-        let old_pen = if !pen.is_null() {
-            SelectObject(hdc, pen)
-        } else {
-            ptr::null_mut()
-        };
-        let _ = Rectangle(hdc, rc.left, rc.top, rc.right, rc.bottom);
-        if !old_brush.is_null() {
-            SelectObject(hdc, old_brush);
-        }
-        if !old_pen.is_null() {
-            SelectObject(hdc, old_pen);
-        }
-        if !brush.is_null() {
-            DeleteObject(brush);
-        }
-        if !pen.is_null() {
-            DeleteObject(pen);
-        }
-
-        SetBkMode(hdc, TRANSPARENT_BK);
-        let face: Vec<u16> = "Segoe UI".encode_utf16().chain(Some(0)).collect();
-
-        let mut title_rc = Rect {
-            left: pad_x,
-            top: scale_px(12, dpi),
-            right: (rc.right - pad_x).max(pad_x + 8),
-            bottom: scale_px(36, dpi),
-        };
-        draw_label_with_font(
-            hdc,
-            &title,
-            &face,
-            &mut title_rc,
-            LabelStyle {
-                font_px: scale_px(16, dpi).max(10),
-                weight: FW_BOLD,
-                color: COLOR_TITLE,
-                fmt: DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-            },
-        );
-
-        let mut body_rc = Rect {
-            left: pad_x,
-            top: scale_px(38, dpi),
-            right: (rc.right - pad_x).max(pad_x + 8),
-            bottom: (rc.bottom - scale_px(10, dpi)).max(scale_px(40, dpi)),
-        };
-        draw_label_with_font(
-            hdc,
-            &body,
-            &face,
-            &mut body_rc,
-            LabelStyle {
-                font_px: scale_px(13, dpi).max(9),
-                weight: FW_NORMAL,
-                color: COLOR_BODY,
-                fmt: DT_LEFT | DT_NOPREFIX | DT_WORDBREAK | DT_END_ELLIPSIS,
-            },
-        );
+    if updated {
+        ensure_worker_and_post(WM_APP_STATUS);
     }
 }
 
-unsafe extern "system" fn wnd_proc(
+pub fn dismiss_update_prompt() {
+    let started = {
+        let mut g = session_lock()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        g.as_mut().is_some_and(|s| s.anim.start_exit(Instant::now()))
+    };
+    if started {
+        ensure_worker_and_post(WM_APP_HIDE);
+    }
+}
+
+unsafe fn compute_anchor_pos(hwnd: *mut c_void, w: i32, h: i32, dpi: u32) -> (i32, i32) {
+    let margin = scale_px(18, dpi);
+    let pad = scale_px(8, dpi);
+    // SAFETY: Queries Discord host window rect or primary monitor work area via Win32.
+    unsafe {
+        let host = find_discord_host_hwnd(hwnd);
+        if let Some(r) = (!host.is_null()).then(|| visible_window_rect(host)).flatten() {
+            return (
+                (r.right - w - margin).max(r.left + pad),
+                (r.bottom - h - margin).max(r.top + pad),
+            );
+        }
+        let mut work = Rect::default();
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut Rect).cast(), 0) != 0
+            && work.width() > 0
+            && work.height() > 0
+        {
+            return (
+                (work.right - w - margin).max(work.left + pad),
+                (work.bottom - h - margin).max(work.top + pad),
+            );
+        }
+        let taskbar = scale_px(48, dpi);
+        let sw = GetSystemMetrics(0).max(w + margin);
+        let sh = GetSystemMetrics(1).max(h + margin + taskbar);
+        (sw - w - margin, sh - h - margin - taskbar)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn apply_win_anim(
     hwnd: *mut c_void,
-    msg: u32,
-    wparam: usize,
-    lparam: isize,
-) -> isize {
-    catch_unwind(AssertUnwindSafe(|| match msg {
-        WM_APP_SHOW => {
-            // SAFETY: Dispatched on the toast worker thread for our owned `hwnd`.
-            unsafe { show_on_worker(hwnd) };
-            0
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    dpi: u32,
+    alpha: f64,
+    slide_down: f64,
+    show: bool,
+) {
+    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let y_off = scale_px(slide_down.round() as i32, dpi);
+    let flags = if show { SWP_NOACTIVATE | SWP_SHOWWINDOW } else { SWP_NOACTIVATE };
+    // SAFETY: Runs on toast worker thread owning `hwnd`.
+    unsafe {
+        let _ = SetLayeredWindowAttributes(hwnd, 0, a, LWA_ALPHA);
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y + y_off, w, h, flags);
+    }
+}
+
+pub(super) unsafe fn show_on_worker(hwnd: *mut c_void) {
+    // SAFETY: Queries host/monitor DPI and updates layered window geometry on worker thread.
+    let (interactive, x, y, w, h, dpi, alpha, slide) = unsafe {
+        let host = find_discord_host_hwnd(hwnd);
+        let dpi = window_dpi(if !host.is_null() { host } else { hwnd });
+        let mut g = session_lock().lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(sess) = g.as_mut() else {
+            return;
+        };
+        let (lw, lh) = if sess.is_interactive() {
+            (PROMPT_WIDTH as i32, PROMPT_HEIGHT as i32)
+        } else {
+            (TOAST_WIDTH as i32, TOAST_HEIGHT as i32)
+        };
+        let w = scale_px(lw, dpi);
+        let h = scale_px(lh, dpi);
+        let (x, y) = compute_anchor_pos(hwnd, w, h, dpi);
+        sess.resting_x = x;
+        sess.resting_y = y;
+        sess.width_px = w;
+        sess.height_px = h;
+        sess.dpi = dpi;
+        let now = Instant::now();
+        sess.anim = ToastAnimState::new_entering(now);
+        if let WinContent::Prompt { sm, .. } = &sess.content {
+            sess.anim.sync_progress(sm.progress(), sm.is_busy(), now);
         }
-        WM_TIMER | WM_LBUTTONDOWN => {
-            // SAFETY: Stops auto-dismiss timer and hides our owned toast window.
-            unsafe {
-                let _ = KillTimer(hwnd, TIMER_DISMISS_ID);
-                ShowWindow(hwnd, SW_HIDE);
-            }
-            0
+        (sess.is_interactive(), x, y, w, h, dpi, sess.anim.alpha, sess.anim.y_slide_down)
+    };
+    // SAFETY: Applies rounded window clip region (Win10/Win11), timers, and shows layered window.
+    unsafe {
+        let diam = (scale_px(CARD_RADIUS as i32, dpi) * 2).max(2);
+        let hrgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, diam, diam);
+        if !hrgn.is_null() && SetWindowRgn(hwnd, hrgn, 1) == 0 {
+            DeleteObject(hrgn);
         }
-        WM_ERASEBKGND => 1,
-        WM_PAINT => {
-            // SAFETY: Zero-initialized `PAINTSTRUCT` paired across `BeginPaint`/`EndPaint`.
-            unsafe {
-                let mut ps: PaintStruct = std::mem::zeroed();
-                let hdc = BeginPaint(hwnd, &mut ps);
-                if !hdc.is_null() {
-                    paint_toast(hwnd, hdc);
-                    EndPaint(hwnd, &ps);
-                }
-            }
-            0
+        let _ = KillTimer(hwnd, TIMER_DISMISS_ID);
+        apply_win_anim(hwnd, x, y, w, h, dpi, alpha, slide, true);
+        let _ = InvalidateRect(hwnd, ptr::null(), 0);
+        let _ = SetTimer(hwnd, TIMER_ANIM_ID, ANIM_INTERVAL_MS, ptr::null());
+        if !interactive {
+            let _ = SetTimer(hwnd, TIMER_DISMISS_ID, TOAST_DISMISS_MS, ptr::null());
         }
-        WM_DESTROY => {
-            TOAST_HWND.store(0, Ordering::Release);
-            // SAFETY: Signals this worker thread's `GetMessageW` loop to exit cleanly.
-            unsafe { PostQuitMessage(0) };
-            0
+    }
+}
+
+pub(super) unsafe fn refresh_resting_pos_for_exit(hwnd: *mut c_void) {
+    // SAFETY: Queries live `hwnd` bounds on the worker thread so exit fades from live coordinates.
+    let live = unsafe { visible_window_rect(hwnd) };
+    if let Some(rc) = live {
+        let mut g = session_lock().lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(sess) = g.as_mut() {
+            let y_off = scale_px(sess.anim.y_slide_down.round() as i32, sess.dpi);
+            sess.resting_x = rc.left;
+            sess.resting_y = rc.top - y_off;
         }
-        // SAFETY: Delegates unhandled messages to Win32's default window procedure.
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }))
-    .unwrap_or(0)
+    }
+}
+
+pub(super) unsafe fn handle_anim_tick(hwnd: *mut c_void) {
+    let now = Instant::now();
+    let step = {
+        let mut g = session_lock().lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(sess) = g.as_mut() else {
+            return;
+        };
+        let transform_changed = sess.anim.tick(now);
+        let out = (
+            sess.resting_x,
+            sess.resting_y,
+            sess.width_px,
+            sess.height_px,
+            sess.dpi,
+            sess.anim.alpha,
+            sess.anim.y_slide_down,
+            transform_changed,
+            sess.anim.is_exited(),
+            sess.anim.needs_tick(),
+        );
+        if out.8 {
+            *g = None;
+        }
+        out
+    };
+    // SAFETY: Runs on toast worker thread owning `hwnd`.
+    unsafe {
+        if step.8 {
+            let _ = KillTimer(hwnd, TIMER_ANIM_ID);
+            let _ = KillTimer(hwnd, TIMER_DISMISS_ID);
+            ShowWindow(hwnd, SW_HIDE);
+            return;
+        }
+        if step.7 {
+            apply_win_anim(hwnd, step.0, step.1, step.2, step.3, step.4, step.5, step.6, false);
+        }
+        let _ = InvalidateRect(hwnd, ptr::null(), 0);
+        if !step.9 {
+            let _ = KillTimer(hwnd, TIMER_ANIM_ID);
+        }
+    }
 }
 
 fn worker_main() {
     let class_name: Vec<u16> = "PhencordToastWnd".encode_utf16().chain(Some(0)).collect();
-    // SAFETY: Null module name returns the host process `HINSTANCE`.
+    // SAFETY: Null returns host process `HINSTANCE`.
     let hinst = unsafe { GetModuleHandleW(ptr::null()) };
     let wc = WndClassExW {
         cb_size: std::mem::size_of::<WndClassExW>() as u32,
@@ -386,18 +421,18 @@ fn worker_main() {
         lpsz_class_name: class_name.as_ptr(),
         h_icon_sm: ptr::null_mut(),
     };
-    // SAFETY: `class_name` is NUL-terminated UTF-16 alive across class registration and window creation.
+    // SAFETY: Registers window class and creates layered non-activating popup HWND.
     let hwnd = unsafe {
         RegisterClassExW(&wc);
         CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             class_name.as_ptr(),
             ptr::null(),
             WS_POPUP,
             0,
             0,
-            380,
-            92,
+            PROMPT_WIDTH as i32,
+            PROMPT_HEIGHT as i32,
             ptr::null_mut(),
             ptr::null_mut(),
             hinst,
@@ -408,12 +443,10 @@ fn worker_main() {
         log::warn!("toast(windows): CreateWindowExW failed");
         return;
     }
-
-    // SAFETY: `hwnd` was just created on this worker thread.
-    unsafe { apply_rounded_corners(hwnd) };
-    TOAST_HWND.store(hwnd as usize, Ordering::Release);
-    // SAFETY: Shows the initial toast and runs the Win32 message loop until `WM_QUIT`.
+    // SAFETY: Applies Windows 11 rounded corners and runs message loop until `WM_QUIT`.
     unsafe {
+        apply_rounded_corners(hwnd);
+        TOAST_HWND.store(hwnd as usize, Ordering::Release);
         show_on_worker(hwnd);
         let mut msg: Msg = std::mem::zeroed();
         while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
@@ -422,3 +455,7 @@ fn worker_main() {
     }
     TOAST_HWND.store(0, Ordering::Release);
 }
+
+#[cfg(test)]
+#[path = "windows_tests.rs"]
+mod tests;
