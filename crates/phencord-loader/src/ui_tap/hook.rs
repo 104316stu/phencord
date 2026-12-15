@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+mod frames;
 mod reply;
 
-use reply::{advance_reply_bar, REPLY_NONE};
+use frames::{FrameMeta, HasMeta};
 
 use super::node::{names_of, UiNode};
 use super::raw::IdPath;
@@ -38,24 +39,17 @@ struct Frame {
     path: Option<IdPath>,
     /// Identity across frames, for `ParentOf` (see [`element_key`]).
     key: u64,
-    /// Child `Div`s laid out so far, the position of the next one.
-    calls: u32,
-    /// 1-based ordinal of this `Div` among its parent `Div`'s children (`0` for a pass root).
-    ordinal: u32,
-    /// Direct texts laid out inside this `Div` so far.
-    texts: u32,
-    /// Byte length of the `member-avatar-*` label seen inside this `member` `Div`.
-    member_avatar_label_len: u16,
-    /// Reply-bar state tracked on `el#BODY` (`REPLY_*`).
-    reply_bar: u8,
-    /// Whether this `Div` is the reply author `el` inside `el#BODY`.
-    reply_author: bool,
-    /// Whether this `Div`'s own element id name is `"el"`.
-    is_el: bool,
-    /// Whether this `Div`'s own element id name is `"member"`.
-    is_member: bool,
-    /// Plugins whose text scope includes this `Div`.
-    scopes: u64,
+    meta: FrameMeta,
+}
+
+impl HasMeta for Frame {
+    fn meta(&self) -> &FrameMeta {
+        &self.meta
+    }
+
+    fn meta_mut(&mut self) -> &mut FrameMeta {
+        &mut self.meta
+    }
 }
 
 /// Snapshot of the global table for this thread, plus what was learned with it.
@@ -129,6 +123,16 @@ unsafe fn before_div(window: *mut c_void, closure: *const usize) -> bool {
     let Some(syms) = SYMS.get() else {
         return false;
     };
+    // SAFETY: forwarded contract with the verified live `TapSyms`.
+    unsafe { before_div_with(window, closure, syms) }
+}
+
+/// Core of [`before_div`], taking `syms` explicitly so tests can replay real `Div` byte buffers.
+unsafe fn before_div_with(
+    window: *mut c_void,
+    closure: *const usize,
+    syms: &'static TapSyms,
+) -> bool {
     // SAFETY: per `div_layout_detour`, word `CLOSURE_DIV` is the `&mut Div` about to be laid out.
     let div = unsafe { *closure.add(CLOSURE_DIV) } as *mut u8;
     if div.is_null() {
@@ -158,42 +162,28 @@ unsafe fn before_div(window: *mut c_void, closure: *const usize) -> bool {
         automation,
         label,
     };
-    let is_el = id.is_some_and(|i| i.name == "el");
-    let is_member = id.is_some_and(|i| i.name == "member");
-    let mut reply_author = false;
-    let (parent, outer, up) = STACK.with_borrow_mut(|s| {
+    let (parent_key, parent_scopes, mut meta, outer, up) = STACK.with_borrow_mut(|s| {
         let outer = s.iter().rev().find_map(|f| f.path).map(IdPath::len);
         // Keys of the `Div`s around, nearest first, for nested `ParentOf`s.
         let mut up = [None; MAX_PARENT_LEVELS];
         for (slot, f) in up.iter_mut().zip(s.iter().rev()) {
             *slot = Some(f.key);
         }
-        let parent = s.last_mut().map(|p| {
-            p.calls += 1;
-            if p.scopes != 0 && p.is_el {
-                reply_author = advance_reply_bar(
-                    &mut p.reply_bar,
-                    p.calls,
-                    is_el,
-                    label.is_some(),
-                    // SAFETY: `div` is a live `Div` not yet laid out (see `before_div`).
-                    || unsafe { super::raw::children_len(div) == 0 },
-                );
-            }
-            (p.key, p.calls, p.scopes)
-        });
-        if parent.is_some_and(|p| p.2 != 0)
-            && id.is_some_and(|i| i.name.starts_with("member-avatar-"))
-        {
-            if let Some(lbl) = label {
-                if let Some(member) = s.iter_mut().rev().take(3).find(|f| f.is_member) {
-                    member.member_avatar_label_len = u16::try_from(lbl.len()).unwrap_or(0);
-                }
-            }
-        }
-        (parent, outer, up)
+        let parent_key = s.last().map(|p| p.key);
+        let parent_scopes = s.last().map(|p| p.meta.scopes);
+        let meta = frames::enter_div(
+            s,
+            id.map(|i| i.name),
+            label,
+            // SAFETY: `div` is a live `Div` not yet laid out (see `before_div`).
+            || unsafe { super::raw::children_len(div) },
+        );
+        (parent_key, parent_scopes, meta, outer, up)
     });
-    let key = element_key(id.map(|i| (i.name, i.number)), parent.map(|p| (p.0, p.1)));
+    let key = element_key(
+        id.map(|i| (i.name, i.number)),
+        parent_key.map(|k| (k, meta.ordinal)),
+    );
     // The `Div` answers for itself and for the components between it and the `Div` around it,
     // whose ids sit in its path between the two (`embed-article-…` around an embed's box).
     let each_name = |f: &mut dyn FnMut(Names<'_>)| {
@@ -213,7 +203,7 @@ unsafe fn before_div(window: *mut c_void, closure: *const usize) -> bool {
 
     let mut hits = Vec::new();
     each_name(&mut |n| table.direct.find(n, &mut hits));
-    let scopes = LOCAL.with_borrow_mut(|l| {
+    meta.scopes = LOCAL.with_borrow_mut(|l| {
         if let Some(learned) = l.learned.get(key) {
             hits.extend_from_slice(learned);
         }
@@ -229,12 +219,7 @@ unsafe fn before_div(window: *mut c_void, closure: *const usize) -> bool {
             // SAFETY: the path is live for the layout of `div` and every `i < len`.
             (0..p.len().saturating_sub(1)).filter_map(move |i| unsafe { p.get(i) })
         });
-        let inherited = inherited_scopes(
-            &table,
-            parent.map(|p| p.2),
-            around.map(|a| a.name),
-            &mut scratch,
-        );
+        let inherited = inherited_scopes(&table, parent_scopes, around.map(|a| a.name), &mut scratch);
         l.scratch = scratch;
         inherited | own
     });
@@ -244,21 +229,12 @@ unsafe fn before_div(window: *mut c_void, closure: *const usize) -> bool {
         hits.dedup();
         call_plugins(&table, syms, div, inter, path, &hits);
     }
-    let ordinal = parent.map_or(0, |p| p.1);
     STACK.with_borrow_mut(|s| {
         s.push(Frame {
             inter,
             path,
             key,
-            calls: 0,
-            ordinal,
-            texts: 0,
-            member_avatar_label_len: 0,
-            reply_bar: REPLY_NONE,
-            reply_author,
-            is_el,
-            is_member,
-            scopes,
+            meta,
         })
     });
     true
@@ -405,27 +381,7 @@ pub(super) unsafe extern "C-unwind" fn text_model_detour(
 /// the top frame (advancing its direct text count once per text).
 fn text_ancestors() -> (Vec<*mut u8>, Option<IdPath>, TextContext) {
     STACK.with_borrow_mut(|s| {
-        let top = s.last_mut().map(|f| {
-            f.texts = f.texts.saturating_add(1);
-            (f.ordinal, f.texts, f.reply_author)
-        });
-        let ctx = match top {
-            Some((div_ordinal, text_ordinal, is_reply_author)) => {
-                let member_avatar_label_len = s
-                    .iter()
-                    .rev()
-                    .take(4)
-                    .find(|f| f.is_member)
-                    .map_or(0, |f| usize::from(f.member_avatar_label_len));
-                TextContext {
-                    div_ordinal,
-                    text_ordinal,
-                    is_reply_author,
-                    member_avatar_label_len,
-                }
-            }
-            None => TextContext::default(),
-        };
+        let ctx = frames::next_text_context(s);
         (
             s.iter().rev().map(|f| f.inter).collect(),
             s.iter().rev().find_map(|f| f.path),
@@ -435,7 +391,7 @@ fn text_ancestors() -> (Vec<*mut u8>, Option<IdPath>, TextContext) {
 }
 
 unsafe fn after_text(model: *mut u8) {
-    let mask = STACK.with_borrow(|s| s.last().map_or(0, |f| f.scopes));
+    let mask = STACK.with_borrow(|s| s.last().map_or(0, |f| f.meta.scopes));
     if mask == 0 {
         return;
     }

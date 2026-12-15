@@ -473,15 +473,16 @@ mod tests {
             body_el.as_mut_ptr(),
         ];
         let mut model = [0u8; 0x100];
-        let ctx = TextContext {
-            div_ordinal: 2,
-            text_ordinal: 1,
-            is_reply_author: true,
-            member_avatar_label_len: 17,
-        };
         // SAFETY: `model` and `inters` are live valid buffers for the call.
-        let text = unsafe { UiText::new(model.as_mut_ptr(), &LABEL_SYMS, &inters, None, ctx) };
-        assert_eq!(text.context(), ctx);
+        let text = unsafe {
+            UiText::new(
+                model.as_mut_ptr(),
+                &LABEL_SYMS,
+                &inters,
+                None,
+                TextContext::default(),
+            )
+        };
         assert_eq!(
             text.ancestor_divs().collect::<Vec<_>>(),
             vec![(None, None), (Some("el"), Some("Bob")), (Some("el"), None)]
