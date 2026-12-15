@@ -167,3 +167,108 @@ fn blocking_without_located_uploads_is_reported_as_failed() {
     set_blocking(false);
     assert_eq!(status.map(|s| s.state), Some(HookState::Failed));
 }
+
+#[test]
+fn busy_telemetry_hook_retries_via_worker_and_disable_clears_pending() {
+    use std::time::Duration;
+
+    use phencord_hook::memory::TrampolinePage;
+    use phencord_sigscan::locate_plugins::{PollSite, TelemetrySigs};
+    use phencord_sigscan::PluginHookSigs;
+
+    use crate::plugin_bus::install::tests::{BusyWorkers, RELOCATABLE_BUSY_STUB};
+    use crate::plugin_bus::retry::wait_worker_idle;
+    use crate::plugin_bus::{init_plugin_hooks, PLUGIN_HOOK_TARGETS};
+
+    let _guard = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    assert!(
+        wait_worker_idle(Duration::from_secs(3)),
+        "prior retry worker did not settle"
+    );
+
+    let science_page = TrampolinePage::from_code(&RELOCATABLE_BUSY_STUB).expect("alloc page");
+    let beaker_page = TrampolinePage::from_code(&RELOCATABLE_BUSY_STUB).expect("alloc page");
+    let metrics_page = TrampolinePage::from_code(&RELOCATABLE_BUSY_STUB).expect("alloc page");
+
+    struct TelemetryResetGuard;
+    impl Drop for TelemetryResetGuard {
+        fn drop(&mut self) {
+            set_blocking(false);
+            *PLUGIN_HOOK_TARGETS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            let _ = wait_worker_idle(Duration::from_secs(3));
+            SCIENCE.orig.store(0, Ordering::Release);
+            BEAKER.orig.store(0, Ordering::Release);
+            METRICS.orig.store(0, Ordering::Release);
+            REPORTED_HEALTH.store(false, Ordering::Release);
+        }
+    }
+    let _reset = TelemetryResetGuard;
+
+    let sigs = PluginHookSigs {
+        telemetry: TelemetrySigs {
+            science: Some(PollSite {
+                rva: science_page.as_ptr() as u64,
+                state_offset: 0x10,
+            }),
+            beaker: Some(PollSite {
+                rva: beaker_page.as_ptr() as u64,
+                state_offset: 0x10,
+            }),
+            metrics: Some(PollSite {
+                rva: metrics_page.as_ptr() as u64,
+                state_offset: 0x10,
+            }),
+        },
+        ..PluginHookSigs::default()
+    };
+
+    // SAFETY: Every `PollSite::rva` is a live `TrampolinePage` address with `base_live = 0`.
+    unsafe { init_plugin_hooks(0, &sigs) };
+
+    let metrics_busy = BusyWorkers::spawn(metrics_page.as_ptr() as usize, 6);
+    set_blocking(true);
+
+    assert_ne!(SCIENCE.orig.load(Ordering::Acquire), 0);
+    assert_ne!(BEAKER.orig.load(Ordering::Acquire), 0);
+    assert_eq!(METRICS.orig.load(Ordering::Acquire), 0);
+    assert_eq!(
+        health::snapshot().subsystems.get("no_track").map(|s| s.state),
+        Some(HookState::Pending),
+        "busy metrics hook must report Pending"
+    );
+
+    // Disabling blocking while Pending must immediately clear Pending instead of leaving it stuck.
+    set_blocking(false);
+    assert_eq!(
+        health::snapshot().subsystems.get("no_track").map(|s| s.state),
+        Some(HookState::Skipped),
+        "disabling NoTrack while Pending must clear no_track health to Skipped"
+    );
+
+    // Re-enable while still busy, then uncontest metrics and verify the real retry worker attaches it.
+    set_blocking(true);
+    assert_eq!(
+        health::snapshot().subsystems.get("no_track").map(|s| s.state),
+        Some(HookState::Pending)
+    );
+    drop(metrics_busy);
+
+    assert!(
+        wait_worker_idle(Duration::from_secs(3)),
+        "telemetry retry worker did not complete within 3s"
+    );
+    assert_ne!(
+        METRICS.orig.load(Ordering::Acquire),
+        0,
+        "retry worker must attach metrics once uncontested"
+    );
+    assert_eq!(
+        health::snapshot().subsystems.get("no_track").map(|s| s.state),
+        Some(HookState::Active),
+        "no_track health must become Active after retry succeeds"
+    );
+}

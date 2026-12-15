@@ -1,24 +1,48 @@
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+#[cfg(all(test, target_os = "linux"))]
+use super::unix_threads::record_last_park_attempts;
+use super::unix_threads::ParkedThreads;
+#[cfg(target_os = "linux")]
+use super::unix_threads_state::warn_unknown_blocked_once;
 use crate::{HookError, Result};
 
 static PATCH_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+static MID_WRITE_PROBE: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(super) fn set_mid_write_probe(hook: Option<fn()>) {
+    let addr = hook.map_or(0, |f| f as usize);
+    MID_WRITE_PROBE.store(addr, Ordering::Release);
+}
+
+#[cfg(test)]
+fn run_mid_write_probe() {
+    let addr = MID_WRITE_PROBE.load(Ordering::Acquire);
+    if addr != 0 {
+        // SAFETY: `addr` was stored from a valid `fn()` pointer in `set_mid_write_probe`.
+        let f: fn() = unsafe { std::mem::transmute(addr) };
+        f();
+    }
+}
+
+#[cfg(test)]
+pub(super) fn lock_patch() -> std::sync::MutexGuard<'static, ()> {
+    PATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 pub fn page_size() -> usize {
     unsafe { libc::sysconf(libc::_SC_PAGESIZE) as usize }
 }
 
-/// Writes `bytes` into executable code memory at `target` and invalidates the icache.
-///
-/// # Safety
-/// `target` must point to valid mapped executable memory covering `bytes.len()` bytes.
-pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
-    let _guard = PATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let ps = page_size();
-    let start = target & !(ps - 1);
-    let end = (target + bytes.len() + ps - 1) & !(ps - 1);
-    let len = end - start;
-
+/// Flips page protection to RWX, copies `bytes`, restores RX, and flushes icache with zero
+/// heap allocations or user locks so it is safe to run while sibling threads are parked.
+unsafe fn write_code_locked(target: usize, bytes: &[u8], start: usize, len: usize) -> Result<()> {
+    // SAFETY: Caller guarantees `[start, start + len)` covers mapped executable pages.
     let rc = unsafe {
         libc::mprotect(
             start as *mut std::ffi::c_void,
@@ -33,9 +57,12 @@ pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
         });
     }
 
+    // SAFETY: `target` was just made RWX by `mprotect` and covers `bytes.len()` bytes.
     unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), target as *mut u8, bytes.len());
     }
+    #[cfg(test)]
+    run_mid_write_probe();
 
     // SAFETY: Restoring RX protection on the page range we just made RWX.
     let rc = unsafe {
@@ -57,6 +84,57 @@ pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Writes `bytes` into executable code memory at `target` and invalidates the icache.
+///
+/// # Safety
+/// `target` must point to valid mapped executable memory covering `bytes.len()` bytes.
+pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
+    let _guard = PATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ps = page_size();
+    let start = target & !(ps - 1);
+    let end = (target + bytes.len() + ps - 1) & !(ps - 1);
+    let len = end - start;
+
+    // Park sibling threads and verify none is executing inside `[target, target + bytes.len())`.
+    let parked = ParkedThreads::suspend_others(target, bytes.len())?;
+    // SAFETY: Sibling threads are parked outside `[target, target + bytes.len())` and caller
+    // guarantees `[start, start + len)` covers mapped executable code memory.
+    let res = unsafe { write_code_locked(target, bytes, start, len) };
+    let stats = parked.stats();
+    let park_start = parked.park_start();
+    // Release all parked threads BEFORE logging or allocating.
+    drop(parked);
+    #[cfg(all(test, target_os = "linux"))]
+    record_last_park_attempts(stats.attempts);
+    let stopped_us = park_start.elapsed().as_micros();
+
+    #[cfg(target_os = "linux")]
+    warn_unknown_blocked_once(&stats.unknown_blocked[..stats.unknown_blocked_len], target);
+
+    if res.is_err() || stats.fallback {
+        log::warn!(
+            "hook: write_code target={target:#x} len={} ok={} parked={} blocked_in_syscall={} unknown_blocked={} fallback={} attempts={} stopped_us={stopped_us}",
+            bytes.len(),
+            res.is_ok(),
+            stats.parked,
+            stats.blocked_in_syscall,
+            stats.unknown_blocked_len,
+            stats.fallback,
+            stats.attempts
+        );
+    } else {
+        log::debug!(
+            "hook: write_code target={target:#x} len={} parked={} blocked_in_syscall={} attempts={} stopped_us={stopped_us}",
+            bytes.len(),
+            stats.parked,
+            stats.blocked_in_syscall,
+            stats.attempts
+        );
+    }
+
+    res
 }
 
 pub fn alloc_and_write_trampoline(code: &[u8], alloc_len: usize) -> Result<*mut u8> {

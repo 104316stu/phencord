@@ -17,9 +17,13 @@ use phencord_common::health::{self, HookState};
 use phencord_hook::InlineHook;
 use phencord_sigscan::locate_plugins::PollSite;
 
+use super::retry::{
+    clear_telemetry_retry, schedule_telemetry_retry, RetryOutcome, SyncOutcome,
+};
 use super::{ATTACH_LOCK, PLUGIN_HOOK_TARGETS};
 
 static BLOCKING: AtomicBool = AtomicBool::new(false);
+static REPORTED_HEALTH: AtomicBool = AtomicBool::new(false);
 
 /// One hooked upload future.
 struct Upload {
@@ -59,10 +63,34 @@ type UnitPoll = unsafe extern "C" fn(*const u8, *mut c_void) -> u8;
 
 /// Turns upload blocking on or off. The first time it turns on, attaches the located hooks.
 pub fn set_blocking(on: bool) {
+    let _attach_guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     BLOCKING.store(on, Ordering::Release);
     if on {
-        attach_located();
+        if attach_located_locked(false) == RetryOutcome::Busy {
+            schedule_telemetry_retry();
+        } else {
+            clear_telemetry_retry();
+        }
+    } else {
+        clear_telemetry_retry();
+        if REPORTED_HEALTH.load(Ordering::Acquire) {
+            let is_pending = health::snapshot()
+                .subsystems
+                .get("no_track")
+                .is_some_and(|s| s.state == HookState::Pending);
+            if is_pending {
+                health::set_subsystem("no_track", HookState::Skipped, "blocking disabled");
+            }
+        }
     }
+}
+
+pub(super) fn retry_if_busy(is_final: bool) -> RetryOutcome {
+    let _attach_guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    if !BLOCKING.load(Ordering::Acquire) {
+        return RetryOutcome::Synced;
+    }
+    attach_located_locked(is_final)
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -70,8 +98,7 @@ pub fn is_blocking() -> bool {
     BLOCKING.load(Ordering::Acquire)
 }
 
-fn attach_located() {
-    let _attach_guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+fn attach_located_locked(is_final_retry: bool) -> RetryOutcome {
     let located = {
         let guard = PLUGIN_HOOK_TARGETS
             .lock()
@@ -79,57 +106,77 @@ fn attach_located() {
         guard.as_ref().map(|t| (t.base_live, t.sigs.telemetry))
     };
     let Some((base_live, sigs)) = located else {
+        REPORTED_HEALTH.store(true, Ordering::Release);
         health::set_subsystem("no_track", HookState::Failed, "uploads not located");
-        return;
+        return RetryOutcome::Failed;
     };
-    attach(
+    let mut outcome = SyncOutcome::default();
+    outcome.merge(attach(
         &SCIENCE,
         base_live,
         sigs.science,
         detour_science as *const () as usize,
         true,
-    );
-    attach(
+    ));
+    outcome.merge(attach(
         &BEAKER,
         base_live,
         sigs.beaker,
         detour_beaker as *const () as usize,
         true,
-    );
-    attach(
+    ));
+    outcome.merge(attach(
         &METRICS,
         base_live,
         sigs.metrics,
         detour_metrics as *const () as usize,
         false,
-    );
+    ));
     // A missing hook marks Phencord as degraded instead of leaving the switch silently off.
     let missing: Vec<&str> = [&SCIENCE, &BEAKER, &METRICS]
         .iter()
         .filter(|u| u.orig.load(Ordering::Acquire) == 0)
         .map(|u| u.name)
         .collect();
+    REPORTED_HEALTH.store(true, Ordering::Release);
     if missing.is_empty() {
         health::set_subsystem("no_track", HookState::Active, "science, beaker, metrics");
+        RetryOutcome::Synced
+    } else if outcome.busy && !is_final_retry {
+        health::set_subsystem(
+            "no_track",
+            HookState::Pending,
+            format!("retrying busy: {}", missing.join(", ")),
+        );
+        RetryOutcome::Busy
     } else {
         health::set_subsystem(
             "no_track",
             HookState::Failed,
             format!("not blocked: {}", missing.join(", ")),
         );
+        RetryOutcome::Failed
     }
 }
 
-fn attach(upload: &Upload, base_live: usize, site: Option<PollSite>, detour: usize, sret: bool) {
+fn attach(
+    upload: &Upload,
+    base_live: usize,
+    site: Option<PollSite>,
+    detour: usize,
+    sret: bool,
+) -> SyncOutcome {
+    let mut outcome = SyncOutcome::default();
     if upload.orig.load(Ordering::Acquire) != 0 {
-        return;
+        return outcome;
     }
     let Some(site) = site else {
         log::warn!(
             "no_track: {} upload not located, it is not blocked",
             upload.name
         );
-        return;
+        outcome.failed = true;
+        return outcome;
     };
     upload
         .state_offset
@@ -149,8 +196,12 @@ fn attach(upload: &Upload, base_live: usize, site: Option<PollSite>, detour: usi
             let _ = hook.leak();
             log::info!("no_track: attached {} upload hook", upload.name);
         }
-        Err(e) => log::warn!("no_track: {} upload hook failed: {e}", upload.name),
+        Err(e) => {
+            outcome.record_hook_error(&e);
+            log::warn!("no_track: {} upload hook failed: {e}", upload.name);
+        }
     }
+    outcome
 }
 
 /// Only a future that has not started is answered; one already in flight finishes normally.

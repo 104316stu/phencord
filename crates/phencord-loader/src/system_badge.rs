@@ -19,15 +19,25 @@ pub fn init(base_live: usize, sigs: &phencord_sigscan::PluginHookSigs) {
 }
 
 /// Synchronizes native system-badge suppression with the current `NoSystemBadge` enabled state.
-pub fn sync_active(enabled: bool) {
+/// Returns `(busy, failed)` on platforms that apply runtime code patches.
+pub fn sync_active(enabled: bool, is_final_retry: bool) -> (bool, bool) {
     #[cfg(test)]
     test_recorder::record(enabled);
     #[cfg(all(target_os = "macos", not(test)))]
-    macos::sync_active(enabled);
+    {
+        let _ = is_final_retry;
+        macos::sync_active(enabled);
+        (false, false)
+    }
     #[cfg(all(target_os = "windows", not(test)))]
-    windows::sync_active(enabled);
-    #[cfg(all(not(any(target_os = "macos", target_os = "windows")), not(test)))]
-    let _ = enabled;
+    {
+        windows::sync_active(enabled, is_final_retry)
+    }
+    #[cfg(not(all(any(target_os = "macos", target_os = "windows"), not(test))))]
+    {
+        let _ = (enabled, is_final_retry);
+        (false, false)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -218,164 +228,19 @@ mod macos {
     }
 
     #[cfg(test)]
-    mod tests {
-        use std::sync::{MutexGuard, PoisonError};
-
-        use phencord_common::SubsystemStatus;
-
-        use super::*;
-
-        struct HealthGuard {
-            _lock: Option<MutexGuard<'static, ()>>,
-            prev: Option<SubsystemStatus>,
-        }
-
-        impl HealthGuard {
-            fn acquire() -> Self {
-                let lock = crate::plugins::api::THEME_TEST_LOCK
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let mut guard = Self::under_lock();
-                guard._lock = Some(lock);
-                guard
-            }
-
-            fn under_lock() -> Self {
-                let prev = health::snapshot().subsystems.get("system_badge").cloned();
-                Self { _lock: None, prev }
-            }
-        }
-
-        impl Drop for HealthGuard {
-            fn drop(&mut self) {
-                match &self.prev {
-                    Some(prev) => {
-                        health::set_subsystem("system_badge", prev.state, prev.detail.clone());
-                    }
-                    None => {
-                        health::remove_subsystem("system_badge");
-                    }
-                }
-            }
-        }
-
-        #[test]
-        fn swizzle_health_reports_active_on_success_and_is_idempotent() {
-            let _guard = HealthGuard::acquire();
-            let hooked = AtomicBool::new(false);
-            let mut installs = 0usize;
-
-            let ok = ensure_swizzled_with(
-                &hooked,
-                // SAFETY: Real AppKit class/selector lookup; no method mutation performed.
-                || unsafe { lookup_instance_method(c"NSDockTile", c"setBadgeLabel:") },
-                |method, orig| {
-                    assert!(!method.is_null());
-                    assert!(!orig.is_null());
-                    installs += 1;
-                },
-            );
-            assert!(ok);
-            assert_eq!(installs, 1);
-            assert!(hooked.load(Ordering::Acquire));
-
-            let status = health::snapshot()
-                .subsystems
-                .get("system_badge")
-                .cloned()
-                .expect("system_badge health entry should be recorded");
-            assert_eq!(status.state, HookState::Active);
-            assert_eq!(status.detail, "NSDockTile swizzled");
-
-            // Once hooked, subsequent calls do not re-lookup or overwrite Active health.
-            let ok2 = ensure_swizzled_with(
-                &hooked,
-                || Err::<(usize, usize), _>("should not run"),
-                |_, _| installs += 1,
-            );
-            assert!(ok2);
-            assert_eq!(installs, 1);
-            assert_eq!(
-                health::snapshot()
-                    .subsystems
-                    .get("system_badge")
-                    .map(|s| s.state),
-                Some(HookState::Active)
-            );
-        }
-
-        #[test]
-        fn swizzle_health_reports_failed_on_lookup_failure() {
-            let _guard = HealthGuard::acquire();
-            let hooked = AtomicBool::new(false);
-
-            let ok_cls = ensure_swizzled_with(
-                &hooked,
-                // SAFETY: Static NUL-terminated non-existent class name.
-                || unsafe {
-                    lookup_instance_method(c"PhencordMissingDockTileClass", c"setBadgeLabel:")
-                },
-                |_, _| panic!("install must not run on missing class"),
-            );
-            assert!(!ok_cls);
-            assert!(!hooked.load(Ordering::Acquire));
-            let cls_status = health::snapshot()
-                .subsystems
-                .get("system_badge")
-                .cloned()
-                .expect("system_badge Failed status should be recorded");
-            assert_eq!(cls_status.state, HookState::Failed);
-            assert_eq!(cls_status.detail, "NSDockTile class not found");
-
-            let ok_sel = ensure_swizzled_with(
-                &hooked,
-                // SAFETY: Static NUL-terminated non-existent selector name.
-                || unsafe {
-                    lookup_instance_method(c"NSDockTile", c"phencordMissingSetBadgeLabel:")
-                },
-                |_, _| panic!("install must not run on missing selector"),
-            );
-            assert!(!ok_sel);
-            assert!(!hooked.load(Ordering::Acquire));
-            let sel_status = health::snapshot()
-                .subsystems
-                .get("system_badge")
-                .cloned()
-                .expect("system_badge Failed status should be recorded");
-            assert_eq!(sel_status.state, HookState::Failed);
-            assert_eq!(sel_status.detail, "-[NSDockTile setBadgeLabel:] not found");
-        }
-
-        #[test]
-        fn health_guard_restores_absent_entry_on_drop() {
-            let _lock = crate::plugins::api::THEME_TEST_LOCK
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let _outer = HealthGuard::under_lock();
-            health::remove_subsystem("system_badge");
-            assert!(!health::snapshot().subsystems.contains_key("system_badge"));
-
-            {
-                let _inner = HealthGuard::under_lock();
-                health::set_subsystem("system_badge", HookState::Failed, "temporary test entry");
-                assert!(health::snapshot().subsystems.contains_key("system_badge"));
-            }
-
-            let after = health::snapshot().subsystems.get("system_badge").cloned();
-            assert!(
-                after.is_none(),
-                "expected HealthGuard::drop to remove previously absent system_badge entry, got {after:?}"
-            );
-        }
-    }
+    mod tests;
 }
 
 #[cfg(all(target_os = "windows", not(test)))]
 mod windows {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, PoisonError};
 
     use phencord_common::health::{self, HookState};
+    use phencord_hook::HookError;
     use phencord_sigscan::CodePatch;
+
+    static REPORTED_HEALTH: AtomicBool = AtomicBool::new(false);
 
     struct Site {
         label: &'static str,
@@ -414,9 +279,11 @@ mod windows {
         }
     }
 
-    pub fn sync_active(enabled: bool) {
+    pub fn sync_active(enabled: bool, is_final_retry: bool) -> (bool, bool) {
         let mut sites = SITES.lock().unwrap_or_else(PoisonError::into_inner);
         let base_live = sites.base_live;
+        let mut busy = false;
+        let mut failed = false;
         for site in sites.list.iter_mut().filter(|s| s.applied != enabled) {
             let (expected, next) = if enabled {
                 (&site.patch.orig_bytes, &site.patch.patch_bytes)
@@ -432,6 +299,7 @@ mod windows {
                     "system_badge: unexpected bytes at the {}, left alone",
                     site.label
                 );
+                failed = true;
                 continue;
             }
             // SAFETY: The live bytes match, `patch_bytes` handles page protection and the icache.
@@ -444,18 +312,43 @@ mod windows {
                         site.label
                     );
                 }
-                Err(e) => log::warn!("system_badge: could not patch the {}: {e}", site.label),
+                Err(HookError::Busy { .. }) => {
+                    busy = true;
+                    log::warn!("system_badge: {} busy, will retry", site.label);
+                }
+                Err(e) => {
+                    failed = true;
+                    log::warn!("system_badge: could not patch the {}: {e}", site.label);
+                }
             }
         }
         let applied = sites.list.iter().filter(|s| s.applied).count();
-        if enabled {
-            let state = if applied == 2 {
+        if busy && !is_final_retry {
+            REPORTED_HEALTH.store(true, Ordering::Release);
+            health::set_subsystem(
+                "system_badge",
+                HookState::Pending,
+                format!("{applied}/2 patches (retrying busy)"),
+            );
+        } else if enabled {
+            REPORTED_HEALTH.store(true, Ordering::Release);
+            let state = if applied == 2 && !busy && !failed {
                 HookState::Active
             } else {
                 HookState::Failed
             };
             health::set_subsystem("system_badge", state, format!("{applied}/2 patches"));
+        } else if applied > 0 || busy || failed {
+            REPORTED_HEALTH.store(true, Ordering::Release);
+            health::set_subsystem(
+                "system_badge",
+                HookState::Failed,
+                format!("{applied}/2 patches still applied"),
+            );
+        } else if REPORTED_HEALTH.load(Ordering::Acquire) {
+            health::set_subsystem("system_badge", HookState::Skipped, "0/2 patches");
         }
+        (busy, failed)
     }
 }
 

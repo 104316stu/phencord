@@ -16,6 +16,7 @@ use super::client_actions::{
     detour_voice_tick,
 };
 use super::presence::{detour_gateway_dispatch, detour_presence_update_to_value};
+use super::retry::SyncOutcome;
 use super::wave2_ui::{
     detour_compute_mosaic_layout, detour_expand_roles, detour_translate_i18n,
 };
@@ -27,17 +28,19 @@ use super::{
     ORIG_VOICE_TICK, STREAMER_GET_FN, STREAMER_SET_FN,
 };
 
-/// Attaches `detour` at `rva` unless `slot` already holds a trampoline; returns whether it does.
+/// Attaches `detour` at `rva` unless `slot` already holds a trampoline; records errors into
+/// `outcome` and returns whether `slot` now holds a trampoline.
 ///
 /// # Safety
 /// `rva` must be a validated entry of a function whose ABI matches `detour` (with `sret` exposed
 /// as the first argument when `sret` is set).
-unsafe fn attach_once(
+pub(super) unsafe fn attach_once(
     base_live: usize,
     rva: Option<u64>,
     detour: usize,
     slot: &AtomicUsize,
     sret: bool,
+    outcome: &mut SyncOutcome,
 ) -> bool {
     if slot.load(Ordering::Acquire) == 0 {
         if let Some(rva) = rva {
@@ -54,7 +57,10 @@ unsafe fn attach_once(
                 Ok(h) => {
                     let _ = h.leak();
                 }
-                Err(e) => log::warn!("plugin_bus: failed to hook rva={rva:#x}: {e}"),
+                Err(e) => {
+                    outcome.record_hook_error(&e);
+                    log::warn!("plugin_bus: failed to hook rva={rva:#x}: {e}");
+                }
             }
         }
     }
@@ -134,26 +140,22 @@ pub(super) unsafe fn attach_plugin_hooks(
     base_live: usize,
     ph: &PluginHookSigs,
     missing: HookCaps,
-) -> HookCaps {
+) -> (HookCaps, SyncOutcome) {
     let mut newly_attached = HookCaps::NONE;
+    let mut outcome = SyncOutcome::default();
 
     if missing.contains(HookCaps::SOUND) {
-        if ORIG_SOUND_CMD_SEND.load(Ordering::Acquire) == 0 {
-            if let Some(rva) = ph.sound_cmd_send_rva {
-                let addr = base_live.wrapping_add(rva as usize);
-                // SAFETY: `addr` is a validated `sound_cmd_send` entry; trampoline published before patch.
-                if let Ok(h) = unsafe {
-                    InlineHook::attach_sret_into(
-                        addr,
-                        detour_send_sound_cmd as *const () as usize,
-                        &ORIG_SOUND_CMD_SEND,
-                    )
-                } {
-                    let _ = h.leak();
-                }
-            }
-        }
-        if ORIG_SOUND_CMD_SEND.load(Ordering::Acquire) != 0 {
+        // SAFETY: `sound_cmd_send` is a validated `sret` entry matching `detour_send_sound_cmd`.
+        if unsafe {
+            attach_once(
+                base_live,
+                ph.sound_cmd_send_rva,
+                detour_send_sound_cmd as *const () as usize,
+                &ORIG_SOUND_CMD_SEND,
+                true,
+                &mut outcome,
+            )
+        } {
             newly_attached = newly_attached.union(HookCaps::SOUND);
             log::info!("plugin_bus: lazily attached SOUND hook (send_sound_cmd)");
         }
@@ -169,6 +171,7 @@ pub(super) unsafe fn attach_plugin_hooks(
                 detour_remote_volume as *const () as usize,
                 &ORIG_REMOTE_VOLUME,
                 true,
+                &mut outcome,
             )
         } {
             newly_attached = newly_attached.union(HookCaps::VOICE_VOLUME);
@@ -177,25 +180,17 @@ pub(super) unsafe fn attach_plugin_hooks(
     }
 
     if missing.contains(HookCaps::CALL_IDLE) {
-        if ORIG_CALL_IDLE_POLL.load(Ordering::Acquire) == 0 {
-            if let Some(rva) = ph.call_idle_poll_rva {
-                let addr = base_live.wrapping_add(rva as usize);
-                // SAFETY: `addr` is a validated `call_idle_poll` entry; trampoline published before patch.
-                if let Ok(h) = unsafe {
-                    InlineHook::attach_into(
-                        addr,
-                        detour_call_idle_poll as *const () as usize,
-                        &ORIG_CALL_IDLE_POLL,
-                    )
-                } {
-                    let _ = h.leak();
-                }
-            }
-        }
-        if ORIG_CALL_IDLE_POLL.load(Ordering::Acquire) != 0 {
-            newly_attached = newly_attached.union(HookCaps::CALL_IDLE);
-            log::info!("plugin_bus: lazily attached CALL_IDLE hook (call_idle_poll)");
-        }
+        // SAFETY: `call_idle_poll` is a validated entry matching `detour_call_idle_poll`.
+        let poll_ok = unsafe {
+            attach_once(
+                base_live,
+                ph.call_idle_poll_rva,
+                detour_call_idle_poll as *const () as usize,
+                &ORIG_CALL_IDLE_POLL,
+                false,
+                &mut outcome,
+            )
+        };
         let c = &ph.client;
         // SAFETY: Both AFK bodies are validated entries returning nothing; the detours forward
         // six argument words.
@@ -207,6 +202,7 @@ pub(super) unsafe fn attach_plugin_hooks(
                     detour_afk_move as *const () as usize,
                     &ORIG_AFK_MOVE,
                     false,
+                    &mut outcome,
                 ),
                 attach_once(
                     base_live,
@@ -214,51 +210,55 @@ pub(super) unsafe fn attach_plugin_hooks(
                     detour_afk_disconnect as *const () as usize,
                     &ORIG_AFK_DISCONNECT,
                     false,
+                    &mut outcome,
                 ),
             )
         };
-        log::info!("plugin_bus: AFK hooks (move, disconnect) attached: {afk:?}");
+        let move_ok = c.afk_move_rva.is_none() || afk.0;
+        let disc_ok = c.afk_disconnect_rva.is_none() || afk.1;
+        if poll_ok && move_ok && disc_ok {
+            newly_attached = newly_attached.union(HookCaps::CALL_IDLE);
+            log::info!(
+                "plugin_bus: lazily attached CALL_IDLE hooks (call_idle_poll, afk_move={}, afk_disconnect={})",
+                afk.0,
+                afk.1
+            );
+        } else {
+            log::warn!(
+                "plugin_bus: CALL_IDLE hooks incomplete (poll_ok={poll_ok}, move_ok={move_ok}, disc_ok={disc_ok}); keeping CALL_IDLE pending"
+            );
+        }
     }
 
     if missing.contains(HookCaps::GATEWAY) {
-        if ORIG_GATEWAY_DISPATCH.load(Ordering::Acquire) == 0 {
-            if let Some(rva) = ph.gateway_dispatch_rva {
-                let addr = base_live.wrapping_add(rva as usize);
-                // SAFETY: `addr` is a validated Gateway dispatch entry; trampoline published before patch.
-                if let Ok(h) = unsafe {
-                    InlineHook::attach_into(
-                        addr,
-                        detour_gateway_dispatch as *const () as usize,
-                        &ORIG_GATEWAY_DISPATCH,
-                    )
-                } {
-                    let _ = h.leak();
-                }
-            }
-        }
-        if ORIG_GATEWAY_DISPATCH.load(Ordering::Acquire) != 0 {
+        // SAFETY: `gateway_dispatch` is a validated entry matching `detour_gateway_dispatch`.
+        if unsafe {
+            attach_once(
+                base_live,
+                ph.gateway_dispatch_rva,
+                detour_gateway_dispatch as *const () as usize,
+                &ORIG_GATEWAY_DISPATCH,
+                false,
+                &mut outcome,
+            )
+        } {
             newly_attached = newly_attached.union(HookCaps::GATEWAY);
             log::info!("plugin_bus: lazily attached GATEWAY hook (dispatch_observer)");
         }
     }
 
     if missing.contains(HookCaps::VOICE_JOIN) {
-        if ORIG_VOICE_JOIN_GUARD.load(Ordering::Acquire) == 0 {
-            if let Some(rva) = ph.voice_join_guard_rva {
-                let addr = base_live.wrapping_add(rva as usize);
-                // SAFETY: `addr` is a validated `voice_join_guard` entry; trampoline published before patch.
-                if let Ok(h) = unsafe {
-                    InlineHook::attach_into(
-                        addr,
-                        detour_voice_join_guard as *const () as usize,
-                        &ORIG_VOICE_JOIN_GUARD,
-                    )
-                } {
-                    let _ = h.leak();
-                }
-            }
-        }
-        // SAFETY: `select_channel` is a validated entry matching `detour_select_channel`.
+        // SAFETY: `voice_join_guard` and `select_channel` are validated entries matching detours.
+        let guard_ok = unsafe {
+            attach_once(
+                base_live,
+                ph.voice_join_guard_rva,
+                detour_voice_join_guard as *const () as usize,
+                &ORIG_VOICE_JOIN_GUARD,
+                false,
+                &mut outcome,
+            )
+        };
         let rows = unsafe {
             attach_once(
                 base_live,
@@ -266,34 +266,32 @@ pub(super) unsafe fn attach_plugin_hooks(
                 detour_select_channel as *const () as usize,
                 &ORIG_SELECT_CHANNEL,
                 false,
+                &mut outcome,
             )
         };
-        if ORIG_VOICE_JOIN_GUARD.load(Ordering::Acquire) != 0 && rows {
+        if guard_ok && rows {
             if let Some(ms) = os_double_click_ms() {
                 crate::plugins::voice_audio::set_double_click_threshold_ms(ms);
             }
             newly_attached = newly_attached.union(HookCaps::VOICE_JOIN);
-            log::info!("plugin_bus: lazily attached VOICE_JOIN hooks (voice_join_guard, select_channel)");
+            log::info!(
+                "plugin_bus: lazily attached VOICE_JOIN hooks (voice_join_guard, select_channel)"
+            );
         }
     }
 
     if missing.contains(HookCaps::EXPERIMENTS) {
-        if ORIG_EXPERIMENTS_PAGE_VIS.load(Ordering::Acquire) == 0 {
-            if let Some(rva) = ph.experiments_page_vis_rva {
-                let addr = base_live.wrapping_add(rva as usize);
-                // SAFETY: `addr` is a validated `is_page_visible` entry; trampoline published before patch.
-                if let Ok(h) = unsafe {
-                    InlineHook::attach_into(
-                        addr,
-                        detour_experiments_page_vis as *const () as usize,
-                        &ORIG_EXPERIMENTS_PAGE_VIS,
-                    )
-                } {
-                    let _ = h.leak();
-                }
-            }
-        }
-        if ORIG_EXPERIMENTS_PAGE_VIS.load(Ordering::Acquire) != 0 {
+        // SAFETY: `is_page_visible` is a validated entry matching `detour_experiments_page_vis`.
+        if unsafe {
+            attach_once(
+                base_live,
+                ph.experiments_page_vis_rva,
+                detour_experiments_page_vis as *const () as usize,
+                &ORIG_EXPERIMENTS_PAGE_VIS,
+                false,
+                &mut outcome,
+            )
+        } {
             newly_attached = newly_attached.union(HookCaps::EXPERIMENTS);
             log::info!("plugin_bus: lazily attached EXPERIMENTS hook (is_page_visible)");
         }
@@ -301,67 +299,63 @@ pub(super) unsafe fn attach_plugin_hooks(
 
     if missing.contains(HookCaps::PRESENCE) {
         // SAFETY: `ph.presence_loop` was located in the same live image as every other RVA in `ph`.
-        unsafe { super::presence_loop::attach_presence_loop(base_live, &ph.presence_loop) };
-        if ORIG_PRESENCE_UPDATE.load(Ordering::Acquire) == 0 {
-            if let Some(rva) = ph.presence_update_rva {
-                let addr = base_live.wrapping_add(rva as usize);
-                // SAFETY: `addr` is a validated `PresenceUpdate::to_value` entry; trampoline published before patch.
-                if let Ok(h) = unsafe {
-                    InlineHook::attach_sret_into(
-                        addr,
-                        detour_presence_update_to_value as *const () as usize,
-                        &ORIG_PRESENCE_UPDATE,
-                    )
-                } {
-                    let _ = h.leak();
-                }
-            }
-        }
-        if ORIG_PRESENCE_UPDATE.load(Ordering::Acquire) != 0 {
+        let loop_outcome =
+            unsafe { super::presence_loop::attach_presence_loop(base_live, &ph.presence_loop) };
+        outcome.merge(loop_outcome);
+        // SAFETY: `PresenceUpdate::to_value` is a validated `sret` entry matching detour.
+        let update_ok = unsafe {
+            attach_once(
+                base_live,
+                ph.presence_update_rva,
+                detour_presence_update_to_value as *const () as usize,
+                &ORIG_PRESENCE_UPDATE,
+                true,
+                &mut outcome,
+            )
+        };
+        if update_ok && !loop_outcome.busy && !loop_outcome.failed {
             newly_attached = newly_attached.union(HookCaps::PRESENCE);
-            log::info!("plugin_bus: lazily attached PRESENCE hook (PresenceUpdate::to_value)");
+            log::info!(
+                "plugin_bus: lazily attached PRESENCE hooks (PresenceUpdate::to_value + loop)"
+            );
+        } else if update_ok {
+            log::warn!(
+                "plugin_bus: PRESENCE loop hooks incomplete (busy={}, failed={}); keeping PRESENCE pending",
+                loop_outcome.busy,
+                loop_outcome.failed
+            );
         }
     }
 
     if missing.contains(HookCaps::EXPAND_ROLES) {
-        if ORIG_EXPAND_ROLES.load(Ordering::Acquire) == 0 {
-            if let Some(rva) = ph.expand_roles_rva {
-                let addr = base_live.wrapping_add(rva as usize);
-                // SAFETY: `addr` is a validated `compute_visible_roles` entry; trampoline published before patch.
-                if let Ok(h) = unsafe {
-                    InlineHook::attach_sret_into(
-                        addr,
-                        detour_expand_roles as *const () as usize,
-                        &ORIG_EXPAND_ROLES,
-                    )
-                } {
-                    let _ = h.leak();
-                }
-            }
-        }
-        if ORIG_EXPAND_ROLES.load(Ordering::Acquire) != 0 {
+        // SAFETY: `compute_visible_roles` is a validated `sret` entry matching `detour_expand_roles`.
+        if unsafe {
+            attach_once(
+                base_live,
+                ph.expand_roles_rva,
+                detour_expand_roles as *const () as usize,
+                &ORIG_EXPAND_ROLES,
+                true,
+                &mut outcome,
+            )
+        } {
             newly_attached = newly_attached.union(HookCaps::EXPAND_ROLES);
             log::info!("plugin_bus: lazily attached EXPAND_ROLES hook (compute_visible_roles)");
         }
     }
 
     if missing.contains(HookCaps::LOADING_QUOTES) {
-        if ORIG_TRANSLATE_I18N.load(Ordering::Acquire) == 0 {
-            if let Some(rva) = ph.translate_i18n_rva {
-                let addr = base_live.wrapping_add(rva as usize);
-                // SAFETY: `addr` is a validated `translate_static` entry; trampoline published before patch.
-                if let Ok(h) = unsafe {
-                    InlineHook::attach_sret_into(
-                        addr,
-                        detour_translate_i18n as *const () as usize,
-                        &ORIG_TRANSLATE_I18N,
-                    )
-                } {
-                    let _ = h.leak();
-                }
-            }
-        }
-        if ORIG_TRANSLATE_I18N.load(Ordering::Acquire) != 0 {
+        // SAFETY: `translate_static` is a validated `sret` entry matching `detour_translate_i18n`.
+        if unsafe {
+            attach_once(
+                base_live,
+                ph.translate_i18n_rva,
+                detour_translate_i18n as *const () as usize,
+                &ORIG_TRANSLATE_I18N,
+                true,
+                &mut outcome,
+            )
+        } {
             newly_attached = newly_attached.union(HookCaps::LOADING_QUOTES);
             log::info!("plugin_bus: lazily attached LOADING_QUOTES hook (translate_i18n)");
         }
@@ -385,19 +379,18 @@ pub(super) unsafe fn attach_plugin_hooks(
             }
             if MOSAIC_SINGLE_ROW_FN.load(Ordering::Acquire) != 0
                 && MOSAIC_ROW_GROW_FN.load(Ordering::Acquire) != 0
-                && ORIG_MOSAIC_LAYOUT.load(Ordering::Acquire) == 0
             {
-                let addr = base_live.wrapping_add(layout_rva as usize);
-                // SAFETY: `addr` is a validated `compute_mosaic_layout` entry; trampoline published before patch.
-                if let Ok(h) = unsafe {
-                    InlineHook::attach_sret_into(
-                        addr,
+                // SAFETY: `compute_mosaic_layout` is a validated `sret` entry matching detour.
+                let _ = unsafe {
+                    attach_once(
+                        base_live,
+                        Some(layout_rva),
                         detour_compute_mosaic_layout as *const () as usize,
                         &ORIG_MOSAIC_LAYOUT,
+                        true,
+                        &mut outcome,
                     )
-                } {
-                    let _ = h.leak();
-                }
+                };
             }
         }
         if ORIG_MOSAIC_LAYOUT.load(Ordering::Acquire) != 0 {
@@ -415,6 +408,7 @@ pub(super) unsafe fn attach_plugin_hooks(
                 detour_message_alert as *const () as usize,
                 &ORIG_MESSAGE_ALERT,
                 true,
+                &mut outcome,
             )
         } {
             newly_attached = newly_attached.union(HookCaps::MESSAGE_ALERT);
@@ -435,6 +429,7 @@ pub(super) unsafe fn attach_plugin_hooks(
                     detour_voice_tick as *const () as usize,
                     &ORIG_VOICE_TICK,
                     false,
+                    &mut outcome,
                 )
             } {
                 newly_attached = newly_attached.union(HookCaps::STREAMER_MODE);
@@ -443,7 +438,7 @@ pub(super) unsafe fn attach_plugin_hooks(
         }
     }
 
-    newly_attached
+    (newly_attached, outcome)
 }
 
 #[cfg(test)]

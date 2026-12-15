@@ -1,9 +1,35 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+#[cfg(test)]
+use super::windows_threads::record_last_park_attempts;
+use super::windows_threads::ParkedThreads;
 use crate::{HookError, Result};
 
 static PATCH_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+static MID_WRITE_PROBE: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(super) fn set_mid_write_probe(hook: Option<fn()>) {
+    MID_WRITE_PROBE.store(hook.map_or(0, |f| f as usize), Ordering::Release);
+}
+
+#[cfg(test)]
+fn run_mid_write_probe() {
+    let addr = MID_WRITE_PROBE.load(Ordering::Acquire);
+    if addr != 0 {
+        // SAFETY: `addr` was stored from a valid `fn()` pointer in `set_mid_write_probe`.
+        let f: fn() = unsafe { std::mem::transmute(addr) };
+        f();
+    }
+}
+
+#[cfg(test)]
+pub(super) fn lock_patch() -> std::sync::MutexGuard<'static, ()> {
+    PATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 const PAGE_EXECUTE_READ: u32 = 0x20;
@@ -39,13 +65,11 @@ pub fn page_size() -> usize {
     4096
 }
 
-/// Writes `bytes` into executable code memory at `target` and flushes the icache.
-///
-/// # Safety
-/// `target` must point to valid mapped executable memory covering `bytes.len()` bytes.
-pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
-    let _guard = PATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+/// Performs the protection flip, byte copy, protection restore, and icache flush with zero
+/// heap allocations or user locks so it is safe to run while sibling threads are suspended.
+unsafe fn write_code_locked(target: usize, bytes: &[u8]) -> Result<()> {
     let mut old = 0u32;
+    // SAFETY: Caller guarantees `target..target+bytes.len()` is mapped executable memory.
     let ok = unsafe {
         VirtualProtect(
             target as *mut std::ffi::c_void,
@@ -61,8 +85,13 @@ pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
         });
     }
     // SAFETY: `target` was just made RWX by `VirtualProtect` and covers `bytes.len()` bytes.
-    let restore_ok = unsafe {
+    unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), target as *mut u8, bytes.len());
+    }
+    #[cfg(test)]
+    run_mid_write_probe();
+    // SAFETY: Restoring original protection on `target..target+bytes.len()`.
+    let restore_ok = unsafe {
         VirtualProtect(target as *mut std::ffi::c_void, bytes.len(), old, &mut old)
     };
     // SAFETY: Caller guarantees `target..target+bytes.len()` is valid mapped code memory.
@@ -76,6 +105,44 @@ pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
         });
     }
     Ok(())
+}
+
+/// Writes `bytes` into executable code memory at `target` and flushes the icache.
+///
+/// # Safety
+/// `target` must point to valid mapped executable memory covering `bytes.len()` bytes.
+pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
+    let _guard = PATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Park all sibling threads and verify none is executing inside `[target, target + bytes.len())`.
+    let parked = ParkedThreads::suspend_others(target, bytes.len())?;
+    // SAFETY: Sibling threads are suspended outside `[target, target + bytes.len())` and caller
+    // guarantees `target..target+bytes.len()` is mapped executable memory.
+    let res = unsafe { write_code_locked(target, bytes) };
+    let stats = parked.stats();
+    let park_start = parked.park_start();
+    // Resume every suspended thread and release handles BEFORE logging or allocating.
+    drop(parked);
+    #[cfg(test)]
+    record_last_park_attempts(stats.attempts);
+    let stopped_us = park_start.elapsed().as_micros();
+    if res.is_err() {
+        log::warn!(
+            "hook: write_code target={target:#x} len={} ok=false parked={} fast_alone={} attempts={} stopped_us={stopped_us}",
+            bytes.len(),
+            stats.parked,
+            stats.fast_alone,
+            stats.attempts
+        );
+    } else {
+        log::debug!(
+            "hook: write_code target={target:#x} len={} parked={} fast_alone={} attempts={} stopped_us={stopped_us}",
+            bytes.len(),
+            stats.parked,
+            stats.fast_alone,
+            stats.attempts
+        );
+    }
+    res
 }
 
 /// Replaces the pointer at `slot`, also when its page is read-only (import tables and vtables are).

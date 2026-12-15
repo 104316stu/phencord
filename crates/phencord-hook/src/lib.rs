@@ -10,6 +10,7 @@ pub mod arm64;
 #[cfg(target_arch = "x86_64")]
 pub mod x64;
 
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use thiserror::Error;
 
@@ -17,6 +18,8 @@ use thiserror::Error;
 pub enum HookError {
     #[error("memory protection failed at {addr:#x} (code {code})")]
     MemoryProtect { addr: usize, code: i32 },
+    #[error("target code at {addr:#x} remained busy across thread-parking retries")]
+    Busy { addr: usize },
     #[error("executable trampoline allocation failed")]
     TrampolineAlloc,
     #[error("unsupported instruction at {addr:#x} (word {word:#010x})")]
@@ -84,8 +87,8 @@ pub fn sret_caller(target: usize) -> Result<usize> {
 pub struct InlineHook {
     target: usize,
     original: Vec<u8>,
-    trampoline: memory::TrampolinePage,
-    _entry_thunk: Option<memory::TrampolinePage>,
+    trampoline: ManuallyDrop<memory::TrampolinePage>,
+    entry_thunk: Option<ManuallyDrop<memory::TrampolinePage>>,
     detached: bool,
 }
 
@@ -197,9 +200,20 @@ impl InlineHook {
 
 impl Drop for InlineHook {
     fn drop(&mut self) {
-        if !self.detached {
-            // Restore original prologue before unmapping trampoline / entry thunk pages.
-            let _ = unsafe { self.detach() };
+        // SAFETY: `self.target` was patched by `attach`; `detach()` restores the saved prologue
+        // under thread parking when still attached.
+        if !self.detached && unsafe { self.detach() }.is_err() {
+            // Target prologue still jumps into `trampoline` / `entry_thunk`; leak both pages
+            // so concurrent callers never jump into unmapped memory.
+            return;
+        }
+        // SAFETY: `detach` succeeded (or was already completed), so `target` no longer jumps
+        // into `trampoline` / `entry_thunk`, and `Drop::drop` executes at most once.
+        unsafe {
+            ManuallyDrop::drop(&mut self.trampoline);
+            if let Some(thunk) = self.entry_thunk.as_mut() {
+                ManuallyDrop::drop(thunk);
+            }
         }
     }
 }
@@ -232,6 +246,8 @@ mod tests {
 
     #[test]
     fn live_patch_return_true_works() {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let _serial = crate::memory::test_lock();
         assert_eq!(sample_gate(), 0);
         let addr = sample_gate as *const () as usize;
         let orig = unsafe { patch_return_true(addr).expect("patch_return_true") };
@@ -244,6 +260,8 @@ mod tests {
 
     #[test]
     fn live_inline_hook_and_trampoline_work() {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let _serial = crate::memory::test_lock();
         assert_eq!(add_numbers(10, 20), 30);
         let target = add_numbers as *const () as usize;
         let detour = detour_add as *const () as usize;
@@ -292,6 +310,8 @@ mod tests {
 
     #[test]
     fn live_sret_caller_and_attach_sret_work() {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let _serial = crate::memory::test_lock();
         let direct = build_big(1, 2, 3);
         assert_eq!(direct.a, 3);
         assert_eq!(direct.f, 0xdead_beef);
@@ -345,6 +365,8 @@ mod tests {
 
     #[test]
     fn attach_into_publishes_trampoline_before_patch_and_drop_detaches() {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let _serial = crate::memory::test_lock();
         assert_eq!(mul_numbers(6, 7), 42);
         ORIG_MUL.store(0, Ordering::Release);
         {
