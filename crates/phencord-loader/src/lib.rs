@@ -21,6 +21,15 @@ pub(crate) mod system_badge;
 mod theme_hook;
 #[forbid(unsafe_code)]
 mod watcher;
+#[cfg(test)]
+#[forbid(unsafe_code)]
+mod watcher_fs_tests;
+#[cfg(test)]
+#[forbid(unsafe_code)]
+mod watcher_own_tests;
+#[cfg(test)]
+#[forbid(unsafe_code)]
+mod watcher_tests;
 #[cfg(windows)]
 pub(crate) mod win_pipe;
 #[cfg(all(test, windows))]
@@ -28,7 +37,7 @@ pub(crate) mod win_pipe_test;
 
 pub(crate) use bootstrap::apply_all_user_config;
 pub(crate) use plugins::fakenitro;
-pub(crate) use watcher::mark_self_config_write;
+pub(crate) use watcher::{mark_self_config_write, restore_self_config_write};
 
 use std::panic::{self, AssertUnwindSafe};
 

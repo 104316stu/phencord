@@ -71,6 +71,12 @@ pub fn has_active_cap(cap: HookCaps) -> bool {
     (ACTIVE_CAPS_MASK.load(Ordering::Acquire) & cap.0) != 0
 }
 
+/// Union of all hook capabilities required by currently active native plugins.
+#[inline]
+pub fn active_caps() -> HookCaps {
+    HookCaps(ACTIVE_CAPS_MASK.load(Ordering::Acquire))
+}
+
 /// Boot-time lazy initialization: enables ONLY plugins enabled in `cfg` (plus required ones),
 /// attaches ONLY the native hook capabilities requested by enabled plugins, and records the
 /// boot snapshot so toggling `requires_restart` plugins triggers the amber restart banner.
@@ -116,7 +122,6 @@ fn init_at_boot_locked(cfg: &PhencordConfig) {
                 .union(HookCaps::INCOMING_MESSAGE),
         );
     }
-    #[cfg(not(test))]
     if !total_bus_caps.is_empty() {
         crate::plugin_bus::ensure_caps(total_bus_caps);
     }
@@ -235,18 +240,15 @@ pub fn apply_config(cfg: &PhencordConfig) {
 
     ACTIVE_CAPS_MASK.store(new_caps.0, Ordering::Release);
 
-    #[cfg(not(test))]
-    {
-        let mut bus_caps = new_caps;
-        if cfg.fake_nitro.enabled && fakenitro::was_hooked_at_boot() {
-            bus_caps = bus_caps.union(
-                HookCaps::OUTGOING_MESSAGE
-                    .union(HookCaps::EDIT_MESSAGE)
-                    .union(HookCaps::INCOMING_MESSAGE),
-            );
-        }
-        crate::plugin_bus::ensure_caps(bus_caps);
+    let mut bus_caps = new_caps;
+    if cfg.fake_nitro.enabled && fakenitro::was_hooked_at_boot() {
+        bus_caps = bus_caps.union(
+            HookCaps::OUTGOING_MESSAGE
+                .union(HookCaps::EDIT_MESSAGE)
+                .union(HookCaps::INCOMING_MESSAGE),
+        );
     }
+    crate::plugin_bus::ensure_caps(bus_caps);
 }
 
 /// A restart changes nothing for a plugin that cannot work, so such a plugin never asks for one.
@@ -293,6 +295,7 @@ pub fn reset_for_tests() {
         *st = ManagerState::default();
     }
     ACTIVE_CAPS_MASK.store(0, Ordering::Release);
+    crate::plugin_bus::reset_for_tests();
     super::api::clear_current_user_id_for_tests();
     super::dispatch::reset_gateway_state_for_tests();
     phencord_themes::ThemeEngine::global().clear_plugin_overrides();

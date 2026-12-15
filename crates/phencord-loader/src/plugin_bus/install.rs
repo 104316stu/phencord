@@ -83,11 +83,10 @@ pub(super) fn hooks_for(needed: HookCaps, incoming_plugins: bool) -> HookCaps {
 ///
 /// Only touches targets previously validated and registered via `unsafe` `init` / `init_plugin_hooks`.
 pub fn ensure_caps(needed: HookCaps) {
-    let effective_needed = if crate::plugins::is_active("alwaysExpandRoles") {
-        needed.union(HookCaps::EXPAND_ROLES)
-    } else {
-        needed
-    };
+    // Preserve every capability required by currently active native plugins so partial callers
+    // (such as `FakeNitro` asking only for its shared message hooks) never wipe other flags or
+    // restore active reversible patches.
+    let effective_needed = needed.union(crate::plugins::active_caps());
     set_active_caps(effective_needed);
     // `needed` also carries `FakeNitro`'s message caps; only native incoming plugins need accounts.
     let incoming_plugins = crate::plugins::has_active_cap(HookCaps::INCOMING_MESSAGE);

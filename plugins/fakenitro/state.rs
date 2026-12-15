@@ -134,6 +134,11 @@ pub fn was_hooked_at_boot() -> bool {
     BOOT_HOOKED.load(Ordering::Acquire)
 }
 
+#[cfg(test)]
+pub fn set_hooked_at_boot_for_tests(hooked: bool) {
+    BOOT_HOOKED.store(hooked, Ordering::Release);
+}
+
 /// Applies updated `FakeNitroConfig` settings live (hot-reloadable without restart).
 pub fn apply_config(cfg: &FakeNitroConfig) {
     MASTER_ENABLED.store(cfg.enabled, Ordering::Release);
