@@ -1,17 +1,28 @@
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::Instant;
 
-use serde_json::Value;
-
+use crate::plugins::api::actions;
 use crate::plugins::api::{
-    HookCaps, NativePlugin, PluginContext, PluginSpec, SettingDef, SettingKind,
-    mutate_json_content, transform_outside_code,
+    HookCaps, NativePlugin, PluginContext, PluginSpec, SettingDef, SettingKind, Ui, UiColor,
+    UiNode, UiTarget,
 };
 
 static LAST_CHAR_COUNT: AtomicUsize = AtomicUsize::new(0);
+static COMPOSER_POLL_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static LAST_POLL_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_PANE_HASH: AtomicU64 = AtomicU64::new(0);
+static POLL_EPOCH: OnceLock<Instant> = OnceLock::new();
+static GIF_PASTE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static NO_MASKED_URL_PASTE_ACTIVE: AtomicBool = AtomicBool::new(false);
 const DISCORD_CHAR_LIMIT: usize = 2000;
+const COMPOSER_POLL_MIN_INTERVAL_MS: u64 = 50;
+const MAX_GIF_URL_BYTES: usize = 4096;
 
-/// Character counter diagnostic summary for an outgoing or edited message.
+const COMPOSER_AREA: UiTarget = UiTarget::Id("composer-area");
+const CHAR_COUNTER_TARGETS: &[UiTarget] = &[COMPOSER_AREA];
+
+/// Character counter diagnostic summary for a composer or message string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CharCountDiag {
     pub count: usize,
@@ -21,9 +32,8 @@ pub struct CharCountDiag {
     pub color_hex: &'static str,
 }
 
-/// Evaluates Discord character limit diagnostics honoring `colorEffects`.
-pub fn evaluate_char_count(content: &str, color_effects: bool) -> CharCountDiag {
-    let count = content.chars().count();
+/// Evaluates Discord character limit diagnostics from a character count, honoring `colorEffects`.
+pub fn evaluate_char_count_len(count: usize, color_effects: bool) -> CharCountDiag {
     let remaining = DISCORD_CHAR_LIMIT as isize - count as isize;
     let tier = if count > DISCORD_CHAR_LIMIT {
         "over_limit"
@@ -52,10 +62,132 @@ pub fn evaluate_char_count(content: &str, color_effects: bool) -> CharCountDiag 
     }
 }
 
-/// Returns the character count observed on the most recent outgoing/edited message.
+/// Evaluates Discord character limit diagnostics honoring `colorEffects`.
+#[cfg(test)]
+pub fn evaluate_char_count(content: &str, color_effects: bool) -> CharCountDiag {
+    evaluate_char_count_len(content.chars().count(), color_effects)
+}
+
+/// Builds the native GPUI character-counter badge for `composer-area`, or `None` when empty.
+pub(crate) fn character_counter_badge(count: usize, color_effects: bool) -> Option<Ui> {
+    if count == 0 {
+        return None;
+    }
+    let diag = evaluate_char_count_len(count, color_effects);
+    let color = if !color_effects {
+        UiColor::Muted
+    } else {
+        match diag.tier {
+            "over_limit" | "danger" => UiColor::Rgb(0xf04747),
+            "warning" => UiColor::Rgb(0xfaa61a),
+            _ => UiColor::Muted,
+        }
+    };
+    let weight = if matches!(diag.tier, "over_limit" | "danger") {
+        600.0
+    } else {
+        500.0
+    };
+    Some(Ui::Text {
+        text: format!("{count} / {DISCORD_CHAR_LIMIT}"),
+        color: Some(color),
+        size: Some(11.0),
+        weight: Some(weight),
+    })
+}
+
+fn monotonic_poll_ms() -> u64 {
+    let start = POLL_EPOCH.get_or_init(Instant::now);
+    // Offset by 1 so `0` unambiguously means "no poll recorded yet".
+    start.elapsed().as_millis().min(u64::MAX as u128 - 1) as u64 + 1
+}
+
+fn update_live_char_count(count: usize) {
+    if LAST_CHAR_COUNT.swap(count, Ordering::AcqRel) != count {
+        crate::ui_tap::request_refresh();
+    }
+}
+
+fn hash_pane_label(label: Option<&str>) -> u64 {
+    let Some(s) = label else {
+        return 0;
+    };
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h.max(1)
+}
+
+/// Schedules an async `actions::composer_text` poll gated by an in-flight flag and 50 ms throttle.
+/// Passing `force = true` (used on channel switches) bypasses the 50 ms throttle immediately.
+pub(crate) fn poll_live_composer_count_at(now_ms: u64, force: bool) -> bool {
+    let prev_ms = LAST_POLL_MS.load(Ordering::Acquire);
+    if !force && prev_ms != 0 && now_ms.saturating_sub(prev_ms) < COMPOSER_POLL_MIN_INTERVAL_MS {
+        return false;
+    }
+    if COMPOSER_POLL_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+
+    struct PollInFlightGuard;
+    impl Drop for PollInFlightGuard {
+        fn drop(&mut self) {
+            COMPOSER_POLL_IN_FLIGHT.store(false, Ordering::Release);
+        }
+    }
+
+    let guard = PollInFlightGuard;
+    let queued = actions::composer_text(move |live| {
+        let _guard = guard;
+        update_live_char_count(live.map_or(0, |s| s.chars().count()));
+    });
+    if queued {
+        LAST_POLL_MS.store(now_ms, Ordering::Release);
+    }
+    queued
+}
+
+/// Returns the character count observed on the most recent composer update.
 #[cfg(test)]
 pub fn last_observed_char_count() -> usize {
     LAST_CHAR_COUNT.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+pub(crate) fn reset_char_counter_for_tests(count: usize) {
+    LAST_CHAR_COUNT.store(count, Ordering::Release);
+    COMPOSER_POLL_IN_FLIGHT.store(false, Ordering::Release);
+    LAST_POLL_MS.store(0, Ordering::Release);
+    LAST_PANE_HASH.store(0, Ordering::Release);
+}
+
+/// Returns whether `GifPaste` is currently active and intercepting GIF picker sends.
+pub fn is_gif_paste_active() -> bool {
+    GIF_PASTE_ACTIVE.load(Ordering::Acquire)
+}
+
+/// Validates a GIF URL captured from the picker send future and inserts it into the composer.
+/// Returns `true` iff the URL was valid and queued for insertion.
+pub fn handle_gif_picker_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_GIF_URL_BYTES
+        || trimmed.chars().any(char::is_control)
+        || !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+    {
+        return false;
+    }
+    actions::composer_insert(trimmed, true)
+}
+
+/// Returns whether `NoMaskedUrlPaste` is currently active and bypassing paste auto-masking.
+pub fn is_no_masked_url_paste_active() -> bool {
+    NO_MASKED_URL_PASTE_ACTIVE.load(Ordering::Acquire)
 }
 
 // ---------------------------------------------------------------------------
@@ -83,12 +215,7 @@ static CHARACTER_COUNTER_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(
-        HookCaps::OUTGOING_MESSAGE.0
-            | HookCaps::EDIT_MESSAGE.0
-            | HookCaps::DYNAMIC_THEME.0
-            | HookCaps::NOTIFICATIONS.0,
-    ),
+    capabilities: HookCaps::UI,
     settings: CHARACTER_COUNTER_SETTINGS,
 };
 
@@ -97,46 +224,34 @@ impl NativePlugin for CharacterCounter {
         &CHARACTER_COUNTER_SPEC
     }
 
-    fn dynamic_css(&self, ctx: &PluginContext<'_>) -> Option<String> {
-        let color_effects = ctx.bool("colorEffects");
-        let mut css = String::from(
-            ".vc-char-counter { position: absolute; right: 12px; bottom: 4px; font-size: 11px; \
-             font-variant-numeric: tabular-nums; pointer-events: none; color: var(--text-muted); }\n",
-        );
-        if color_effects {
-            css.push_str(
-                ":root { --vc-char-counter-color-effects: 1; }\n\
-                 .vc-char-counter-warn { color: #faa61a; }\n\
-                 .vc-char-counter-danger, .vc-char-counter-over { color: #f04747; font-weight: 600; }\n",
-            );
-        } else {
-            css.push_str(
-                ":root { --vc-char-counter-color-effects: 0; }\n\
-                 .vc-char-counter-warn, .vc-char-counter-danger, .vc-char-counter-over { color: var(--text-muted); }\n",
-            );
+    fn ui_targets(&self) -> &'static [UiTarget] {
+        CHAR_COUNTER_TARGETS
+    }
+
+    fn on_enable(&self, _ctx: &PluginContext<'_>) {
+        LAST_POLL_MS.store(0, Ordering::Release);
+        LAST_PANE_HASH.store(0, Ordering::Release);
+    }
+
+    fn on_ui(&self, node: &mut UiNode<'_>, ctx: &PluginContext<'_>) {
+        if node.target() != COMPOSER_AREA {
+            return;
         }
-        Some(css)
+        let pane_hash = hash_pane_label(node.ancestor_label("chat-pane"));
+        let pane_changed =
+            pane_hash != 0 && LAST_PANE_HASH.swap(pane_hash, Ordering::AcqRel) != pane_hash;
+        let _ = poll_live_composer_count_at(monotonic_poll_ms(), pane_changed);
+        let count = LAST_CHAR_COUNT.load(Ordering::Acquire);
+        if let Some(badge) = character_counter_badge(count, ctx.bool("colorEffects")) {
+            let _ = node.push(&badge);
+        }
     }
 
-    fn on_disable(&self, ctx: &PluginContext<'_>) {
-        LAST_CHAR_COUNT.store(0, Ordering::Relaxed);
-        ctx.clear_css();
-        ctx.clear_semantic_tokens();
-    }
-
-    fn on_outgoing_message(&self, msg: &mut Value, ctx: &PluginContext<'_>) -> bool {
-        let Some(content) = msg.get("content").and_then(|v| v.as_str()) else {
-            return false;
-        };
-        let diag = evaluate_char_count(content, ctx.bool("colorEffects"));
-        LAST_CHAR_COUNT.store(diag.count, Ordering::Relaxed);
-        false
-    }
-
-    fn on_edit_message(&self, content: &mut String, ctx: &PluginContext<'_>) -> bool {
-        let diag = evaluate_char_count(content, ctx.bool("colorEffects"));
-        LAST_CHAR_COUNT.store(diag.count, Ordering::Relaxed);
-        false
+    fn on_disable(&self, _ctx: &PluginContext<'_>) {
+        LAST_CHAR_COUNT.store(0, Ordering::Release);
+        COMPOSER_POLL_IN_FLIGHT.store(false, Ordering::Release);
+        LAST_POLL_MS.store(0, Ordering::Release);
+        LAST_PANE_HASH.store(0, Ordering::Release);
     }
 }
 
@@ -157,7 +272,7 @@ static GIF_PASTE_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(HookCaps::OUTGOING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
+    capabilities: HookCaps::PICKER_SEND,
     settings: &[],
 };
 
@@ -166,192 +281,18 @@ impl NativePlugin for GifPaste {
         &GIF_PASTE_SPEC
     }
 
-    fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {
-        Some(
-            ":root { --vc-gif-paste: 1; }\n\
-             [class*=\"gifPicker\"] [class*=\"result\"]:hover { outline: 1px solid var(--brand-experiment); }\n"
-                .to_owned(),
-        )
+    fn on_enable(&self, _ctx: &PluginContext<'_>) {
+        GIF_PASTE_ACTIVE.store(true, Ordering::Release);
     }
 
-    fn on_outgoing_message(&self, msg: &mut Value, _ctx: &PluginContext<'_>) -> bool {
-        mutate_json_content(msg, |c| {
-            let trimmed = c.trim();
-            let rest = trimmed.strip_prefix("/gif ")?.trim();
-            let url = rest
-                .strip_prefix('<')
-                .and_then(|s| s.strip_suffix('>'))
-                .unwrap_or(rest);
-            if url.starts_with("http://") || url.starts_with("https://") {
-                Some(url.to_owned())
-            } else {
-                None
-            }
-        })
+    fn on_disable(&self, _ctx: &PluginContext<'_>) {
+        GIF_PASTE_ACTIVE.store(false, Ordering::Release);
     }
 }
 
 // ---------------------------------------------------------------------------
 // 15. NoMaskedUrlPaste
 // ---------------------------------------------------------------------------
-
-fn strip_url_scheme_and_www(s: &str) -> &str {
-    let s = s
-        .strip_prefix("https://")
-        .or_else(|| s.strip_prefix("http://"))
-        .unwrap_or(s);
-    let s = s.strip_prefix("www.").unwrap_or(s);
-    s.trim_end_matches('/')
-}
-
-fn looks_like_domain_url(text: &str) -> bool {
-    if text.is_empty() || text.chars().any(char::is_whitespace) {
-        return false;
-    }
-    let host_end = text
-        .find(['/', '?', '#', ':'])
-        .unwrap_or(text.len());
-    let host = &text[..host_end];
-    if !host.contains('.') || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
-        return false;
-    }
-    if !host
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
-    {
-        return false;
-    }
-    let Some(tld) = host.rsplit('.').next() else {
-        return false;
-    };
-    (2..=24).contains(&tld.len()) && tld.bytes().all(|b| b.is_ascii_alphabetic())
-}
-
-fn is_url_or_pasted_link(label: &str, url: &str) -> bool {
-    let trimmed = label
-        .trim()
-        .trim_start_matches('<')
-        .trim_end_matches('>');
-    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
-        return false;
-    }
-    if trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
-        || trimmed.starts_with("www.")
-    {
-        return true;
-    }
-    if strip_url_scheme_and_www(url).eq_ignore_ascii_case(strip_url_scheme_and_www(trimmed)) {
-        return true;
-    }
-    looks_like_domain_url(trimmed)
-}
-
-/// Detects auto-masked `[text](https://...)` where `text` is a URL or pasted link and unmasks it
-/// outside fenced/inline Markdown code spans in strictly O(N) time.
-pub fn unmask_pasted_urls(text: &str) -> Option<String> {
-    if !text.contains("](") {
-        return None;
-    }
-    let mut changed = false;
-    let out = transform_outside_code(text, |chunk| {
-        if !chunk.contains("](") {
-            return chunk.to_owned();
-        }
-        let bytes = chunk.as_bytes();
-        // Precompute balanced `(` -> `)` positions that do not cross whitespace in O(N).
-        let mut close_for_open: HashMap<usize, usize> = HashMap::new();
-        let mut paren_stack: Vec<usize> = Vec::new();
-        for (idx, &b) in bytes.iter().enumerate() {
-            match b {
-                b'(' => paren_stack.push(idx),
-                b')' => {
-                    if let Some(open) = paren_stack.pop() {
-                        close_for_open.insert(open, idx);
-                    }
-                }
-                b' ' | b'\t' | b'\n' | b'\r' => paren_stack.clear(),
-                _ => {}
-            }
-        }
-
-        let mut res = String::with_capacity(chunk.len());
-        let mut i = 0usize;
-
-        while i < bytes.len() {
-            if bytes[i] == b'[' {
-                // Preserve Markdown image syntax `![alt](url)`.
-                let is_image = i > 0 && bytes[i - 1] == b'!';
-                if !is_image {
-                    let mut j = i + 1;
-                    let mut close_bracket = None;
-                    let mut stop_at = None;
-                    while j < bytes.len() {
-                        match bytes[j] {
-                            b']' => {
-                                close_bracket = Some(j);
-                                break;
-                            }
-                            b'[' => {
-                                stop_at = Some(j);
-                                break;
-                            }
-                            b'\n' | b'\r' => {
-                                stop_at = Some(j + 1);
-                                break;
-                            }
-                            _ => j += 1,
-                        }
-                    }
-                    if let Some(cb) = close_bracket {
-                        if cb + 1 < bytes.len() && bytes[cb + 1] == b'(' {
-                            if let Some(&cp) = close_for_open.get(&(cb + 1)) {
-                                let label = &chunk[i + 1..cb];
-                                let raw_url = &chunk[cb + 2..cp];
-                                let inner_url = raw_url
-                                    .strip_prefix('<')
-                                    .and_then(|s| s.strip_suffix('>'))
-                                    .unwrap_or(raw_url);
-                                if (inner_url.starts_with("http://")
-                                    || inner_url.starts_with("https://"))
-                                    && is_url_or_pasted_link(label, inner_url)
-                                {
-                                    res.push_str(raw_url);
-                                    changed = true;
-                                    i = cp + 1;
-                                    continue;
-                                }
-                            }
-                        }
-                        // `chunk[i + 1..cb]` contains no `[`, so jump straight past `]`.
-                        res.push_str(&chunk[i..=cb]);
-                        i = cb + 1;
-                        continue;
-                    }
-                    if let Some(next_i) = stop_at {
-                        res.push_str(&chunk[i..next_i]);
-                        i = next_i;
-                        continue;
-                    }
-                    // No `]` or `[` remains in the rest of `chunk`.
-                    res.push_str(&chunk[i..]);
-                    break;
-                }
-                res.push('[');
-                i += 1;
-                continue;
-            }
-            let next_bracket = chunk[i..]
-                .find('[')
-                .map(|rel| i + rel)
-                .unwrap_or(bytes.len());
-            res.push_str(&chunk[i..next_bracket]);
-            i = next_bracket;
-        }
-        res
-    });
-    if changed { Some(out) } else { None }
-}
 
 pub(super) struct NoMaskedUrlPaste;
 
@@ -366,7 +307,7 @@ static NO_MASKED_URL_PASTE_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(HookCaps::OUTGOING_MESSAGE.0 | HookCaps::EDIT_MESSAGE.0),
+    capabilities: HookCaps::CLIENT_GATES,
     settings: &[],
 };
 
@@ -375,17 +316,11 @@ impl NativePlugin for NoMaskedUrlPaste {
         &NO_MASKED_URL_PASTE_SPEC
     }
 
-    fn on_outgoing_message(&self, msg: &mut Value, _ctx: &PluginContext<'_>) -> bool {
-        mutate_json_content(msg, unmask_pasted_urls)
+    fn on_enable(&self, _ctx: &PluginContext<'_>) {
+        NO_MASKED_URL_PASTE_ACTIVE.store(true, Ordering::Release);
     }
 
-    fn on_edit_message(&self, content: &mut String, _ctx: &PluginContext<'_>) -> bool {
-        if let Some(updated) = unmask_pasted_urls(content) {
-            if updated != *content {
-                *content = updated;
-                return true;
-            }
-        }
-        false
+    fn on_disable(&self, _ctx: &PluginContext<'_>) {
+        NO_MASKED_URL_PASTE_ACTIVE.store(false, Ordering::Release);
     }
 }

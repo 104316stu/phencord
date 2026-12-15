@@ -49,12 +49,22 @@ pub struct ScanAvailability {
     pub telemetry_science: bool,
     pub telemetry_beaker: bool,
     pub telemetry_metrics: bool,
+    pub gif_picker_send: bool,
+    pub sticker_picker_send: bool,
+    pub masked_url_paste: bool,
+    pub burst_playing_count: bool,
+    pub super_react_default: bool,
+    pub quick_reactions_take: bool,
+    pub hover_bar_shift: bool,
     pub actions_view_raw: bool,
     pub actions_keep_current_channel: bool,
     pub actions_toast: bool,
     pub actions_rest: bool,
     pub actions_store: bool,
     pub actions_set_status: bool,
+    pub actions_composer_insert: bool,
+    pub actions_composer_mention: bool,
+    pub actions_composer_text: bool,
 }
 
 impl ScanAvailability {
@@ -134,6 +144,14 @@ impl ScanAvailability {
             out.telemetry_science = ph.telemetry.science.is_some();
             out.telemetry_beaker = ph.telemetry.beaker.is_some();
             out.telemetry_metrics = ph.telemetry.metrics.is_some();
+            out.gif_picker_send = ph.composer.gif_picker_send.is_some();
+            out.sticker_picker_send = ph.composer.sticker_picker_send.is_some();
+            out.masked_url_paste = ph.composer.masked_url_paste_rva.is_some();
+            out.burst_playing_count = ph.composer.burst_playing_count_rva.is_some();
+            out.super_react_default = ph.composer.open_emoji_picker_rva.is_some()
+                && ph.composer.toggle_burst_rva.is_some();
+            out.quick_reactions_take = ph.composer.quick_reactions_take_rva.is_some();
+            out.hover_bar_shift = ph.composer.hover_bar_shift_rva.is_some();
         }
         if let Ok(act) = &report.actions {
             out.actions_view_raw = crate::actions::has_view_raw_sigs(act);
@@ -142,6 +160,9 @@ impl ScanAvailability {
             out.actions_rest = crate::actions::has_rest_sigs(act);
             out.actions_store = crate::actions::has_store_sigs(act);
             out.actions_set_status = crate::actions::has_set_status_sigs(act);
+            out.actions_composer_insert = crate::actions::has_composer_insert_sigs(act);
+            out.actions_composer_mention = crate::actions::has_composer_mention_sigs(act);
+            out.actions_composer_text = crate::actions::has_composer_text_sigs(act);
         }
         out
     }
@@ -177,8 +198,13 @@ impl ScanAvailability {
             message_alert: true, streamer_mode: true, shell_execute_slots: true,
             taskbar_overlay_patch: true, tray_unread_patch: true,
             telemetry_science: true, telemetry_beaker: true, telemetry_metrics: true,
+            gif_picker_send: true, sticker_picker_send: true, masked_url_paste: true,
+            burst_playing_count: true, super_react_default: true,
+            quick_reactions_take: true, hover_bar_shift: true,
             actions_view_raw: true, actions_keep_current_channel: true,
             actions_toast: true, actions_rest: true, actions_store: true, actions_set_status: true,
+            actions_composer_insert: true, actions_composer_mention: true,
+            actions_composer_text: true,
         }
     }
 

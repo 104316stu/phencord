@@ -36,5 +36,7 @@ pub use locate::{
 pub use locate_actions::{ActionSigs, OpsActionSigs, RestActionSigs, StoreActionSigs};
 pub use locate_fakenitro::FakeNitroSigs;
 pub use locate_gpui::{GpuiSigs, StyleOffsets, UiTapSigs};
-pub use locate_plugins::{ClientActionSigs, CodePatch, PluginHookSigs, PresenceLoopSigs};
+pub use locate_plugins::{
+    ClientActionSigs, CodePatch, ComposerHookSigs, PluginHookSigs, PresenceLoopSigs,
+};
 pub use locate_settings::{SettingsIcons, SettingsSigs, VisibilityGuardSig};

@@ -40,6 +40,7 @@ use std::ffi::c_void;
 use phencord_sigscan::ActionSigs;
 
 pub(crate) use addrs::{
+    has_composer_insert_sigs, has_composer_mention_sigs, has_composer_text_sigs,
     has_keep_current_channel_sigs, has_toast_sigs, has_view_raw_sigs, ACTIONS_ENABLED_ON_MACOS,
 };
 pub(crate) use clipboard::copy_text;

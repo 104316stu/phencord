@@ -1,5 +1,7 @@
 //! `ShowAllMessageButtons` and `ShowConnections` native plugins.
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use super::helpers::setting_select_value;
 use crate::plugins::api::{
     HookCaps, NativePlugin, PluginContext, PluginSpec, SelectChoice, SettingDef, SettingKind,
@@ -8,6 +10,38 @@ use crate::plugins::api::{
 // ===========================================================================
 // 10. ShowAllMessageButtons (`showAllMessageButtons`)
 // ===========================================================================
+
+/// Live runtime settings for `ShowAllMessageButtons` read lock-free by the hover-bar detour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShowAllButtonsConfig {
+    pub enabled: bool,
+    pub no_reactions: bool,
+}
+
+/// `0` = disabled, `1` = enabled keeping quick reactions, `2` = enabled hiding quick reactions.
+static SHOW_ALL_BUTTONS_STATE: AtomicU8 = AtomicU8::new(0);
+
+pub fn show_all_buttons_config() -> ShowAllButtonsConfig {
+    match SHOW_ALL_BUTTONS_STATE.load(Ordering::Acquire) {
+        1 => ShowAllButtonsConfig {
+            enabled: true,
+            no_reactions: false,
+        },
+        2 => ShowAllButtonsConfig {
+            enabled: true,
+            no_reactions: true,
+        },
+        _ => ShowAllButtonsConfig::default(),
+    }
+}
+
+const SHOW_ALL_MESSAGE_BUTTONS_SETTINGS: &[SettingDef] = &[SettingDef {
+    key: "noReactions",
+    label: "Hide Quick Reactions",
+    description: "Hide the quick reaction buttons in the expanded message actions bar",
+    kind: SettingKind::Bool { default: false },
+    requires_restart: false,
+}];
 
 pub struct ShowAllMessageButtonsPlugin;
 
@@ -19,11 +53,11 @@ pub const SHOW_ALL_MESSAGE_BUTTONS_SPEC: PluginSpec = PluginSpec {
     tags: &["Chat", "Utility"],
     required: false,
     hidden: false,
-    requires_restart: true,
+    requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::DYNAMIC_THEME,
-    settings: &[],
+    capabilities: HookCaps::CLIENT_GATES,
+    settings: SHOW_ALL_MESSAGE_BUTTONS_SETTINGS,
 };
 
 impl NativePlugin for ShowAllMessageButtonsPlugin {
@@ -31,17 +65,17 @@ impl NativePlugin for ShowAllMessageButtonsPlugin {
         &SHOW_ALL_MESSAGE_BUTTONS_SPEC
     }
 
-    fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {
-        Some(
-            ":root { --phencord-show-all-message-buttons: 1; }\n\
-             [class*=\"messageListItem\"] [class*=\"buttonsInner\"] [data-shift-only=\"true\"],\n\
-             [class*=\"message\"] [class*=\"buttonContainer\"] [class*=\"dangerous\"] {\n\
-               display: inline-flex !important;\n\
-               opacity: 1 !important;\n\
-               visibility: visible !important;\n\
-             }\n"
-                .to_owned(),
-        )
+    fn on_enable(&self, ctx: &PluginContext<'_>) {
+        let mode = if ctx.bool("noReactions") { 2 } else { 1 };
+        SHOW_ALL_BUTTONS_STATE.store(mode, Ordering::Release);
+    }
+
+    fn on_settings_changed(&self, ctx: &PluginContext<'_>) {
+        self.on_enable(ctx);
+    }
+
+    fn on_disable(&self, _ctx: &PluginContext<'_>) {
+        SHOW_ALL_BUTTONS_STATE.store(0, Ordering::Release);
     }
 }
 

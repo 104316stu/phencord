@@ -438,3 +438,41 @@ fn drop_leaks_trampoline_when_detach_is_busy() {
     let tramp_fn: extern "C" fn() -> u32 = unsafe { std::mem::transmute(tramp_addr) };
     assert_eq!(tramp_fn(), 42, "leaked trampoline returned wrong value");
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn write_code_detects_arm64_lr_inside_patch_range() {
+    let _serial = test_lock();
+    // Outlined-prologue stub at [0..16): `mov x4, x30; bl +60; mov x30, x4; ret`
+    // Helper at [64..80) (outside [0..16)): `SPIN_LOOP_CODE` (`pc` outside, `lr == target + 8` inside).
+    let mut code = [0u8; 80];
+    code[0..4].copy_from_slice(&0xaa1e_03e4u32.to_le_bytes()); // mov x4, x30
+    code[4..8].copy_from_slice(&0x9400_000fu32.to_le_bytes()); // bl +60 -> +64
+    code[8..12].copy_from_slice(&0xaa04_03feu32.to_le_bytes()); // mov x30, x4
+    code[12..16].copy_from_slice(&0xd65f_03c0u32.to_le_bytes()); // ret
+    code[64..80].copy_from_slice(&SPIN_LOOP_CODE);
+
+    // Safe 16-byte patch preserving `mov x30, x4; ret` at `+8` so even a buggy `Ok(())` lets
+    // the worker return cleanly instead of hanging in `ret -> target + 8`.
+    let mut safe_outlined_patch = [0u8; 16];
+    safe_outlined_patch[0..4].copy_from_slice(&0xd503_201fu32.to_le_bytes()); // nop
+    safe_outlined_patch[4..8].copy_from_slice(&0xd503_201fu32.to_le_bytes()); // nop
+    safe_outlined_patch[8..12].copy_from_slice(&0xaa04_03feu32.to_le_bytes()); // mov x30, x4
+    safe_outlined_patch[12..16].copy_from_slice(&0xd65f_03c0u32.to_le_bytes()); // ret
+
+    let page = TrampolinePage::from_code(&code).expect("alloc outlined spin page");
+    let target = page.as_ptr() as usize;
+    let spinner = SpinGuard::spawn(target);
+
+    // SAFETY: `target` points to a mapped executable page of at least 16 bytes.
+    let res = unsafe { write_code(target, &safe_outlined_patch) };
+    spinner.stop_and_assert_exit("outlined spin worker stayed stuck after write_code");
+
+    assert!(
+        matches!(res, Err(HookError::Busy { addr }) if addr == target),
+        "expected Busy when parked thread lr points inside [target, target+16), got {res:?}"
+    );
+    // SAFETY: `page` is still live and readable for 16 bytes.
+    let after = unsafe { std::slice::from_raw_parts(page.as_ptr(), 16) };
+    assert_eq!(after, &code[..16], "target prologue must remain untouched");
+}

@@ -257,122 +257,29 @@ fn custom_commands_json_and_lines_expansion() {
 }
 
 #[test]
-fn no_masked_url_paste_outgoing_and_edit() {
+fn no_masked_url_paste_uses_paste_hook_and_preserves_messages() {
     let plugin = find_plugin("noMaskedUrlPaste");
     let cfg = PhencordConfig::default();
     let ctx = PluginContext::new(plugin.spec(), &cfg);
 
-    // Identical URL masked over itself -> unmasked.
+    // Send/edit payloads pass through untouched (paste masking is suppressed natively at paste time).
     let mut msg = json!({
-        "content": "See [https://example.com/a](https://example.com/a) and [old.org](https://new.org/page)"
+        "content": "See [https://example.com/a](https://example.com/a) and [my docs](https://example.com)"
     });
-    assert!(plugin.on_outgoing_message(&mut msg, &ctx));
-    assert_eq!(
-        msg["content"],
-        json!("See https://example.com/a and https://new.org/page")
-    );
-
-    // Intentional descriptive markdown and code spans are preserved.
-    let mut intentional = json!({
-        "content": "Check [my docs](https://example.com) and `[https://a.com](https://a.com)`"
-    });
-    assert!(!plugin.on_outgoing_message(&mut intentional, &ctx));
-
-    // Works on edited messages too.
+    assert!(!plugin.on_outgoing_message(&mut msg, &ctx));
     let mut edited = "Link: [www.rust-lang.org](https://www.rust-lang.org)".to_owned();
-    assert!(plugin.on_edit_message(&mut edited, &ctx));
-    assert_eq!(edited, "Link: https://www.rust-lang.org");
+    assert!(!plugin.on_edit_message(&mut edited, &ctx));
 }
 
 #[test]
-fn super_reaction_tweaks_css_and_incoming_limit() {
-    let plugin = find_plugin("superReactionTweaks");
-
-    // Limit == 0 disables burst animation CSS and strips burst_colors on incoming reactions.
-    let mut cfg_zero = PhencordConfig::default();
-    cfg_zero.set_plugin_setting("superReactionTweaks", "superReactionPlayingLimit", json!(0));
-    cfg_zero.set_plugin_setting(
-        "superReactionTweaks",
-        "unlimitedSuperReactionPlaying",
-        json!(false),
-    );
-    let ctx_zero = PluginContext::new(plugin.spec(), &cfg_zero);
-
-    let css_zero = plugin.dynamic_css(&ctx_zero).unwrap_or_default();
-    assert!(css_zero.contains("animation: none !important"));
-    assert!(css_zero.contains("--vc-super-reaction-limit: 0"));
-
-    let mut incoming = json!({
-        "reactions": [
-            { "emoji": { "name": "🔥" }, "burst_colors": ["#ff0000", "#ffaa00"] },
-            { "emoji": { "name": "🎉" }, "burst_colors": ["#00ff00"] }
-        ]
-    });
-    assert!(plugin.on_incoming_message(&mut incoming, &ctx_zero));
-    assert_eq!(incoming["reactions"][0]["burst_colors"], json!([]));
-    assert_eq!(incoming["reactions"][1]["burst_colors"], json!([]));
-
-    // Limit == 1 keeps first burst reaction and tames the second.
-    let mut cfg_one = PhencordConfig::default();
-    cfg_one.set_plugin_setting("superReactionTweaks", "superReactionPlayingLimit", json!(1));
-    let ctx_one = PluginContext::new(plugin.spec(), &cfg_one);
-    let mut incoming_one = json!({
-        "reactions": [
-            { "emoji": { "name": "🔥" }, "burst_colors": ["#ff0000"] },
-            { "emoji": { "name": "🎉" }, "burst_colors": ["#00ff00"] }
-        ]
-    });
-    assert!(plugin.on_incoming_message(&mut incoming_one, &ctx_one));
-    assert_eq!(incoming_one["reactions"][0]["burst_colors"], json!(["#ff0000"]));
-    assert_eq!(incoming_one["reactions"][1]["burst_colors"], json!([]));
-
-    // Unlimited leaves incoming burst_colors untouched and emits unlimited CSS token.
-    let mut cfg_unlim = PhencordConfig::default();
-    cfg_unlim.set_plugin_setting(
-        "superReactionTweaks",
-        "unlimitedSuperReactionPlaying",
-        json!(true),
-    );
-    let ctx_unlim = PluginContext::new(plugin.spec(), &cfg_unlim);
-    let css_unlim = plugin.dynamic_css(&ctx_unlim).unwrap_or_default();
-    assert!(css_unlim.contains("--vc-super-reaction-limit: unlimited"));
-    let mut incoming_unlim = json!({
-        "reactions": [{ "emoji": { "name": "🔥" }, "burst_colors": ["#ff0000"] }]
-    });
-    assert!(!plugin.on_incoming_message(&mut incoming_unlim, &ctx_unlim));
-}
-
-#[test]
-fn character_counter_diagnostics_and_color_effects_css() {
-    let plugin = find_plugin("characterCounter");
-
-    let mut cfg_on = PhencordConfig::default();
-    cfg_on.set_plugin_setting("characterCounter", "colorEffects", json!(true));
-    let ctx_on = PluginContext::new(plugin.spec(), &cfg_on);
-
-    let css_on = plugin.dynamic_css(&ctx_on).unwrap_or_default();
-    assert!(css_on.contains("#faa61a"));
-    assert!(css_on.contains("#f04747"));
-    assert!(css_on.contains("--vc-char-counter-color-effects: 1"));
-
+fn character_counter_diagnostics_tiers_and_color_effects() {
     let over_text = "a".repeat(2050);
     let diag = evaluate_char_count(&over_text, true);
     assert_eq!(diag.count, 2050);
     assert_eq!(diag.remaining, -50);
     assert_eq!(diag.tier, "over_limit");
     assert_eq!(diag.color_hex, "#f04747");
-
-    let mut msg = json!({ "content": over_text });
-    assert!(!plugin.on_outgoing_message(&mut msg, &ctx_on));
-    assert_eq!(last_observed_char_count(), 2050);
-
-    let mut cfg_off = PhencordConfig::default();
-    cfg_off.set_plugin_setting("characterCounter", "colorEffects", json!(false));
-    let ctx_off = PluginContext::new(plugin.spec(), &cfg_off);
-    let css_off = plugin.dynamic_css(&ctx_off).unwrap_or_default();
-    assert!(!css_off.contains("#faa61a"));
-    assert!(!css_off.contains("#f04747"));
-    assert!(css_off.contains("--vc-char-counter-color-effects: 0"));
+    assert_eq!(evaluate_char_count(&"w".repeat(1600), true).color_hex, "#faa61a");
     assert_eq!(evaluate_char_count(&"b".repeat(1900), false).color_hex, "#949ba4");
 }
 

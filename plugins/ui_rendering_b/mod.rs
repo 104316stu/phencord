@@ -21,6 +21,8 @@ mod toolbox_and_icons;
 mod tests_a;
 #[cfg(test)]
 mod tests_b;
+#[cfg(test)]
+mod tests_buttons;
 
 #[cfg(test)]
 static GLOBAL_CACHE_TEST_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
@@ -30,8 +32,8 @@ use crate::plugins::api::NativePlugin;
 
 #[allow(unused_imports)]
 pub use buttons_and_connections::{
-    SHOW_ALL_MESSAGE_BUTTONS_SPEC, SHOW_CONNECTIONS_SPEC, ShowAllMessageButtonsPlugin,
-    ShowConnectionsPlugin,
+    SHOW_ALL_MESSAGE_BUTTONS_SPEC, SHOW_CONNECTIONS_SPEC, ShowAllButtonsConfig,
+    ShowAllMessageButtonsPlugin, ShowConnectionsPlugin, show_all_buttons_config,
 };
 #[allow(unused_imports)]
 pub use mosaic_onboarding_forum::{
