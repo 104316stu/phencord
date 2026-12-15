@@ -99,6 +99,7 @@ mod tests {
     /// An import table page is read-only, the slot must still change and the page stay read-only.
     #[test]
     fn redirects_calls_through_a_read_only_slot() {
+        let _serial = crate::memory::test_lock();
         // SAFETY: A private page of this test, written before it becomes read-only and freed at
         // the end.
         let page = unsafe {

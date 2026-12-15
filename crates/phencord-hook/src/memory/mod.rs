@@ -35,8 +35,14 @@ use windows as os;
 
 #[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
 mod tests;
-#[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
-pub(crate) use tests::test_lock;
+
+#[cfg(test)]
+pub(crate) static HOOK_PARK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    HOOK_PARK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 use crate::Result;
 
