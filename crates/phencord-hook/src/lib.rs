@@ -200,6 +200,8 @@ impl InlineHook {
 
 impl Drop for InlineHook {
     fn drop(&mut self) {
+        // SAFETY: `self.target` was patched by `attach`; `detach()` restores the saved prologue
+        // under thread parking when still attached.
         if !self.detached && unsafe { self.detach() }.is_err() {
             // Target prologue still jumps into `trampoline` / `entry_thunk`; leak both pages
             // so concurrent callers never jump into unmapped memory.

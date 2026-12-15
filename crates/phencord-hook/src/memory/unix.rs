@@ -1,5 +1,5 @@
 #[cfg(test)]
-use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 #[cfg(all(test, target_os = "linux"))]
@@ -12,19 +12,17 @@ use crate::{HookError, Result};
 static PATCH_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
-thread_local! {
-    static MID_WRITE_PROBE: Cell<usize> = const { Cell::new(0) };
-}
+static MID_WRITE_PROBE: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(test)]
 pub(super) fn set_mid_write_probe(hook: Option<fn()>) {
     let addr = hook.map_or(0, |f| f as usize);
-    MID_WRITE_PROBE.with(|c| c.set(addr));
+    MID_WRITE_PROBE.store(addr, Ordering::Release);
 }
 
 #[cfg(test)]
 fn run_mid_write_probe() {
-    let addr = MID_WRITE_PROBE.with(Cell::get);
+    let addr = MID_WRITE_PROBE.load(Ordering::Acquire);
     if addr != 0 {
         // SAFETY: `addr` was stored from a valid `fn()` pointer in `set_mid_write_probe`.
         let f: fn() = unsafe { std::mem::transmute(addr) };

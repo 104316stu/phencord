@@ -179,7 +179,20 @@ pub(super) fn parse_syscall_state(raw: &[u8], comm: ThreadComm) -> NonResponderS
     let Some(nr_tok) = iter.next() else {
         return NonResponderState::BlockedUnknown { comm };
     };
-    // Kernel prints `-1` when blocked outside a syscall (state unknown); non-negative decimal is a syscall nr.
+    // Kernel prints `-1 0x<sp> 0x<pc>` when stopped outside a syscall (e.g. SIGSTOP/ptrace);
+    // extract its PC so we never fail open over a stopped thread inside `[target, patch_end)`.
+    if nr_tok == b"-1" {
+        let sp = iter.next();
+        let pc_tok = iter.next();
+        if sp.is_some() && iter.next().is_none() {
+            if let Some(pc) = pc_tok.and_then(parse_hex_u64) {
+                if pc != 0 {
+                    return NonResponderState::BlockedInSyscall { pc: pc as usize };
+                }
+            }
+        }
+        return NonResponderState::BlockedUnknown { comm };
+    }
     if nr_tok.starts_with(b"-") || !nr_tok.iter().all(u8::is_ascii_digit) {
         return NonResponderState::BlockedUnknown { comm };
     }

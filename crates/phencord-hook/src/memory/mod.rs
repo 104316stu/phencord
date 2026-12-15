@@ -16,6 +16,8 @@ mod unix_threads_state;
 #[cfg(target_os = "linux")]
 mod unix_threads_sys;
 #[cfg(all(test, target_os = "linux"))]
+mod unix_threads_edge_tests;
+#[cfg(all(test, target_os = "linux"))]
 mod unix_threads_tests;
 #[cfg(all(unix, not(target_os = "macos")))]
 use unix as os;

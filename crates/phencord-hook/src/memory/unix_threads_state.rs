@@ -18,6 +18,7 @@ pub(super) const MIN_SLOT_CAP: usize = 128;
 pub(super) const SLOT_IDLE: u64 = 0;
 pub(super) const SLOT_SIGNALED: u64 = 1;
 pub(super) const SLOT_PARKED: u64 = 2;
+pub(super) const SLOT_CLAIMING: u64 = 3;
 
 #[inline]
 pub(super) const fn pack_gen_state(gen: u32, state: u64) -> u64 {
@@ -57,6 +58,23 @@ pub(super) static SLOTS_PTR: AtomicPtr<ThreadSlot> = AtomicPtr::new(std::ptr::nu
 pub(super) static SLOTS_CAP: AtomicUsize = AtomicUsize::new(0);
 pub(super) static SLOT_COUNT: AtomicUsize = AtomicUsize::new(0);
 static WARNED_UNKNOWN_TIDS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+#[cfg(test)]
+static AFTER_CLAIM_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(super) fn set_after_claim_hook(hook: Option<fn()>) {
+    AFTER_CLAIM_HOOK.store(hook.map_or(0, |f| f as usize), Ordering::Release);
+}
+
+#[cfg(test)]
+fn run_after_claim_hook() {
+    let addr = AFTER_CLAIM_HOOK.load(Ordering::Acquire);
+    if addr != 0 {
+        // SAFETY: `addr` was stored from a valid `fn()` pointer in `set_after_claim_hook`.
+        let f: fn() = unsafe { std::mem::transmute(addr) };
+        f();
+    }
+}
 
 pub(super) enum SignalLookup {
     Ready(libc::c_int),
@@ -120,6 +138,7 @@ extern "C" fn park_signal_handler(
         if !ptr.is_null() && count > 0 {
             let my_tid = current_tid();
             let signaled = pack_gen_state(gen, SLOT_SIGNALED);
+            let claiming = pack_gen_state(gen, SLOT_CLAIMING);
             let parked = pack_gen_state(gen, SLOT_PARKED);
             // SAFETY: `SLOT_BUF` is only resized while `ACTIVE_GEN == 0 && IN_HANDLER == 0`,
             // and `IN_HANDLER` was incremented (`SeqCst`) before reading `ACTIVE_GEN != 0`.
@@ -128,12 +147,17 @@ extern "C" fn park_signal_handler(
                 if slot.tid.load(Ordering::Relaxed) == my_tid {
                     if slot
                         .gen_state
-                        .compare_exchange(signaled, parked, Ordering::AcqRel, Ordering::Relaxed)
+                        .compare_exchange(signaled, claiming, Ordering::AcqRel, Ordering::Relaxed)
                         .is_ok()
                     {
+                        #[cfg(test)]
+                        run_after_claim_hook();
                         // SAFETY: `uctx` is the kernel-provided `ucontext_t` for this frame.
                         let pc = unsafe { extract_pc(uctx) };
-                        slot.pc.store(pc, Ordering::Release);
+                        slot.pc.store(pc, Ordering::Relaxed);
+                        // Publish `SLOT_PARKED` with Release strictly AFTER `slot.pc` is stored
+                        // so any Acquire reader of `SLOT_PARKED` observes the true PC.
+                        slot.gen_state.store(parked, Ordering::Release);
                         let prev = ACK_COUNT.fetch_add(1, Ordering::AcqRel);
                         if prev.wrapping_add(1) >= EXPECTED_ACKS.load(Ordering::Acquire) {
                             futex_wake_all(&ACK_COUNT);
@@ -251,12 +275,14 @@ pub(super) fn wait_for_range_acks(
     deadline: Instant,
 ) {
     let signaled = pack_gen_state(gen, SLOT_SIGNALED);
+    let claiming = pack_gen_state(gen, SLOT_CLAIMING);
     let mut iter = 0u32;
     loop {
         let cur_ack = ACK_COUNT.load(Ordering::Acquire);
         let mut remaining = 0u32;
         for slot in &slots[start..end] {
-            if slot.gen_state.load(Ordering::Acquire) == signaled {
+            let gs = slot.gen_state.load(Ordering::Acquire);
+            if gs == signaled {
                 let tid = slot.tid.load(Ordering::Relaxed);
                 if iter > 0 && tid > 0 && tgkill(pid, tid, 0) != 0 && get_errno() == libc::ESRCH {
                     let _ = slot.gen_state.compare_exchange(
@@ -268,6 +294,8 @@ pub(super) fn wait_for_range_acks(
                 } else {
                     remaining += 1;
                 }
+            } else if gs == claiming {
+                remaining += 1;
             }
         }
         if remaining == 0 {

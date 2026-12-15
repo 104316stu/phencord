@@ -3,7 +3,7 @@ mod linux_impl {
     #[cfg(test)]
     use std::cell::Cell;
     #[cfg(test)]
-    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::{AtomicU64, AtomicUsize};
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ mod linux_impl {
         ensure_signal_installed, ensure_slot_capacity, mark_no_free_signal_warned, next_generation,
         pack_gen_state, signal_range, wait_for_range_acks, wait_in_handler_zero, SignalLookup,
         ACK_COUNT, ACTIVE_GEN, EXIT_WAIT_TIMEOUT, EXPECTED_ACKS, MIN_SLOT_CAP, RELEASE_WORD,
-        SLOTS_CAP, SLOTS_PTR, SLOT_COUNT, SLOT_PARKED, SLOT_SIGNALED,
+        SLOTS_CAP, SLOTS_PTR, SLOT_COUNT, SLOT_IDLE, SLOT_PARKED, SLOT_SIGNALED,
     };
     use super::super::unix_threads_sys::{
         append_sibling_tids, count_sibling_tids, current_tid, futex_wake_all, sleep_micros,
@@ -33,9 +33,10 @@ mod linux_impl {
     #[cfg(test)]
     static CONFLICTS_SEEN: AtomicU64 = AtomicU64::new(0);
     #[cfg(test)]
+    static ON_CONFLICT_HOOK: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(test)]
     thread_local! {
         static LAST_PARK_ATTEMPTS: Cell<u32> = const { Cell::new(0) };
-        static ON_CONFLICT_HOOK: Cell<usize> = const { Cell::new(0) };
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -79,12 +80,12 @@ mod linux_impl {
     #[cfg(test)]
     pub(in super::super) fn set_on_conflict_hook(hook: Option<fn()>) {
         let addr = hook.map_or(0, |f| f as usize);
-        ON_CONFLICT_HOOK.with(|c| c.set(addr));
+        ON_CONFLICT_HOOK.store(addr, Ordering::Release);
     }
 
     #[cfg(test)]
     fn run_on_conflict_hook() {
-        let addr = ON_CONFLICT_HOOK.with(Cell::get);
+        let addr = ON_CONFLICT_HOOK.load(Ordering::Acquire);
         if addr != 0 {
             // SAFETY: `addr` was stored from a valid `fn()` pointer in `set_on_conflict_hook`.
             let f: fn() = unsafe { std::mem::transmute(addr) };
@@ -296,8 +297,11 @@ mod linux_impl {
                 for slot in &slots[..count] {
                     let gs = slot.gen_state.load(Ordering::Acquire);
                     if gs == parked_state {
-                        let pc = slot.pc.load(Ordering::Acquire);
-                        if pc >= target && pc < patch_end {
+                        let pc = slot.pc.load(Ordering::Relaxed);
+                        if pc == 0 {
+                            retry_needed = true;
+                            last_reason = "parked sibling reported zero PC";
+                        } else if pc >= target && pc < patch_end {
                             pc_conflict = true;
                             last_reason = "parked sibling PC inside patch range";
                         }
@@ -327,6 +331,11 @@ mod linux_impl {
                                 unknown_count += 1;
                             }
                         }
+                    } else if gs != SLOT_IDLE {
+                        // Fail closed on `SLOT_CLAIMING` (deadline hit before `slot.pc` published)
+                        // or any unexpected slot state.
+                        retry_needed = true;
+                        last_reason = "sibling handler had not finished publishing PC";
                     }
                 }
 

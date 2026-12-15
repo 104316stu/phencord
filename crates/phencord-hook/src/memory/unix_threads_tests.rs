@@ -6,9 +6,6 @@ use std::time::{Duration, Instant};
 
 use super::tests::retry_tests::{spawn_spin_worker, wait_until, SAFE_RET_PATCH, SPIN_LOOP_CODE};
 use super::unix_threads::ParkedThreads;
-use super::unix_threads_proc::{
-    parse_status_masks, parse_syscall_state, NonResponderState, ThreadComm,
-};
 use super::unix_threads_state::{active_park_signal, park_handler_addr};
 use super::unix_threads_sys::{find_and_install_unused_rt_signal, get_errno, set_errno};
 use crate::memory::{write_code, TrampolinePage};
@@ -180,38 +177,6 @@ fn blocked_signal_running_in_userspace_fails_closed() {
     // SAFETY: `addr` is still mapped; verify bytes were NOT overwritten.
     let current = unsafe { std::slice::from_raw_parts(addr as *const u8, SPIN_LOOP_CODE.len()) };
     assert_eq!(current, &SPIN_LOOP_CODE, "bytes were torn on fail-closed");
-}
-
-#[test]
-fn proc_status_and_syscall_parsers_cover_blocked_states() {
-    let status = b"Name:\tpulse-mainloop\nState:\tS (sleeping)\nSigBlk:\tfffffffe7ffbfeff\nSigIgn:\t0000000000001000\n";
-    let (comm, blk, ign) = parse_status_masks(status).expect("parse status");
-    assert_eq!(comm.as_str(), "pulse-mainloop");
-    assert_eq!(blk, 0xfffffffe_7ffbfeff);
-    assert_eq!(ign, 0x1000);
-
-    assert_eq!(
-        parse_syscall_state(b"running\n", comm),
-        NonResponderState::BlockedRunning
-    );
-    assert_eq!(
-        parse_syscall_state(
-            b"63 0x3 0xffffac61a0c0 0x1 0x0 0x0 0x0 0xffffac562500 0x7f0012345678\n",
-            comm
-        ),
-        NonResponderState::BlockedInSyscall {
-            pc: 0x7f00_1234_5678
-        }
-    );
-    let mut expected_comm = ThreadComm::default();
-    expected_comm.bytes[..14].copy_from_slice(b"pulse-mainloop");
-    expected_comm.len = 14;
-    assert_eq!(
-        parse_syscall_state(b"-1 0x0 0x0\n", comm),
-        NonResponderState::BlockedUnknown {
-            comm: expected_comm
-        }
-    );
 }
 
 type SleeperGate = Arc<(Mutex<bool>, Condvar)>;
