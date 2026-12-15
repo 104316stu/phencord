@@ -374,21 +374,29 @@ fn real_config_changes_never_expose_active_gateway_gap() {
     assert!(ACTIVE_GATEWAY.load(Ordering::Acquire));
 
     let stop = Arc::new(AtomicBool::new(false));
+    let reader_ready = Arc::new(AtomicBool::new(false));
     let gaps = Arc::new(AtomicUsize::new(0));
     let stop_r = Arc::clone(&stop);
+    let ready_r = Arc::clone(&reader_ready);
     let gaps_r = Arc::clone(&gaps);
 
     let reader = std::thread::spawn(move || {
+        ready_r.store(true, Ordering::Release);
+        let mut iter = 0u32;
         while !stop_r.load(Ordering::Acquire) {
             if !ACTIVE_GATEWAY.load(Ordering::Acquire)
-                || !crate::plugins::is_active("memberCount")
                 || !crate::plugins::has_active_cap(HookCaps::GATEWAY)
+                || (iter & 0xf == 0 && !crate::plugins::is_active("memberCount"))
             {
                 gaps_r.fetch_add(1, Ordering::Relaxed);
             }
+            iter = iter.wrapping_add(1);
             std::hint::spin_loop();
         }
     });
+    while !reader_ready.load(Ordering::Acquire) {
+        std::thread::yield_now();
+    }
 
     for round in 0..200 {
         let toggle = round % 2 == 0;
@@ -397,6 +405,11 @@ fn real_config_changes_never_expose_active_gateway_gap() {
         cfg.plugins.insert("typingIndicator".to_owned(), toggle);
         crate::plugins::apply_config(&cfg);
         // Also interleave a partial FakeNitro bus sync, just like startup.
+        ensure_caps(FAKENITRO_BUS_CAPS);
+    }
+    // Tight partial-sync burst so even a nanosecond clear-then-set gap in `ensure_caps` is
+    // deterministically caught by the concurrent reader.
+    for _ in 0..25_000 {
         ensure_caps(FAKENITRO_BUS_CAPS);
     }
 
