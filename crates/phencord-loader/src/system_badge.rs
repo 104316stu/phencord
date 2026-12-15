@@ -225,7 +225,7 @@ mod macos {
         use super::*;
 
         struct HealthGuard {
-            _lock: MutexGuard<'static, ()>,
+            _lock: Option<MutexGuard<'static, ()>>,
             prev: Option<SubsystemStatus>,
         }
 
@@ -234,8 +234,14 @@ mod macos {
                 let lock = crate::plugins::api::THEME_TEST_LOCK
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
+                let mut guard = Self::under_lock();
+                guard._lock = Some(lock);
+                guard
+            }
+
+            fn under_lock() -> Self {
                 let prev = health::snapshot().subsystems.get("system_badge").cloned();
-                Self { _lock: lock, prev }
+                Self { _lock: None, prev }
             }
         }
 
@@ -246,7 +252,7 @@ mod macos {
                         health::set_subsystem("system_badge", prev.state, prev.detail.clone());
                     }
                     None => {
-                        health::set_subsystem("system_badge", HookState::Pending, "");
+                        health::remove_subsystem("system_badge");
                     }
                 }
             }
@@ -337,6 +343,28 @@ mod macos {
                 .expect("system_badge Failed status should be recorded");
             assert_eq!(sel_status.state, HookState::Failed);
             assert_eq!(sel_status.detail, "-[NSDockTile setBadgeLabel:] not found");
+        }
+
+        #[test]
+        fn health_guard_restores_absent_entry_on_drop() {
+            let _lock = crate::plugins::api::THEME_TEST_LOCK
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let _outer = HealthGuard::under_lock();
+            health::remove_subsystem("system_badge");
+            assert!(!health::snapshot().subsystems.contains_key("system_badge"));
+
+            {
+                let _inner = HealthGuard::under_lock();
+                health::set_subsystem("system_badge", HookState::Failed, "temporary test entry");
+                assert!(health::snapshot().subsystems.contains_key("system_badge"));
+            }
+
+            let after = health::snapshot().subsystems.get("system_badge").cloned();
+            assert!(
+                after.is_none(),
+                "expected HealthGuard::drop to remove previously absent system_badge entry, got {after:?}"
+            );
         }
     }
 }

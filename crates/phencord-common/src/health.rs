@@ -60,6 +60,12 @@ pub fn set_subsystem(name: impl Into<String>, state: HookState, detail: impl Int
     }
 }
 
+pub fn remove_subsystem(name: &str) {
+    if let Ok(mut guard) = lock().write() {
+        guard.subsystems.remove(name);
+    }
+}
+
 pub fn snapshot() -> HookHealth {
     lock()
         .read()
