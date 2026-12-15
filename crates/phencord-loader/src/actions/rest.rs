@@ -10,7 +10,7 @@ use super::app::{self, ResolvedActions};
 use super::jobs;
 use super::rest_decode::{
     decode_http_error, deliver_rest_result, method_tag, read_u64_le, register_rest_slot,
-    remove_rest_slot, validate_rest_path,
+    remove_rest_slot, validate_rest_path, RestSlotGuard,
 };
 use super::store::{self, SHARED_CLIENT_SLOT_OFF};
 use super::store_addrs::ResolvedStoreActions;
@@ -18,11 +18,12 @@ use super::store_addrs::ResolvedStoreActions;
 pub(super) use super::rest_decode::drop_rest_slots_for_plugin;
 #[cfg(test)]
 pub(super) use super::rest_decode::{
-    deliver_rest_result as deliver_rest_for_tests, reset_rest_slots_for_tests,
-    rest_slot_count_for_tests,
+    deliver_rest_result as deliver_rest_for_tests, register_rest_slot as register_rest_slot_for_tests,
+    reset_rest_slots_for_tests, rest_slot_count_for_tests,
 };
 
-const MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_REST_REQUEST_BODY_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ERROR_TEXT_BYTES: usize = 4096;
 const POLL_PENDING_TAG: u64 = u64::MAX - 1;
 const POLL_ERR_TAG: u64 = u64::MAX;
@@ -44,19 +45,19 @@ static REST_VTABLE: RestVtable = RestVtable {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct RestAbi {
-    request: usize,
-    options_drop: usize,
-    boxed_future_drop: usize,
-    response_drop: usize,
-    json_value_drop: usize,
-    http_error_drop: usize,
+pub(super) struct RestAbi {
+    pub(super) request: usize,
+    pub(super) options_drop: usize,
+    pub(super) boxed_future_drop: usize,
+    pub(super) response_drop: usize,
+    pub(super) json_value_drop: usize,
+    pub(super) http_error_drop: usize,
 }
 
 /// Heap-allocated future (via Discord's `__rust_alloc`) polled on Discord's tokio runtime.
 /// `opts_canary` sits immediately after `opts` (`0x290` bytes) to catch `RequestOptions` growth.
 #[repr(C)]
-struct RestFuture {
+pub(super) struct RestFuture {
     stage: u8,
     has_body: u8,
     path_freed: u8,
@@ -219,11 +220,18 @@ unsafe extern "C" fn rest_future_poll(ptr: *mut RestFuture, cx: usize) -> u8 {
             let status = read_u64_le(&out.data, 12 * 8) as u16;
             let body_ptr = read_u64_le(&out.data, 14 * 8) as usize;
             let body_len = read_u64_le(&out.data, 15 * 8) as usize;
-            let body = if body_ptr >= 0x10000 && body_len > 0 && body_len <= MAX_RESPONSE_BODY_BYTES {
+            let body_res = if body_len > MAX_RESPONSE_BODY_BYTES {
+                log::warn!(
+                    "actions::rest rejected oversized response body ({body_len} bytes > {MAX_RESPONSE_BODY_BYTES})"
+                );
+                Err(RestError::Transport)
+            } else if body_len == 0 {
+                Ok(Vec::new())
+            } else if body_ptr >= 0x10000 {
                 // SAFETY: `out` holds a live `Response` whose `Bytes` slice is valid until `response_drop`.
-                unsafe { std::slice::from_raw_parts(body_ptr as *const u8, body_len).to_vec() }
+                Ok(unsafe { std::slice::from_raw_parts(body_ptr as *const u8, body_len).to_vec() })
             } else {
-                Vec::new()
+                Err(RestError::Transport)
             };
             // SAFETY: Drop Discord's `Response` via `response_drop(&mut out)`.
             unsafe {
@@ -231,7 +239,7 @@ unsafe extern "C" fn rest_future_poll(ptr: *mut RestFuture, cx: usize) -> u8 {
                     std::mem::transmute(f.abi.response_drop);
                 drop_resp(out.as_mut_ptr());
             }
-            Ok(RestResponse { status, body })
+            body_res.map(|body| RestResponse { status, body })
         };
 
         deliver_rest_result(f.slot_id, result);
@@ -272,7 +280,14 @@ pub(crate) fn rest(
 
     let body_json = match body {
         Some(v) => match serde_json::to_string(&v) {
-            Ok(s) => Some(s),
+            Ok(s) if s.len() <= MAX_REST_REQUEST_BODY_BYTES => Some(s),
+            Ok(s) => {
+                log::warn!(
+                    "actions::rest rejected oversized JSON body ({} bytes > {MAX_REST_REQUEST_BODY_BYTES})",
+                    s.len()
+                );
+                return false;
+            }
             Err(e) => {
                 log::warn!("actions::rest failed to serialize JSON body: {e}");
                 return false;
@@ -283,10 +298,10 @@ pub(crate) fn rest(
     let path_owned = path.to_owned();
     let owner = jobs::current_plugin_id();
     let slot_id = register_rest_slot(owner, Box::new(cb));
+    let mut slot_guard = RestSlotGuard::new(slot_id);
 
-    if !jobs::enqueue(Box::new(move || {
+    if let Err(unscheduled) = jobs::try_enqueue(Box::new(move || {
         let Some(cur_st) = store::store_addrs() else {
-            remove_rest_slot(slot_id);
             return;
         };
         let spawned = app::with_app_update(|app_ptr, a| {
@@ -308,11 +323,14 @@ pub(crate) fn rest(
             }
         })
         .unwrap_or(false);
-        if !spawned {
-            deliver_rest_result(slot_id, Err(RestError::Transport));
+        if spawned {
+            slot_guard.disarm();
         }
     })) {
+        // Remove the slot BEFORE dropping `unscheduled` so `RestSlotGuard::drop` is a no-op
+        // when `actions::rest` synchronously returns `false`.
         remove_rest_slot(slot_id);
+        drop(unscheduled);
         return false;
     }
     true
@@ -448,4 +466,29 @@ unsafe fn spawn_rest_future(
         drop_handle(&raw mut handle);
         true
     }
+}
+
+#[cfg(test)]
+pub(super) fn build_rest_future_for_tests(abi: RestAbi, slot_id: u64, path: &str, has_body: bool) -> Box<RestFuture> {
+    let mut buf = path.as_bytes().to_vec();
+    let (path_ptr, path_len, path_cap) = (buf.as_mut_ptr(), buf.len(), buf.capacity());
+    std::mem::forget(buf);
+    Box::new(RestFuture {
+        stage: 0, has_body: u8::from(has_body), path_freed: 0, _pad: [0; 5],
+        http: 0x1000, method: [method_tag(Method::Get), 0, 0],
+        path_ptr, path_len, path_cap, body: [0u64; 9], opts: [0u64; 0x54],
+        opts_canary: OUT_BUF_CANARY, inner: [0, 0], slot_id, abi,
+    })
+}
+
+#[cfg(test)]
+pub(super) unsafe fn poll_rest_future_for_tests(fut: *mut RestFuture, cx: usize) -> u8 {
+    // SAFETY: test-only wrapper forwarding a live test `RestFuture`.
+    unsafe { rest_future_poll(fut, cx) }
+}
+
+#[cfg(test)]
+pub(super) unsafe fn drop_rest_future_for_tests(fut: *mut RestFuture) {
+    // SAFETY: test-only wrapper forwarding a live test `RestFuture`.
+    unsafe { rest_future_drop(fut) }
 }

@@ -313,7 +313,9 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
             crate::plugins::permissions_rpc_dev::refresh_server_info_from_store();
         }
         Action::OpenServerInfoUrl(url) => {
-            let _ = crate::actions::open_url(&url);
+            if !crate::actions::open_url(&url) && crate::actions::validate_open_url(&url) {
+                open_path_or_url(&url);
+            }
         }
         Action::TestNotification => {
             phencord_backdrop::toast::show_update_toast(

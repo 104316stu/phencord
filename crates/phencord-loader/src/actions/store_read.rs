@@ -24,7 +24,7 @@ const INDEX_SET_ENTRY_STRIDE: usize = 0x10;
 
 /// Copies a Discord `Arc<str>` (`{ arc_inner_ptr, len }`, text at `ptr + 0x10`) into an owned `String`.
 /// # Safety: `base` points to an initialized `Arc<str>` inside locked `State`.
-unsafe fn copy_arc_str(base: usize) -> Option<String> {
+pub(super) unsafe fn copy_arc_str(base: usize) -> Option<String> {
     // SAFETY: Caller guarantees `base` points to an initialized `Arc<str>` inside locked `State`.
     unsafe {
         let arc = *(base as *const usize);
@@ -42,7 +42,7 @@ unsafe fn copy_arc_str(base: usize) -> Option<String> {
 
 /// Copies a plain Discord `String` (`{ cap, ptr, len }`) or `Option<String>` (`cap == usize::MAX` -> `None`).
 /// # Safety: `base` points to `{ cap, ptr, len }` inside locked `State`.
-unsafe fn copy_plain_opt_string(base: usize) -> Option<String> {
+pub(super) unsafe fn copy_plain_opt_string(base: usize) -> Option<String> {
     // SAFETY: Caller guarantees `base` points to `{ cap, ptr, len }` inside locked `State`.
     unsafe {
         let cap = *(base as *const usize);
@@ -69,7 +69,7 @@ fn decode_tagged_us(raw: u64) -> Option<u64> {
 
 /// Visits every occupied bucket in a hashbrown `RawTable` (`{ ctrl, mask, growth, items }`).
 /// # Safety: `tab` points to an initialized `RawTable` with bucket stride `stride` while `StoreReadGuard` is held.
-unsafe fn scan_raw_table(tab: usize, stride: usize, mut visit: impl FnMut(usize)) {
+pub(super) unsafe fn scan_raw_table(tab: usize, stride: usize, mut visit: impl FnMut(usize)) {
     if tab < MIN_PTR || stride == 0 {
         return;
     }

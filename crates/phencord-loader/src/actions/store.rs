@@ -125,7 +125,7 @@ pub(super) fn validate_current_user_gate(
 
 /// RAII guard for Discord's 32-byte `CacheReadGuard` (with 16-byte headroom and canary),
 /// guaranteeing `read_unlock` runs even on panic or canary failure.
-struct StoreReadGuard {
+pub(super) struct StoreReadGuard {
     raw: OutBuf<0x30>,
     unlock_fn: usize,
 }
@@ -136,7 +136,7 @@ impl StoreReadGuard {
     /// # Safety
     /// Caller must NOT hold Discord's `State` lock on this thread (never inside a hook);
     /// `lock_ptr`, `loc`, `lock_fn`, and `unlock_fn` must be verified live pointers.
-    unsafe fn acquire(lock_ptr: usize, loc: usize, lock_fn: usize, unlock_fn: usize) -> Option<Self> {
+    pub(super) unsafe fn acquire(lock_ptr: usize, loc: usize, lock_fn: usize, unlock_fn: usize) -> Option<Self> {
         let mut raw = OutBuf::<0x30>::new();
         // SAFETY: `lock_fn` is `CacheLock::read(out 0x20, lock, loc)` verified by sigscan.
         unsafe { abi::call_sret_2(lock_fn, raw.as_mut_ptr(), lock_ptr, loc) };

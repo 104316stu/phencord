@@ -29,25 +29,89 @@ static NEXT_FETCH_ID: AtomicU64 = AtomicU64::new(1);
 static FETCH_SLOTS: LazyLock<Mutex<HashMap<u64, FetchSlot>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Rejects path traversal, directory separators, drive prefixes, and control chars.
+fn is_windows_reserved_device_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let bytes = upper.as_bytes();
+    bytes.len() == 4
+        && (bytes.starts_with(b"COM") || bytes.starts_with(b"LPT"))
+        && matches!(bytes[3], b'1'..=b'9')
+}
+
+/// Rejects path traversal, separators, Windows forbidden chars, trailing `.`/space, control
+/// chars, and Windows reserved DOS device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9`).
 pub(super) fn validate_download_filename(name: &str) -> bool {
     if name.is_empty() || name.len() > MAX_FILENAME_BYTES || name == "." || name == ".." {
         return false;
     }
-    if name.contains("..") {
+    if name.contains("..") || name.ends_with('.') || name.ends_with(' ') {
         return false;
     }
-    !name.bytes().any(|b| {
-        b == b'/' || b == b'\\' || b == b':' || b == 0 || b < 0x20 || b == 0x7f
-    })
+    if name.bytes().any(|b| {
+        b < 0x20
+            || b == 0x7f
+            || matches!(
+                b,
+                b'<' | b'>' | b':' | b'"' | b'/' | b'\\' | b'|' | b'?' | b'*'
+            )
+    }) {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    !stem.is_empty() && !is_windows_reserved_device_name(stem)
 }
 
-/// Validates an attachment URL (`https://` only, bounded length, no control chars/whitespace).
+fn is_allowed_discord_attachment_host(host: &str) -> bool {
+    matches!(
+        host,
+        "cdn.discordapp.com"
+            | "media.discordapp.net"
+            | "attachments.discordapp.net"
+            | "images-ext-1.discordapp.net"
+            | "images-ext-2.discordapp.net"
+    ) || host.ends_with(".discordapp.com")
+        || host.ends_with(".discordapp.net")
+        || host.ends_with(".discord.com")
+}
+
+/// Validates an attachment URL (`https://` only, bounded length, no control/whitespace/userinfo,
+/// optional `:443` only, no IP/private hosts, Discord attachment/CDN domains only).
 pub(super) fn validate_attachment_url(url: &str) -> bool {
     if !url.starts_with("https://") || url.len() <= 8 || url.len() > MAX_URL_BYTES {
         return false;
     }
-    !url.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    if url.bytes().any(|b| b <= 0x20 || b >= 0x7f) {
+        return false;
+    }
+    let after_scheme = &url["https://".len()..];
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains(['[', ']']) {
+        return false;
+    }
+    let host = match authority.split_once(':') {
+        Some((h, "443")) => h,
+        Some(_) => return false,
+        None => authority,
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower.is_empty()
+        || lower.starts_with('.')
+        || lower.ends_with('.')
+        || lower.contains("..")
+        || lower == "localhost"
+        || lower.parse::<std::net::IpAddr>().is_ok()
+        || !lower
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        || lower
+            .split('.')
+            .any(|lbl| lbl.is_empty() || lbl.starts_with('-') || lbl.ends_with('-'))
+    {
+        return false;
+    }
+    is_allowed_discord_attachment_host(&lower)
 }
 
 /// Saves `bytes` under plain filename `name` in the user's Downloads folder without a dialog.
@@ -96,6 +160,12 @@ pub(crate) fn save_to_downloads(name: &str, bytes: &[u8]) -> Option<PathBuf> {
         let ptr = workspace::read_usize_le(&out.data, 8);
         let len = workspace::read_usize_le(&out.data, 16);
         if cap == usize::MAX {
+            // `out[1]` holds Discord's `std::io::Error` tagged `Repr`: OS (`tag=0`) and simple/static
+            // (`tag=2|3`) variants are non-allocating; only `Custom` (`tag=1`, e.g. missing Downloads
+            // folder) holds a small Discord-heap box whose internal `Custom` layout and inner
+            // `dyn Error` destructor are stdlib-private. Never run Phencord's `drop_in_place` or raw
+            // `discord_dealloc` on it (cross-heap / opaque-layout UB).
+            log::warn!("actions::save_to_downloads returned Err (io::Error repr tag={})", ptr & 0x3);
             return None;
         }
         let path = if ptr >= 0x10000 && len > 0 && len <= MAX_PATH_BYTES && len <= cap {
@@ -141,6 +211,32 @@ static FETCH_CB_VTABLE: FetchCbVtable = FetchCbVtable {
     call_mut: fetch_cb_call,
     call: fetch_cb_call,
 };
+
+struct FetchSlotGuard {
+    slot_id: u64,
+    armed: bool,
+}
+
+impl FetchSlotGuard {
+    fn new(slot_id: u64) -> Self {
+        Self {
+            slot_id,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for FetchSlotGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            deliver_fetch_result(self.slot_id, Err(()));
+        }
+    }
+}
 
 /// Drops all pending fetch completion callbacks owned by `plugin_id` (called when a plugin disables).
 pub(super) fn drop_fetch_slots_for_plugin(plugin_id: &'static str) {
@@ -249,9 +345,10 @@ pub(crate) fn fetch_attachment(
         .unwrap_or_else(PoisonError::into_inner)
         .insert(slot_id, FetchSlot { owner, cb: Box::new(cb) });
 
-    if !jobs::enqueue(Box::new(move || {
+    let mut slot_guard = FetchSlotGuard::new(slot_id);
+
+    if let Err(unscheduled) = jobs::try_enqueue(Box::new(move || {
         let Some(cur_st) = store::store_addrs() else {
-            deliver_fetch_result(slot_id, Err(()));
             return;
         };
         let started = app::with_app_update(|app_ptr, a| {
@@ -290,14 +387,15 @@ pub(crate) fn fetch_attachment(
             }
         })
         .unwrap_or(false);
-        if !started {
-            deliver_fetch_result(slot_id, Err(()));
+        if started {
+            slot_guard.disarm();
         }
     })) {
         FETCH_SLOTS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&slot_id);
+        drop(unscheduled);
         return false;
     }
     true

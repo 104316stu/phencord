@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Condvar, LazyLock, Mutex, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use phencord_common::PhencordConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::plugins::api::actions::{self, Method, RestError, ToastKind};
 use crate::plugins::api::{
-    HookCaps, NativePlugin, PluginContext, PluginSpec, SettingDef, SettingKind,
+    save_plugin_store_async, HookCaps, NativePlugin, PluginContext, PluginSpec, SettingDef,
+    SettingKind,
 };
 
 use super::helpers::{
@@ -123,6 +123,7 @@ struct BetterSessionsState {
     policy: BetterSessionsPolicy,
     data: BetterSessionsPersisted,
     own_session_ids: BTreeSet<String>,
+    ready_seen: bool,
     next_allowed_poll_ms: u64,
     poll_in_flight: bool,
 }
@@ -146,11 +147,7 @@ fn is_ignored_session_id(id_hash: &str, own_ids: &BTreeSet<String>) -> bool {
 
 /// Returns the current runtime policy for `BetterSessions`.
 pub fn better_sessions_policy() -> BetterSessionsPolicy {
-    BETTER_SESSIONS_STATE
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .policy
-        .clone()
+    BETTER_SESSIONS_STATE.read().unwrap_or_else(PoisonError::into_inner).policy.clone()
 }
 
 /// Saves a user-defined display name for a session hash and persists it to the plugin store.
@@ -162,9 +159,7 @@ pub fn better_sessions_set_name(id_hash: &str, custom_name: &str, ctx: Option<&P
             st.data.custom_names.remove(id_hash);
         } else {
             cap_btree_before_insert(&mut st.data.custom_names, id_hash, MAX_PERSISTED_ENTRIES);
-            st.data
-                .custom_names
-                .insert(id_hash.to_owned(), truncate_chars(trimmed, 128));
+            st.data.custom_names.insert(id_hash.to_owned(), truncate_chars(trimmed, 128));
         }
         serde_json::to_value(&st.data).ok()
     };
@@ -188,10 +183,7 @@ pub fn better_sessions_display_name(id_hash: &str, fallback: &str) -> String {
 /// Parses Discord's `GET /auth/sessions` JSON body (`{"user_sessions":[...]}` or bare array).
 pub fn parse_auth_sessions_response(bytes: &[u8]) -> Option<Vec<SessionSnapshot>> {
     let val: Value = serde_json::from_slice(bytes).ok()?;
-    let items = val
-        .get("user_sessions")
-        .and_then(Value::as_array)
-        .or_else(|| val.as_array())?;
+    let items = val.get("user_sessions").and_then(Value::as_array).or_else(|| val.as_array())?;
     let now_ms = now_epoch_ms();
     let mut out = Vec::with_capacity(items.len());
     for item in items {
@@ -202,19 +194,21 @@ pub fn parse_auth_sessions_response(bytes: &[u8]) -> Option<Vec<SessionSnapshot>
             .unwrap_or("")
             .trim()
             .to_owned();
-        if id_hash.is_empty() {
-            continue;
-        }
+        if id_hash.is_empty() { continue; }
         let ci = item.get("client_info");
+        let str_field = |k: &str, def: &str| {
+            ci.and_then(|c| c.get(k)).and_then(Value::as_str).unwrap_or(def).to_owned()
+        };
+        let platform = ci
+            .and_then(|c| c.get("platform").or_else(|| c.get("client")))
+            .and_then(Value::as_str)
+            .unwrap_or("desktop")
+            .to_owned();
         out.push(SessionSnapshot {
             id_hash,
-            os: ci.and_then(|c| c.get("os")).and_then(Value::as_str).unwrap_or("unknown").to_owned(),
-            platform: ci
-                .and_then(|c| c.get("platform").or_else(|| c.get("client")))
-                .and_then(Value::as_str)
-                .unwrap_or("desktop")
-                .to_owned(),
-            location: ci.and_then(|c| c.get("location")).and_then(Value::as_str).unwrap_or("").to_owned(),
+            os: str_field("os", "unknown"),
+            platform,
+            location: str_field("location", ""),
             last_active_ms: now_ms,
         });
     }
@@ -241,8 +235,7 @@ fn format_new_sessions_toast(new_sessions: &[SessionSnapshot]) -> String {
 }
 
 fn save_persisted_store_async(val: Value) {
-    let cfg = PhencordConfig::default();
-    PluginContext::new(&BETTER_SESSIONS_SPEC, &cfg).save_store_async(val);
+    save_plugin_store_async(BETTER_SESSIONS_SPEC.id, val);
 }
 
 fn apply_reconcile(
@@ -288,15 +281,9 @@ fn apply_reconcile(
     }
     if notify_new && !new_sessions.is_empty() {
         let body = format_new_sessions_toast(&new_sessions);
-        if emit_toast {
-            let _ = actions::toast(&body, ToastKind::Plain);
-        }
+        if emit_toast { let _ = actions::toast(&body, ToastKind::Plain); }
         if let Some(c) = ctx {
-            let title = if new_sessions.len() == 1 {
-                "BetterSessions: New Login"
-            } else {
-                "BetterSessions: New Logins"
-            };
+            let title = if new_sessions.len() == 1 { "BetterSessions: New Login" } else { "BetterSessions: New Logins" };
             c.notify(title, &body);
         }
     }
@@ -311,15 +298,17 @@ pub fn better_sessions_reconcile(
     apply_reconcile(active_sessions, ctx.bool("backgroundCheck"), false, Some(ctx))
 }
 
-/// Requests `GET /auth/sessions` if `betterSessions` is active with `backgroundCheck` enabled and
-/// at least `max(checkInterval, 5 min)` has elapsed since the previous poll.
+/// Requests `GET /auth/sessions` if `betterSessions` is active with `backgroundCheck` enabled,
+/// `READY` has populated `own_session_ids`, and at least `max(checkInterval, 5 min)` has elapsed.
 pub fn better_sessions_poll_if_due(now_ms: u64) -> bool {
     let prev_next = {
         let mut st = BETTER_SESSIONS_STATE.write().unwrap_or_else(PoisonError::into_inner);
-        if !st.policy.active || !st.policy.background_check || st.poll_in_flight {
-            return false;
-        }
-        if now_ms < st.next_allowed_poll_ms {
+        if !st.policy.active
+            || !st.policy.background_check
+            || !st.ready_seen
+            || st.poll_in_flight
+            || now_ms < st.next_allowed_poll_ms
+        {
             return false;
         }
         let prev = st.next_allowed_poll_ms;
@@ -438,6 +427,8 @@ impl NativePlugin for BetterSessionsPlugin {
     fn on_enable(&self, ctx: &PluginContext<'_>) {
         self.sync_state(ctx, true);
         self.sync_theme(ctx);
+        // Only poll immediately when `READY` has already populated `own_session_ids` (hot-reload
+        // in a live session); cold start waits for `READY` to avoid false-positive own-session toasts.
         let _ = better_sessions_poll_if_due(now_epoch_ms());
     }
 
@@ -447,17 +438,24 @@ impl NativePlugin for BetterSessionsPlugin {
     }
 
     fn on_gateway_event(&self, event: &str, data: &Value, _ctx: &PluginContext<'_>) {
-        if event != "READY" { return; }
-        {
-            let mut st = BETTER_SESSIONS_STATE.write().unwrap_or_else(PoisonError::into_inner);
-            if !st.policy.active { return; }
-            for key in ["auth_session_id_hash", "session_id"] {
-                if let Some(id) = data.get(key).and_then(Value::as_str).map(str::trim) {
-                    if !id.is_empty() && !id.eq_ignore_ascii_case("all") {
-                        st.own_session_ids.insert(id.to_owned());
+        match event {
+            "READY" => {
+                let mut st = BETTER_SESSIONS_STATE.write().unwrap_or_else(PoisonError::into_inner);
+                if !st.policy.active { return; }
+                for key in ["auth_session_id_hash", "session_id"] {
+                    if let Some(id) = data.get(key).and_then(Value::as_str).map(str::trim) {
+                        if !id.is_empty() && !id.eq_ignore_ascii_case("all") {
+                            st.own_session_ids.insert(id.to_owned());
+                        }
                     }
                 }
+                st.ready_seen = true;
             }
+            "SESSIONS_REPLACE" => {
+                let st = BETTER_SESSIONS_STATE.read().unwrap_or_else(PoisonError::into_inner);
+                if !st.policy.active || !st.ready_seen { return; }
+            }
+            _ => return,
         }
         let _ = better_sessions_poll_if_due(now_epoch_ms());
     }
@@ -469,7 +467,8 @@ impl NativePlugin for BetterSessionsPlugin {
             st.policy.active = false;
             st.poll_in_flight = false;
             st.next_allowed_poll_ms = 0;
-            st.own_session_ids.clear();
+            // Retain `ready_seen` and `own_session_ids` across hot-reload within the same live
+            // Gateway session so re-enabling does not lose the current session identity.
             st.data = BetterSessionsPersisted::default();
         }
         ctx.clear_css();
@@ -490,7 +489,11 @@ impl NativePlugin for BetterSessionsPlugin {
 #[cfg(test)]
 pub(crate) fn better_sessions_reset_for_tests() {
     stop_poller_thread();
-    *BETTER_SESSIONS_STATE
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = BetterSessionsState::default();
+    *BETTER_SESSIONS_STATE.write().unwrap_or_else(PoisonError::into_inner) =
+        BetterSessionsState::default();
+}
+
+#[cfg(test)]
+pub(crate) fn better_sessions_poll_in_flight_for_tests() -> bool {
+    BETTER_SESSIONS_STATE.read().unwrap_or_else(PoisonError::into_inner).poll_in_flight
 }

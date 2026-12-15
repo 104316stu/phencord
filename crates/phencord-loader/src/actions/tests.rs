@@ -20,6 +20,7 @@ struct TestHooks {
     enabled: bool,
     forced_platform: Option<bool>,
     post_result: bool,
+    drain_once_on_post: bool,
     post_count: usize,
     backoff_post_count: usize,
     last_backoff_delay: Option<Duration>,
@@ -51,14 +52,24 @@ pub(super) fn has_fake_post() -> bool {
 }
 
 pub(super) fn fake_post() -> Option<bool> {
-    let mut h = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
-    if !h.enabled {
-        return None;
+    let (res, do_drain) = {
+        let mut h = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+        if !h.enabled {
+            return None;
+        }
+        if h.post_result {
+            h.post_count += 1;
+        }
+        let drain = h.drain_once_on_post && h.post_result;
+        if drain {
+            h.drain_once_on_post = false;
+        }
+        (h.post_result, drain)
+    };
+    if do_drain {
+        jobs::on_ui_thread();
     }
-    if h.post_result {
-        h.post_count += 1;
-    }
-    Some(h.post_result)
+    Some(res)
 }
 
 pub(super) fn fake_post_after(delay: Duration) -> Option<bool> {
@@ -188,17 +199,12 @@ impl EnvGuard {
         let mut h = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
         *h = TestHooks {
             enabled: true,
-            forced_platform: None,
             post_result: true,
-            post_count: 0,
-            backoff_post_count: 0,
-            last_backoff_delay: None,
             borrow_flag: Some(0),
             intercept_update: true,
-            calls: Vec::new(),
             visible_channel: Some(Some(130000000000000003)),
             composer_text: Some(Some("hello draft".to_owned())),
-            plugin_active: HashMap::new(),
+            ..Default::default()
         };
         Self
     }
@@ -216,6 +222,10 @@ impl Drop for EnvGuard {
 
 pub(crate) fn pending_jobs_for_tests() -> usize {
     jobs::pending_len()
+}
+
+pub(super) fn set_drain_once_on_post(val: bool) {
+    HOOKS.lock().unwrap_or_else(PoisonError::into_inner).drain_once_on_post = val;
 }
 
 pub(super) fn set_post_result(val: bool) {

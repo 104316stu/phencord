@@ -17,7 +17,7 @@ mod types;
 mod ui;
 
 #[allow(unused_imports)]
-pub use context::{NativePlugin, PluginContext};
+pub use context::{save_plugin_store_async, NativePlugin, PluginContext};
 #[allow(unused_imports)]
 pub use helpers::{
     deterministic_irc_color, filter_url_query_params, hsl_to_color, mutate_json_content,

@@ -134,8 +134,16 @@ pub fn init_at_boot_with_fakenitro(
 fn init_at_boot_locked(cfg: &PhencordConfig, fakenitro_installed: bool) -> BootSummary {
     let desired = compute_desired_active(cfg);
 
-    // Invoke `on_enable` BEFORE publishing enabled indices into `st.active_*` so no concurrent
-    // dispatch can observe a half-initialized plugin.
+    // Publish `st.active` BEFORE calling `on_enable` so UI-thread jobs enqueued from `on_enable`
+    // immediately observe `is_active(id) == true`, while keeping dispatch buckets (`st.active_*`)
+    // unpublished until `on_enable` completes so no hook callback sees a half-initialized plugin.
+    {
+        let mut st = STATE.write().unwrap_or_else(PoisonError::into_inner);
+        st.boot_enabled = desired.clone();
+        st.active = desired.clone();
+        st.last_config = Arc::new(cfg.clone());
+    }
+
     for p in &REGISTRY.plugins {
         let spec = p.spec();
         if desired.contains(spec.id) {
@@ -149,14 +157,11 @@ fn init_at_boot_locked(cfg: &PhencordConfig, fakenitro_installed: bool) -> BootS
     {
         let mut st = STATE.write().unwrap_or_else(PoisonError::into_inner);
         st.boot_initialized = true;
-        st.boot_enabled = desired.clone();
-        st.active = desired.clone();
         st.active_outgoing = buckets.outgoing;
         st.active_edit = buckets.edit;
         st.active_incoming = buckets.incoming;
         st.active_gateway = buckets.gateway;
         st.active_ui = buckets.ui;
-        st.last_config = Arc::new(cfg.clone());
     }
     ACTIVE_CAPS_MASK.store(caps.0, Ordering::Release);
 
@@ -285,6 +290,15 @@ pub fn apply_config(cfg: &PhencordConfig) {
         crate::actions::with_plugin_scope(id, || p.on_disable(&ctx));
         crate::actions::drop_plugin_jobs(id);
         super::dispatch::note_disabled(id);
+    }
+    // Mark newly enabled plugins active in `st.active` BEFORE calling `on_enable` so UI-thread
+    // jobs enqueued from `on_enable` never race with `!is_owner_active(id)` and get dropped.
+    // Dispatch buckets (`st.active_*`) stay untouched until after `on_enable` completes.
+    if !to_enable.is_empty() {
+        let mut st = STATE.write().unwrap_or_else(PoisonError::into_inner);
+        for &idx in &to_enable {
+            st.active.insert(REGISTRY.plugins[idx].spec().id);
+        }
     }
     for idx in &to_enable {
         let p = &REGISTRY.plugins[*idx];

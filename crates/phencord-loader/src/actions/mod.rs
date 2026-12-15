@@ -32,6 +32,8 @@ mod tests_ffi_workspace;
 pub(crate) mod tests_store;
 #[cfg(test)]
 mod tests_store_extra;
+#[cfg(test)]
+mod tests_store_ffi;
 
 use std::ffi::c_void;
 
@@ -50,13 +52,23 @@ pub(crate) use jobs::on_host_window_changed;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(unused_imports))]
 pub(crate) use jobs::on_ui_thread;
 pub(crate) use jobs::{drop_plugin_jobs, with_plugin_scope};
-pub(crate) use nav::{navigate, open_url};
+pub(crate) use nav::{navigate, open_url, validate_open_url};
 pub(crate) use notice::{confirm, toast};
 pub(crate) use notify::notify_view;
 pub(crate) use ops::{mark_channel_read, mark_guilds_read, restore_status_on_disable, set_status};
 pub(crate) use rest::rest;
 pub(crate) use store::{enter_hook_scope, read, StoreBackend};
 pub(crate) use store_addrs::{has_rest_sigs, has_set_status_sigs, has_store_sigs};
+
+#[cfg(test)]
+pub(crate) fn clear_store_addrs_for_tests() {
+    store_addrs::set_store_addrs_for_tests(None);
+}
+
+#[cfg(test)]
+pub(crate) fn rest_slot_count_for_tests() -> usize {
+    rest::rest_slot_count_for_tests()
+}
 
 /// Initializes live action addresses from the verified `ScanReport` at loader bootstrap.
 ///

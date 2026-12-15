@@ -6,7 +6,7 @@ use std::sync::{PoisonError, RwLock};
 
 use phencord_sigscan::ActionSigs;
 
-use super::addrs::{ResolvedActions, ACTIONS_ENABLED_ON_MACOS};
+use super::addrs::ResolvedActions;
 
 /// Maximum accepted byte size for a Discord async op future state machine.
 pub(super) const MAX_OP_FUTURE_BYTES: usize = 0x1000;
@@ -205,7 +205,7 @@ static STORE_ADDRS: RwLock<Option<ResolvedStoreActions>> = RwLock::new(None);
 /// macOS while `!ACTIONS_ENABLED_ON_MACOS`).
 pub(super) fn store_from_sigs(base_live: usize, sigs: &ActionSigs) {
     #[cfg(target_os = "macos")]
-    if !ACTIONS_ENABLED_ON_MACOS {
+    if !super::addrs::ACTIONS_ENABLED_ON_MACOS {
         *STORE_ADDRS.write().unwrap_or_else(PoisonError::into_inner) = None;
         log::info!(
             "actions: store/REST/ops disabled by default on macOS (rest={}/12, store={}/12, ops={}/10 scanned)",
@@ -222,7 +222,6 @@ pub(super) fn store_from_sigs(base_live: usize, sigs: &ActionSigs) {
     }
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
-        let _ = ACTIONS_ENABLED_ON_MACOS;
         let resolved = ResolvedStoreActions::from_sigs(base_live, sigs);
         *STORE_ADDRS.write().unwrap_or_else(PoisonError::into_inner) = Some(resolved);
         log::info!(

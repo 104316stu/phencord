@@ -23,16 +23,27 @@ static NEXT_REST_ID: AtomicU64 = AtomicU64::new(1);
 static REST_SLOTS: LazyLock<Mutex<HashMap<u64, RestSlot>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Validates a REST API path: must start with `/`, must not include `/api/`, and must contain no
-/// CR/LF/NUL control characters.
+/// Validates a REST API path: must start with `/`, must not include `/api/`, must not contain
+/// `//`, `..` traversal segments, `\`, `#`, ASCII whitespace, or control / non-ASCII bytes.
 pub(super) fn validate_rest_path(path: &str) -> bool {
     if path.is_empty() || path.len() > MAX_PATH_BYTES || !path.starts_with('/') {
         return false;
     }
-    if path.starts_with("/api/") || path == "/api" {
+    if path.contains("//") {
         return false;
     }
-    !path.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n' || b < 0x20)
+    if path
+        .bytes()
+        .any(|b| b <= 0x1f || b >= 0x7f || b.is_ascii_whitespace() || b == b'\\' || b == b'#')
+    {
+        return false;
+    }
+    let raw_path = path.split('?').next().unwrap_or(path);
+    let mut segs = raw_path.split('/').skip(1);
+    if segs.next().is_some_and(|first| first.eq_ignore_ascii_case("api")) {
+        return false;
+    }
+    !raw_path.split('/').any(|seg| seg == "..")
 }
 
 pub(super) fn method_tag(m: Method) -> u64 {
@@ -117,6 +128,36 @@ pub(super) fn deliver_rest_result(slot_id: u64, result: Result<RestResponse, Res
             }
         }
         let _ = jobs::enqueue_with_owner(owner, Box::new(move || cb(result)));
+    }
+}
+
+/// RAII guard held by a queued REST UI-thread job until `spawn_rest_future` transfers ownership of
+/// `slot_id` to Discord's `RestFuture`. If the job is dropped, skipped, panics, or fails to spawn,
+/// dropping the armed guard always removes `slot_id` and delivers `Err(RestError::Transport)` when
+/// the owning plugin is still active.
+pub(super) struct RestSlotGuard {
+    slot_id: u64,
+    armed: bool,
+}
+
+impl RestSlotGuard {
+    pub(super) fn new(slot_id: u64) -> Self {
+        Self {
+            slot_id,
+            armed: true,
+        }
+    }
+
+    pub(super) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RestSlotGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            deliver_rest_result(self.slot_id, Err(RestError::Transport));
+        }
     }
 }
 

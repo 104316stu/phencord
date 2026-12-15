@@ -126,11 +126,11 @@ pub fn auto_dnd_on_presence_game(has_playing_game: bool, raw_status_code: u8) {
                 .and_then(Status::from_name)
                 .or_else(|| status_from_code(raw_status_code))
                 .unwrap_or(Status::Online);
-            if pre_game == Status::Invisible {
+            let target = Status::from_name(&st.target_status).unwrap_or(Status::Dnd);
+            if pre_game == Status::Invisible || pre_game == target {
                 st.saved_status = None;
                 None
             } else {
-                let target = Status::from_name(&st.target_status).unwrap_or(Status::Dnd);
                 st.saved_status = Some(pre_game.as_str().to_owned());
                 st.active_status = target.as_str().to_owned();
                 Some(target)
