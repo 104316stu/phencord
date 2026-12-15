@@ -97,6 +97,9 @@ fn unindent_handles_codeblocks_inside_blockquotes() {
 
 #[test]
 fn no_unblock_to_jump_lifecycle_toggles_gate_atomically() {
+    let _det = crate::plugin_bus::composer_hooks::tests::DETOUR_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _reset = NoUnblockResetGuard;
     let plugin = NoUnblockToJumpPlugin;
     let cfg = PhencordConfig::default();

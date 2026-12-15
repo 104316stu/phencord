@@ -228,6 +228,7 @@ fn silent_message_toggle_state_is_never_stored() {
 
 #[test]
 fn unsuppress_embeds_caches_embed_state_without_mutating_wire_json() {
+    let _actions_lock = crate::actions::tests_store::StoreActionsTestGuard::new();
     let plugin = UnsuppressEmbedsPlugin;
     let cfg = PhencordConfig::default();
     let ctx = PluginContext::new(plugin.spec(), &cfg);

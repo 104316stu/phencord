@@ -1,10 +1,13 @@
 //! Unit tests for `AnonymiseFileNames` upload-slot + forum-post consistency and
 //! `CopyFileContents` UI tap + `fetch_attachment` -> `copy_text` + `toast` flow.
 
+use std::sync::PoisonError;
+
 use phencord_common::PhencordConfig;
 use serde_json::{json, Value};
 
 use crate::actions::tests_store::StoreActionsTestGuard;
+use crate::plugin_bus::composer_hooks::tests::DETOUR_TEST_LOCK;
 use crate::plugins::api::{HookCaps, NativePlugin, PluginContext, Ui, UiAction};
 use crate::plugins::tests_lifecycle::{base_config_matching_boot_fakenitro, TestEnvGuard};
 
@@ -26,6 +29,7 @@ impl Drop for AnonResetGuard {
 
 #[test]
 fn anonymise_upload_slot_renames_and_matches_outgoing_and_forum_posts() {
+    let _det = DETOUR_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _reset = AnonResetGuard;
     let plugin = AnonymiseFileNames;
 
@@ -124,6 +128,7 @@ fn anonymise_upload_slot_renames_and_matches_outgoing_and_forum_posts() {
 #[test]
 fn forum_post_dispatch_runs_outgoing_plugins_on_nested_message() {
     let _env = TestEnvGuard::acquire();
+    let _det = DETOUR_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _reset = AnonResetGuard;
 
     let mut cfg = base_config_matching_boot_fakenitro();
@@ -154,6 +159,10 @@ fn forum_post_dispatch_runs_outgoing_plugins_on_nested_message() {
     assert_eq!(out["applied_tags"], json!(["1"]));
     assert_eq!(out["message"]["content"], "```rs\nfn main() {}\n```");
     assert_eq!(out["message"]["attachments"][0]["filename"], "anon.rs");
+
+    // Disable `anonymiseFileNames` while still holding `_det` so `TestEnvGuard::drop` has no race.
+    cfg.plugins.insert("anonymiseFileNames".to_owned(), false);
+    crate::plugins::apply_config(&cfg);
 }
 
 #[test]
