@@ -81,6 +81,9 @@ pub struct SettingsIcons {
     pub chevron_right: u16,
     #[serde(default)]
     pub close_large: u16,
+    /// Every Mana icon by its index, so features can ask for an icon by name.
+    #[serde(default)]
+    pub names: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

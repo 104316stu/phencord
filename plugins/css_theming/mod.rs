@@ -3,13 +3,20 @@
 //! All plugins in this module are disabled by default (`default_enabled: false`) and declare
 //! [`HookCaps::DYNAMIC_THEME`], so enabling any plugin immediately applies live `ManaTheme`
 //! `SemanticColors` token overrides and CSS rules via `ThemeEngine`, and disabling reverts cleanly.
+//! `ircColors` is the exception: it recolours user names through the UI tap (`HookCaps::UI`).
 
 mod blur_and_client;
 mod code_and_folders;
 mod color_helpers;
+mod irc_match;
+mod irc_reply_state;
 mod profile_and_status;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_irc;
+#[cfg(test)]
+mod tests_irc_edge;
 mod user_colors;
 
 use crate::plugins::api::NativePlugin;

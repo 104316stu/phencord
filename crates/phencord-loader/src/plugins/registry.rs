@@ -189,6 +189,7 @@ pub(super) struct ActiveBuckets {
     pub(super) edit: Vec<usize>,
     pub(super) incoming: Vec<usize>,
     pub(super) gateway: Vec<usize>,
+    pub(super) ui: Vec<usize>,
     pub(super) caps: HookCaps,
 }
 
@@ -198,6 +199,7 @@ pub(super) fn collect_active_indices(active: &HashSet<&'static str>) -> ActiveBu
     let mut edit = Vec::new();
     let mut incoming = Vec::new();
     let mut gateway = Vec::new();
+    let mut ui = Vec::new();
 
     for (idx, p) in REGISTRY.plugins.iter().enumerate() {
         let spec = p.spec();
@@ -215,6 +217,9 @@ pub(super) fn collect_active_indices(active: &HashSet<&'static str>) -> ActiveBu
             if spec.capabilities.contains(HookCaps::GATEWAY) {
                 gateway.push(idx);
             }
+            if spec.capabilities.contains(HookCaps::UI) {
+                ui.push(idx);
+            }
         }
     }
 
@@ -223,6 +228,7 @@ pub(super) fn collect_active_indices(active: &HashSet<&'static str>) -> ActiveBu
         edit,
         incoming,
         gateway,
+        ui,
         caps,
     }
 }

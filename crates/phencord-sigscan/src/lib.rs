@@ -32,6 +32,6 @@ pub use locate::{
     SCAN_SCHEMA_VERSION, locate_all,
 };
 pub use locate_fakenitro::FakeNitroSigs;
-pub use locate_gpui::{GpuiSigs, StyleOffsets};
+pub use locate_gpui::{GpuiSigs, StyleOffsets, UiTapSigs};
 pub use locate_plugins::{ClientActionSigs, CodePatch, PluginHookSigs, PresenceLoopSigs};
 pub use locate_settings::{SettingsIcons, SettingsSigs, VisibilityGuardSig};

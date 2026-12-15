@@ -95,7 +95,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
     "imageLink",
     "imageZoom",
     "implicitRelationships",
-    "ircColors",
     "jumpToTop",
     "keepCurrentChannel",
     "mentionAvatars",

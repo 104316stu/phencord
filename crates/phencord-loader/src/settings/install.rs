@@ -116,6 +116,10 @@ pub unsafe fn install(
     if !gpui_ready {
         return Err("GPUI widget builders not resolved".to_owned());
     }
+    if let Some(sigs) = g {
+        // SAFETY: same verified `base_live` and `sigs` as `gpui::init` above.
+        unsafe { crate::ui_tap::init(base_live, sigs) };
+    }
 
     // 2b. Hook full-window nav-overlay layer stack so Phencord modals float dead-center above the
     // entire dimmed Discord window (wrapped in `gpui::Deferred` at priority > User Settings).

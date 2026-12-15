@@ -37,13 +37,21 @@ fn batch_contains_all_ten_unique_plugins_with_valid_metadata() {
         let spec = plugin.spec();
         assert!(seen.insert(spec.id), "duplicate plugin id: {}", spec.id);
         assert!(!spec.default_enabled, "{} must default to disabled", spec.id);
-        // colorSighted waits for a hook on Discord's status dot painter and changes no colours.
-        assert_eq!(
-            spec.capabilities.contains(HookCaps::DYNAMIC_THEME),
-            spec.id != "colorSighted",
-            "{} must declare HookCaps::DYNAMIC_THEME",
-            spec.id
-        );
+        // colorSighted waits for a hook on Discord's status dot painter and changes no colours;
+        // ircColors recolours names through the UI tap instead of the theme.
+        match spec.id {
+            "colorSighted" => assert_eq!(spec.capabilities, HookCaps::NONE),
+            "ircColors" => assert!(
+                spec.capabilities.contains(HookCaps::UI)
+                    && !spec.capabilities.contains(HookCaps::DYNAMIC_THEME),
+                "ircColors must declare HookCaps::UI without HookCaps::DYNAMIC_THEME"
+            ),
+            _ => assert!(
+                spec.capabilities.contains(HookCaps::DYNAMIC_THEME),
+                "{} must declare HookCaps::DYNAMIC_THEME",
+                spec.id
+            ),
+        }
         for tag in spec.tags {
             assert!(
                 ALL_PLUGIN_TAGS.contains(tag),
@@ -272,11 +280,6 @@ fn irc_colors_determinism_seed_sensitivity_and_settings() {
     assert!(!should_apply_irc_color(false, false, false, &ctx_gated));
     assert!(!should_apply_irc_color(true, true, false, &ctx_gated));
     assert!(should_apply_irc_color(true, false, false, &ctx_gated));
-
-    let css = plugin.dynamic_css(&ctx_gated).expect("irc css");
-    assert!(css.contains("[data-channel-type=\"dm\"]"));
-    assert!(css.contains(":not([style*=\"color\"])"));
-    assert!(!css.contains("[class*=\"members\"]"));
 }
 
 #[test]
@@ -405,7 +408,10 @@ fn on_enable_and_on_disable_apply_and_clear_all_theme_overrides_cleanly() {
     let eng = ThemeEngine::global();
     eng.clear_plugin_overrides();
 
-    let list = plugins();
+    // ircColors recolours names through the UI tap and colorSighted changes no theme colours.
+    let mut list = plugins();
+    list.retain(|p| p.spec().capabilities.contains(HookCaps::DYNAMIC_THEME));
+    assert_eq!(list.len(), 8);
     let cfg = PhencordConfig::default();
 
     for plugin in &list {
@@ -445,12 +451,12 @@ fn on_enable_and_on_disable_apply_and_clear_all_theme_overrides_cleanly() {
         );
     }
 
-    // Enable all 10 simultaneously (blurNsfw and colorSighted have no CSS or colours), verify palette, then disable all.
+    // Enable all 8 DYNAMIC_THEME plugins simultaneously (blurNsfw has no CSS or colours), verify palette, then disable all.
     for plugin in &list {
         let ctx = PluginContext::new(plugin.spec(), &cfg);
         plugin.on_enable(&ctx);
     }
-    assert_eq!(eng.plugin_override_count(), 8);
+    assert_eq!(eng.plugin_override_count(), 7);
     let pal = eng.effective_palette(None);
     assert!(pal.contains_key("background-base-low"));
 

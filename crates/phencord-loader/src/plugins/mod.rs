@@ -72,6 +72,8 @@ mod lifecycle;
 mod registry;
 #[forbid(unsafe_code)]
 mod support;
+#[forbid(unsafe_code)]
+mod ui_dispatch;
 #[cfg(test)]
 #[forbid(unsafe_code)]
 mod tests_accounts;
@@ -103,3 +105,4 @@ pub use registry::{
     all_specs_including_fakenitro, canonical_plugin_id, find_spec, is_enabled, FAKENITRO_SPEC,
 };
 pub use support::{plugin_support, PluginSupport};
+pub use ui_dispatch::{call_on_ui, call_on_ui_action, call_on_ui_text, ui_plugins, UiPlugin};

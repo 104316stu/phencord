@@ -3,9 +3,12 @@ use std::collections::HashSet;
 use phencord_common::PhencordConfig;
 use serde_json::{Value, json};
 
-use super::hide_attachments::MSG_FLAG_SUPPRESS_EMBEDS;
+use super::hide_attachments::{
+    HOVER_BAR, MAX_HIDDEN, TARGETS, TOGGLE, bar_button, insert_bounded, is_hidden, is_media,
+    parse_store, toggle,
+};
 use super::*;
-use crate::plugins::api::{NativePlugin, PluginContext};
+use crate::plugins::api::{HookCaps, NativePlugin, PluginContext, Ui, UiAction, UiTarget};
 
 #[test]
 fn batch_contains_all_16_unique_plugins_disabled_by_default() {
@@ -62,66 +65,71 @@ fn batch_contains_all_16_unique_plugins_disabled_by_default() {
 }
 
 #[test]
-fn hide_attachments_strips_visual_flags_and_emits_css() {
-    let cfg = PhencordConfig::default();
-    let plugin = HideAttachmentsPlugin;
-    let ctx = PluginContext::new(plugin.spec(), &cfg);
+fn hide_media_toggles_and_persists_message_ids() {
+    // Ids of their own: other tests share the plugin's global state.
+    let msg = 1_580_000_000_000_000_101;
+    assert!(!is_hidden(msg));
+    let stored = toggle(msg);
+    assert!(is_hidden(msg));
+    let ids = stored["hidden_ids"].as_array().expect("hidden_ids array");
+    assert!(ids.contains(&json!(msg.to_string())));
+    let stored = toggle(msg);
+    assert!(!is_hidden(msg));
+    let ids = stored["hidden_ids"].as_array().expect("hidden_ids array");
+    assert!(!ids.contains(&json!(msg.to_string())));
+}
 
-    let css = plugin.dynamic_css(&ctx).expect("HideMedia emits CSS");
-    assert!(css.contains(".vc-hideAttachments-hidden"));
-    assert!(css.contains("display: none !important"));
+#[test]
+fn hide_media_reads_the_store_and_keeps_the_newest_ids() {
+    let ids = parse_store(&json!({
+        "hidden_ids": ["2", "not a snowflake", 3, "1"],
+        "revealed_ids": ["9"]
+    }));
+    assert_eq!(ids.into_iter().collect::<Vec<_>>(), [1, 2]);
+    assert!(parse_store(&Value::Null).is_empty());
 
-    let mut msg = json!({
-        "id": "999001",
-        "flags": 0,
-        "content": "look at this",
-        "attachments": [{
-            "id": "1",
-            "filename": "photo.png",
-            "width": 1920,
-            "height": 1080,
-            "placeholder": "blurhash",
-            "placeholder_version": 1,
-            "url": "https://cdn.discordapp.com/attachments/1/2/photo.png",
-            "proxy_url": "https://media.discordapp.net/attachments/1/2/photo.png"
-        }],
-        "embeds": [{
-            "type": "image",
-            "url": "https://example.com/a.png"
-        }]
-    });
+    let mut ids = std::collections::BTreeSet::new();
+    for id in 1..=MAX_HIDDEN as u64 + 1 {
+        insert_bounded(&mut ids, id);
+    }
+    assert_eq!(ids.len(), MAX_HIDDEN);
+    assert!(!ids.contains(&1));
+    assert!(ids.contains(&(MAX_HIDDEN as u64 + 1)));
+}
 
-    // Untriggered incoming messages must NOT have embeds/attachments destructively wiped.
-    assert!(!plugin.on_incoming_message(&mut msg, &ctx));
-    assert_eq!(msg["embeds"].as_array().expect("embeds array").len(), 1);
-    assert_eq!(msg["attachments"][0]["width"].as_u64(), Some(1920));
-
-    // Explicitly hidden message suppresses embeds & preview hints without mutating required fields.
-    hide_message_media("999001", &ctx);
-    assert!(plugin.on_incoming_message(&mut msg, &ctx));
-    assert_eq!(msg["flags"].as_u64(), Some(MSG_FLAG_SUPPRESS_EMBEDS));
-    assert!(msg.get("phencord_media_hidden").is_none());
-    assert!(msg["embeds"].as_array().expect("embeds array").is_empty());
-    let att = &msg["attachments"][0];
-    assert!(att.get("width").is_none());
-    assert!(att.get("height").is_none());
-    assert!(att.get("placeholder").is_none());
+#[test]
+fn hide_media_offers_the_button_only_where_there_is_media() {
+    assert_eq!(bar_button(7, false, false), None);
+    let action = UiAction { key: TOGGLE, arg: 7 };
     assert_eq!(
-        att["proxy_url"].as_str(),
-        Some("https://media.discordapp.net/attachments/1/2/photo.png")
+        bar_button(7, false, true),
+        Some(Ui::icon_button("EyeSlash", "Hide Media", action))
     );
-    assert_eq!(att["filename"].as_str(), Some("photo.png"));
+    assert_eq!(
+        bar_button(7, true, false),
+        Some(Ui::icon_button("Eye", "Show Media", action))
+    );
 
-    // Explicitly revealed message should not be modified.
-    reveal_message_media("999001", &ctx);
-    let mut revealed_msg = json!({
-        "id": "999001",
-        "flags": 0,
-        "embeds": [{"type": "rich", "title": "Keep me"}]
-    });
-    assert!(!plugin.on_incoming_message(&mut revealed_msg, &ctx));
-    assert_eq!(revealed_msg["embeds"].as_array().expect("embeds").len(), 1);
-    plugin.on_disable(&ctx);
+    let plugin = HideAttachmentsPlugin;
+    assert!(plugin.spec().capabilities.contains(HookCaps::UI));
+    assert_eq!(plugin.ui_targets(), TARGETS);
+    assert!(TARGETS.contains(&HOVER_BAR));
+}
+
+#[test]
+fn hide_media_takes_stickers_by_label_and_leaves_message_text_alone() {
+    let sticker = UiTarget::Id("{}-{}");
+    let picture = UiTarget::ParentOf(&UiTarget::Id("{}-img"));
+    assert!(TARGETS.contains(&sticker) && TARGETS.contains(&picture));
+    assert!(is_media(sticker, Some("Sticker, Wave, Hello"), || false));
+    assert!(!is_media(sticker, None, || false));
+    assert!(!is_media(sticker, Some(""), || false));
+    assert!(is_media(picture, None, || false));
+    // Spoilers and links in the text share ids with media.
+    assert!(!is_media(picture, None, || true));
+    // A spoilered picture's box holds the element with the badge, two levels above the badge.
+    let badge_box = UiTarget::ParentOf(&UiTarget::ParentOf(&UiTarget::Id("mh-upper")));
+    assert!(TARGETS.contains(&badge_box));
 }
 
 #[test]

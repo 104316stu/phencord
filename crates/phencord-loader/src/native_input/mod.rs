@@ -55,6 +55,30 @@ pub fn is_hwnd_alive() -> bool {
     windows::is_hwnd_alive()
 }
 
+/// Binds the dedicated UI-tap lifetime subclass to the main window's `HWND`.
+#[cfg(target_os = "windows")]
+pub fn remember_ui_tap_window() -> bool {
+    windows::ui_tap::remember_main_window()
+}
+
+/// Reports whether the `HWND` `ui_tap::MAIN_WINDOW` was learned from is still tracked and valid.
+#[cfg(target_os = "windows")]
+pub fn ui_tap_window_alive() -> bool {
+    windows::ui_tap::main_window_alive()
+}
+
+/// Reports whether the tracked UI-tap main window `HWND` is valid and visible.
+#[cfg(target_os = "windows")]
+pub fn is_ui_tap_window_visible() -> bool {
+    windows::ui_tap::is_main_window_visible()
+}
+
+/// Detaches the dedicated UI-tap lifetime subclass and clears `MAIN_HWND`.
+#[cfg(target_os = "windows")]
+pub fn forget_ui_tap_window() {
+    windows::ui_tap::forget_main_window();
+}
+
 /// Returns the tracked Windows host `HWND` (or null if not yet attached).
 #[cfg(all(target_os = "windows", not(test)))]
 pub fn attached_hwnd() -> *mut std::ffi::c_void {
@@ -87,4 +111,60 @@ pub fn schedule_ui_refresh() {
     macos::schedule_ui_refresh();
     #[cfg(target_os = "windows")]
     windows::schedule_ui_refresh();
+}
+
+/// Runs `ui_tap::on_trailing` on Discord's UI thread after `delay`. Call it on the UI thread.
+/// Returns whether the call will come.
+pub fn schedule_ui_tap_after(delay: std::time::Duration) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::schedule_ui_tap_after(delay)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::ui_tap::schedule_after(delay)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = delay;
+        false
+    }
+}
+
+/// Whether the calling thread must leave patching Discord's UI code to the UI thread: Windows
+/// patches without stopping threads (`ui_tap::sync`). Called on the boot thread
+/// [`remember_boot_thread`] first.
+pub fn off_ui_thread() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::ui_tap::off_ui_thread()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Notes the calling thread, the one the loader boots on, as Discord's UI thread for
+/// [`off_ui_thread`] until a window shows it.
+pub fn remember_boot_thread() {
+    #[cfg(target_os = "windows")]
+    windows::ui_tap::remember_boot_thread();
+}
+
+/// Runs `ui_tap::on_ui_thread` on the app main thread, from any thread. Returns whether the call
+/// is on its way (`false` without a UI thread to reach).
+pub fn schedule_ui_tap() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::schedule_ui_tap()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::ui_tap::schedule()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
 }

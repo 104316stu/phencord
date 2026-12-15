@@ -3,6 +3,9 @@
 pub mod no_f1;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ui_tap;
+pub mod ui_tap;
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -271,6 +274,7 @@ unsafe extern "system" fn subclass_proc(
         let _ = ATTACHED_HWND.compare_exchange(cur, 0, Ordering::AcqRel, Ordering::Acquire);
         PENDING_HIGH_SURROGATE.with(|c| c.set(0));
         blur();
+        crate::ui_tap::input_window_destroyed();
         // SAFETY: Chaining `WM_NCDESTROY` to the next subclass/default window procedure.
         return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
     }
@@ -283,6 +287,17 @@ unsafe extern "system" fn subclass_proc(
     }
     if msg == WM_PHENCORD_SYNC_NO_F1 {
         let _ = std::panic::catch_unwind(no_f1::sync);
+        return 0;
+    }
+    if msg == ui_tap::WM_PHENCORD_UI_TAP && !ui_tap::is_watched_hwnd(hwnd as usize) {
+        let _ = std::panic::catch_unwind(crate::ui_tap::on_ui_thread);
+        return 0;
+    }
+    if msg == ui_tap::WM_TIMER
+        && wparam == ui_tap::TRAILING_TIMER
+        && !ui_tap::is_watched_hwnd(hwnd as usize)
+    {
+        ui_tap::on_timer(hwnd);
         return 0;
     }
 
@@ -420,10 +435,14 @@ pub fn ensure_attached_on_ui_thread() {
             return;
         }
         if prev != 0 && IsWindow(prev as *mut c_void) != 0 {
+            if !ui_tap::is_watched_hwnd(prev) {
+                ui_tap::stop_timer(prev as *mut c_void);
+            }
             let _ = RemoveWindowSubclass(prev as *mut c_void, subclass_proc, SUBCLASS_ID);
         }
         if SetWindowSubclass(hwnd, subclass_proc, SUBCLASS_ID, 0) != 0 {
             ATTACHED_HWND.store(hwnd as usize, Ordering::Release);
+            crate::ui_tap::host_window_changed();
             log::info!(
                 "native_input: attached Win32 window subclass (hwnd={:#x}) for in-Discord text inputs",
                 hwnd as usize

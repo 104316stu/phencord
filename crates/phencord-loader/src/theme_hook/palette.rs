@@ -121,6 +121,25 @@ static PALETTE_RGBA: [AtomicU32; PAL_SLOTS] = [const { AtomicU32::new(0) }; PAL_
 static LAST_PALETTE_SEM: AtomicUsize = AtomicUsize::new(0);
 static LAST_PALETTE_GEN: AtomicU64 = AtomicU64::new(u64::MAX);
 
+/// Tokens Discord draws plain text in. A name without a role colour is drawn in one of them:
+/// white `text-strong` in chat, a grey one in the member list.
+const PLAIN_TEXT_TOKENS: [&str; 11] = [
+    "text-default",
+    "text-strong",
+    "text-muted",
+    "text-subtle",
+    "text-primary",
+    "text-secondary",
+    "interactive-text-default",
+    "interactive-text-hover",
+    "interactive-text-active",
+    "interactive-muted",
+    "channels-default",
+];
+static PLAIN_TEXT_OFFSETS: OnceLock<[Option<usize>; PLAIN_TEXT_TOKENS.len()]> = OnceLock::new();
+static PLAIN_TEXT_RGBA: [AtomicU32; PLAIN_TEXT_TOKENS.len()] =
+    [const { AtomicU32::new(0) }; PLAIN_TEXT_TOKENS.len()];
+
 pub(super) fn init_palette_offsets(sem_bytes: usize) {
     let eng = ThemeEngine::global();
     let mut offsets = [None; PAL_SLOTS];
@@ -138,6 +157,11 @@ pub(super) fn init_palette_offsets(sem_bytes: usize) {
     }
     let _ = PALETTE_OFFSETS.set(offsets);
     log::info!("mana_theme: resolved {resolved}/{PAL_SLOTS} live UI palette token offsets");
+    let mut plain = [None; PLAIN_TEXT_TOKENS.len()];
+    for (slot, name) in plain.iter_mut().zip(PLAIN_TEXT_TOKENS) {
+        *slot = eng.token_offset(name).filter(|off| off + 4 <= sem_bytes);
+    }
+    let _ = PLAIN_TEXT_OFFSETS.set(plain);
 }
 
 #[inline]
@@ -161,6 +185,17 @@ pub(super) unsafe fn maybe_capture_live_palette(sem_ptr: *const u8, want_gen: u6
                 let val = unsafe { sem_ptr.add(off).cast::<u32>().read_unaligned() };
                 PALETTE_RGBA[slot].store(val, Ordering::Relaxed);
             }
+        }
+    }
+    for (value, &off) in PLAIN_TEXT_RGBA
+        .iter()
+        .zip(PLAIN_TEXT_OFFSETS.get().into_iter().flatten())
+    {
+        if let Some(off) = off.filter(|off| off + 4 <= sem_bytes) {
+            // SAFETY: `off + 4` lies inside the live semantic table `sem_ptr` points at, as for
+            // the palette slots above.
+            let val = unsafe { sem_ptr.add(off).cast::<u32>().read_unaligned() };
+            value.store(val, Ordering::Relaxed);
         }
     }
     LAST_PALETTE_SEM.store(addr, Ordering::Relaxed);
@@ -205,6 +240,17 @@ pub fn rgba_u32_to_hsla(rgba: u32) -> Hsla {
     };
     let h = (h_raw / 6.0).rem_euclid(1.0);
     [h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0), a]
+}
+
+/// The theme's plain text colours (`PLAIN_TEXT_TOKENS`) as Discord last read them; empty until it
+/// first did.
+pub fn plain_text_colors() -> Vec<Hsla> {
+    PLAIN_TEXT_RGBA
+        .iter()
+        .map(|c| c.load(Ordering::Relaxed))
+        .filter(|&raw| raw & 0xff != 0)
+        .map(rgba_u32_to_hsla)
+        .collect()
 }
 
 fn slot_hsla(slot: usize, fallback: Hsla) -> Hsla {

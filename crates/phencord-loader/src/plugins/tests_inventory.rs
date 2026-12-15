@@ -343,6 +343,7 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
         "spotifyControls",
         "customRPC",
         "customIdle",
+        "ircColors",
     ] {
         assert_eq!(plugin_support(id), PluginSupport::Native, "{id} should be Native");
         assert!(plugin_support(id).is_working());

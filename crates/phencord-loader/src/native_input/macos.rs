@@ -83,6 +83,13 @@ unsafe extern "C" {
         context: *mut c_void,
         work: unsafe extern "C" fn(*mut c_void),
     );
+    fn dispatch_time(when: u64, delta: i64) -> u64;
+    fn dispatch_after_f(
+        when: u64,
+        queue: *const c_void,
+        context: *mut c_void,
+        work: unsafe extern "C" fn(*mut c_void),
+    );
     fn objc_getClass(name: *const c_char) -> *mut c_void;
     fn sel_registerName(name: *const c_char) -> *mut c_void;
     fn objc_msgSend();
@@ -374,6 +381,41 @@ pub fn schedule_ui_refresh() {
             refresh_ui_main,
         );
     }
+}
+
+unsafe extern "C" fn ui_tap_main(_ctx: *mut c_void) {
+    let _ = std::panic::catch_unwind(crate::ui_tap::on_ui_thread);
+}
+
+pub fn schedule_ui_tap() -> bool {
+    // SAFETY: `dispatch_async_f` on the main queue with a static function and no context.
+    unsafe {
+        dispatch_async_f(
+            &_dispatch_main_q as *const c_void,
+            ptr::null_mut(),
+            ui_tap_main,
+        );
+    }
+    true
+}
+
+unsafe extern "C" fn ui_tap_trailing_main(_ctx: *mut c_void) {
+    let _ = std::panic::catch_unwind(crate::ui_tap::on_trailing);
+}
+
+pub fn schedule_ui_tap_after(delay: std::time::Duration) -> bool {
+    const DISPATCH_TIME_NOW: u64 = 0;
+    let nanos = i64::try_from(delay.as_nanos()).unwrap_or(i64::MAX);
+    // SAFETY: `dispatch_after_f` on the main queue with a static function and no context.
+    unsafe {
+        dispatch_after_f(
+            dispatch_time(DISPATCH_TIME_NOW, nanos),
+            &_dispatch_main_q as *const c_void,
+            ptr::null_mut(),
+            ui_tap_trailing_main,
+        );
+    }
+    true
 }
 
 pub fn install() {

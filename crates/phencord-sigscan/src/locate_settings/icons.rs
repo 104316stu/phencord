@@ -191,5 +191,6 @@ fn pick_icons(names: &[String]) -> Option<SettingsIcons> {
             .unwrap_or(settings),
         chevron_right: find(&["ChevronSmallRight", "ChevronLargeRight"]).unwrap_or(settings),
         close_large: find(&["XLarge", "XLargeBold", "XSmall"]).unwrap_or(settings),
+        names: names.to_vec(),
     })
 }

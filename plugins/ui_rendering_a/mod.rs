@@ -46,9 +46,7 @@ pub use gif_alt_and_picker::{
     BetterGifPickerPlugin, derive_gif_alt_text,
 };
 #[allow(unused_imports)]
-pub use hide_attachments::{
-    HIDE_ATTACHMENTS_SPEC, HideAttachmentsPlugin, hide_message_media, reveal_message_media,
-};
+pub use hide_attachments::{HIDE_ATTACHMENTS_SPEC, HideAttachmentsPlugin};
 #[allow(unused_imports)]
 pub use images::{
     IMAGE_FILENAME_SPEC, IMAGE_ZOOM_SPEC, ImageFilenamePlugin, ImageZoomPlugin, ImageZoomState,

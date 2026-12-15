@@ -124,6 +124,8 @@ impl HookCaps {
     pub const LOADING_QUOTES: Self = Self(1 << 20);
     /// Disable image attachment mosaic grid packing (`NoMosaic`).
     pub const NO_MOSAIC: Self = Self(1 << 21);
+    /// See and change Discord's interface while it is laid out (`ui_targets`, `ui_text_scopes`).
+    pub const UI: Self = Self(1 << 22);
     /// Learn which channel and message an in-app message sound belongs to (`OnePingPerDM`).
     pub const MESSAGE_ALERT: Self = Self(1 << 23);
     /// Switch Discord's streamer mode from the UI thread (`StreamerModeOnStream`).
@@ -240,7 +242,7 @@ mod tests {
     use super::HookCaps;
 
     #[test]
-    fn hook_caps_are_separate_bits_and_leave_bit_22_free() {
+    fn hook_caps_are_separate_bits() {
         let caps = [
             HookCaps::OUTGOING_MESSAGE,
             HookCaps::EDIT_MESSAGE,
@@ -264,6 +266,7 @@ mod tests {
             HookCaps::TYPING_ANIMATION,
             HookCaps::LOADING_QUOTES,
             HookCaps::NO_MOSAIC,
+            HookCaps::UI,
             HookCaps::MESSAGE_ALERT,
             HookCaps::STREAMER_MODE,
         ];
@@ -273,8 +276,7 @@ mod tests {
             assert_eq!(seen & cap.0, 0, "{cap:?} shares a bit");
             seen |= cap.0;
         }
-        // Bit 22 is reserved for `HookCaps::UI` (the live UI tap): a second cap on it would switch on
-        // the other's hooks.
-        assert_eq!(seen & (1 << 22), 0);
+        assert_eq!(HookCaps::UI.0, 1 << 22);
+        assert_eq!(seen, (1 << 25) - 1);
     }
 }

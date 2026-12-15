@@ -19,6 +19,7 @@ mod settings;
 pub(crate) mod spotify;
 pub(crate) mod system_badge;
 mod theme_hook;
+pub(crate) mod ui_tap;
 #[forbid(unsafe_code)]
 mod watcher;
 #[cfg(test)]

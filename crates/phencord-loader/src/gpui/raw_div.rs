@@ -47,6 +47,19 @@ impl SharedString {
         }
     }
 
+    /// `Arc<str>` variant around an `ArcInner` (`strong`, `weak`, bytes) of `len` text bytes.
+    /// Whoever drops the string frees `inner`, so it must come from Discord's allocator.
+    pub(crate) const fn from_arc_parts(inner: *const u8, len: usize) -> Self {
+        Self {
+            static_repr: SharedStringStatic {
+                tag: Self::ARC,
+                _pad: [0; 7],
+                ptr: inner,
+                len,
+            },
+        }
+    }
+
     /// Builds an inline `SharedString` directly with zero allocation and zero global lock
     /// whenever `s.len() <= 23`.
     pub fn from_inline(s: &str) -> Option<Self> {

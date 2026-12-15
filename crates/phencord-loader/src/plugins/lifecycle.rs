@@ -23,6 +23,7 @@ pub(super) struct ManagerState {
     pub(super) active_edit: Vec<usize>,
     pub(super) active_incoming: Vec<usize>,
     pub(super) active_gateway: Vec<usize>,
+    pub(super) active_ui: Vec<usize>,
     pub(super) last_config: Arc<PhencordConfig>,
 }
 
@@ -36,6 +37,7 @@ impl Default for ManagerState {
             active_edit: Vec::new(),
             active_incoming: Vec::new(),
             active_gateway: Vec::new(),
+            active_ui: Vec::new(),
             last_config: Arc::new(PhencordConfig::default()),
         }
     }
@@ -109,6 +111,7 @@ fn init_at_boot_locked(cfg: &PhencordConfig) {
         st.active_edit = buckets.edit;
         st.active_incoming = buckets.incoming;
         st.active_gateway = buckets.gateway;
+        st.active_ui = buckets.ui;
         st.last_config = Arc::new(cfg.clone());
     }
     ACTIVE_CAPS_MASK.store(caps.0, Ordering::Release);
@@ -202,6 +205,7 @@ pub fn apply_config(cfg: &PhencordConfig) {
             st.active_edit = kept.edit;
             st.active_incoming = kept.incoming;
             st.active_gateway = kept.gateway;
+            st.active_ui = kept.ui;
             ACTIVE_CAPS_MASK.store(kept.caps.0, Ordering::Release);
         }
         st.last_config = Arc::new(cfg.clone());
@@ -235,6 +239,7 @@ pub fn apply_config(cfg: &PhencordConfig) {
         st.active_edit = buckets.edit;
         st.active_incoming = buckets.incoming;
         st.active_gateway = buckets.gateway;
+        st.active_ui = buckets.ui;
         buckets.caps
     };
 

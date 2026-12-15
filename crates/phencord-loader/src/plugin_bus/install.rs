@@ -93,6 +93,7 @@ pub fn ensure_caps(needed: HookCaps) {
     ACTIVE_ACCOUNTS.store(incoming_plugins, Ordering::Release);
     crate::system_badge::sync_active(effective_needed.contains(HookCaps::SYSTEM_BADGE));
     crate::open_in_app::sync_active(effective_needed.contains(HookCaps::OPEN_URL));
+    crate::ui_tap::sync(effective_needed.contains(HookCaps::UI));
 
     let _attach_guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let ph_targets = {

@@ -229,5 +229,7 @@ pub(super) fn locate_style_offsets(
         align_items: get("align_items")?,
         justify_content: get("justify_content")?,
         mouse_cursor,
+        display: get("display"),
+        flex_direction: get("flex_direction"),
     })
 }

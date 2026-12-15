@@ -44,6 +44,7 @@ mod style;
 mod symbols;
 #[cfg(test)]
 mod tests;
+mod ui_kit;
 
 use phencord_common::PhencordPaths;
 
@@ -63,6 +64,7 @@ pub use state::{
     selected_tab, Tab,
 };
 pub use symbols::{init, supports_floating_modal};
+pub(crate) use ui_kit::{build_ui, push_child, ui_color};
 
 use builder::Builder;
 use cache::cached_config;
