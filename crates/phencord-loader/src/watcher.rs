@@ -41,7 +41,7 @@ impl OwnWriteTracker {
         *self.last_hash.lock().unwrap_or_else(PoisonError::into_inner) = prev;
     }
 
-    fn current(&self) -> Option<[u8; 32]> {
+    pub(crate) fn current(&self) -> Option<[u8; 32]> {
         *self.last_hash.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -52,7 +52,7 @@ impl OwnWriteTracker {
         file_sha256_bytes(config_file).ok() == Some(expected)
     }
 
-    fn clear_if_matches(&self, expected: [u8; 32]) {
+    pub(crate) fn clear_if_matches(&self, expected: [u8; 32]) {
         let mut guard = self.last_hash.lock().unwrap_or_else(PoisonError::into_inner);
         if *guard == Some(expected) {
             *guard = None;
@@ -195,10 +195,8 @@ fn flush_pending<F: FnMut()>(
         if config_only && disk == Some(expected) {
             return;
         }
-        if let Some(actual) = disk {
-            if actual != expected {
-                own_writes.clear_if_matches(expected);
-            }
+        if disk != Some(expected) {
+            own_writes.clear_if_matches(expected);
         }
     }
     on_reload();

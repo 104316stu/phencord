@@ -246,3 +246,75 @@ fn real_filesystem_own_save_suppressed_and_rapid_external_edit_loaded() {
     drop(watcher);
     handle.join().expect("watcher thread exit");
 }
+
+#[test]
+fn real_filesystem_deleted_config_then_restored_same_bytes_reloads() {
+    let tmp = TempFsPaths::new("del_restore");
+    let initial = PhencordConfig::default();
+    initial.save(&tmp.paths.config_file).expect("write initial config");
+
+    let (watcher, rx) = start_fs_watcher(&tmp.paths.root);
+    std::thread::sleep(Duration::from_millis(400));
+
+    let own = Arc::new(OwnWriteTracker::new());
+    let reload_count = Arc::new(AtomicUsize::new(0));
+    let last_loaded = Arc::new(Mutex::new(None::<PhencordConfig>));
+    let count_bg = Arc::clone(&reload_count);
+    let last_bg = Arc::clone(&last_loaded);
+    let own_bg = Arc::clone(&own);
+    let paths_bg = tmp.paths.clone();
+    let handle = std::thread::spawn(move || {
+        let cfg_file = paths_bg.config_file.clone();
+        run_watcher_loop(&rx, &paths_bg, &own_bg, DEBOUNCE_QUIET, DEBOUNCE_MAX_DELAY, move || {
+            count_bg.fetch_add(1, Ordering::AcqRel);
+            if let Ok(cfg) = PhencordConfig::load_or_default(&cfg_file) {
+                *last_bg.lock().unwrap() = Some(cfg);
+            }
+        });
+    });
+
+    std::thread::sleep(Duration::from_millis(250));
+    let base = reload_count.load(Ordering::Acquire);
+
+    // 1. Own save is suppressed.
+    let mut own_cfg = initial.clone();
+    own_cfg.plugins.insert("clearURLs".to_owned(), true);
+    own.record_config(&own_cfg);
+    own_cfg.save(&tmp.paths.config_file).expect("own save");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(reload_count.load(Ordering::Acquire), base);
+
+    // 2. Delete config.json -> watcher reloads default config (clearURLs absent/false).
+    let saved_bytes = fs::read(&tmp.paths.config_file).expect("read own-saved bytes");
+    fs::remove_file(&tmp.paths.config_file).expect("delete config.json");
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            reload_count.load(Ordering::Acquire) > base
+                && last_loaded
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|c| c.plugins.get("clearURLs") != Some(&true))
+        }),
+        "deleting config.json did not reload defaults"
+    );
+    let after_delete = reload_count.load(Ordering::Acquire);
+
+    // 3. Restore exact same bytes -> watcher must reload them instead of suppressing forever.
+    fs::write(&tmp.paths.config_file, &saved_bytes).expect("restore identical bytes");
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            reload_count.load(Ordering::Acquire) > after_delete
+                && last_loaded
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|c| c.plugins.get("clearURLs") == Some(&true))
+        }),
+        "restoring byte-identical config.json after delete was suppressed (last={:?})",
+        *last_loaded.lock().unwrap()
+    );
+
+    drop(watcher);
+    handle.join().expect("watcher thread exit");
+}
