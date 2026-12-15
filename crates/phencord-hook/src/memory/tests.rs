@@ -1,10 +1,4 @@
-use std::sync::{Mutex, MutexGuard};
-
-static TEST_SERIAL: Mutex<()> = Mutex::new(());
-
-pub(crate) fn test_lock() -> MutexGuard<'static, ()> {
-    TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner())
-}
+pub(crate) use super::test_lock;
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(super) mod retry_tests {

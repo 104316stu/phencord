@@ -230,6 +230,9 @@ fn plain_folder_icon_replaces_closed_mini_grid_preserves_bg_and_skips_non_folder
 
 #[test]
 fn plain_folder_icon_reads_json_fallback_proto_updates_and_background_fallback() {
+    let _theme_guard = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _guard = FOLDER_TEST_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);

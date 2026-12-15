@@ -246,7 +246,6 @@ mod tests {
 
     #[test]
     fn live_patch_return_true_works() {
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
         let _serial = crate::memory::test_lock();
         assert_eq!(sample_gate(), 0);
         let addr = sample_gate as *const () as usize;
@@ -260,7 +259,6 @@ mod tests {
 
     #[test]
     fn live_inline_hook_and_trampoline_work() {
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
         let _serial = crate::memory::test_lock();
         assert_eq!(add_numbers(10, 20), 30);
         let target = add_numbers as *const () as usize;
@@ -310,7 +308,6 @@ mod tests {
 
     #[test]
     fn live_sret_caller_and_attach_sret_work() {
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
         let _serial = crate::memory::test_lock();
         let direct = build_big(1, 2, 3);
         assert_eq!(direct.a, 3);
@@ -365,7 +362,6 @@ mod tests {
 
     #[test]
     fn attach_into_publishes_trampoline_before_patch_and_drop_detaches() {
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
         let _serial = crate::memory::test_lock();
         assert_eq!(mul_numbers(6, 7), 42);
         ORIG_MUL.store(0, Ordering::Release);
@@ -388,6 +384,7 @@ mod tests {
 
     #[test]
     fn attach_rejects_intra_prologue_branch_target() {
+        let _serial = crate::memory::test_lock();
         #[cfg(target_arch = "aarch64")]
         let code: [u8; 16] = [
             0x02, 0x00, 0x00, 0x14, // b +8 (targets byte offset 8 inside 16-byte prologue)
