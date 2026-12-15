@@ -111,10 +111,10 @@ fn better_role_context_registers_role_menu_items_and_cleans_up_on_disable() {
 
 #[test]
 fn full_search_context_adds_copy_jump_and_raw_items_and_cleans_up_on_disable() {
-    let _env = TestEnvGuard::acquire();
     let _raw_lock = RAW_CACHE_TEST_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
+    let _env = TestEnvGuard::acquire();
     let g = StoreActionsTestGuard::new();
     g.set_full_addrs();
     g.set_plugin_active("fullSearchContext", true);
@@ -188,10 +188,10 @@ fn full_search_context_adds_copy_jump_and_raw_items_and_cleans_up_on_disable() {
 
 #[test]
 fn view_raw_upgrades_message_guild_channel_and_user_menus_honoring_settings() {
-    let _env = TestEnvGuard::acquire();
     let _raw_lock = RAW_CACHE_TEST_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
+    let _env = TestEnvGuard::acquire();
     let g = StoreActionsTestGuard::new();
     g.set_full_addrs();
     g.set_plugin_active("viewRaw", true);
@@ -292,6 +292,11 @@ fn view_raw_upgrades_message_guild_channel_and_user_menus_honoring_settings() {
     apply_config(&cfg);
     assert!(collect_items_for_tests(&msg_t).is_empty());
     assert_eq!(collect_items_for_tests(&guild_t).len(), 1);
+
+    // Disabling `viewRaw` clears remaining menu items and raw message cache under `_raw_lock`.
+    cfg.plugins.insert("viewRaw".to_owned(), false);
+    apply_config(&cfg);
+    assert!(collect_items_for_tests(&guild_t).is_empty());
 }
 
 #[test]
