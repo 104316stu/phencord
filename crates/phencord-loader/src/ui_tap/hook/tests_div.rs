@@ -340,3 +340,83 @@ fn wrapper_component_matches_anonymous_div_once_and_within_propagates_to_anonymo
         "anonymous Div must NOT spuriously learn ParentOf(HostedWrapper) from its named child"
     );
 }
+
+#[test]
+fn better_search_target_matches_named_integer_search_result_row() {
+    use crate::plugins::api::NativePlugin;
+    use crate::plugins::ui_rendering_a::BetterSearchPlugin;
+    use crate::ui_tap::node::{self, UiNode};
+
+    const MSG_ID: u64 = 1_582_329_324_558_614_603;
+    let mut div = make_div(None, None, 1);
+    let name = "search-result-row";
+    // SAFETY: `div + 0x90` is fake `Interactivity`; writing 40-byte `ElementId::NamedInteger`
+    // (`tag = 5`, `number @ +0x08`, `SharedString @ +0x10`) stays within `+0x90..+0xb8`.
+    unsafe {
+        let inter = div.as_mut_ptr().add(0x90);
+        *inter = 5; // ID_NAMED_INTEGER
+        inter.add(8).cast::<u64>().write_unaligned(MSG_ID);
+        let ss = inter.add(0x10).cast::<u64>();
+        ss.write_unaligned(0x18); // SharedString static tag
+        ss.add(1).write_unaligned(name.as_ptr() as u64);
+        ss.add(2).write_unaligned(name.len() as u64);
+        // Clear automation/label slots beyond the 40-byte NamedInteger.
+        *inter.add(0x28) = 0xff;
+        *inter.add(0x40) = 0xff;
+    }
+
+    let plugin = BetterSearchPlugin;
+    let targets = plugin.ui_targets();
+    assert_eq!(targets, &[UiTarget::Id("search-result-row")]);
+
+    // SAFETY: `div + 0x90` holds a valid `ElementId::NamedInteger` for the duration of this test.
+    let (id, auto, label) = unsafe { node::names_of(div.as_ptr().add(0x90), &SYMS) };
+    assert!(
+        targets.iter().any(|&t| node::matches(t, id, auto, label)),
+        "BetterSearchPlugin target must match ElementId::NamedInteger(\"search-result-row\", id)"
+    );
+    assert!(
+        !node::matches(UiTarget::Id("search-result-row#{}"), id, auto, label),
+        "literal `#{{}}` target must NOT match NamedInteger"
+    );
+
+    // Also prove the fast `Table::direct` lookup used by `before_div_with` matches `NamedInteger`.
+    let table = Table::new(
+        vec![UiPlugin {
+            index: 0,
+            id: "betterSearch",
+            targets,
+            text_scopes: &[],
+        }],
+        Arc::default(),
+    );
+    let mut hits = Vec::new();
+    table.direct.find(
+        crate::ui_tap::table::Names {
+            id: id.map(|i| i.name),
+            automation: auto,
+            label,
+        },
+        &mut hits,
+    );
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].slot, 0);
+    assert_eq!(hits[0].target, 0);
+
+    // SAFETY: `div` and its embedded `Interactivity` remain alive for `ui_node`.
+    let ui_node = unsafe {
+        UiNode::new(
+            div.as_mut_ptr(),
+            div.as_mut_ptr().add(0x90),
+            targets[0],
+            0,
+            &SYMS,
+            &[],
+            None,
+            None,
+        )
+    };
+    assert_eq!(ui_node.id_name(), Some("search-result-row"));
+    assert_eq!(ui_node.id_number(), Some(MSG_ID));
+    assert_eq!(ui_node.len(), 1);
+}

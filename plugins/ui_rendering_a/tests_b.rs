@@ -214,17 +214,11 @@ fn remaining_ui_plugins_emit_setting_driven_css_and_helpers() {
         Some("https://cdn.discordapp.com/avatars/123/a_deadbeef.gif?size=128")
     );
 
-    // BetterSettings (3 settings)
-    cfg.set_plugin_setting("betterSettings", "disableFade", Value::Bool(false));
-    cfg.set_plugin_setting("betterSettings", "organizeMenu", Value::Bool(true));
-    cfg.set_plugin_setting("betterSettings", "eagerLoad", Value::Bool(true));
+    // BetterSettings (native motion fade setting only, no dead Electron CSS)
     let bs = BetterSettingsPlugin;
-    let bs_css = bs
-        .dynamic_css(&PluginContext::new(bs.spec(), &cfg))
-        .expect("BetterSettings CSS");
-    assert!(bs_css.contains("--phencord-better-settings-disable-fade: 0;"));
-    assert!(bs_css.contains("--phencord-better-settings-organize-menu: 1;"));
-    assert!(bs_css.contains("--phencord-better-settings-eager-load: 1;"));
+    assert_eq!(bs.spec().settings.len(), 1);
+    assert_eq!(bs.spec().settings[0].key, "disableFade");
+    assert!(bs.dynamic_css(&PluginContext::new(bs.spec(), &cfg)).is_none());
 
     // BetterGifPicker & BetterSearch & JumpToTop
     let bgp = BetterGifPickerPlugin;

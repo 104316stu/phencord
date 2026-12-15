@@ -302,6 +302,18 @@ fn server_info_adds_guild_context_menu_item_and_selects_guild() {
     g.set_plugin_active("serverInfo", true);
 
     let mut store = MockStore::default();
+    // Seed an alphabetically earlier guild (`1000` "Alpha Server") alongside `5050` ("Phoenix HQ")
+    // so clicking "Server Info" on `5050` proves `select_server_info_guild` explicitly selects it
+    // rather than falling back to the first guild in the picker.
+    store.guilds.insert(
+        1000,
+        StoreGuild {
+            id: 1000,
+            name: "Alpha Server".to_owned(),
+            member_count: 10,
+            ..StoreGuild::default()
+        },
+    );
     store.guilds.insert(
         5050,
         StoreGuild {
@@ -337,10 +349,60 @@ fn server_info_adds_guild_context_menu_item_and_selects_guild() {
     assert!(calls.iter().any(|(k, v)| {
         k == "toast" && v.contains("Phoenix HQ") && v.contains("320 members") && v.contains("Boost Tier 3")
     }));
-    let (_, selected, _) = server_info_picker_snapshot();
+    let (guilds, selected, _) = server_info_picker_snapshot();
+    assert_eq!(guilds.len(), 2);
+    assert_eq!(guilds[0].id, "1000");
     assert_eq!(selected.as_deref(), Some("5050"));
 
     cfg.plugins.insert("serverInfo".to_owned(), false);
     apply_config(&cfg);
     assert!(collect_items_for_tests(&target).is_empty());
+}
+
+#[test]
+fn native_role_and_search_labels_prevent_duplicate_context_menu_items() {
+    use std::collections::HashSet;
+
+    let _env = TestEnvGuard::acquire();
+    let _cfg = enable_with_full_scan(&["betterRoleContext", "fullSearchContext"], |_| {});
+
+    let mut role_target = MenuTarget::new(MenuKind::Role);
+    role_target.role_id = Some(424242);
+    let native_role_labels: HashSet<String> = ["copy role id".to_owned()].into_iter().collect();
+    let role_items =
+        crate::menus::collect_prepared_for_tests(&role_target, &HashSet::new(), &native_role_labels);
+    let role_ids: Vec<&str> = role_items.iter().map(|i| i.id.as_str()).collect();
+    assert!(!role_ids.contains(&"phencord-brc-copy-id"));
+    assert_eq!(
+        role_ids,
+        vec!["phencord-brc-copy-color", "phencord-brc-view-permissions"]
+    );
+
+    let search_target = MenuTarget {
+        kind: MenuKind::SearchResult,
+        message_id: Some(999111),
+        channel_id: Some(777),
+        guild_id: Some(555),
+        user_id: Some(333444),
+        role_id: None,
+        url: None,
+        menu_id: None,
+    };
+    let native_search_labels: HashSet<String> = [
+        "copy message link".to_owned(),
+        "copy message id".to_owned(),
+        "copy author id".to_owned(),
+    ]
+    .into_iter()
+    .collect();
+    let search_items = crate::menus::collect_prepared_for_tests(
+        &search_target,
+        &HashSet::new(),
+        &native_search_labels,
+    );
+    let search_ids: Vec<&str> = search_items.iter().map(|i| i.id.as_str()).collect();
+    assert!(!search_ids.contains(&"phencord-fsc-copy-link"));
+    assert!(!search_ids.contains(&"phencord-fsc-copy-msg-id"));
+    assert!(!search_ids.contains(&"phencord-fsc-copy-author-id"));
+    assert_eq!(search_ids, vec!["phencord-fsc-jump", "phencord-fsc-view-raw"]);
 }

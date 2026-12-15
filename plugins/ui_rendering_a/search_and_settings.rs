@@ -1,7 +1,5 @@
 //! Native `betterSearch` (search query serialization policy + search-result UI actions) and
-//! `betterSettings` (lazy floating motion fade bypass + settings section organization) plugins.
-
-use std::sync::atomic::{AtomicBool, Ordering};
+//! `betterSettings` (lazy floating motion fade bypass) plugins.
 
 use crate::plugins::api::actions::{self, ToastKind};
 use crate::plugins::api::menus::{self, SearchQueryPolicy, SearchSortMode};
@@ -106,7 +104,7 @@ pub const EXTENDED_SEARCH_FILTERS: &[&str] = &[
     "author_type:",
 ];
 
-pub(super) const SEARCH_RESULT_ROW: UiTarget = UiTarget::Id("search-result-row#{}");
+pub(super) const SEARCH_RESULT_ROW: UiTarget = UiTarget::Id("search-result-row");
 const BETTER_SEARCH_TARGETS: &[UiTarget] = &[SEARCH_RESULT_ROW];
 pub(super) const COPY_SEARCH_MSG_ID: u32 = 1;
 
@@ -212,76 +210,31 @@ impl NativePlugin for BetterSearchPlugin {
 // 7. BetterSettings
 // ---------------------------------------------------------------------------
 
-const BETTER_SETTINGS_SETTINGS: &[SettingDef] = &[
-    SettingDef {
-        key: "disableFade",
-        label: "Disable Fade",
-        description: "Disable floating overlay and modal crossfade animations",
-        kind: SettingKind::Bool { default: true },
-        requires_restart: false,
-    },
-    SettingDef {
-        key: "organizeMenu",
-        label: "Organize Menu",
-        description: "Organizes Settings sections into clean thematic categories",
-        kind: SettingKind::Bool { default: true },
-        requires_restart: false,
-    },
-    SettingDef {
-        key: "eagerLoad",
-        label: "Eager Load",
-        description: "Removes the loading delay when opening the Settings menu",
-        kind: SettingKind::Bool { default: true },
-        requires_restart: false,
-    },
-];
+const BETTER_SETTINGS_SETTINGS: &[SettingDef] = &[SettingDef {
+    key: "disableFade",
+    label: "Disable Fade",
+    description: "Disable floating overlay and modal crossfade animations",
+    kind: SettingKind::Bool { default: true },
+    requires_restart: false,
+}];
 
 pub const BETTER_SETTINGS_SPEC: PluginSpec = PluginSpec {
     id: "betterSettings",
     name: "BetterSettings",
-    description: "Enhances your settings-menu-opening experience by disabling floating fade animations and organizing sections",
+    description: "Disables floating overlay and modal fade animations when opening settings and popouts",
     authors: &["aerosstube"],
-    tags: &["Appearance", "Customisation", "Organisation"],
+    tags: &["Appearance", "Customisation"],
     required: false,
     hidden: false,
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::DYNAMIC_THEME,
+    capabilities: HookCaps::NONE,
     settings: BETTER_SETTINGS_SETTINGS,
 };
 
-static ORGANIZE_SETTINGS_MENU: AtomicBool = AtomicBool::new(false);
-
-/// Canonical category buckets used when `betterSettings.organizeMenu` is enabled.
-#[allow(dead_code)]
-pub const ORGANIZED_SETTINGS_GROUPS: &[(&str, &[&str])] = &[
-    ("User Settings", &["My Account", "Profiles", "Privacy & Safety", "Authorized Apps", "Devices"]),
-    ("App Settings", &["Appearance", "Accessibility", "Voice & Video", "Text & Images", "Notifications", "Keybinds", "Language"]),
-    ("Phencord", &["Phencord", "Plugins", "Themes", "Updater", "Cloud", "Backup & Restore"]),
-];
-
-/// Returns whether `betterSettings` currently has Settings section organization active.
-#[allow(dead_code)]
-pub fn organize_settings_menu_enabled() -> bool {
-    ORGANIZE_SETTINGS_MENU.load(Ordering::Acquire)
-}
-
-/// Maps a Discord or Phencord Settings section label to its organized category name.
-#[allow(dead_code)]
-pub fn settings_section_group(section_label: &str) -> Option<&'static str> {
-    let trimmed = section_label.trim();
-    for &(group, items) in ORGANIZED_SETTINGS_GROUPS {
-        if items.iter().any(|s| s.eq_ignore_ascii_case(trimmed)) {
-            return Some(group);
-        }
-    }
-    None
-}
-
 fn sync_better_settings(ctx: &PluginContext<'_>) {
     menus::set_motion_fade_disabled("betterSettings", ctx.bool("disableFade"));
-    ORGANIZE_SETTINGS_MENU.store(ctx.bool("organizeMenu"), Ordering::Release);
 }
 
 pub struct BetterSettingsPlugin;
@@ -299,55 +252,7 @@ impl NativePlugin for BetterSettingsPlugin {
         sync_better_settings(ctx);
     }
 
-    fn on_disable(&self, ctx: &PluginContext<'_>) {
+    fn on_disable(&self, _ctx: &PluginContext<'_>) {
         menus::unregister_plugin("betterSettings");
-        ORGANIZE_SETTINGS_MENU.store(false, Ordering::Release);
-        ctx.clear_css();
-    }
-
-    fn dynamic_css(&self, ctx: &PluginContext<'_>) -> Option<String> {
-        let disable_fade = ctx.bool("disableFade");
-        let organize_menu = ctx.bool("organizeMenu");
-        let eager_load = ctx.bool("eagerLoad");
-
-        let mut css = format!(
-            "/* Phencord: BetterSettings */\n\
-             :root {{\n\
-               --phencord-better-settings-disable-fade: {};\n\
-               --phencord-better-settings-organize-menu: {};\n\
-               --phencord-better-settings-eager-load: {};\n\
-             }}\n",
-            u8::from(disable_fade),
-            u8::from(organize_menu),
-            u8::from(eager_load),
-        );
-
-        if disable_fade {
-            css.push_str(
-                "[class*=\"layers_\"] > [class*=\"layer_\"],\n\
-                 [class*=\"standardSidebarView_\"] {\n\
-                   transition: none !important;\n\
-                   animation: none !important;\n\
-                 }\n",
-            );
-        }
-        if organize_menu {
-            css.push_str(
-                "[id=\"user-settings-cog\"] [role=\"group\"] {\n\
-                   padding-block: 4px;\n\
-                   border-bottom: 1px solid var(--background-modifier-accent, rgba(255,255,255,0.08));\n\
-                 }\n",
-            );
-        }
-        if eager_load {
-            css.push_str(
-                "[class*=\"standardSidebarView_\"] [class*=\"sidebarRegion_\"],\n\
-                 [class*=\"standardSidebarView_\"] [class*=\"contentRegion_\"] {\n\
-                   content-visibility: visible;\n\
-                 }\n",
-            );
-        }
-
-        Some(css)
     }
 }

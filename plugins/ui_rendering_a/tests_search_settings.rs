@@ -1,5 +1,5 @@
 //! Dedicated tests for `betterSearch` (search query serialization policy + UI-tap row copy button)
-//! and `betterSettings` (lazy floating motion fade bypass + organized settings sections).
+//! and `betterSettings` (lazy floating motion fade bypass).
 
 use phencord_common::PhencordConfig;
 use serde_json::json;
@@ -62,8 +62,9 @@ fn better_search_wires_query_policy_hot_reload_and_search_result_row_copy_button
         }
     );
 
-    // Verify search-result-row#<id> UI tap target & copy action button.
+    // Verify bare `search-result-row` UI tap target (for `ElementId::NamedInteger`) & copy button.
     let plugin = BetterSearchPlugin;
+    assert_eq!(SEARCH_RESULT_ROW, crate::plugins::api::UiTarget::Id("search-result-row"));
     assert_eq!(plugin.ui_targets(), &[SEARCH_RESULT_ROW]);
     assert_eq!(search_result_action_button(0, true), None);
     assert_eq!(search_result_action_button(123456, false), None);
@@ -94,34 +95,28 @@ fn better_search_wires_query_policy_hot_reload_and_search_result_row_copy_button
 }
 
 #[test]
-fn better_settings_lazily_toggles_motion_fade_and_organizes_sections() {
+fn better_settings_lazily_toggles_motion_fade_with_only_working_settings() {
     let _env = TestEnvGuard::acquire();
     set_platform_for_tests(Some(TargetPlatform::MACOS_ARM64));
     set_runtime_scan(&sample_scan_report_full());
 
     assert!(!is_motion_fade_disabled_for_tests());
-    assert!(!organize_settings_menu_enabled());
     assert_eq!(requested_hook_mask_for_tests(), 0);
+    assert_eq!(BETTER_SETTINGS_SPEC.settings.len(), 1);
+    assert_eq!(BETTER_SETTINGS_SPEC.settings[0].key, "disableFade");
 
-    // Enabling with default settings (`disableFade = true`, `organizeMenu = true`) activates both.
+    // Enabling with default settings (`disableFade = true`) suppresses motion fade lazily.
     let mut cfg = base_config_matching_boot_fakenitro();
     cfg.plugins.insert("betterSettings".to_owned(), true);
     init_at_boot(&cfg);
 
     assert!(is_active("betterSettings"));
     assert!(is_motion_fade_disabled_for_tests());
-    assert!(organize_settings_menu_enabled());
-    assert_eq!(settings_section_group("My Account"), Some("User Settings"));
-    assert_eq!(settings_section_group("Voice & Video"), Some("App Settings"));
-    assert_eq!(settings_section_group("Plugins"), Some("Phencord"));
-    assert_eq!(settings_section_group("Unknown"), None);
 
     // Toggling `disableFade = false` live restores Discord's motion fade immediately.
     cfg.set_plugin_setting("betterSettings", "disableFade", json!(false));
-    cfg.set_plugin_setting("betterSettings", "organizeMenu", json!(false));
     apply_config(&cfg);
     assert!(!is_motion_fade_disabled_for_tests());
-    assert!(!organize_settings_menu_enabled());
 
     // Turning `disableFade = true` back on and then disabling the plugin cleans everything up.
     cfg.set_plugin_setting("betterSettings", "disableFade", json!(true));
@@ -132,9 +127,8 @@ fn better_settings_lazily_toggles_motion_fade_and_organizes_sections() {
     apply_config(&cfg);
     assert!(!is_active("betterSettings"));
     assert!(!is_motion_fade_disabled_for_tests());
-    assert!(!organize_settings_menu_enabled());
 
-    // Also verify `better_search_policy_from_ctx` defaults remain untouched.
+    // Also verify `better_search_policy_from_ctx` defaults stay inactive (0 search hooks requested).
     let empty_cfg = PhencordConfig::default();
     let bs_ctx = PluginContext::new(&BETTER_SEARCH_SPEC, &empty_cfg);
     assert_eq!(
