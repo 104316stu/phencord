@@ -17,7 +17,10 @@ use phencord_sigscan::ManaThemeSigs;
 use phencord_themes::ThemeEngine;
 
 #[allow(unused_imports)]
-pub use palette::{live_palette, plain_text_colors, rgba_u32_to_hsla, Hsla, LivePalette};
+pub use palette::{
+    hsla_to_rgb_u32, hsla_to_rgba_u32, live_palette, plain_text_colors, rgba_u32_to_hsla, Hsla,
+    LivePalette,
+};
 use palette::{init_palette_offsets, maybe_capture_live_palette};
 
 pub(super) const MAX_SEM_BYTES: usize = 0x4000;

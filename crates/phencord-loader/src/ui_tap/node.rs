@@ -2,8 +2,9 @@
 
 use std::marker::PhantomData;
 
-use crate::plugins::api::{Ui, UiTarget};
+use crate::plugins::api::{Ui, UiAction, UiMouseAction, UiTarget};
 
+use super::listen;
 use super::raw::{self, ElementId, IdPath};
 use super::TapSyms;
 
@@ -140,6 +141,7 @@ pub struct UiNode<'a> {
     target: UiTarget,
     plugin: usize,
     syms: &'static TapSyms,
+    own_path: Option<IdPath>,
     ancestors: Ancestors<'a>,
     _frame: PhantomData<&'a mut u8>,
 }
@@ -149,8 +151,10 @@ pub struct UiNode<'a> {
 impl<'a> UiNode<'a> {
     /// # Safety
     /// `div` must be a live `Div` with `Interactivity` `inter` that Discord lays out only after
-    /// the node is gone, `ancestors` live `Interactivity`s around it and `path` the live id path
-    /// of the element around it, all for `'a`.
+    /// the node is gone, `ancestors` live `Interactivity`s around it, `own_path` this `Div`'s own
+    /// live `GlobalElementId` path (if it has an element id), and `around` the live id path of the
+    /// element around it, all for `'a`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) unsafe fn new(
         div: *mut u8,
         inter: *mut u8,
@@ -158,7 +162,8 @@ impl<'a> UiNode<'a> {
         plugin: usize,
         syms: &'static TapSyms,
         ancestors: &'a [*mut u8],
-        path: Option<IdPath>,
+        own_path: Option<IdPath>,
+        around: Option<IdPath>,
     ) -> Self {
         Self {
             div,
@@ -166,8 +171,9 @@ impl<'a> UiNode<'a> {
             target,
             plugin,
             syms,
+            own_path,
             // SAFETY: forwarded contract.
-            ancestors: unsafe { Ancestors::new(ancestors, path, syms) },
+            ancestors: unsafe { Ancestors::new(ancestors, around, syms) },
             _frame: PhantomData,
         }
     }
@@ -252,5 +258,45 @@ impl<'a> UiNode<'a> {
         };
         // SAFETY: `inter` belongs to `div`, which is not laid out yet.
         unsafe { raw::hide(self.inter, self.syms.style_off, display_off) }
+    }
+
+    /// Solid background fill colour of this `Div`'s base style as `0x00RRGGBB`, or `None` when
+    /// transparent / unset / non-solid.
+    pub fn background(&self) -> Option<u32> {
+        let bg_off = self.syms.background_off?;
+        // SAFETY: `inter` is live for `'a`; `style_off` and `bg_off` come from sigscan.
+        unsafe { raw::read_background(self.inter, self.syms.style_off, bg_off) }
+    }
+
+    /// Nearest `ElementId::View` (`EntityId` as `u64`, low 32 = version, high 32 = slot) from this
+    /// `Div`'s own `GlobalElementId` path. Returns `None` when the `Div` has no element id of its
+    /// own (never falls back to `Ancestors.path`, which may belong to an enclosing parent view).
+    pub fn view_id(&self) -> Option<u64> {
+        // SAFETY: `own_path` is this `Div`'s live `GlobalElementId` for `'a`.
+        self.own_path.and_then(|p| unsafe { p.nearest_view_id() })
+    }
+
+    /// Attaches a left-click listener to this existing element (requires an element id).
+    pub fn on_click(&mut self, action: UiAction) -> bool {
+        // SAFETY: `inter` belongs to `div`, which has not been laid out yet.
+        unsafe { listen::push_click(self.inter, self.syms, self.plugin, action, false) }
+    }
+
+    /// Attaches a right-click listener to this existing element (requires an element id).
+    pub fn on_right_click(&mut self, action: UiAction) -> bool {
+        // SAFETY: `inter` belongs to `div`, which has not been laid out yet.
+        unsafe { listen::push_click(self.inter, self.syms, self.plugin, action, true) }
+    }
+
+    /// Attaches a raw mouse-down listener to this existing element (works without an element id).
+    pub fn on_mouse_down(&mut self, action: UiMouseAction) -> bool {
+        // SAFETY: `inter` belongs to `div`, which has not been laid out yet.
+        unsafe { listen::push_mouse(self.inter, self.syms, self.plugin, action, false) }
+    }
+
+    /// Attaches a raw mouse-up listener to this existing element (works without an element id).
+    pub fn on_mouse_up(&mut self, action: UiMouseAction) -> bool {
+        // SAFETY: `inter` belongs to `div`, which has not been laid out yet.
+        unsafe { listen::push_mouse(self.inter, self.syms, self.plugin, action, true) }
     }
 }

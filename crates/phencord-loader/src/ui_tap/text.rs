@@ -124,7 +124,7 @@ impl<'a> UiText<'a> {
 
     /// Whether every run is drawn in one of `colors`.
     fn drawn_in(&self, colors: &[[f32; 4]]) -> bool {
-        let Some((ptr, n)) = self.runs() else {
+        let Some((ptr, n)) = self.raw_runs() else {
             return false;
         };
         (0..n).all(|i| {
@@ -138,7 +138,7 @@ impl<'a> UiText<'a> {
         })
     }
 
-    fn runs(&self) -> Option<(*mut u8, usize)> {
+    fn raw_runs(&self) -> Option<(*mut u8, usize)> {
         // SAFETY: `model` is an initialised model (see `new`).
         let (ptr, len) = unsafe {
             (
@@ -156,7 +156,7 @@ impl<'a> UiText<'a> {
     }
 
     fn run_lens(&self) -> Option<Vec<usize>> {
-        let (ptr, n) = self.runs()?;
+        let (ptr, n) = self.raw_runs()?;
         // SAFETY: `ptr` points at `n` initialised `TextRun`s.
         Some(
             (0..n)
@@ -169,9 +169,55 @@ impl<'a> UiText<'a> {
         )
     }
 
+    /// Number of existing `TextRun`s in this text (`0` when unavailable).
+    pub fn runs(&self) -> usize {
+        self.raw_runs().map_or(0, |(_, n)| n)
+    }
+
+    /// Byte range within [`UiText::text`] covered by existing run `index`. Returns `None` if
+    /// `index` is out of bounds or run lengths do not lie on UTF-8 character boundaries.
+    pub fn run_range(&self, index: usize) -> Option<std::ops::Range<usize>> {
+        let lens = self.run_lens()?;
+        if index >= lens.len() {
+            return None;
+        }
+        let text = self.text();
+        let mut start = 0usize;
+        for (i, &len) in lens.iter().enumerate() {
+            let end = start.checked_add(len)?;
+            if end > text.len() || !text.is_char_boundary(end) {
+                return None;
+            }
+            if i == index {
+                return Some(start..end);
+            }
+            start = end;
+        }
+        None
+    }
+
+    /// Colours existing run `index` without splitting or resizing runs.
+    pub fn set_run_color(&mut self, index: usize, color: UiColor) -> bool {
+        let Some((ptr, n)) = self.raw_runs() else {
+            return false;
+        };
+        if index >= n {
+            return false;
+        }
+        let hsla = crate::gpui::ui_color(color);
+        // SAFETY: `ptr` points at `n` initialised `TextRun`s (`stride = RUN_SIZE = 0x90`,
+        // `Hsla` colour at `+0`) owned by the model, and `index < n`.
+        unsafe {
+            ptr.add(index * RUN_SIZE + RUN_COLOR_OFF)
+                .cast::<[f32; 4]>()
+                .write_unaligned(hsla);
+        }
+        true
+    }
+
     /// Replaces text and run lengths together; the runs must cover the new text exactly.
     fn replace(&mut self, text: &str, lens: &[usize]) -> bool {
-        let Some((ptr, n)) = self.runs() else {
+        let Some((ptr, n)) = self.raw_runs() else {
             return false;
         };
         if lens.len() != n || lens.iter().sum::<usize>() != text.len() {
@@ -234,7 +280,7 @@ impl<'a> UiText<'a> {
 
     /// Colours the whole text.
     pub fn set_color(&mut self, color: UiColor) -> bool {
-        let Some((ptr, n)) = self.runs() else {
+        let Some((ptr, n)) = self.raw_runs() else {
             return false;
         };
         let hsla = crate::gpui::ui_color(color);
@@ -297,197 +343,4 @@ fn next_char(text: &str, at: usize) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{same_color, spread_runs, TextContext, UiText};
-    use super::{MODEL_RUNS_LEN_OFF, MODEL_RUNS_PTR_OFF, RUN_COLOR_OFF, RUN_SIZE};
-    use crate::ui_tap::TapSyms;
-
-    unsafe extern "C" fn no_interactivity(_: *mut u8) -> *mut u8 {
-        std::ptr::null_mut()
-    }
-
-    static SYMS: TapSyms = TapSyms {
-        div_layout: 0,
-        text_model: None,
-        div_interactivity: no_interactivity,
-        element_id_off: 0,
-        style_off: 0,
-        automation_id_off: None,
-        display_off: None,
-    };
-
-    /// `drawn_in(plain)` over a model whose runs are drawn in `runs`.
-    fn runs_in(runs: &[[f32; 4]], plain: &[[f32; 4]]) -> bool {
-        let mut buf = vec![0u8; RUN_SIZE * runs.len()];
-        for (i, c) in runs.iter().enumerate() {
-            let at = i * RUN_SIZE + RUN_COLOR_OFF;
-            for (k, part) in c.iter().enumerate() {
-                buf[at + k * 4..at + k * 4 + 4].copy_from_slice(&part.to_ne_bytes());
-            }
-        }
-        let mut model = vec![0u8; 0x100];
-        let ptr = buf.as_mut_ptr() as usize;
-        model[MODEL_RUNS_PTR_OFF..MODEL_RUNS_PTR_OFF + 8].copy_from_slice(&ptr.to_ne_bytes());
-        model[MODEL_RUNS_LEN_OFF..MODEL_RUNS_LEN_OFF + 8]
-            .copy_from_slice(&runs.len().to_ne_bytes());
-        // SAFETY: `model` holds `runs.len()` runs at `buf`, both live through the call, and
-        // there is nothing around the text.
-        let text = unsafe { UiText::new(model.as_mut_ptr(), &SYMS, &[], None, TextContext::default()) };
-        text.drawn_in(plain)
-    }
-
-    #[test]
-    fn a_text_is_plain_only_when_every_run_has_a_plain_colour() {
-        let (white, grey) = ([0.0, 0.0, 1.0, 1.0], [0.6458, 0.0408, 0.6157, 1.0]);
-        let role = [0.0156, 0.7808, 0.5706, 1.0];
-        let plain = [white, grey];
-        assert!(runs_in(&[white], &plain));
-        assert!(runs_in(&[grey, white], &plain));
-        assert!(!runs_in(&[role], &plain));
-        assert!(!runs_in(&[white, role], &plain));
-        assert!(!runs_in(&[role, grey], &plain));
-        assert!(!runs_in(&[], &plain));
-        // Before Discord read its theme nothing is plain.
-        assert!(!runs_in(&[white], &[]));
-    }
-
-    #[test]
-    fn colours_match_up_to_rounding() {
-        let grey = [0.667, 0.043, 0.955, 1.0];
-        assert!(same_color(grey, [0.6671, 0.0431, 0.9549, 1.0]));
-        assert!(same_color([0.0, 0.0, 0.5, 1.0], [0.7, 0.001, 0.5, 1.0]));
-        assert!(same_color([0.0005, 0.6, 0.5, 1.0], [0.9995, 0.6, 0.5, 1.0]));
-        assert!(!same_color(grey, [0.404, 0.632, 0.490, 1.0]));
-        assert!(!same_color(grey, [0.667, 0.043, 0.955, 0.5]));
-        assert!(!same_color([0.2, 0.6, 0.5, 1.0], [0.25, 0.6, 0.5, 1.0]));
-        assert!(!same_color([0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]));
-        assert!(!same_color(grey, [0.667, 0.8, 0.955, 1.0]));
-    }
-
-    #[test]
-    fn single_run_takes_the_whole_text() {
-        assert_eq!(spread_runs(&[5], "longer text"), Some(vec![11]));
-        assert_eq!(spread_runs(&[5], ""), Some(vec![0]));
-    }
-
-    #[test]
-    fn several_runs_keep_proportions_on_char_boundaries() {
-        assert_eq!(spread_runs(&[2, 2], "abcdef"), Some(vec![3, 3]));
-        let lens = spread_runs(&[1, 3], "привет").unwrap();
-        assert_eq!(lens.iter().sum::<usize>(), "привет".len());
-        let mut at = 0;
-        for len in &lens {
-            assert!(*len > 0);
-            at += len;
-            assert!("привет".is_char_boundary(at));
-        }
-    }
-
-    #[test]
-    fn refuses_when_runs_cannot_each_get_a_character() {
-        assert_eq!(spread_runs(&[1, 1, 1], "ab"), None);
-        assert_eq!(spread_runs(&[], "ab"), None);
-        assert_eq!(spread_runs(&[0, 0], "ab"), None);
-    }
-
-    #[test]
-    fn id_path_yields_names_and_preserves_unnamed_entries_in_both_directions() {
-        let shared = |s: &str| [0x18u64, s.as_ptr() as u64, s.len() as u64];
-        // `ArcInner<[ElementId]>`: 2 count words + 4 ElementIds (5 words each):
-        // `{}/reveal#1`, `el#1`, `view:5v719` (tag 0 -> None), `el#2`.
-        let mut inner = [0u64; 2 + 4 * 5];
-        let set_named_int = |buf: &mut [u64], idx: usize, name: &str, num: u64| {
-            let at = 2 + idx * 5;
-            buf[at] = 5;
-            buf[at + 1] = num;
-            buf[at + 2..at + 5].copy_from_slice(&shared(name));
-        };
-        set_named_int(&mut inner, 0, "{}/reveal", 1);
-        set_named_int(&mut inner, 1, "el", 1);
-        // Entry 2 stays tag 0 (`View`), which `id_path` must keep as `None`.
-        set_named_int(&mut inner, 3, "el", 2);
-        let gid = [inner.as_ptr() as u64, 4];
-        let mut model = [0u8; 0x100];
-        // SAFETY: `gid` points to a valid `Arc<[ElementId]>` over `inner`, live through the test.
-        let path = unsafe { crate::ui_tap::raw::IdPath::read(gid.as_ptr().cast()) };
-        // SAFETY: `model` is a live buffer; `id_path` only reads `path`.
-        let text = unsafe { UiText::new(model.as_mut_ptr(), &SYMS, &[], path, TextContext::default()) };
-        let expected = [Some("{}/reveal"), Some("el"), None, Some("el")];
-        assert_eq!(text.id_path().len(), 4);
-        assert_eq!(text.id_path().collect::<Vec<_>>(), expected);
-        assert_eq!(
-            text.id_path().rev().collect::<Vec<_>>(),
-            expected.into_iter().rev().collect::<Vec<_>>()
-        );
-        // SAFETY: `model` is a live buffer and there is no id path.
-        let empty = unsafe { UiText::new(model.as_mut_ptr(), &SYMS, &[], None, TextContext::default()) };
-        assert_eq!(empty.id_path().len(), 0);
-        assert_eq!(empty.id_path().next_back(), None);
-    }
-
-    #[test]
-    fn ancestor_divs_yields_id_names_and_labels_nearest_first() {
-        static LABEL_SYMS: TapSyms = TapSyms {
-            div_layout: 0,
-            text_model: None,
-            div_interactivity: no_interactivity,
-            element_id_off: 0,
-            style_off: 0,
-            automation_id_off: Some(0x28),
-            display_off: None,
-        };
-        let shared = |s: &str| [0x18u64, s.as_ptr() as u64, s.len() as u64];
-        let make_inter = |name: Option<&str>, label: Option<&str>| {
-            let mut buf = [0u8; 0x60];
-            buf[0] = 0xff; // Option<ElementId>::None
-            buf[0x28] = 0xff; // automation None
-            buf[0x40] = 0xff; // label None
-            if let Some(n) = name {
-                let words = buf.as_mut_ptr().cast::<u64>();
-                // SAFETY: `buf` is 0x60 bytes, writing 40-byte NamedInteger at 0.
-                unsafe {
-                    words.write_unaligned(5);
-                    words.add(1).write_unaligned(42);
-                    let ss = shared(n);
-                    for (k, w) in ss.into_iter().enumerate() {
-                        words.add(2 + k).write_unaligned(w);
-                    }
-                }
-            }
-            if let Some(l) = label {
-                let ss = shared(l);
-                // SAFETY: `buf` is 0x60 bytes, writing 24-byte SharedString at 0x40.
-                unsafe {
-                    let words = buf.as_mut_ptr().add(0x40).cast::<u64>();
-                    for (k, w) in ss.into_iter().enumerate() {
-                        words.add(k).write_unaligned(w);
-                    }
-                }
-            }
-            buf
-        };
-        let mut inner_unnamed = make_inter(None, None);
-        let mut el_named = make_inter(Some("el"), Some("Bob"));
-        let mut body_el = make_inter(Some("el"), None);
-        let inters = [
-            inner_unnamed.as_mut_ptr(),
-            el_named.as_mut_ptr(),
-            body_el.as_mut_ptr(),
-        ];
-        let mut model = [0u8; 0x100];
-        // SAFETY: `model` and `inters` are live valid buffers for the call.
-        let text = unsafe {
-            UiText::new(
-                model.as_mut_ptr(),
-                &LABEL_SYMS,
-                &inters,
-                None,
-                TextContext::default(),
-            )
-        };
-        assert_eq!(
-            text.ancestor_divs().collect::<Vec<_>>(),
-            vec![(None, None), (Some("el"), Some("Bob")), (Some("el"), None)]
-        );
-    }
-}
+mod tests;

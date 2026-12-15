@@ -49,10 +49,7 @@ fn view_raw_shows_hover_button_only_for_cached_messages_and_inserts_before_more(
     let expected_btn = Ui::icon_button(
         "AngleBrackets",
         "Copy Raw JSON",
-        UiAction {
-            key: COPY_RAW,
-            arg: cached_id,
-        },
+        UiAction::new(COPY_RAW, cached_id),
     );
     assert_eq!(hover_button(cached_id, true), Some(expected_btn.clone()));
     assert_eq!(hover_button(cached_id, false), None);
@@ -116,13 +113,7 @@ fn view_raw_click_uses_live_settings_and_shows_vencord_copied_toast() {
     click_cfg.set_plugin_setting("viewRaw", "stripSensitiveData", json!(true));
     let click_ctx = PluginContext::new(plugin.spec(), &click_cfg);
 
-    plugin.on_ui_action(
-        UiAction {
-            key: COPY_RAW,
-            arg: msg_id,
-        },
-        &click_ctx,
-    );
+    plugin.on_ui_action(UiAction::new(COPY_RAW, msg_id), &click_ctx);
     env.drain();
 
     let calls = env.take_calls();
@@ -143,13 +134,7 @@ fn view_raw_click_uses_live_settings_and_shows_vencord_copied_toast() {
     let mut off_cfg = PhencordConfig::default();
     off_cfg.set_plugin_setting("viewRaw", "showRawMessage", json!(false));
     let off_ctx = PluginContext::new(plugin.spec(), &off_cfg);
-    plugin.on_ui_action(
-        UiAction {
-            key: COPY_RAW,
-            arg: msg_id,
-        },
-        &off_ctx,
-    );
+    plugin.on_ui_action(UiAction::new(COPY_RAW, msg_id), &off_ctx);
     env.drain();
     assert!(
         env.take_calls().is_empty(),
@@ -218,13 +203,7 @@ fn view_raw_click_on_uncached_message_toasts_error_without_copying() {
     let ctx = PluginContext::new(plugin.spec(), &cfg);
     plugin.on_disable(&ctx);
 
-    plugin.on_ui_action(
-        UiAction {
-            key: COPY_RAW,
-            arg: 999_000_000_000_000_991,
-        },
-        &ctx,
-    );
+    plugin.on_ui_action(UiAction::new(COPY_RAW, 999_000_000_000_000_991), &ctx);
     env.drain();
 
     let calls = env.take_calls();

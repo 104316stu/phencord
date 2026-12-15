@@ -171,14 +171,7 @@ pub(super) fn bar_button(msg: u64, hidden: bool, has_media: bool) -> Option<Ui> 
     } else {
         ("EyeSlash", "Hide Media")
     };
-    Some(Ui::icon_button(
-        icon,
-        tooltip,
-        UiAction {
-            key: TOGGLE,
-            arg: msg,
-        },
-    ))
+    Some(Ui::icon_button(icon, tooltip, UiAction::new(TOGGLE, msg)))
 }
 
 pub struct HideAttachmentsPlugin;

@@ -25,6 +25,14 @@ static SYMS: TapSyms = TapSyms {
     style_off: 0,
     automation_id_off: Some(0x28),
     display_off: None,
+    background_off: None,
+    mouse_down_vec_off: None,
+    mouse_up_vec_off: None,
+    click_vec_off: None,
+    aux_click_vec_off: None,
+    app_propagate_off: None,
+    hitbox_is_hovered: None,
+    window_id_stack_off: None,
 };
 
 fn make_div(name: Option<&str>, label: Option<&str>, children: usize) -> [u8; 0x100] {
@@ -166,4 +174,58 @@ fn before_div_distinguishes_unnamed_siblings_by_ordinal_for_learned_containers()
     assert!(!ord0, "ordinal 0 must not be learned for child 2");
     assert!(!ord1, "unnamed sibling at ordinal 1 must not inherit ordinal 2's learned hit");
     assert!(ord2, "unnamed container at ordinal 2 must be learned under its own ordinal");
+}
+
+#[test]
+fn window_id_stack_reads_inline_and_heap_smallvec_and_rejects_corrupt_len() {
+    use crate::ui_tap::raw::IdPath;
+
+    let name = "leyline::hosted::role_dot::RoleDot";
+    // Inline SmallVec<[ElementId; 32]> at offset 0x40 inside fake Window buffer.
+    let mut win = vec![0u8; 0x600];
+    let sv = win.as_mut_ptr().wrapping_add(0x40);
+    // SAFETY: `win` is 0x600 bytes; writing 2 ElementIds (0x50 bytes) + cap=2 at +0x500 stays inside.
+    unsafe {
+        let e0 = sv.cast::<u64>();
+        e0.write_unaligned(5); // ElementId::NamedInteger("el", 42)
+        e0.add(1).write_unaligned(42);
+        e0.add(2).write_unaligned(0x18);
+        e0.add(3).write_unaligned("el".as_ptr() as u64);
+        e0.add(4).write_unaligned(2);
+
+        let e1 = sv.add(0x28).cast::<u64>();
+        e1.write_unaligned(2); // ElementId::Name(name)
+        e1.add(1).write_unaligned(0x18);
+        e1.add(2).write_unaligned(name.as_ptr() as u64);
+        e1.add(3).write_unaligned(name.len() as u64);
+
+        sv.add(0x500).cast::<usize>().write_unaligned(2);
+    }
+    // SAFETY: `win` holds a valid fake SmallVec at offset 0x40.
+    let path = unsafe { IdPath::from_window_stack(win.as_ptr(), 0x40) }.expect("inline stack");
+    assert_eq!(path.len(), 2);
+    // SAFETY: `win` outlives `path`.
+    let got = unsafe { path.get(1) }.expect("entry 1");
+    assert_eq!(got.name, name);
+
+    // Heap mode (`cap = 64 > 32`) with valid `len <= cap`, then corrupt `len > cap`.
+    let mut heap_buf = vec![0u8; 0x50];
+    // SAFETY: copying the 2 synthetic ElementId entries into `heap_buf`.
+    unsafe {
+        ptr::copy_nonoverlapping(sv, heap_buf.as_mut_ptr(), 0x50);
+        sv.cast::<*const u8>().write_unaligned(heap_buf.as_ptr());
+        sv.add(8).cast::<usize>().write_unaligned(2);
+        sv.add(0x500).cast::<usize>().write_unaligned(64);
+    }
+    // SAFETY: `win` and `heap_buf` are live.
+    let heap_path = unsafe { IdPath::from_window_stack(win.as_ptr(), 0x40) }.expect("heap stack");
+    assert_eq!(heap_path.len(), 2);
+    // SAFETY: `heap_buf` outlives `heap_path`.
+    assert_eq!(unsafe { heap_path.get(1) }.map(|e| e.name), Some(name));
+
+    // Corrupt `len > cap` must be rejected.
+    // SAFETY: writing `len = 99 > cap = 64` at `+8`.
+    unsafe { sv.add(8).cast::<usize>().write_unaligned(99) };
+    // SAFETY: `win` is live.
+    assert!(unsafe { IdPath::from_window_stack(win.as_ptr(), 0x40) }.is_none());
 }

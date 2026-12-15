@@ -54,8 +54,15 @@ pub fn call_on_ui_text(index: usize, text: &mut UiText<'_>, cfg: &PhencordConfig
     crate::actions::with_plugin_scope(p.spec().id, || p.on_ui_text(text, &ctx));
 }
 
-/// A click on a button the plugin inserted. Dropped when the plugin is no longer active, the
-/// button may still be on screen until the next frame.
+/// Reports whether the plugin at registry `index` is currently active for UI callbacks.
+pub fn is_ui_plugin_active(index: usize) -> bool {
+    STATE
+        .read()
+        .is_ok_and(|st| st.active_ui.contains(&index))
+}
+
+/// A click on a button or element listener the plugin attached. Dropped when the plugin is no
+/// longer active, as the element may still be on screen until the next frame.
 pub fn call_on_ui_action(index: usize, action: UiAction) {
     let cfg = {
         let Ok(st) = STATE.read() else {

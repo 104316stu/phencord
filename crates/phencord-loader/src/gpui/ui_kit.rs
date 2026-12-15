@@ -8,7 +8,7 @@
 use std::ffi::c_void;
 
 use crate::plugins::api::{Ui, UiAction, UiColor};
-use crate::theme_hook::{rgba_u32_to_hsla, Hsla, LivePalette};
+use crate::theme_hook::{hsla_to_rgba_u32, rgba_u32_to_hsla, Hsla, LivePalette};
 
 use super::actions::Action;
 use super::builder::Builder;
@@ -35,7 +35,7 @@ static UI_CLICK_VTBL: RcFnVtbl = RcFnVtbl::sized(
 
 unsafe extern "C" fn ui_click_callback(
     value: *const UiClick,
-    _event: *const c_void,
+    event: *const c_void,
     _window: *mut c_void,
     _app: *mut c_void,
 ) {
@@ -43,14 +43,21 @@ unsafe extern "C" fn ui_click_callback(
         return;
     }
     // SAFETY: Discord calls the closure with the `UiClick` inside the live `RcBox` built in
-    // `click_rc`, which it keeps alive for the duration of the call.
-    let click = unsafe { value.read() };
+    // `click_rc`, which it keeps alive for the duration of the call, and `event` is null or a
+    // live GPUI `ClickEvent`.
+    let (click, clicks, modifiers) = unsafe {
+        let click = value.read();
+        let (clicks, modifiers, _) = crate::ui_tap::decode_click_event(event);
+        (click, clicks, modifiers)
+    };
     let _ = std::panic::catch_unwind(|| {
         crate::plugins::call_on_ui_action(
             click.plugin as usize,
             UiAction {
                 key: click.key,
                 arg: click.arg,
+                clicks,
+                modifiers,
             },
         );
     });
@@ -108,6 +115,37 @@ impl Builder {
                     }
                 });
                 self.push_owned_str(d, text)?
+            }
+            Ui::Icon { icon, size, color } => {
+                let icon_num = icon_id(icon)?;
+                let id = format!("phencord-ui-icon-{plugin}-{icon}");
+                let px = if size.is_finite() {
+                    size.clamp(4.0, 256.0)
+                } else {
+                    20.0
+                };
+                // Non-interactive `icon_glyph` leaves `on_click` unset so clicks fall through.
+                let mut btn = self.icon_glyph(&id, Some(icon_num), "");
+                if let Some(off) = self.sym.button_min_width_off {
+                    btn.put(off, 1u32);
+                    btn.put(off + 4, px);
+                }
+                if let Some(off) = self.sym.button_height_off {
+                    btn.put(off, 1u32);
+                    btn.put(off + 4, px);
+                }
+                btn = self.with_custom_icon_size(btn, px);
+                if let Some(packed) = color.and_then(|c| hsla_to_rgba_u32(self.ui_color(c))) {
+                    if let Some(off) = self.sym.button_fg_off {
+                        btn.put(off, 1u32);
+                        btn.put(off + 4, packed);
+                    }
+                    if let Some(off) = self.sym.button_hover_fg_off {
+                        btn.put(off, 1u32);
+                        btn.put(off + 4, packed);
+                    }
+                }
+                self.push_button(self.raw_div(), btn)
             }
             Ui::IconButton {
                 icon,

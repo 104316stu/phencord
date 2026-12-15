@@ -12,9 +12,12 @@
 
 mod alloc;
 mod hook;
+mod listen;
 #[cfg(target_os = "macos")]
 mod mac_window;
 mod node;
+#[cfg(test)]
+mod node_fixture;
 mod raw;
 mod refresh;
 mod table;
@@ -29,7 +32,10 @@ use phencord_hook::InlineHook;
 use phencord_sigscan::GpuiSigs;
 
 pub(crate) use alloc::{owned_shared_string, rc_box};
+pub(crate) use listen::decode_click_event;
 pub use node::UiNode;
+#[cfg(test)]
+pub(crate) use node_fixture::{with_test_ui_node, TestNodeSpec, TestPathEntry};
 #[cfg(target_os = "windows")]
 pub use refresh::{forget_window, input_window_destroyed};
 pub use refresh::request_refresh;
@@ -37,7 +43,7 @@ pub use refresh::request_refresh;
 pub(crate) use refresh::tests as refresh_tests;
 pub use text::{TextContext, UiText};
 #[cfg(test)]
-pub(crate) use text_fixture::with_test_ui_text;
+pub(crate) use text_fixture::{with_test_ui_text, with_test_ui_text_runs};
 
 use table::Table;
 
@@ -52,6 +58,14 @@ pub(crate) struct TapSyms {
     style_off: usize,
     automation_id_off: Option<usize>,
     display_off: Option<usize>,
+    background_off: Option<usize>,
+    mouse_down_vec_off: Option<usize>,
+    mouse_up_vec_off: Option<usize>,
+    click_vec_off: Option<usize>,
+    aux_click_vec_off: Option<usize>,
+    app_propagate_off: Option<usize>,
+    hitbox_is_hovered: Option<listen::HitboxIsHoveredFn>,
+    window_id_stack_off: Option<usize>,
 }
 
 static SYMS: OnceLock<TapSyms> = OnceLock::new();
@@ -88,6 +102,19 @@ pub unsafe fn init(base_live: usize, sigs: &GpuiSigs) {
     let at = |rva: u64| base_live.wrapping_add(rva as usize);
     // SAFETY: both are Discord's allocator entry points verified by sigscan (`locate_ui_tap`).
     unsafe { alloc::set(at(t.alloc_rva), at(t.dealloc_rva)) };
+    // Live element-listener offsets are verified on Windows and macOS; stay disabled on Linux
+    // until verified against Linux Discord Phoenix builds.
+    let enable_listeners = cfg!(any(target_os = "windows", target_os = "macos"));
+    let hitbox_is_hovered = if enable_listeners {
+        t.hitbox_is_hovered_rva
+            .or(sigs.hitbox_is_hovered_rva)
+            .map(|rva| {
+                // SAFETY: `rva` is the verified `Hitbox::is_hovered` entry point.
+                unsafe { std::mem::transmute::<usize, listen::HitboxIsHoveredFn>(at(rva)) }
+            })
+    } else {
+        None
+    };
     let _ = SYMS.set(TapSyms {
         div_layout: at(t.div_layout_rva),
         text_model: t.text_model_rva.map(at),
@@ -99,6 +126,14 @@ pub unsafe fn init(base_live: usize, sigs: &GpuiSigs) {
         style_off: t.style_off,
         automation_id_off: t.automation_id_off,
         display_off: sigs.style.as_ref().and_then(|s| s.display),
+        background_off: sigs.style.as_ref().map(|s| s.background),
+        mouse_down_vec_off: enable_listeners.then_some(t.mouse_down_vec_off).flatten(),
+        mouse_up_vec_off: enable_listeners.then_some(t.mouse_up_vec_off).flatten(),
+        click_vec_off: enable_listeners.then_some(t.click_vec_off).flatten(),
+        aux_click_vec_off: enable_listeners.then_some(t.aux_click_vec_off).flatten(),
+        app_propagate_off: enable_listeners.then_some(t.app_propagate_off).flatten(),
+        hitbox_is_hovered,
+        window_id_stack_off: t.window_id_stack_off,
     });
 }
 

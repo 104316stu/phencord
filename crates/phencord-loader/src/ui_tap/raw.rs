@@ -19,6 +19,7 @@ const ANY_ELEMENT_EXTRA_OFF: usize = 0x18;
 
 /// `ElementId` variants Phencord reads, and the `None` niche of `Option<ElementId>` and
 /// `Option<SharedString>`.
+const ID_VIEW: u8 = 0;
 const ID_INTEGER: u8 = 1;
 const ID_NAME: u8 = 2;
 const ID_NAMED_INTEGER: u8 = 5;
@@ -27,11 +28,16 @@ const NONE_TAG: u8 = 0xff;
 
 /// `gpui::Display::None` in `StyleRefinement::display` (`Option<Display>`).
 const DISPLAY_NONE: u8 = 3;
+/// `Option<Fill>` discriminant at `StyleRefinement::background + 4`: `0 = Some(Fill::Solid)`.
+const FILL_SOLID_TAG: u32 = 0;
 
 /// Size of an `ElementId`, and the `ArcInner` counts before the ids of a `GlobalElementId`
 /// (`Arc<[ElementId]>`).
 const ELEMENT_ID_SIZE: usize = 0x28;
 const ARC_HEADER: usize = 16;
+/// `Window::element_id_stack` inline `SmallVec<[ElementId; 32]>` capacity and cap-field offset.
+const ID_STACK_INLINE: usize = 32;
+const ID_STACK_CAP_OFF: usize = ID_STACK_INLINE * ELEMENT_ID_SIZE;
 /// Deepest id path Phencord reads; Discord's are about 30 ids deep.
 const MAX_PATH: usize = 1024;
 
@@ -136,6 +142,33 @@ impl IdPath {
         })
     }
 
+    /// Reads `Window::element_id_stack` (`SmallVec<[ElementId; 32]>`) while a `Div` is laid out.
+    ///
+    /// # Safety
+    /// `window` must be null or point at a live `gpui::Window` with `stack_off` verified by sigscan.
+    pub(super) unsafe fn from_window_stack(window: *const u8, stack_off: usize) -> Option<Self> {
+        if window.is_null() || stack_off == 0 {
+            return None;
+        }
+        // SAFETY: per the contract `window + stack_off` is `SmallVec<[ElementId; 32]>`: inline
+        // buffer of `32 * 0x28 = 0x500` bytes (or `(ptr, len)` when `cap > 32`) followed by `cap`.
+        unsafe {
+            let sv = window.add(stack_off);
+            let cap = sv.add(ID_STACK_CAP_OFF).cast::<usize>().read_unaligned();
+            let (ids, len) = if cap <= ID_STACK_INLINE {
+                (sv, cap)
+            } else {
+                let ptr = sv.cast::<*const u8>().read_unaligned();
+                let len = sv.add(8).cast::<usize>().read_unaligned();
+                if len > cap {
+                    return None;
+                }
+                (ptr, len)
+            };
+            (!ids.is_null() && (1..=MAX_PATH).contains(&len)).then_some(Self { ids, len })
+        }
+    }
+
     pub(super) fn len(self) -> usize {
         self.len
     }
@@ -155,6 +188,26 @@ impl IdPath {
     pub(super) unsafe fn get<'a>(self, i: usize) -> Option<ElementId<'a>> {
         // SAFETY: forwarded contract; the ids are consecutive `ElementId`s.
         unsafe { element_id(self.ids.add(i * ELEMENT_ID_SIZE)) }
+    }
+
+    /// Nearest `ElementId::View(EntityId)` (tag `0`, unaligned `u64` at `+4`) in this path.
+    ///
+    /// # Safety
+    /// The `GlobalElementId` must still be live.
+    pub(super) unsafe fn nearest_view_id(self) -> Option<u64> {
+        for i in (0..self.len).rev() {
+            // SAFETY: `i < self.len` and the `GlobalElementId` is live per the contract.
+            let entry = unsafe { self.ids.add(i * ELEMENT_ID_SIZE) };
+            // SAFETY: each `ElementId` is `0x28` bytes; tag at `+0`, `EntityId` (`u64`) at `+4`.
+            if unsafe { *entry } == ID_VIEW {
+                let entity_id = unsafe { entry.add(4).cast::<u64>().read_unaligned() };
+                // `EntityId` is a slotmap key whose low 32-bit version is non-zero.
+                if (entity_id as u32) != 0 {
+                    return Some(entity_id);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -288,6 +341,37 @@ pub(super) unsafe fn hide(inter: *mut u8, style_off: usize, display_off: usize) 
         *style.add(display_off) = DISPLAY_NONE;
     }
     true
+}
+
+/// Reads a solid background fill (`Option<Fill>` tag `0` at `background_off + 4`, `Hsla` at
+/// `background_off + 8`) from `Interactivity::base_style` as `0x00RRGGBB`.
+///
+/// # Safety
+/// `inter` must be a live `Interactivity`, `style_off` its `base_style` box offset, and
+/// `background_off` the sigscan offset of `StyleRefinement::background`.
+pub(super) unsafe fn read_background(
+    inter: *const u8,
+    style_off: usize,
+    background_off: usize,
+) -> Option<u32> {
+    // SAFETY: per the contract `inter + style_off` holds `Box<StyleRefinement>`.
+    let style = unsafe { inter.add(style_off).cast::<*const u8>().read_unaligned() };
+    if style.is_null() {
+        return None;
+    }
+    // SAFETY: `Option<Fill>` stores its `u32` tag at `+4` (`0 = Solid`, `2 = None`; `+0` is
+    // padding) and `Hsla` (`[f32; 4]`) at `+8`.
+    let tag = unsafe { style.add(background_off + 4).cast::<u32>().read_unaligned() };
+    if tag != FILL_SOLID_TAG {
+        return None;
+    }
+    let hsla = unsafe {
+        style
+            .add(background_off + 8)
+            .cast::<[f32; 4]>()
+            .read_unaligned()
+    };
+    crate::theme_hook::hsla_to_rgb_u32(hsla)
 }
 
 #[cfg(test)]

@@ -113,6 +113,19 @@ impl<'a> PluginContext<'a> {
         let _ = (title, body);
     }
 
+    /// Copies `text` to the system clipboard (captured in unit tests via [`take_test_clipboard`]).
+    pub fn copy_text(&self, text: &str) -> bool {
+        #[cfg(test)]
+        {
+            TEST_CLIPBOARD.with(|slot| *slot.borrow_mut() = Some(text.to_owned()));
+            true
+        }
+        #[cfg(not(test))]
+        {
+            crate::native_input::copy_text(text)
+        }
+    }
+
     /// Path to this plugin's persistent JSON data file (`<phencord_home>/plugin-data/<safe_id>.json`).
     #[cfg_attr(test, allow(dead_code))]
     pub fn store_path(&self) -> Option<PathBuf> {
@@ -187,6 +200,16 @@ pub fn save_plugin_store_async(plugin_id: &str, val: serde_json::Value) {
             enqueue_async_store_write(path, val);
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CLIPBOARD: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub fn take_test_clipboard() -> Option<String> {
+    TEST_CLIPBOARD.with(|slot| slot.borrow_mut().take())
 }
 
 #[cfg(not(test))]

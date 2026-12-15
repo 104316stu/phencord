@@ -128,4 +128,6 @@ pub use registry::{
 #[cfg(test)]
 pub use support::plugin_partial_notice;
 pub use support::{plugin_modal_notice, plugin_support, PluginSupport};
-pub use ui_dispatch::{call_on_ui, call_on_ui_action, call_on_ui_text, ui_plugins, UiPlugin};
+pub use ui_dispatch::{
+    call_on_ui, call_on_ui_action, call_on_ui_text, is_ui_plugin_active, ui_plugins, UiPlugin,
+};

@@ -37,6 +37,9 @@ struct Frame {
     inter: *mut u8,
     /// The `Div`'s `GlobalElementId`, live while its layout runs; `None` without an element id.
     path: Option<IdPath>,
+    /// Depth of `Window::element_id_stack` at this `Div`, so anonymous children only match newly
+    /// pushed wrapper components between this `Div` and themselves.
+    stack_len: Option<usize>,
     /// Identity across frames, for `ParentOf` (see [`element_key`]).
     key: u64,
     meta: FrameMeta,
@@ -162,8 +165,9 @@ unsafe fn before_div_with(
         automation,
         label,
     };
-    let (parent_key, parent_scopes, mut meta, outer, up) = STACK.with_borrow_mut(|s| {
+    let (parent_key, parent_scopes, mut meta, outer, outer_stack, up) = STACK.with_borrow_mut(|s| {
         let outer = s.iter().rev().find_map(|f| f.path).map(IdPath::len);
+        let outer_stack = s.last().and_then(|f| f.stack_len);
         // Keys of the `Div`s around, nearest first, for nested `ParentOf`s.
         let mut up = [None; MAX_PARENT_LEVELS];
         for (slot, f) in up.iter_mut().zip(s.iter().rev()) {
@@ -178,19 +182,36 @@ unsafe fn before_div_with(
             // SAFETY: `div` is a live `Div` not yet laid out (see `before_div`).
             || unsafe { super::raw::children_len(div) },
         );
-        (parent_key, parent_scopes, meta, outer, up)
+        (parent_key, parent_scopes, meta, outer, outer_stack, up)
     });
     let key = element_key(
         id.map(|i| (i.name, i.number)),
         parent_key.map(|k| (k, meta.ordinal)),
     );
+    let stack_path = if path.is_none() {
+        syms.window_id_stack_off.and_then(|off| {
+            // SAFETY: `window` is a live `Window` and `off` is verified by sigscan.
+            unsafe { IdPath::from_window_stack(window.cast(), off) }
+        })
+    } else {
+        None
+    };
+    let stack_len = path
+        .map(IdPath::len)
+        .or_else(|| stack_path.map(IdPath::len))
+        .or(outer_stack);
     // The `Div` answers for itself and for the components between it and the `Div` around it,
-    // whose ids sit in its path between the two (`embed-article-…` around an embed's box).
+    // whose ids sit in its path between the two (`embed-article-…`, `RoleDot`, etc.).
     let each_name = |f: &mut dyn FnMut(Names<'_>)| {
         f(names);
-        if let Some(p) = path {
-            for i in wrapper_depths(p.len(), outer) {
-                // SAFETY: the path is live for the layout of `div` and `i < len`.
+        let (src, range) = match (path, stack_path, outer, outer_stack) {
+            (Some(p), _, o, _) => (Some(p), wrapper_depths(p.len(), o)),
+            (None, Some(sp), _, Some(from)) if from < sp.len() => (Some(sp), from..sp.len()),
+            _ => (None, 0..0),
+        };
+        if let Some(p) = src {
+            for i in range {
+                // SAFETY: the path/stack is live for the layout of `div` and `i < len`.
                 if let Some(w) = unsafe { p.get(i) } {
                     f(Names {
                         id: Some(w.name),
@@ -233,6 +254,7 @@ unsafe fn before_div_with(
         s.push(Frame {
             inter,
             path,
+            stack_len,
             key,
             meta,
         })
@@ -347,6 +369,7 @@ fn call_plugins(
                 plugin.index,
                 syms,
                 &ancestors,
+                path,
                 around,
             )
         };
