@@ -234,6 +234,14 @@ fn remember_dm_channels(channels: &[Value]) {
     }
 }
 
+/// Whether `OnePingPerDM` is currently enabled.
+pub fn is_one_ping_per_dm_enabled() -> bool {
+    ONE_PING_SETTINGS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some()
+}
+
 /// Whether the message sound for `message_id` in `channel_id`, about to play right now, must be
 /// silent: `OnePingPerDM` lets only the first unread message of a DM ping.
 pub fn should_mute_message_ping(channel_id: u64, message_id: u64) -> bool {
