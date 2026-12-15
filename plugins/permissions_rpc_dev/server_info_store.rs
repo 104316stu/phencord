@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::plugins::api::actions::{self, StoreGuild, StoreView};
+use crate::plugins::api::actions::{self, StoreGuild, StoreView, ToastKind};
+use crate::plugins::api::menus::{self, MenuItemSpec, MenuKind};
 use crate::plugins::api::snowflake_timestamp_ms;
 
 use super::server_and_diagnostics::{ServerInfoSummary, LIVE_SERVER_INFO};
@@ -233,4 +234,89 @@ pub fn select_server_info_guild(guild_id: &str) {
     *SELECTED_SERVER_ID
         .write()
         .unwrap_or_else(PoisonError::into_inner) = Some(trimmed.to_owned());
+}
+
+/// Formats a concise toast summary for a `ServerInfoSummary`.
+pub(super) fn format_server_info_toast(summary: &ServerInfoSummary) -> String {
+    format!(
+        "{} — {} members, {} channels, {} roles, Boost Tier {}",
+        summary.name,
+        summary.member_count,
+        summary.channel_count,
+        summary.role_count,
+        summary.boost_tier
+    )
+}
+
+/// Registers the native Guild context-menu `"Server Info"` item for `serverInfo`.
+pub(super) fn register_server_info_menu() {
+    menus::register_contributor("serverInfo", &[MenuKind::Guild], |target| {
+        let Some(gid) = target.guild_id else {
+            return Vec::new();
+        };
+        vec![MenuItemSpec::new(
+            "phencord-server-info",
+            "Server Info",
+            Some("CircleInformation"),
+            move |_| {
+                let gid_str = gid.to_string();
+                let gid_cb = gid_str.clone();
+                select_server_info_guild(&gid_str);
+                let queued = actions::read(
+                    move |view| {
+                        let guild = view.guild(gid)?;
+                        let roles_len = view.roles(gid).len();
+                        let owner_name = (guild.owner_id != 0)
+                            .then(|| view.user(guild.owner_id))
+                            .flatten()
+                            .map(|u| u.global_name.unwrap_or(u.username));
+                        Some(summary_from_store_guild(&guild, roles_len, owner_name))
+                    },
+                    move |res| {
+                        if let Some((summary, extra)) = res.flatten() {
+                            let toast_msg = format_server_info_toast(&summary);
+                            LIVE_SERVER_INFO
+                                .write()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .insert(summary.id.clone(), summary);
+                            LIVE_SERVER_EXTRAS
+                                .write()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .insert(gid_cb.clone(), extra);
+                            crate::native_input::schedule_ui_refresh();
+                            actions::toast(&toast_msg, ToastKind::Plain);
+                            return;
+                        }
+                        let cached = LIVE_SERVER_INFO
+                            .read()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .get(&gid_cb)
+                            .cloned();
+                        match cached {
+                            Some(summary) => {
+                                crate::native_input::schedule_ui_refresh();
+                                actions::toast(&format_server_info_toast(&summary), ToastKind::Plain);
+                            }
+                            None => {
+                                actions::toast("Server info unavailable for this guild", ToastKind::Error);
+                            }
+                        }
+                    },
+                );
+                if !queued {
+                    let cached = LIVE_SERVER_INFO
+                        .read()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&gid_str)
+                        .cloned();
+                    if let Some(summary) = cached {
+                        crate::native_input::schedule_ui_refresh();
+                        actions::toast(&format_server_info_toast(&summary), ToastKind::Plain);
+                    } else {
+                        actions::toast("Server info unavailable for this guild", ToastKind::Error);
+                    }
+                }
+            },
+        )]
+    });
 }

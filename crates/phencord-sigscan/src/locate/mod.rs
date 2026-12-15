@@ -9,6 +9,7 @@ use crate::image::{Arch, BinaryFormat, BinaryImage, CodeRef};
 use crate::locate_actions::ActionSigs;
 use crate::locate_fakenitro::FakeNitroSigs;
 use crate::locate_gpui::GpuiSigs;
+use crate::locate_menus::MenuSigs;
 use crate::locate_plugins::PluginHookSigs;
 use crate::locate_settings::SettingsSigs;
 use crate::{arch_arm64, arch_x64};
@@ -17,7 +18,7 @@ pub use batch::locate_all;
 pub use core::{locate_access_gate, locate_gateway, locate_mana_theme};
 
 /// Increment whenever `ScanReport` fields change so stale disk caches auto-refresh.
-pub const SCAN_SCHEMA_VERSION: u32 = 31;
+pub const SCAN_SCHEMA_VERSION: u32 = 32;
 
 pub(super) const ACCESS_EXPERIMENTS: &[&str] = &[
     "2026-11-phoenix-app-access",
@@ -84,6 +85,8 @@ pub struct ScanReport {
     pub plugin_hooks: Result<PluginHookSigs, String>,
     #[serde(default = "default_missing_actions")]
     pub actions: Result<ActionSigs, String>,
+    #[serde(default = "default_missing_menus")]
+    pub menus: Result<MenuSigs, String>,
 }
 
 fn default_missing_plugin_hooks() -> Result<PluginHookSigs, String> {
@@ -92,6 +95,10 @@ fn default_missing_plugin_hooks() -> Result<PluginHookSigs, String> {
 
 fn default_missing_actions() -> Result<ActionSigs, String> {
     Err("actions not scanned".to_owned())
+}
+
+fn default_missing_menus() -> Result<MenuSigs, String> {
+    Err("menus not scanned".to_owned())
 }
 
 pub(crate) fn find_code_refs(img: &BinaryImage<'_>, targets: &HashSet<u64>) -> Vec<CodeRef> {

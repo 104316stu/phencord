@@ -69,7 +69,7 @@ pub(crate) use state::set_updater_notice;
 pub use symbols::{init, supports_floating_modal};
 #[cfg(test)]
 pub(crate) use page_plugins::{plugin_matches_search, required_cards};
-pub(crate) use ui_kit::{build_ui, push_child, ui_color, UI_ICON_ID_PREFIX};
+pub(crate) use ui_kit::{build_ui, icon_id, push_child, ui_color, UI_ICON_ID_PREFIX};
 
 use builder::Builder;
 use cache::cached_config;

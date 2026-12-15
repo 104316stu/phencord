@@ -238,6 +238,7 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
             ..PluginHookSigs::default()
         }),
         actions: Ok(sample_action_sigs_full()),
+        menus: Ok(super::tests_availability_menus::sample_menu_sigs_full()),
     }
 }
 

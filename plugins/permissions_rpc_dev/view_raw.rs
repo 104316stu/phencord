@@ -245,11 +245,11 @@ pub fn cached_raw_message(message_id: &str) -> Option<String> {
     ))
 }
 
-/// Formats the cached raw JSON for `message_id` using the live `sortKeys` and `stripSensitiveData`
-/// settings from `ctx`.
-pub(super) fn cached_raw_message_for_ctx(
+/// Formats the cached raw JSON for `message_id` using explicit sort/strip flags.
+pub(super) fn cached_raw_message_with_options(
     message_id: &str,
-    ctx: &PluginContext<'_>,
+    sort_keys: bool,
+    strip_sensitive: bool,
 ) -> Option<String> {
     let compact = RAW_MESSAGE_CACHE
         .read()
@@ -259,11 +259,20 @@ pub(super) fn cached_raw_message_for_ctx(
         .find(|e| e.id == message_id)
         .map(|e| e.compact_json.clone())?;
     let parsed: Value = serde_json::from_str(&compact).ok()?;
-    Some(format_raw_json(
-        &parsed,
+    Some(format_raw_json(&parsed, sort_keys, strip_sensitive))
+}
+
+/// Formats the cached raw JSON for `message_id` using the live `sortKeys` and `stripSensitiveData`
+/// settings from `ctx`.
+pub(super) fn cached_raw_message_for_ctx(
+    message_id: &str,
+    ctx: &PluginContext<'_>,
+) -> Option<String> {
+    cached_raw_message_with_options(
+        message_id,
         ctx.bool("sortKeys"),
         ctx.bool("stripSensitiveData"),
-    ))
+    )
 }
 
 /// Formats `n` into a stack buffer with zero heap allocations for the `on_ui` hot path.
@@ -337,7 +346,16 @@ impl NativePlugin for ViewRawPlugin {
         &VIEW_RAW_SPEC
     }
 
+    fn on_enable(&self, ctx: &PluginContext<'_>) {
+        super::view_raw_menu::sync_view_raw_menus(ctx);
+    }
+
+    fn on_settings_changed(&self, ctx: &PluginContext<'_>) {
+        super::view_raw_menu::sync_view_raw_menus(ctx);
+    }
+
     fn on_disable(&self, ctx: &PluginContext<'_>) {
+        crate::plugins::api::menus::unregister_plugin("viewRaw");
         RAW_MESSAGE_CACHE
             .write()
             .unwrap_or_else(PoisonError::into_inner)

@@ -1,10 +1,8 @@
 //! Role display, owner crown, and context menu plugins.
 
-use crate::plugins::api::{
-    HookCaps, NativePlugin, PluginContext, PluginSpec, SelectChoice, SettingDef, SettingKind,
-};
+use crate::plugins::api::{HookCaps, NativePlugin, PluginContext, PluginSpec};
 
-use super::helpers::{format_role_color_hex, sanitize_css_ident, validate_snowflake};
+use super::helpers::{format_role_color_hex, validate_snowflake};
 
 // ============================================================================
 // 1. AlwaysExpandRoles
@@ -53,45 +51,19 @@ impl NativePlugin for AlwaysExpandRolesPlugin {
 // 3. BetterRoleContext
 // ============================================================================
 
-const ROLE_ICON_FORMAT_OPTIONS: &[SelectChoice] = &[
-    SelectChoice {
-        label: "png",
-        value: "png",
-    },
-    SelectChoice {
-        label: "webp",
-        value: "webp",
-    },
-    SelectChoice {
-        label: "jpg",
-        value: "jpg",
-    },
-];
-
-const BETTER_ROLE_CONTEXT_SETTINGS: &[SettingDef] = &[SettingDef {
-    key: "roleIconFileFormat",
-    label: "Role Icon File Format",
-    description: "File format to use when viewing role icons",
-    kind: SettingKind::Select {
-        default: "png",
-        options: ROLE_ICON_FORMAT_OPTIONS,
-    },
-    requires_restart: false,
-}];
-
 const BETTER_ROLE_CONTEXT_SPEC: PluginSpec = PluginSpec {
     id: "betterRoleContext",
     name: "BetterRoleContext",
-    description: "Adds options to copy role color / edit role / view role icon when right clicking roles in the user profile or in the member list",
+    description: "Adds options to copy role ID, copy role color, and view role permissions when right-clicking roles",
     authors: &["aerosstube"],
     tags: &["Roles", "Appearance"],
     required: false,
     hidden: false,
-    requires_restart: true,
+    requires_restart: false,
     default_enabled: false,
     dependencies: &["_api/userSettings"],
-    capabilities: HookCaps::DYNAMIC_THEME,
-    settings: BETTER_ROLE_CONTEXT_SETTINGS,
+    capabilities: HookCaps::NONE,
+    settings: &[],
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,7 +73,7 @@ pub struct RoleContextActions {
     pub can_edit_role: bool,
 }
 
-/// Builds a Discord CDN role icon URL respecting `roleIconFileFormat` (`png`, `webp`, `jpg`).
+/// Builds a Discord CDN role icon URL in the requested format (`png`, `webp`, `jpg`).
 pub fn build_role_icon_url(role_id: &str, icon_hash: &str, format: &str) -> Option<String> {
     let rid = validate_snowflake(role_id)?;
     let hash = icon_hash.trim();
@@ -124,12 +96,11 @@ pub fn build_role_context_actions(
     color: u32,
     icon_hash: Option<&str>,
     can_manage_roles: bool,
-    ctx: &PluginContext<'_>,
+    icon_format: &str,
 ) -> RoleContextActions {
-    let fmt = ctx.str("roleIconFileFormat");
     RoleContextActions {
         copy_role_color: format_role_color_hex(color),
-        view_role_icon_url: icon_hash.and_then(|h| build_role_icon_url(role_id, h, fmt)),
+        view_role_icon_url: icon_hash.and_then(|h| build_role_icon_url(role_id, h, icon_format)),
         can_edit_role: can_manage_roles && validate_snowflake(role_id).is_some(),
     }
 }
@@ -141,14 +112,12 @@ impl NativePlugin for BetterRoleContextPlugin {
         &BETTER_ROLE_CONTEXT_SPEC
     }
 
-    fn dynamic_css(&self, ctx: &PluginContext<'_>) -> Option<String> {
-        let fmt = sanitize_css_ident(ctx.str("roleIconFileFormat"));
-        let fmt = if fmt.is_empty() { "png" } else { fmt.as_str() };
-        Some(format!(
-            "/* Phencord: BetterRoleContext (format={fmt}) */\n\
-             :root {{ --phencord-role-icon-format: \"{fmt}\"; }}\n\
-             [class*=\"role_\"][class*=\"pill\"] {{ cursor: context-menu; }}\n"
-        ))
+    fn on_enable(&self, _ctx: &PluginContext<'_>) {
+        super::context_menus::register_better_role_context_menu();
+    }
+
+    fn on_disable(&self, _ctx: &PluginContext<'_>) {
+        crate::plugins::api::menus::unregister_plugin("betterRoleContext");
     }
 }
 
@@ -221,7 +190,7 @@ const FULL_SEARCH_CONTEXT_SPEC: PluginSpec = PluginSpec {
     tags: &["Utility"],
     required: false,
     hidden: false,
-    requires_restart: true,
+    requires_restart: false,
     default_enabled: false,
     dependencies: &[],
     capabilities: HookCaps::DYNAMIC_THEME,
@@ -256,6 +225,15 @@ pub(super) struct FullSearchContextPlugin;
 impl NativePlugin for FullSearchContextPlugin {
     fn spec(&self) -> &'static PluginSpec {
         &FULL_SEARCH_CONTEXT_SPEC
+    }
+
+    fn on_enable(&self, _ctx: &PluginContext<'_>) {
+        super::context_menus::register_full_search_context_menu();
+    }
+
+    fn on_disable(&self, ctx: &PluginContext<'_>) {
+        crate::plugins::api::menus::unregister_plugin("fullSearchContext");
+        ctx.clear_css();
     }
 
     fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {

@@ -208,13 +208,6 @@ pub(super) fn current_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Sanitizes an arbitrary string before interpolating into CSS custom property values.
-pub(super) fn sanitize_css_ident(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-        .collect()
-}
-
 pub(super) fn sanitize_rpc_text(raw: &str, max_chars: usize) -> String {
     raw.trim().chars().take(max_chars).collect()
 }

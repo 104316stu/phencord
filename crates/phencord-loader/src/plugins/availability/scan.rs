@@ -67,6 +67,10 @@ pub struct ScanAvailability {
     pub actions_composer_insert: bool,
     pub actions_composer_mention: bool,
     pub actions_composer_text: bool,
+    pub menus_pipeline1: bool,
+    pub menus_pipeline2: bool,
+    pub search_serializer: bool,
+    pub motion_fade: bool,
 }
 
 impl ScanAvailability {
@@ -180,6 +184,12 @@ impl ScanAvailability {
             out.actions_composer_mention = crate::actions::has_composer_mention_sigs(act);
             out.actions_composer_text = crate::actions::has_composer_text_sigs(act);
         }
+        if let Ok(menus) = &report.menus {
+            out.menus_pipeline1 = menus.has_pipeline1();
+            out.menus_pipeline2 = menus.has_pipeline2();
+            out.search_serializer = menus.has_search_serializer();
+            out.motion_fade = menus.has_motion_fade();
+        }
         out
     }
 
@@ -220,7 +230,8 @@ impl ScanAvailability {
             actions_view_raw: true, actions_keep_current_channel: true,
             actions_toast: true, actions_rest: true, actions_store: true, actions_set_status: true,
             actions_composer_insert: true, actions_composer_mention: true,
-            actions_composer_text: true,
+            actions_composer_text: true, menus_pipeline1: true, menus_pipeline2: true,
+            search_serializer: true, motion_fade: true,
         }
     }
 

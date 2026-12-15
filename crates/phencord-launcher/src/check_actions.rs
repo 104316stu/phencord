@@ -1,8 +1,8 @@
-//! Human-readable `phencord check` formatter for `ActionSigs` (core RVAs + derived layouts).
+//! Human-readable `phencord check` formatters for `ActionSigs` and `MenuSigs`.
 
 use std::fmt::Write as _;
 
-use phencord_sigscan::{ActionSigs, ComposerHookSigs};
+use phencord_sigscan::{ActionSigs, ComposerHookSigs, MenuSigs, ScanReport};
 
 /// Formats the `actions` section of `phencord check`, showing core (`n/25`) and total (`m/75`)
 /// counts plus an explicit `[OK]` or `[FAIL]` line for every field.
@@ -41,8 +41,48 @@ pub(crate) fn format_actions_report(actions: &Result<ActionSigs, String>) -> Str
     out
 }
 
-pub(crate) fn print_actions_report(actions: &Result<ActionSigs, String>) {
-    print!("{}", format_actions_report(actions));
+/// Formats the `menus` section of `phencord check`, showing total resolved count plus an explicit
+/// `[OK]` or `[FAIL]` line for every context-menu, search, and floating-motion field.
+pub(crate) fn format_menus_report(menus: &Result<MenuSigs, String>) -> String {
+    let mut out = String::new();
+    match menus {
+        Ok(m) => {
+            let total_ok = m.resolved_count();
+            let total = MenuSigs::TOTAL_FIELDS;
+            let status = if total_ok == total {
+                "[OK]  "
+            } else {
+                "[FAIL]"
+            };
+            let _ = writeln!(
+                out,
+                "{status} menus        -> ({total_ok}/{total} total, p1={}, p2={}, search={}, motion={})",
+                m.has_pipeline1(),
+                m.has_pipeline2(),
+                m.has_search_serializer(),
+                m.has_motion_fade(),
+            );
+            for (name, val) in m.all_fields() {
+                match val {
+                    Some(v) => {
+                        let _ = writeln!(out, "       [OK]   {name:<34} = {v:#x}");
+                    }
+                    None => {
+                        let _ = writeln!(out, "       [FAIL] {name:<34} = NONE");
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[FAIL] menus        -> {e}");
+        }
+    }
+    out
+}
+
+pub(crate) fn print_extended_reports(report: &ScanReport) {
+    print!("{}", format_actions_report(&report.actions));
+    print!("{}", format_menus_report(&report.menus));
 }
 
 pub(crate) fn format_composer_hooks_report(c: &ComposerHookSigs) -> String {
@@ -110,5 +150,29 @@ mod tests {
     fn formats_err_as_single_fail_line() {
         let text = format_actions_report(&Err("no action anchors resolved".to_owned()));
         assert_eq!(text, "[FAIL] actions      -> no action anchors resolved\n");
+    }
+
+    #[test]
+    fn formats_every_menu_field_with_ok_or_fail_and_counts() {
+        let sigs = MenuSigs {
+            convert_app_menu_rva: Some(0x70c_138f),
+            hosted_menu_render_rva: Some(0x8a3_f4b0),
+            alloc_rva: Some(0x100),
+            dealloc_rva: Some(0x200),
+            search_query_serialize_rva: Some(0xc6a_d38f),
+            motion_enter_rva: Some(0x97c_8610),
+            ..MenuSigs::default()
+        };
+        let text = format_menus_report(&Ok(sigs));
+        assert!(text.starts_with(
+            "[FAIL] menus        -> (6/20 total, p1=true, p2=true, search=true, motion=false)\n"
+        ));
+        assert!(text.contains("[OK]   convert_app_menu_rva               = 0x70c138f\n"));
+        assert!(text.contains("[FAIL] motion_exit_rva                    = NONE\n"));
+        assert_eq!(text.lines().count(), 1 + MenuSigs::TOTAL_FIELDS);
+        assert_eq!(
+            format_menus_report(&Err("missing".to_owned())),
+            "[FAIL] menus        -> missing\n"
+        );
     }
 }

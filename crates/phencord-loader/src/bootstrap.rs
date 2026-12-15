@@ -15,8 +15,8 @@ use phencord_sigscan::{locate_all, BinaryImage, ScanReport, SCAN_SCHEMA_VERSION}
 use phencord_themes::ThemeEngine;
 
 use crate::{
-    actions, boot_gate, fakenitro, gpui, native_input, plugin_bus, plugins, self_update, settings,
-    theme_hook, watcher,
+    actions, boot_gate, fakenitro, gpui, menus, native_input, plugin_bus, plugins, self_update,
+    settings, theme_hook, watcher,
 };
 
 static BOOTSTRAPPED: AtomicBool = AtomicBool::new(false);
@@ -409,6 +409,10 @@ pub(crate) fn bootstrap_entry() {
     if let Ok(act_sigs) = &report.actions {
         // SAFETY: `base_live` and `act_sigs` were verified against the live Discord Phoenix process image.
         unsafe { actions::init(base_live, act_sigs) };
+    }
+    if let Ok(menu_sigs) = &report.menus {
+        // SAFETY: `base_live` and `menu_sigs` were verified against the live Discord Phoenix image.
+        unsafe { menus::init(base_live, menu_sigs) };
     }
 
     // SAFETY: `base_live` and `fn_sigs` were verified against the live Discord Phoenix image.

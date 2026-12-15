@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::image::BinaryImage;
-use crate::{locate_actions, locate_fakenitro, locate_gpui, locate_plugins, locate_settings};
+use crate::{
+    locate_actions, locate_fakenitro, locate_gpui, locate_menus, locate_plugins, locate_settings,
+};
 
 use super::core::build_mana_theme_sigs;
 use super::{
@@ -276,6 +278,9 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     let action_anchors = locate_actions::ActionAnchors::collect(img);
     action_anchors.extend_targets(&mut all_targets);
 
+    let menu_anchors = locate_menus::MenuAnchors::collect(img);
+    menu_anchors.extend_targets(&mut all_targets);
+
     let refs = find_code_refs(img, &all_targets);
 
     let mut gate_funcs = BTreeSet::new();
@@ -449,6 +454,12 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         fn_sigs_ok.and_then(|f| f.parse_json_value_rva),
         fn_sigs_ok.and_then(|f| f.trigger_typing_rva),
     );
+    let menus = menu_anchors.locate(
+        img,
+        &refs,
+        ui_tap_sigs.map(|t| t.alloc_rva),
+        ui_tap_sigs.map(|t| t.dealloc_rva),
+    );
 
     ScanReport {
         schema_version: SCAN_SCHEMA_VERSION,
@@ -469,5 +480,6 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
             hooks
         }),
         actions,
+        menus,
     }
 }

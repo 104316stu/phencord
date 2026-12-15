@@ -4,6 +4,7 @@
 //! once against the running Discord binary's [`ScanReport`] and OS/architecture facts, then
 //! caches the results so Settings UI cards do zero per-frame recomputation.
 
+mod menus;
 mod plugin_rules;
 mod rules;
 mod scan;

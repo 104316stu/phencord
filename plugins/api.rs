@@ -11,6 +11,8 @@ pub mod actions;
 mod context;
 #[path = "api/helpers.rs"]
 mod helpers;
+#[path = "api/menus.rs"]
+pub mod menus;
 #[path = "api/types.rs"]
 mod types;
 #[path = "api/ui.rs"]

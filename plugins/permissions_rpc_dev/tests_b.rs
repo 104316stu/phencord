@@ -99,12 +99,12 @@ fn roles_presence_spotify_and_dev_helpers_work_end_to_end() {
     assert_eq!(restored, "online");
     assert_eq!(saved_after, None);
 
-    // BetterRoleContext
+    // BetterRoleContext (no unwired settings or dead CSS)
     let brc = find_plugin(&list, "betterRoleContext");
-    cfg.set_plugin_setting("betterRoleContext", "roleIconFileFormat", json!("webp"));
-    let brc_ctx = PluginContext::new(brc.spec(), &cfg);
+    assert!(brc.spec().settings.is_empty());
+    assert!(brc.dynamic_css(&PluginContext::new(brc.spec(), &cfg)).is_none());
     let actions =
-        build_role_context_actions("123456789012345678", 0xE74C3C, Some("abc_123"), true, &brc_ctx);
+        build_role_context_actions("123456789012345678", 0xE74C3C, Some("abc_123"), true, "webp");
     assert_eq!(actions.copy_role_color.as_deref(), Some("#e74c3c"));
     assert_eq!(
         actions.view_role_icon_url.as_deref(),
