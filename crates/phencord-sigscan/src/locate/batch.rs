@@ -199,6 +199,18 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         pl_presence_ops_slots =
             locate_plugins::find_location_slots_by_suffix(img, b"ops/presence.rs");
     }
+    let mut gpui_div_rs_slots =
+        locate_plugins::find_location_slots_by_suffix(img, b"elements\\div.rs");
+    if gpui_div_rs_slots.is_empty() {
+        gpui_div_rs_slots =
+            locate_plugins::find_location_slots_by_suffix(img, b"elements/div.rs");
+    }
+    let mut gpui_invalidation_rs_slots =
+        locate_plugins::find_location_slots_by_suffix(img, b"window\\discord_invalidation.rs");
+    if gpui_invalidation_rs_slots.is_empty() {
+        gpui_invalidation_rs_slots =
+            locate_plugins::find_location_slots_by_suffix(img, b"window/discord_invalidation.rs");
+    }
     let pl_select_panic_vas: HashSet<u64> = img
         .find_bytes_in_rodata(b"all branches are disabled and there is no else branch")
         .into_iter()
@@ -250,6 +262,8 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     all_targets.extend(&pl_voice_joins_slots);
     all_targets.extend(locate_plugins::taskbar_badge_anchor_vas(img));
     all_targets.extend(&pl_presence_ops_slots);
+    all_targets.extend(&gpui_div_rs_slots);
+    all_targets.extend(&gpui_invalidation_rs_slots);
     all_targets.extend(&pl_select_panic_vas);
     pl_client_anchors.extend_targets(&mut all_targets);
 
@@ -369,6 +383,8 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         &tooltip_hover_vas,
         &banner_art_vas,
         &add_game_select_vas,
+        &gpui_div_rs_slots,
+        &gpui_invalidation_rs_slots,
         &refs,
     );
 

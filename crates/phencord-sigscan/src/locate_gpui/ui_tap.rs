@@ -1,12 +1,14 @@
 //! Locators behind the live UI tap: the functions every `Div` and every text element is laid out
 //! through, and the `Interactivity` fields that identify an element.
 
+mod listeners;
+
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::func_decode::{self, Step, StepOp};
-use crate::image::{Arch, BinaryImage};
+use crate::image::{Arch, BinaryImage, CodeRef};
 use crate::locate_settings::resolve_real_call;
 
 /// `Div` inside `Drawable<Div>` (`0x88`) plus `Div::children` (`0x40`).
@@ -36,18 +38,44 @@ pub struct UiTapSigs {
     pub style_off: usize,
     /// `Interactivity` automation id, `Option<SharedString>` (the accessibility label follows it).
     pub automation_id_off: Option<usize>,
+    /// `Interactivity::mouse_down_listeners` (`Vec<Box<dyn Fn(...)>>`).
+    #[serde(default)]
+    pub mouse_down_vec_off: Option<usize>,
+    /// `Interactivity::mouse_up_listeners` (`Vec<Box<dyn Fn(...)>>`).
+    #[serde(default)]
+    pub mouse_up_vec_off: Option<usize>,
+    /// `Interactivity::click_listeners` (`Vec<Rc<dyn Fn(...)>>`).
+    #[serde(default)]
+    pub click_vec_off: Option<usize>,
+    /// `Interactivity::aux_click_listeners` (`Vec<Rc<dyn Fn(...)>>`).
+    #[serde(default)]
+    pub aux_click_vec_off: Option<usize>,
+    /// `App::propagate_event` byte flag (`0` stops mouse event propagation).
+    #[serde(default)]
+    pub app_propagate_off: Option<usize>,
+    /// `Hitbox::is_hovered(&self, window: &Window) -> bool`.
+    #[serde(default)]
+    pub hitbox_is_hovered_rva: Option<u64>,
+    /// `Window::element_id_stack` (`SmallVec<[ElementId; 32]>`).
+    #[serde(default)]
+    pub window_id_stack_off: Option<usize>,
 }
 
-pub(super) struct UiTapAnchors {
+pub(super) struct UiTapAnchors<'a> {
     pub(super) div_new_va: u64,
     pub(super) div_into_any_va: u64,
     pub(super) stateful_into_any_va: Option<u64>,
     pub(super) div_child_str_va: Option<u64>,
     pub(super) div_id_va: Option<u64>,
     pub(super) div_style_mut_va: Option<u64>,
+    pub(super) known_mouse_down_vec_off: Option<usize>,
+    pub(super) hitbox_is_hovered_rva: Option<u64>,
+    pub(super) div_rs_slots: &'a HashSet<u64>,
+    pub(super) invalidation_rs_slots: &'a HashSet<u64>,
+    pub(super) refs: &'a [CodeRef],
 }
 
-pub(super) fn locate_ui_tap(img: &BinaryImage<'_>, at: &UiTapAnchors) -> Option<UiTapSigs> {
+pub(super) fn locate_ui_tap(img: &BinaryImage<'_>, at: &UiTapAnchors<'_>) -> Option<UiTapSigs> {
     let div_layout_va = div_layout_from(img, at.div_into_any_va)?;
     // `Stateful<Div>` shares the function, a different answer means one of the two is wrong.
     if let Some(stateful) = at.stateful_into_any_va {
@@ -69,6 +97,21 @@ pub(super) fn locate_ui_tap(img: &BinaryImage<'_>, at: &UiTapAnchors) -> Option<
         .and_then(|va| text_model_from(img, va))
         .filter(|&va| alloc_call(img, &func_decode::decode_func_at(img, va)) == Some(alloc_va));
     let automation_id_off = interactivity_fields(img, &default_steps);
+    let listener_offs = listeners::locate_listener_offsets(
+        img,
+        at.div_rs_slots,
+        at.refs,
+        style,
+        element_id,
+        at.known_mouse_down_vec_off,
+    );
+    let app_propagate_off =
+        listeners::locate_app_propagate_off(img, at.invalidation_rs_slots, at.refs);
+    let window_id_stack_off = listeners::locate_window_id_stack_off(
+        img,
+        &request_layouts(img, at.div_into_any_va),
+        div_layout_va,
+    );
     Some(UiTapSigs {
         div_layout_rva: img.va_to_rva(div_layout_va),
         text_model_rva: text_model_va.map(|va| img.va_to_rva(va)),
@@ -77,6 +120,13 @@ pub(super) fn locate_ui_tap(img: &BinaryImage<'_>, at: &UiTapAnchors) -> Option<
         element_id_off: element_id,
         style_off: style,
         automation_id_off,
+        mouse_down_vec_off: listener_offs.map(|l| l.mouse_down),
+        mouse_up_vec_off: listener_offs.map(|l| l.mouse_up),
+        click_vec_off: listener_offs.map(|l| l.click),
+        aux_click_vec_off: listener_offs.map(|l| l.aux_click),
+        app_propagate_off,
+        hitbox_is_hovered_rva: at.hitbox_is_hovered_rva,
+        window_id_stack_off,
     })
 }
 
@@ -399,3 +449,5 @@ fn is_callee_saved(arch: Arch, reg: u8) -> bool {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_listeners;

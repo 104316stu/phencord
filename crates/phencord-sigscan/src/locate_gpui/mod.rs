@@ -226,6 +226,8 @@ pub fn locate_gpui_from_refs(
     tooltip_hover_vas: &HashSet<u64>,
     banner_art_vas: &HashSet<u64>,
     add_game_select_vas: &HashSet<u64>,
+    div_rs_slots: &HashSet<u64>,
+    invalidation_rs_slots: &HashSet<u64>,
     refs: &[CodeRef],
 ) -> Result<GpuiSigs, String> {
     // 1. Anchor on `"set-devmodeDeveloper Mode"`.
@@ -290,6 +292,11 @@ pub fn locate_gpui_from_refs(
             div_child_str_va: ar.div_child_str_va,
             div_id_va,
             div_style_mut_va: ar.div_style_mut_va,
+            known_mouse_down_vec_off: mouse_down_vec_off,
+            hitbox_is_hovered_rva,
+            div_rs_slots,
+            invalidation_rs_slots,
+            refs,
         },
     );
 
