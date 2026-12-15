@@ -16,6 +16,9 @@ mod types;
 #[path = "api/ui.rs"]
 mod ui;
 
+#[cfg(test)]
+#[allow(unused_imports)]
+pub use context::take_test_clipboard;
 #[allow(unused_imports)]
 pub use context::{save_plugin_store_async, NativePlugin, PluginContext};
 #[allow(unused_imports)]
@@ -36,4 +39,7 @@ pub use types::{
 #[allow(unused_imports)]
 pub use crate::ui_tap::{TextContext, UiNode, UiText};
 #[allow(unused_imports)]
-pub use ui::{Ui, UiAction, UiColor, UiTarget};
+pub use ui::{
+    DispatchPhase, MouseButton, Ui, UiAction, UiColor, UiMouseAction, UiTarget, MOD_ALT, MOD_CTRL,
+    MOD_PLATFORM, MOD_SHIFT,
+};

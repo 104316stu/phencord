@@ -6,9 +6,50 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use phencord_common::paths::file_sha256;
-use phencord_sigscan::{locate_all, BinaryImage};
+use phencord_sigscan::{locate_all, BinaryImage, UiTapSigs};
 
 use crate::{check_actions, platform};
+
+fn hex_opt(v: Option<u64>) -> Option<String> {
+    v.map(|r| format!("{r:#x}"))
+}
+
+fn hex_off(v: Option<usize>) -> Option<String> {
+    v.map(|o| format!("{o:#x}"))
+}
+
+fn print_ui_tap(ui_tap: Option<UiTapSigs>) {
+    match ui_tap {
+        Some(t) => {
+            let listeners_ok = t.mouse_down_vec_off.is_some()
+                && t.mouse_up_vec_off.is_some()
+                && t.click_vec_off.is_some()
+                && t.aux_click_vec_off.is_some()
+                && t.app_propagate_off.is_some()
+                && t.hitbox_is_hovered_rva.is_some()
+                && t.window_id_stack_off.is_some();
+            let tag = if listeners_ok { "[OK]  " } else { "[WARN]" };
+            println!(
+                "{tag} ui_tap       -> div_layout={:#x}, text_model={:?}, alloc={:#x}, dealloc={:#x}, el_id={:#x}, style={:#x}, auto_id={:?}, md={:?}, mu={:?}, click={:?}, aux={:?}, prop={:?}, hovered={:?}, id_stack={:?}",
+                t.div_layout_rva,
+                hex_opt(t.text_model_rva),
+                t.alloc_rva,
+                t.dealloc_rva,
+                t.element_id_off,
+                t.style_off,
+                hex_off(t.automation_id_off),
+                hex_off(t.mouse_down_vec_off),
+                hex_off(t.mouse_up_vec_off),
+                hex_off(t.click_vec_off),
+                hex_off(t.aux_click_vec_off),
+                hex_off(t.app_propagate_off),
+                hex_opt(t.hitbox_is_hovered_rva),
+                hex_off(t.window_id_stack_off),
+            );
+        }
+        None => println!("[FAIL] ui_tap       -> NONE"),
+    }
+}
 
 pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> {
     let app_path = platform::find_phoenix_app(app_arg)?;
@@ -193,6 +234,7 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
             } else {
                 println!("       style        -> NONE");
             }
+            print_ui_tap(g.ui_tap);
         }
         Err(e) => println!("[FAIL] gpui         -> {e}"),
     }

@@ -33,6 +33,9 @@ pub enum UiTarget {
     /// can be learned. Nested, it goes further up: `ParentOf(&ParentOf(&x))` is the element
     /// around that container (four levels at most).
     ParentOf(&'static UiTarget),
+    /// Every `Div` inside an element or component picked by the inner target, including anonymous
+    /// `Div`s that carry no element id of their own.
+    Within(&'static UiTarget),
 }
 
 /// Text colour from Discord's live theme, or a fixed `0xRRGGBB`.
@@ -47,12 +50,91 @@ pub enum UiColor {
     Rgb(u32),
 }
 
-/// What a click on an inserted button reports to `on_ui_action`: a plugin defined key and a
-/// number, for example the id of the message the button belongs to.
+/// Modifier key bitmask reported in [`UiAction::modifiers`] and matched by [`UiMouseAction`].
+pub const MOD_CTRL: u8 = 1;
+pub const MOD_SHIFT: u8 = 2;
+pub const MOD_ALT: u8 = 4;
+pub const MOD_PLATFORM: u8 = 8;
+
+/// What a click or mouse listener reports to `on_ui_action`: a plugin-defined key, an argument
+/// (such as a message or role id), click count, and active modifier keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct UiAction {
     pub key: u32,
     pub arg: u64,
+    /// Click count (`1` for a single or keyboard click, `2` for a double-click).
+    pub clicks: u8,
+    /// Modifier bitmask (`MOD_CTRL | MOD_SHIFT | MOD_ALT | MOD_PLATFORM`).
+    pub modifiers: u8,
+}
+
+#[allow(dead_code)]
+impl UiAction {
+    pub const fn new(key: u32, arg: u64) -> Self {
+        Self {
+            key,
+            arg,
+            clicks: 0,
+            modifiers: 0,
+        }
+    }
+}
+
+/// Mouse button codes matching GPUI's `MouseButton` discriminant.
+#[allow(dead_code)]
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MouseButton {
+    Back = 0,
+    Forward = 1,
+    Left = 2,
+    Right = 3,
+    Middle = 4,
+}
+
+/// GPUI event dispatch phase.
+#[allow(dead_code)]
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DispatchPhase {
+    Bubble = 0,
+    Capture = 1,
+}
+
+/// Configuration for a raw mouse-down or mouse-up listener attached to an existing element.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct UiMouseAction {
+    pub button: MouseButton,
+    pub phase: DispatchPhase,
+    /// Optional exact modifier bitmask filter (`None` matches any modifier state).
+    pub modifiers: Option<u8>,
+    /// When `true`, clears GPUI's propagation flag so subsequent listeners do not run.
+    pub stop_propagation: bool,
+    pub action: UiAction,
+}
+
+#[allow(dead_code)]
+impl UiMouseAction {
+    pub const fn new(button: MouseButton, phase: DispatchPhase, action: UiAction) -> Self {
+        Self {
+            button,
+            phase,
+            modifiers: None,
+            stop_propagation: false,
+            action,
+        }
+    }
+
+    pub const fn with_modifiers(mut self, modifiers: u8) -> Self {
+        self.modifiers = Some(modifiers);
+        self
+    }
+
+    pub const fn stop_propagation(mut self) -> Self {
+        self.stop_propagation = true;
+        self
+    }
 }
 
 /// Native elements a plugin inserts, built with Discord's own components.
@@ -65,6 +147,12 @@ pub enum Ui {
         color: Option<UiColor>,
         size: Option<f32>,
         weight: Option<f32>,
+    },
+    /// Non-interactive Mana icon glyph (`Folder`, `Copy`, ...); clicks fall through to parents.
+    Icon {
+        icon: &'static str,
+        size: f32,
+        color: Option<UiColor>,
     },
     /// Discord's icon button with a hover tooltip. `icon` is a Mana icon name such as `Language`,
     /// `Copy` or `Bell`; an unknown name shows `fallback` text instead.
@@ -94,10 +182,20 @@ impl Ui {
         }
     }
 
-    /// Sets the colour of a [`Ui::Text`], other kinds stay unchanged.
+    /// A non-interactive Mana icon glyph sized in logical pixels.
+    pub fn icon(icon: &'static str, size: f32) -> Self {
+        Self::Icon {
+            icon,
+            size,
+            color: None,
+        }
+    }
+
+    /// Sets the colour of a [`Ui::Text`] or [`Ui::Icon`], other kinds stay unchanged.
     pub fn color(mut self, value: UiColor) -> Self {
-        if let Self::Text { color, .. } = &mut self {
-            *color = Some(value);
+        match &mut self {
+            Self::Text { color, .. } | Self::Icon { color, .. } => *color = Some(value),
+            _ => {}
         }
         self
     }

@@ -267,6 +267,42 @@ pub(super) fn decode_arm64(start: u64, bytes: &[u8]) -> Vec<Step> {
             continue;
         }
 
+        // SIMD 128-bit STR unsigned offset (`str qt, [xn, #imm12*16]`): 0x3d80_0000
+        if (word & 0xffc0_0000) == 0x3d80_0000 {
+            let imm12 = ((word >> 10) & 0xfff) as i64;
+            let rn = ((word >> 5) & 0x1f) as u8;
+            out.push(Step {
+                va: pc,
+                len: 4,
+                op: StepOp::Store {
+                    reg: None,
+                    base: rn,
+                    offset: imm12 * 16,
+                    size: 16,
+                    imm: None,
+                },
+            });
+            continue;
+        }
+
+        // SIMD 128-bit STUR unscaled signed offset (`stur qt, [xn, #imm9]`): 0x3c80_0000
+        if (word & 0xffe0_0c00) == 0x3c80_0000 {
+            let imm9 = sign_extend(((word >> 12) & 0x1ff) as u64, 9);
+            let rn = ((word >> 5) & 0x1f) as u8;
+            out.push(Step {
+                va: pc,
+                len: 4,
+                op: StepOp::Store {
+                    reg: None,
+                    base: rn,
+                    offset: imm9,
+                    size: 16,
+                    imm: None,
+                },
+            });
+            continue;
+        }
+
         out.push(Step {
             va: pc,
             len: 4,

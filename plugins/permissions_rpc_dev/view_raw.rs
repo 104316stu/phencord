@@ -306,10 +306,7 @@ pub(super) fn hover_button(msg: u64, show_raw_message: bool) -> Option<Ui> {
     Some(Ui::icon_button(
         "AngleBrackets",
         "Copy Raw JSON",
-        UiAction {
-            key: COPY_RAW,
-            arg: msg,
-        },
+        UiAction::new(COPY_RAW, msg),
     ))
 }
 

@@ -154,10 +154,7 @@ pub(super) fn quick_mention_hover_button(msg_id: u64) -> Option<Ui> {
     Some(Ui::icon_button(
         "At",
         "Mention",
-        UiAction {
-            key: QUICK_MENTION_ACTION,
-            arg: msg_id,
-        },
+        UiAction::new(QUICK_MENTION_ACTION, msg_id),
     ))
 }
 

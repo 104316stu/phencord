@@ -1,16 +1,14 @@
 //! TypingIndicator and TypingTweaks plugins.
 
-use std::collections::HashMap;
-use std::sync::{LazyLock, PoisonError, RwLock};
-
 use serde_json::Value;
 
 use crate::plugins::api::{
     parse_hex_color, HookCaps, NativePlugin, PluginContext, PluginSpec, SelectChoice, SettingDef,
-    SettingKind,
+    SettingKind, Ui, UiColor, UiNode, UiTarget, UiText,
 };
 
-use super::helpers::{read_select_u8, unix_ms_now, MAX_CACHE_ENTRIES};
+use super::helpers::read_select_u8;
+use super::{typing_roles, typing_state};
 
 // ---------------------------------------------------------------------------
 // 17. TypingIndicator
@@ -83,7 +81,7 @@ pub static TYPING_INDICATOR_SPEC: PluginSpec = PluginSpec {
     requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps(HookCaps::DYNAMIC_THEME.0 | HookCaps::GATEWAY.0),
+    capabilities: HookCaps(HookCaps::UI.0 | HookCaps::DYNAMIC_THEME.0 | HookCaps::GATEWAY.0),
     settings: TYPING_INDICATOR_SETTINGS,
 };
 
@@ -151,26 +149,34 @@ pub fn filter_channel_typers(
         .collect()
 }
 
-type ActiveTypersMap = HashMap<String, Vec<(String, u64)>>;
-
-static ACTIVE_TYPERS: LazyLock<RwLock<ActiveTypersMap>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
+const INDICATOR_TARGETS: &[UiTarget] = &[
+    UiTarget::Id("el"),
+    UiTarget::Id("ch-wrap"),
+    UiTarget::Id("dm-wrap"),
+    UiTarget::Id("chat-typing-channel"),
+];
+const INDICATOR_TEXT_SCOPES: &[UiTarget] = &[
+    UiTarget::Id("channel-list-box"),
+    UiTarget::Id("typing-row"),
+];
 
 /// Returns live user IDs currently typing in `channel_id` (within Discord's 10s typing window).
 #[allow(dead_code)]
 pub fn active_typers_in_channel(channel_id: &str) -> Vec<String> {
-    let now = unix_ms_now();
-    ACTIVE_TYPERS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(channel_id)
-        .map(|list| {
-            list.iter()
-                .filter(|(_, ts)| now.saturating_sub(*ts) <= 10_000)
-                .map(|(u, _)| u.clone())
-                .collect()
-        })
-        .unwrap_or_default()
+    typing_state::active_typers_str(channel_id)
+}
+
+/// Builds the indicator element pushed onto a channel row with active typers.
+pub(super) fn typing_indicator_ui(mode: TypingIndicatorMode, typer_count: usize) -> Ui {
+    let label = if mode.show_dots() {
+        "•••".to_owned()
+    } else {
+        format!("•{typer_count}")
+    };
+    Ui::text(label)
+        .color(UiColor::Strong)
+        .size(12.0)
+        .weight(700.0)
 }
 
 pub(super) struct TypingIndicatorPlugin;
@@ -181,44 +187,87 @@ impl NativePlugin for TypingIndicatorPlugin {
     }
 
     fn on_disable(&self, ctx: &PluginContext<'_>) {
-        ACTIVE_TYPERS
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        typing_state::clear_indicator_state();
         ctx.clear_css();
         ctx.clear_semantic_tokens();
     }
 
-    fn on_gateway_event(&self, event: &str, data: &Value, _ctx: &PluginContext<'_>) {
-        if event != "TYPING_START" {
-            return;
-        }
-        let Some(ch) = data
-            .get("channel_id")
-            .and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))
-        else {
-            return;
-        };
-        let Some(uid) = data
-            .get("user_id")
-            .and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))
-        else {
-            return;
-        };
-        let now = unix_ms_now();
-        let mut map = ACTIVE_TYPERS
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        if !map.contains_key(&ch) && map.len() >= MAX_CACHE_ENTRIES {
-            if let Some(evict) = map.keys().next().cloned() {
-                map.remove(&evict);
+    fn on_gateway_event(&self, event: &str, data: &Value, ctx: &PluginContext<'_>) {
+        if let Some(channel_id) = typing_state::ingest_indicator_gateway(event, data) {
+            let notified = typing_state::tracked_channel_view(channel_id)
+                .is_some_and(crate::plugins::api::actions::notify_view);
+            if !notified {
+                ctx.refresh_ui();
             }
         }
-        let list = map.entry(ch).or_default();
-        list.retain(|(u, ts)| u != &uid && now.saturating_sub(*ts) <= 10_000);
-        if list.len() < 16 {
-            list.push((uid, now));
+    }
+
+    fn ui_targets(&self) -> &'static [UiTarget] {
+        INDICATOR_TARGETS
+    }
+
+    fn ui_text_scopes(&self) -> &'static [UiTarget] {
+        INDICATOR_TEXT_SCOPES
+    }
+
+    fn on_ui_text(&self, text: &mut UiText<'_>, ctx: &PluginContext<'_>) {
+        if let Some(cid) = text.ancestor_number("chat-typing-channel") {
+            typing_state::record_current_channel(cid);
         }
+        if let (Some(gid), Some(el_hash)) = (
+            text.ancestor_number("channel-list-box"),
+            text.ancestor_number("el"),
+        ) {
+            let had_mapping = typing_state::resolve_el_channel(gid, el_hash, None).is_some();
+            if let Some(cid) = typing_state::learn_channel_el(gid, text.text(), el_hash) {
+                if !had_mapping && !typing_state::visible_typers_for_channel(cid, ctx).is_empty() {
+                    ctx.refresh_ui();
+                }
+            }
+        }
+    }
+
+    fn on_ui(&self, node: &mut UiNode<'_>, ctx: &PluginContext<'_>) {
+        let Some(id_name) = node.id_name() else {
+            return;
+        };
+        if id_name == "chat-typing-channel" {
+            if let Some(cid) = node.id_number() {
+                typing_state::record_current_channel(cid);
+            }
+            return;
+        }
+        let channel_id = match id_name {
+            "dm-wrap" | "ch-wrap" => node.id_number(),
+            "el" => {
+                let Some(gid) = node.ancestor_number("channel-list-box") else {
+                    return;
+                };
+                let Some(el_hash) = node.id_number() else {
+                    return;
+                };
+                let resolved = typing_state::resolve_el_channel(gid, el_hash, node.label());
+                if let Some(cid) = resolved {
+                    if node.automation_id() == Some("sidebar-channel") {
+                        typing_state::record_current_channel(cid);
+                    }
+                }
+                resolved
+            }
+            _ => None,
+        };
+        let Some(cid) = channel_id else {
+            return;
+        };
+        if let Some(view_id) = node.view_id() {
+            typing_state::record_channel_view(cid, view_id);
+        }
+        let typers = typing_state::visible_typers_for_channel(cid, ctx);
+        if typers.is_empty() {
+            return;
+        }
+        let mode = typing_indicator_mode(ctx);
+        let _ = node.push(&typing_indicator_ui(mode, typers.len()));
     }
 
     fn dynamic_css(&self, ctx: &PluginContext<'_>) -> Option<String> {
@@ -271,10 +320,10 @@ pub static TYPING_TWEAKS_SPEC: PluginSpec = PluginSpec {
     tags: &["Appearance", "Customisation"],
     required: false,
     hidden: false,
-    requires_restart: true,
+    requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::DYNAMIC_THEME,
+    capabilities: HookCaps(HookCaps::UI.0 | HookCaps::GATEWAY.0 | HookCaps::DYNAMIC_THEME.0),
     settings: TYPING_TWEAKS_SETTINGS,
 };
 
@@ -335,11 +384,48 @@ pub fn format_typing_user_style(
     }
 }
 
+const TWEAKS_TEXT_SCOPES: &[UiTarget] = &[UiTarget::Id("typing-row")];
+
 pub(super) struct TypingTweaksPlugin;
 
 impl NativePlugin for TypingTweaksPlugin {
     fn spec(&self) -> &'static PluginSpec {
         &TYPING_TWEAKS_SPEC
+    }
+
+    fn on_disable(&self, ctx: &PluginContext<'_>) {
+        typing_roles::clear_tweaks_state();
+        ctx.clear_css();
+        ctx.clear_semantic_tokens();
+    }
+
+    fn on_gateway_event(&self, event: &str, data: &Value, _ctx: &PluginContext<'_>) {
+        typing_roles::ingest_tweaks_gateway(event, data);
+    }
+
+    fn ui_text_scopes(&self) -> &'static [UiTarget] {
+        TWEAKS_TEXT_SCOPES
+    }
+
+    fn on_ui_text(&self, text: &mut UiText<'_>, ctx: &PluginContext<'_>) {
+        if !ctx.bool("showRoleColors") {
+            return;
+        }
+        let Some(guild_id) = text.ancestor_number("chat-typing-guild") else {
+            return;
+        };
+        let run_count = text.runs();
+        for i in 0..run_count {
+            let Some(range) = text.run_range(i) else {
+                continue;
+            };
+            let Some(slice) = text.text().get(range) else {
+                continue;
+            };
+            if let Some(rgb) = typing_roles::role_color_for_typing_name(guild_id, slice) {
+                let _ = text.set_run_color(i, UiColor::Rgb(rgb));
+            }
+        }
     }
 
     fn dynamic_css(&self, ctx: &PluginContext<'_>) -> Option<String> {

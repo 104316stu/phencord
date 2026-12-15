@@ -242,6 +242,44 @@ pub fn rgba_u32_to_hsla(rgba: u32) -> Hsla {
     [h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0), a]
 }
 
+/// Converts GPUI `Hsla` (`[h, s, l, a]` in `0.0..=1.0`) to packed `0xRRGGBBAA`.
+/// Returns `None` if any component is non-finite.
+pub fn hsla_to_rgba_u32(hsla: Hsla) -> Option<u32> {
+    if !hsla.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let h = hsla[0].rem_euclid(1.0);
+    let s = hsla[1].clamp(0.0, 1.0);
+    let l = hsla[2].clamp(0.0, 1.0);
+    let a = hsla[3].clamp(0.0, 1.0);
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let h6 = h * 6.0;
+    let x = c * (1.0 - (h6 % 2.0 - 1.0).abs());
+    let (r1, g1, b1) = match (h6 as u32) % 6 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c * 0.5;
+    let to_u8 = |v: f32| ((v + m).clamp(0.0, 1.0) * 255.0).round() as u32;
+    let r = to_u8(r1);
+    let g = to_u8(g1);
+    let b = to_u8(b1);
+    let alpha = (a * 255.0).round() as u32;
+    Some((r << 24) | (g << 16) | (b << 8) | alpha)
+}
+
+/// Converts a visible GPUI `Hsla` (`alpha > 0.0`) to `0x00RRGGBB`.
+pub fn hsla_to_rgb_u32(hsla: Hsla) -> Option<u32> {
+    if !hsla[3].is_finite() || hsla[3] <= 0.0 {
+        return None;
+    }
+    Some(hsla_to_rgba_u32(hsla)? >> 8)
+}
+
 /// The theme's plain text colours (`PLAIN_TEXT_TOKENS`) as Discord last read them; empty until it
 /// first did.
 pub fn plain_text_colors() -> Vec<Hsla> {
@@ -373,5 +411,17 @@ mod tests {
         let onyx = rgba_u32_to_hsla(0x0707_09ff);
         assert!(onyx[2] < 0.05, "onyx l={}", onyx[2]);
         assert!(approx(onyx[3], 1.0, 1e-4));
+    }
+
+    #[test]
+    fn converts_gpui_hsla_back_to_rgb_and_rejects_transparent_or_nan() {
+        for rgb in [0x000000u32, 0xffffff, 0x2ecc71, 0x3498db, 0xe74c3c, 0x5865f2] {
+            let hsla = rgba_u32_to_hsla((rgb << 8) | 0xff);
+            assert_eq!(hsla_to_rgb_u32(hsla), Some(rgb), "rgb={rgb:#06x}");
+            assert_eq!(hsla_to_rgba_u32(hsla), Some((rgb << 8) | 0xff));
+        }
+        assert_eq!(hsla_to_rgb_u32([0.5, 0.5, 0.5, 0.0]), None);
+        assert_eq!(hsla_to_rgb_u32([f32::NAN, 0.5, 0.5, 1.0]), None);
+        assert_eq!(hsla_to_rgba_u32([0.5, f32::INFINITY, 0.5, 1.0]), None);
     }
 }

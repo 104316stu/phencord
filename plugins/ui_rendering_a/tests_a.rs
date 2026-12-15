@@ -100,7 +100,7 @@ fn hide_media_reads_the_store_and_keeps_the_newest_ids() {
 #[test]
 fn hide_media_offers_the_button_only_where_there_is_media() {
     assert_eq!(bar_button(7, false, false), None);
-    let action = UiAction { key: TOGGLE, arg: 7 };
+    let action = UiAction::new(TOGGLE, 7);
     assert_eq!(
         bar_button(7, false, true),
         Some(Ui::icon_button("EyeSlash", "Hide Media", action))

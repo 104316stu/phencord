@@ -140,9 +140,9 @@ fn gateway_plugins_turned_on_while_running_wait_for_the_next_ready() {
     assert!(!dispatch::waiting_for_ready());
 
     // Non-Native gateway plugins never activate and do not wait for READY.
-    cfg.plugins.insert("typingIndicator".to_owned(), true);
+    cfg.plugins.insert("callTimer".to_owned(), true);
     apply_config(&cfg);
-    assert!(!is_active("typingIndicator"));
+    assert!(!is_active("callTimer"));
     assert!(!dispatch::waiting_for_ready());
 
     cfg.plugins.insert("memberCount".to_owned(), true);
@@ -267,5 +267,28 @@ fn member_lists_are_parsed_only_while_member_count_is_on() {
     cfg.plugins.insert("memberCount".to_owned(), false);
     apply_config(&cfg);
     assert!(!crate::plugin_bus::is_observed_gateway_event("GUILD_MEMBER_LIST_UPDATE"));
+
+    // High-volume / single-plugin events stay gated on the plugin that consumes them.
+    let report = super::tests_availability::sample_scan_report_full();
+    set_runtime_scan(&report);
+    for (plugin_id, events) in [
+        ("typingIndicator", &["MESSAGE_CREATE", "RELATIONSHIP_UPDATE"][..]),
+        ("typingTweaks", &["GUILD_MEMBER_UPDATE"][..]),
+        ("plainFolderIcon", &["USER_SETTINGS_PROTO_UPDATE"][..]),
+    ] {
+        for &ev in events {
+            assert!(!crate::plugin_bus::is_observed_gateway_event(ev), "{ev} before {plugin_id}");
+        }
+        cfg.plugins.insert(plugin_id.to_owned(), true);
+        apply_config(&cfg);
+        for &ev in events {
+            assert!(crate::plugin_bus::is_observed_gateway_event(ev), "{ev} while {plugin_id} active");
+        }
+        cfg.plugins.insert(plugin_id.to_owned(), false);
+        apply_config(&cfg);
+        for &ev in events {
+            assert!(!crate::plugin_bus::is_observed_gateway_event(ev), "{ev} after {plugin_id} off");
+        }
+    }
     apply_config(&base_config_matching_boot_fakenitro());
 }

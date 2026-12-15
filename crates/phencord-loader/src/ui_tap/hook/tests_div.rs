@@ -25,6 +25,15 @@ static SYMS: TapSyms = TapSyms {
     style_off: 0,
     automation_id_off: Some(0x28),
     display_off: None,
+    background_off: None,
+    mouse_down_vec_off: None,
+    mouse_up_vec_off: None,
+    click_vec_off: None,
+    aux_click_vec_off: None,
+    app_propagate_off: None,
+    hitbox_is_hovered: None,
+    window_id_stack_off: None,
+    occlude_off: None,
 };
 
 fn make_div(name: Option<&str>, label: Option<&str>, children: usize) -> [u8; 0x100] {
@@ -166,4 +175,168 @@ fn before_div_distinguishes_unnamed_siblings_by_ordinal_for_learned_containers()
     assert!(!ord0, "ordinal 0 must not be learned for child 2");
     assert!(!ord1, "unnamed sibling at ordinal 1 must not inherit ordinal 2's learned hit");
     assert!(ord2, "unnamed container at ordinal 2 must be learned under its own ordinal");
+}
+
+#[test]
+fn window_id_stack_reads_inline_and_heap_smallvec_and_rejects_corrupt_len() {
+    use crate::ui_tap::raw::IdPath;
+
+    let name = "leyline::hosted::role_dot::RoleDot";
+    // Inline SmallVec<[ElementId; 32]> at offset 0x40 inside fake Window buffer.
+    let mut win = vec![0u8; 0x600];
+    let sv = win.as_mut_ptr().wrapping_add(0x40);
+    // SAFETY: `win` is 0x600 bytes; writing 2 ElementIds (0x50 bytes) + cap=2 at +0x500 stays inside.
+    unsafe {
+        let e0 = sv.cast::<u64>();
+        e0.write_unaligned(5); // ElementId::NamedInteger("el", 42)
+        e0.add(1).write_unaligned(42);
+        e0.add(2).write_unaligned(0x18);
+        e0.add(3).write_unaligned("el".as_ptr() as u64);
+        e0.add(4).write_unaligned(2);
+
+        let e1 = sv.add(0x28).cast::<u64>();
+        e1.write_unaligned(2); // ElementId::Name(name)
+        e1.add(1).write_unaligned(0x18);
+        e1.add(2).write_unaligned(name.as_ptr() as u64);
+        e1.add(3).write_unaligned(name.len() as u64);
+
+        sv.add(0x500).cast::<usize>().write_unaligned(2);
+    }
+    // SAFETY: `win` holds a valid fake SmallVec at offset 0x40.
+    let path = unsafe { IdPath::from_window_stack(win.as_ptr(), 0x40) }.expect("inline stack");
+    assert_eq!(path.len(), 2);
+    // SAFETY: `win` outlives `path`.
+    let got = unsafe { path.get(1) }.expect("entry 1");
+    assert_eq!(got.name, name);
+
+    // Heap mode (`cap = 64 > 32`) with valid `len <= cap`, then corrupt `len > cap`.
+    let mut heap_buf = vec![0u8; 0x50];
+    // SAFETY: copying the 2 synthetic ElementId entries into `heap_buf`.
+    unsafe {
+        ptr::copy_nonoverlapping(sv, heap_buf.as_mut_ptr(), 0x50);
+        sv.cast::<*const u8>().write_unaligned(heap_buf.as_ptr());
+        sv.add(8).cast::<usize>().write_unaligned(2);
+        sv.add(0x500).cast::<usize>().write_unaligned(64);
+    }
+    // SAFETY: `win` and `heap_buf` are live.
+    let heap_path = unsafe { IdPath::from_window_stack(win.as_ptr(), 0x40) }.expect("heap stack");
+    assert_eq!(heap_path.len(), 2);
+    // SAFETY: `heap_buf` outlives `heap_path`.
+    assert_eq!(unsafe { heap_path.get(1) }.map(|e| e.name), Some(name));
+
+    // Corrupt `len > cap` must be rejected.
+    // SAFETY: writing `len = 99 > cap = 64` at `+8`.
+    unsafe { sv.add(8).cast::<usize>().write_unaligned(99) };
+    // SAFETY: `win` is live.
+    assert!(unsafe { IdPath::from_window_stack(win.as_ptr(), 0x40) }.is_none());
+}
+
+fn write_name_id(dst: *mut u8, name: &str) {
+    // SAFETY: caller provides a 40-byte `ElementId` slot at `dst`.
+    unsafe {
+        let w = dst.cast::<u64>();
+        w.write_unaligned(2); // ElementId::Name
+        w.add(1).write_unaligned(0x18);
+        w.add(2).write_unaligned(name.as_ptr() as u64);
+        w.add(3).write_unaligned(name.len() as u64);
+    }
+}
+
+fn build_gid_arc(names: &[&str]) -> Vec<u64> {
+    let mut inner = vec![0u64; 2 + names.len() * 5];
+    for (idx, name) in names.iter().enumerate() {
+        write_name_id(inner[2 + idx * 5..].as_mut_ptr().cast(), name);
+    }
+    inner
+}
+
+/// Regression test for wrapper-depth deduplication across an anonymous `Div` + named child `Div`,
+/// and for `UiTarget::Within` inheritance onto anonymous descendant `Div`s.
+#[test]
+fn wrapper_component_matches_anonymous_div_once_and_within_propagates_to_anonymous_children() {
+    static SYMS_WITH_STACK: TapSyms = TapSyms {
+        window_id_stack_off: Some(0x40),
+        ..SYMS
+    };
+    const WRAPPER: UiTarget = UiTarget::Id("HostedWrapper");
+    const PARENT_OF_WRAPPER: UiTarget = UiTarget::ParentOf(&WRAPPER);
+    const WITHIN_WRAPPER: UiTarget = UiTarget::Within(&WRAPPER);
+
+    let _g = crate::ui_tap::refresh::tests::setup(Some(true), Some(true));
+    let plugins = vec![UiPlugin {
+        index: 1,
+        id: "wrapper-test",
+        targets: &[PARENT_OF_WRAPPER, WITHIN_WRAPPER],
+        text_scopes: &[],
+    }];
+    *TABLE.write().unwrap_or_else(PoisonError::into_inner) =
+        Some(Arc::new(Table::new(plugins, Arc::default())));
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+    STACK.with_borrow_mut(Vec::clear);
+    LOCAL.with_borrow_mut(|l| l.learned = Default::default());
+
+    let mut win = vec![0u8; 0x600];
+    let sv = win.as_mut_ptr().wrapping_add(0x40);
+    // Window stack holds `["outer", "HostedWrapper"]` while anonymous `B` is laid out.
+    write_name_id(sv, "outer");
+    write_name_id(sv.wrapping_add(0x28), "HostedWrapper");
+    // SAFETY: `win` is 0x600 bytes; `+0x40 + 0x500` is the inline cap field.
+    unsafe { sv.add(0x500).cast::<usize>().write_unaligned(2) };
+
+    // 1. Named `outer` Div (path = ["outer"], len = 1).
+    let outer_arc = build_gid_arc(&["outer"]);
+    let outer_gid = [outer_arc.as_ptr() as u64, 1];
+    let outer_gid_ptr = outer_gid.as_ptr() as usize;
+    let mut div_outer = make_div(Some("outer"), None, 1);
+    let cl_outer = [div_outer.as_mut_ptr() as usize, 0, (&raw const outer_gid_ptr) as usize];
+    // SAFETY: test buffers live across the `before_div_with` call.
+    assert!(unsafe { before_div_with(win.as_mut_ptr().cast(), cl_outer.as_ptr(), &SYMS_WITH_STACK) });
+    let _g_outer = PopGuard;
+
+    // 2. Anonymous `B` inside `HostedWrapper`: matches `HostedWrapper` via `window_id_stack`,
+    //    learns `ParentOf(HostedWrapper)` on `outer`, and enters `Within(HostedWrapper)`.
+    let mut div_anon = make_div(None, None, 1);
+    let cl_anon = [div_anon.as_mut_ptr() as usize, 0, 0];
+    // SAFETY: test buffers live across the call.
+    assert!(unsafe { before_div_with(win.as_mut_ptr().cast(), cl_anon.as_ptr(), &SYMS_WITH_STACK) });
+    let _g_anon = PopGuard;
+    let anon_key = path_key(id_key("outer", None), 1);
+
+    // 3. Named child `inner` inside anonymous `B` (path = ["outer", "HostedWrapper", "inner"]).
+    //    Because `outer` and `outer_stack` are combined (`max(1, 2) = 2`), `HostedWrapper` MUST
+    //    NOT match a second time on `inner` (so `div_anon` must NOT be learned as `ParentOf`).
+    let inner_arc = build_gid_arc(&["outer", "HostedWrapper", "inner"]);
+    let inner_gid = [inner_arc.as_ptr() as u64, 3];
+    let inner_gid_ptr = inner_gid.as_ptr() as usize;
+    let mut div_inner = make_div(Some("inner"), None, 1);
+    let cl_inner = [div_inner.as_mut_ptr() as usize, 0, (&raw const inner_gid_ptr) as usize];
+    // SAFETY: test buffers live across the call.
+    assert!(unsafe { before_div_with(win.as_mut_ptr().cast(), cl_inner.as_ptr(), &SYMS_WITH_STACK) });
+    let _g_inner = PopGuard;
+
+    // 4. Anonymous leaf `dot` inside `inner`: inherits `Within(HostedWrapper)` bit `1`!
+    let mut div_dot = make_div(None, None, 0);
+    let cl_dot = [div_dot.as_mut_ptr() as usize, 0, 0];
+    // SAFETY: test buffers live across the call.
+    assert!(unsafe { before_div_with(win.as_mut_ptr().cast(), cl_dot.as_ptr(), &SYMS_WITH_STACK) });
+    let _g_dot = PopGuard;
+    let dot_within = STACK.with_borrow(|s| s.last().map(|f| f.meta.within));
+    assert_eq!(dot_within, Some(1), "anonymous descendant must inherit Within bit");
+
+    drop(_g_dot);
+    drop(_g_inner);
+    drop(_g_anon);
+    drop(_g_outer);
+
+    let (outer_learned, anon_learned) = LOCAL.with_borrow(|l| {
+        (
+            l.learned.get(id_key("outer", None)).is_some(),
+            l.learned.get(anon_key).is_some(),
+        )
+    });
+    assert!(outer_learned, "outer Div must learn ParentOf(HostedWrapper) from anonymous child");
+    assert!(
+        !anon_learned,
+        "anonymous Div must NOT spuriously learn ParentOf(HostedWrapper) from its named child"
+    );
 }

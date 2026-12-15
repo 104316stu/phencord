@@ -244,10 +244,7 @@ fn quick_mention_renders_hover_button_invokes_action_and_clears_cache_on_disable
             Ui::icon_button(
                 "At",
                 "Mention",
-                UiAction {
-                    key: QUICK_MENTION_ACTION,
-                    arg: 1582313115750498358,
-                }
+                UiAction::new(QUICK_MENTION_ACTION, 1582313115750498358),
             )
         ))
     );
@@ -255,10 +252,7 @@ fn quick_mention_renders_hover_button_invokes_action_and_clears_cache_on_disable
 
     // Clicking the button invokes `actions::composer_mention(channel, author)`.
     plugin.on_ui_action(
-        UiAction {
-            key: QUICK_MENTION_ACTION,
-            arg: 1582313115750498358,
-        },
+        UiAction::new(QUICK_MENTION_ACTION, 1582313115750498358),
         &ctx,
     );
     env.drain();

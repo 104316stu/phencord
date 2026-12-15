@@ -80,6 +80,10 @@ fn audited_broken_plugins_are_marked_not_yet_working() {
         "showAllMessageButtons",
         "stickerPaste",
         "superReactionTweaks",
+        "plainFolderIcon",
+        "typingIndicator",
+        "typingTweaks",
+        "betterRoleDot",
     ] {
         assert!(
             !NOT_YET_WORKING_IDS.contains(&working),

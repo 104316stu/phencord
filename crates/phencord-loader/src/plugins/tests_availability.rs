@@ -7,7 +7,7 @@ use phencord_sigscan::locate_plugins::{PollSite, TelemetrySigs};
 use phencord_sigscan::{
     AccessGateSigs, ActionSigs, ClientActionSigs, CodePatch, ComposerHookSigs, FakeNitroSigs,
     GatewaySigs, GpuiSigs, ManaThemeSigs, OpsActionSigs, PluginHookSigs, PresenceLoopSigs,
-    RestActionSigs, ScanReport, SettingsSigs, StoreActionSigs, StyleOffsets,
+    RestActionSigs, ScanReport, SettingsIcons, SettingsSigs, StoreActionSigs, StyleOffsets,
 };
 
 use super::availability::{
@@ -136,11 +136,18 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
             socket_adopt_rvas: vec![0x300],
             dispatch_observer_rvas: vec![0x310],
         }),
-        settings: Ok(SettingsSigs::default()),
+        settings: Ok(SettingsSigs {
+            icons: Some(SettingsIcons::default()),
+            ..SettingsSigs::default()
+        }),
         gpui: Ok(GpuiSigs {
             div_interactivity_rva: Some(0x350),
+            hitbox_is_hovered_rva: Some(0x3a0),
+            button_icon_off: Some(0x312),
+            button_icon_only_off: Some(0x314),
             style: Some(StyleOffsets {
                 display: Some(0x10),
+                background: 0x150,
                 ..StyleOffsets::default()
             }),
             ui_tap: Some(UiTapSigs {
@@ -151,6 +158,13 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
                 element_id_off: 0x10,
                 style_off: 0x20,
                 automation_id_off: Some(0x30),
+                mouse_down_vec_off: Some(0x198),
+                mouse_up_vec_off: Some(0x1b0),
+                click_vec_off: Some(0x2e8),
+                aux_click_vec_off: Some(0x300),
+                app_propagate_off: Some(0x5f0),
+                hitbox_is_hovered_rva: Some(0x3a0),
+                window_id_stack_off: Some(0x38e0),
             }),
             ..GpuiSigs::default()
         }),
@@ -326,6 +340,16 @@ fn from_report_checks_every_field_and_multi_field_conjunction() {
         ("composer toggle_burst", |r| r.plugin_hooks.as_mut().unwrap().composer.toggle_burst_rva = None, |s| !s.super_react_default),
         ("composer quick_react", |r| r.plugin_hooks.as_mut().unwrap().composer.quick_reactions_take_rva = None, |s| !s.quick_reactions_take),
         ("composer hover_shift", |r| r.plugin_hooks.as_mut().unwrap().composer.hover_bar_shift_rva = None, |s| !s.hover_bar_shift),
+        ("ui_tap click vec", |r| r.gpui.as_mut().unwrap().ui_tap.as_mut().unwrap().click_vec_off = None, |s| !s.ui_tap_listeners),
+        ("ui_tap aux_click vec", |r| r.gpui.as_mut().unwrap().ui_tap.as_mut().unwrap().aux_click_vec_off = None, |s| !s.ui_tap_listeners),
+        ("ui_tap mouse_down vec", |r| r.gpui.as_mut().unwrap().ui_tap.as_mut().unwrap().mouse_down_vec_off = None, |s| !s.ui_tap_listeners),
+        ("ui_tap mouse_up vec", |r| r.gpui.as_mut().unwrap().ui_tap.as_mut().unwrap().mouse_up_vec_off = None, |s| !s.ui_tap_listeners),
+        ("ui_tap app_propagate", |r| r.gpui.as_mut().unwrap().ui_tap.as_mut().unwrap().app_propagate_off = None, |s| !s.ui_tap_listeners),
+        ("ui_tap hitbox_hovered", |r| { let g = r.gpui.as_mut().unwrap(); g.hitbox_is_hovered_rva = None; g.ui_tap.as_mut().unwrap().hitbox_is_hovered_rva = None; }, |s| !s.ui_tap_listeners),
+        ("ui_tap window_id_stack", |r| r.gpui.as_mut().unwrap().ui_tap.as_mut().unwrap().window_id_stack_off = None, |s| !s.ui_tap_listeners),
+        ("ui_tap style missing", |r| r.gpui.as_mut().unwrap().style = None, |s| !s.ui_tap_listeners && !s.ui_tap_display),
+        ("ui_tap icons settings", |r| r.settings.as_mut().unwrap().icons = None, |s| !s.ui_tap_icons),
+        ("ui_tap icons button", |r| r.gpui.as_mut().unwrap().button_icon_off = None, |s| !s.ui_tap_icons),
     ];
 
     for &(name, mutate, check) in cases {
@@ -404,6 +428,15 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
         ("moreQuickReactions", |s| s.quick_reactions_take = false, "quick reactions hook"),
         ("showAllMessageButtons", |s| s.hover_bar_shift = false, "hover bar visibility hook"),
         ("superReactionTweaks", |s| { s.burst_playing_count = false; s.super_react_default = false; }, "super reaction hooks"),
+        ("plainFolderIcon", |s| s.ui_tap_div = false, "UI layout tap hook"),
+        ("plainFolderIcon", |s| s.ui_tap_icons = false, "GPUI icon builder hooks"),
+        ("typingIndicator", |s| s.ui_tap_div = false, "UI layout tap hook"),
+        ("typingIndicator", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
+        ("typingTweaks", |s| s.ui_tap_div = false, "UI layout tap hook"),
+        ("typingTweaks", |s| s.ui_tap_text = false, "UI text model hook"),
+        ("typingTweaks", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
+        ("betterRoleDot", |s| s.ui_tap_div = false, "UI layout tap hook"),
+        ("betterRoleDot", |s| s.ui_tap_listeners = false, "UI element listener hooks"),
     ];
 
     for &(id, drop_hook, expected_phrase) in cases {

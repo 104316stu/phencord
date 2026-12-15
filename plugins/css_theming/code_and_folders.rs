@@ -1,4 +1,10 @@
-use crate::plugins::api::{HookCaps, NativePlugin, PluginContext, PluginSpec};
+use serde_json::Value;
+
+use crate::plugins::api::{
+    HookCaps, NativePlugin, PluginContext, PluginSpec, Ui, UiColor, UiNode, UiTarget,
+};
+
+use super::folder_colors;
 
 // ---------------------------------------------------------------------------
 // 5. FixCodeblockGap (`fixCodeblockGap`)
@@ -64,18 +70,78 @@ const PLAIN_FOLDER_ICON_SPEC: PluginSpec = PluginSpec {
     tags: &["Appearance", "Customisation"],
     required: false,
     hidden: false,
-    requires_restart: true,
+    requires_restart: false,
     default_enabled: false,
     dependencies: &[],
-    capabilities: HookCaps::DYNAMIC_THEME,
+    capabilities: HookCaps(HookCaps::UI.0 | HookCaps::GATEWAY.0 | HookCaps::DYNAMIC_THEME.0),
     settings: &[],
 };
+
+pub(super) const BLOB_MASK_TARGET: UiTarget =
+    UiTarget::Id("mana_gpui::components::blob_mask::BlobMask");
+const PLAIN_FOLDER_TARGETS: &[UiTarget] = &[BLOB_MASK_TARGET];
+const FOLDER_FACE_ICON_PX: f32 = 24.0;
+
+/// Builds the non-interactive folder glyph rendered in place of the mini-guild preview grid.
+pub(super) fn plain_folder_icon_ui(tint_rgb: Option<u32>) -> Ui {
+    let color = tint_rgb
+        .filter(|&rgb| rgb != 0)
+        .map(UiColor::Rgb)
+        .unwrap_or(UiColor::Normal);
+    Ui::icon("Folder", FOLDER_FACE_ICON_PX).color(color)
+}
 
 pub(super) struct PlainFolderIconPlugin;
 
 impl NativePlugin for PlainFolderIconPlugin {
     fn spec(&self) -> &'static PluginSpec {
         &PLAIN_FOLDER_ICON_SPEC
+    }
+
+    fn on_disable(&self, ctx: &PluginContext<'_>) {
+        folder_colors::clear_folder_colors();
+        ctx.clear_css();
+        ctx.clear_semantic_tokens();
+    }
+
+    fn on_gateway_event(&self, event: &str, data: &Value, ctx: &PluginContext<'_>) {
+        if folder_colors::ingest_gateway(event, data) {
+            ctx.refresh_ui();
+        }
+    }
+
+    fn ui_targets(&self) -> &'static [UiTarget] {
+        PLAIN_FOLDER_TARGETS
+    }
+
+    fn on_ui(&self, node: &mut UiNode<'_>, _ctx: &PluginContext<'_>) {
+        // Match only a closed folder's 48x48 `BlobMask` tile inside `folder#<id>`. Non-folder
+        // `BlobMask` tiles lack the `folder` ancestor, and expanded folders already render
+        // Discord's native open-folder SVG as a single child (`len == 1`).
+        let old_len = node.len();
+        if !node.has_ancestor(UiTarget::Id("folder")) || old_len < 2 {
+            return;
+        }
+        // Child 0 paints the rounded tinted folder tile background; children `1..old_len` are the
+        // 1..4 mini-guild preview tiles. Push the centered `Folder` icon first so a failed push
+        // never leaves an empty folder, then remove only the mini-guild preview tiles.
+        let tint = node
+            .ancestor_number("folder")
+            .and_then(folder_colors::folder_color)
+            .or_else(|| node.background());
+        if !node.push(&plain_folder_icon_ui(tint)) {
+            return;
+        }
+        let mut removed_any = false;
+        for _ in 1..old_len {
+            if !node.remove(1) {
+                break;
+            }
+            removed_any = true;
+        }
+        if !removed_any {
+            let _ = node.remove(old_len);
+        }
     }
 
     fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {
