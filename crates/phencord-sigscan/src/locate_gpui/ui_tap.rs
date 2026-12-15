@@ -1,6 +1,7 @@
 //! Locators behind the live UI tap: the functions every `Div` and every text element is laid out
 //! through, and the `Interactivity` fields that identify an element.
 
+mod id_stack;
 mod listeners;
 
 use std::collections::{HashMap, HashSet};
@@ -107,7 +108,7 @@ pub(super) fn locate_ui_tap(img: &BinaryImage<'_>, at: &UiTapAnchors<'_>) -> Opt
     );
     let app_propagate_off =
         listeners::locate_app_propagate_off(img, at.invalidation_rs_slots, at.refs);
-    let window_id_stack_off = listeners::locate_window_id_stack_off(
+    let window_id_stack_off = id_stack::locate_window_id_stack_off(
         img,
         &request_layouts(img, at.div_into_any_va),
         div_layout_va,

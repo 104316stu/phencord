@@ -1,16 +1,10 @@
 //! Synthetic x64 and arm64 tests for the listener vector and propagation flag locators.
 
-use std::collections::HashSet;
-
-use super::listeners::{
-    extract_app_propagate_off, extract_listener_offsets, locate_app_propagate_off,
-    locate_listener_offsets, ListenerOffsets,
-};
+use super::listeners::{extract_app_propagate_off, extract_listener_offsets, ListenerOffsets};
 use crate::func_decode;
-use crate::image::{Arch, BinaryFormat, BinaryImage, CodeRef, PointerMode, Section};
+use crate::image::{Arch, BinaryFormat, BinaryImage, PointerMode, Section};
 
 const TEXT_VA: u64 = 0x1_0000_1000;
-const LOC_SLOT: u64 = 0x1_0200_0000;
 
 #[derive(Default)]
 struct Text {
@@ -65,7 +59,13 @@ impl Text {
 
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
 mod x64 {
+    use std::collections::HashSet;
+
+    use super::super::listeners::{locate_app_propagate_off, locate_listener_offsets};
     use super::*;
+    use crate::image::CodeRef;
+
+    const LOC_SLOT: u64 = 0x1_0200_0000;
 
     /// Emits `lea r14, [rbx + disp32]`.
     fn lea_r14_rbx(t: &mut Text, disp: u32) {
@@ -287,6 +287,25 @@ mod arm64 {
             RET,
         ]);
 
+        // Apple clang unaligned-SIMD variant (`add x9, x21, #0x2f8; str q0, [x9]` for 0x2f8..0x308).
+        let simd_derived = t.func();
+        for k in 0..9u32 {
+            t.arm64(&[add_x20_x21(0x198 + k * 0x18)]);
+        }
+        t.arm64(&[
+            ldr_x8_x21(0x410),
+            str_xzr_x21(0x2d0),
+            0x5280_0108, // mov w8, #8
+            str_x8_x21(0x2d8),
+            str_q0_x21(0x2e0), // str q0, [x21, #0x2e0] -> 0x2e0, 0x2e8
+            str_x8_x21(0x2f0),
+            0x910b_e2a9, // add x9, x21, #0x2f8
+            0x3d80_0120, // str q0, [x9] -> 0x2f8, 0x300
+            str_x8_x21(0x308),
+            str_xzr_x21(0x310),
+            RET,
+        ]);
+
         let img = t.image(Arch::Arm64, BinaryFormat::MachO);
         let expected = ListenerOffsets {
             mouse_down: 0x198,
@@ -308,6 +327,16 @@ mod arm64 {
             extract_listener_offsets(
                 Arch::Arm64,
                 &func_decode::decode_func_at(&img, simd),
+                0x410,
+                0x390,
+                Some(0x198),
+            ),
+            Some(expected)
+        );
+        assert_eq!(
+            extract_listener_offsets(
+                Arch::Arm64,
+                &func_decode::decode_func_at(&img, simd_derived),
                 0x410,
                 0x390,
                 Some(0x198),
@@ -337,7 +366,7 @@ mod arm64 {
 
     #[test]
     fn extracts_window_id_stack_off_x64_and_arm64_and_rejects_decoys() {
-        use super::super::listeners::find_window_id_stack_in_steps;
+        use super::super::id_stack::find_window_id_stack_in_steps;
 
         #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
         {
