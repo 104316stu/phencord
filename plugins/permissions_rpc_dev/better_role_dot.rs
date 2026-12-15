@@ -17,14 +17,14 @@ const BETTER_ROLE_DOT_SETTINGS: &[SettingDef] = &[
         label: "Both Styles",
         description: "Show both role dot and coloured names",
         kind: SettingKind::Bool { default: false },
-        requires_restart: true,
+        requires_restart: false,
     },
     SettingDef {
         key: "copyRoleColorInProfilePopout",
         label: "Copy Role Color In Profile Popout",
         description: "Allow click on role dot in profile popout to copy role color",
         kind: SettingKind::Bool { default: false },
-        requires_restart: true,
+        requires_restart: false,
     },
 ];
 
@@ -44,12 +44,18 @@ const BETTER_ROLE_DOT_SPEC: PluginSpec = PluginSpec {
 };
 
 const ROLE_DOT_COPY_KEY: u32 = 1;
+const ROLE_DOT_POPOUT_COPY_KEY: u32 = 2;
 const MAX_ROLE_DOT_CACHE: usize = 512;
 
 const HOSTED_ROLE_DOT_TARGET: UiTarget = UiTarget::Id("leyline::hosted::role_dot::RoleDot");
+pub(super) const HOSTED_ROLES_MSG_ID: &str =
+    "discord_desktop_profile::nav::profile::pronouns::Hosted<discord_desktop_profile_view::roles::RolesMsg>";
+const HOSTED_ROLES_MSG_TARGET: UiTarget = UiTarget::Id(HOSTED_ROLES_MSG_ID);
+pub(super) const PROFILE_ROLES_WITHIN: UiTarget = UiTarget::Within(&HOSTED_ROLES_MSG_TARGET);
 const ROLE_DOT_TARGETS: &[UiTarget] = &[
     HOSTED_ROLE_DOT_TARGET,
     UiTarget::ParentOf(&HOSTED_ROLE_DOT_TARGET),
+    PROFILE_ROLES_WITHIN,
     UiTarget::IdPrefix("role-dot-"),
     UiTarget::IdPrefix("reply-role-dot-"),
     UiTarget::IdPrefix("member-role-dot-"),
@@ -95,6 +101,13 @@ fn is_profile_popout_role_dot(node: &UiNode<'_>) -> bool {
         || node.has_ancestor(UiTarget::Id("pb-roles-list"))
         || node.has_ancestor(UiTarget::Id("popout-frame"))
         || node.has_ancestor(UiTarget::Id("profile-body"))
+        || node.has_ancestor(HOSTED_ROLES_MSG_TARGET)
+}
+
+fn in_profile_surface(node: &UiNode<'_>) -> bool {
+    node.has_ancestor(UiTarget::Id("profile-body"))
+        || node.has_ancestor(UiTarget::Id("popout-frame"))
+        || node.has_ancestor(UiTarget::Id("pb-roles-list"))
 }
 
 pub(super) struct BetterRoleDotPlugin;
@@ -126,6 +139,34 @@ impl NativePlugin for BetterRoleDotPlugin {
     }
 
     fn on_ui(&self, node: &mut UiNode<'_>, ctx: &PluginContext<'_>) {
+        if node.target() == PROFILE_ROLES_WITHIN {
+            // Profile popout role pills place the colored 12x12 dot as an anonymous leaf `Div`
+            // inside `profile-body > Hosted<RolesMsg> > el#<list> > el#<pill>`. Skip named pills,
+            // buttons, and multi-child cards so unrelated elements in `profile-body` stay untouched.
+            if !ctx.bool("copyRoleColorInProfilePopout")
+                || node.id_name().is_some()
+                || node.label().is_some()
+                || node.automation_id().is_some()
+                || node.len() > 1
+                || node.ancestor_number("el").is_none()
+                || !node.has_ancestor(HOSTED_ROLES_MSG_TARGET)
+                || !in_profile_surface(node)
+            {
+                return;
+            }
+            let Some(rgb) = node.background().filter(|&c| c != 0) else {
+                return;
+            };
+            if role_dot_copy_color(rgb, true, ctx).is_none() {
+                return;
+            }
+            let action = UiAction::new(ROLE_DOT_POPOUT_COPY_KEY, u64::from(rgb));
+            let _ = node.on_mouse_down(
+                UiMouseAction::new(MouseButton::Left, DispatchPhase::Bubble, action)
+                    .stop_propagation(),
+            );
+            return;
+        }
         let rgb = match node.background().filter(|&c| c != 0) {
             Some(rgb) => {
                 if node.target() == HOSTED_ROLE_DOT_TARGET {
@@ -167,7 +208,12 @@ impl NativePlugin for BetterRoleDotPlugin {
         if role_dot_copy_color(rgb, in_popout, ctx).is_none() {
             return;
         }
-        let action = UiAction::new(ROLE_DOT_COPY_KEY, u64::from(rgb));
+        let key = if in_popout {
+            ROLE_DOT_POPOUT_COPY_KEY
+        } else {
+            ROLE_DOT_COPY_KEY
+        };
+        let action = UiAction::new(key, u64::from(rgb));
         if !node.on_click(action) {
             let _ = node.on_mouse_down(
                 UiMouseAction::new(MouseButton::Left, DispatchPhase::Bubble, action)
@@ -203,10 +249,12 @@ impl NativePlugin for BetterRoleDotPlugin {
     }
 
     fn on_ui_action(&self, action: UiAction, ctx: &PluginContext<'_>) {
-        if action.key != ROLE_DOT_COPY_KEY {
-            return;
-        }
-        if let Some(hex) = format_role_color_hex(action.arg as u32) {
+        let in_popout = match action.key {
+            ROLE_DOT_COPY_KEY => false,
+            ROLE_DOT_POPOUT_COPY_KEY => true,
+            _ => return,
+        };
+        if let Some(hex) = role_dot_copy_color(action.arg as u32, in_popout, ctx) {
             let _ = ctx.copy_text(&hex);
         }
     }

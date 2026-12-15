@@ -260,9 +260,15 @@ pub(super) unsafe extern "C" fn detour_presence_update_to_value(
 
 /// Fast pre-filter so unrelated Gateway events incur zero JSON parsing overhead.
 pub fn is_observed_gateway_event(event: &str) -> bool {
-    if event == "GUILD_MEMBER_LIST_UPDATE" {
-        // Sent for every member list Discord shows, often in big servers; only memberCount reads it.
-        return crate::plugins::is_active("memberCount");
+    match event {
+        // High-volume or single-plugin events stay gated on the specific plugin that reads them.
+        "GUILD_MEMBER_LIST_UPDATE" => return crate::plugins::is_active("memberCount"),
+        "MESSAGE_CREATE" | "RELATIONSHIP_UPDATE" => {
+            return crate::plugins::is_active("typingIndicator");
+        }
+        "GUILD_MEMBER_UPDATE" => return crate::plugins::is_active("typingTweaks"),
+        "USER_SETTINGS_PROTO_UPDATE" => return crate::plugins::is_active("plainFolderIcon"),
+        _ => {}
     }
     matches!(
         event,

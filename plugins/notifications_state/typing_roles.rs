@@ -88,6 +88,11 @@ pub(super) fn ingest_tweaks_gateway(event: &str, data: &Value) {
                 recompute_guild_name_colors(&mut cache, gid);
             }
         }
+        "GUILD_MEMBER_UPDATE" => {
+            if let Some(gid) = data.get("guild_id").and_then(parse_u64_id) {
+                ingest_member(&mut cache, gid, None, data);
+            }
+        }
         "TYPING_START" => {
             let Some(gid) = data.get("guild_id").and_then(parse_u64_id) else {
                 return;
@@ -174,6 +179,19 @@ fn ingest_member(cache: &mut RoleColorCache, gid: u64, fallback_uid: Option<u64>
     let Some(uid) = uid else {
         return;
     };
+    let prev_nick = cache
+        .member_roles
+        .get(&(gid, uid))
+        .and_then(|(old_nick, _)| old_nick.clone());
+    if let Some(old) = prev_nick.filter(|old| Some(old.as_str()) != nick.as_deref()) {
+        let same_as_user = cache
+            .user_names
+            .get(&uid)
+            .is_some_and(|(u, gn)| u == &old || gn.as_deref() == Some(old.as_str()));
+        if !same_as_user {
+            cache.name_colors.remove(&(gid, old));
+        }
+    }
     bound_insert(
         &mut cache.member_roles,
         (gid, uid),

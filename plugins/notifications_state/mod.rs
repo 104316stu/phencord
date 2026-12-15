@@ -36,6 +36,8 @@ mod tests_b;
 #[cfg(test)]
 mod tests_c;
 #[cfg(test)]
+mod tests_typing_gateway;
+#[cfg(test)]
 mod tests_typing_ui;
 #[cfg(test)]
 mod tests_wave2_p1;

@@ -8,6 +8,7 @@
 mod blur_and_client;
 mod code_and_folders;
 mod color_helpers;
+mod folder_colors;
 mod irc_match;
 mod irc_reply_state;
 mod profile_and_status;

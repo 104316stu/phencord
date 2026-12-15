@@ -209,7 +209,7 @@ pub(super) fn ingest_indicator_gateway(event: &str, data: &Value) -> Option<u64>
             }
             None
         }
-        "RELATIONSHIP_ADD" => {
+        "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => {
             ingest_relationship(&mut cache, data);
             None
         }
@@ -225,6 +225,7 @@ pub(super) fn ingest_indicator_gateway(event: &str, data: &Value) -> Option<u64>
             None
         }
         "TYPING_START" => record_typing_start(&mut cache, data),
+        "MESSAGE_CREATE" => clear_typer_on_message(&mut cache, data),
         _ => None,
     }
 }
@@ -236,6 +237,8 @@ fn ingest_ready_indicator(cache: &mut IndicatorCache, data: &Value) {
         }
     }
     if let Some(rels) = data.get("relationships").and_then(Value::as_array) {
+        cache.blocked_users.clear();
+        cache.ignored_users.clear();
         for r in rels {
             ingest_relationship(cache, r);
         }
@@ -300,7 +303,25 @@ fn ingest_relationship(cache: &mut IndicatorCache, rel: &Value) {
     }
     if rel.get("user_ignored").and_then(Value::as_bool) == Some(true) {
         cache.ignored_users.insert(uid);
+    } else {
+        cache.ignored_users.remove(&uid);
     }
+}
+
+fn clear_typer_on_message(cache: &mut IndicatorCache, data: &Value) -> Option<u64> {
+    let cid = data.get("channel_id").and_then(parse_u64_id)?;
+    let uid = data
+        .get("author")
+        .and_then(|a| a.get("id"))
+        .and_then(parse_u64_id)?;
+    let list = cache.active_typers.get_mut(&cid)?;
+    let before = list.len();
+    list.retain(|&(u, _)| u != uid);
+    let changed = list.len() != before;
+    if list.is_empty() {
+        cache.active_typers.remove(&cid);
+    }
+    changed.then_some(cid)
 }
 
 fn record_typing_start(cache: &mut IndicatorCache, data: &Value) -> Option<u64> {

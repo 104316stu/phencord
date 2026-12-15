@@ -475,7 +475,7 @@ pub(in crate::plugins) fn evaluate(
         if no_reply_mention && cap == HookCaps::INCOMING_MESSAGE {
             continue;
         }
-        if matches!(spec.id, "ircColors" | "serverInfo") && cap == HookCaps::GATEWAY {
+        if matches!(spec.id, "ircColors" | "plainFolderIcon" | "serverInfo") && cap == HookCaps::GATEWAY {
             continue;
         }
         if caps.contains(cap) && !check(s) {
