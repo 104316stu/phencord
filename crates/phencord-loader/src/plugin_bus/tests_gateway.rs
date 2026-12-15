@@ -170,3 +170,32 @@ fn ready_account_reads_the_user_id_and_nothing_else() {
     assert_eq!(ready_account(br#"{"users":[{"id":"7"}]}"#), None);
     assert_eq!(ready_account(br#"{"user":{"id":"42"}"#), None);
 }
+
+#[test]
+fn irc_colors_enables_reply_and_member_gateway_events_only_when_active() {
+    let _env = Env::acquire();
+    let events = [
+        "MESSAGE_CREATE",
+        "MESSAGE_UPDATE",
+        "GUILD_MEMBER_ADD",
+        "GUILD_MEMBER_UPDATE",
+        "GUILD_MEMBER_LIST_UPDATE",
+    ];
+    let mut cfg = PhencordConfig::default();
+    crate::plugins::init_at_boot(&cfg);
+    for ev in events {
+        assert!(!super::is_observed_gateway_event(ev), "{ev} off");
+    }
+    cfg.plugins.insert("ircColors".to_owned(), true);
+    crate::plugins::reset_for_tests();
+    crate::plugins::init_at_boot(&cfg);
+    for ev in events {
+        assert!(super::is_observed_gateway_event(ev), "{ev} on");
+    }
+    cfg.plugins.insert("ircColors".to_owned(), false);
+    crate::plugins::reset_for_tests();
+    crate::plugins::init_at_boot(&cfg);
+    for ev in events {
+        assert!(!super::is_observed_gateway_event(ev), "{ev} back off");
+    }
+}

@@ -215,7 +215,9 @@ impl NativePlugin for IrcColorsPlugin {
         };
         let (dm, in_member_list, strip_reply_at) = match place {
             NameIn::Chat(channel) => {
-                irc_reply_state::remember_at_name(text.text());
+                if irc_reply_state::remember_at_name(text.text()) {
+                    crate::ui_tap::request_refresh();
+                }
                 (channel.is_some_and(is_dm), false, false)
             }
             NameIn::Reply { channel, message } => (
@@ -224,7 +226,9 @@ impl NativePlugin for IrcColorsPlugin {
                 irc_reply_state::should_strip_reply_at(message, text.text()),
             ),
             NameIn::MemberList => {
-                irc_reply_state::remember_at_name(text.text());
+                if irc_reply_state::remember_at_name(text.text()) {
+                    crate::ui_tap::request_refresh();
+                }
                 (false, true, false)
             }
         };

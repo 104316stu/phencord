@@ -40,13 +40,15 @@ impl ReplyAtState {
         }
     }
 
-    pub(super) fn record_at_name(&mut self, name: &str) {
+    pub(super) fn record_at_name(&mut self, name: &str) -> bool {
         if name.starts_with('@')
             && self.at_names.len() < MAX_AT_NAMES
             && !self.at_names.contains(name)
         {
             self.at_names.insert(name.to_owned());
+            return true;
         }
+        false
     }
 
     /// Whether `text` in a reply bar for `msg_id` has a Discord-added leading `@` that should be
@@ -167,21 +169,22 @@ pub(super) fn clear() {
         .clear();
 }
 
-pub(super) fn remember_at_name(name: &str) {
+pub(super) fn remember_at_name(name: &str) -> bool {
     if !name.starts_with('@') {
-        return;
+        return false;
     }
     let already = STATE
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .at_names
         .contains(name);
-    if !already {
-        STATE
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .record_at_name(name);
+    if already {
+        return false;
     }
+    STATE
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .record_at_name(name)
 }
 
 pub(super) fn should_strip_reply_at(msg_id: u64, text: &str) -> bool {
