@@ -12,6 +12,7 @@ use crate::plugins::api::{
 
 use super::color_helpers::blend_colors;
 use super::irc_match::{hash_name, name_in, NameIn};
+use super::irc_reply_state;
 
 // ---------------------------------------------------------------------------
 // 6. IrcColors (`ircColors`)
@@ -173,9 +174,11 @@ impl NativePlugin for IrcColorsPlugin {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        irc_reply_state::clear();
     }
 
     fn on_gateway_event(&self, event: &str, data: &Value, _ctx: &PluginContext<'_>) {
+        irc_reply_state::on_gateway_event(event, data);
         match event {
             "READY" => {
                 if let Some(chs) = data.get("private_channels").and_then(Value::as_array) {
@@ -210,15 +213,26 @@ impl NativePlugin for IrcColorsPlugin {
         ) else {
             return;
         };
-        let (dm, in_member_list) = match place {
-            NameIn::Chat(channel) | NameIn::Reply(channel) => (channel.is_some_and(is_dm), false),
-            NameIn::MemberList => (false, true),
+        let (dm, in_member_list, strip_reply_at) = match place {
+            NameIn::Chat(channel) => {
+                irc_reply_state::remember_at_name(text.text());
+                (channel.is_some_and(is_dm), false, false)
+            }
+            NameIn::Reply { channel, message } => (
+                channel.is_some_and(is_dm),
+                false,
+                irc_reply_state::should_strip_reply_at(message, text.text()),
+            ),
+            NameIn::MemberList => {
+                irc_reply_state::remember_at_name(text.text());
+                (false, true, false)
+            }
         };
         let has_role_color = !text.has_plain_color();
         if !should_apply_irc_color(dm, has_role_color, in_member_list, ctx) {
             return;
         }
-        let color = irc_color_for_user(hash_name(place, text.text()), ctx);
+        let color = irc_color_for_user(hash_name(place, text.text(), strip_reply_at), ctx);
         text.set_color(UiColor::Rgb(rgb(color)));
     }
 }

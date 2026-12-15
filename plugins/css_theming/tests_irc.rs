@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use phencord_common::PhencordConfig;
 
 use super::irc_match::{
@@ -7,7 +9,10 @@ use super::plugins;
 use super::user_colors::{irc_color_for_user, is_dm, MAX_DM_CHANNELS};
 use crate::plugins::api::{HookCaps, NativePlugin, PluginContext, TextContext, UiTarget};
 
-fn irc_colors() -> Box<dyn NativePlugin> {
+/// Serialises tests that mutate `IrcColorsPlugin`'s process-global gateway state.
+pub(super) static GATEWAY_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+pub(super) fn irc_colors() -> Box<dyn NativePlugin> {
     plugins()
         .into_iter()
         .find(|p| p.spec().id == "ircColors")
@@ -27,6 +32,8 @@ fn irc_colors_hooks_the_ui_tap_and_the_gateway() {
 
 #[test]
 fn irc_colors_settings_apply_without_a_restart() {
+    // `on_ui_text` reads every setting for each name it colours, and a changed setting lays the
+    // window out again, so the settings window must not ask for a restart.
     let plugin = irc_colors();
     for setting in plugin.spec().settings {
         assert!(!setting.requires_restart, "{}", setting.key);
@@ -34,7 +41,7 @@ fn irc_colors_settings_apply_without_a_restart() {
 }
 
 /// Real `GlobalElementId` path prefix of a message row inside `#general` (`tree-general-bottom.json`).
-const MSG_ROW_PREFIX: &[Option<&str>] = &[
+pub(super) const MSG_ROW_PREFIX: &[Option<&str>] = &[
     Some("chat-rows"),
     Some("chat-item"),
     None, // view:3v310
@@ -45,15 +52,15 @@ const MSG_ROW_PREFIX: &[Option<&str>] = &[
     Some("el"), // el#BODY
 ];
 
-fn msg_path(tail: &[Option<&'static str>]) -> Vec<Option<&'static str>> {
+pub(super) fn msg_path(tail: &[Option<&'static str>]) -> Vec<Option<&'static str>> {
     MSG_ROW_PREFIX.iter().chain(tail).copied().collect()
 }
 
-type DivFrame<'a> = (Option<&'a str>, Option<&'a str>);
+pub(super) type DivFrame<'a> = (Option<&'a str>, Option<&'a str>);
 
 /// Real cozy/compact header author `Div` stack (nearest-first): two unnamed `Div`s inside
 /// labelled `el#NAME`, then unnamed wrapper(s), then unlabelled `el#BODY`.
-fn header_divs(name: &str) -> [DivFrame<'_>; 5] {
+pub(super) fn header_divs(name: &str) -> [DivFrame<'_>; 5] {
     [
         (None, None),
         (None, None),
@@ -64,11 +71,11 @@ fn header_divs(name: &str) -> [DivFrame<'_>; 5] {
 }
 
 /// Direct text inside a labelled `el` immediately under unlabelled `el#BODY`.
-fn body_el_divs(label: &str) -> [DivFrame<'_>; 2] {
+pub(super) fn body_el_divs(label: &str) -> [DivFrame<'_>; 2] {
     [(Some("el"), Some(label)), (Some("el"), None)]
 }
 
-fn match_name<'a>(
+pub(super) fn match_name<'a>(
     text: &str,
     path: &[Option<&'a str>],
     ctx: TextContext,
@@ -192,7 +199,8 @@ fn irc_colors_rejects_forum_op_badge_and_poll_answers() {
 #[test]
 fn irc_colors_matches_reply_authors_thread_cards_and_slash_invokers_only() {
     let ch = Some(130000000000000002);
-    let msg = Some(1581978801024270378);
+    let msg_id = 1581978801024270378;
+    let msg = Some(msg_id);
     let direct_body_el = msg_path(&[Some("el")]);
     let reply_ctx = TextContext {
         is_reply_author: true,
@@ -200,25 +208,35 @@ fn irc_colors_matches_reply_authors_thread_cards_and_slash_invokers_only() {
     };
 
     // Ping and silent reply authors (`g01-general.txt` line 36, `r02-replies-bottom.txt` lines 2,5,8).
+    let expected_reply = Some(NameIn::Reply {
+        channel: ch,
+        message: msg_id,
+    });
     assert_eq!(
         match_name("@Ally", &direct_body_el, reply_ctx, &body_el_divs("@Ally"), msg, ch),
-        Some(NameIn::Reply(ch))
+        expected_reply
     );
     assert_eq!(
         match_name("Ally", &direct_body_el, reply_ctx, &body_el_divs("Ally"), msg, ch),
-        Some(NameIn::Reply(ch))
+        expected_reply
     );
-    // Stripping one leading '@' gives ping and non-ping replies the exact header colour.
+    // Stripping one leading '@' when Discord added it gives ping and non-ping replies the exact
+    // header colour, while leaving literal '@' names intact on quiet replies.
     let cfg = PhencordConfig::default();
     let plugin = irc_colors();
     let pctx = PluginContext::new(plugin.spec(), &cfg);
-    assert_eq!(hash_name(NameIn::Reply(ch), "@Ally"), "Ally");
-    assert_eq!(hash_name(NameIn::Reply(ch), "Ally"), "Ally");
-    assert_eq!(hash_name(NameIn::Reply(ch), "@@weird"), "@weird");
-    assert_eq!(hash_name(NameIn::Chat(ch), "@weird"), "@weird");
+    let reply_place = NameIn::Reply {
+        channel: ch,
+        message: msg_id,
+    };
+    assert_eq!(hash_name(reply_place, "@Ally", true), "Ally");
+    assert_eq!(hash_name(reply_place, "Ally", false), "Ally");
+    assert_eq!(hash_name(reply_place, "@@home", true), "@home");
+    assert_eq!(hash_name(reply_place, "@home", false), "@home");
+    assert_eq!(hash_name(NameIn::Chat(ch), "@home", true), "@home");
     assert_eq!(
-        irc_color_for_user(hash_name(NameIn::Reply(ch), "@Ally"), &pctx),
-        irc_color_for_user(hash_name(NameIn::Chat(ch), "Ally"), &pctx)
+        irc_color_for_user(hash_name(reply_place, "@Ally", true), &pctx),
+        irc_color_for_user(hash_name(NameIn::Chat(ch), "Ally", false), &pctx)
     );
 
     // Reply excerpts, buttons, poll footer links, and select menus must never match.
@@ -296,8 +314,15 @@ fn irc_colors_rejects_embeds_v2_components_server_tags_and_non_messages() {
     let ctx = TextContext::default();
     let embed = msg_path(&[Some("embed-article-1581894733213466672-0"), Some("el"), Some("el")]);
     assert_eq!(match_name("Bot embed", &embed, ctx, &header_divs("Bot embed"), msg, ch), None);
-    let hover_bar = msg_path(&[Some("el"), Some("el"), Some("el"), Some("el")]);
-    assert_eq!(match_name("Reply", &hover_bar, ctx, &header_divs("Reply"), msg, ch), None);
+    // Real V2 link button at .../{}/reveal/el/el/el/el (`tree-edge2.json`, label == text).
+    let v2_link = msg_path(&[Some("el"), Some("el"), Some("el")]);
+    let v2_link_divs = [
+        (Some("el"), Some("Link")),
+        (Some("el"), None),
+        (Some("el"), None),
+        (Some("el"), None),
+    ];
+    assert_eq!(match_name("Link", &v2_link, ctx, &v2_link_divs, msg, ch), None);
     let v2_section = msg_path(&[Some("el"), Some("el"), Some("component-section-flow"), Some("el")]);
     assert_eq!(match_name("Section button", &v2_section, ctx, &body_el_divs("Section button"), msg, ch), None);
     let header_shape = msg_path(&[Some("el"), Some("el")]);
@@ -406,43 +431,8 @@ fn irc_colors_matches_member_list_whole_name_excludes_bot_tag_and_supports_displ
 }
 
 #[test]
-fn irc_colors_skips_div_walks_for_non_candidates() {
-    struct NoWalk(&'static str);
-    impl Iterator for NoWalk {
-        type Item = DivFrame<'static>;
-        fn next(&mut self) -> Option<Self::Item> {
-            panic!("must not walk Div stack for {}", self.0);
-        }
-    }
-    let direct_body_el = msg_path(&[Some("el")]);
-    let mention = msg_path(&[Some("message-content-1"), Some("chat-row-1"), Some("{}/text")]);
-    let cmd_path = msg_path(&[Some("executed-command-line-1"), Some("el")]);
-    let member_row = [Some("el"), Some("{}/reveal"), Some("member")];
-    let member_status = [Some("el"), Some("{}/reveal"), Some("member"), Some("el")];
-    let cases: [(&str, &[Option<&str>], TextContext); 7] = [
-        ("Click me", &direct_body_el, TextContext::default()),
-        ("Does anyone know how the lab works?", &direct_body_el, TextContext::default()),
-        ("@LabNick", &mention, TextContext::default()),
-        ("roll", &cmd_path, TextContext { div_ordinal: 3, ..TextContext::default() }),
-        ("APP", &member_row, TextContext { text_ordinal: 2, ..TextContext::default() }),
-        ("Sharing their screen", &member_status, TextContext::default()),
-        ("Body text", MSG_ROW_PREFIX, TextContext::default()),
-    ];
-    for (text, path, ctx) in cases {
-        let got = name_in(
-            text,
-            path.iter().copied(),
-            ctx,
-            NoWalk(text),
-            || panic!("must not scan msg id for {text}"),
-            || panic!("must not scan chat-rows for {text}"),
-        );
-        assert_eq!(got, None, "{text}");
-    }
-}
-
-#[test]
 fn irc_colors_tracks_dm_channels_from_the_gateway() {
+    let _g = GATEWAY_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let plugin = irc_colors();
     let cfg = PhencordConfig::default();
     let ctx = PluginContext::new(plugin.spec(), &cfg);
@@ -464,6 +454,7 @@ fn irc_colors_tracks_dm_channels_from_the_gateway() {
     plugin.on_gateway_event("READY", &serde_json::json!({"private_channels": []}), &ctx);
     assert!(!is_dm(170_000_000_000_000_001));
 
+    // At most MAX_DM_CHANNELS are remembered, and disabling the plugin forgets them.
     let last = 1_000 + MAX_DM_CHANNELS as u64;
     let many: Vec<_> = (1_000..=last)
         .map(|id| serde_json::json!({"id": id.to_string(), "type": 1}))

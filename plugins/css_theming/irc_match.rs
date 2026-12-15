@@ -14,20 +14,21 @@ pub(super) const DISPLAY_NAME_COMPONENT: &str =
 pub(super) enum NameIn {
     /// Message header (cozy or compact), thread-card last author, or slash-command invoker.
     Chat(Option<u64>),
-    /// Reply preview author (strip one leading `@` before hashing).
-    Reply(Option<u64>),
+    /// Reply preview author (carrying channel and reply message id).
+    Reply { channel: Option<u64>, message: u64 },
     /// Member list row (regular or Nitro `DisplayName`).
     MemberList,
 }
 
 /// Name string to hash for deterministic IRC colour assignment.
 ///
-/// Reply pings prefix `@` (`@Ally`); stripping one leading `@` gives the same colour as the
-/// user's header name (`Ally`), while keeping literal `@` in header or double-`@` names.
-pub(super) fn hash_name(place: NameIn, text: &str) -> &str {
+/// Strips one leading `@` only when Discord itself prepended it for a reply mention
+/// (`strip_reply_at`), so a user whose own display name starts with `@` keeps the same colour in
+/// quiet replies (`@home`) and ping replies (`@@home`) as in their message header (`@home`).
+pub(super) fn hash_name(place: NameIn, text: &str, strip_reply_at: bool) -> &str {
     match place {
-        NameIn::Reply(_) => text.strip_prefix('@').unwrap_or(text),
-        NameIn::Chat(_) | NameIn::MemberList => text,
+        NameIn::Reply { .. } if strip_reply_at => text.strip_prefix('@').unwrap_or(text),
+        NameIn::Reply { .. } | NameIn::Chat(_) | NameIn::MemberList => text,
     }
 }
 
@@ -113,8 +114,13 @@ fn match_chat_el<'a>(
             }
             Some("{}/reveal") => {
                 // Reply preview author: …/{}/reveal/el/el (gated by reply-bar state).
-                if ctx.is_reply_author && is_direct_body_el(text, divs) && message().is_some() {
-                    return Some(NameIn::Reply(channel()));
+                if ctx.is_reply_author && is_direct_body_el(text, divs) {
+                    if let Some(msg) = message() {
+                        return Some(NameIn::Reply {
+                            channel: channel(),
+                            message: msg,
+                        });
+                    }
                 }
                 None
             }
