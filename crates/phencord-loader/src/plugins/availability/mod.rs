@@ -331,7 +331,7 @@ pub(super) fn set_runtime_scan_for_tests(scan: Option<ScanAvailability>) {
 }
 
 #[cfg(test)]
-pub(super) fn set_platform_for_tests(platform: Option<TargetPlatform>) {
+pub(crate) fn set_platform_for_tests(platform: Option<TargetPlatform>) {
     *TEST_PLATFORM_OVERRIDE
         .write()
         .unwrap_or_else(PoisonError::into_inner) = platform;

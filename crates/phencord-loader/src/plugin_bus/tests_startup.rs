@@ -76,6 +76,12 @@ impl StartupEnv {
             .unwrap_or_else(PoisonError::into_inner);
         set_hooked_at_boot_for_tests(false);
         crate::plugins::reset_for_tests();
+        // Pin a desktop platform so platform-gated plugins (`relationshipNotifier`,
+        // `noSystemBadge.discordDesktop`) stay active when these tests run on Linux CI;
+        // `Drop` clears this override via `plugins::reset_for_tests()`.
+        crate::plugins::set_platform_for_tests(Some(
+            crate::plugins::TargetPlatform::MACOS_ARM64,
+        ));
         reset_sync_active_for_tests();
         Self {
             _lock: lock,
@@ -164,7 +170,7 @@ fn boot_config_with_gateway_and_patches() -> PhencordConfig {
     for id in [
         "relationshipNotifier",
         "memberCount",
-        "serverListIndicators",
+        "serverInfo",
         "streamerModeOnStream",
         "silentTyping",
         "disableCallIdle",
@@ -233,7 +239,9 @@ fn fakenitro_bus_sync_keeps_other_active_flags_and_delivers_early_ready() {
 
     assert_eq!(crate::plugins::api::current_user_id(), Some(42));
     assert_eq!(crate::plugins::signed_in_accounts(), [42]);
-    assert_eq!(crate::plugins::ui_rendering_b::live_server_list_counts(), (1, 1));
+    let si = crate::plugins::permissions_rpc_dev::live_server_info_snapshot();
+    assert_eq!(si.len(), 1);
+    assert_eq!(si[0].name, "Startup Guild");
     let mc = crate::plugins::ui_rendering_a::live_member_counts_snapshot(true);
     assert_eq!(mc.len(), 1);
     assert_eq!(mc[0].0, "Startup Guild");
@@ -335,8 +343,8 @@ fn fakenitro_apply_config_toggles_message_bus_caps_while_preserving_other_plugin
 
     let mut cfg = PhencordConfig::default();
     cfg.fake_nitro.enabled = true;
-    // `revealAllSpoilers` holds `INCOMING_MESSAGE` (not outgoing/edit); `memberCount` holds `GATEWAY`.
-    cfg.plugins.insert("revealAllSpoilers".to_owned(), true);
+    // `messageLogger` holds `INCOMING_MESSAGE` (not outgoing/edit); `memberCount` holds `GATEWAY`.
+    cfg.plugins.insert("messageLogger".to_owned(), true);
     cfg.plugins.insert("memberCount".to_owned(), true);
     crate::plugins::init_at_boot(&cfg);
 
@@ -348,12 +356,12 @@ fn fakenitro_apply_config_toggles_message_bus_caps_while_preserving_other_plugin
     assert!(ACTIVE_GATEWAY.load(Ordering::Acquire));
 
     // Disabling FakeNitro clears `ACTIVE_OUTGOING` and `ACTIVE_EDIT`, while `ACTIVE_INCOMING`
-    // stays raised because `revealAllSpoilers` still requires it.
+    // stays raised because `messageLogger` still requires it.
     cfg.fake_nitro.enabled = false;
     crate::plugins::apply_config(&cfg);
     assert!(!ACTIVE_OUTGOING.load(Ordering::Acquire), "ACTIVE_OUTGOING stayed on after FakeNitro disable");
     assert!(!ACTIVE_EDIT.load(Ordering::Acquire), "ACTIVE_EDIT stayed on after FakeNitro disable");
-    assert!(ACTIVE_INCOMING.load(Ordering::Acquire), "revealAllSpoilers INCOMING cap was cleared");
+    assert!(ACTIVE_INCOMING.load(Ordering::Acquire), "messageLogger INCOMING cap was cleared");
     assert!(ACTIVE_GATEWAY.load(Ordering::Acquire), "memberCount GATEWAY cap was cleared");
 
     // Re-enabling FakeNitro restores `ACTIVE_OUTGOING` and `ACTIVE_EDIT`.
@@ -402,7 +410,7 @@ fn real_config_changes_never_expose_active_gateway_gap() {
         let toggle = round % 2 == 0;
         cfg.plugins.insert("silentTyping".to_owned(), toggle);
         cfg.plugins.insert("clearURLs".to_owned(), !toggle);
-        cfg.plugins.insert("typingIndicator".to_owned(), toggle);
+        cfg.plugins.insert("messageLogger".to_owned(), toggle);
         crate::plugins::apply_config(&cfg);
         // Also interleave a partial FakeNitro bus sync, just like startup.
         ensure_caps(FAKENITRO_BUS_CAPS);

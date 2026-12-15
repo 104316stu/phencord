@@ -102,6 +102,8 @@ mod tests_pipeline;
 mod tests_support_marks;
 
 pub use availability::set_runtime_scan;
+#[cfg(test)]
+pub(crate) use availability::{set_platform_for_tests, TargetPlatform};
 #[allow(unused_imports)]
 pub use dispatch::{
     dispatch_edit_message, dispatch_gateway_event, dispatch_gateway_event_from,
