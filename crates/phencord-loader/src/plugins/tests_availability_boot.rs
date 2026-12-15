@@ -45,7 +45,14 @@ fn bootstrap_run_plugin_boot_publishes_scan_gates_fakenitro_and_records_health()
         Some(HookState::Active)
     );
 
-    // 2. Partial FakeNitro (missing outgoing + custom themes): still installs, reports partial at boot.
+    // 2. Missing voice_join_guard_rva in report -> published into runtime support by run_plugin_boot.
+    set_runtime_scan_for_tests(None);
+    let mut no_vc = full_report.clone();
+    no_vc.plugin_hooks.as_mut().unwrap().voice_join_guard_rva = None;
+    let _ = crate::bootstrap::run_plugin_boot(&no_vc, &cfg, |_| Ok("10 nitro hooks".to_owned()));
+    assert!(plugin_support("vcDoubleClick").is_unavailable_on_platform());
+
+    // 3. Partial FakeNitro (missing outgoing + custom themes): still installs, reports partial at boot.
     let mut partial_fn = full_report.clone();
     partial_fn.fake_nitro.as_mut().unwrap().parse_json_value_rva = None;
     partial_fn.fake_nitro.as_mut().unwrap().custom_themes_nitro_rva = None;
@@ -58,7 +65,23 @@ fn bootstrap_run_plugin_boot_publishes_scan_gates_fakenitro_and_records_health()
         .expect("partial FakeNitro must expose a modal note");
     assert!(body.contains("custom themes") && body.contains("outgoing message hook"));
 
-    // 3. Scanner Err for fake_nitro: install skipped, health = Failed with scanner error text,
+    // 4. Ok(empty FakeNitroSigs) with all 8 core Nitro hooks missing: install skipped, health = Failed.
+    let mut empty_fn = full_report.clone();
+    *empty_fn.fake_nitro.as_mut().unwrap() = phencord_sigscan::FakeNitroSigs::default();
+    let mut empty_calls = 0usize;
+    let boot_empty = crate::bootstrap::run_plugin_boot(&empty_fn, &cfg, |_| {
+        empty_calls += 1;
+        Ok("unreachable".to_owned())
+    });
+    assert_eq!(empty_calls, 0);
+    assert!(!boot_empty.fakenitro_installed);
+    assert!(!boot_empty.bus_caps.contains(HookCaps::OUTGOING_MESSAGE));
+    assert_eq!(boot_empty.active_count, active_count());
+    let empty_health = health::snapshot().subsystems.remove("fakenitro").unwrap();
+    assert_eq!(empty_health.state, HookState::Failed);
+    assert!(empty_health.detail.contains("Nitro capability hooks"));
+
+    // 5. Scanner Err for fake_nitro: install skipped, health = Failed with scanner error text,
     //    no OUT/EDIT/IN bus caps requested, FakeNitro not counted active.
     let mut err_fn = full_report.clone();
     err_fn.fake_nitro = Err("has_premium_feature anchor not found".to_owned());
@@ -212,7 +235,21 @@ fn availability_cache_reuses_snapshot_until_scan_updates() {
     updated.plugin_hooks.as_mut().unwrap().voice_join_guard_rva = None;
     set_runtime_scan(&updated);
     assert_eq!(cache_build_count(), builds_after_scan + 1);
-    assert!(plugin_support("vcDoubleClick").is_unavailable_on_platform());
+    let sup_a = plugin_support("vcDoubleClick");
+    let sup_b = plugin_support("vcDoubleClick");
+    assert!(sup_a.is_unavailable_on_platform());
+    // Repeated lookups share the cached `Arc<str>` buffer with zero per-card allocation.
+    match (&sup_a, &sup_b) {
+        (
+            PluginSupport::UnavailableOnPlatform { missing: m1, .. },
+            PluginSupport::UnavailableOnPlatform { missing: m2, .. },
+        ) => assert_eq!(m1.as_ptr(), m2.as_ptr()),
+        other => panic!("expected UnavailableOnPlatform, got {other:?}"),
+    }
+    let (nt1_t, nt1_b) = plugin_modal_notice("vcDoubleClick").unwrap();
+    let (nt2_t, nt2_b) = plugin_modal_notice("vcDoubleClick").unwrap();
+    assert_eq!(nt1_t.as_ptr(), nt2_t.as_ptr());
+    assert_eq!(nt1_b.as_ptr(), nt2_b.as_ptr());
 }
 
 #[test]

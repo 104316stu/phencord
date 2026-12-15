@@ -6,37 +6,68 @@ use super::*;
 
 #[test]
 fn os_and_arch_rules_use_precise_platform_names_and_keep_notification_volume_native() {
-    let mut mac_scan = ScanAvailability::all_present();
+    let full = ScanAvailability::all_present();
+    let mut mac_scan = full;
     mac_scan.shell_execute_slots = false;
     mac_scan.taskbar_overlay_patch = false;
     mac_scan.tray_unread_patch = false;
 
-    // macOS arm64: ObjC bridges work without PE scan slots; all desktop plugins are Native.
-    for id in [
-        "openInApp",
-        "noSystemBadge.discordDesktop",
+    // Table-driven OS check across every TargetPlatform const for all OS-gated plugins,
+    // explicitly covering Windows x64/arm64 (noF1, vcNarrator, spotifyControls, relationshipNotifier)
+    // and macOS without Windows PE slots.
+    let desktop_plugins = [
         "noF1",
         "vcNarrator",
         "spotifyControls",
         "relationshipNotifier",
+        "openInApp",
+        "replaceGoogleSearch",
+        "noSystemBadge.discordDesktop",
         "ircColors",
         "hideAttachments",
-        "onePingPerDM",
-        "notificationVolume",
+    ];
+    for (plat, scan_for_plat, expect_native) in [
+        (TargetPlatform::WINDOWS_X64, full, true),
+        (TargetPlatform::WINDOWS_ARM64, full, true),
+        (TargetPlatform::MACOS_ARM64, mac_scan, true),
+        (TargetPlatform::MACOS_X64, mac_scan, true),
+        (TargetPlatform::LINUX_X64, full, false),
+        (TargetPlatform::LINUX_ARM64, full, false),
     ] {
-        let spec = find_spec(id).unwrap();
-        let entry = support_entry(spec, TargetPlatform::MACOS_ARM64, Some(&mac_scan));
-        assert_eq!(
-            entry.support,
-            PluginSupport::Native,
-            "{id} must be Native on macOS arm64"
-        );
-        assert!(entry.partial.is_none());
+        for id in desktop_plugins {
+            let spec = find_spec(id).unwrap();
+            let entry = support_entry(spec, plat, Some(&scan_for_plat));
+            if expect_native {
+                assert_eq!(entry.support, PluginSupport::Native, "{id} must be Native on {plat:?}");
+                assert!(entry.partial.is_none(), "{id} should have no partial note on {plat:?}");
+            } else {
+                assert!(
+                    matches!(entry.support, PluginSupport::UnavailableOnPlatform { kind: UnavailabilityKind::Os, .. }),
+                    "{id} must be Os-unavailable on {plat:?}, got {:?}",
+                    entry.support
+                );
+                assert_eq!(entry.support.card_badge(), Some("Not available on Linux"));
+                let (_, body) = entry.modal_notice.unwrap();
+                assert!(body.contains("Linux") && !body.contains("current Discord build"));
+            }
+        }
+    }
+
+    // Verified one-shot targets: both onePingPerDM and notificationVolume are fully Native.
+    for (plat, scan_for_plat) in [
+        (TargetPlatform::WINDOWS_X64, full),
+        (TargetPlatform::MACOS_ARM64, mac_scan),
+    ] {
+        for id in ["onePingPerDM", "notificationVolume"] {
+            let spec = find_spec(id).unwrap();
+            let entry = support_entry(spec, plat, Some(&scan_for_plat));
+            assert_eq!(entry.support, PluginSupport::Native, "{id} on {plat:?}");
+            assert!(entry.partial.is_none(), "{id} on {plat:?}");
+        }
     }
 
     // Intel Mac, Windows arm64, Linux: `onePingPerDM` is Arch-unavailable with precise labels;
-    // `notificationVolume` stays Native (ring scaling works) with a partial modal note.
-    let full = ScanAvailability::all_present();
+    // `notificationVolume` stays Native (ring scaling works) with a partial note even when scan=None.
     for (target, expected_badge, expected_label) in [
         (TargetPlatform::MACOS_X64, "Not available on Intel Mac", "Intel Mac"),
         (TargetPlatform::WINDOWS_ARM64, "Not available on Windows arm64", "Windows arm64"),
@@ -51,17 +82,20 @@ fn os_and_arch_rules_use_precise_platform_names_and_keep_notification_volume_nat
         assert!(body.contains(expected_label) && !body.contains("current Discord build"));
 
         let notif_vol = find_spec("notificationVolume").unwrap();
-        let nv_entry = support_entry(notif_vol, target, Some(&full));
-        assert_eq!(
-            nv_entry.support,
-            PluginSupport::Native,
-            "notificationVolume must stay Native on {expected_label}"
-        );
-        let note = nv_entry
-            .partial
-            .expect("notificationVolume must show partial note where one-shot layout is unverified");
-        assert!(note.title.contains(expected_label));
-        assert!(note.body.contains("Message sounds") && note.body.contains("ringtones"));
+        for scan_opt in [Some(&full), None] {
+            let nv_entry = support_entry(notif_vol, target, scan_opt);
+            assert_eq!(
+                nv_entry.support,
+                PluginSupport::Native,
+                "notificationVolume must stay Native on {expected_label} (scan={})",
+                scan_opt.is_some()
+            );
+            let note = nv_entry.partial.expect(
+                "notificationVolume must show partial note where one-shot layout is unverified",
+            );
+            assert!(note.title.contains(expected_label));
+            assert!(note.body.contains("Message sounds") && note.body.contains("ringtones"));
+        }
 
         let ringtone = find_spec("secretRingTone").unwrap();
         let rt_entry = support_entry(ringtone, target, Some(&full));
@@ -69,38 +103,19 @@ fn os_and_arch_rules_use_precise_platform_names_and_keep_notification_volume_nat
         assert!(rt_entry.partial.is_none());
     }
 
-    // Linux: desktop-only OS bridges, relationshipNotifier, and UI-tap plugins are OS-unavailable.
-    for id in [
-        "noF1",
-        "openInApp",
-        "replaceGoogleSearch",
-        "noSystemBadge.discordDesktop",
-        "vcNarrator",
-        "spotifyControls",
-        "relationshipNotifier",
-        "ircColors",
-        "hideAttachments",
-    ] {
-        let spec = find_spec(id).unwrap();
-        let entry = support_entry(spec, TargetPlatform::LINUX_X64, Some(&full));
-        assert!(
-            matches!(entry.support, PluginSupport::UnavailableOnPlatform { kind: UnavailabilityKind::Os, .. }),
-            "{id} must be Os-unavailable on Linux, got {:?}",
-            entry.support
-        );
-        assert_eq!(entry.support.card_badge(), Some("Not available on Linux"));
-        let (_, body) = entry.modal_notice.unwrap();
-        assert!(body.contains("Linux") && !body.contains("current Discord build"));
-    }
-
-    // `noMiddleClickPaste` has no backend on any OS yet (stays hidden and unavailable on Linux too).
+    // `noMiddleClickPaste` has no backend on any OS yet (stays hidden and unavailable on every OS).
     let nmp = find_spec("noMiddleClickPaste").unwrap();
     for target in [
         TargetPlatform::WINDOWS_X64,
+        TargetPlatform::WINDOWS_ARM64,
         TargetPlatform::MACOS_ARM64,
+        TargetPlatform::MACOS_X64,
         TargetPlatform::LINUX_X64,
+        TargetPlatform::LINUX_ARM64,
     ] {
-        assert!(support_entry(nmp, target, Some(&full)).support.is_unavailable_on_platform());
+        let entry = support_entry(nmp, target, Some(&full));
+        assert!(entry.support.is_unavailable_on_platform());
+        assert!(entry.support.unavailable_reason().unwrap().contains("Linux middle-click paste hook"));
     }
 }
 
@@ -108,7 +123,7 @@ fn os_and_arch_rules_use_precise_platform_names_and_keep_notification_volume_nat
 fn partial_availability_keeps_plugins_native_and_describes_missing_parts() {
     let full = ScanAvailability::all_present();
 
-    // 1. FakeNitro: missing edit/outgoing/incoming or individual Nitro hooks is partial.
+    // 1. FakeNitro: missing edit/outgoing/incoming or any individual Nitro hook is partial.
     let mut no_edit = full;
     no_edit.edit_message = false;
     let fn_spec = &FAKENITRO_SPEC;
@@ -129,19 +144,43 @@ fn partial_availability_keeps_plugins_native_and_describes_missing_parts() {
     assert_eq!(e.support, PluginSupport::Native);
     assert!(e.partial.unwrap().body.contains("incoming message hook"));
 
-    let mut no_themes = full;
-    no_themes.nitro_custom_themes = false;
-    let e = support_entry(fn_spec, TargetPlatform::WINDOWS_X64, Some(&no_themes));
-    assert_eq!(e.support, PluginSupport::Native);
-    assert!(e.partial.unwrap().body.contains("custom themes"));
+    for (drop_nitro, label) in [
+        ((|s: &mut ScanAvailability| s.nitro_premium_feature = false) as fn(&mut ScanAvailability), "premium feature"),
+        (|s| s.nitro_user_caps = false, "user capabilities"),
+        (|s| s.nitro_stream_quality = false, "stream quality"),
+        (|s| s.nitro_golive_promo = false, "Go Live promo"),
+        (|s| s.nitro_custom_themes = false, "custom themes"),
+        (|s| s.nitro_emoji_picker = false, "emoji picker"),
+        (|s| s.nitro_sticker_picker = false, "sticker picker"),
+        (|s| s.nitro_sticker_check = false, "sticker send check"),
+        (|s| s.nitro_embed_perms = false, "embed permission check"),
+    ] {
+        let mut s = full;
+        drop_nitro(&mut s);
+        let e = support_entry(fn_spec, TargetPlatform::WINDOWS_X64, Some(&s));
+        assert_eq!(e.support, PluginSupport::Native, "missing {label} must keep FakeNitro Native");
+        assert!(e.partial.unwrap().body.contains(label), "modal note must name '{label}'");
+    }
+    // Observer pair alone without any of the 8 functional Nitro hooks -> UnavailableOnPlatform.
+    let mut only_observer = full;
+    only_observer.clear_all_nitro_hooks();
+    only_observer.nitro_embed_perms = true;
+    assert!(support_entry(fn_spec, TargetPlatform::WINDOWS_X64, Some(&only_observer))
+        .support
+        .is_unavailable_on_platform());
 
-    // 2. The 4 OUTGOING|EDIT plugins: missing edit hook is partial (sending still works).
+    // 2. The 4 OUTGOING|EDIT plugins: missing ONLY edit OR ONLY outgoing is partial.
     for id in ["clearURLs", "customCommands", "sendTimestamps", "unindent"] {
         let spec = find_spec(id).unwrap();
         let e = support_entry(spec, TargetPlatform::WINDOWS_X64, Some(&no_edit));
         assert_eq!(e.support, PluginSupport::Native);
         let note = e.partial.unwrap();
         assert!(note.body.contains("edit message hook"), "{id}: {}", note.body);
+
+        let e_out = support_entry(spec, TargetPlatform::WINDOWS_X64, Some(&no_out));
+        assert_eq!(e_out.support, PluginSupport::Native, "{id} without outgoing must stay Native");
+        let note_out = e_out.partial.unwrap();
+        assert!(note_out.body.contains("outgoing message hook"), "{id}: {}", note_out.body);
     }
 
     // 3. Required `_core/noTrack`: never unavailable (crash-report blocking needs no hook).
@@ -182,21 +221,33 @@ fn partial_availability_keeps_plugins_native_and_describes_missing_parts() {
         nt_all_missing.body
     );
 
-    // 4. `noSystemBadge.discordDesktop` on Windows: missing only tray or only taskbar is partial.
+    // 4. `noSystemBadge.discordDesktop` on Windows: missing only tray OR only taskbar is partial.
+    let badge = find_spec("noSystemBadge.discordDesktop").unwrap();
     let mut no_tray = full;
     no_tray.tray_unread_patch = false;
-    let badge = find_spec("noSystemBadge.discordDesktop").unwrap();
     let e = support_entry(badge, TargetPlatform::WINDOWS_X64, Some(&no_tray));
     assert_eq!(e.support, PluginSupport::Native);
     assert!(e.partial.unwrap().body.contains("tray unread"));
 
-    // 5. `disableCallIdle`: missing AFK hooks while DM call idle works is partial.
-    let mut no_afk = full;
-    no_afk.afk_move = false;
-    let dci = find_spec("disableCallIdle").unwrap();
-    let e = support_entry(dci, TargetPlatform::WINDOWS_X64, Some(&no_afk));
+    let mut no_taskbar = full;
+    no_taskbar.taskbar_overlay_patch = false;
+    let e = support_entry(badge, TargetPlatform::WINDOWS_X64, Some(&no_taskbar));
     assert_eq!(e.support, PluginSupport::Native);
-    assert!(e.partial.unwrap().body.contains("voice AFK move"));
+    assert!(e.partial.unwrap().body.contains("taskbar overlay patch"));
+
+    // 5. `disableCallIdle`: missing call_idle_poll (with AFK present), afk_move, or afk_disconnect is partial.
+    let dci = find_spec("disableCallIdle").unwrap();
+    for (mutate, needle) in [
+        ((|s: &mut ScanAvailability| s.call_idle_poll = false) as fn(&mut ScanAvailability), "DM call idle disconnect"),
+        (|s| s.afk_move = false, "voice AFK move"),
+        (|s| s.afk_disconnect = false, "voice AFK disconnect"),
+    ] {
+        let mut s = full;
+        mutate(&mut s);
+        let e = support_entry(dci, TargetPlatform::WINDOWS_X64, Some(&s));
+        assert_eq!(e.support, PluginSupport::Native, "missing '{needle}' must keep disableCallIdle Native");
+        assert!(e.partial.unwrap().body.contains(needle));
+    }
 
     // 6. `loadingQuotes` branch patch, `PRESENCE` force publish, `musicRichPresence`, `ircColors` GW, `noReplyMention` IN.
     let mut partial = full;
