@@ -17,12 +17,12 @@ use phencord_hook::InlineHook;
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
-use super::layout::{self, APP_ITEM_SIZE};
+use super::layout::{self, AppMenuItemBuf, APP_ITEM_SIZE};
 #[cfg(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
-use super::registry;
+use super::registry::{self, normalize_menu_label};
 #[cfg(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
@@ -140,6 +140,7 @@ pub(super) unsafe fn attach(addrs: &MenuAddrs) -> bool {
         match unsafe { InlineHook::attach_sret_into(target, detour, slot) } {
             Ok(hook) => {
                 std::mem::forget(hook);
+                log::info!("menus: attached pipeline1 hook '{name}'");
                 if name == "convert_app_menu" {
                     attached_any = true;
                 }
@@ -188,11 +189,17 @@ unsafe extern "C-unwind" fn convert_app_menu_detour(
         let summary = unsafe { inspect_app_items(items_ptr, items_len) };
         let targets = classify_app_menu(&summary, items_len);
         if !targets.is_empty() {
-            let mut existing = summary.existing_ids;
+            let mut existing_ids = summary.existing_ids;
+            let mut existing_labels = summary.existing_labels;
+            // Each `BuiltAppMenuItem` drops its local `SharedString` and `RcBox` refs via RAII
+            // `Drop` even if `orig` unwinds across `C-unwind`.
             let mut built = Vec::new();
             for target in &targets {
-                for prep in registry::collect_prepared_items(target, &existing) {
-                    existing.insert(prep.id.clone());
+                for prep in
+                    registry::collect_prepared_items(target, &existing_ids, &existing_labels)
+                {
+                    existing_ids.insert(prep.id.clone());
+                    existing_labels.insert(normalize_menu_label(&prep.label));
                     if let Some(item) = layout::build_app_api_menu_item(&prep) {
                         built.push(item);
                     } else {
@@ -202,17 +209,18 @@ unsafe extern "C-unwind" fn convert_app_menu_detour(
             }
             if !built.is_empty() {
                 let total_len = items_len + built.len();
-                let mut tmp = vec![[0u8; APP_ITEM_SIZE]; total_len];
-                // SAFETY: `items_ptr` holds `items_len * APP_ITEM_SIZE` readable bytes; `tmp` has
-                // capacity `total_len` and only borrows the original items for the duration of `orig`.
-                let ret = unsafe {
+                let mut tmp = vec![AppMenuItemBuf::zeroed(); total_len];
+                // SAFETY: `tmp` is 8-byte aligned (`AppMenuItemBuf`) and borrows `items_ptr[0..items_len]`
+                // plus `built[..]` only for the duration of `orig`; `built` drops afterward on both
+                // normal return and `C-unwind`.
+                return unsafe {
                     std::ptr::copy_nonoverlapping(
                         items_ptr,
                         tmp.as_mut_ptr().cast::<u8>(),
                         items_len * APP_ITEM_SIZE,
                     );
                     for (idx, item) in built.iter().enumerate() {
-                        tmp[items_len + idx] = item.bytes;
+                        tmp[items_len + idx] = item.buf;
                     }
                     orig(
                         out,
@@ -222,10 +230,6 @@ unsafe extern "C-unwind" fn convert_app_menu_detour(
                         prefix_len,
                     )
                 };
-                for item in built {
-                    item.release_local_refs();
-                }
-                return ret;
             }
         }
     }

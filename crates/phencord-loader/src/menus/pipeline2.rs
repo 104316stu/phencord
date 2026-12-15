@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::plugins::api::menus::{MenuKind, MenuTarget};
 
 use super::layout::{self, HOSTED_ITEM_SIZE};
-use super::registry;
+use super::registry::{self, normalize_menu_label};
 
 #[cfg(any(
     all(target_os = "windows", target_arch = "x86_64"),
@@ -57,6 +57,7 @@ pub(super) unsafe fn attach(addrs: &MenuAddrs) -> bool {
     } {
         Ok(hook) => {
             std::mem::forget(hook);
+            log::info!("menus: attached pipeline2 hook 'hosted_menu_render'");
             true
         }
         Err(e) => {
@@ -121,35 +122,45 @@ pub(super) unsafe fn inject_into_hosted_menu(menu: *mut u8) -> usize {
     }
     // SAFETY: `menu` is a live `leyline::hosted::menu::Menu`: `+0x08` items ptr, `+0x10` len,
     // `+0x58` `id: SharedString`.
-    let (menu_id, existing_ids) = unsafe {
+    let (menu_id, existing_ids, existing_labels) = unsafe {
         let Some(menu_id) = layout::read_shared_str(menu.add(0x58)) else {
             return 0;
         };
         let ptr = menu.add(8).cast::<*const u8>().read();
         let len = menu.add(0x10).cast::<usize>().read();
-        let mut existing = HashSet::new();
-        if !ptr.is_null() && len <= 128 {
-            for i in 0..len {
-                let it = ptr.add(i * HOSTED_ITEM_SIZE);
-                if *it.add(0x30) == 0x1A {
-                    let row = it.add(0x38).cast::<*const u8>().read();
-                    if (row as usize) > 0x10000 {
-                        if let Some(rid) = layout::read_shared_str(row.add(0x70)) {
-                            if !rid.is_empty() {
-                                existing.insert(rid.to_owned());
-                            }
+        // Bail out safely if the menu exceeds the scan cap or has a null backing buffer with
+        // non-zero length, so we never skip deduplication and append duplicates on re-renders.
+        if len > 128 || (len > 0 && ptr.is_null()) {
+            return 0;
+        }
+        let mut existing_ids = HashSet::new();
+        let mut existing_labels = HashSet::new();
+        for i in 0..len {
+            let it = ptr.add(i * HOSTED_ITEM_SIZE);
+            if *it.add(0x30) == 0x1A {
+                let row = it.add(0x38).cast::<*const u8>().read();
+                if (row as usize) > 0x10000 {
+                    if let Some(rid) = layout::read_shared_str(row.add(0x70)) {
+                        if !rid.is_empty() {
+                            existing_ids.insert(rid.to_owned());
+                        }
+                    }
+                    if let Some(lbl) = layout::read_shared_str(row.add(0x88)) {
+                        let norm = normalize_menu_label(lbl);
+                        if !norm.is_empty() {
+                            existing_labels.insert(norm);
                         }
                     }
                 }
             }
         }
-        (menu_id.to_owned(), existing)
+        (menu_id.to_owned(), existing_ids, existing_labels)
     };
 
     let Some(target) = classify_hosted_menu(&menu_id, &existing_ids) else {
         return 0;
     };
-    let prepared = registry::collect_prepared_items(&target, &existing_ids);
+    let prepared = registry::collect_prepared_items(&target, &existing_ids, &existing_labels);
     let mut injected = 0usize;
     for item in &prepared {
         // SAFETY: `menu` is a valid mutable `Menu` backed by Discord's allocator.

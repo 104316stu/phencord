@@ -18,8 +18,8 @@ use super::extras::{
 };
 use super::layout::{
     self, build_app_api_menu_item, drop_owned_shared_string, read_shared_str,
-    release_local_action_rc, AppActionFnVtable, HostedActionFnVtable, APP_ITEM_SIZE,
-    HOSTED_ITEM_SIZE, ROW_DATA_SIZE,
+    release_local_action_rc, AppActionFnVtable, AppMenuItemBuf, HostedActionFnVtable,
+    APP_ITEM_SIZE, HOSTED_ITEM_SIZE, ROW_DATA_SIZE,
 };
 use super::targets::{
     classify_app_menu, inspect_app_items, record_msg_target, record_role_target,
@@ -32,10 +32,27 @@ use super::{
     HOOK_BIT_P1, HOOK_BIT_P2, HOOK_BIT_SEARCH,
 };
 
-static LIVE_TEST_ALLOCS: AtomicIsize = AtomicIsize::new(0);
+pub(super) static LIVE_TEST_ALLOCS: AtomicIsize = AtomicIsize::new(0);
 static MENU_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-unsafe extern "C" fn test_discord_alloc(size: usize, align: usize) -> *mut u8 {
+#[repr(C, align(8))]
+pub(super) struct HostedMenuBuf(pub(super) [u8; 0xB0]);
+
+impl HostedMenuBuf {
+    pub(super) const fn zeroed() -> Self {
+        Self([0u8; 0xB0])
+    }
+
+    pub(super) fn as_ptr(&self) -> *const u8 {
+        self.0.as_ptr()
+    }
+
+    pub(super) fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.0.as_mut_ptr()
+    }
+}
+
+pub(super) unsafe extern "C" fn test_discord_alloc(size: usize, align: usize) -> *mut u8 {
     let layout = Layout::from_size_align(size, align).expect("valid test layout");
     // SAFETY: `layout` has non-zero size and valid power-of-two alignment.
     let ptr = unsafe { std_alloc(layout) };
@@ -45,7 +62,7 @@ unsafe extern "C" fn test_discord_alloc(size: usize, align: usize) -> *mut u8 {
     ptr
 }
 
-unsafe extern "C" fn test_discord_dealloc(ptr: *mut u8, size: usize, align: usize) {
+pub(super) unsafe extern "C" fn test_discord_dealloc(ptr: *mut u8, size: usize, align: usize) {
     if ptr.is_null() {
         return;
     }
@@ -55,13 +72,13 @@ unsafe extern "C" fn test_discord_dealloc(ptr: *mut u8, size: usize, align: usiz
     unsafe { std_dealloc(ptr, layout) };
 }
 
-struct MenuTestGuard {
+pub(super) struct MenuTestGuard {
     _theme: std::sync::MutexGuard<'static, ()>,
     _local: std::sync::MutexGuard<'static, ()>,
 }
 
 impl MenuTestGuard {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let _theme = crate::plugins::api::THEME_TEST_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
@@ -159,7 +176,7 @@ fn contributor_dispatch_deduplicates_and_blocks_click_after_plugin_disable() {
     let mut target = MenuTarget::new(MenuKind::Guild);
     target.guild_id = Some(42);
     let existing: HashSet<String> = ["already-present".to_owned()].into_iter().collect();
-    let prepared = registry::collect_prepared_items(&target, &existing);
+    let prepared = registry::collect_prepared_items(&target, &existing, &HashSet::new());
     assert_eq!(prepared.len(), 2);
     assert_eq!(prepared[0].id, "shared-id");
     assert_eq!(prepared[1].id, "beta-item");
@@ -208,17 +225,17 @@ fn pipeline1_item_layout_click_and_zero_leak_drop() {
 
     let mut target = MenuTarget::new(MenuKind::Role);
     target.role_id = Some(998877);
-    let prepared = registry::collect_prepared_items(&target, &HashSet::new());
+    let prepared = registry::collect_prepared_items(&target, &HashSet::new(), &HashSet::new());
     assert_eq!(prepared.len(), 1);
 
     let built = build_app_api_menu_item(&prepared[0]).expect("build Pipeline 1 item");
-    assert_eq!(built.bytes.len(), APP_ITEM_SIZE);
+    assert_eq!(built.buf.0.len(), APP_ITEM_SIZE);
     // Label + ID (>23 bytes each -> 2 Arc<str> allocs) + 1 RcBox alloc = 3 live allocs.
     assert_eq!(LIVE_TEST_ALLOCS.load(Ordering::SeqCst), 3);
 
-    // SAFETY: `built.bytes` was initialized by `build_app_api_menu_item`.
+    // SAFETY: `built.buf` is 8-byte aligned and initialized by `build_app_api_menu_item`.
     unsafe {
-        let base = built.bytes.as_ptr();
+        let base = built.buf.as_ptr();
         assert_eq!(base.cast::<u64>().read(), 2); // MenuItem::Action
         assert_eq!(base.add(8).cast::<u64>().read(), 1); // Action::WithWindow
         assert_eq!(*base.add(0x1F8), 1); // danger = true
@@ -236,9 +253,9 @@ fn pipeline1_item_layout_click_and_zero_leak_drop() {
         let vt_ptr = base.add(0x18).cast::<*const AppActionFnVtable>().read();
         *rc_ptr.cast::<usize>() += 1;
 
-        // Release Phencord's local refs (simulating post-orig cleanup).
+        // Dropping `built` releases Phencord's local refs via RAII `Drop` (even on unwind).
         // Arc<str> strings were NOT cloned by our fake orig -> freed now; Rc strong drops 2 -> 1.
-        built.release_local_refs();
+        drop(built);
         assert_eq!(LIVE_TEST_ALLOCS.load(Ordering::SeqCst), 1);
         assert_eq!(registry::pending_slot_count(), 1);
 
@@ -281,9 +298,9 @@ fn pipeline2_hosted_menu_append_growth_click_and_zero_leak_drop() {
         }),
     );
 
-    // Construct a synthetic `leyline::hosted::menu::Menu` (0xB0 B) with empty `items` Vec and
-    // `id = "user-menu-424242"` at `+0x58`.
-    let mut menu = [0u8; 0xB0];
+    // Construct a synthetic 8-byte-aligned `leyline::hosted::menu::Menu` (0xB0 B) with empty
+    // `items` Vec and `id = "user-menu-424242"` at `+0x58`.
+    let mut menu = HostedMenuBuf::zeroed();
     let menu_id_ss = SharedString::from_static("user-menu-424242");
     // SAFETY: `+0x58..+0x70` is inside `menu` (`0xB0` bytes).
     unsafe {
@@ -383,10 +400,10 @@ fn motion_fade_override_and_pipeline_classifiers_behave_accurately() {
 
     // Pipeline 1 classifier: ChatImage matches both Message and ChatImage.
     record_msg_target(111, 222, 333);
-    let mut items = [[0u8; APP_ITEM_SIZE]; 2];
+    let mut items = [AppMenuItemBuf::zeroed(); 2];
     let s_reply = SharedString::from_static("reply");
     let s_copy_img = SharedString::from_static("copy-image");
-    // SAFETY: offsets `+0x00` and `+0xC8` are valid within `APP_ITEM_SIZE`.
+    // SAFETY: `items` is 8-byte aligned; offsets `+0x00` and `+0xC8` are valid within `APP_ITEM_SIZE`.
     unsafe {
         items[0].as_mut_ptr().cast::<u64>().write(2);
         std::ptr::copy_nonoverlapping((&raw const s_reply).cast::<u8>(), items[0].as_mut_ptr().add(0xC8), 24);
@@ -400,22 +417,16 @@ fn motion_fade_override_and_pipeline_classifiers_behave_accurately() {
         assert_eq!(targets[1].kind, MenuKind::ChatImage);
     }
 
-    // Pipeline 1 Role & SearchResult classification.
+    // Pipeline 1 Role & SearchResult classification (auto-ID native items).
     record_role_target(5555);
-    let role_sum = AppMenuSummary {
-        has_role_copy_label: true,
-        ..AppMenuSummary::default()
-    };
+    let role_sum = AppMenuSummary::default();
     let role_targets = classify_app_menu(&role_sum, 1);
     assert_eq!(role_targets.len(), 1);
     assert_eq!(role_targets[0].kind, MenuKind::Role);
     assert_eq!(role_targets[0].role_id, Some(5555));
 
     record_search_target(777, 888, 999, 123);
-    let search_sum = AppMenuSummary {
-        has_search_labels: true,
-        ..AppMenuSummary::default()
-    };
+    let search_sum = AppMenuSummary::default();
     let search_targets = classify_app_menu(&search_sum, 3);
     assert_eq!(search_targets.len(), 1);
     assert_eq!(search_targets[0].kind, MenuKind::SearchResult);

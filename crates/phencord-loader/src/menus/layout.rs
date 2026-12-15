@@ -1,6 +1,6 @@
-//! Memory layouts, Discord-allocator `SharedString`/`RcBox` helpers, and static vtables for
-//! Discord Phoenix's two native context-menu pipelines:
-//! - Pipeline 1: `app_api::menu::MenuItem::Action` (`0x210` bytes)
+//! Memory layouts, Discord-allocator `SharedString`/`RcBox` helpers, aligned item buffers, and
+//! static vtables for Discord Phoenix's two native context-menu pipelines:
+//! - Pipeline 1: `app_api::menu::MenuItem::Action` (`0x210` bytes, align 8)
 //! - Pipeline 2: `leyline::hosted::menu::Menu` (`0xB0`), `MenuItem` (`0xE0`), `RowData` (`0x178`)
 
 use std::panic::{self, AssertUnwindSafe};
@@ -14,6 +14,29 @@ pub(super) const APP_ITEM_SIZE: usize = 0x210;
 pub(super) const HOSTED_ITEM_SIZE: usize = 0xE0;
 pub(super) const ROW_DATA_SIZE: usize = 0x178;
 const RC_HEADER_SIZE: usize = 16;
+
+/// 8-byte-aligned buffer matching `app_api::menu::MenuItem` (`0x210` bytes, align 8) so typed
+/// pointer writes and `&[MenuItem]` slices always satisfy Rust alignment invariants.
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+pub(super) struct AppMenuItemBuf(pub(super) [u8; APP_ITEM_SIZE]);
+
+impl AppMenuItemBuf {
+    pub(super) const fn zeroed() -> Self {
+        Self([0u8; APP_ITEM_SIZE])
+    }
+    pub(super) fn as_ptr(&self) -> *const u8 {
+        self.0.as_ptr()
+    }
+    pub(super) fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.0.as_mut_ptr()
+    }
+}
+
+/// 8-byte-aligned buffer matching `leyline::hosted::menu::MenuItem` (`0xE0` bytes, align 8).
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+struct HostedMenuItemBuf([u8; HOSTED_ITEM_SIZE]);
 
 type AllocFn = unsafe extern "C" fn(usize, usize) -> *mut u8;
 type DeallocFn = unsafe extern "C" fn(*mut u8, usize, usize);
@@ -284,20 +307,21 @@ pub(super) static HOSTED_MENU_VT: HostedActionFnVtable = HostedActionFnVtable {
     call: hosted_menu_call,
 };
 
-/// Temporary Pipeline 1 `app_api::menu::MenuItem::Action` owned until `convert_app_menu` finishes.
+/// Temporary Pipeline 1 `app_api::menu::MenuItem::Action` with RAII cleanup of local strong refs.
+///
+/// Dropping this value releases Phencord's local references to `label`, `id`, and `action` even if
+/// `convert_app_menu` unwinds across `C-unwind`.
 pub(super) struct BuiltAppMenuItem {
-    pub(super) bytes: [u8; APP_ITEM_SIZE],
+    pub(super) buf: AppMenuItemBuf,
     rc_ptr: *mut u8,
 }
 
-impl BuiltAppMenuItem {
-    /// Releases Phencord's local strong references to `label`, `id`, and `action` after
-    /// `convert_app_menu` has cloned them into Discord's menu state.
-    pub(super) fn release_local_refs(self) {
-        // SAFETY: `self.bytes` holds owned `SharedString`s at `+0xB0`/`+0xC8` and `self.rc_ptr`
+impl Drop for BuiltAppMenuItem {
+    fn drop(&mut self) {
+        // SAFETY: `self.buf` holds owned `SharedString`s at `+0xB0`/`+0xC8` and `self.rc_ptr`
         // holds one local strong ref allocated in `build_app_api_menu_item`.
         unsafe {
-            let base = self.bytes.as_ptr();
+            let base = self.buf.as_ptr();
             drop_owned_shared_string(base.add(0xB0));
             drop_owned_shared_string(base.add(0xC8));
             release_local_action_rc(self.rc_ptr);
@@ -305,7 +329,7 @@ impl BuiltAppMenuItem {
     }
 }
 
-/// Builds a temporary Pipeline 1 `app_api::menu::MenuItem::Action` (`0x210` bytes).
+/// Builds a temporary Pipeline 1 `app_api::menu::MenuItem::Action` (`0x210` bytes, align 8).
 pub(super) fn build_app_api_menu_item(item: &PreparedMenuItem) -> Option<BuiltAppMenuItem> {
     let label_ss = owned_shared_string(&item.label)?;
     let Some(id_ss) = owned_shared_string(&item.id) else {
@@ -323,17 +347,15 @@ pub(super) fn build_app_api_menu_item(item: &PreparedMenuItem) -> Option<BuiltAp
     };
 
     let icon_id = item.icon.and_then(crate::gpui::icon_id);
-    let mut bytes = [0u8; APP_ITEM_SIZE];
-    // SAFETY: every offset below is within `APP_ITEM_SIZE` (`0x210`) and matches Discord's verified
-    // `app_api::menu::MenuItem::Action` and `MenuItemMeta` layout on Windows x64 and macOS arm64.
+    let mut buf = AppMenuItemBuf::zeroed();
+    // SAFETY: `buf` is 8-byte aligned and `APP_ITEM_SIZE` (`0x210`) bytes; every typed write
+    // hits an aligned offset matching `app_api::menu::MenuItem::Action` on Windows x64 & macOS arm64.
     unsafe {
-        let base = bytes.as_mut_ptr();
+        let base = buf.as_mut_ptr();
         base.cast::<u64>().write(2); // MenuItem::Action
         base.add(8).cast::<u64>().write(1); // Action::WithWindow
         base.add(0x10).cast::<usize>().write(rc_ptr as usize);
-        base.add(0x18)
-            .cast::<usize>()
-            .write((&raw const APP_MENU_VT) as usize);
+        base.add(0x18).cast::<usize>().write((&raw const APP_MENU_VT) as usize);
 
         let meta = base.add(0x20);
         if let Some(icon) = icon_id {
@@ -357,7 +379,7 @@ pub(super) fn build_app_api_menu_item(item: &PreparedMenuItem) -> Option<BuiltAp
         *meta.add(0x1DE) = 0xFF;
     }
 
-    Some(BuiltAppMenuItem { bytes, rc_ptr })
+    Some(BuiltAppMenuItem { buf, rc_ptr })
 }
 
 /// Appends a Pipeline 2 `leyline::hosted::menu::MenuItem::Row` (`0xE0` B + `Box<RowData 0x178>`)
@@ -426,8 +448,8 @@ pub(super) unsafe fn append_hosted_menu_item(menu: *mut u8, item: &PreparedMenuI
     };
 
     let icon_id = item.icon.and_then(crate::gpui::icon_id);
-    // SAFETY: `row_ptr` is a fresh `ROW_DATA_SIZE`-byte allocation and `dst_slot` points to an
-    // uninitialized `HOSTED_ITEM_SIZE`-byte slot inside `Menu.items`.
+    // SAFETY: `row_ptr` is an 8-byte-aligned `ROW_DATA_SIZE`-byte allocation, `hosted` is
+    // 8-byte aligned, and `dst_slot` points to an uninitialized `HOSTED_ITEM_SIZE`-byte slot.
     unsafe {
         std::ptr::write_bytes(row_ptr, 0, ROW_DATA_SIZE);
         row_ptr.cast::<u64>().write(0xFFFF_FFFF_FFFF_FFFE);
@@ -441,10 +463,7 @@ pub(super) unsafe fn append_hosted_menu_item(menu: *mut u8, item: &PreparedMenuI
             *row_ptr.add(off) = 0xFF;
         }
         row_ptr.add(0x100).cast::<usize>().write(rc_ptr as usize);
-        row_ptr
-            .add(0x108)
-            .cast::<usize>()
-            .write((&raw const HOSTED_MENU_VT) as usize);
+        row_ptr.add(0x108).cast::<usize>().write((&raw const HOSTED_MENU_VT) as usize);
         row_ptr.add(0x160).cast::<u64>().write(u64::MAX);
         if let Some(icon) = icon_id {
             row_ptr.add(0x160).cast::<u16>().write(icon);
@@ -454,20 +473,16 @@ pub(super) unsafe fn append_hosted_menu_item(menu: *mut u8, item: &PreparedMenuI
         *row_ptr.add(0x16F) = 2; // close_on_select = None (auto-dismiss)
         *row_ptr.add(0x170) = if item.danger { 2 } else { 0 }; // 0 = Default, 2 = Danger
 
-        let mut hosted = [0u8; HOSTED_ITEM_SIZE];
-        hosted[0x18] = 2;
-        hosted[0x30] = 0x1A; // HostedMenuItem::Row
-        hosted
-            .as_mut_ptr()
-            .add(0x38)
-            .cast::<*mut u8>()
-            .write(row_ptr);
-        hosted[0x68] = 0xFF;
-        hosted[0x80] = 0;
-        hosted[0xD8] = 0xFF;
-        hosted[0xD9] = 0x00;
+        let mut hosted = HostedMenuItemBuf([0u8; HOSTED_ITEM_SIZE]);
+        hosted.0[0x18] = 2;
+        hosted.0[0x30] = 0x1A; // HostedMenuItem::Row
+        hosted.0.as_mut_ptr().add(0x38).cast::<*mut u8>().write(row_ptr);
+        hosted.0[0x68] = 0xFF;
+        hosted.0[0x80] = 0;
+        hosted.0[0xD8] = 0xFF;
+        hosted.0[0xD9] = 0x00;
 
-        std::ptr::copy_nonoverlapping(hosted.as_ptr(), dst_slot, HOSTED_ITEM_SIZE);
+        std::ptr::copy_nonoverlapping(hosted.0.as_ptr(), dst_slot, HOSTED_ITEM_SIZE);
         let len_ptr = menu.add(0x10).cast::<usize>();
         *len_ptr += 1;
     }

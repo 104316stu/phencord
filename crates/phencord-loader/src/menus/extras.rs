@@ -72,6 +72,7 @@ pub(super) unsafe fn attach_search(addrs: &MenuAddrs) -> bool {
     } {
         Ok(hook) => {
             std::mem::forget(hook);
+            log::info!("menus: attached search hook 'search_query_serialize'");
             true
         }
         Err(e) => {
@@ -93,7 +94,11 @@ pub(super) unsafe fn attach_search(_addrs: &super::MenuAddrs) -> bool {
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
-/// Lazily attaches floating `motion_enter` and `motion_exit` via `attach_into` (neither uses `sret`).
+/// Lazily attaches floating `motion_enter` and `motion_exit` via `attach_into`.
+///
+/// Verified in both Windows x64 and macOS arm64 disassembly: both internal helpers take their
+/// 32-byte `AnyElement` destination pointer as explicit arg0 (`rcx` on Win64, `x0` on AAPCS64 —
+/// their outer Rust wrappers explicitly execute `mov x0, x8` before calling them) and return `()`.
 ///
 /// # Safety
 /// `addrs.motion_enter` and `addrs.motion_exit` must be valid function entries in the live binary.
@@ -103,7 +108,7 @@ pub(super) unsafe fn attach_motion(addrs: &MenuAddrs) -> bool {
     }
     let mut ok = true;
     if ORIG_MOTION_ENTER.load(Ordering::Acquire) == 0 {
-        // SAFETY: `motion_enter` takes `out` in arg0 (`rcx`/`x0`), not `x8` sret.
+        // SAFETY: `motion_enter` receives `out` in `rcx`/`x0` (not `x8` sret) and returns `()`.
         match unsafe {
             InlineHook::attach_into(
                 addrs.motion_enter,
@@ -111,7 +116,10 @@ pub(super) unsafe fn attach_motion(addrs: &MenuAddrs) -> bool {
                 &ORIG_MOTION_ENTER,
             )
         } {
-            Ok(hook) => std::mem::forget(hook),
+            Ok(hook) => {
+                std::mem::forget(hook);
+                log::info!("menus: attached motion hook 'motion_enter'");
+            }
             Err(e) => {
                 log::warn!("menus: motion_enter hook failed: {e}");
                 ok = false;
@@ -119,7 +127,7 @@ pub(super) unsafe fn attach_motion(addrs: &MenuAddrs) -> bool {
         }
     }
     if ORIG_MOTION_EXIT.load(Ordering::Acquire) == 0 {
-        // SAFETY: `motion_exit` takes `out` in arg0 (`rcx`/`x0`), not `x8` sret.
+        // SAFETY: `motion_exit` receives `out` in `rcx`/`x0` (not `x8` sret) and returns `()`.
         match unsafe {
             InlineHook::attach_into(
                 addrs.motion_exit,
@@ -127,7 +135,10 @@ pub(super) unsafe fn attach_motion(addrs: &MenuAddrs) -> bool {
                 &ORIG_MOTION_EXIT,
             )
         } {
-            Ok(hook) => std::mem::forget(hook),
+            Ok(hook) => {
+                std::mem::forget(hook);
+                log::info!("menus: attached motion hook 'motion_exit'");
+            }
             Err(e) => {
                 log::warn!("menus: motion_exit hook failed: {e}");
                 ok = false;
@@ -221,6 +232,27 @@ pub(super) unsafe fn restore_search_query_bytes(query: *mut u8, saved: (u8, u8))
     }
 }
 
+/// RAII guard restoring mutated `SearchQuery` bytes even if `orig` unwinds across `C-unwind`.
+pub(super) struct SearchQueryRestoreGuard {
+    query: *mut u8,
+    saved: (u8, u8),
+}
+
+impl SearchQueryRestoreGuard {
+    /// # Safety
+    /// `query` must remain valid and writable until this guard is dropped.
+    pub(super) unsafe fn new(query: *mut u8, saved: (u8, u8)) -> Self {
+        Self { query, saved }
+    }
+}
+
+impl Drop for SearchQueryRestoreGuard {
+    fn drop(&mut self) {
+        // SAFETY: upheld by `SearchQueryRestoreGuard::new`.
+        unsafe { restore_search_query_bytes(self.query, self.saved) };
+    }
+}
+
 #[cfg(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
@@ -230,27 +262,31 @@ unsafe extern "C-unwind" fn search_query_serialize_detour(
     query: *mut u8,
     attempts: u32,
 ) -> *mut u8 {
-    let saved = if !query.is_null() && registry::has_search_policy() {
+    let _restore = if !query.is_null() && registry::has_search_policy() {
         let policy = registry::effective_search_policy();
-        // SAFETY: `query` is `&SearchQuery` passed by Discord's search serializer.
-        Some(unsafe { apply_search_query_policy(query, policy) })
+        // SAFETY: `query` is `&SearchQuery` valid and writable for the entire duration of `orig`.
+        Some(unsafe {
+            let saved = apply_search_query_policy(query, policy);
+            SearchQueryRestoreGuard::new(query, saved)
+        })
     } else {
         None
     };
 
     type FnTy = unsafe extern "C-unwind" fn(*mut u8, *mut u8, u32) -> *mut u8;
     // SAFETY: trampoline published by `attach_sret_into` before hook installation.
-    let ret = unsafe {
+    unsafe {
         let orig: FnTy = std::mem::transmute(ORIG_SEARCH_QUERY_SERIALIZE.load(Ordering::Acquire));
         orig(out, query, attempts)
-    };
-    if let Some(prev) = saved {
-        // SAFETY: `query` remains valid until this detour returns.
-        unsafe { restore_search_query_bytes(query, prev) };
     }
-    ret
 }
 
+/// Detour for `floating/motion.rs` enter transition.
+///
+/// Verified register/stack mapping on both targets:
+/// - macOS arm64: `x0=out`, `x1=a1`, `x2=a2`, `w3=kind`, `w4=a4`, `w5=a5`, `x6=elem`, `x7=win`, `[sp+0]=app`
+/// - Windows x64: `rcx=out`, `rdx=a1`, `r8=a2`, `r9b=kind`, `[rsp+0x20]=a4`, `[rsp+0x28]=a5`,
+///   `[rsp+0x30]=elem`, `[rsp+0x38]=win`, `[rsp+0x40]=app`
 #[cfg(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
@@ -261,24 +297,15 @@ unsafe extern "C-unwind" fn motion_enter_detour(
     a1: usize,
     a2: usize,
     kind: u8,
-    a4: usize,
-    a5: usize,
+    a4: u8,
+    a5: u8,
     elem: *const u8,
     win: usize,
     app: usize,
 ) {
     let eff = effective_motion_kind(kind);
-    type FnTy = unsafe extern "C-unwind" fn(
-        *mut u8,
-        usize,
-        usize,
-        u8,
-        usize,
-        usize,
-        *const u8,
-        usize,
-        usize,
-    );
+    type FnTy =
+        unsafe extern "C-unwind" fn(*mut u8, usize, usize, u8, u8, u8, *const u8, usize, usize);
     // SAFETY: trampoline published by `attach_into` before hook installation.
     unsafe {
         let orig: FnTy = std::mem::transmute(ORIG_MOTION_ENTER.load(Ordering::Acquire));
@@ -286,6 +313,12 @@ unsafe extern "C-unwind" fn motion_enter_detour(
     }
 }
 
+/// Detour for `floating/motion.rs` exit/fade transition.
+///
+/// Verified register/stack mapping on both targets:
+/// - macOS arm64: `x0=out`, `x1=a1`, `x2=a2`, `w3=kind`, `s0=progress`, `w4=b1`, `w5=b2`, `x6=elem`
+/// - Windows x64: `rcx=out`, `rdx=a1`, `r8=a2`, `r9b=kind`, `[rsp+0x20]=progress`, `[rsp+0x28]=b1`,
+///   `[rsp+0x30]=b2`, `[rsp+0x38]=elem`
 #[cfg(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")

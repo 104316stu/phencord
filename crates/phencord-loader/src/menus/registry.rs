@@ -1,5 +1,5 @@
-//! Safe registry, callback slot table, deduplication, and lazy feature state for context menus,
-//! search-query policies, and floating motion fade overrides.
+//! Safe registry, callback slot table, ID + label deduplication, and lazy feature state for
+//! context menus, search-query policies, and floating motion fade overrides.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{self, AssertUnwindSafe};
@@ -27,8 +27,8 @@ struct ClickSlot {
 }
 
 /// Prepared native menu row backed by a registered callback slot token.
-pub(super) struct PreparedMenuItem {
-    pub(super) id: String,
+pub(crate) struct PreparedMenuItem {
+    pub(crate) id: String,
     pub(super) label: String,
     pub(super) icon: Option<&'static str>,
     pub(super) danger: bool,
@@ -47,6 +47,15 @@ struct MenuRegistry {
     active_overrides: HashMap<&'static str, bool>,
 }
 
+static REGISTRY: LazyLock<Mutex<MenuRegistry>> = LazyLock::new(|| Mutex::new(MenuRegistry::default()));
+static NEXT_SLOT_ID: AtomicU64 = AtomicU64::new(1);
+static MOTION_FADE_DISABLED: AtomicBool = AtomicBool::new(false);
+static HAS_SEARCH_POLICY: AtomicBool = AtomicBool::new(false);
+
+fn lock_reg() -> std::sync::MutexGuard<'static, MenuRegistry> {
+    REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn is_plugin_active(plugin_id: &'static str) -> bool {
     #[cfg(test)]
     if let Some(&forced) = lock_reg().active_overrides.get(plugin_id) {
@@ -55,13 +64,10 @@ fn is_plugin_active(plugin_id: &'static str) -> bool {
     crate::plugins::is_active(plugin_id)
 }
 
-static REGISTRY: LazyLock<Mutex<MenuRegistry>> = LazyLock::new(|| Mutex::new(MenuRegistry::default()));
-static NEXT_SLOT_ID: AtomicU64 = AtomicU64::new(1);
-static MOTION_FADE_DISABLED: AtomicBool = AtomicBool::new(false);
-static HAS_SEARCH_POLICY: AtomicBool = AtomicBool::new(false);
-
-fn lock_reg() -> std::sync::MutexGuard<'static, MenuRegistry> {
-    REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
+/// Normalizes a visible menu label (`trim` + ASCII lowercase) for label-based deduplication
+/// against native Discord items whose `id` is `None`.
+pub(super) fn normalize_menu_label(label: &str) -> String {
+    label.trim().to_ascii_lowercase()
 }
 
 /// Registers or replaces the context-menu contributor for `plugin_id`.
@@ -122,7 +128,7 @@ pub(super) fn is_motion_fade_disabled() -> bool {
 }
 
 /// Updates the search-query policy owned by `plugin_id`.
-/// Returns `true` if search-serializer hooks should be lazily attached.
+/// Returns `true` iff at least one policy is active and search hooks should attach lazily.
 pub(super) fn set_search_query_policy(
     plugin_id: &'static str,
     policy: Option<SearchQueryPolicy>,
@@ -136,12 +142,12 @@ pub(super) fn set_search_query_policy(
             reg.search_policies.remove(plugin_id);
         }
     }
-    let any = !reg.search_policies.is_empty();
+    let any = reg.search_policies.values().any(|p| p.is_active());
     HAS_SEARCH_POLICY.store(any, Ordering::Release);
     any
 }
 
-/// Fast lock-free check whether any plugin installed a search-query policy.
+/// Fast lock-free check whether any plugin installed an active search-query policy.
 #[inline]
 pub(super) fn has_search_policy() -> bool {
     HAS_SEARCH_POLICY.load(Ordering::Acquire)
@@ -223,17 +229,20 @@ fn gather_raw_specs(target: &MenuTarget) -> Vec<(&'static str, Vec<MenuItemSpec>
     out
 }
 
-/// Collects deduplicated native menu items for `target`, allocating callback slots for each row.
+/// Collects deduplicated native menu items for `target`, skipping any item whose `id` OR
+/// normalized visible `label` is already present in `existing_ids` / `existing_labels`.
 pub(super) fn collect_prepared_items(
     target: &MenuTarget,
     existing_ids: &HashSet<String>,
+    existing_labels: &HashSet<String>,
 ) -> Vec<PreparedMenuItem> {
     let grouped = gather_raw_specs(target);
     if grouped.is_empty() {
         return Vec::new();
     }
 
-    let mut seen: HashSet<String> = existing_ids.clone();
+    let mut seen_ids: HashSet<String> = existing_ids.clone();
+    let mut seen_labels: HashSet<String> = existing_labels.clone();
     let mut prepared = Vec::new();
     let mut reg = lock_reg();
     if reg.slots.len() >= MAX_LIVE_SLOTS {
@@ -250,9 +259,16 @@ pub(super) fn collect_prepared_items(
             if prepared.len() >= MAX_ITEMS_PER_MENU {
                 break;
             }
-            if item.id.is_empty() || item.label.is_empty() || !seen.insert(item.id.clone()) {
+            let norm_label = normalize_menu_label(&item.label);
+            if item.id.is_empty()
+                || norm_label.is_empty()
+                || seen_ids.contains(&item.id)
+                || seen_labels.contains(&norm_label)
+            {
                 continue;
             }
+            seen_ids.insert(item.id.clone());
+            seen_labels.insert(norm_label);
             let slot_id = NEXT_SLOT_ID.fetch_add(1, Ordering::Relaxed);
             reg.slots.insert(
                 slot_id,
@@ -317,11 +333,19 @@ pub(super) fn has_pipeline2_contributors() -> bool {
 
 #[cfg(test)]
 pub(super) fn collect_items_for_tests(target: &MenuTarget) -> Vec<MenuItemSpec> {
-    let mut seen = HashSet::new();
+    let mut seen_ids = HashSet::new();
+    let mut seen_labels = HashSet::new();
     let mut out = Vec::new();
     for (_, items) in gather_raw_specs(target) {
         for item in items {
-            if !item.id.is_empty() && !item.label.is_empty() && seen.insert(item.id.clone()) {
+            let norm = normalize_menu_label(&item.label);
+            if !item.id.is_empty()
+                && !norm.is_empty()
+                && !seen_ids.contains(&item.id)
+                && !seen_labels.contains(&norm)
+            {
+                seen_ids.insert(item.id.clone());
+                seen_labels.insert(norm);
                 out.push(item);
             }
         }

@@ -22,6 +22,8 @@ mod registry;
 mod targets;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_extra;
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -185,6 +187,15 @@ pub(crate) fn set_motion_fade_disabled(plugin_id: &'static str, disabled: bool) 
 #[cfg(test)]
 pub(crate) fn collect_items_for_tests(target: &MenuTarget) -> Vec<MenuItemSpec> {
     registry::collect_items_for_tests(target)
+}
+
+#[cfg(test)]
+pub(crate) fn collect_prepared_for_tests(
+    target: &MenuTarget,
+    existing_ids: &std::collections::HashSet<String>,
+    existing_labels: &std::collections::HashSet<String>,
+) -> Vec<registry::PreparedMenuItem> {
+    registry::collect_prepared_items(target, existing_ids, existing_labels)
 }
 
 #[cfg(test)]

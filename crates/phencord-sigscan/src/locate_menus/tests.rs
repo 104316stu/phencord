@@ -267,6 +267,14 @@ fn build_arm64_fixture(line_delta: u32, with_decoys: bool) -> (SyntheticImg, Exp
         img.add_arm64_func(&[], 0x80, &[loc_query]); // tabs helper that does NOT call sq_core_va
         img.add_arm64_func(&[], 0x80, &[s_expr_title]); // GIF picker without COPY_ID_EMOJI
         img.add_arm64_func(&[], 0x80, &[s_user_ovf]); // helper without user_menu.rs
+        // Floating motion helper in `floating/motion.rs` that calls `motion_exit` WITHOUT
+        // referencing `"appear"` — ensures `locate_floating_motion` requires `"appear"`.
+        let pc_motion_decoy = img.text_va + img.text.len().next_multiple_of(16) as u64;
+        img.add_arm64_func(
+            &[arm64_bl(pc_motion_decoy, motion_exit_va)],
+            0x80,
+            &[loc_motion],
+        );
     }
 
     let rva = |va: u64| Some(va - img.base);
