@@ -290,6 +290,6 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
         }
         Err(e) => println!("[FAIL] plugin_hooks -> {e}"),
     }
-    check_actions::print_actions_report(&report.actions);
+    check_actions::print_extended_reports(&report);
     Ok(())
 }

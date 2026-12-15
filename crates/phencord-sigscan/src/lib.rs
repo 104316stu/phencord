@@ -20,6 +20,8 @@ pub mod locate_fakenitro;
 #[forbid(unsafe_code)]
 pub mod locate_gpui;
 #[forbid(unsafe_code)]
+pub mod locate_menus;
+#[forbid(unsafe_code)]
 pub mod locate_plugins;
 #[forbid(unsafe_code)]
 pub mod locate_settings;
@@ -36,6 +38,7 @@ pub use locate::{
 pub use locate_actions::{ActionSigs, OpsActionSigs, RestActionSigs, StoreActionSigs};
 pub use locate_fakenitro::FakeNitroSigs;
 pub use locate_gpui::{GpuiSigs, StyleOffsets, UiTapSigs};
+pub use locate_menus::MenuSigs;
 pub use locate_plugins::{
     ClientActionSigs, CodePatch, ComposerHookSigs, PluginHookSigs, PresenceLoopSigs,
 };
