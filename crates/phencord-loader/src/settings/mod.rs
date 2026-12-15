@@ -18,6 +18,8 @@ use std::sync::OnceLock;
 use crate::gpui::{RawAnyElement, RcFnVtbl, SharedString};
 
 pub use install::install;
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) use lifecycle::is_host_window_alive;
 #[cfg(test)]
 pub(crate) use lifecycle::set_open_for_tests;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(unused_imports))]

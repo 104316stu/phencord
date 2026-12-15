@@ -60,16 +60,43 @@ fn a_destroyed_host_window_takes_its_timer_along() {
     deliver();
     learned(t0 + ms(50));
     forget_window();
-    set_main_window(WINDOW);
+    // The old window's timer is dead (`TRAILING` cleared), while its work is preserved as
+    // `REFRESH_WANTED` for a surviving window to claim via `saw_main_window`.
     on_trailing(t0 + ms(250));
     deliver();
     assert_eq!(take_relayouts(), [WINDOW], "the timer died with the window");
+    saw_main_window(WINDOW);
+    deliver();
+    assert_eq!(
+        take_relayouts(),
+        [WINDOW],
+        "preserved work runs once a surviving window is seen again"
+    );
     learned(t0 + ms(100));
     assert_eq!(
         take_timers(),
         [ms(200), ms(150)],
         "the next one gets a timer again"
     );
+}
+
+#[test]
+fn forget_window_converts_pending_trailing_and_learned_work_into_refresh_wanted() {
+    // Pending refresh survives watched-window destruction via REFRESH_WANTED.
+    let _g = setup(Some(true), Some(true));
+    set_main_window(WINDOW);
+    request_refresh();
+    forget_window();
+    assert!(take_relayouts().is_empty());
+    saw_main_window(WINDOW + 1);
+    deliver();
+    assert_eq!(take_relayouts(), [WINDOW + 1]);
+
+    // Idle forget_window leaves REFRESH_WANTED false.
+    forget_window();
+    saw_main_window(WINDOW + 2);
+    deliver();
+    assert!(take_relayouts().is_empty());
 }
 
 #[test]

@@ -300,7 +300,7 @@ fn ui_tap_patches_only_on_the_ui_thread() {
 }
 
 /// Dispatches this thread's messages for `wait`; returns the windows that got the trailing timer.
-fn pump_timers(wait: std::time::Duration) -> Vec<*mut c_void> {
+pub(super) fn pump_timers(wait: std::time::Duration) -> Vec<*mut c_void> {
     let mut timers = Vec::new();
     let until = std::time::Instant::now() + wait;
     let mut msg = Msg::zeroed();

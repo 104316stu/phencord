@@ -1,18 +1,28 @@
-//! Messages and dedicated window-lifetime tracking for the UI tap on Windows.
+//! Messages and conservative UI-thread window-lifetime tracking for the UI tap on Windows.
 //!
-//! `MAIN_HWND` holds its own Win32 subclass (`MAIN_SUBCLASS_ID`) on the window `ui_tap::MAIN_WINDOW`
-//! was learned from, completely independent of `native_input`'s moving keyboard subclass
-//! (`ATTACHED_HWND`). Moving keyboard focus to a popout never moves `MAIN_HWND`, destroying a
-//! popout never forgets `MAIN_WINDOW` or drops its queued messages/timers, and destroying the main
-//! window always runs `WM_NCDESTROY` -> `ui_tap::forget_window()` even while the tap is off.
+//! Because GPUI's `Div` layout hook receives `*mut gpui::Window` without its backing Win32 `HWND`,
+//! [`remember_main_window`] mirrors `ui_tap::mac_window` conservatively: it enumerates every
+//! top-level `HWND` owned by the UI thread via `EnumThreadWindows` (including hidden windows) and
+//! attaches a dedicated subclass (`MAIN_SUBCLASS_ID`) to all of them, independent of
+//! `native_input`'s moving keyboard subclass (`ATTACHED_HWND`).
+//!
+//! - Moving keyboard focus / `ATTACHED_HWND` to a popout never moves the watched set or kills a
+//!   trailing timer on a watched window.
+//! - Destroying a popout opened *after* `workspace` was learned never touches the watched set,
+//!   `MAIN_WINDOW`, or its queued messages/timers.
+//! - Destroying *any* watched `HWND` (including while the tap is off) detaches `MAIN_SUBCLASS_ID`
+//!   from every watched `HWND`, clears `MAIN_WINDOW`, and turns any queued work into
+//!   `REFRESH_WANTED` so a surviving main window re-learns on its next `workspace` layout and runs
+//!   the refresh without ever touching a dead `*mut Window`.
 
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use super::{
-    find_ui_thread_hwnd, DefSubclassProc, GetCurrentThreadId, GetWindowThreadProcessId, IsWindow,
+    DefSubclassProc, EnumThreadWindows, GetCurrentThreadId, GetWindowThreadProcessId, IsWindow,
     IsWindowVisible, PostMessageW, RemoveWindowSubclass, SetWindowSubclass, ATTACHED_HWND,
     WM_NCDESTROY,
 };
@@ -21,17 +31,53 @@ pub(super) const WM_PHENCORD_UI_TAP: u32 = 0x8000 + 0x0419; // WM_APP + 0x419
 pub(super) const WM_TIMER: u32 = 0x0113;
 /// Id of the subclassed window's timer for `ui_tap::on_trailing`.
 pub(super) const TRAILING_TIMER: usize = 0x5048_5443; // "PHTC"
-/// Dedicated subclass id for the main window's lifetime and UI-tap messages.
+/// Dedicated subclass id for watched UI-thread windows' lifetime and UI-tap messages.
 const MAIN_SUBCLASS_ID: usize = 0x5048_5549; // "PHUI"
 
-/// The `HWND` that `ui_tap::MAIN_WINDOW` was learned from. Cleared only on its own `WM_NCDESTROY`
-/// or when a new main window replaces it.
-static MAIN_HWND: AtomicUsize = AtomicUsize::new(0);
+/// All top-level UI-thread `HWND`s that existed when `ui_tap::MAIN_WINDOW` was last learned.
+/// Cleared when any watched `HWND` receives `WM_NCDESTROY` or when [`forget_main_window`] runs.
+static WATCHED_HWNDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 #[link(name = "user32")]
 unsafe extern "system" {
     fn SetTimer(hwnd: *mut c_void, id: usize, elapse_ms: u32, timer_proc: *const c_void) -> usize;
     fn KillTimer(hwnd: *mut c_void, id: usize) -> i32;
+}
+
+unsafe extern "system" fn collect_thread_hwnds(hwnd: *mut c_void, lparam: isize) -> i32 {
+    if hwnd.is_null() || lparam == 0 {
+        return 1;
+    }
+    // SAFETY: `lparam` points to the stack-owned `Vec<usize>` passed to `EnumThreadWindows` on
+    // this thread, and `IsWindow` safely validates any handle.
+    unsafe {
+        if IsWindow(hwnd) != 0 {
+            let list = &mut *(lparam as *mut Vec<usize>);
+            let raw = hwnd as usize;
+            if !list.contains(&raw) {
+                list.push(raw);
+            }
+        }
+    }
+    1
+}
+
+/// Stops our trailing timer and detaches `MAIN_SUBCLASS_ID` from every still-valid handle in
+/// `hwnds`, except `skip` (whose `WM_NCDESTROY` handler already detached itself).
+unsafe fn detach_hwnds(hwnds: &[usize], skip: usize) {
+    for &raw in hwnds {
+        if raw == 0 || raw == skip {
+            continue;
+        }
+        let hwnd = raw as *mut c_void;
+        // SAFETY: `IsWindow` verifies validity before stopping our timer and detaching our id.
+        unsafe {
+            if IsWindow(hwnd) != 0 {
+                stop_timer(hwnd);
+                let _ = RemoveWindowSubclass(hwnd, main_window_subclass_proc, MAIN_SUBCLASS_ID);
+            }
+        }
+    }
 }
 
 unsafe extern "system" fn main_window_subclass_proc(
@@ -48,10 +94,17 @@ unsafe extern "system" fn main_window_subclass_proc(
             let _ = RemoveWindowSubclass(hwnd, main_window_subclass_proc, uid_subclass);
         }
         let cur = hwnd as usize;
-        if MAIN_HWND
-            .compare_exchange(cur, 0, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
+        let to_detach = {
+            let mut guard = WATCHED_HWNDS.lock().unwrap_or_else(PoisonError::into_inner);
+            if guard.contains(&cur) {
+                std::mem::take(&mut *guard)
+            } else {
+                Vec::new()
+            }
+        };
+        if !to_detach.is_empty() {
+            // SAFETY: called on the UI thread; `detach_hwnds` checks `IsWindow` on each sibling.
+            unsafe { detach_hwnds(&to_detach, cur) };
             crate::ui_tap::forget_window();
         }
         // SAFETY: chaining `WM_NCDESTROY` to the next subclass/default window procedure.
@@ -69,88 +122,126 @@ unsafe extern "system" fn main_window_subclass_proc(
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
-/// Raw `HWND` value currently tracked for `ui_tap::MAIN_WINDOW`, or `0`.
-pub(super) fn main_hwnd() -> usize {
-    MAIN_HWND.load(Ordering::Acquire)
+/// Whether `hwnd` is currently watched under `MAIN_SUBCLASS_ID`.
+pub(super) fn is_watched_hwnd(hwnd: usize) -> bool {
+    hwnd != 0
+        && WATCHED_HWNDS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&hwnd)
 }
 
-/// On the UI thread: binds `MAIN_SUBCLASS_ID` to the main window's `HWND`. Returns whether a live
-/// `HWND` is now being watched for `WM_NCDESTROY`.
+/// On the UI thread: enumerates every top-level `HWND` of this thread (including hidden ones) and
+/// attaches `MAIN_SUBCLASS_ID` to all of them. Fails closed if no window exists or any attach fails.
 pub fn remember_main_window() -> bool {
     // SAFETY: called on the UI thread; validates every `HWND` before detaching/attaching.
     unsafe {
-        let hwnd = find_ui_thread_hwnd();
-        if hwnd.is_null() {
+        let mut hwnds = Vec::new();
+        let _ = EnumThreadWindows(
+            GetCurrentThreadId(),
+            collect_thread_hwnds,
+            (&raw mut hwnds) as isize,
+        );
+        hwnds.sort_unstable();
+        if hwnds.is_empty() {
+            forget_main_window();
             return false;
         }
-        let prev = MAIN_HWND.load(Ordering::Acquire);
-        if prev == hwnd as usize && IsWindow(hwnd) != 0 {
-            return true;
+        let old = {
+            let mut guard = WATCHED_HWNDS.lock().unwrap_or_else(PoisonError::into_inner);
+            if *guard == hwnds && hwnds.iter().all(|&h| IsWindow(h as *mut c_void) != 0) {
+                return true;
+            }
+            std::mem::take(&mut *guard)
+        };
+        detach_hwnds(&old, 0);
+        let mut attached = Vec::with_capacity(hwnds.len());
+        for &raw in &hwnds {
+            let hwnd = raw as *mut c_void;
+            if SetWindowSubclass(hwnd, main_window_subclass_proc, MAIN_SUBCLASS_ID, 0) == 0 {
+                detach_hwnds(&attached, 0);
+                return false;
+            }
+            attached.push(raw);
         }
-        if prev != 0 && IsWindow(prev as *mut c_void) != 0 {
-            stop_timer(prev as *mut c_void);
-            let _ = RemoveWindowSubclass(
-                prev as *mut c_void,
-                main_window_subclass_proc,
-                MAIN_SUBCLASS_ID,
-            );
-        }
-        if SetWindowSubclass(hwnd, main_window_subclass_proc, MAIN_SUBCLASS_ID, 0) == 0 {
-            MAIN_HWND.store(0, Ordering::Release);
-            return false;
-        }
-        MAIN_HWND.store(hwnd as usize, Ordering::Release);
+        *WATCHED_HWNDS.lock().unwrap_or_else(PoisonError::into_inner) = attached;
         true
     }
 }
 
-/// Whether the `HWND` `ui_tap::MAIN_WINDOW` was learned from is still tracked and valid.
+/// Whether every `HWND` watched when `ui_tap::MAIN_WINDOW` was learned is still valid.
 pub fn main_window_alive() -> bool {
-    let raw = MAIN_HWND.load(Ordering::Acquire);
-    if raw == 0 {
-        return false;
-    }
+    let watched = WATCHED_HWNDS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     // SAFETY: `IsWindow` safely tolerates any handle value.
-    unsafe { IsWindow(raw as *mut c_void) != 0 }
+    !watched.is_empty() && watched.iter().all(|&h| unsafe { IsWindow(h as *mut c_void) != 0 })
 }
 
-/// Whether the tracked main window `HWND` is valid and visible (used before painting/relayout).
+/// Whether every watched `HWND` is still valid and at least one of them is visible (used before
+/// painting/relayout).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn is_main_window_visible() -> bool {
-    let raw = MAIN_HWND.load(Ordering::Acquire);
-    if raw == 0 {
+    let watched = WATCHED_HWNDS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if watched.is_empty() {
         return false;
     }
-    let hwnd = raw as *mut c_void;
-    // SAFETY: `IsWindow` and `IsWindowVisible` safely tolerate stale window handles.
-    unsafe { IsWindow(hwnd) != 0 && IsWindowVisible(hwnd) != 0 }
-}
-
-/// Detaches `MAIN_SUBCLASS_ID` (if still valid) and clears `MAIN_HWND`.
-pub fn forget_main_window() {
-    let prev = MAIN_HWND.swap(0, Ordering::AcqRel);
-    if prev != 0 {
-        let hwnd = prev as *mut c_void;
-        // SAFETY: `IsWindow` verifies validity before stopping our timer and detaching our id.
+    let mut any_visible = false;
+    for raw in watched {
+        let hwnd = raw as *mut c_void;
+        // SAFETY: `IsWindow` and `IsWindowVisible` safely tolerate stale window handles.
         unsafe {
-            if IsWindow(hwnd) != 0 {
-                stop_timer(hwnd);
-                let _ = RemoveWindowSubclass(hwnd, main_window_subclass_proc, MAIN_SUBCLASS_ID);
+            if IsWindow(hwnd) == 0 {
+                return false;
+            }
+            if IsWindowVisible(hwnd) != 0 {
+                any_visible = true;
             }
         }
     }
+    any_visible
 }
 
-/// Preferred live `HWND` for UI-tap messages and timers: `MAIN_HWND` once known, falling back to
-/// `ATTACHED_HWND` during deferred attach before `workspace` has been laid out.
+/// Detaches `MAIN_SUBCLASS_ID` from all watched windows (if still valid) and clears the set.
+pub fn forget_main_window() {
+    let old = std::mem::take(
+        &mut *WATCHED_HWNDS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+    );
+    // SAFETY: `detach_hwnds` checks `IsWindow` before stopping timers and removing the subclass.
+    unsafe { detach_hwnds(&old, 0) };
+}
+
+/// Preferred live `HWND` for UI-tap messages and timers: a visible watched `HWND` (or any live
+/// watched `HWND` if all watched windows are hidden), falling back to `ATTACHED_HWND` before
+/// `workspace` has been laid out.
 fn target_hwnd() -> *mut c_void {
-    let main = MAIN_HWND.load(Ordering::Acquire);
-    if main != 0 {
-        let hwnd = main as *mut c_void;
-        // SAFETY: `IsWindow` safely tolerates stale handles.
-        if unsafe { IsWindow(hwnd) != 0 } {
-            return hwnd;
+    let watched = WATCHED_HWNDS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let mut fallback_live: *mut c_void = ptr::null_mut();
+    for raw in watched {
+        let hwnd = raw as *mut c_void;
+        // SAFETY: `IsWindow` and `IsWindowVisible` safely tolerate stale handles.
+        unsafe {
+            if IsWindow(hwnd) != 0 {
+                if IsWindowVisible(hwnd) != 0 {
+                    return hwnd;
+                }
+                if fallback_live.is_null() {
+                    fallback_live = hwnd;
+                }
+            }
         }
+    }
+    if !fallback_live.is_null() {
+        return fallback_live;
     }
     let attached = ATTACHED_HWND.load(Ordering::Acquire);
     if attached != 0 {

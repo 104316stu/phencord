@@ -193,7 +193,7 @@ pub fn refresh_window(window: *mut c_void) {
 }
 
 #[cfg(target_os = "windows")]
-fn is_host_window_alive() -> bool {
+pub(crate) fn is_host_window_alive() -> bool {
     crate::native_input::is_ui_tap_window_visible()
 }
 

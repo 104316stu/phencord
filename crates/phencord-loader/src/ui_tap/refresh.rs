@@ -172,28 +172,33 @@ pub(super) fn on_trailing(now: Instant) {
     }
 }
 
-/// Forgets the main window when its own host `HWND` is destroyed; any message posted to it and its
-/// timer are lost with that window.
+/// Forgets the main window when any watched host `HWND` is destroyed; any message posted to it and
+/// its timer are lost with that window, and any queued work (`PENDING | TRAILING | LEARNED_IN_FLIGHT`)
+/// is converted into `REFRESH_WANTED` so a surviving main window re-learns on its next `workspace`
+/// sighting and runs the refresh.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn forget_window() {
     MAIN_WINDOW.store(0, Ordering::SeqCst);
-    REFRESH_PENDING.store(false, Ordering::Release);
-    TRAILING.store(false, Ordering::Release);
-    LEARNED_IN_FLIGHT.store(false, Ordering::Release);
+    preserve_pending_as_wanted();
 }
 
-/// The moving keyboard-hook window (`ATTACHED_HWND`) was destroyed. If `MAIN_WINDOW` is tracked on
-/// its own `HWND`, its pointer, messages, and timers are unaffected; otherwise any work queued on
-/// the dying fallback window is turned into `REFRESH_WANTED` so it is not lost.
+/// The moving keyboard-hook window (`ATTACHED_HWND`) was destroyed. If the watched UI-tap windows
+/// are still alive, `MAIN_WINDOW`, its messages, and its timers are unaffected; otherwise any work
+/// queued on the dying fallback window is turned into `REFRESH_WANTED` so it is not lost.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn input_window_destroyed() {
     #[cfg(target_os = "windows")]
     if crate::native_input::ui_tap_window_alive() {
         return;
     }
+    preserve_pending_as_wanted();
+}
+
+/// Clears in-flight work flags and records `REFRESH_WANTED` if any work was queued.
+fn preserve_pending_as_wanted() {
     let had_work = REFRESH_PENDING.swap(false, Ordering::AcqRel)
         | TRAILING.swap(false, Ordering::AcqRel)
-        | LEARNED_IN_FLIGHT.load(Ordering::Acquire);
+        | LEARNED_IN_FLIGHT.swap(false, Ordering::AcqRel);
     if had_work {
         REFRESH_WANTED.store(true, Ordering::Release);
     }

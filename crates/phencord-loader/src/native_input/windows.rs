@@ -289,15 +289,16 @@ unsafe extern "system" fn subclass_proc(
         let _ = std::panic::catch_unwind(no_f1::sync);
         return 0;
     }
-    if hwnd as usize != ui_tap::main_hwnd() {
-        if msg == ui_tap::WM_PHENCORD_UI_TAP {
-            let _ = std::panic::catch_unwind(crate::ui_tap::on_ui_thread);
-            return 0;
-        }
-        if msg == ui_tap::WM_TIMER && wparam == ui_tap::TRAILING_TIMER {
-            ui_tap::on_timer(hwnd);
-            return 0;
-        }
+    if msg == ui_tap::WM_PHENCORD_UI_TAP && !ui_tap::is_watched_hwnd(hwnd as usize) {
+        let _ = std::panic::catch_unwind(crate::ui_tap::on_ui_thread);
+        return 0;
+    }
+    if msg == ui_tap::WM_TIMER
+        && wparam == ui_tap::TRAILING_TIMER
+        && !ui_tap::is_watched_hwnd(hwnd as usize)
+    {
+        ui_tap::on_timer(hwnd);
+        return 0;
     }
 
     // SAFETY: Runs on the window's UI thread inside `catch_unwind`; all Win32 calls use the live `hwnd`.
@@ -434,7 +435,7 @@ pub fn ensure_attached_on_ui_thread() {
             return;
         }
         if prev != 0 && IsWindow(prev as *mut c_void) != 0 {
-            if prev != ui_tap::main_hwnd() {
+            if !ui_tap::is_watched_hwnd(prev) {
                 ui_tap::stop_timer(prev as *mut c_void);
             }
             let _ = RemoveWindowSubclass(prev as *mut c_void, subclass_proc, SUBCLASS_ID);
