@@ -1,130 +1,61 @@
-//! Live Discord `App` pointer, `ActionSigs` live address table, GPUI `App` update wrapper,
-//! Discord heap/ABI helpers, and signed-in account lookup.
+//! Live Discord `App` pointer, one-shot runtime sanity gate, GPUI `App` update wrapper,
+//! Discord heap allocator helpers, and signed-in account / active-window lookups.
 
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{PoisonError, RwLock};
+use std::thread::ThreadId;
 
 use phencord_sigscan::ActionSigs;
 
 use crate::gpui::SharedString;
 
+use super::abi::{self, OutBuf};
+use super::addrs::{self, APP_SANITY};
+
+pub(super) use super::addrs::{
+    addrs_if_ready, platform_actions_enabled, warn_once, PaneLayout, ResolvedActions,
+    WARN_AMBIGUOUS_ACCOUNT, WARN_CLIPBOARD, WARN_COMPOSER_INSERT, WARN_COMPOSER_MENTION,
+    WARN_COMPOSER_REPLACE, WARN_COMPOSER_TEXT, WARN_CONFIRM, WARN_NAVIGATE, WARN_NOTIFY_VIEW,
+    WARN_NO_VISIBLE_PANE, WARN_OFF_UI_THREAD, WARN_OPEN_URL, WARN_TOAST, WARN_UNSUPPORTED,
+    WARN_VISIBLE_CHANNEL,
+};
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(super) use super::addrs::{app_sanity_state_for_tests, set_addrs_for_tests};
+
 /// Offset from `&App` back to `&AppCell` (`App - 0x70`).
 const APP_CELL_BACK_OFF: usize = 0x70;
+/// Offset from `&App` back to `RcBox<AppCell>` (`App - 0x80`; `App::this` weak self points here).
+pub(super) const APP_RC_BOX_BACK_OFF: usize = 0x80;
 /// Offset from `&App` back to the `RefCell` borrow flag (`App - 8`, `i64`: `0` free, `-1` mut).
 const BORROW_FLAG_BACK_OFF: usize = 8;
 /// `ArcInner` / `RcBox` header size: `strong: usize` + `weak: usize`.
 const RC_HEADER_BYTES: usize = 16;
 
-/// Live runtime addresses and offsets resolved from `ActionSigs` + `base_live`.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct ResolvedActions {
-    pub app_borrow_mut: Option<usize>,
-    pub app_finish_update: Option<usize>,
-    pub app_guard_drop: Option<usize>,
-    pub pending_updates_off: Option<usize>,
-    pub location: Option<usize>,
-    pub entity_map_read: Option<usize>,
-    pub app_notify: Option<usize>,
-    pub try_global_accounts: Option<usize>,
-    pub first_account: Option<usize>,
-    #[allow(dead_code)]
-    pub shared_client: Option<usize>,
-    pub account_key: Option<usize>,
-    pub deep_link: Option<usize>,
-    pub platform_state: Option<usize>,
-    pub window_workspace: Option<usize>,
-    pub entry_window_off: Option<usize>,
-    pub composer_mention: Option<usize>,
-    pub workspace_panes_off: Option<usize>,
-    pub toast: Option<usize>,
-    pub confirm: Option<usize>,
-    pub clipboard_new_string: Option<usize>,
-    pub write_to_clipboard: Option<usize>,
-    pub task_detach: Option<usize>,
-    pub open_url: Option<usize>,
-    pub alloc: Option<usize>,
-    pub dealloc: Option<usize>,
-}
-
-impl ResolvedActions {
-    pub(super) fn from_sigs(base_live: usize, s: &ActionSigs) -> Self {
-        let live = |rva: Option<u64>| rva.map(|r| base_live.wrapping_add(r as usize));
-        Self {
-            app_borrow_mut: live(s.app_borrow_mut_rva),
-            app_finish_update: live(s.app_finish_update_rva),
-            app_guard_drop: live(s.app_guard_drop_rva),
-            pending_updates_off: s.pending_updates_off,
-            location: live(s.location_rva),
-            entity_map_read: live(s.entity_map_read_rva),
-            app_notify: live(s.app_notify_rva),
-            try_global_accounts: live(s.try_global_accounts_rva),
-            first_account: live(s.first_account_rva),
-            shared_client: live(s.shared_client_rva),
-            account_key: live(s.account_key_rva),
-            deep_link: live(s.deep_link_rva),
-            platform_state: live(s.platform_state_rva),
-            window_workspace: live(s.window_workspace_rva),
-            entry_window_off: s.entry_window_off,
-            composer_mention: live(s.composer_mention_rva),
-            workspace_panes_off: s.workspace_panes_off,
-            toast: live(s.toast_rva),
-            confirm: live(s.confirm_rva),
-            clipboard_new_string: live(s.clipboard_new_string_rva),
-            write_to_clipboard: live(s.write_to_clipboard_rva),
-            task_detach: live(s.task_detach_rva),
-            open_url: live(s.open_url_rva),
-            alloc: live(s.alloc_rva),
-            dealloc: live(s.dealloc_rva),
-        }
-    }
-
-    pub(super) fn has_update_wrapper(&self) -> bool {
-        self.app_borrow_mut.is_some()
-            && self.app_finish_update.is_some()
-            && self.app_guard_drop.is_some()
-            && self.pending_updates_off.is_some()
-            && self.location.is_some()
-    }
-}
-
-static ADDRS: RwLock<Option<ResolvedActions>> = RwLock::new(None);
 static APP_PTR: AtomicUsize = AtomicUsize::new(0);
+static UI_THREAD_SET: AtomicBool = AtomicBool::new(false);
+static UI_THREAD_ID: RwLock<Option<ThreadId>> = RwLock::new(None);
 
 /// Registers validated live addresses from sigscan during loader bootstrap.
 ///
 /// # Safety
 /// Every RVA in `sigs` must come from a `ScanReport` of the current process image at `base_live`.
 pub(super) unsafe fn init(base_live: usize, sigs: &ActionSigs) {
-    let resolved = ResolvedActions::from_sigs(base_live, sigs);
-    *ADDRS.write().unwrap_or_else(PoisonError::into_inner) = Some(resolved);
-    log::info!(
-        "actions: initialized ({}/25 addresses, wrapper={})",
-        sigs.resolved_count(),
-        resolved.has_update_wrapper(),
-    );
+    addrs::store_from_sigs(base_live, sigs);
 }
 
-pub(super) fn addrs() -> Option<ResolvedActions> {
-    *ADDRS.read().unwrap_or_else(PoisonError::into_inner)
-}
-
-#[cfg(test)]
-pub(super) fn set_addrs_for_tests(val: Option<ResolvedActions>) {
-    *ADDRS.write().unwrap_or_else(PoisonError::into_inner) = val;
-}
-
-#[cfg(test)]
-pub(super) fn set_app_ptr_for_tests(ptr: usize) {
-    APP_PTR.store(ptr, Ordering::Release);
-}
-
-/// Records the live `&App` pointer observed on every frame in `theme_hook::active_theme_detour`.
+/// Records the live `&App` pointer and UI thread id on every frame in `active_theme_detour`.
 pub(crate) fn record_app_ptr(app: *const c_void) {
     let raw = app as usize;
     if raw < 0x10000 {
         return;
+    }
+    if !UI_THREAD_SET.load(Ordering::Relaxed) {
+        *UI_THREAD_ID.write().unwrap_or_else(PoisonError::into_inner) =
+            Some(std::thread::current().id());
+        UI_THREAD_SET.store(true, Ordering::Release);
     }
     if APP_PTR.load(Ordering::Relaxed) != raw {
         APP_PTR.store(raw, Ordering::Release);
@@ -135,6 +66,16 @@ pub(crate) fn record_app_ptr(app: *const c_void) {
 pub(super) fn app_ptr() -> Option<usize> {
     let raw = APP_PTR.load(Ordering::Acquire);
     (raw >= 0x10000).then_some(raw)
+}
+
+pub(super) fn is_on_ui_thread() -> bool {
+    if !UI_THREAD_SET.load(Ordering::Acquire) {
+        return false;
+    }
+    UI_THREAD_ID
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some_and(|tid| tid == std::thread::current().id())
 }
 
 /// Reads Discord's `AppCell` `RefCell` borrow flag at `[App - 8]`. `0` = free, `-1` = mutably borrowed.
@@ -151,12 +92,59 @@ pub(super) fn borrow_flag(app: usize) -> i64 {
     unsafe { *((app - BORROW_FLAG_BACK_OFF) as *const i64) }
 }
 
-/// Runs `f(app, addrs)` inside Discord's real GPUI `App` update wrapper (facts/actions.md 0.2):
-/// checks `[App - 8] == 0`, calls `AppCell::borrow_mut`, increments `App::pending_updates`,
-/// invokes `f`, calls `finish_update`, and drops the borrow guard.
+/// One-shot runtime sanity check of the live `&App` pointer (`facts/actions.md` 0.1, Items 2 & 4):
+/// verifies that `App::this` at `[App + app_weak_self_off]` points back to `RcBox<AppCell>`
+/// (`App - 0x80`) and that `pending_updates` is plausible before the first Discord call.
+///
+/// # Safety
+/// Must be called on Discord's UI thread while `[App - 8] == 0` with scanner-verified offsets.
+unsafe fn verify_app_ptr_once(app: usize, addrs: &ResolvedActions) -> bool {
+    match APP_SANITY.load(Ordering::Acquire) {
+        1 => return true,
+        2 => return false,
+        _ => {}
+    }
+    let (Some(weak_off), Some(pending_off)) = (addrs.app_weak_self_off, addrs.pending_updates_off)
+    else {
+        APP_SANITY.store(2, Ordering::Release);
+        return false;
+    };
+    // SAFETY: Caller verified UI thread and `[App - 8] == 0`; `weak_off` and `pending_off` were
+    // derived from Discord's `App` methods by sigscan.
+    let (weak_self, pending) = unsafe {
+        let ws = *((app + weak_off) as *const usize);
+        let p = *((app + pending_off) as *const u64);
+        (ws, p)
+    };
+    let expected_rc_box = app.wrapping_sub(APP_RC_BOX_BACK_OFF);
+    if weak_self != expected_rc_box || pending >= 1024 {
+        APP_SANITY.store(2, Ordering::Release);
+        log::error!(
+            "actions: App pointer sanity gate failed (app={app:#x}, weak_self={weak_self:#x}, expected_rc_box={expected_rc_box:#x}, pending={pending}); actions disabled"
+        );
+        return false;
+    }
+    APP_SANITY.store(1, Ordering::Release);
+    log::info!(
+        "actions: App pointer sanity gate passed (app={app:#x}, weak_self_off={weak_off:#x})"
+    );
+    true
+}
+
+/// Runs `f(app, addrs)` inside Discord's real GPUI `App` update wrapper (`facts/actions.md` 0.2):
+/// verifies UI thread, checks `[App - 8] == 0`, runs one-shot `App` weak-self sanity check, calls
+/// `AppCell::borrow_mut`, increments `pending_updates`, invokes `f`, calls `finish_update`, and
+/// drops the borrow guard even if `f` panics.
 pub(super) fn with_app_update<R>(f: impl FnOnce(usize, &ResolvedActions) -> R) -> Option<R> {
-    let addrs = addrs()?;
+    let addrs = addrs_if_ready()?;
     if !addrs.has_update_wrapper() {
+        return None;
+    }
+    if !is_on_ui_thread() {
+        warn_once(
+            WARN_OFF_UI_THREAD,
+            "actions: refused App update off Discord UI thread",
+        );
         return None;
     }
     let app = app_ptr()?;
@@ -173,10 +161,13 @@ pub(super) fn with_app_update<R>(f: impl FnOnce(usize, &ResolvedActions) -> R) -
     let pending_off = addrs.pending_updates_off?;
     let loc = addrs.location?;
 
-    // SAFETY: Running on Discord's UI thread with `[App - 8] == 0`; `borrow_fn`, `finish_fn`,
-    // `drop_fn`, `pending_off`, and `loc` were verified by sigscan for this process image.
+    // SAFETY: Verified on Discord's UI thread with `[App - 8] == 0`, scanner-validated wrapper
+    // addresses and offsets, and one-shot `App::this == App - 0x80` sanity check.
     unsafe {
-        let (borrowed_app, flag_ptr) = call_ret2_2(borrow_fn, app - APP_CELL_BACK_OFF, loc);
+        if !verify_app_ptr_once(app, &addrs) {
+            return None;
+        }
+        let (borrowed_app, flag_ptr) = abi::call_ret2_2(borrow_fn, app - APP_CELL_BACK_OFF, loc);
         let pending_ptr = (borrowed_app + pending_off) as *mut u64;
         *pending_ptr = (*pending_ptr).wrapping_add(1);
 
@@ -217,7 +208,16 @@ impl DiscordString {
     }
 }
 
-pub(super) unsafe fn discord_alloc(addrs: &ResolvedActions, size: usize, align: usize) -> Option<*mut u8> {
+/// Allocates `size` bytes with `align` from Discord's own `__rust_alloc`.
+///
+/// # Safety
+/// `addrs.alloc` must point to Discord's `__rust_alloc(size, align) -> *mut u8` and `align` must
+/// be a non-zero power of two.
+pub(super) unsafe fn discord_alloc(
+    addrs: &ResolvedActions,
+    size: usize,
+    align: usize,
+) -> Option<*mut u8> {
     let f = addrs.alloc?;
     if size == 0 {
         return Some(align as *mut u8);
@@ -230,6 +230,11 @@ pub(super) unsafe fn discord_alloc(addrs: &ResolvedActions, size: usize, align: 
     (!p.is_null()).then_some(p)
 }
 
+/// Frees a buffer previously allocated by Discord's `__rust_alloc` with the matching layout.
+///
+/// # Safety
+/// `p` must have been allocated by Discord's allocator with exact `(size, align)` and must not be
+/// used after this call.
 pub(super) unsafe fn discord_dealloc(
     addrs: &ResolvedActions,
     p: *mut u8,
@@ -249,6 +254,10 @@ pub(super) unsafe fn discord_dealloc(
 }
 
 /// Allocates a `String` owned by Discord's allocator (`{ cap, ptr, len }`).
+///
+/// # Safety
+/// `addrs.alloc` must point to Discord's `__rust_alloc`; ownership of the returned buffer must be
+/// transferred to Discord or freed via [`discord_dealloc`].
 pub(super) unsafe fn discord_string_from_str(
     addrs: &ResolvedActions,
     s: &str,
@@ -256,7 +265,7 @@ pub(super) unsafe fn discord_string_from_str(
     if s.is_empty() {
         return Some(DiscordString::empty());
     }
-    // SAFETY: allocates `s.len()` bytes with align 1 from Discord's allocator and copies UTF-8 bytes.
+    // SAFETY: allocates `s.len()` bytes with align 1 from Discord's allocator.
     let ptr = unsafe { discord_alloc(addrs, s.len(), 1)? };
     // SAFETY: `ptr` is non-null with `s.len()` writable bytes.
     unsafe { ptr::copy_nonoverlapping(s.as_ptr(), ptr, s.len()) };
@@ -268,7 +277,11 @@ pub(super) unsafe fn discord_string_from_str(
 }
 
 /// Builds an owned GPUI `SharedString` that Discord can safely store and drop later (inline up to
-/// 23 bytes, otherwise an `Arc<str>` allocated from Discord's allocator).
+/// 23 bytes, otherwise an `Arc<str>` allocated from Discord's allocator with size rounded to 8).
+///
+/// # Safety
+/// `addrs.alloc` must point to Discord's `__rust_alloc`; ownership of any heap-backed `Arc<str>`
+/// must be transferred to Discord.
 pub(super) unsafe fn discord_shared_string(
     addrs: &ResolvedActions,
     s: &str,
@@ -289,6 +302,10 @@ pub(super) unsafe fn discord_shared_string(
 }
 
 /// Allocates `RcBox<u64> { strong: 1, weak: 1, value }` from Discord's allocator (24 bytes, align 8).
+///
+/// # Safety
+/// `addrs.alloc` must point to Discord's `__rust_alloc`; ownership must be transferred to Discord
+/// with a matching `Rc<dyn Fn(...)>` vtable (`size = 8, align = 8`).
 pub(super) unsafe fn discord_rc_box_u64(addrs: &ResolvedActions, value: u64) -> Option<*mut u8> {
     // SAFETY: allocates 24 bytes aligned to 8 from Discord's allocator.
     let p = unsafe { discord_alloc(addrs, 24, 8)? };
@@ -302,6 +319,10 @@ pub(super) unsafe fn discord_rc_box_u64(addrs: &ResolvedActions, value: u64) -> 
 }
 
 /// Resolves `&Shared` of the first signed-in account, or `None` if signed out.
+///
+/// # Safety
+/// Must be called on Discord's UI thread inside an `App` update wrapper with scanner-verified
+/// `try_global_accounts` and `first_account` pointers.
 pub(super) unsafe fn first_account_shared(app: usize, addrs: &ResolvedActions) -> Option<usize> {
     let try_global = addrs.try_global_accounts?;
     let first_acct = addrs.first_account?;
@@ -318,177 +339,63 @@ pub(super) unsafe fn first_account_shared(app: usize, addrs: &ResolvedActions) -
     }
 }
 
-/// Calls a 1-arg Rust-ABI function returning two 64-bit words in `rax:rdx` (x64) / `x0:x1` (arm64).
-pub(super) unsafe fn call_ret2_1(f: usize, a0: usize) -> (usize, usize) {
-    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+/// Queries GPUI's currently focused `WindowId { version, idx }` via `Platform::active_window`
+/// (`[App + app_platform_off]` -> `Rc<dyn Platform>` -> vtable slot `platform_active_window_slot`).
+///
+/// # Safety
+/// Must be called on Discord's UI thread inside an `App` update wrapper with scanner-verified
+/// `app_platform_off` and `platform_active_window_slot`.
+pub(super) unsafe fn active_window_id(app: usize, addrs: &ResolvedActions) -> Option<(u32, u32)> {
+    let (plat_off, slot) = addrs.active_window_layout()?;
+    // SAFETY: `[App + plat_off]` is `Rc<dyn Platform>` `{ rc_ptr, vtable }`; verified against
+    // `App::active_window` (`0x9a43e28` Win, `0x69baaa0` Mac). Slot returns `Copy`
+    // `Option<AnyWindowHandle>` via `sret` (`[0..4] = version`, `[4..8] = idx`; `0` = `None`).
     unsafe {
-        let (r0, r1): (usize, usize);
-        std::arch::asm!(
-            "sub rsp, 0x20",
-            "call {f}",
-            "add rsp, 0x20",
-            f = in(reg) f,
-            inout("rcx") a0 => _,
-            lateout("rax") r0,
-            lateout("rdx") r1,
-            clobber_abi("win64"),
-        );
-        (r0, r1)
-    }
-    #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
-    unsafe {
-        let (r0, r1): (usize, usize);
-        std::arch::asm!(
-            "call {f}",
-            f = in(reg) f,
-            inout("rdi") a0 => _,
-            lateout("rax") r0,
-            lateout("rdx") r1,
-            clobber_abi("sysv64"),
-        );
-        (r0, r1)
-    }
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        let (r0, r1): (usize, usize);
-        std::arch::asm!(
-            "blr {f}",
-            f = in(reg) f,
-            inout("x0") a0 => r0,
-            lateout("x1") r1,
-            clobber_abi("C"),
-        );
-        (r0, r1)
+        let rc_ptr = *((app + plat_off) as *const usize);
+        let plat_vt = *((app + plat_off + 8) as *const usize);
+        if rc_ptr == 0 || plat_vt == 0 {
+            return None;
+        }
+        let align = *((plat_vt + 0x10) as *const usize);
+        let obj_off = (align.saturating_sub(1) & !0xF) + 0x10;
+        let plat_obj = rc_ptr.wrapping_add(obj_off);
+        let active_fn = *((plat_vt + slot) as *const usize);
+        if active_fn == 0 {
+            return None;
+        }
+        let mut out = OutBuf::<0x40>::new();
+        abi::call_sret_1(active_fn, out.as_mut_ptr(), plat_obj);
+        if !out.check_canary("Platform::active_window") {
+            return None;
+        }
+        let ver = u32::from_le_bytes(out.data[0..4].try_into().unwrap());
+        let idx = u32::from_le_bytes(out.data[4..8].try_into().unwrap());
+        (ver != 0 && idx != 0).then_some((ver, idx))
     }
 }
 
-/// Calls a 2-arg Rust-ABI function returning two 64-bit words in `rax:rdx` (x64) / `x0:x1` (arm64).
-pub(super) unsafe fn call_ret2_2(f: usize, a0: usize, a1: usize) -> (usize, usize) {
-    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-    unsafe {
-        let (r0, r1): (usize, usize);
-        std::arch::asm!(
-            "sub rsp, 0x20",
-            "call {f}",
-            "add rsp, 0x20",
-            f = in(reg) f,
-            inout("rcx") a0 => _,
-            inout("rdx") a1 => r1,
-            lateout("rax") r0,
-            clobber_abi("win64"),
-        );
-        (r0, r1)
-    }
-    #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
-    unsafe {
-        let (r0, r1): (usize, usize);
-        std::arch::asm!(
-            "call {f}",
-            f = in(reg) f,
-            inout("rdi") a0 => _,
-            inout("rsi") a1 => _,
-            lateout("rax") r0,
-            lateout("rdx") r1,
-            clobber_abi("sysv64"),
-        );
-        (r0, r1)
-    }
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        let (r0, r1): (usize, usize);
-        std::arch::asm!(
-            "blr {f}",
-            f = in(reg) f,
-            inout("x0") a0 => r0,
-            inout("x1") a1 => r1,
-            clobber_abi("C"),
-        );
-        (r0, r1)
+#[cfg(test)]
+pub(super) fn set_app_ptr_for_tests(ptr: usize) {
+    APP_PTR.store(ptr, Ordering::Release);
+    if ptr != 0 {
+        *UI_THREAD_ID.write().unwrap_or_else(PoisonError::into_inner) =
+            Some(std::thread::current().id());
+        UI_THREAD_SET.store(true, Ordering::Release);
+    } else {
+        *UI_THREAD_ID.write().unwrap_or_else(PoisonError::into_inner) = None;
+        UI_THREAD_SET.store(false, Ordering::Release);
     }
 }
 
-/// Calls a 3-arg Rust-ABI function returning two 64-bit words in `rax:rdx` (x64) / `x0:x1` (arm64).
-pub(super) unsafe fn call_ret2_3(f: usize, a0: usize, a1: usize, a2: usize) -> (usize, usize) {
-    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-    unsafe {
-        let (r0, r1): (usize, usize);
-        std::arch::asm!(
-            "sub rsp, 0x20",
-            "call {f}",
-            "add rsp, 0x20",
-            f = in(reg) f,
-            inout("rcx") a0 => _,
-            inout("rdx") a1 => r1,
-            inout("r8") a2 => _,
-            lateout("rax") r0,
-            clobber_abi("win64"),
-        );
-        (r0, r1)
-    }
-    #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
-    unsafe {
-        let (r0, r1): (usize, usize);
-        std::arch::asm!(
-            "call {f}",
-            f = in(reg) f,
-            inout("rdi") a0 => _,
-            inout("rsi") a1 => _,
-            inout("rdx") a2 => r1,
-            lateout("rax") r0,
-            clobber_abi("sysv64"),
-        );
-        (r0, r1)
-    }
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        let (r0, r1): (usize, usize);
-        std::arch::asm!(
-            "blr {f}",
-            f = in(reg) f,
-            inout("x0") a0 => r0,
-            inout("x1") a1 => r1,
-            inout("x2") a2 => _,
-            clobber_abi("C"),
-        );
-        (r0, r1)
-    }
+#[cfg(test)]
+#[allow(dead_code)]
+pub(super) fn set_ui_thread_for_tests(tid: Option<ThreadId>) {
+    *UI_THREAD_ID.write().unwrap_or_else(PoisonError::into_inner) = tid;
+    UI_THREAD_SET.store(tid.is_some(), Ordering::Release);
 }
 
-/// Calls an indirect-return (`sret`) function taking `(out, a0)` (`rcx`/`rdi` on x64, `x8` on arm64).
-pub(super) unsafe fn call_sret_1(f: usize, out: *mut u8, a0: usize) {
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        let func: unsafe extern "C" fn(*mut u8, usize) = std::mem::transmute(f);
-        func(out, a0);
-    }
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        std::arch::asm!(
-            "blr {f}",
-            f = in(reg) f,
-            inout("x8") out => _,
-            inout("x0") a0 => _,
-            clobber_abi("C"),
-        );
-    }
-}
-
-/// Calls an indirect-return (`sret`) function taking `(out, a0, a1)` (`rcx`/`rdi` on x64, `x8` on arm64).
-pub(super) unsafe fn call_sret_2(f: usize, out: *mut u8, a0: usize, a1: usize) {
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        let func: unsafe extern "C" fn(*mut u8, usize, usize) = std::mem::transmute(f);
-        func(out, a0, a1);
-    }
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        std::arch::asm!(
-            "blr {f}",
-            f = in(reg) f,
-            inout("x8") out => _,
-            inout("x0") a0 => _,
-            inout("x1") a1 => _,
-            clobber_abi("C"),
-        );
-    }
+#[cfg(test)]
+pub(super) fn reset_runtime_for_tests() {
+    addrs::reset_addrs_for_tests();
+    set_app_ptr_for_tests(0);
 }

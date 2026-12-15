@@ -42,12 +42,14 @@ pub fn ui_plugins() -> (Vec<UiPlugin>, Arc<PhencordConfig>) {
 
 pub fn call_on_ui(index: usize, node: &mut UiNode<'_>, cfg: &PhencordConfig) {
     let p = &REGISTRY.plugins[index];
-    p.on_ui(node, &PluginContext::new(p.spec(), cfg));
+    let ctx = PluginContext::new(p.spec(), cfg);
+    crate::actions::with_plugin_scope(p.spec().id, || p.on_ui(node, &ctx));
 }
 
 pub fn call_on_ui_text(index: usize, text: &mut UiText<'_>, cfg: &PhencordConfig) {
     let p = &REGISTRY.plugins[index];
-    p.on_ui_text(text, &PluginContext::new(p.spec(), cfg));
+    let ctx = PluginContext::new(p.spec(), cfg);
+    crate::actions::with_plugin_scope(p.spec().id, || p.on_ui_text(text, &ctx));
 }
 
 /// A click on a button the plugin inserted. Dropped when the plugin is no longer active, the
@@ -63,5 +65,6 @@ pub fn call_on_ui_action(index: usize, action: UiAction) {
         Arc::clone(&st.last_config)
     };
     let p = &REGISTRY.plugins[index];
-    p.on_ui_action(action, &PluginContext::new(p.spec(), &cfg));
+    let ctx = PluginContext::new(p.spec(), &cfg);
+    crate::actions::with_plugin_scope(p.spec().id, || p.on_ui_action(action, &ctx));
 }

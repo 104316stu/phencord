@@ -1,5 +1,8 @@
 //! External URL opening (`App::open_url`, `https://` only) and guarded deep-link navigation.
 
+use crate::plugins::api::actions::NavigateStatus;
+
+use super::jobs::EnqueueStatus;
 use super::{app, jobs};
 
 const MAX_URL_LEN: usize = 4096;
@@ -82,12 +85,14 @@ pub(crate) fn open_url(url: &str) -> bool {
         log::warn!("actions: open_url rejected non-https or malformed URL");
         return false;
     }
-    let Some(addrs) = app::addrs() else {
-        log::warn!("actions: open_url skipped (scanner addresses not initialized)");
+    let Some(addrs) = app::addrs_if_ready() else {
         return false;
     };
     if !addrs.has_update_wrapper() || addrs.open_url.is_none() {
-        log::warn!("actions: open_url skipped (missing scanner addresses)");
+        app::warn_once(
+            app::WARN_OPEN_URL,
+            "actions: open_url skipped (missing scanner addresses)",
+        );
         return false;
     }
     let owned = url.to_owned();
@@ -110,20 +115,23 @@ pub(crate) fn open_url(url: &str) -> bool {
     }))
 }
 
-/// Navigates Discord to `path` via `handle_deep_link`, refusing `/channels/<g>/...` for unknown `g`.
-pub(crate) fn navigate(path: &str, known_guild: impl Fn(u64) -> bool) -> bool {
+/// Navigates Discord to `path` via `handle_deep_link`, reporting queue-full separately from
+/// guard-refused and missing-address / disabled-platform unavailability.
+pub(crate) fn navigate(path: &str, known_guild: impl Fn(u64) -> bool) -> NavigateStatus {
     let Some(full_url) = normalize_navigate_url(path, known_guild) else {
-        return false;
+        return NavigateStatus::Refused;
     };
-    let Some(addrs) = app::addrs() else {
-        log::warn!("actions: navigate skipped (scanner addresses not initialized)");
-        return false;
+    let Some(addrs) = app::addrs_if_ready() else {
+        return NavigateStatus::Unavailable;
     };
     if !addrs.has_update_wrapper() || addrs.deep_link.is_none() {
-        log::warn!("actions: navigate skipped (missing scanner addresses)");
-        return false;
+        app::warn_once(
+            app::WARN_NAVIGATE,
+            "actions: navigate skipped (missing scanner addresses)",
+        );
+        return NavigateStatus::Unavailable;
     }
-    jobs::enqueue(Box::new(move || {
+    match jobs::enqueue_status(Box::new(move || {
         app::with_app_update(|app_ptr, a| {
             let Some(fn_addr) = a.deep_link else {
                 return;
@@ -139,5 +147,9 @@ pub(crate) fn navigate(path: &str, known_guild: impl Fn(u64) -> bool) -> bool {
                 f(full_url.as_ptr(), full_url.len(), app_ptr);
             }
         });
-    }))
+    })) {
+        EnqueueStatus::Queued => NavigateStatus::Queued,
+        EnqueueStatus::QueueFull => NavigateStatus::QueueFull,
+        EnqueueStatus::Unavailable => NavigateStatus::Unavailable,
+    }
 }

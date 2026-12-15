@@ -1,18 +1,18 @@
 //! Thread-safe UI-thread job queue for Discord actions.
 //!
-//! Any thread may enqueue a job. Jobs drain on Discord's UI thread (via `WM_APP + 0x41A` on
-//! Windows or `dispatch_async_f` on `_dispatch_main_q` on macOS) strictly when `[App - 8] == 0`.
-//! When `[App - 8] != 0`, drain backs off via a one-shot timer (~16 ms) instead of immediate
-//! re-posting so a held borrow never spins the message pump. Host-window changes and a per-frame
-//! watchdog in `record_app_ptr` guarantee no wakeup is ever lost for good.
+//! Any thread may enqueue a job. Every job and callback carries the owning plugin id so disabling
+//! a plugin immediately drops its queued work and skips any in-flight callbacks. Jobs drain on
+//! Discord's UI thread strictly when `[App - 8] == 0`, backing off via a one-shot timer (~16 ms)
+//! while a borrow is held so the message pump never busy-loops.
 
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::app;
 
@@ -20,7 +20,7 @@ pub(super) type Job = Box<dyn FnOnce() + Send + 'static>;
 
 /// Hard cap on pending actions to bound memory under pathological burst loads.
 pub(super) const MAX_QUEUE_LEN: usize = 4096;
-/// Maximum jobs executed per UI message pump tick so bursts never stall typing or scrolling.
+/// Maximum jobs processed per UI message pump tick so bursts never stall typing or scrolling.
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
 const MAX_JOBS_PER_TICK: usize = 64;
 /// Delay before retrying when `[App - 8] != 0` (~1 frame) to prevent message-pump busy loops.
@@ -28,8 +28,64 @@ const MAX_JOBS_PER_TICK: usize = 64;
 pub(super) const BUSY_BACKOFF_DELAY: Duration = Duration::from_millis(16);
 /// Frames a non-empty scheduled queue may wait before the `record_app_ptr` watchdog re-posts.
 pub(super) const WATCHDOG_STALL_FRAMES: u32 = 4;
+/// Rate-limit thresholds for queue-full warning summaries (Finding 23).
+const QUEUE_FULL_LOG_STEP: u64 = 100;
+const QUEUE_FULL_LOG_INTERVAL: Duration = Duration::from_secs(1);
 
-static QUEUE: LazyLock<Mutex<VecDeque<Job>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
+/// Result of attempting to schedule a job on the UI-thread queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EnqueueStatus {
+    Queued,
+    QueueFull,
+    Unavailable,
+}
+
+struct QueuedJob {
+    owner: Option<&'static str>,
+    run: Job,
+}
+
+#[derive(Default)]
+struct QueueState {
+    jobs: VecDeque<QueuedJob>,
+    total_dropped: u64,
+    dropped_since_log: u64,
+    queue_full_logs: u64,
+    last_full_log: Option<Instant>,
+}
+
+thread_local! {
+    static CURRENT_PLUGIN_ID: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+struct PluginScopeGuard(Option<&'static str>);
+
+impl Drop for PluginScopeGuard {
+    fn drop(&mut self) {
+        CURRENT_PLUGIN_ID.with(|c| c.set(self.0));
+    }
+}
+
+/// Runs `f` while tagging any action jobs or callbacks scheduled on this thread with `plugin_id`.
+pub(crate) fn with_plugin_scope<R>(plugin_id: &'static str, f: impl FnOnce() -> R) -> R {
+    let prev = CURRENT_PLUGIN_ID.with(|c| c.replace(Some(plugin_id)));
+    let _guard = PluginScopeGuard(prev);
+    f()
+}
+
+pub(super) fn current_plugin_id() -> Option<&'static str> {
+    CURRENT_PLUGIN_ID.with(Cell::get)
+}
+
+pub(super) fn is_owner_active(owner: &'static str) -> bool {
+    #[cfg(test)]
+    if let Some(active) = super::tests::fake_plugin_active(owner) {
+        return active;
+    }
+    crate::plugins::is_active(owner)
+}
+
+static QUEUE: LazyLock<Mutex<QueueState>> = LazyLock::new(|| Mutex::new(QueueState::default()));
 static PENDING_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SCHEDULED: AtomicBool = AtomicBool::new(false);
 static BACKOFF_ARMED: AtomicBool = AtomicBool::new(false);
@@ -39,19 +95,6 @@ static RETRY_SCHEDULE: AtomicBool = AtomicBool::new(false);
 static STALLED_FRAMES: AtomicU32 = AtomicU32::new(0);
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
 static BUSY_REPOSTS: AtomicU64 = AtomicU64::new(0);
-static LOGGED_LINUX_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
-
-fn is_platform_supported() -> bool {
-    #[cfg(test)]
-    if let Some(forced) = super::tests::forced_platform_supported() {
-        return forced;
-    }
-    #[cfg(test)]
-    if super::tests::has_fake_post() {
-        return true;
-    }
-    cfg!(any(target_os = "windows", target_os = "macos"))
-}
 
 fn post_wakeup() -> bool {
     #[cfg(test)]
@@ -70,28 +113,77 @@ fn post_wakeup_after(delay: Duration) -> bool {
     crate::native_input::schedule_actions_after(delay)
 }
 
-/// Enqueues `job` to run on Discord's UI thread when `[App - 8] == 0`.
-/// Returns `false` if unsupported on this OS or if the queue is full.
-pub(super) fn enqueue(job: Job) -> bool {
-    if !is_platform_supported() {
-        if !LOGGED_LINUX_UNSUPPORTED.swap(true, Ordering::AcqRel) {
-            log::warn!(
-                "actions: UI-thread dispatch is unavailable on this platform; actions are no-ops"
-            );
-        }
-        return false;
+/// Enqueues `job` tagged with the current thread's active plugin id.
+pub(super) fn enqueue_status(job: Job) -> EnqueueStatus {
+    enqueue_with_owner(current_plugin_id(), job)
+}
+
+/// Enqueues `job` tagged with an explicit owning plugin id (`None` for loader-internal jobs).
+pub(super) fn enqueue_with_owner(owner: Option<&'static str>, run: Job) -> EnqueueStatus {
+    if !app::platform_actions_enabled() {
+        app::warn_once(
+            app::WARN_UNSUPPORTED,
+            "actions: disabled on this platform; actions are logged no-ops",
+        );
+        return EnqueueStatus::Unavailable;
     }
     {
-        let mut q = QUEUE.lock().unwrap_or_else(PoisonError::into_inner);
-        if q.len() >= MAX_QUEUE_LEN {
-            log::warn!("actions: job queue full ({MAX_QUEUE_LEN}); dropping action");
-            return false;
+        let mut st = QUEUE.lock().unwrap_or_else(PoisonError::into_inner);
+        if st.jobs.len() >= MAX_QUEUE_LEN {
+            record_queue_full_drop(&mut st);
+            return EnqueueStatus::QueueFull;
         }
-        q.push_back(job);
-        PENDING_COUNT.store(q.len(), Ordering::Release);
+        st.jobs.push_back(QueuedJob { owner, run });
+        PENDING_COUNT.store(st.jobs.len(), Ordering::Release);
     }
     schedule_drain();
-    true
+    EnqueueStatus::Queued
+}
+
+/// Convenience wrapper returning `true` iff `job` was queued.
+pub(super) fn enqueue(job: Job) -> bool {
+    enqueue_status(job) == EnqueueStatus::Queued
+}
+
+fn record_queue_full_drop(st: &mut QueueState) {
+    st.total_dropped += 1;
+    let now = Instant::now();
+    match st.last_full_log {
+        None => {
+            st.last_full_log = Some(now);
+            st.dropped_since_log = 0;
+            st.queue_full_logs += 1;
+            log::warn!(
+                "actions: job queue full ({MAX_QUEUE_LEN}); dropping actions (further drops rate-limited)"
+            );
+        }
+        Some(last) => {
+            st.dropped_since_log += 1;
+            if st.dropped_since_log >= QUEUE_FULL_LOG_STEP
+                || now.saturating_duration_since(last) >= QUEUE_FULL_LOG_INTERVAL
+            {
+                let since = st.dropped_since_log;
+                let total = st.total_dropped;
+                st.dropped_since_log = 0;
+                st.last_full_log = Some(now);
+                st.queue_full_logs += 1;
+                log::warn!(
+                    "actions: job queue full ({MAX_QUEUE_LEN}); dropped {since} more actions (total={total})"
+                );
+            }
+        }
+    }
+}
+
+/// Drops all queued jobs, pending confirm callbacks, and pending view repaints owned by `plugin_id`.
+pub(crate) fn drop_plugin_jobs(plugin_id: &'static str) {
+    {
+        let mut st = QUEUE.lock().unwrap_or_else(PoisonError::into_inner);
+        st.jobs.retain(|j| j.owner != Some(plugin_id));
+        PENDING_COUNT.store(st.jobs.len(), Ordering::Release);
+    }
+    super::notice::drop_confirm_slots_for_plugin(plugin_id);
+    super::notify::drop_views_for_plugin(plugin_id);
 }
 
 /// Ensures at most one immediate UI-thread wakeup is in flight for queued jobs.
@@ -179,6 +271,7 @@ fn is_empty() -> bool {
     QUEUE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
+        .jobs
         .is_empty()
 }
 
@@ -186,7 +279,6 @@ fn is_empty() -> bool {
 /// `dispatch_async_f` / `dispatch_after_f` (macOS).
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
 pub(crate) fn on_ui_thread() {
-    // Clear scheduling flags before inspecting the queue so concurrent enqueues always wake us.
     SCHEDULED.store(false, Ordering::SeqCst);
     BACKOFF_ARMED.store(false, Ordering::SeqCst);
     STALLED_FRAMES.store(0, Ordering::Release);
@@ -215,15 +307,25 @@ pub(crate) fn on_ui_thread() {
             break;
         }
         let job = {
-            let mut q = QUEUE.lock().unwrap_or_else(PoisonError::into_inner);
-            let next = q.pop_front();
-            PENDING_COUNT.store(q.len(), Ordering::Release);
+            let mut st = QUEUE.lock().unwrap_or_else(PoisonError::into_inner);
+            let next = st.jobs.pop_front();
+            PENDING_COUNT.store(st.jobs.len(), Ordering::Release);
             next
         };
-        let Some(job) = job else {
+        let Some(QueuedJob { owner, run }) = job else {
             break;
         };
-        let _ = panic::catch_unwind(AssertUnwindSafe(job));
+        if let Some(plugin_id) = owner {
+            if !is_owner_active(plugin_id) {
+                ran += 1;
+                continue;
+            }
+            with_plugin_scope(plugin_id, || {
+                let _ = panic::catch_unwind(AssertUnwindSafe(run));
+            });
+        } else {
+            let _ = panic::catch_unwind(AssertUnwindSafe(run));
+        }
         ran += 1;
     }
 
@@ -243,12 +345,30 @@ pub(super) fn busy_reposts() -> u64 {
 
 #[cfg(test)]
 pub(super) fn pending_len() -> usize {
-    QUEUE.lock().unwrap_or_else(PoisonError::into_inner).len()
+    QUEUE.lock().unwrap_or_else(PoisonError::into_inner).jobs.len()
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub(super) fn queue_dropped_count() -> u64 {
+    QUEUE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .total_dropped
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub(super) fn queue_full_log_count() -> u64 {
+    QUEUE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .queue_full_logs
 }
 
 #[cfg(test)]
 pub(super) fn reset_for_tests() {
-    QUEUE.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    *QUEUE.lock().unwrap_or_else(PoisonError::into_inner) = QueueState::default();
     PENDING_COUNT.store(0, Ordering::Release);
     SCHEDULED.store(false, Ordering::Release);
     BACKOFF_ARMED.store(false, Ordering::Release);
@@ -257,5 +377,5 @@ pub(super) fn reset_for_tests() {
     RETRY_SCHEDULE.store(false, Ordering::Release);
     STALLED_FRAMES.store(0, Ordering::Release);
     BUSY_REPOSTS.store(0, Ordering::Release);
-    LOGGED_LINUX_UNSUPPORTED.store(false, Ordering::Release);
+    CURRENT_PLUGIN_ID.with(|c| c.set(None));
 }

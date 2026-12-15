@@ -2,12 +2,13 @@
 //! missing-address fail-closed behavior, URL/guild guards, confirm deduplication, thread affinity,
 //! and view-notify coalescing.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use crate::plugins::api::actions::ToastKind;
+use crate::plugins::api::actions::{NavigateStatus, ToastKind};
 
 use super::app::{self, ResolvedActions};
 use super::{jobs, nav, notice, notify};
@@ -28,21 +29,19 @@ struct TestHooks {
     calls: Vec<(String, String)>,
     visible_channel: Option<Option<u64>>,
     composer_text: Option<Option<String>>,
+    plugin_active: HashMap<&'static str, bool>,
 }
 
-static HOOKS: Mutex<TestHooks> = Mutex::new(TestHooks {
-    enabled: false,
-    forced_platform: None,
-    post_result: true,
-    post_count: 0,
-    backoff_post_count: 0,
-    last_backoff_delay: None,
-    borrow_flag: None,
-    intercept_update: false,
-    calls: Vec::new(),
-    visible_channel: None,
-    composer_text: None,
-});
+static HOOKS: LazyLock<Mutex<TestHooks>> = LazyLock::new(|| Mutex::new(TestHooks::default()));
+
+pub(super) fn fake_plugin_active(id: &'static str) -> Option<bool> {
+    HOOKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .plugin_active
+        .get(id)
+        .copied()
+}
 
 pub(super) fn forced_platform_supported() -> Option<bool> {
     HOOKS.lock().unwrap_or_else(PoisonError::into_inner).forced_platform
@@ -113,7 +112,7 @@ pub(super) fn fake_composer_text() -> Option<Option<String>> {
         .clone()
 }
 
-fn full_fake_addrs() -> ResolvedActions {
+pub(super) fn full_fake_addrs() -> ResolvedActions {
     ResolvedActions {
         app_borrow_mut: Some(0x1001),
         app_finish_update: Some(0x1002),
@@ -140,6 +139,22 @@ fn full_fake_addrs() -> ResolvedActions {
         open_url: Some(0x1014),
         alloc: Some(0x1015),
         dealloc: Some(0x1016),
+        entity_map_off: Some(0x28),
+        app_windows_ptr_off: Some(0x108),
+        app_windows_len_off: Some(0x110),
+        app_windows_slot_size: Some(16),
+        app_weak_self_off: Some(0x300),
+        app_platform_off: Some(0x308),
+        platform_active_window_slot: Some(0xa0),
+        platform_state_ptr_off: Some(0x8),
+        platform_state_len_off: Some(0x10),
+        platform_state_entry_stride: Some(0x138),
+        panes_host_list_slot: Some(0x38),
+        chat_pane_channel_slot: Some(0x40),
+        chat_pane_in_window_slot: Some(0x88),
+        chat_pane_insert_slot: Some(0xc8),
+        chat_pane_get_text_slot: Some(0x118),
+        chat_pane_replace_slot: Some(0x120),
     }
 }
 
@@ -168,6 +183,7 @@ impl EnvGuard {
         jobs::reset_for_tests();
         notice::reset_confirm_slots_for_tests();
         notify::reset_for_tests();
+        app::reset_runtime_for_tests();
         app::set_addrs_for_tests(addrs);
         app::set_app_ptr_for_tests(app_ptr);
         let mut h = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -183,6 +199,7 @@ impl EnvGuard {
             calls: Vec::new(),
             visible_channel: Some(Some(130000000000000003)),
             composer_text: Some(Some("hello draft".to_owned())),
+            plugin_active: HashMap::new(),
         };
         Self
     }
@@ -193,8 +210,7 @@ impl Drop for EnvGuard {
         jobs::reset_for_tests();
         notice::reset_confirm_slots_for_tests();
         notify::reset_for_tests();
-        app::set_addrs_for_tests(None);
-        app::set_app_ptr_for_tests(0);
+        app::reset_runtime_for_tests();
         *HOOKS.lock().unwrap_or_else(PoisonError::into_inner) = TestHooks::default();
     }
 }
@@ -223,6 +239,20 @@ pub(super) fn set_forced_platform(val: Option<bool>) {
 #[allow(dead_code)]
 pub(super) fn set_intercept_update(val: bool) {
     HOOKS.lock().unwrap_or_else(PoisonError::into_inner).intercept_update = val;
+}
+
+#[allow(dead_code)]
+pub(super) fn set_fake_plugin_active(id: &'static str, active: bool) {
+    HOOKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .plugin_active
+        .insert(id, active);
+}
+
+#[allow(dead_code)]
+pub(super) fn reset_hooks_to_real() {
+    *HOOKS.lock().unwrap_or_else(PoisonError::into_inner) = TestHooks::default();
 }
 
 pub(super) fn recorded_calls() -> Vec<(String, String)> {
@@ -275,17 +305,17 @@ fn missing_addresses_make_every_action_a_safe_noop() {
     let c2 = called.clone();
     let c3 = called.clone();
 
-    super::toast("x", ToastKind::Plain);
-    super::confirm("x", move |_| c1.store(true, Ordering::SeqCst));
-    super::copy_text("x");
+    assert!(!super::toast("x", ToastKind::Plain));
+    assert!(!super::confirm("x", move |_| c1.store(true, Ordering::SeqCst)));
+    assert!(!super::copy_text("x"));
     assert!(!super::open_url("https://example.com"));
-    assert!(!super::navigate("/channels/@me", |_| true));
-    super::visible_channel(move |_| c2.store(true, Ordering::SeqCst));
-    super::composer_insert("x", true);
-    super::composer_replace("x");
-    super::composer_text(move |_| c3.store(true, Ordering::SeqCst));
-    super::composer_mention(1, 2);
-    super::notify_view(0x0001_0000_0001);
+    assert_eq!(super::navigate("/channels/@me", |_| true), NavigateStatus::Unavailable);
+    assert!(!super::visible_channel(move |_| c2.store(true, Ordering::SeqCst)));
+    assert!(!super::composer_insert("x", true));
+    assert!(!super::composer_replace("x"));
+    assert!(!super::composer_text(move |_| c3.store(true, Ordering::SeqCst)));
+    assert!(!super::composer_mention(1, 2));
+    assert!(!super::notify_view(0x0001_0000_0001));
 
     jobs::on_ui_thread();
     assert_eq!(jobs::pending_len(), 0);
@@ -298,17 +328,27 @@ fn missing_addresses_make_every_action_a_safe_noop() {
     partial.app_finish_update = None;
     app::set_addrs_for_tests(Some(partial));
     assert!(!super::open_url("https://example.com"));
-    assert!(!super::navigate("/channels/@me", |_| true));
-    super::toast("x", ToastKind::Error);
-    super::copy_text("x");
-    super::notify_view(0x0002_0000_0001);
+    assert_eq!(super::navigate("/channels/@me", |_| true), NavigateStatus::Unavailable);
+    assert!(!super::toast("x", ToastKind::Error));
+    assert!(!super::copy_text("x"));
+    assert!(!super::notify_view(0x0002_0000_0001));
     assert_eq!(jobs::pending_len(), 0);
+
+    // Shifted/mismatched derived layout (e.g. window slot size != 16) disables pane actions.
+    let mut bad_layout = full_fake_addrs();
+    bad_layout.app_windows_slot_size = Some(24);
+    app::set_addrs_for_tests(Some(bad_layout));
+    assert!(!super::visible_channel(|_| {}));
+    assert!(!super::composer_insert("nope", true));
+    assert!(!super::confirm("nope", |_| {}));
+    assert!(super::open_url("https://example.com"));
+    jobs::reset_for_tests();
 
     // Missing specific action address disables only that action.
     let mut no_clip = full_fake_addrs();
     no_clip.write_to_clipboard = None;
     app::set_addrs_for_tests(Some(no_clip));
-    super::copy_text("should not run");
+    assert!(!super::copy_text("should not run"));
     assert_eq!(jobs::pending_len(), 0);
     assert!(super::open_url("https://example.com"));
     assert_eq!(jobs::pending_len(), 1);
@@ -363,14 +403,23 @@ fn navigate_refuses_unknown_guilds_and_normalizes_paths() {
         "http://discord.com/channels/120000000000000001/130000000000000003",
         "/channels/@me\nfoo",
     ] {
-        assert!(!super::navigate(bad, known), "should refuse {bad:?}");
+        assert_eq!(super::navigate(bad, known), NavigateStatus::Refused, "should refuse {bad:?}");
     }
     assert_eq!(jobs::pending_len(), 0);
 
     // Known guild + DM + settings paths succeed and prepend `discord://-` when relative.
-    assert!(super::navigate("/channels/120000000000000001/130000000000000003", known));
-    assert!(super::navigate("/channels/@me/170000000000000001", |_| false));
-    assert!(super::navigate("/settings/voice", |_| false));
+    assert_eq!(
+        super::navigate("/channels/120000000000000001/130000000000000003", known),
+        NavigateStatus::Queued
+    );
+    assert_eq!(
+        super::navigate("/channels/@me/170000000000000001", |_| false),
+        NavigateStatus::Queued
+    );
+    assert_eq!(
+        super::navigate("/settings/voice", |_| false),
+        NavigateStatus::Queued
+    );
     jobs::on_ui_thread();
     assert_eq!(
         recorded_calls(),

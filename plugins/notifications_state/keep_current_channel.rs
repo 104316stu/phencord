@@ -339,7 +339,7 @@ fn attempt_restore(loc: &SavedChannelLocation, now_ms: u64) {
         Some(gid) => format!("/channels/{gid}/{ch_id}"),
         None => format!("/channels/@me/{ch_id}"),
     };
-    if actions::navigate(&path, is_guild_seen) {
+    if actions::navigate(&path, is_guild_seen).is_queued() {
         let mut rt = RUNTIME.write().unwrap_or_else(PoisonError::into_inner);
         rt.restore_guard = Some((ch_id, now_ms.saturating_add(RESTORE_GUARD_WINDOW_MS)));
         rt.pending_guild_restore = None;
@@ -449,7 +449,7 @@ impl NativePlugin for KeepCurrentChannelPlugin {
                 };
                 if let Some(ch_id) = pending {
                     let path = format!("/channels/{gid}/{ch_id}");
-                    if actions::navigate(&path, is_guild_seen) {
+                    if actions::navigate(&path, is_guild_seen).is_queued() {
                         let mut rt = RUNTIME.write().unwrap_or_else(PoisonError::into_inner);
                         rt.restore_guard =
                             Some((ch_id, now_ms.saturating_add(RESTORE_GUARD_WINDOW_MS)));

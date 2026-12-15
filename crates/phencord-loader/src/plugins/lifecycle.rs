@@ -140,7 +140,7 @@ fn init_at_boot_locked(cfg: &PhencordConfig, fakenitro_installed: bool) -> BootS
         let spec = p.spec();
         if desired.contains(spec.id) {
             let ctx = PluginContext::new(spec, cfg);
-            p.on_enable(&ctx);
+            crate::actions::with_plugin_scope(spec.id, || p.on_enable(&ctx));
         }
     }
 
@@ -279,20 +279,25 @@ pub fn apply_config(cfg: &PhencordConfig) {
 
     for idx in to_disable {
         let p = &REGISTRY.plugins[idx];
+        let id = p.spec().id;
+        crate::actions::drop_plugin_jobs(id);
         let ctx = PluginContext::new(p.spec(), cfg);
-        p.on_disable(&ctx);
-        super::dispatch::note_disabled(p.spec().id);
+        crate::actions::with_plugin_scope(id, || p.on_disable(&ctx));
+        crate::actions::drop_plugin_jobs(id);
+        super::dispatch::note_disabled(id);
     }
     for idx in &to_enable {
         let p = &REGISTRY.plugins[*idx];
+        let id = p.spec().id;
         let ctx = PluginContext::new(p.spec(), cfg);
-        p.on_enable(&ctx);
+        crate::actions::with_plugin_scope(id, || p.on_enable(&ctx));
         super::dispatch::note_enabled_at_runtime(p.spec());
     }
     for idx in to_refresh {
         let p = &REGISTRY.plugins[idx];
+        let id = p.spec().id;
         let ctx = PluginContext::new(p.spec(), cfg);
-        p.on_settings_changed(&ctx);
+        crate::actions::with_plugin_scope(id, || p.on_settings_changed(&ctx));
     }
 
     let new_caps = {
