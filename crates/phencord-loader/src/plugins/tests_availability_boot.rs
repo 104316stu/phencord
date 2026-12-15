@@ -99,7 +99,23 @@ fn bootstrap_run_plugin_boot_publishes_scan_gates_fakenitro_and_records_health()
     assert_eq!(fn_health.state, HookState::Failed);
     assert!(fn_health.detail.contains("has_premium_feature anchor not found"));
 
-    // 4. Disabled FakeNitro: skipped with HookState::Skipped and 0 bus caps.
+    // 6. Installer closure Err(e): FakeNitro not installed, no bus caps, health = Failed with detail.
+    let mut fail_calls = 0usize;
+    let boot_fail = crate::bootstrap::run_plugin_boot(&full_report, &cfg, |_| {
+        fail_calls += 1;
+        Err("attach failed".to_owned())
+    });
+    assert_eq!(fail_calls, 1);
+    assert!(!boot_fail.fakenitro_installed);
+    assert!(!boot_fail.bus_caps.contains(HookCaps::OUTGOING_MESSAGE));
+    assert!(!boot_fail.bus_caps.contains(HookCaps::EDIT_MESSAGE));
+    assert!(!boot_fail.bus_caps.contains(HookCaps::INCOMING_MESSAGE));
+    assert_eq!(boot_fail.active_count, active_count());
+    let fail_health = health::snapshot().subsystems.remove("fakenitro").unwrap();
+    assert_eq!(fail_health.state, HookState::Failed);
+    assert!(fail_health.detail.contains("attach failed"));
+
+    // 7. Disabled FakeNitro: skipped with HookState::Skipped and 0 bus caps.
     cfg.fake_nitro.enabled = false;
     let boot_off = crate::bootstrap::run_plugin_boot(&full_report, &cfg, |_| {
         panic!("disabled FakeNitro must not call installer")
@@ -320,10 +336,15 @@ fn no_track_stays_active_and_blocks_crash_reports_when_all_upload_hooks_missing(
     set_runtime_scan_for_tests(Some(scan));
 
     let cfg = base_config_matching_boot_fakenitro();
-    init_at_boot(&cfg);
+    let boot = init_at_boot(&cfg);
 
     assert_eq!(plugin_support("_core/noTrack"), PluginSupport::Native);
     assert!(is_active("_core/noTrack"));
+    assert!(
+        boot.partial_plugins.contains(&"_core/noTrack"),
+        "boot summary must record active partial registry plugins: {:?}",
+        boot.partial_plugins
+    );
     assert_eq!(
         crate::plugin_bus::telemetry::crash_reports_block_asked(),
         Some(true)
