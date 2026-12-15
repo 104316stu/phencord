@@ -22,30 +22,67 @@ fn plugins_restart_required(cfg: &PhencordConfig) -> bool {
     crate::plugins::needs_restart(cfg)
 }
 
-/// Matches a trimmed search query against a plugin card's visible metadata and badge text only.
+/// Zero-allocation ASCII case-insensitive substring match against an already-lowercased needle.
+fn contains_ascii_icase(haystack: &str, needle_lower: &str) -> bool {
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    haystack.as_bytes().windows(n.len()).any(|w| {
+        w.iter()
+            .zip(n)
+            .all(|(h, &t)| h.to_ascii_lowercase() == t)
+    })
+}
+
+/// Matches a pre-trimmed, lowercased search query against a plugin card's visible metadata and
+/// badge text only, without allocating.
 pub(crate) fn plugin_matches_search(
     spec: &crate::plugins::api::PluginSpec,
     support: &PluginSupport,
-    query: &str,
+    query_lower: &str,
 ) -> bool {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
+    if query_lower.is_empty() {
         return true;
     }
-    spec.name.to_ascii_lowercase().contains(&q)
-        || spec.id.to_ascii_lowercase().contains(&q)
-        || spec.description.to_ascii_lowercase().contains(&q)
+    contains_ascii_icase(spec.name, query_lower)
+        || contains_ascii_icase(spec.id, query_lower)
+        || contains_ascii_icase(spec.description, query_lower)
         || spec
             .authors
             .iter()
-            .any(|a| a.to_ascii_lowercase().contains(&q))
+            .any(|a| contains_ascii_icase(a, query_lower))
         || spec
             .tags
             .iter()
-            .any(|t| t.to_ascii_lowercase().contains(&q))
+            .any(|t| contains_ascii_icase(t, query_lower))
         || support
             .card_badge()
-            .is_some_and(|badge| badge.to_ascii_lowercase().contains(&q))
+            .is_some_and(|badge| contains_ascii_icase(badge, query_lower))
+}
+
+/// Selects and sorts visible Required Plugins cards matching `query_lower`.
+/// Returns `(spec, support, show_on_switch)` where non-Native required cards omit the ON switch.
+pub(crate) fn required_cards(
+    query_lower: &str,
+) -> Vec<(&'static crate::plugins::api::PluginSpec, PluginSupport, bool)> {
+    let mut req: Vec<_> = crate::plugins::all_specs_including_fakenitro()
+        .into_iter()
+        .filter(|s| s.required && !s.hidden)
+        .map(|s| (s, plugin_support(s.id)))
+        .filter(|(s, support)| plugin_matches_search(s, support, query_lower))
+        .map(|(s, support)| {
+            let show_on_switch = support.is_working();
+            (s, support, show_on_switch)
+        })
+        .collect();
+    req.sort_by(|(a, _, _), (b, _, _)| {
+        a.name
+            .bytes()
+            .map(|c| c.to_ascii_lowercase())
+            .cmp(b.name.bytes().map(|c| c.to_ascii_lowercase()))
+    });
+    req
 }
 
 pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordConfig) -> RawDiv {
@@ -126,13 +163,11 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
     let matches_query =
         |name: &str, id: &str, desc: &str, authors: &[&str], tags: &[&str]| -> bool {
             query.is_empty()
-                || name.to_ascii_lowercase().contains(&query)
-                || id.to_ascii_lowercase().contains(&query)
-                || desc.to_ascii_lowercase().contains(&query)
-                || authors
-                    .iter()
-                    .any(|a| a.to_ascii_lowercase().contains(&query))
-                || tags.iter().any(|t| t.to_ascii_lowercase().contains(&query))
+                || contains_ascii_icase(name, &query)
+                || contains_ascii_icase(id, &query)
+                || contains_ascii_icase(desc, &query)
+                || authors.iter().any(|a| contains_ascii_icase(a, &query))
+                || tags.iter().any(|t| contains_ascii_icase(t, &query))
         };
     let matches_tag = |tags: &[&str]| -> bool {
         active_tag == "all" || tags.iter().any(|t| t.eq_ignore_ascii_case(&active_tag))
@@ -246,9 +281,8 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
             spec.id,
             spec.name,
             spec.description,
-            enabled,
+            Some((enabled, toggle_action)),
             has_settings,
-            toggle_action,
             open_action,
             &support,
             None,
@@ -292,9 +326,8 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
             &pl.id,
             title,
             desc,
-            enabled,
+            Some((enabled, Action::TogglePlugin(pl.id.clone()))),
             false,
-            Action::TogglePlugin(pl.id.clone()),
             Action::OpenPluginInfo(pl.id.clone()),
             &PluginSupport::Native,
             pl.last_error.as_deref(),
@@ -326,23 +359,15 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
 
     // 4. Required Plugins (always-on core modules from registry, sorted alphabetically, matching Vencord)
     root = b.push_div(root, b.section_heading("Required Plugins"));
-    let mut req_specs: Vec<_> = all_specs
-        .into_iter()
-        .filter(|s| s.required && !s.hidden)
-        .map(|s| (s, plugin_support(s.id)))
-        .filter(|(s, support)| plugin_matches_search(s, support, &query))
-        .collect();
-    req_specs.sort_by_key(|(s, _)| s.name.to_ascii_lowercase());
-
+    let req_specs = required_cards(&query);
     let mut req_cards = Vec::with_capacity(req_specs.len());
-    for (spec, support) in req_specs {
+    for (spec, support, show_on_switch) in req_specs {
         req_cards.push(b.vencord_plugin_card(
             &format!("req-{}", spec.id),
             spec.name,
             spec.description,
-            true,
+            show_on_switch.then_some((true, Action::Noop)),
             !spec.settings.is_empty(),
-            Action::Noop,
             Action::OpenPluginInfo(spec.id.to_owned()),
             &support,
             None,

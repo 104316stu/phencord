@@ -91,7 +91,7 @@ fn unsupported_marks_cover_theme_attributes_and_crash_handler_with_neutral_notic
         assert_eq!(support, PluginSupport::UnsupportedOnPhoenix);
         assert_eq!(support.card_badge(), Some("Unsupported on Phoenix"));
         let (title, body) = support.modal_notice().expect("unsupported modal notice");
-        assert_eq!(title, "Unsupported on Discord Phoenix");
+        assert_eq!(&*title, "Unsupported on Discord Phoenix");
         assert!(
             !body.contains("DevTools"),
             "shared unsupported notice must stay neutral for crashHandler and themeAttributes: {body}"
@@ -160,19 +160,12 @@ fn streamer_mode_on_stream_is_native_when_its_hooks_are_present() {
         !NOT_YET_WORKING_IDS.contains(&"streamerModeOnStream"),
         "streamerModeOnStream works since wave 1 and must not be in NOT_YET_WORKING_IDS"
     );
-    let mut report = super::tests_availability::sample_scan_report_full();
-    let full = super::availability::ScanAvailability::from_report(&report);
-    let spec = find_spec("streamerModeOnStream").expect("streamerModeOnStream spec");
-    assert_eq!(
-        super::support::plugin_support_for(
-            spec,
-            super::availability::TargetPlatform::WINDOWS_X64,
-            Some(&full),
-        ),
-        PluginSupport::Native
-    );
+    let report = super::tests_availability::sample_scan_report_full();
+    super::availability::set_platform_for_tests(Some(super::availability::TargetPlatform::WINDOWS_X64));
+    set_runtime_scan(&report);
+    assert_eq!(plugin_support("streamerModeOnStream"), PluginSupport::Native);
 
-    // Dropping any one of streamer_set, streamer_get, or voice_tick makes it unavailable.
+    // Dropping any one of streamer_set, streamer_get, or voice_tick makes it unavailable via production cache.
     for drop_one in [
         (|r: &mut phencord_sigscan::ScanReport| r.plugin_hooks.as_mut().unwrap().client.streamer_set_rva = None)
             as fn(&mut phencord_sigscan::ScanReport),
@@ -181,17 +174,10 @@ fn streamer_mode_on_stream_is_native_when_its_hooks_are_present() {
     ] {
         let mut partial = report.clone();
         drop_one(&mut partial);
-        let avail = super::availability::ScanAvailability::from_report(&partial);
-        assert!(
-            super::support::plugin_support_for(
-                spec,
-                super::availability::TargetPlatform::WINDOWS_X64,
-                Some(&avail),
-            )
-            .is_unavailable_on_platform()
-        );
+        set_runtime_scan(&partial);
+        assert!(plugin_support("streamerModeOnStream").is_unavailable_on_platform());
     }
-    report.plugin_hooks.as_mut().unwrap().client.streamer_set_rva = Some(0x610);
+    set_runtime_scan(&report);
     assert_eq!(plugin_support("streamerModeOnStream"), PluginSupport::Native);
 }
 

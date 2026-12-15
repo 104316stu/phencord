@@ -217,7 +217,7 @@ fn availability_cache_reuses_snapshot_until_scan_updates() {
 
 #[test]
 fn plugin_search_reaches_required_plugins_and_matches_visible_text_only() {
-    use crate::gpui::plugin_matches_search;
+    use crate::gpui::{plugin_matches_search, required_cards};
 
     let _env = TestEnvGuard::acquire();
     let mut scan = ScanAvailability::all_present();
@@ -231,19 +231,20 @@ fn plugin_search_reaches_required_plugins_and_matches_visible_text_only() {
 
     let vc = find_spec("vcDoubleClick").unwrap();
     let vc_sup = plugin_support(vc.id);
-    let req_settings = find_spec("_core/settings").unwrap();
-    let req_settings_sup = plugin_support(req_settings.id);
-    let fix_css = find_spec("_core/fixDiscordCss").unwrap();
-    let fix_sup = plugin_support(fix_css.id);
 
-    // Visible pill badge matches both regular and Required Plugins.
-    assert!(plugin_matches_search(vc, &vc_sup, "Not available"));
-    assert!(plugin_matches_search(req_settings, &req_settings_sup, "Not available"));
-    assert!(plugin_matches_search(fix_css, &fix_sup, "Not working yet"));
+    // Visible pill badge matches regular cards and Required Plugins via the real `required_cards` path.
+    assert!(plugin_matches_search(vc, &vc_sup, "not available"));
+    let req_unavail = required_cards("not available");
+    assert!(req_unavail.iter().any(|(s, _, show_sw)| s.id == "_core/settings" && !show_sw));
+    let req_nyw = required_cards("not working yet");
+    assert_eq!(req_nyw.len(), 5);
+    assert!(req_nyw.iter().all(|(_, _, show_sw)| !show_sw));
+    let req_all = required_cards("");
+    assert!(req_all.iter().any(|(s, _, show_sw)| s.id == "_core/noTrack" && *show_sw));
 
-    // Hidden modal-only reason text ("guard hook", "Settings UI hooks") must NOT match card search.
+    // Hidden modal-only reason text ("guard hook", "settings ui hooks") must NOT match card search.
     assert!(!plugin_matches_search(vc, &vc_sup, "guard hook"));
-    assert!(!plugin_matches_search(req_settings, &req_settings_sup, "Settings UI hooks"));
+    assert!(required_cards("settings ui hooks").is_empty());
 
     // Arch-specific pill text is searchable too.
     set_platform_for_tests(Some(TargetPlatform::WINDOWS_ARM64));
@@ -251,8 +252,22 @@ fn plugin_search_reaches_required_plugins_and_matches_visible_text_only() {
     assert!(plugin_matches_search(
         one_ping,
         &plugin_support(one_ping.id),
-        "Windows arm64"
+        "windows arm64"
     ));
+
+    // Shared `plugin_modal_notice` serves both generic and FakeNitro modals (status + partial).
+    set_platform_for_tests(Some(TargetPlatform::WINDOWS_X64));
+    scan.edit_message = false;
+    set_runtime_scan_for_tests(Some(scan));
+    let (fn_t, fn_b) = plugin_modal_notice(FAKENITRO_SPEC.id).expect("FakeNitro partial modal notice");
+    assert_eq!(&*fn_t, "Limited on this Discord build");
+    assert!(fn_b.contains("edit message hook"));
+    let (vc_t, vc_b) = plugin_modal_notice("vcDoubleClick").expect("vcDoubleClick unavailable modal notice");
+    assert_eq!(&*vc_t, "Not available on Windows");
+    assert!(vc_b.contains("voice join guard hook"));
+    let (nt_t, nt_b) = plugin_modal_notice("_core/noTrack").expect("noTrack partial modal notice");
+    assert_eq!(&*nt_t, "Limited on this Discord build");
+    assert!(nt_b.contains("analytics uploads are not blocked"));
 }
 
 #[test]

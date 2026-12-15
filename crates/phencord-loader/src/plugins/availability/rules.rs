@@ -1,7 +1,7 @@
 //! Single mapping from a plugin's capabilities and dedicated targets to full unavailability
 //! vs. partial-availability notes on a given `(TargetPlatform, Option<&ScanAvailability>)`.
 
-use std::borrow::Cow;
+use std::sync::Arc;
 
 use super::{PartialNotice, ScanAvailability, TargetOs, TargetPlatform, UnavailabilityKind};
 use crate::plugins::api::{HookCaps, PluginSpec};
@@ -11,7 +11,7 @@ use crate::plugins::api::{HookCaps, PluginSpec};
 pub(in crate::plugins) struct UnavailableReason {
     pub(in crate::plugins) platform: TargetPlatform,
     pub(in crate::plugins) kind: UnavailabilityKind,
-    pub(in crate::plugins) missing: String,
+    pub(in crate::plugins) missing: Arc<str>,
 }
 
 /// Combined availability evaluation for a single `Native`-classified plugin.
@@ -60,19 +60,19 @@ fn unavail(
         unavailable: Some(UnavailableReason {
             platform,
             kind,
-            missing: parts.join(", "),
+            missing: Arc::from(parts.join(", ")),
         }),
         partial: None,
     }
 }
 
-fn partial_notice(title: Cow<'static, str>, notes: Vec<String>) -> Option<PartialNotice> {
+fn partial_notice(title: Arc<str>, notes: Vec<String>) -> Option<PartialNotice> {
     if notes.is_empty() {
         return None;
     }
     Some(PartialNotice {
         title,
-        body: Cow::Owned(notes.join(" ")),
+        body: Arc::from(notes.join(" ")),
     })
 }
 
@@ -133,9 +133,9 @@ pub(in crate::plugins) fn evaluate(
 
     let Some(s) = scan else {
         let title = if arch_partial {
-            Cow::Owned(format!("Limited on {}", platform.arch_label()))
+            Arc::from(format!("Limited on {}", platform.arch_label()))
         } else {
-            Cow::Borrowed("Limited on this Discord build")
+            Arc::from("Limited on this Discord build")
         };
         return PluginEvaluation {
             unavailable: None,
@@ -190,10 +190,7 @@ pub(in crate::plugins) fn evaluate(
         }
         return PluginEvaluation {
             unavailable: None,
-            partial: partial_notice(
-                Cow::Borrowed("Limited on this Discord build"),
-                partial_notes,
-            ),
+            partial: partial_notice(Arc::from("Limited on this Discord build"), partial_notes),
         };
     }
 
@@ -387,9 +384,9 @@ pub(in crate::plugins) fn evaluate(
     }
 
     let title = if arch_partial && partial_notes.len() == 1 {
-        Cow::Owned(format!("Limited on {}", platform.arch_label()))
+        Arc::from(format!("Limited on {}", platform.arch_label()))
     } else {
-        Cow::Borrowed("Limited on this Discord build")
+        Arc::from("Limited on this Discord build")
     };
     PluginEvaluation {
         unavailable: None,

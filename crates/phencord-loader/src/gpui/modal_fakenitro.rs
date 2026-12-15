@@ -17,14 +17,7 @@ fn append_fakenitro_settings_body(b: &Builder, mut body: RawDiv, cfg: &PhencordC
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     let fn_cfg = &cfg.fake_nitro;
-
-    let support = crate::plugins::plugin_support(crate::plugins::FAKENITRO_SPEC.id);
-    let notice = support
-        .modal_notice()
-        .or_else(|| crate::plugins::plugin_partial_notice(crate::plugins::FAKENITRO_SPEC.id));
-    if let Some((title, desc)) = notice {
-        body = b.push_div(body, b.warning_card(Some(&title), &desc));
-    }
+    body = b.push_plugin_modal_notice(body, crate::plugins::FAKENITRO_SPEC.id);
 
     // Authors section (1-to-1 Vencord PluginModal: no divider line between Authors and Settings).
     body = b.push_div(body, b.authors_section("pc-fn"));

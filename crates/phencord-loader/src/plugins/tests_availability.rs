@@ -10,9 +10,8 @@ use phencord_sigscan::{
 };
 
 use super::availability::{
-    ScanAvailability, TargetPlatform, UnavailabilityKind, CAP_SCAN_CHECKS,
+    support_entry, ScanAvailability, TargetPlatform, UnavailabilityKind, CAP_SCAN_CHECKS,
 };
-use super::support::plugin_support_for;
 use super::*;
 
 pub(super) fn sample_scan_report_full() -> ScanReport {
@@ -264,20 +263,21 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
     for &(id, drop_hook, expected_phrase) in cases {
         let spec = find_spec(id).unwrap_or_else(|| panic!("missing spec {id}"));
         assert_eq!(
-            plugin_support_for(spec, TargetPlatform::WINDOWS_X64, Some(&full)),
+            support_entry(spec, TargetPlatform::WINDOWS_X64, Some(&full)).support,
             PluginSupport::Native,
             "{id} should be Native with full scan"
         );
         let mut scan = full;
         drop_hook(&mut scan);
-        let support = plugin_support_for(spec, TargetPlatform::WINDOWS_X64, Some(&scan));
+        let entry = support_entry(spec, TargetPlatform::WINDOWS_X64, Some(&scan));
+        let support = entry.support;
         assert!(
             matches!(support, PluginSupport::UnavailableOnPlatform { kind: UnavailabilityKind::Scan, .. }),
             "{id} must become Scan-unavailable when '{expected_phrase}' is missing, got {support:?}"
         );
         assert_eq!(support.card_badge(), Some("Not available on Windows"));
-        let (title, body) = support.modal_notice().expect("modal notice");
-        assert_eq!(title, "Not available on Windows");
+        let (title, body) = entry.modal_notice.expect("modal notice");
+        assert_eq!(&*title, "Not available on Windows");
         assert!(
             body.contains(expected_phrase),
             "{id} modal body must mention '{expected_phrase}', got: {body}"
@@ -292,7 +292,7 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
     let mut no_presence = full;
     no_presence.presence_update = false;
     assert_eq!(
-        plugin_support_for(find_spec("customIdle").unwrap(), TargetPlatform::WINDOWS_X64, Some(&no_presence)),
+        support_entry(find_spec("customIdle").unwrap(), TargetPlatform::WINDOWS_X64, Some(&no_presence)).support,
         PluginSupport::Native
     );
 }
