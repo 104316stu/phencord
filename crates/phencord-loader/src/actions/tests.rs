@@ -2,9 +2,10 @@
 //! missing-address fail-closed behavior, URL/guild guards, confirm deduplication, thread affinity,
 //! and view-notify coalescing.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 use crate::plugins::api::actions::ToastKind;
 
@@ -17,8 +18,11 @@ pub(crate) static ACTIONS_TEST_LOCK: Mutex<()> = Mutex::new(());
 #[derive(Default)]
 struct TestHooks {
     enabled: bool,
+    forced_platform: Option<bool>,
     post_result: bool,
     post_count: usize,
+    backoff_post_count: usize,
+    last_backoff_delay: Option<Duration>,
     borrow_flag: Option<i64>,
     intercept_update: bool,
     calls: Vec<(String, String)>,
@@ -28,14 +32,21 @@ struct TestHooks {
 
 static HOOKS: Mutex<TestHooks> = Mutex::new(TestHooks {
     enabled: false,
+    forced_platform: None,
     post_result: true,
     post_count: 0,
+    backoff_post_count: 0,
+    last_backoff_delay: None,
     borrow_flag: None,
     intercept_update: false,
     calls: Vec::new(),
     visible_channel: None,
     composer_text: None,
 });
+
+pub(super) fn forced_platform_supported() -> Option<bool> {
+    HOOKS.lock().unwrap_or_else(PoisonError::into_inner).forced_platform
+}
 
 pub(super) fn has_fake_post() -> bool {
     HOOKS.lock().unwrap_or_else(PoisonError::into_inner).enabled
@@ -48,6 +59,18 @@ pub(super) fn fake_post() -> Option<bool> {
     }
     if h.post_result {
         h.post_count += 1;
+    }
+    Some(h.post_result)
+}
+
+pub(super) fn fake_post_after(delay: Duration) -> Option<bool> {
+    let mut h = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+    if !h.enabled {
+        return None;
+    }
+    if h.post_result {
+        h.backoff_post_count += 1;
+        h.last_backoff_delay = Some(delay);
     }
     Some(h.post_result)
 }
@@ -150,8 +173,11 @@ impl EnvGuard {
         let mut h = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
         *h = TestHooks {
             enabled: true,
+            forced_platform: None,
             post_result: true,
             post_count: 0,
+            backoff_post_count: 0,
+            last_backoff_delay: None,
             borrow_flag: Some(0),
             intercept_update: true,
             calls: Vec::new(),
@@ -173,11 +199,33 @@ impl Drop for EnvGuard {
     }
 }
 
-fn post_count() -> usize {
+pub(super) fn post_count() -> usize {
     HOOKS.lock().unwrap_or_else(PoisonError::into_inner).post_count
 }
 
-fn recorded_calls() -> Vec<(String, String)> {
+pub(super) fn backoff_post_count() -> usize {
+    HOOKS.lock().unwrap_or_else(PoisonError::into_inner).backoff_post_count
+}
+
+pub(super) fn last_backoff_delay() -> Option<Duration> {
+    HOOKS.lock().unwrap_or_else(PoisonError::into_inner).last_backoff_delay
+}
+
+pub(super) fn set_borrow_flag(flag: Option<i64>) {
+    HOOKS.lock().unwrap_or_else(PoisonError::into_inner).borrow_flag = flag;
+}
+
+#[allow(dead_code)]
+pub(super) fn set_forced_platform(val: Option<bool>) {
+    HOOKS.lock().unwrap_or_else(PoisonError::into_inner).forced_platform = val;
+}
+
+#[allow(dead_code)]
+pub(super) fn set_intercept_update(val: bool) {
+    HOOKS.lock().unwrap_or_else(PoisonError::into_inner).intercept_update = val;
+}
+
+pub(super) fn recorded_calls() -> Vec<(String, String)> {
     HOOKS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -195,13 +243,16 @@ fn job_never_runs_while_borrow_flag_is_nonzero_and_is_reposted() {
     assert_eq!(jobs::pending_len(), 1);
     assert_eq!(post_count(), 1);
 
-    // Three UI-thread ticks while `[App - 8] == -1`: job must NOT run and MUST re-post each time.
+    // Three timer ticks while `[App - 8] == -1`: job must NOT run, must NOT spam immediate
+    // `WM_APP+0x41A` wakeups (`post_count` stays 1), and schedules one delayed back-off per tick.
     for expected_reposts in 1..=3 {
         jobs::on_ui_thread();
         assert!(recorded_calls().is_empty(), "ran while borrow flag != 0");
         assert_eq!(jobs::pending_len(), 1, "job was dropped while busy");
         assert_eq!(jobs::busy_reposts(), expected_reposts);
-        assert_eq!(post_count(), 1 + expected_reposts as usize);
+        assert_eq!(post_count(), 1, "must not immediate-repost while busy");
+        assert_eq!(backoff_post_count(), expected_reposts as usize);
+        assert_eq!(last_backoff_delay(), Some(jobs::BUSY_BACKOFF_DELAY));
     }
 
     // Borrow clears -> next tick drains the job cleanly.
@@ -383,113 +434,4 @@ fn reposted_and_batched_jobs_are_never_lost_across_window_and_app_startup() {
     assert_eq!(done.load(Ordering::SeqCst), 150);
     assert_eq!(jobs::pending_len(), 0);
     assert!(ticks >= 3, "expected chunked drain across >=3 ticks, got {ticks}");
-}
-
-#[test]
-fn callbacks_run_on_ui_thread_outside_discord_callback_and_confirm_deduplicates() {
-    let _lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let _env = EnvGuard::new(Some(full_fake_addrs()), 0x20_0000);
-
-    let ui_tid = thread::current().id();
-    let seen_ch = Arc::new(Mutex::new(None));
-    let seen_txt = Arc::new(Mutex::new(None));
-    let confirm_answers = Arc::new(Mutex::new(Vec::new()));
-    let cb_tids = Arc::new(Mutex::new(Vec::new()));
-    let cb_borrow_flag = Arc::new(AtomicI64::new(-99));
-
-    let (ch_out, txt_out, cf_out, tids, bf) = (
-        seen_ch.clone(),
-        seen_txt.clone(),
-        confirm_answers.clone(),
-        cb_tids.clone(),
-        cb_borrow_flag.clone(),
-    );
-
-    // Caller is a background worker thread, NOT the UI thread.
-    let worker_tid = thread::spawn(move || {
-        let my_tid = thread::current().id();
-        let t1 = tids.clone();
-        super::visible_channel(move |ch| {
-            t1.lock().unwrap().push(thread::current().id());
-            *ch_out.lock().unwrap() = Some(ch);
-        });
-        let t2 = tids.clone();
-        super::composer_text(move |txt| {
-            t2.lock().unwrap().push(thread::current().id());
-            *txt_out.lock().unwrap() = Some(txt);
-        });
-        let t3 = tids.clone();
-        super::confirm("Proceed?", move |ans| {
-            t3.lock().unwrap().push(thread::current().id());
-            bf.store(app::borrow_flag(0x20_0000), Ordering::SeqCst);
-            cf_out.lock().unwrap().push(ans);
-        });
-        my_tid
-    })
-    .join()
-    .unwrap();
-
-    assert_ne!(worker_tid, ui_tid);
-    // Nothing ran on the worker thread.
-    assert!(cb_tids.lock().unwrap().is_empty());
-
-    // Drain on UI thread: visible_channel + composer_text invoke callbacks; confirm opens dialog.
-    jobs::on_ui_thread();
-    assert_eq!(*seen_ch.lock().unwrap(), Some(Some(130000000000000003)));
-    assert_eq!(*seen_txt.lock().unwrap(), Some(Some("hello draft".to_owned())));
-    assert!(confirm_answers.lock().unwrap().is_empty());
-
-    // Extract slot id recorded by confirm and simulate Discord's OK sequence (1 then 0) while borrowed (-1).
-    let slot_id: u64 = recorded_calls()
-        .iter()
-        .find(|(k, _)| k == "confirm")
-        .unwrap()
-        .1
-        .split(':')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-
-    HOOKS.lock().unwrap().borrow_flag = Some(-1);
-    notice::deliver_confirm_answer(slot_id, true);
-    notice::deliver_confirm_answer(slot_id, false);
-    assert_eq!(jobs::pending_len(), 1, "confirm trailing 0 must not enqueue a second job");
-    // Must NOT have run synchronously inside Discord's callback while borrow_flag == -1!
-    assert!(confirm_answers.lock().unwrap().is_empty());
-    jobs::on_ui_thread();
-    assert!(confirm_answers.lock().unwrap().is_empty());
-
-    // Once Discord's callback returns (`borrow_flag == 0`), the UI job runs `on_answer(true)` ONCE.
-    HOOKS.lock().unwrap().borrow_flag = Some(0);
-    jobs::on_ui_thread();
-    assert_eq!(*confirm_answers.lock().unwrap(), vec![true]);
-    assert_eq!(cb_borrow_flag.load(Ordering::SeqCst), 0);
-    assert_eq!(*cb_tids.lock().unwrap(), vec![ui_tid, ui_tid, ui_tid]);
-}
-
-#[test]
-fn notify_view_coalesces_duplicates_and_ignores_zero() {
-    let _lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let _env = EnvGuard::new(Some(full_fake_addrs()), 0x20_0000);
-
-    super::notify_view(0);
-    assert_eq!(jobs::pending_len(), 0);
-
-    let view_a = (530u64 << 32) | 1u64;
-    let view_b = (156u64 << 32) | 3u64;
-    super::notify_view(view_a);
-    super::notify_view(view_a);
-    super::notify_view(view_b);
-    super::notify_view(view_a);
-    assert_eq!(jobs::pending_len(), 1, "multiple notify_view calls coalesce into one job");
-
-    jobs::on_ui_thread();
-    assert_eq!(
-        recorded_calls(),
-        vec![
-            ("notify_view".to_owned(), "1:530".to_owned()),
-            ("notify_view".to_owned(), "3:156".to_owned()),
-        ]
-    );
 }

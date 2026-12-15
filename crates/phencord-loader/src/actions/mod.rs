@@ -11,6 +11,8 @@ mod notice;
 mod notify;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod tests_ffi;
 
 use std::ffi::c_void;
 

@@ -434,6 +434,21 @@ pub fn schedule_actions() -> bool {
     true
 }
 
+pub fn schedule_actions_after(delay: std::time::Duration) -> bool {
+    const DISPATCH_TIME_NOW: u64 = 0;
+    let nanos = i64::try_from(delay.as_nanos()).unwrap_or(i64::MAX);
+    // SAFETY: `dispatch_after_f` on the main queue with a static function and no context.
+    unsafe {
+        dispatch_after_f(
+            dispatch_time(DISPATCH_TIME_NOW, nanos),
+            &_dispatch_main_q as *const c_void,
+            ptr::null_mut(),
+            actions_main,
+        );
+    }
+    true
+}
+
 pub fn install() {
     if INSTALLED.swap(true, Ordering::AcqRel) {
         return;

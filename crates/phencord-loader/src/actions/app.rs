@@ -129,7 +129,7 @@ pub(crate) fn record_app_ptr(app: *const c_void) {
     if APP_PTR.load(Ordering::Relaxed) != raw {
         APP_PTR.store(raw, Ordering::Release);
     }
-    super::jobs::notify_app_ready();
+    super::jobs::on_frame_tick();
 }
 
 pub(super) fn app_ptr() -> Option<usize> {
