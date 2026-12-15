@@ -13,8 +13,48 @@ const NSEVENT_TYPE_OTHER_MOUSE_DOWN: u64 = 25;
 const NSEVENT_MASK_KEY_DOWN: u64 = 1u64 << NSEVENT_TYPE_KEY_DOWN;
 const NSEVENT_MASK_OTHER_MOUSE_DOWN: u64 = 1u64 << NSEVENT_TYPE_OTHER_MOUSE_DOWN;
 const MOD_CTRL: u64 = 1 << 18;
+const MOD_OPT: u64 = 1 << 19;
 const MOD_CMD: u64 = 1 << 20;
+const KEY_CODE_F1: u16 = 122;
 const BLOCK_IS_GLOBAL: i32 = 1 << 28;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditShortcut {
+    SelectAll,
+    Cut,
+    Copy,
+    Paste,
+}
+
+/// Maps `Cmd`/`Ctrl` editing shortcuts by lowercased `charactersIgnoringModifiers` first so
+/// AZERTY/Dvorak layouts match their logical letter, falling back to physical ANSI `keyCode`
+/// (`0/7/8/9`) only when `charactersIgnoringModifiers` is empty or non-ASCII (e.g. Cyrillic).
+fn map_edit_shortcut(chars_ignoring_mods: Option<&str>, key_code: u16) -> Option<EditShortcut> {
+    let chars = chars_ignoring_mods.unwrap_or("");
+    if !chars.is_empty() && chars.is_ascii() {
+        return match chars.to_ascii_lowercase().as_str() {
+            "a" => Some(EditShortcut::SelectAll),
+            "x" => Some(EditShortcut::Cut),
+            "c" => Some(EditShortcut::Copy),
+            "v" => Some(EditShortcut::Paste),
+            _ => None,
+        };
+    }
+    match key_code {
+        0 => Some(EditShortcut::SelectAll),
+        7 => Some(EditShortcut::Cut),
+        8 => Some(EditShortcut::Copy),
+        9 => Some(EditShortcut::Paste),
+        _ => None,
+    }
+}
+
+/// Returns `true` when `NoF1` should swallow this `KeyDown` event.
+/// Suppresses bare `F1` (and `Shift`/`CapsLock`/`Fn`+`F1`) while letting `Cmd`/`Ctrl`/`Option`+`F1`
+/// pass through to macOS and app shortcuts.
+fn should_suppress_f1(key_code: u16, mods: u64, no_f1_active: bool) -> bool {
+    no_f1_active && key_code == KEY_CODE_F1 && (mods & (MOD_CMD | MOD_CTRL | MOD_OPT)) == 0
+}
 
 #[repr(C)]
 struct BlockDescriptor {
@@ -172,6 +212,14 @@ pub(super) unsafe fn write_clipboard(text: &str) {
     }
 }
 
+unsafe fn edit_shortcut_for_event(ns_event: *mut c_void, key_code: u16) -> Option<EditShortcut> {
+    // SAFETY: `ns_event` is a live `NSEvent*` key-down event.
+    let chars_ns = unsafe { msg0_ptr(ns_event, c"charactersIgnoringModifiers") };
+    // SAFETY: `chars_ns` is an `NSString*` (or null) from `charactersIgnoringModifiers`.
+    let chars = unsafe { nsstring_to_rust(chars_ns) };
+    map_edit_shortcut(chars.as_deref(), key_code)
+}
+
 unsafe extern "C" fn key_down_monitor_invoke(
     _block: *const c_void,
     ns_event: *mut c_void,
@@ -194,8 +242,9 @@ unsafe extern "C" fn key_down_monitor_invoke(
             return ns_event;
         }
         let key_code = msg0_u16(ns_event, c"keyCode");
-        // NoF1 plugin: swallow F1 (macOS keyCode 122) across Discord when enabled.
-        if key_code == 122 && crate::plugins::is_no_f1_active() {
+        let mods = msg0_u64(ns_event, c"modifierFlags");
+        // NoF1 plugin: swallow unmodified F1 (macOS keyCode 122) across Discord when enabled.
+        if should_suppress_f1(key_code, mods, crate::plugins::is_no_f1_active()) {
             return ptr::null_mut();
         }
         // Never capture keystrokes once Phencord Settings is closed; auto-blur any stale focus.
@@ -229,7 +278,6 @@ unsafe extern "C" fn key_down_monitor_invoke(
             return ns_event;
         }
 
-        let mods = msg0_u64(ns_event, c"modifierFlags");
         let cmd_or_ctrl = (mods & (MOD_CMD | MOD_CTRL)) != 0;
 
         match key_code {
@@ -248,40 +296,37 @@ unsafe extern "C" fn key_down_monitor_invoke(
                 let _ = apply_edit(KeyEdit::Backspace { all: cmd_or_ctrl });
                 return ptr::null_mut();
             }
-            // Cmd/Ctrl + A (select all)
-            0 if cmd_or_ctrl => {
-                let _ = apply_edit(KeyEdit::SelectAll);
-                return ptr::null_mut();
-            }
-            // Cmd/Ctrl + X (cut)
-            7 if cmd_or_ctrl => {
-                if let Some(txt) = apply_edit(KeyEdit::Cut) {
-                    write_clipboard(&txt);
-                }
-                return ptr::null_mut();
-            }
-            // Cmd/Ctrl + C (copy)
-            8 if cmd_or_ctrl => {
-                if let Some(txt) = apply_edit(KeyEdit::Copy) {
-                    write_clipboard(&txt);
-                }
-                return ptr::null_mut();
-            }
-            // Cmd/Ctrl + V (paste)
-            9 if cmd_or_ctrl => {
-                if let Some(clip) = read_clipboard() {
-                    let _ = apply_edit(KeyEdit::Paste(clip));
-                }
-                return ptr::null_mut();
-            }
             _ => {}
         }
 
-        if !cmd_or_ctrl {
-            let chars_ns = msg0_ptr(ns_event, c"characters");
-            if let Some(chars) = nsstring_to_rust(chars_ns) {
-                let _ = apply_edit(KeyEdit::Insert(chars));
+        if cmd_or_ctrl {
+            match edit_shortcut_for_event(ns_event, key_code) {
+                Some(EditShortcut::SelectAll) => {
+                    let _ = apply_edit(KeyEdit::SelectAll);
+                }
+                Some(EditShortcut::Cut) => {
+                    if let Some(txt) = apply_edit(KeyEdit::Cut) {
+                        write_clipboard(&txt);
+                    }
+                }
+                Some(EditShortcut::Copy) => {
+                    if let Some(txt) = apply_edit(KeyEdit::Copy) {
+                        write_clipboard(&txt);
+                    }
+                }
+                Some(EditShortcut::Paste) => {
+                    if let Some(clip) = read_clipboard() {
+                        let _ = apply_edit(KeyEdit::Paste(clip));
+                    }
+                }
+                None => {}
             }
+            return ptr::null_mut();
+        }
+
+        let chars_ns = msg0_ptr(ns_event, c"characters");
+        if let Some(chars) = nsstring_to_rust(chars_ns) {
+            let _ = apply_edit(KeyEdit::Insert(chars));
         }
         // Consume key event while focused so typing never leaks to Discord behind our input.
         ptr::null_mut()
@@ -343,3 +388,7 @@ pub fn install() {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "macos_tests.rs"]
+mod tests;

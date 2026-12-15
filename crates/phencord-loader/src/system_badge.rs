@@ -29,23 +29,35 @@ pub fn sync_active(enabled: bool) {
     let _ = enabled;
 }
 
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(target_os = "macos")]
 mod macos {
     use std::ffi::{c_char, c_void, CStr};
+    #[cfg(not(test))]
     use std::ptr;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    #[cfg(not(test))]
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[cfg(not(test))]
     use std::sync::{Mutex, PoisonError};
 
+    use phencord_common::health::{self, HookState};
+
+    #[cfg(not(test))]
     type SetBadgeLabelFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void);
 
+    #[cfg(not(test))]
     static HOOKED: AtomicBool = AtomicBool::new(false);
+    #[cfg(not(test))]
     static ATTACH_LOCK: Mutex<()> = Mutex::new(());
+    #[cfg(not(test))]
     static ORIG_SET_BADGE_LABEL: AtomicUsize = AtomicUsize::new(0);
 
     #[link(name = "AppKit", kind = "framework")]
     #[link(name = "objc")]
     unsafe extern "C" {
+        #[cfg(not(test))]
         static _dispatch_main_q: c_void;
+        #[cfg(not(test))]
         fn dispatch_async_f(
             queue: *const c_void,
             context: *mut c_void,
@@ -55,7 +67,9 @@ mod macos {
         fn sel_registerName(name: *const c_char) -> *mut c_void;
         fn class_getInstanceMethod(cls: *mut c_void, sel: *mut c_void) -> *mut c_void;
         fn method_getImplementation(method: *mut c_void) -> *const c_void;
+        #[cfg(not(test))]
         fn method_setImplementation(method: *mut c_void, imp: *const c_void) -> *const c_void;
+        #[cfg(not(test))]
         fn objc_msgSend();
     }
 
@@ -65,6 +79,7 @@ mod macos {
         unsafe { sel_registerName(name.as_ptr()) }
     }
 
+    #[cfg(not(test))]
     unsafe extern "C" fn swizzled_set_badge_label(
         this: *mut c_void,
         cmd: *mut c_void,
@@ -85,37 +100,83 @@ mod macos {
         unsafe { orig(this, cmd, effective) };
     }
 
+    /// Looks up `(method, orig_imp)` for `-[<class_name> <selector_name>]`.
+    unsafe fn lookup_instance_method(
+        class_name: &CStr,
+        selector_name: &CStr,
+    ) -> Result<(*mut c_void, *const c_void), &'static str> {
+        // SAFETY: `class_name` and `selector_name` are NUL-terminated static ObjC names.
+        unsafe {
+            let cls = objc_getClass(class_name.as_ptr());
+            if cls.is_null() {
+                return Err("NSDockTile class not found");
+            }
+            let method = class_getInstanceMethod(cls, sel(selector_name));
+            if method.is_null() {
+                return Err("-[NSDockTile setBadgeLabel:] not found");
+            }
+            let orig = method_getImplementation(method);
+            if orig.is_null() {
+                return Err("-[NSDockTile setBadgeLabel:] implementation missing");
+            }
+            Ok((method, orig))
+        }
+    }
+
+    fn report_swizzle_health(result: Result<(), &'static str>) -> bool {
+        match result {
+            Ok(()) => {
+                log::info!("system_badge: lazily swizzled -[NSDockTile setBadgeLabel:]");
+                health::set_subsystem("system_badge", HookState::Active, "NSDockTile swizzled");
+                true
+            }
+            Err(reason) => {
+                log::warn!("system_badge: failed to swizzle NSDockTile: {reason}");
+                health::set_subsystem("system_badge", HookState::Failed, reason);
+                false
+            }
+        }
+    }
+
+    fn ensure_swizzled_with<M, I>(
+        hooked: &AtomicBool,
+        lookup: impl FnOnce() -> Result<(M, I), &'static str>,
+        install: impl FnOnce(M, I),
+    ) -> bool {
+        if hooked.load(Ordering::Acquire) {
+            return true;
+        }
+        let result = lookup().map(|(method, orig)| {
+            install(method, orig);
+            hooked.store(true, Ordering::Release);
+        });
+        report_swizzle_health(result)
+    }
+
+    #[cfg(not(test))]
     fn ensure_swizzled() {
         if HOOKED.load(Ordering::Acquire) {
             return;
         }
         let _guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        if HOOKED.load(Ordering::Acquire) {
-            return;
-        }
-        // SAFETY: Swizzling `-[NSDockTile setBadgeLabel:]` after publishing original IMP into `ORIG_SET_BADGE_LABEL`.
-        unsafe {
-            let cls = objc_getClass(c"NSDockTile".as_ptr());
-            if cls.is_null() {
-                return;
-            }
-            let s = sel(c"setBadgeLabel:");
-            let method = class_getInstanceMethod(cls, s);
-            if method.is_null() {
-                return;
-            }
-            let orig = method_getImplementation(method);
-            if orig.is_null() {
-                return;
-            }
-            // Publish original IMP before swapping method implementation.
-            ORIG_SET_BADGE_LABEL.store(orig as usize, Ordering::Release);
-            let _ = method_setImplementation(method, swizzled_set_badge_label as *const c_void);
-            HOOKED.store(true, Ordering::Release);
-            log::info!("system_badge: lazily swizzled -[NSDockTile setBadgeLabel:]");
-        }
+        let _ = ensure_swizzled_with(
+            &HOOKED,
+            // SAFETY: Static NUL-terminated ObjC class and selector names.
+            || unsafe { lookup_instance_method(c"NSDockTile", c"setBadgeLabel:") },
+            |method, orig| {
+                // Publish original IMP before swapping method implementation.
+                ORIG_SET_BADGE_LABEL.store(orig as usize, Ordering::Release);
+                // SAFETY: `method` is `-[NSDockTile setBadgeLabel:]` and `ORIG_SET_BADGE_LABEL`
+                // has already been published with Release ordering.
+                unsafe {
+                    let _ =
+                        method_setImplementation(method, swizzled_set_badge_label as *const c_void);
+                }
+            },
+        );
     }
 
+    #[cfg(not(test))]
     unsafe extern "C" fn clear_dock_badge_main(_ctx: *mut c_void) {
         // SAFETY: Dispatched onto `_dispatch_main_q`; clears `NSApp.dockTile.badgeLabel = nil`.
         let _ = std::panic::catch_unwind(|| unsafe {
@@ -139,6 +200,7 @@ mod macos {
         });
     }
 
+    #[cfg(not(test))]
     pub fn sync_active(enabled: bool) {
         if !enabled {
             return;
@@ -150,6 +212,158 @@ mod macos {
                 &_dispatch_main_q as *const c_void,
                 ptr::null_mut(),
                 clear_dock_badge_main,
+            );
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::sync::{MutexGuard, PoisonError};
+
+        use phencord_common::SubsystemStatus;
+
+        use super::*;
+
+        struct HealthGuard {
+            _lock: Option<MutexGuard<'static, ()>>,
+            prev: Option<SubsystemStatus>,
+        }
+
+        impl HealthGuard {
+            fn acquire() -> Self {
+                let lock = crate::plugins::api::THEME_TEST_LOCK
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let mut guard = Self::under_lock();
+                guard._lock = Some(lock);
+                guard
+            }
+
+            fn under_lock() -> Self {
+                let prev = health::snapshot().subsystems.get("system_badge").cloned();
+                Self { _lock: None, prev }
+            }
+        }
+
+        impl Drop for HealthGuard {
+            fn drop(&mut self) {
+                match &self.prev {
+                    Some(prev) => {
+                        health::set_subsystem("system_badge", prev.state, prev.detail.clone());
+                    }
+                    None => {
+                        health::remove_subsystem("system_badge");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn swizzle_health_reports_active_on_success_and_is_idempotent() {
+            let _guard = HealthGuard::acquire();
+            let hooked = AtomicBool::new(false);
+            let mut installs = 0usize;
+
+            let ok = ensure_swizzled_with(
+                &hooked,
+                // SAFETY: Real AppKit class/selector lookup; no method mutation performed.
+                || unsafe { lookup_instance_method(c"NSDockTile", c"setBadgeLabel:") },
+                |method, orig| {
+                    assert!(!method.is_null());
+                    assert!(!orig.is_null());
+                    installs += 1;
+                },
+            );
+            assert!(ok);
+            assert_eq!(installs, 1);
+            assert!(hooked.load(Ordering::Acquire));
+
+            let status = health::snapshot()
+                .subsystems
+                .get("system_badge")
+                .cloned()
+                .expect("system_badge health entry should be recorded");
+            assert_eq!(status.state, HookState::Active);
+            assert_eq!(status.detail, "NSDockTile swizzled");
+
+            // Once hooked, subsequent calls do not re-lookup or overwrite Active health.
+            let ok2 = ensure_swizzled_with(
+                &hooked,
+                || Err::<(usize, usize), _>("should not run"),
+                |_, _| installs += 1,
+            );
+            assert!(ok2);
+            assert_eq!(installs, 1);
+            assert_eq!(
+                health::snapshot()
+                    .subsystems
+                    .get("system_badge")
+                    .map(|s| s.state),
+                Some(HookState::Active)
+            );
+        }
+
+        #[test]
+        fn swizzle_health_reports_failed_on_lookup_failure() {
+            let _guard = HealthGuard::acquire();
+            let hooked = AtomicBool::new(false);
+
+            let ok_cls = ensure_swizzled_with(
+                &hooked,
+                // SAFETY: Static NUL-terminated non-existent class name.
+                || unsafe {
+                    lookup_instance_method(c"PhencordMissingDockTileClass", c"setBadgeLabel:")
+                },
+                |_, _| panic!("install must not run on missing class"),
+            );
+            assert!(!ok_cls);
+            assert!(!hooked.load(Ordering::Acquire));
+            let cls_status = health::snapshot()
+                .subsystems
+                .get("system_badge")
+                .cloned()
+                .expect("system_badge Failed status should be recorded");
+            assert_eq!(cls_status.state, HookState::Failed);
+            assert_eq!(cls_status.detail, "NSDockTile class not found");
+
+            let ok_sel = ensure_swizzled_with(
+                &hooked,
+                // SAFETY: Static NUL-terminated non-existent selector name.
+                || unsafe {
+                    lookup_instance_method(c"NSDockTile", c"phencordMissingSetBadgeLabel:")
+                },
+                |_, _| panic!("install must not run on missing selector"),
+            );
+            assert!(!ok_sel);
+            assert!(!hooked.load(Ordering::Acquire));
+            let sel_status = health::snapshot()
+                .subsystems
+                .get("system_badge")
+                .cloned()
+                .expect("system_badge Failed status should be recorded");
+            assert_eq!(sel_status.state, HookState::Failed);
+            assert_eq!(sel_status.detail, "-[NSDockTile setBadgeLabel:] not found");
+        }
+
+        #[test]
+        fn health_guard_restores_absent_entry_on_drop() {
+            let _lock = crate::plugins::api::THEME_TEST_LOCK
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let _outer = HealthGuard::under_lock();
+            health::remove_subsystem("system_badge");
+            assert!(!health::snapshot().subsystems.contains_key("system_badge"));
+
+            {
+                let _inner = HealthGuard::under_lock();
+                health::set_subsystem("system_badge", HookState::Failed, "temporary test entry");
+                assert!(health::snapshot().subsystems.contains_key("system_badge"));
+            }
+
+            let after = health::snapshot().subsystems.get("system_badge").cloned();
+            assert!(
+                after.is_none(),
+                "expected HealthGuard::drop to remove previously absent system_badge entry, got {after:?}"
             );
         }
     }

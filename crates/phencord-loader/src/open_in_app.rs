@@ -27,16 +27,21 @@ pub fn sync_active(enabled: bool) {
     let _ = enabled;
 }
 
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(target_os = "macos")]
 mod macos {
     use std::ffi::{c_char, c_void, CStr, CString};
+    #[cfg(not(test))]
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    #[cfg(not(test))]
     use std::sync::{Mutex, PoisonError};
 
-    type OpenUrlFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> u8;
+    pub(super) type OpenUrlFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> u8;
 
+    #[cfg(not(test))]
     static HOOKED: AtomicBool = AtomicBool::new(false);
+    #[cfg(not(test))]
     static ATTACH_LOCK: Mutex<()> = Mutex::new(());
+    #[cfg(not(test))]
     static ORIG_OPEN_URL: AtomicUsize = AtomicUsize::new(0);
 
     #[link(name = "AppKit", kind = "framework")]
@@ -44,19 +49,52 @@ mod macos {
     unsafe extern "C" {
         fn objc_getClass(name: *const c_char) -> *mut c_void;
         fn sel_registerName(name: *const c_char) -> *mut c_void;
+        #[cfg(not(test))]
         fn class_getInstanceMethod(cls: *mut c_void, sel: *mut c_void) -> *mut c_void;
+        #[cfg(not(test))]
         fn method_getImplementation(method: *mut c_void) -> *const c_void;
+        #[cfg(not(test))]
         fn method_setImplementation(method: *mut c_void, imp: *const c_void) -> *const c_void;
         fn objc_msgSend();
+        fn objc_autoreleasePoolPush() -> *mut c_void;
+        fn objc_autoreleasePoolPop(pool: *mut c_void);
+    }
+
+    pub(super) struct AutoreleasePool(*mut c_void);
+
+    impl AutoreleasePool {
+        /// Pushes a thread-local Objective-C autorelease pool that drains on drop.
+        ///
+        /// # Safety
+        /// Nested pools on the same thread must be dropped in strict LIFO order and on the
+        /// thread that created them; dropping out of order triggers `SIGABRT` in `libobjc`.
+        #[inline]
+        pub(super) unsafe fn new() -> Self {
+            // SAFETY: Paired with `objc_autoreleasePoolPop` in `Drop` on the same thread.
+            Self(unsafe { objc_autoreleasePoolPush() })
+        }
+    }
+
+    impl Drop for AutoreleasePool {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is the token returned by `objc_autoreleasePoolPush` on this thread.
+            unsafe { objc_autoreleasePoolPop(self.0) };
+        }
     }
 
     #[inline]
-    unsafe fn sel(name: &CStr) -> *mut c_void {
+    pub(super) unsafe fn sel(name: &CStr) -> *mut c_void {
         // SAFETY: `name` is a NUL-terminated static selector name.
         unsafe { sel_registerName(name.as_ptr()) }
     }
 
-    unsafe fn nsurl_to_rust(ns_url: *mut c_void) -> Option<String> {
+    pub(super) fn is_http_scheme(uri: &str) -> bool {
+        uri.split_once(':').is_some_and(|(scheme, _)| {
+            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+        })
+    }
+
+    pub(super) unsafe fn nsurl_to_rust(ns_url: *mut c_void) -> Option<String> {
         if ns_url.is_null() {
             return None;
         }
@@ -88,7 +126,7 @@ mod macos {
         }
     }
 
-    unsafe fn rust_to_nsurl(url: &str) -> *mut c_void {
+    pub(super) unsafe fn rust_to_nsurl(url: &str) -> *mut c_void {
         let Ok(cstr) = CString::new(url) else {
             return std::ptr::null_mut();
         };
@@ -111,6 +149,81 @@ mod macos {
         }
     }
 
+    /// Queries `-[NSWorkspace URLForApplicationToOpenURL:]` so unregistered custom schemes do
+    /// not trigger LaunchServices' modal alert before falling back to the original web link.
+    pub(super) unsafe fn workspace_has_handler(workspace: *mut c_void, ns_url: *mut c_void) -> bool {
+        if workspace.is_null() || ns_url.is_null() {
+            return false;
+        }
+        // SAFETY: `workspace` is an `NSWorkspace*` and `ns_url` is a live `NSURL*`.
+        let app_url = unsafe {
+            let msg: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as *const ());
+            msg(workspace, sel(c"URLForApplicationToOpenURL:"), ns_url)
+        };
+        !app_url.is_null()
+    }
+
+    pub(super) fn open_rewritten_or_fallback<'a, T: Copy>(
+        rewritten: Option<&'a str>,
+        orig_url: T,
+        mut make_url: impl FnMut(&'a str) -> Option<T>,
+        mut has_app: impl FnMut(T) -> bool,
+        mut open: impl FnMut(T) -> u8,
+    ) -> u8 {
+        if let Some(target_uri) = rewritten {
+            if let Some(native_url) = make_url(target_uri) {
+                if is_http_scheme(target_uri) || has_app(native_url) {
+                    let ok = open(native_url);
+                    if ok != 0 {
+                        return ok;
+                    }
+                } else {
+                    log::info!(
+                        "open_in_app: no macOS app registered for {target_uri:.16}..., opening original URL"
+                    );
+                }
+            }
+        }
+        open(orig_url)
+    }
+
+    pub(super) unsafe fn handle_open_url(
+        this: *mut c_void,
+        cmd: *mut c_void,
+        ns_url: *mut c_void,
+        orig: OpenUrlFn,
+    ) -> u8 {
+        // SAFETY: `_pool` stays in this stack frame and drops in LIFO order on this thread.
+        let _pool = unsafe { AutoreleasePool::new() };
+        let rewritten = std::panic::catch_unwind(|| {
+            // SAFETY: `ns_url` is the `NSURL*` argument passed to `-[NSWorkspace openURL:]`.
+            let raw = unsafe { nsurl_to_rust(ns_url) }?;
+            crate::plugins::network_urls::rewrite_external_url_if_active(&raw)
+        })
+        .ok()
+        .flatten();
+
+        open_rewritten_or_fallback(
+            rewritten.as_deref(),
+            ns_url,
+            |uri| {
+                // SAFETY: `uri` is a UTF-8 URL string; returns an autoreleased `NSURL*` in `_pool`.
+                let ptr = unsafe { rust_to_nsurl(uri) };
+                (!ptr.is_null()).then_some(ptr)
+            },
+            |native_url| {
+                // SAFETY: `this` is the `NSWorkspace*` receiver and `native_url` is a live `NSURL*`.
+                unsafe { workspace_has_handler(this, native_url) }
+            },
+            |url| {
+                // SAFETY: Calling original `-[NSWorkspace openURL:]` IMP with valid receiver/`NSURL*`.
+                unsafe { orig(this, cmd, url) }
+            },
+        )
+    }
+
+    #[cfg(not(test))]
     unsafe extern "C" fn swizzled_open_url(
         this: *mut c_void,
         cmd: *mut c_void,
@@ -122,30 +235,11 @@ mod macos {
         }
         // SAFETY: `ORIG_OPEN_URL` was stored with Release ordering before `method_setImplementation`.
         let orig: OpenUrlFn = unsafe { std::mem::transmute(orig_raw) };
-
-        let rewritten = std::panic::catch_unwind(|| {
-            // SAFETY: `ns_url` is the `NSURL*` argument passed to `-[NSWorkspace openURL:]`.
-            let raw = unsafe { nsurl_to_rust(ns_url) }?;
-            crate::plugins::network_urls::rewrite_external_url_if_active(&raw)
-        })
-        .ok()
-        .flatten();
-
-        if let Some(target_uri) = rewritten {
-            // SAFETY: `target_uri` is a validated native app URI; forwarding to original IMP.
-            let native_url = unsafe { rust_to_nsurl(&target_uri) };
-            if !native_url.is_null() {
-                // SAFETY: Calling original `-[NSWorkspace openURL:]` IMP with valid `NSURL*`.
-                let ok = unsafe { orig(this, cmd, native_url) };
-                if ok != 0 {
-                    return ok;
-                }
-            }
-        }
-        // SAFETY: Falling back to original `-[NSWorkspace openURL:]` IMP with original arguments.
-        unsafe { orig(this, cmd, ns_url) }
+        // SAFETY: Forwarding live `-[NSWorkspace openURL:]` arguments and original IMP.
+        unsafe { handle_open_url(this, cmd, ns_url, orig) }
     }
 
+    #[cfg(not(test))]
     pub fn sync_active(enabled: bool) {
         if !enabled || HOOKED.load(Ordering::Acquire) {
             return;
@@ -175,6 +269,10 @@ mod macos {
         }
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "open_in_app_tests.rs"]
+mod macos_tests;
 
 #[cfg(all(target_os = "windows", not(test)))]
 mod windows {
