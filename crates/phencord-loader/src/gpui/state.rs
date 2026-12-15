@@ -24,6 +24,14 @@ pub(super) fn set_notice(msg: impl Into<String>) {
     });
 }
 
+pub(crate) fn set_updater_notice(msg: impl Into<String>) {
+    *LAST_NOTICE.lock().unwrap_or_else(PoisonError::into_inner) = Some(NoticeState {
+        text: msg.into(),
+        tab: Tab::Updater,
+        expires_at: Instant::now() + Duration::from_secs(12),
+    });
+}
+
 pub fn clear_notice() {
     *LAST_NOTICE.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }

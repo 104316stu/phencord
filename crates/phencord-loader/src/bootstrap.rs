@@ -13,13 +13,10 @@ use phencord_common::{logging, PhencordConfig, PhencordPaths};
 use phencord_runtime::PluginRuntime;
 use phencord_sigscan::{locate_all, BinaryImage, ScanReport, SCAN_SCHEMA_VERSION};
 use phencord_themes::ThemeEngine;
-use phencord_updater::{
-    check_release, compute_banner, set_banner, UpdateChannel, UpdateKind, CURRENT_VERSION,
-};
 
 use crate::{
-    actions, boot_gate, fakenitro, gpui, native_input, plugin_bus, plugins, settings, theme_hook,
-    watcher,
+    actions, boot_gate, fakenitro, gpui, native_input, plugin_bus, plugins, self_update, settings,
+    theme_hook, watcher,
 };
 
 static BOOTSTRAPPED: AtomicBool = AtomicBool::new(false);
@@ -285,6 +282,7 @@ pub(crate) fn bootstrap_entry() {
         return;
     };
     let _ = paths.ensure_dirs();
+    self_update::cleanup_stale_update_artifacts(&paths);
     logging::init_file_logger(&paths.log_file, false);
 
     let mut cfg = PhencordConfig::load_or_default(&paths.config_file).unwrap_or_default();
@@ -448,49 +446,9 @@ pub(crate) fn bootstrap_entry() {
             watcher::spawn_file_watcher(paths.clone());
             let _ = plugins::permissions_rpc_dev::record_startup_timing("bootstrap:ready");
 
-            // Background update check -> drives Vencord-style bottom-right toast in Discord.
+            // Background update check -> drives Discord-style interactive update popup.
             if upd_cfg.auto_check {
-                let _ = std::thread::Builder::new()
-                    .name("phencord-updater".to_owned())
-                    .spawn(move || {
-                        std::thread::sleep(Duration::from_secs(2));
-                        let degraded: Vec<String> = health::snapshot()
-                            .subsystems
-                            .into_iter()
-                            .filter(|(_, s)| s.state == HookState::Failed)
-                            .map(|(k, _)| k)
-                            .collect();
-                        let channel = UpdateChannel::parse(&upd_cfg.channel);
-                        let banner = match check_release(&upd_cfg.github_repo, channel) {
-                            Ok(rel) => compute_banner(
-                                CURRENT_VERSION,
-                                Some(&rel),
-                                degraded,
-                                upd_cfg.dismissed_version.as_deref(),
-                                None,
-                            ),
-                            Err(e) => compute_banner(
-                                CURRENT_VERSION,
-                                None,
-                                degraded,
-                                upd_cfg.dismissed_version.as_deref(),
-                                Some(e.to_string()),
-                            ),
-                        };
-                        let should_toast = upd_cfg.notify_on_update
-                            && banner.kind != UpdateKind::UpToDate
-                            && !banner.dismissed;
-                        let title = banner
-                            .title
-                            .clone()
-                            .unwrap_or_else(|| "Phencord Update".to_owned());
-                        let msg = banner.message.clone().unwrap_or_default();
-                        set_banner(banner);
-                        if should_toast {
-                            let body = format!("{msg} Open Settings > Phencord > Updater.");
-                            phencord_backdrop::toast::show_update_toast(&title, &body);
-                        }
-                    });
+                self_update::spawn_startup_update_check(paths, upd_cfg);
             }
         });
 }

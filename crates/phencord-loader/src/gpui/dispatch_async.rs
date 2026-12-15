@@ -1,16 +1,14 @@
 //! Background network and file-dialog action handlers (updater, online themes, cloud, backup).
 
 use std::fs;
-use std::process::Command;
 
 use phencord_common::health;
 use phencord_common::PhencordPaths;
 use phencord_updater::{
-    check_release, compute_banner, download_verified_release_asset, set_banner, UpdateChannel,
-    UpdateKind, CURRENT_VERSION,
+    check_release, compute_banner, set_banner, UpdateChannel, UpdateKind, CURRENT_VERSION,
 };
 
-use crate::native_input;
+use crate::{native_input, self_update};
 
 use super::cache::cached_config;
 use super::net_backup::{
@@ -25,6 +23,7 @@ pub(super) fn spawn_update_check(paths: &PhencordPaths) {
     let repo = cfg.updates.github_repo.clone();
     let channel = UpdateChannel::parse(&cfg.updates.channel);
     let dismissed = cfg.updates.dismissed_version.clone();
+    let paths_owned = paths.clone();
     set_notice(format!(
         "Checking GitHub {} releases for updates...",
         channel.label()
@@ -61,90 +60,22 @@ pub(super) fn spawn_update_check(paths: &PhencordPaths) {
             .clone()
             .or_else(|| banner.last_error.clone())
             .unwrap_or_else(|| format!("Up to Date! (v{CURRENT_VERSION} · {})", channel.label()));
-        let show_toast = banner.kind != UpdateKind::UpToDate;
-        let title = banner
-            .title
-            .clone()
-            .unwrap_or_else(|| "Phencord Updater".to_owned());
+        let show_prompt = banner.kind != UpdateKind::UpToDate;
+        let banner_for_prompt = banner.clone();
         set_banner(banner);
-        set_notice(msg.clone());
-        if show_toast {
-            phencord_backdrop::toast::show_update_toast(&title, &msg);
+        set_notice(msg);
+        if show_prompt {
+            self_update::present_update_prompt(paths_owned, &banner_for_prompt, channel);
         }
         native_input::schedule_ui_refresh();
     });
 }
 
 pub(super) fn spawn_install_update(paths: &PhencordPaths) {
-    let cfg = cached_config(paths);
-    let repo = cfg.updates.github_repo.clone();
-    let channel = UpdateChannel::parse(&cfg.updates.channel);
-    let paths_owned = paths.clone();
-    set_notice(format!(
-        "Downloading verified Phencord {} installer...",
-        channel.label()
-    ));
-    std::thread::spawn(move || {
-        let result: Result<String, String> = (|| {
-            let rel = check_release(&repo, channel).map_err(|e| format!("{e:#}"))?;
-            let (asset_name, bytes) =
-                download_verified_release_asset(&rel).map_err(|e| format!("{e:#}"))?;
-            fs::create_dir_all(&paths_owned.cache_dir).map_err(|e| e.to_string())?;
-            let dest = paths_owned
-                .resolve_contained(&format!("cache/{asset_name}"))
-                .ok_or_else(|| format!("refusing unsafe cache path for {asset_name}"))?;
-            if fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) {
-                return Err(format!("refusing to overwrite symlink at {}", dest.display()));
-            }
-            let final_dest = match fs::write(&dest, &bytes) {
-                Ok(()) => dest,
-                Err(_) => {
-                    // On Windows the previous cached installer .exe may still be running/locked;
-                    // fall back to a unique PID-suffixed copy inside cache/.
-                    let alt_name = format!("{}-{asset_name}", std::process::id());
-                    let alt = paths_owned
-                        .resolve_contained(&format!("cache/{alt_name}"))
-                        .ok_or_else(|| format!("refusing unsafe cache path for {alt_name}"))?;
-                    fs::write(&alt, &bytes).map_err(|e| e.to_string())?;
-                    alt
-                }
-            };
-            #[cfg(target_os = "macos")]
-            {
-                Command::new("/usr/bin/open")
-                    .arg("--")
-                    .arg(&final_dest)
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
-            }
-            #[cfg(target_os = "windows")]
-            {
-                let clean = phencord_common::windows_shell::strip_verbatim_prefix(&final_dest);
-                Command::new(&clean).spawn().map_err(|e| e.to_string())?;
-            }
-            #[cfg(all(unix, not(target_os = "macos")))]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&final_dest, fs::Permissions::from_mode(0o755));
-                Command::new(&final_dest)
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
-            }
-            Ok(format!(
-                "Launched verified Phencord v{} ({}) installer.",
-                rel.version,
-                channel.label()
-            ))
-        })();
-        match result {
-            Ok(msg) => set_notice(msg),
-            Err(e) => {
-                log::warn!("updater: install update failed: {e}");
-                set_notice(format!("Update failed: {e}"));
-            }
-        }
+    if !self_update::start_native_update(paths.clone()) {
+        set_notice("An update is already in progress...");
         native_input::schedule_ui_refresh();
-    });
+    }
 }
 
 pub(super) fn spawn_sync_online_themes(paths: &PhencordPaths) {

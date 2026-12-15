@@ -63,6 +63,7 @@ pub use state::{
     clear_notice, close_modal, close_modal_immediate, has_active_modal, has_open_modal, select_tab,
     selected_tab, Tab,
 };
+pub(crate) use state::set_updater_notice;
 pub use symbols::{init, supports_floating_modal};
 #[cfg(test)]
 pub(crate) use page_plugins::{plugin_matches_search, required_cards};

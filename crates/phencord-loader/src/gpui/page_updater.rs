@@ -104,22 +104,28 @@ pub(super) fn render_updater_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
     root = b.push_div(root, b.divider());
 
     let banner = current_banner();
+    let in_flight = crate::self_update::is_update_in_flight();
+    let live_status = crate::self_update::current_update_status();
     let channel_mismatch = !BUILD_CHANNEL.eq_ignore_ascii_case("local")
         && !BUILD_CHANNEL.eq_ignore_ascii_case(channel.as_str());
-    let can_install_update = banner.kind != UpdateKind::UpToDate || channel_mismatch;
-    let status_line = match banner.kind {
-        UpdateKind::UpToDate if channel_mismatch => format!(
-            "Running {BUILD_CHANNEL} build; click Switch to {} to install the latest {} release.",
-            channel.label(),
-            channel.label()
-        ),
-        UpdateKind::UpToDate => "Up to Date!".to_owned(),
-        UpdateKind::NewRelease => banner
-            .message
-            .unwrap_or_else(|| "A newer Phencord release is available.".to_owned()),
-        UpdateKind::PhoenixUpdated => banner
-            .message
-            .unwrap_or_else(|| "Discord Phoenix updated — some hooks need a Phencord update.".to_owned()),
+    let can_install_update = in_flight || banner.kind != UpdateKind::UpToDate || channel_mismatch;
+    let status_line = if let Some(progress_msg) = live_status {
+        progress_msg
+    } else {
+        match banner.kind {
+            UpdateKind::UpToDate if channel_mismatch => format!(
+                "Running {BUILD_CHANNEL} build; click Switch & Restart ({}) to install the latest {} release.",
+                channel.label(),
+                channel.label()
+            ),
+            UpdateKind::UpToDate => "Up to Date!".to_owned(),
+            UpdateKind::NewRelease => banner
+                .message
+                .unwrap_or_else(|| "A newer Phencord release is available.".to_owned()),
+            UpdateKind::PhoenixUpdated => banner
+                .message
+                .unwrap_or_else(|| "Discord Phoenix updated — some hooks need a Phencord update.".to_owned()),
+        }
     };
 
     let mut upd_sec = b.v_stack(10.0);
@@ -127,17 +133,24 @@ pub(super) fn render_updater_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
     upd_sec = b.push_div(upd_sec, b.body_text(&status_line));
     let mut btn_row = b.h_row(10.0, false, true);
     if can_install_update {
-        let install_label = if channel_mismatch {
-            format!("Switch to {}", channel.label())
+        let install_label = if in_flight {
+            "Updating...".to_owned()
+        } else if channel_mismatch {
+            format!("Switch & Restart ({})", channel.label())
         } else {
-            "Update Now".to_owned()
+            "Update & Restart".to_owned()
+        };
+        let install_variant = if in_flight {
+            BtnVariant::Secondary
+        } else {
+            BtnVariant::Primary
         };
         btn_row = b.push_button(
             btn_row,
             b.button(
                 "pc-upd-install",
                 &install_label,
-                BtnVariant::Primary,
+                install_variant,
                 BtnSize::Md,
                 Action::InstallUpdate,
             ),
