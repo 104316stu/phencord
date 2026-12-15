@@ -139,6 +139,9 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
     );
     crate::open_in_app::sync_active(effective_needed.contains(HookCaps::OPEN_URL));
     crate::ui_tap::sync(effective_needed.contains(HookCaps::UI));
+    let want_os_notif_sound = crate::plugins::notifications_state::is_one_ping_per_dm_enabled()
+        || crate::plugins::voice_audio::notification_volume_state().enabled;
+    super::mac_notifications::sync_active(want_os_notif_sound);
 
     let ph_targets = {
         let guard = PLUGIN_HOOK_TARGETS

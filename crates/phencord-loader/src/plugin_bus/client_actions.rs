@@ -4,28 +4,22 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
+use super::alert_queue::{record_message_alert, take_message_alert as take_queued_message_alert};
 use super::{
     ACTIVE_CALL_IDLE, ACTIVE_MESSAGE_ALERT, ACTIVE_STREAMER_MODE, ACTIVE_VOICE_JOIN,
     ORIG_AFK_DISCONNECT, ORIG_AFK_MOVE, ORIG_MESSAGE_ALERT, ORIG_SELECT_CHANNEL, ORIG_VOICE_TICK,
     STREAMER_GET_FN, STREAMER_SET_FN,
 };
 
-/// A message sound belongs to the alert built right before it on the same thread.
-const MESSAGE_ALERT_MAX_AGE: Duration = Duration::from_secs(1);
-
 thread_local! {
-    /// Channel and message of the last message alert built on this thread.
-    static LAST_MESSAGE_ALERT: Cell<Option<(u64, u64, Instant)>> = const { Cell::new(None) };
     /// Set while a click on a channel row in the sidebar selects the channel with `join`.
     static ROW_CLICK_JOIN: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Takes the channel and message of the alert this thread built last, if it is recent.
+/// Takes the oldest unexpired channel and message alert built recently (cross-thread FIFO).
 pub(super) fn take_message_alert() -> Option<(u64, u64)> {
-    let (channel, message, at) = LAST_MESSAGE_ALERT.with(Cell::take)?;
-    (at.elapsed() <= MESSAGE_ALERT_MAX_AGE).then_some((channel, message))
+    take_queued_message_alert()
 }
 
 /// Whether the voice join being checked on this thread comes from a sidebar channel row click.
@@ -55,7 +49,7 @@ pub(super) unsafe extern "C" fn detour_message_alert(
         u8,
     ) -> *mut c_void = unsafe { std::mem::transmute(tramp) };
     if ACTIVE_MESSAGE_ALERT.load(Ordering::Relaxed) {
-        LAST_MESSAGE_ALERT.with(|c| c.set(Some((channel_id, message_id, Instant::now()))));
+        record_message_alert(channel_id, message_id);
     }
     // SAFETY: Forwarding the original host arguments to the trampoline.
     unsafe { orig(sret, client, channel_id, message_id, prefs, focused) }

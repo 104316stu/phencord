@@ -9,10 +9,13 @@
 //! **zero** inline hooks. Individual hook pairs are attached on demand via [`ensure_caps`] only
 //! when at least one enabled plugin (including `FakeNitro`) requires that capability.
 
+#[forbid(unsafe_code)]
+mod alert_queue;
 mod audio_voice;
 mod client_actions;
 mod install;
 mod install_plugin_hooks;
+mod mac_notifications;
 mod messages;
 mod presence;
 mod presence_loop;
@@ -23,6 +26,8 @@ pub(crate) mod telemetry;
 mod tests_detours;
 #[cfg(test)]
 mod tests_gateway;
+#[cfg(test)]
+mod tests_mac_notifications;
 #[cfg(test)]
 mod tests_startup;
 mod wave2_ui;
@@ -165,7 +170,11 @@ pub fn set_active_caps(caps: HookCaps) {
     ACTIVE_EXPAND_ROLES.store(caps.contains(HookCaps::EXPAND_ROLES), Ordering::Release);
     ACTIVE_LOADING_QUOTES.store(caps.contains(HookCaps::LOADING_QUOTES), Ordering::Release);
     ACTIVE_NO_MOSAIC.store(caps.contains(HookCaps::NO_MOSAIC), Ordering::Release);
-    ACTIVE_MESSAGE_ALERT.store(caps.contains(HookCaps::MESSAGE_ALERT), Ordering::Release);
+    let msg_alert_active = caps.contains(HookCaps::MESSAGE_ALERT);
+    ACTIVE_MESSAGE_ALERT.store(msg_alert_active, Ordering::Release);
+    if !msg_alert_active {
+        alert_queue::clear_message_alerts();
+    }
     ACTIVE_STREAMER_MODE.store(caps.contains(HookCaps::STREAMER_MODE), Ordering::Release);
 }
 

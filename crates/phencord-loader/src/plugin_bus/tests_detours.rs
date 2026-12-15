@@ -243,9 +243,15 @@ fn message_sounds_follow_notification_volume_and_one_ping_per_dm() {
         play(&mut one_shot("sounds/message1.mp3", 1.0), None),
         (1, 0.5)
     );
-    // An alert is used once: a voice sound after it is not taken for the message.
+    // A voice sound interleaving during an async alert hop is scaled, not muted, and does not
+    // steal the pending DM alert from the delayed message ping that owns it.
     let (_, vol) = play(&mut one_shot("sounds/user_join.mp3", 0.4), Some((900, 4)));
     assert!((vol - 0.2).abs() < 1e-6);
+    assert_eq!(
+        play(&mut one_shot("sounds/message1.mp3", 1.0), None),
+        (1, 0.0)
+    );
+    // Once consumed, a subsequent message sound with no alert plays at scaled volume.
     assert_eq!(
         play(&mut one_shot("sounds/message1.mp3", 1.0), None),
         (1, 0.5)

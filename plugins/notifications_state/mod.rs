@@ -63,8 +63,8 @@ pub use crash_handler::{
 };
 #[allow(unused_imports)]
 pub use one_ping_per_dm::{
-    one_ping_mark_read, should_mute_message_ping, DmChannelKind, DmPingChannelState,
-    OnePingTracker, ONE_PING_PER_DM_SPEC,
+    is_one_ping_per_dm_enabled, one_ping_mark_read, should_mute_message_ping, DmChannelKind,
+    DmPingChannelState, OnePingTracker, ONE_PING_PER_DM_SPEC,
 };
 #[allow(unused_imports)]
 pub use pending_typing_ack::{

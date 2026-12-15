@@ -177,13 +177,13 @@ pub(super) unsafe extern "C" fn detour_send_sound_cmd(
     let rewrite = panic::catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: `cmd` is a non-null `SoundCmd` pointer passed by Discord Phoenix.
         let (tag, name, orig_vol, vol_off) = unsafe { read_sound_cmd(cmd) }?;
-        // Every one-shot uses up the alert, so a stale one never reaches a later message sound.
-        let alert = if tag == TAG_PLAY_ONE_SHOT {
+        // Only message sounds consume pending message alerts so interleaved voice/UI sounds
+        // during an async OS notification hop cannot steal an alert from its own message ping.
+        let message = if tag == TAG_PLAY_ONE_SHOT && is_message_sound(name) {
             take_message_alert()
         } else {
             None
         };
-        let message = alert.filter(|_| is_message_sound(name));
         let (next_name, next_vol) = process_sound_play(name, orig_vol, message);
         // A one-shot command carries asset words besides the path, so only rings are renamed.
         let next_name = next_name.filter(|_| tag == TAG_SET_RINGING);
