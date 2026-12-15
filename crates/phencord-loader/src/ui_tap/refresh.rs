@@ -8,8 +8,10 @@ use std::time::{Duration, Instant};
 
 /// The `gpui::Window` the `workspace` element was last laid out in. Kept across tap-off so
 /// switching UI plugins back on lays the window out at once; touched only on the UI thread once
-/// [`host::alive`] vouched for it, and cleared when that window closes (`WM_NCDESTROY` on its own
-/// dedicated Windows subclass -> [`forget_window`], dropped delegate / dealloc on macOS).
+/// [`host::alive`] vouched for it. On Windows it is cleared on `WM_NCDESTROY` of any watched
+/// UI-thread `HWND` ([`forget_window`]); on macOS there is no close callback, and a closed or
+/// dropped window is rejected lazily on the next [`host::alive`] check (zeroed weak reference or
+/// nil delegate) before any dereference.
 pub(super) static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// A re-layout was asked for and a message to the UI thread is on its way for it.
 static REFRESH_PENDING: AtomicBool = AtomicBool::new(false);

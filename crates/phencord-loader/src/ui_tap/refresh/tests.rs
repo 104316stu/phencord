@@ -463,17 +463,29 @@ fn request_refresh_recheck_prevents_lost_wakeup_when_main_window_arrives_concurr
     assert_eq!(posts(), 1, "re-check must see MAIN_WINDOW and post");
     deliver();
     assert_eq!(take_relayouts(), [WINDOW]);
+    assert!(
+        !REFRESH_WANTED.load(Ordering::Acquire),
+        "re-check must clear REFRESH_WANTED"
+    );
+    saw_main_window(WINDOW);
+    deliver();
+    assert!(take_relayouts().is_empty(), "no stray second relayout");
 
-    // Reverse interleaving: saw_main_window runs right after REFRESH_WANTED = true and claims it;
-    // request_refresh's swap(false) sees false and does not double-post.
+    // Reverse interleaving: saw_main_window runs right after REFRESH_WANTED = true, claims it, and
+    // completes before request_refresh resumes; swap(false) sees false and does not double-post.
     drop(_g);
     let _g2 = setup(Some(true), Some(true));
     set_tap(true);
     AFTER_WANTED_STORE.set(Some(Box::new(|| {
         saw_main_window(WINDOW);
+        deliver();
     })));
     request_refresh();
     assert_eq!(posts(), 1, "saw_main_window already claimed REFRESH_WANTED");
     deliver();
     assert_eq!(take_relayouts(), [WINDOW]);
+    assert!(!REFRESH_WANTED.load(Ordering::Acquire));
+    saw_main_window(WINDOW);
+    deliver();
+    assert!(take_relayouts().is_empty());
 }

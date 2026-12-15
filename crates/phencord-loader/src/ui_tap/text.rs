@@ -29,7 +29,9 @@ pub struct TextContext {
     pub div_ordinal: u32,
     /// 1-based ordinal of this text among texts laid out directly inside its enclosing `Div`.
     pub text_ordinal: u32,
-    /// Whether the enclosing `Div` is the reply author element in a message reply bar.
+    /// Whether the enclosing `Div` matched the reply-bar author slot under `el#BODY` (also set on
+    /// 5-child slash-command invokers under `executed-command-line-*`, so callers pair it with the
+    /// reply-bar path `…/{}/reveal/el/el`).
     pub is_reply_author: bool,
     /// Byte length of the `member-avatar-*` label seen inside the enclosing `member` `Div`
     /// (`0` if none was seen).

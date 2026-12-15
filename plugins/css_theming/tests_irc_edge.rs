@@ -100,6 +100,26 @@ fn irc_colors_rejects_mismatched_labels_and_non_member_display_name_paths() {
         match_name("Member 22", &too_far_member_path, member_ctx, &display_name_divs, None, None),
         None
     );
+    // Valid DisplayName/name path inside member list must still reject when `name`'s label != text
+    // (catches M5: `"Member"` passes `member_label_matches_name` on `"member22 Member 22"`, so
+    // only the `name` label equality check rejects it).
+    let valid_display_name_path = [
+        Some("el"),
+        Some("{}/reveal"),
+        Some("member"),
+        Some("mh.0.kmember-list-rows"),
+        Some(""),
+        Some(DISPLAY_NAME_COMPONENT),
+        Some("name"),
+    ];
+    assert_eq!(
+        match_name("Member 2", &valid_display_name_path, member_ctx, &display_name_divs, None, None),
+        None
+    );
+    assert_eq!(
+        match_name("Member", &valid_display_name_path, member_ctx, &display_name_divs, None, None),
+        None
+    );
 }
 
 #[test]

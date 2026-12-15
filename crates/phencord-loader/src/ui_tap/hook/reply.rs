@@ -31,6 +31,10 @@ const REPLY_AUTHOR_MIN_CHILDREN: usize = 5;
 /// Component buttons on normal or grouped messages never match: grouped empty-content buttons at
 /// ordinal 2 have 1 or 2 children (plain or link button), and normal cozy messages have an unnamed
 /// header wrapper at ordinal 3 after their 40x40 avatar.
+///
+/// Note: a slash-command invoker (`executed-command-line-*`, 5 children at ordinal 2 under
+/// `el#BODY`) also satisfies the ordinal-2 `>= 5` children rule and sets `is_reply_author`; callers
+/// pair `TextContext::is_reply_author` with the reply-bar element path (`…/{}/reveal/el/el`).
 pub(super) fn advance_reply_bar(
     state: &mut u8,
     ordinal: u32,

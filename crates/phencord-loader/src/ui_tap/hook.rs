@@ -417,3 +417,5 @@ unsafe fn after_text(model: *mut u8) {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_div;
