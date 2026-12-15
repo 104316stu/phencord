@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use super::macos::{
-    handle_open_url, is_http_scheme, open_rewritten_or_fallback, rust_to_nsurl, sel,
+    handle_open_url, is_http_scheme, nsurl_to_rust, open_rewritten_or_fallback, rust_to_nsurl, sel,
     workspace_has_handler, AutoreleasePool,
 };
 
@@ -29,7 +31,8 @@ unsafe fn shared_workspace() -> *mut c_void {
 
 #[test]
 fn unregistered_scheme_fails_workspace_handler_check() {
-    let _pool = AutoreleasePool::new();
+    // SAFETY: Pool lives in this stack frame and drops in LIFO order on this thread.
+    let _pool = unsafe { AutoreleasePool::new() };
     // SAFETY: Real `NSWorkspace` and `NSURL` created inside `_pool`.
     unsafe {
         let ws = shared_workspace();
@@ -50,7 +53,8 @@ fn http_and_https_pass_handler_checks() {
     assert!(!is_http_scheme("spotify:track:123"));
     assert!(!is_http_scheme("no-scheme"));
 
-    let _pool = AutoreleasePool::new();
+    // SAFETY: Pool lives in this stack frame and drops in LIFO order on this thread.
+    let _pool = unsafe { AutoreleasePool::new() };
     // SAFETY: Real `NSWorkspace` and HTTP(S) `NSURL`s created inside `_pool`.
     unsafe {
         let ws = shared_workspace();
@@ -64,7 +68,8 @@ fn http_and_https_pass_handler_checks() {
 
 #[test]
 fn routing_skips_native_open_for_unregistered_scheme() {
-    let _pool = AutoreleasePool::new();
+    // SAFETY: Pool lives in this stack frame and drops in LIFO order on this thread.
+    let _pool = unsafe { AutoreleasePool::new() };
     // SAFETY: Real `NSWorkspace` and `NSURL`s; mock `open` never invokes LaunchServices.
     unsafe {
         let ws = shared_workspace();
@@ -147,6 +152,101 @@ fn routing_skips_native_open_for_unregistered_scheme() {
         },
     );
     assert_eq!((res, opened), (1, vec!["orig"]));
+
+    let mut opened = Vec::new();
+    let res = open_rewritten_or_fallback(
+        Some("spotify:track:1"),
+        "orig",
+        |_| None,
+        |_| true,
+        |u| {
+            opened.push(u);
+            1
+        },
+    );
+    assert_eq!((res, opened), (1, vec!["orig"]));
+}
+
+#[test]
+fn handle_open_url_wires_rewrite_and_handler_check() {
+    static RECORDED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn record_orig(
+        _this: *mut c_void,
+        _cmd: *mut c_void,
+        ns_url: *mut c_void,
+    ) -> u8 {
+        // SAFETY: `ns_url` is a live `NSURL*` passed from `handle_open_url`.
+        if let Some(s) = unsafe { nsurl_to_rust(ns_url) } {
+            RECORDED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(s);
+        }
+        1
+    }
+
+    struct PluginResetGuard;
+    impl Drop for PluginResetGuard {
+        fn drop(&mut self) {
+            let mut cfg = phencord_common::PhencordConfig::default();
+            cfg.fake_nitro.enabled = false;
+            crate::plugins::apply_config(&cfg);
+            crate::plugins::reset_for_tests();
+        }
+    }
+
+    let _lock = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let _reset = PluginResetGuard;
+    let mut cfg = phencord_common::PhencordConfig::default();
+    cfg.fake_nitro.enabled = false;
+    cfg.plugins.insert("openInApp".to_owned(), true);
+    cfg.plugins.insert("replaceGoogleSearch".to_owned(), true);
+    cfg.plugin_settings.insert(
+        "replaceGoogleSearch".to_owned(),
+        BTreeMap::from([(
+            "replacementEngine".to_owned(),
+            serde_json::json!("DuckDuckGo"),
+        )]),
+    );
+    crate::plugins::init_at_boot(&cfg);
+    crate::plugins::apply_config(&cfg);
+
+    // SAFETY: Pool lives in this stack frame and drops in LIFO order on this thread.
+    let _pool = unsafe { AutoreleasePool::new() };
+    // SAFETY: Real `NSURL` objects created inside `_pool`; `record_orig` never launches apps.
+    unsafe {
+        // Custom scheme with null workspace -> `workspace_has_handler` returns false ->
+        // must fall back directly to original HTTPS URL without calling `record_orig` on `spotify:`.
+        RECORDED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let spotify_web = rust_to_nsurl("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT");
+        assert!(!spotify_web.is_null());
+        let res = handle_open_url(ptr::null_mut(), sel(c"openURL:"), spotify_web, record_orig);
+        assert_eq!(res, 1);
+        assert_eq!(
+            *RECORDED.lock().unwrap_or_else(PoisonError::into_inner),
+            vec!["https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"]
+        );
+
+        // HTTP(S) rewrite (Google -> DuckDuckGo) bypasses workspace probe and opens rewritten URL.
+        RECORDED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let google_web = rust_to_nsurl("https://google.com/search?q=phencord");
+        assert!(!google_web.is_null());
+        let res = handle_open_url(ptr::null_mut(), sel(c"openURL:"), google_web, record_orig);
+        assert_eq!(res, 1);
+        assert_eq!(
+            *RECORDED.lock().unwrap_or_else(PoisonError::into_inner),
+            vec!["https://duckduckgo.com/?q=phencord"]
+        );
+    }
 }
 
 #[test]

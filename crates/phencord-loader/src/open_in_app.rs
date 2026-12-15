@@ -63,8 +63,13 @@ mod macos {
     pub(super) struct AutoreleasePool(*mut c_void);
 
     impl AutoreleasePool {
+        /// Pushes a thread-local Objective-C autorelease pool that drains on drop.
+        ///
+        /// # Safety
+        /// Nested pools on the same thread must be dropped in strict LIFO order and on the
+        /// thread that created them; dropping out of order triggers `SIGABRT` in `libobjc`.
         #[inline]
-        pub(super) fn new() -> Self {
+        pub(super) unsafe fn new() -> Self {
             // SAFETY: Paired with `objc_autoreleasePoolPop` in `Drop` on the same thread.
             Self(unsafe { objc_autoreleasePoolPush() })
         }
@@ -89,7 +94,7 @@ mod macos {
         })
     }
 
-    unsafe fn nsurl_to_rust(ns_url: *mut c_void) -> Option<String> {
+    pub(super) unsafe fn nsurl_to_rust(ns_url: *mut c_void) -> Option<String> {
         if ns_url.is_null() {
             return None;
         }
@@ -189,7 +194,8 @@ mod macos {
         ns_url: *mut c_void,
         orig: OpenUrlFn,
     ) -> u8 {
-        let _pool = AutoreleasePool::new();
+        // SAFETY: `_pool` stays in this stack frame and drops in LIFO order on this thread.
+        let _pool = unsafe { AutoreleasePool::new() };
         let rewritten = std::panic::catch_unwind(|| {
             // SAFETY: `ns_url` is the `NSURL*` argument passed to `-[NSWorkspace openURL:]`.
             let raw = unsafe { nsurl_to_rust(ns_url) }?;
