@@ -343,39 +343,36 @@ fn discord_actions_pilots_gate_by_os_arch_and_scan() {
             assert_eq!(reason, "the Discord actions runtime");
         }
 
-        // macOS arm64 -> Os-unavailable while ACTIONS_ENABLED_ON_MACOS is false, Native once true.
+        // macOS arm64 -> Native when ACTIONS_ENABLED_ON_MACOS is true, Scan-unavailable on missing scan.
+        const { assert!(crate::actions::ACTIONS_ENABLED_ON_MACOS) };
         let mac_arm64 = support_entry(spec, TargetPlatform::MACOS_ARM64, Some(&full));
-        if crate::actions::ACTIONS_ENABLED_ON_MACOS {
-            assert_eq!(mac_arm64.support, PluginSupport::Native);
-        } else {
-            assert!(
-                matches!(
-                    mac_arm64.support,
-                    PluginSupport::UnavailableOnPlatform { kind: UnavailabilityKind::Os, .. }
-                ),
-                "{id} on MACOS_ARM64 must be Os-unavailable while macOS actions are off"
-            );
-            assert_eq!(mac_arm64.support.card_badge(), Some("Not available on macOS"));
-            assert_eq!(
-                mac_arm64.support.unavailable_reason(),
-                Some("the macOS Discord actions runtime")
-            );
-        }
+        assert_eq!(mac_arm64.support, PluginSupport::Native, "{id} on MACOS_ARM64");
+        assert!(mac_arm64.partial.is_none());
 
-        // macOS x64 -> Os-unavailable while off; Arch-unavailable ("Not available on Intel Mac") once on.
+        let mut mac_missing = full;
+        mac_missing.actions_view_raw = false;
+        mac_missing.actions_keep_current_channel = false;
+        let mac_scan_fail = support_entry(spec, TargetPlatform::MACOS_ARM64, Some(&mac_missing));
+        assert!(
+            matches!(
+                mac_scan_fail.support,
+                PluginSupport::UnavailableOnPlatform { kind: UnavailabilityKind::Scan, .. }
+            ),
+            "{id} on MACOS_ARM64 with missing action sigs must be Scan-unavailable, got {:?}",
+            mac_scan_fail.support
+        );
+        assert_eq!(mac_scan_fail.support.card_badge(), Some("Not available on macOS"));
+
+        // macOS x64 -> Arch-unavailable ("Not available on Intel Mac").
         let mac_x64 = support_entry(spec, TargetPlatform::MACOS_X64, Some(&full));
-        if crate::actions::ACTIONS_ENABLED_ON_MACOS {
-            assert!(matches!(
+        assert!(
+            matches!(
                 mac_x64.support,
                 PluginSupport::UnavailableOnPlatform { kind: UnavailabilityKind::Arch, .. }
-            ));
-            assert_eq!(mac_x64.support.card_badge(), Some("Not available on Intel Mac"));
-        } else {
-            assert!(matches!(
-                mac_x64.support,
-                PluginSupport::UnavailableOnPlatform { kind: UnavailabilityKind::Os, .. }
-            ));
-            assert_eq!(mac_x64.support.card_badge(), Some("Not available on macOS"));
-        }
+            ),
+            "{id} on MACOS_X64 must be Arch-unavailable, got {:?}",
+            mac_x64.support
+        );
+        assert_eq!(mac_x64.support.card_badge(), Some("Not available on Intel Mac"));
     }
 }

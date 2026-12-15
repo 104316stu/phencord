@@ -1,4 +1,4 @@
-//! Resolved live action addresses, code-derived layout validators, macOS default-off switch,
+//! Resolved live action addresses, code-derived layout validators, macOS arm64 enable switch,
 //! and once-per-field/once-per-action warning deduplication.
 
 #![forbid(unsafe_code)]
@@ -11,9 +11,8 @@ use phencord_sigscan::ActionSigs;
 /// Expected `App::windows` slot stride in bytes (`{ *mut Window (+0), version: u32 (+8) }`).
 const EXPECTED_WINDOW_SLOT_SIZE: usize = 16;
 
-/// Master switch keeping every action disabled by default on macOS until live macOS verification
-/// lands. Flipping this constant enables the macOS runtime once verified on a live Mac client.
-pub(crate) const ACTIONS_ENABLED_ON_MACOS: bool = false;
+/// Master switch enabling the verified macOS arm64 actions runtime (Intel Mac remains gated off).
+pub(crate) const ACTIONS_ENABLED_ON_MACOS: bool = true;
 
 pub(super) const WARN_UNSUPPORTED: u64 = 1 << 0;
 pub(super) const WARN_UNINIT: u64 = 1 << 1;
@@ -281,11 +280,11 @@ pub(super) fn warn_once(bit: u64, msg: &str) {
     }
 }
 
-/// Returns whether the actions runtime is enabled on this OS (off on Linux; off by default on
-/// macOS until live Mac verification flips [`ACTIONS_ENABLED_ON_MACOS`]).
+/// Returns whether the actions runtime is enabled on this OS + architecture (`Windows x64`, and
+/// `macOS arm64` when [`ACTIONS_ENABLED_ON_MACOS`] is true; off on Linux, Intel Mac, Windows arm64).
 pub(super) fn platform_actions_enabled() -> bool {
-    let os_enabled =
-        cfg!(target_os = "windows") || (cfg!(target_os = "macos") && ACTIONS_ENABLED_ON_MACOS);
+    let os_enabled = cfg!(all(target_os = "windows", target_arch = "x86_64"))
+        || (cfg!(all(target_os = "macos", target_arch = "aarch64")) && ACTIONS_ENABLED_ON_MACOS);
     #[cfg(test)]
     {
         if let Some(forced) = super::tests::forced_platform_supported() {
@@ -323,24 +322,30 @@ pub(super) fn addrs_if_ready() -> Option<ResolvedActions> {
 
 /// Stores validated live addresses resolved by `app::init`.
 pub(super) fn store_from_sigs(base_live: usize, sigs: &ActionSigs) {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if !ACTIONS_ENABLED_ON_MACOS {
         *ADDRS.write().unwrap_or_else(PoisonError::into_inner) = None;
         log::info!(
-            "actions: disabled by default on macOS until live Mac verification lands ({}/25 core, {}/{} total scanned)",
+            "actions: disabled on macOS arm64 ({}/25 core, {}/{} total scanned)",
             sigs.core_resolved_count(),
             sigs.resolved_count(),
             ActionSigs::TOTAL_FIELDS,
         );
         return;
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+    )))]
     {
         let _ = (base_live, sigs);
         *ADDRS.write().unwrap_or_else(PoisonError::into_inner) = None;
-        log::info!("actions: disabled on Linux (no UI-thread dispatch)");
+        log::info!("actions: disabled on this platform/architecture");
     }
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+    ))]
     {
         let resolved = ResolvedActions::from_sigs(base_live, sigs);
         let missing: Vec<&'static str> = sigs
