@@ -1,111 +1,43 @@
-use std::ffi::{c_char, c_void, CStr, CString};
+//! Native macOS floating bottom-right update toast with screen fallback and click-to-dismiss.
+
+use std::ffi::{c_void, CString};
+use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-type Id = *mut c_void;
-type Sel = *mut c_void;
+use super::layout::{
+    resolve_toast_placement, ToastLifecycle, ToastPlacement, ToastRect, TOAST_HEIGHT, TOAST_WIDTH,
+};
+use super::macos_objc::{
+    click_view_class, cls, dispatch_async_f, fallback_screen_visible_frame, msg_send,
+    msg_send_rect, ns_str, sel, AutoreleasePool, CGPoint, CGRect, CGSize, Id, Sel,
+    _dispatch_main_q,
+};
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct CGPoint {
-    x: f64,
-    y: f64,
-}
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct CGSize {
-    width: f64,
-    height: f64,
-}
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct CGRect {
-    origin: CGPoint,
-    size: CGSize,
-}
+/// `NSFloatingWindowLevel` (`3`): floats standalone fallback toast cleanly above normal windows.
+const NS_FLOATING_WINDOW_LEVEL: isize = 3;
+/// `NSWindowStyleMaskBorderless` (`0`): child toast anchored to an active Discord window.
+const NS_WINDOW_STYLE_BORDERLESS: usize = 0;
+/// `NSWindowStyleMaskNonactivatingPanel` (`1 << 7`): standalone `NSPanel` receives clicks without
+/// activating or unhiding Discord.
+const NS_WINDOW_STYLE_NONACTIVATING_PANEL: usize = 1 << 7;
+/// `CanJoinAllSpaces (1 << 0) | IgnoresCycle (1 << 6) | FullScreenAuxiliary (1 << 8)`.
+const STANDALONE_COLLECTION_BEHAVIOR: usize = (1 << 0) | (1 << 6) | (1 << 8);
 
-extern "C" {
-    fn objc_getClass(name: *const c_char) -> Id;
-    fn sel_registerName(name: *const c_char) -> Sel;
-    fn objc_msgSend();
-    #[cfg(target_arch = "x86_64")]
-    fn objc_msgSend_stret();
-    fn objc_autoreleasePoolPush() -> *mut c_void;
-    fn objc_autoreleasePoolPop(pool: *mut c_void);
-    static _dispatch_main_q: c_void;
-    fn dispatch_async_f(
-        queue: *const c_void,
-        context: *mut c_void,
-        work: extern "C" fn(*mut c_void),
-    );
-}
-
-#[inline]
-unsafe fn sel(name: &CStr) -> Sel {
-    // SAFETY: `name` is a NUL-terminated C string; `sel_registerName` is thread-safe.
-    unsafe { sel_registerName(name.as_ptr()) }
-}
-#[inline]
-unsafe fn cls(name: &CStr) -> Id {
-    // SAFETY: `name` is a NUL-terminated C string; returns null if class is absent.
-    unsafe { objc_getClass(name.as_ptr()) }
-}
-
-#[inline]
-unsafe fn msg_send_rect(obj: Id, selector: Sel) -> CGRect {
-    #[cfg(target_arch = "aarch64")]
-    {
-        // SAFETY: Caller ensures `obj` responds to `selector` returning `CGRect`.
-        let f: unsafe extern "C" fn(Id, Sel) -> CGRect =
-            std::mem::transmute(objc_msgSend as *const ());
-        f(obj, selector)
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let mut out = CGRect::default();
-        // SAFETY: Caller ensures `obj` responds to `selector` returning 32-byte `CGRect` (`stret`).
-        let f: unsafe extern "C" fn(*mut CGRect, Id, Sel) =
-            std::mem::transmute(objc_msgSend_stret as *const ());
-        f(&mut out, obj, selector);
-        out
-    }
-}
-
-macro_rules! msg_send {
-    ($obj:expr, $sel:expr => $ret:ty) => {{
-        let f: unsafe extern "C" fn(Id, Sel) -> $ret =
-            std::mem::transmute(objc_msgSend as *const ());
-        f($obj, $sel)
-    }};
-    ($obj:expr, $sel:expr; $(($arg:expr, $ty:ty)),+ => $ret:ty) => {{
-        let f: unsafe extern "C" fn(Id, Sel, $($ty),+) -> $ret =
-            std::mem::transmute(objc_msgSend as *const ());
-        f($obj, $sel, $($arg),+)
-    }};
-}
-
-struct AutoreleasePool(*mut c_void);
-
-impl AutoreleasePool {
-    #[inline]
-    unsafe fn new() -> Self {
-        // SAFETY: Paired with `objc_autoreleasePoolPop` in `Drop` on the same thread.
-        Self(unsafe { objc_autoreleasePoolPush() })
-    }
-}
-
-impl Drop for AutoreleasePool {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` was returned by `objc_autoreleasePoolPush` on this thread.
-        unsafe { objc_autoreleasePoolPop(self.0) };
+fn toast_window_spec(placement: ToastPlacement) -> (&'static std::ffi::CStr, usize, bool) {
+    match placement {
+        ToastPlacement::ChildOfHost { .. } => (c"NSWindow", NS_WINDOW_STYLE_BORDERLESS, false),
+        ToastPlacement::StandaloneOnScreen { .. } => {
+            (c"NSPanel", NS_WINDOW_STYLE_NONACTIVATING_PANEL, true)
+        }
     }
 }
 
 static ACTIVE_TOAST: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_HOST: AtomicUsize = AtomicUsize::new(0);
-static TOAST_GEN: AtomicU64 = AtomicU64::new(0);
+static TOAST_LIFECYCLE: Mutex<ToastLifecycle> = Mutex::new(ToastLifecycle::new());
 
 struct DismissTimerState {
     mu: Mutex<Option<(Instant, u64)>>,
@@ -172,6 +104,13 @@ fn schedule_coalesced_dismiss(gen: u64) {
     timer.cv.notify_one();
 }
 
+fn cancel_dismiss_timer() {
+    if let Some(timer) = DISMISS_TIMER.get() {
+        let mut guard = timer.mu.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = None;
+    }
+}
+
 struct ToastPayload {
     title: CString,
     body: CString,
@@ -202,6 +141,10 @@ unsafe fn is_window_in_app(app: Id, target: Id) -> bool {
 
 /// Detaches, closes, and releases any active toast and releases our retained host reference.
 unsafe fn dismiss_active_toast(app: Id) {
+    TOAST_LIFECYCLE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear_active_window();
     let win = ACTIVE_TOAST.swap(0, Ordering::AcqRel) as Id;
     let host = ACTIVE_HOST.swap(0, Ordering::AcqRel) as Id;
     if !win.is_null() {
@@ -224,7 +167,11 @@ unsafe fn dismiss_active_toast(app: Id) {
 
 extern "C" fn dismiss_if_matching(raw_gen: *mut c_void) {
     let target_gen = raw_gen as usize as u64;
-    if TOAST_GEN.load(Ordering::Acquire) != target_gen {
+    let should_teardown = TOAST_LIFECYCLE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .should_teardown_for_gen(target_gen);
+    if !should_teardown {
         return;
     }
     // SAFETY: Runs on `_dispatch_main_q` inside an autorelease pool.
@@ -235,93 +182,71 @@ extern "C" fn dismiss_if_matching(raw_gen: *mut c_void) {
     }
 }
 
-unsafe fn ns_str(s: &CStr) -> Id {
-    // SAFETY: `s` is NUL-terminated UTF-8 and caller holds an active autorelease pool.
-    unsafe {
-        let cls_str = cls(c"NSString");
-        msg_send!(cls_str, sel(c"stringWithUTF8String:"); (s.as_ptr(), *const c_char) => Id)
-    }
+/// `-[PhencordToastClickView mouseDown:]`: hides immediately and schedules safe teardown after
+/// AppKit finishes unwinding `sendEvent:` on the toast window.
+extern "C" fn toast_click_mouse_down(this: Id, _cmd: Sel, _event: Id) {
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Invoked by AppKit on the main thread during `sendEvent:` with a live `NSView`.
+        unsafe {
+            let _pool = AutoreleasePool::new();
+            if this.is_null() {
+                return;
+            }
+            let win: Id = msg_send!(this, sel(c"window") => Id);
+            if win.is_null() {
+                return;
+            }
+            let target_gen = TOAST_LIFECYCLE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .request_click_dismiss(win as usize);
+            let Some(gen) = target_gen else {
+                return;
+            };
+            msg_send!(win, sel(c"setIgnoresMouseEvents:"); (1i8, i8) => ());
+            msg_send!(win, sel(c"orderOut:"); (ptr::null_mut(), Id) => ());
+            cancel_dismiss_timer();
+            dispatch_async_f(
+                &_dispatch_main_q as *const c_void,
+                gen as usize as *mut c_void,
+                dismiss_if_matching,
+            );
+        }
+    }));
 }
 
-extern "C" fn show_on_main(raw: *mut c_void) {
-    // SAFETY: `raw` was produced by `Box::into_raw(Box<ToastPayload>)` in `show_update_toast`.
-    let payload = unsafe { Box::from_raw(raw as *mut ToastPayload) };
-    // Coalesce burst notifications: skip superseded payloads before creating any NSWindow.
-    if TOAST_GEN.load(Ordering::Acquire) != payload.gen {
-        return;
-    }
-    // SAFETY: Executed on `_dispatch_main_q` inside an autorelease pool; all AppKit objects are
-    // null-checked and `toast_win`/`retained_host` +1 refs are balanced in `dismiss_active_toast`.
+/// Finds a visible, non-miniaturized titled Discord host window (excluding our own toast).
+unsafe fn find_visible_host_window(app: Id) -> Option<(Id, ToastRect)> {
+    let current_toast = ACTIVE_TOAST.load(Ordering::Acquire) as Id;
+    // SAFETY: Caller runs on main queue inside an autorelease pool with valid `NSApplication`.
     unsafe {
-        let _pool = AutoreleasePool::new();
-        let app: Id = msg_send!(cls(c"NSApplication"), sel(c"sharedApplication") => Id);
-        if app.is_null() {
-            return;
-        }
         let windows: Id = msg_send!(app, sel(c"windows") => Id);
         if windows.is_null() {
-            return;
+            return None;
         }
         let count: usize = msg_send!(windows, sel(c"count") => usize);
-        let mut host_win: Id = ptr::null_mut();
         for i in 0..count {
             let w: Id = msg_send!(windows, sel(c"objectAtIndex:"); (i, usize) => Id);
-            if w.is_null() {
+            if w.is_null() || w == current_toast {
                 continue;
             }
             let visible: i8 = msg_send!(w, sel(c"isVisible") => i8);
+            let miniaturized: i8 = msg_send!(w, sel(c"isMiniaturized") => i8);
             let style: usize = msg_send!(w, sel(c"styleMask") => usize);
-            if visible != 0 && (style & 1) != 0 {
-                host_win = w;
-                break;
+            if visible != 0 && miniaturized == 0 && (style & 1) != 0 {
+                let rect: ToastRect = msg_send_rect(w, sel(c"frame")).into();
+                if rect.is_valid() {
+                    return Some((w, rect));
+                }
             }
         }
-        if host_win.is_null() {
-            return;
-        }
+    }
+    None
+}
 
-        let host_frame = msg_send_rect(host_win, sel(c"frame"));
-        let toast_w = 370.0_f64;
-        let toast_h = 84.0_f64;
-        let margin = 18.0_f64;
-        let frame = CGRect {
-            origin: CGPoint {
-                x: host_frame.origin.x + host_frame.size.width - toast_w - margin,
-                y: host_frame.origin.y + margin,
-            },
-            size: CGSize {
-                width: toast_w,
-                height: toast_h,
-            },
-        };
-
-        // Borderless non-activating child NSWindow anchored to bottom-right of Discord.
-        let win_alloc: Id = msg_send!(cls(c"NSWindow"), sel(c"alloc") => Id);
-        let toast_win: Id = msg_send!(
-            win_alloc,
-            sel(c"initWithContentRect:styleMask:backing:defer:");
-            (frame, CGRect),
-            (0usize, usize),
-            (2usize, usize),
-            (0i8, i8)
-            => Id
-        );
-        if toast_win.is_null() {
-            return;
-        }
-        // Keep explicit +1 ownership across `close` so `dismiss_active_toast` can safely release.
-        msg_send!(toast_win, sel(c"setReleasedWhenClosed:"); (0i8, i8) => ());
-        msg_send!(toast_win, sel(c"setOpaque:"); (0i8, i8) => ());
-        let clear: Id = msg_send!(cls(c"NSColor"), sel(c"clearColor") => Id);
-        msg_send!(toast_win, sel(c"setBackgroundColor:"); (clear, Id) => ());
-        msg_send!(toast_win, sel(c"setHasShadow:"); (1i8, i8) => ());
-
-        let content: Id = msg_send!(toast_win, sel(c"contentView") => Id);
-        if content.is_null() {
-            msg_send!(toast_win, sel(c"close") => ());
-            msg_send!(toast_win, sel(c"release") => ());
-            return;
-        }
+unsafe fn populate_toast_views(content: Id, payload: &ToastPayload) {
+    // SAFETY: Caller runs on main queue inside an autorelease pool with valid `NSView`.
+    unsafe {
         msg_send!(content, sel(c"setWantsLayer:"); (1i8, i8) => ());
         let layer: Id = msg_send!(content, sel(c"layer") => Id);
         if !layer.is_null() {
@@ -345,7 +270,6 @@ extern "C" fn show_on_main(raw: *mut c_void) {
             msg_send!(layer, sel(c"setBorderWidth:"); (1.2f64, f64) => ());
         }
 
-        // Title and message labels.
         let title_lbl: Id = msg_send!(
             cls(c"NSTextField"),
             sel(c"labelWithString:");
@@ -360,7 +284,7 @@ extern "C" fn show_on_main(raw: *mut c_void) {
         msg_send!(
             title_lbl,
             sel(c"setFrame:");
-            (CGRect { origin: CGPoint { x: 14.0, y: 50.0 }, size: CGSize { width: toast_w - 28.0, height: 22.0 } }, CGRect)
+            (CGRect { origin: CGPoint { x: 14.0, y: 50.0 }, size: CGSize { width: TOAST_WIDTH - 28.0, height: 22.0 } }, CGRect)
             => ()
         );
         msg_send!(content, sel(c"addSubview:"); (title_lbl, Id) => ());
@@ -384,30 +308,162 @@ extern "C" fn show_on_main(raw: *mut c_void) {
         msg_send!(
             body_lbl,
             sel(c"setFrame:");
-            (CGRect { origin: CGPoint { x: 14.0, y: 10.0 }, size: CGSize { width: toast_w - 28.0, height: 38.0 } }, CGRect)
+            (CGRect { origin: CGPoint { x: 14.0, y: 10.0 }, size: CGSize { width: TOAST_WIDTH - 28.0, height: 38.0 } }, CGRect)
             => ()
         );
         msg_send!(content, sel(c"addSubview:"); (body_lbl, Id) => ());
 
-        // Dismiss any existing toast before showing the new one.
+        // Transparent top-most click-catcher view covering the full toast so clicking anywhere
+        // dismisses the toast on first click instead of eating clicks.
+        let click_cls = click_view_class(toast_click_mouse_down);
+        if !click_cls.is_null() {
+            let alloc: Id = msg_send!(click_cls, sel(c"alloc") => Id);
+            if !alloc.is_null() {
+                let bounds = CGRect {
+                    origin: CGPoint { x: 0.0, y: 0.0 },
+                    size: CGSize {
+                        width: TOAST_WIDTH,
+                        height: TOAST_HEIGHT,
+                    },
+                };
+                let click_view: Id =
+                    msg_send!(alloc, sel(c"initWithFrame:"); (bounds, CGRect) => Id);
+                if !click_view.is_null() {
+                    msg_send!(content, sel(c"addSubview:"); (click_view, Id) => ());
+                    msg_send!(click_view, sel(c"release") => ());
+                }
+            }
+        }
+    }
+}
+
+extern "C" fn show_on_main(raw: *mut c_void) {
+    // SAFETY: `raw` was produced by `Box::into_raw(Box<ToastPayload>)` in `show_update_toast`.
+    let payload = unsafe { Box::from_raw(raw as *mut ToastPayload) };
+    let still_current = TOAST_LIFECYCLE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .should_present(payload.gen);
+    if !still_current {
+        return;
+    }
+    // SAFETY: Executed on `_dispatch_main_q` inside an autorelease pool; all AppKit objects are
+    // null-checked and `toast_win`/`retained_host` +1 refs are balanced in `dismiss_active_toast`.
+    unsafe {
+        let _pool = AutoreleasePool::new();
+        let app: Id = msg_send!(cls(c"NSApplication"), sel(c"sharedApplication") => Id);
+        if app.is_null() {
+            return;
+        }
+        let app_hidden: bool = msg_send!(app, sel(c"isHidden") => i8) != 0;
+        let host = if app_hidden {
+            None
+        } else {
+            find_visible_host_window(app)
+        };
+        let screen_frame = if host.is_none() {
+            fallback_screen_visible_frame()
+        } else {
+            None
+        };
+        let Some(placement) =
+            resolve_toast_placement(app_hidden, host.map(|(_, r)| r), screen_frame)
+        else {
+            // Current generation superseded any previously shown toast; dismiss it so it cannot orphan.
+            dismiss_active_toast(app);
+            return;
+        };
+
+        let frame: CGRect = placement.frame().into();
+        let (win_cls_name, style_mask, is_panel) = toast_window_spec(placement);
+        let win_cls = cls(win_cls_name);
+        if win_cls.is_null() {
+            dismiss_active_toast(app);
+            return;
+        }
+        let win_alloc: Id = msg_send!(win_cls, sel(c"alloc") => Id);
+        if win_alloc.is_null() {
+            dismiss_active_toast(app);
+            return;
+        }
+        let toast_win: Id = msg_send!(
+            win_alloc,
+            sel(c"initWithContentRect:styleMask:backing:defer:");
+            (frame, CGRect),
+            (style_mask, usize),
+            (2usize, usize),
+            (0i8, i8)
+            => Id
+        );
+        if toast_win.is_null() {
+            dismiss_active_toast(app);
+            return;
+        }
+        if is_panel {
+            msg_send!(toast_win, sel(c"setBecomesKeyOnlyIfNeeded:"); (1i8, i8) => ());
+        }
+        msg_send!(toast_win, sel(c"setReleasedWhenClosed:"); (0i8, i8) => ());
+        msg_send!(toast_win, sel(c"setOpaque:"); (0i8, i8) => ());
+        let clear: Id = msg_send!(cls(c"NSColor"), sel(c"clearColor") => Id);
+        msg_send!(toast_win, sel(c"setBackgroundColor:"); (clear, Id) => ());
+        msg_send!(toast_win, sel(c"setHasShadow:"); (1i8, i8) => ());
+
+        let content: Id = msg_send!(toast_win, sel(c"contentView") => Id);
+        if content.is_null() {
+            msg_send!(toast_win, sel(c"close") => ());
+            msg_send!(toast_win, sel(c"release") => ());
+            dismiss_active_toast(app);
+            return;
+        }
+        populate_toast_views(content, &payload);
+
         dismiss_active_toast(app);
 
-        // Retain host window so `ACTIVE_HOST` can never become a dangling pointer.
-        let retained_host: Id = msg_send!(host_win, sel(c"retain") => Id);
+        // Claim active ownership before ordering on screen; if a newer `show_update_toast` call
+        // superseded this generation mid-construction, tear down immediately without showing.
+        let marked = TOAST_LIFECYCLE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .mark_shown(payload.gen, toast_win as usize);
+        if !marked {
+            msg_send!(toast_win, sel(c"close") => ());
+            msg_send!(toast_win, sel(c"release") => ());
+            return;
+        }
 
-        // Attach above Discord's window (NSWindowAbove = 1).
-        msg_send!(
-            host_win,
-            sel(c"addChildWindow:ordered:");
-            (toast_win, Id),
-            (1isize, isize)
-            => ()
-        );
-        msg_send!(toast_win, sel(c"orderFront:"); (ptr::null_mut(), Id) => ());
         ACTIVE_TOAST.store(toast_win as usize, Ordering::Release);
-        ACTIVE_HOST.store(retained_host as usize, Ordering::Release);
+        match placement {
+            ToastPlacement::ChildOfHost { .. } => {
+                if let Some((host_win, _)) = host {
+                    let retained_host: Id = msg_send!(host_win, sel(c"retain") => Id);
+                    msg_send!(
+                        host_win,
+                        sel(c"addChildWindow:ordered:");
+                        (toast_win, Id),
+                        (1isize, isize)
+                        => ()
+                    );
+                    msg_send!(toast_win, sel(c"orderFront:"); (ptr::null_mut(), Id) => ());
+                    ACTIVE_HOST.store(retained_host as usize, Ordering::Release);
+                }
+            }
+            ToastPlacement::StandaloneOnScreen { .. } => {
+                // Non-activating borderless floating `NSPanel` visible even while Discord is hidden
+                // (`Cmd+H`) or minimized to the Dock, without activating Discord on click.
+                msg_send!(toast_win, sel(c"setCanHide:"); (0i8, i8) => ());
+                msg_send!(toast_win, sel(c"setHidesOnDeactivate:"); (0i8, i8) => ());
+                msg_send!(toast_win, sel(c"setLevel:"); (NS_FLOATING_WINDOW_LEVEL, isize) => ());
+                msg_send!(
+                    toast_win,
+                    sel(c"setCollectionBehavior:");
+                    (STANDALONE_COLLECTION_BEHAVIOR, usize)
+                    => ()
+                );
+                msg_send!(toast_win, sel(c"orderFrontRegardless") => ());
+                ACTIVE_HOST.store(0, Ordering::Release);
+            }
+        }
 
-        // Auto-dismiss after 7 seconds via a single coalescing timer thread.
         schedule_coalesced_dismiss(payload.gen);
     }
 }
@@ -419,7 +475,10 @@ pub fn show_update_toast(title: &str, body: &str) {
     let Ok(c_body) = CString::new(body) else {
         return;
     };
-    let gen = TOAST_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    let gen = TOAST_LIFECYCLE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .begin_show();
     let boxed = Box::new(ToastPayload {
         title: c_title,
         body: c_body,
@@ -434,3 +493,7 @@ pub fn show_update_toast(title: &str, body: &str) {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "macos_tests.rs"]
+mod tests;
