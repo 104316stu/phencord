@@ -32,6 +32,27 @@ fn create_valid_platform_payload(dst: &Path) -> Vec<u8> {
     bytes
 }
 
+fn create_marker_relaunch_script(root: &Path, name: &str, marker: &Path) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = root.join(format!("{name}.sh"));
+        fs::write(
+            &script,
+            format!("#!/bin/sh\necho relaunched > \"{}\"\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+    #[cfg(windows)]
+    {
+        let script = root.join(format!("{name}.cmd"));
+        fs::write(&script, format!("@echo relaunched > \"{}\"\r\n", marker.display())).unwrap();
+        script
+    }
+}
+
 #[test]
 fn apply_update_help_exits_zero() {
     let out = Command::new(phencord_bin())
@@ -56,24 +77,7 @@ fn apply_update_waits_for_pid_swaps_binary_cleans_backup_and_relaunches() {
     let new_bytes = create_valid_platform_payload(&src);
 
     let marker = root.join("relaunched.marker");
-    #[cfg(unix)]
-    let relaunch_script = {
-        use std::os::unix::fs::PermissionsExt;
-        let script = root.join("relaunch-marker.sh");
-        fs::write(
-            &script,
-            format!("#!/bin/sh\necho relaunched > \"{}\"\n", marker.display()),
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        script
-    };
-    #[cfg(windows)]
-    let relaunch_script = {
-        let script = root.join("relaunch-marker.cmd");
-        fs::write(&script, format!("@echo relaunched > \"{}\"\r\n", marker.display())).unwrap();
-        script
-    };
+    let relaunch_script = create_marker_relaunch_script(&root, "relaunch-marker", &marker);
 
     // Spawn a real short-lived child process so apply-update actually waits for it to exit.
     #[cfg(unix)]
@@ -164,12 +168,14 @@ fn apply_update_rejects_invalid_magic_and_preserves_original_file() {
     let root = temp_dir("rollback");
     let src = root.join("bad.dylib");
     let dst = root.join("live.dylib");
-    let relaunch = root.join("dummy");
+    let marker = root.join("must-not-run.marker");
+    // Real executable relaunch target so failures ONLY come from apply-update validation/rollback,
+    // never from an EACCES relaunch false positive.
+    let relaunch = create_marker_relaunch_script(&root, "relaunch-rejected", &marker);
     fs::write(&src, b"#!/bin/sh\necho not-a-binary\n").unwrap();
     fs::write(&dst, b"KEEP-ME-INTACT").unwrap();
-    fs::write(&relaunch, b"x").unwrap();
 
-    let status = Command::new(phencord_bin())
+    let out = Command::new(phencord_bin())
         .args([
             "apply-update",
             "--pid",
@@ -181,14 +187,15 @@ fn apply_update_rejects_invalid_magic_and_preserves_original_file() {
             "--relaunch",
             &relaunch.to_string_lossy(),
         ])
-        .status()
+        .output()
         .unwrap();
-    assert!(!status.success(), "invalid binary magic must fail");
+    assert!(!out.status.success(), "invalid binary magic must fail");
     assert_eq!(
         fs::read(&dst).unwrap(),
         b"KEEP-ME-INTACT",
         "original destination must remain untouched"
     );
+    assert!(!marker.exists(), "relaunch must not execute after failed magic check");
 
     // On macOS, a truncated Mach-O 64 header passes magic check but fails codesign and MUST roll back to original.
     #[cfg(target_os = "macos")]
@@ -200,7 +207,7 @@ fn apply_update_rejects_invalid_magic_and_preserves_original_file() {
         bad_macho[16..20].copy_from_slice(&999u32.to_le_bytes()); // ncmds
         bad_macho[20..24].copy_from_slice(&99_999u32.to_le_bytes()); // sizeofcmds
         fs::write(&src, &bad_macho).unwrap();
-        let status = Command::new(phencord_bin())
+        let out = Command::new(phencord_bin())
             .args([
                 "apply-update",
                 "--pid",
@@ -212,23 +219,50 @@ fn apply_update_rejects_invalid_magic_and_preserves_original_file() {
                 "--relaunch",
                 &relaunch.to_string_lossy(),
             ])
-            .status()
+            .output()
             .unwrap();
-        assert!(!status.success(), "corrupted Mach-O failing codesign must fail");
+        assert!(!out.status.success(), "corrupted Mach-O failing codesign must fail");
         assert_eq!(
             fs::read(&dst).unwrap(),
             b"KEEP-ME-INTACT",
             "failed codesign must cleanly roll back original destination"
         );
+        assert!(!marker.exists(), "relaunch must not execute after failed codesign");
+
+        // Fresh destination (had_existing == false): failed codesign must remove partial unsigned file.
+        let fresh_dst = root.join("fresh-unsigned.dylib");
+        let fresh_out = Command::new(phencord_bin())
+            .args([
+                "apply-update",
+                "--pid",
+                "0",
+                "--src",
+                &src.to_string_lossy(),
+                "--dst",
+                &fresh_dst.to_string_lossy(),
+                "--relaunch",
+                &relaunch.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        assert!(!fresh_out.status.success());
+        assert!(
+            !fresh_dst.exists(),
+            "failed codesign on fresh dst must not leave unsigned partial file behind"
+        );
     }
 
     #[cfg(unix)]
     {
-        let sym_dst = root.join("symlink.dylib");
+        let sym_dst = root.join("symlink-dst.dylib");
+        let sym_src = root.join("symlink-src.dylib");
         let valid_src = root.join("valid.dylib");
         create_valid_platform_payload(&valid_src);
         std::os::unix::fs::symlink(&dst, &sym_dst).unwrap();
-        let status = Command::new(phencord_bin())
+        std::os::unix::fs::symlink(&valid_src, &sym_src).unwrap();
+
+        // 1) Symlink destination must be rejected by symlink check (never overwritten or relaunched).
+        let dst_out = Command::new(phencord_bin())
             .args([
                 "apply-update",
                 "--pid",
@@ -240,9 +274,55 @@ fn apply_update_rejects_invalid_magic_and_preserves_original_file() {
                 "--relaunch",
                 &relaunch.to_string_lossy(),
             ])
-            .status()
+            .output()
             .unwrap();
-        assert!(!status.success(), "symlink destination must be rejected");
+        let dst_stderr = String::from_utf8_lossy(&dst_out.stderr).to_ascii_lowercase();
+        assert!(!dst_out.status.success(), "symlink destination must be rejected");
+        assert!(
+            dst_stderr.contains("symlink"),
+            "expected symlink refusal in stderr, got: {dst_stderr}"
+        );
+        assert!(
+            fs::symlink_metadata(&sym_dst)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "symlink destination must not be replaced"
+        );
+        assert_eq!(
+            fs::read(&dst).unwrap(),
+            b"KEEP-ME-INTACT",
+            "symlink target file must not be modified"
+        );
+        assert!(!marker.exists(), "relaunch must not execute when --dst is a symlink");
+
+        // 2) Symlink source must be rejected by symlink check (never swapped or relaunched).
+        let src_out = Command::new(phencord_bin())
+            .args([
+                "apply-update",
+                "--pid",
+                "0",
+                "--src",
+                &sym_src.to_string_lossy(),
+                "--dst",
+                &dst.to_string_lossy(),
+                "--relaunch",
+                &relaunch.to_string_lossy(),
+            ])
+            .output()
+            .unwrap();
+        let src_stderr = String::from_utf8_lossy(&src_out.stderr).to_ascii_lowercase();
+        assert!(!src_out.status.success(), "symlink source must be rejected");
+        assert!(
+            src_stderr.contains("symlink"),
+            "expected symlink refusal in stderr, got: {src_stderr}"
+        );
+        assert_eq!(
+            fs::read(&dst).unwrap(),
+            b"KEEP-ME-INTACT",
+            "destination must stay untouched when --src is a symlink"
+        );
+        assert!(!marker.exists(), "relaunch must not execute when --src is a symlink");
     }
 
     let _ = fs::remove_dir_all(&root);

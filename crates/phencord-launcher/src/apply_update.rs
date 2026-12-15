@@ -161,6 +161,7 @@ fn wait_for_pid_exit(pid: u32, timeout: Duration) {
     use std::ffi::c_void;
 
     const SYNCHRONIZE: u32 = 0x0010_0000;
+    // SAFETY: Standard Windows SDK `kernel32.dll` symbol declarations matching Win32 ABI.
     #[link(name = "kernel32")]
     extern "system" {
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
@@ -250,8 +251,8 @@ fn swap_binary_file(src: &Path, dst: &Path, bytes: &[u8]) -> Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         if let Err(err) = fs::set_permissions(dst, fs::Permissions::from_mode(0o755)) {
+            let _ = fs::remove_file(dst);
             if had_existing {
-                let _ = fs::remove_file(dst);
                 let _ = rename_with_retry(&sibling_bak, dst);
             }
             return Err(err).with_context(|| format!("failed to chmod 0755 {}", dst.display()));
@@ -270,8 +271,8 @@ fn swap_binary_file(src: &Path, dst: &Path, bytes: &[u8]) -> Result<()> {
             .status()
             .context("failed to execute /usr/bin/codesign")?;
         if !status.success() {
+            let _ = fs::remove_file(dst);
             if had_existing {
-                let _ = fs::remove_file(dst);
                 let _ = rename_with_retry(&sibling_bak, dst);
             }
             bail!(
