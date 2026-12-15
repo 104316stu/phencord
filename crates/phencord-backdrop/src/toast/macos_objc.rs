@@ -1,13 +1,25 @@
-//! Low-level Objective-C / AppKit FFI helpers for the macOS update toast.
+//! Low-level Objective-C / AppKit FFI bindings, autorelease pool, colors, fonts, and text drawing.
 
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
-use std::sync::OnceLock;
 
 use super::layout::ToastRect;
+use super::style::Color;
 
 pub(super) type Id = *mut c_void;
 pub(super) type Sel = *mut c_void;
+
+pub(super) const NS_FONT_WEIGHT_REGULAR: f64 = 0.0;
+pub(super) const NS_FONT_WEIGHT_MEDIUM: f64 = 0.23;
+pub(super) const NS_FONT_WEIGHT_SEMIBOLD: f64 = 0.3;
+pub(super) const NS_FONT_WEIGHT_BOLD: f64 = 0.4;
+
+pub(super) const NS_TEXT_ALIGN_LEFT: usize = 0;
+pub(super) const NS_TEXT_ALIGN_CENTER: usize = 1;
+pub(super) const NS_TEXT_ALIGN_RIGHT: usize = 2;
+
+pub(super) const NS_LINE_BREAK_WORD_WRAP: usize = 0;
+pub(super) const NS_LINE_BREAK_TRUNCATE_TAIL: usize = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -30,15 +42,18 @@ pub(super) struct CGRect {
     pub(super) size: CGSize,
 }
 
+impl CGRect {
+    pub(super) const fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
+        Self {
+            origin: CGPoint { x, y },
+            size: CGSize { width, height },
+        }
+    }
+}
+
 impl From<ToastRect> for CGRect {
     fn from(r: ToastRect) -> Self {
-        Self {
-            origin: CGPoint { x: r.x, y: r.y },
-            size: CGSize {
-                width: r.width,
-                height: r.height,
-            },
-        }
+        Self::new(r.x, r.y, r.width, r.height)
     }
 }
 
@@ -79,6 +94,9 @@ extern "C" {
         context: *mut c_void,
         work: extern "C" fn(*mut c_void),
     );
+    pub(super) static NSFontAttributeName: Id;
+    pub(super) static NSForegroundColorAttributeName: Id;
+    pub(super) static NSParagraphStyleAttributeName: Id;
 }
 
 #[inline]
@@ -146,91 +164,93 @@ impl Drop for AutoreleasePool {
     }
 }
 
-pub(super) unsafe fn ns_str(s: &CStr) -> Id {
-    // SAFETY: `s` is NUL-terminated UTF-8 and caller holds an active autorelease pool.
+pub(super) unsafe fn ns_str_from_str(s: &str) -> Id {
+    let clean: String = s.chars().map(|c| if c == '\0' { ' ' } else { c }).collect();
+    let Ok(cs) = CString::new(clean) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: `cs` is NUL-terminated UTF-8 inside an active autorelease pool.
     unsafe {
         let cls_str = cls(c"NSString");
-        msg_send!(cls_str, sel(c"stringWithUTF8String:"); (s.as_ptr(), *const c_char) => Id)
+        msg_send!(cls_str, sel(c"stringWithUTF8String:"); (cs.as_ptr(), *const c_char) => Id)
     }
 }
 
-/// Queries the visible frame of `NSScreen.mainScreen`, falling back to `NSScreen.screens.firstObject`.
-///
-/// # Safety
-/// Must be called on the main queue inside an active `AutoreleasePool`.
-pub(super) unsafe fn fallback_screen_visible_frame() -> Option<ToastRect> {
-    // SAFETY: `NSScreen` class methods are invoked on the main queue inside an autorelease pool.
+pub(super) unsafe fn ns_color(c: Color) -> Id {
+    // SAFETY: `NSColor` class factory invoked inside an active autorelease pool.
     unsafe {
-        let screen_cls = cls(c"NSScreen");
-        if screen_cls.is_null() {
-            return None;
-        }
-        let mut screen: Id = msg_send!(screen_cls, sel(c"mainScreen") => Id);
-        if screen.is_null() {
-            let screens: Id = msg_send!(screen_cls, sel(c"screens") => Id);
-            if !screens.is_null() {
-                screen = msg_send!(screens, sel(c"firstObject") => Id);
-            }
-        }
-        if screen.is_null() {
-            return None;
-        }
-        let rect: ToastRect = msg_send_rect(screen, sel(c"visibleFrame")).into();
-        rect.is_valid().then_some(rect)
+        msg_send!(
+            cls(c"NSColor"),
+            sel(c"colorWithSRGBRed:green:blue:alpha:");
+            (c.rf(), f64), (c.gf(), f64), (c.bf(), f64), (c.a, f64)
+            => Id
+        )
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-const ACCEPTS_FIRST_MOUSE_TYPES: &CStr = c"B@:@";
-#[cfg(not(target_arch = "aarch64"))]
-const ACCEPTS_FIRST_MOUSE_TYPES: &CStr = c"c@:@";
-
-extern "C" fn accepts_first_mouse(_this: Id, _cmd: Sel, _event: Id) -> i8 {
-    1
+pub(super) unsafe fn ns_font(size: f64, weight: f64) -> Id {
+    // SAFETY: `NSFont` class factory invoked inside an active autorelease pool.
+    unsafe {
+        msg_send!(
+            cls(c"NSFont"),
+            sel(c"systemFontOfSize:weight:");
+            (size, f64), (weight, f64)
+            => Id
+        )
+    }
 }
 
-static CLICK_VIEW_CLASS: OnceLock<usize> = OnceLock::new();
-
-/// Registers (once) a transparent `NSView` subclass that accepts first-click events even while
-/// Discord is inactive/hidden and invokes `mouse_down_imp` to dismiss the toast cleanly.
-///
-/// # Safety
-/// Must be called on the main queue.
-pub(super) unsafe fn click_view_class(mouse_down_imp: extern "C" fn(Id, Sel, Id)) -> Id {
-    let raw = *CLICK_VIEW_CLASS.get_or_init(|| {
-        // SAFETY: Registers `PhencordToastClickView : NSView` once with valid ObjC method types.
-        unsafe {
-            let existing = cls(c"PhencordToastClickView");
-            if !existing.is_null() {
-                return existing as usize;
-            }
-            let super_cls = cls(c"NSView");
-            if super_cls.is_null() {
-                return 0;
-            }
-            let pair = objc_allocateClassPair(super_cls, c"PhencordToastClickView".as_ptr(), 0);
-            if pair.is_null() {
-                return 0;
-            }
-            let _ = class_addMethod(
-                pair,
-                sel(c"acceptsFirstMouse:"),
-                accepts_first_mouse as *const c_void,
-                ACCEPTS_FIRST_MOUSE_TYPES.as_ptr(),
-            );
-            let _ = class_addMethod(
-                pair,
-                sel(c"mouseDown:"),
-                mouse_down_imp as *const c_void,
-                c"v@:@".as_ptr(),
-            );
-            objc_registerClassPair(pair);
-            pair as usize
+pub(super) unsafe fn text_attrs(
+    size: f64,
+    weight: f64,
+    color: Color,
+    align: usize,
+    line_break: usize,
+) -> Id {
+    // SAFETY: Allocates autoreleased `NSMutableDictionary` + `NSMutableParagraphStyle` on main thread.
+    unsafe {
+        let dict: Id = msg_send!(cls(c"NSMutableDictionary"), sel(c"dictionaryWithCapacity:"); (3usize, usize) => Id);
+        let font = ns_font(size, weight);
+        let col = ns_color(color);
+        let para_alloc: Id = msg_send!(cls(c"NSMutableParagraphStyle"), sel(c"alloc") => Id);
+        let para: Id = msg_send!(para_alloc, sel(c"init") => Id);
+        if !para.is_null() {
+            msg_send!(para, sel(c"setAlignment:"); (align, usize) => ());
+            msg_send!(para, sel(c"setLineBreakMode:"); (line_break, usize) => ());
+            msg_send!(para, sel(c"setLineSpacing:"); (2.0f64, f64) => ());
+            msg_send!(dict, sel(c"setObject:forKey:"); (para, Id), (NSParagraphStyleAttributeName, Id) => ());
+            msg_send!(para, sel(c"release") => ());
         }
-    });
-    if raw == 0 {
-        ptr::null_mut()
-    } else {
-        raw as Id
+        if !font.is_null() {
+            msg_send!(dict, sel(c"setObject:forKey:"); (font, Id), (NSFontAttributeName, Id) => ());
+        }
+        if !col.is_null() {
+            msg_send!(dict, sel(c"setObject:forKey:"); (col, Id), (NSForegroundColorAttributeName, Id) => ());
+        }
+        dict
+    }
+}
+
+pub(super) unsafe fn measure_text_size(text: &str, attrs: Id) -> CGSize {
+    // SAFETY: `sizeWithAttributes:` returns 2-f64 `CGSize` in registers on both arm64 and x86_64.
+    unsafe {
+        let ns = ns_str_from_str(text);
+        if ns.is_null() || attrs.is_null() {
+            return CGSize::default();
+        }
+        msg_send!(ns, sel(c"sizeWithAttributes:"); (attrs, Id) => CGSize)
+    }
+}
+
+pub(super) unsafe fn draw_text_in_rect(text: &str, rect: CGRect, attrs: Id) {
+    if text.is_empty() {
+        return;
+    }
+    // SAFETY: Caller runs inside an active AppKit drawing context and autorelease pool.
+    unsafe {
+        let ns = ns_str_from_str(text);
+        if !ns.is_null() && !attrs.is_null() {
+            msg_send!(ns, sel(c"drawInRect:withAttributes:"); (rect, CGRect), (attrs, Id) => ());
+        }
     }
 }
