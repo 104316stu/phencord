@@ -1,4 +1,4 @@
-//! System clipboard writes through Discord's own GPUI clipboard pipeline (`e.1`).
+//! System clipboard writes through Discord's own GPUI clipboard pipeline.
 
 use super::abi::{self, OutBuf};
 use super::{app, jobs};

@@ -1,7 +1,7 @@
 //! Low-level Rust/C ABI call trampolines and canary-guarded `sret` out-buffers for Discord FFI.
 //!
 //! Every `unsafe` block in this module isolates a single raw ABI transition or register-level call
-//! verified against both Windows x64 and macOS arm64 Discord Phoenix disassemblies (`facts/actions.md`).
+//! matching the Windows x64 and macOS arm64 Discord Phoenix calling conventions.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

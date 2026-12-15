@@ -1,5 +1,5 @@
-//! Tests for lost-wakeup recovery, busy-borrow back-off, per-frame watchdog, and (in later
-//! commits) real GPUI update-wrapper / ABI / heap layouts.
+//! Tests for lost-wakeup recovery, busy-borrow back-off, per-frame watchdog, queue ownership,
+//! rate-limited queue-full reporting, and confirm trampoline cleanup.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
@@ -265,7 +265,7 @@ fn probe_unsupported_platform_and_macos_default_off_return_false() {
     let _lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _env = EnvGuard::full();
 
-    // Forced unsupported platform (simulating Linux or disabled macOS; kills K7).
+    // Forced unsupported platform (simulating Linux or disabled macOS).
     set_forced_platform(Some(false));
     assert!(!jobs::enqueue(Box::new(|| panic!("must never run"))));
     assert!(!super::toast("x", ToastKind::Plain));
@@ -277,7 +277,7 @@ fn probe_unsupported_platform_and_macos_default_off_return_false() {
     assert_eq!(jobs::pending_len(), 0);
 
     // On macOS, default off-switch (`ACTIONS_ENABLED_ON_MACOS == false`) disables actions when no
-    // test hook overrides platform support (Finding 30).
+    // test hook overrides platform support.
     #[cfg(target_os = "macos")]
     {
         const { assert!(!addrs::ACTIONS_ENABLED_ON_MACOS) };
@@ -292,14 +292,14 @@ fn probe_queue_cap_rate_limits_and_reports_queue_full() {
     let _lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _env = EnvGuard::full();
 
-    // Fill queue to exact MAX_QUEUE_LEN (kills K8).
+    // Fill queue to exact MAX_QUEUE_LEN.
     for _ in 0..jobs::MAX_QUEUE_LEN {
         assert!(jobs::enqueue(Box::new(|| {})));
     }
     assert_eq!(jobs::pending_len(), jobs::MAX_QUEUE_LEN);
 
     // Overflow by 250 calls: navigate reports QueueFull (distinct from Refused), callbacks return
-    // false, and queue-full warnings are rate-limited (Finding 23).
+    // false, and queue-full warnings are rate-limited.
     for _ in 0..248 {
         assert!(!super::toast("overflow", ToastKind::Plain));
     }
@@ -350,7 +350,7 @@ fn probe_plugin_disable_drops_queued_jobs_confirm_slots_and_views() {
     assert_eq!(notice::pending_confirm_slots(), 0);
 
     // Even if a job was already queued when its owner became inactive without drop_plugin_jobs,
-    // `on_ui_thread` skips it cleanly (Finding 22).
+    // `on_ui_thread` skips it cleanly when its owner is inactive.
     let late_ran = Arc::new(AtomicBool::new(false));
     let l1 = late_ran.clone();
     jobs::with_plugin_scope("viewRaw", || {
@@ -376,7 +376,7 @@ fn probe_in_loop_borrow_flag_stops_batch_mid_tick() {
     let (c1, c2, c3) = (count.clone(), count.clone(), count.clone());
     assert!(jobs::enqueue(Box::new(move || {
         c1.fetch_add(1, Ordering::SeqCst);
-        // Simulate Discord acquiring an App borrow mid-batch (kills K16).
+        // Simulate Discord acquiring an App borrow mid-batch.
         set_borrow_flag(Some(-1));
     })));
     assert!(jobs::enqueue(Box::new(move || {
@@ -419,7 +419,7 @@ fn probe_confirm_trampoline_polarity_and_drop_cleanup() {
     assert_eq!(slots.len(), 3);
     assert_eq!(notice::pending_confirm_slots(), 3);
 
-    // Real trampoline calls: OK sends 1 then 0 -> true; Cancel sends 0 -> false (kills K12).
+    // Real trampoline calls: OK sends 1 then 0 -> true; Cancel sends 0 -> false.
     // SAFETY: stack-allocated slot ids matching `ConfirmVtable` contract.
     unsafe {
         let s0 = slots[0];
@@ -429,7 +429,7 @@ fn probe_confirm_trampoline_polarity_and_drop_cleanup() {
         let s1 = slots[1];
         notice::confirm_call_trampoline(&raw const s1, 0, std::ptr::null_mut::<c_void>());
 
-        // Dropping unclicked dialog cleans up its slot (kills K13).
+        // Dropping an unclicked dialog cleans up its slot.
         let mut s2 = slots[2];
         notice::confirm_drop_in_place(&raw mut s2);
     }

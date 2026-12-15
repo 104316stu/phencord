@@ -34,7 +34,7 @@ fn parse_nonzero_snowflake(seg: &str) -> Option<u64> {
     seg.parse::<u64>().ok().filter(|&id| id != 0)
 }
 
-/// Validates and normalizes a deep-link path against the strict route allow-list (Finding 27):
+/// Validates and normalizes a deep-link path against the strict route allow-list:
 /// ONLY `/channels/@me/<known DM>` and `/channels/<known guild>/<known channel>` (with optional
 /// `discord://-` or `https://[ptb.|canary.]discord.com` prefix, no query/fragment/extra segments).
 /// Every other route (`/events/...`, `/guilds/...`, `/invite/...`, `/settings/...`, etc.) is

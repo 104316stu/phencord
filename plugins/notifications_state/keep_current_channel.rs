@@ -51,10 +51,10 @@ const PENDING_GUILD_WINDOW_MS: u64 = 5_000;
 #[derive(Default)]
 struct KeepChannelRuntime {
     /// True only after `READY` populated `channel_to_guild`; prevents saving unknown-guild channels
-    /// when enabled mid-session (Finding 20).
+    /// when enabled mid-session.
     channel_map_ready: bool,
     seen_guilds: HashSet<u64>,
-    /// Guilds listed with `unavailable: true` in `READY`, awaiting `GUILD_CREATE` (Finding 26).
+    /// Guilds listed with `unavailable: true` in `READY`, awaiting `GUILD_CREATE`.
     unavailable_guilds: HashSet<u64>,
     /// `Some(guild_id)` for guild channels/threads, `None` for DM / group DM channels.
     channel_to_guild: HashMap<u64, Option<u64>>,
@@ -69,7 +69,7 @@ struct KeepChannelRuntime {
 
 static KEEP_CURRENT_CHANNEL_ENABLED: AtomicBool = AtomicBool::new(false);
 static LAST_HEADER_POLL_MS: AtomicU64 = AtomicU64::new(0);
-/// Account user id for which startup/switch restore already ran in this process (Finding 24).
+/// Account user id for which startup/switch restore already ran in this process.
 /// `0` = not yet restored; `u64::MAX` = restored once without a numeric user id.
 static LAST_RESTORED_USER_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -121,7 +121,7 @@ pub(super) fn is_known_route(guild: Option<u64>, channel_id: u64) -> bool {
 }
 
 /// Records an observed visible channel id strictly after `READY` has mapped channels to guilds/DMs,
-/// never saving a channel whose guild is unknown (Findings 19 & 20) and skipping pre-restore frames.
+/// never saving a channel whose guild is unknown and skipping pre-restore frames.
 pub(super) fn record_observed_channel(channel_id: u64) {
     if channel_id == 0 || !KEEP_CURRENT_CHANNEL_ENABLED.load(Ordering::Acquire) {
         return;
@@ -148,7 +148,7 @@ pub(super) fn record_observed_channel(channel_id: u64) {
         rt.channel_to_guild.get(&channel_id).copied()
     };
 
-    // Never save a channel whose guild/DM ownership is not mapped by Gateway (Finding 20).
+    // Never save a channel whose guild/DM ownership is not mapped by Gateway.
     let Some(opt_guild) = mapped else {
         return;
     };
@@ -233,7 +233,7 @@ fn attempt_restore(loc: &SavedChannelLocation, acct: Option<&str>, now_ms: u64) 
     }
 
     // Never build an `@me` path for a channel READY did not map as a DM, and never navigate to
-    // deleted channels or gone guilds (Findings 19 & 20).
+    // deleted channels or gone guilds.
     let path = match saved_guild {
         Some(gid) => format!("/channels/{gid}/{ch_id}"),
         None => format!("/channels/@me/{ch_id}"),
@@ -283,7 +283,7 @@ impl NativePlugin for KeepCurrentChannelPlugin {
         {
             let mut rt = RUNTIME.write().unwrap_or_else(PoisonError::into_inner);
             // Mid-session enable starts with `channel_map_ready = false` until the next `READY`
-            // so guild channels are never saved with `guild_id = null` (Finding 20).
+            // so guild channels are never saved with `guild_id = null`.
             rt.channel_map_ready = false;
             rt.awaiting_ready_since_ms =
                 (has_saved && crate::plugins::api::current_user_id().is_none()).then(unix_ms_now);
@@ -350,7 +350,7 @@ impl NativePlugin for KeepCurrentChannelPlugin {
                         }
                     }
                 }
-                // Restore once per process and again only when the READY user id changes (Finding 24).
+                // Restore once per process and again only when the READY user id changes.
                 let should_restore = match ready_uid {
                     Some(uid) => LAST_RESTORED_USER_ID.swap(uid, Ordering::AcqRel) != uid,
                     None => LAST_RESTORED_USER_ID.swap(u64::MAX, Ordering::AcqRel) == 0,

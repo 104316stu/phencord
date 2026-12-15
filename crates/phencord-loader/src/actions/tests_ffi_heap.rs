@@ -342,7 +342,7 @@ fn probe_discord_heap_layouts_and_23_24_shared_string_boundary() {
         assert_eq!(std::slice::from_raw_parts((ap24 + 16) as *const u8, 24), s24.as_bytes());
         app::discord_dealloc(&a, ap24 as *mut u8, sz24, al24);
 
-        // 25 bytes -> rounded up to 48 bytes (NOT 41; kills M4_arc_no_round).
+        // 25 bytes -> rounded up to 48 bytes (8-byte alignment, not 41).
         let s25 = "1234567890123456789012345";
         let ss25 = app::discord_shared_string(&a, s25).unwrap();
         let raw25: [usize; 3] = std::mem::transmute(ss25);
@@ -350,14 +350,14 @@ fn probe_discord_heap_layouts_and_23_24_shared_string_boundary() {
         assert_eq!((ap25, sz25, al25), (raw25[1], 48, 8));
         app::discord_dealloc(&a, ap25 as *mut u8, sz25, al25);
 
-        // DiscordString alloc/dealloc balance (kills K5/M8).
+        // DiscordString alloc/dealloc balance via Discord's own allocator.
         let ds = app::discord_string_from_str(&a, "hello discord").unwrap();
         let (dp, dsz, dal) = *ALLOCS.lock().unwrap().last().unwrap();
         assert_eq!((dp, dsz, dal), (ds.ptr as usize, 13, 1));
         app::discord_dealloc(&a, ds.ptr, ds.cap, 1);
         assert_eq!(DEALLOCS.lock().unwrap().last().copied(), Some((dp, 13, 1)));
 
-        // RcBox<u64> for confirm: 24 bytes, align 8, strong=1, weak=1, value=77 (kills M5/M6/K6).
+        // RcBox<u64> for confirm: 24 bytes, align 8, strong=1, weak=1, value=77.
         let rc = app::discord_rc_box_u64(&a, 77).unwrap();
         let w = rc as *const u64;
         assert_eq!((*w, *w.add(1), *w.add(2)), (1, 1, 77));
@@ -366,7 +366,7 @@ fn probe_discord_heap_layouts_and_23_24_shared_string_boundary() {
         app::discord_dealloc(&a, rc, rsz, ral);
     }
 
-    // End-to-end real `toast` through `with_app_update`: allocates long text via `fake_alloc` (kills K6b).
+    // End-to-end real `toast` through `with_app_update`: allocates long text via `fake_alloc`.
     let _env = EnvGuard::full();
     reset_hooks_to_real();
     set_forced_platform(Some(true));

@@ -1,4 +1,4 @@
-//! Wave-2 P1 tests for the `viewRaw` pilot plugin on top of `plugins::api::actions`.
+//! Integration tests for the `viewRaw` plugin on top of `plugins::api::actions`.
 
 use std::sync::PoisonError;
 
@@ -32,7 +32,7 @@ fn view_raw_shows_hover_button_only_for_cached_messages_and_inserts_before_more(
     let cached_id = 140_000_000_000_000_101u64;
     let uncached_id = 140_000_000_000_000_102u64;
 
-    // Uncached message must NOT show the hover button (Finding 28).
+    // Uncached message must NOT show the hover button.
     assert!(!has_cached_raw_message(uncached_id));
     assert_eq!(hover_button(uncached_id, true), None);
     let mut inserted_uncached = false;
@@ -41,7 +41,7 @@ fn view_raw_shows_hover_button_only_for_cached_messages_and_inserts_before_more(
     });
     assert!(!inserted_uncached, "must not insert hover button for uncached message");
 
-    // Once cached, button appears and inserts right before the last (More) button (kills K14).
+    // Once cached, button appears and inserts right before the last (More) button.
     let mut msg = json!({ "id": cached_id.to_string(), "content": "cached msg" });
     assert!(!plugin.on_incoming_message(&mut msg, &ctx));
     assert!(has_cached_raw_message(cached_id));
@@ -85,7 +85,7 @@ fn view_raw_click_uses_live_settings_and_shows_vencord_copied_toast() {
 
     let plugin = ViewRawPlugin;
     // Capture while `stripSensitiveData=false` and `sortKeys=false` to prove click uses LIVE
-    // settings instead of capture-time settings (kills K18).
+    // settings instead of capture-time settings.
     let mut capture_cfg = PhencordConfig::default();
     capture_cfg.set_plugin_setting("viewRaw", "sortKeys", json!(false));
     capture_cfg.set_plugin_setting("viewRaw", "stripSensitiveData", json!(false));
@@ -139,7 +139,7 @@ fn view_raw_click_uses_live_settings_and_shows_vencord_copied_toast() {
     assert_eq!(calls[1].0, "toast");
     assert_eq!(calls[1].1, "1:Copied to clipboard!");
 
-    // Click while `showRawMessage=false` must do nothing (kills K15).
+    // Click while `showRawMessage=false` must do nothing.
     let mut off_cfg = PhencordConfig::default();
     off_cfg.set_plugin_setting("viewRaw", "showRawMessage", json!(false));
     let off_ctx = PluginContext::new(plugin.spec(), &off_cfg);
@@ -190,7 +190,7 @@ fn view_raw_cache_enforces_256_cap_and_deduplicates_edits() {
         .unwrap()
         .contains("edited-10"));
 
-    // The 257th distinct id evicts the oldest entry (base), pinning the 256 cap (kills K9).
+    // The 257th distinct id evicts the oldest entry (base), pinning the 256 cap.
     let mut overflow = json!({ "id": (base + 256).to_string(), "content": "m256" });
     assert!(!plugin.on_incoming_message(&mut overflow, &ctx));
     assert!(

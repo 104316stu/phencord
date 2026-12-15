@@ -68,7 +68,7 @@ unsafe fn resolve_window(
 }
 
 /// Selects the active account entry in `PlatformState` using non-panicking `try_global` (1 arg)
-/// and GPUI's `Platform::active_window` focus query (Findings 4 & 8). Fails closed if multiple
+/// and GPUI's `Platform::active_window` focus query. Fails closed if multiple
 /// live account windows exist and none matches the focused window.
 ///
 /// # Safety
@@ -222,7 +222,7 @@ impl Drop for PanesVecGuard {
 }
 
 /// Calls `f` with the visible `ChatPane` confirmed by `in_window`, releasing the panes `Vec` on
-/// exit. Fails closed (logs once, returns `None`) if no pane confirms `in_window` (Finding 8).
+/// exit. Fails closed (logs once, returns `None`) if no pane confirms `in_window`.
 ///
 /// # Safety
 /// Must be called on Discord's UI thread inside an `App` update wrapper with validated `layout`.

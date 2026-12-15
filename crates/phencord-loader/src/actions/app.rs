@@ -91,7 +91,7 @@ pub(super) fn borrow_flag(app: usize) -> i64 {
     unsafe { *((app - BORROW_FLAG_BACK_OFF) as *const i64) }
 }
 
-/// One-shot runtime sanity check of the live `&App` pointer (`facts/actions.md` 0.1, Items 2 & 4):
+/// One-shot runtime sanity check of the live `&App` pointer:
 /// verifies that `App::this` at `[App + app_weak_self_off]` points back to `RcBox<AppCell>`
 /// (`App - 0x80`) and that `pending_updates` is plausible before the first Discord call.
 ///
@@ -130,7 +130,7 @@ unsafe fn verify_app_ptr_once(app: usize, addrs: &ResolvedActions) -> bool {
     true
 }
 
-/// Runs `f(app, addrs)` inside Discord's real GPUI `App` update wrapper (`facts/actions.md` 0.2):
+/// Runs `f(app, addrs)` inside Discord's real GPUI `App` update wrapper:
 /// verifies UI thread, checks `[App - 8] == 0`, runs one-shot `App` weak-self sanity check, calls
 /// `AppCell::borrow_mut`, increments `pending_updates`, invokes `f`, calls `finish_update`, and
 /// drops the borrow guard even if `f` panics.

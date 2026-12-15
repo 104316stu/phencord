@@ -1,4 +1,4 @@
-//! Discord native bottom toast (`d.1`) and OK / Cancel confirm dialog (`d.2`).
+//! Discord native bottom toast and OK / Cancel confirm dialog.
 
 use std::collections::HashMap;
 use std::ffi::c_void;

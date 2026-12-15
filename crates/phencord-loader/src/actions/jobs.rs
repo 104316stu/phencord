@@ -28,7 +28,7 @@ const MAX_JOBS_PER_TICK: usize = 64;
 pub(super) const BUSY_BACKOFF_DELAY: Duration = Duration::from_millis(16);
 /// Frames a non-empty scheduled queue may wait before the `record_app_ptr` watchdog re-posts.
 pub(super) const WATCHDOG_STALL_FRAMES: u32 = 4;
-/// Rate-limit thresholds for queue-full warning summaries (Finding 23).
+/// Rate-limit thresholds for queue-full warning summaries.
 const QUEUE_FULL_LOG_STEP: u64 = 100;
 const QUEUE_FULL_LOG_INTERVAL: Duration = Duration::from_secs(1);
 

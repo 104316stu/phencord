@@ -409,7 +409,7 @@ fn navigate_enforces_strict_route_allow_list_and_refuses_lurker_routes() {
     };
 
     // Every non-allow-listed route, unknown guild/channel, unknown DM, query/fragment, or extra
-    // segment must be refused so Discord never triggers lurker PUT or no-access modals (Finding 27).
+    // segment must be refused so Discord never triggers lurker PUT or no-access modals.
     for bad in [
         "/events/999999999999999999/123456789012345678",
         "discord://-/events/999999999999999999/123456789012345678",

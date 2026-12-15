@@ -109,7 +109,7 @@ pub enum RawInspectKind {
 const MAX_RAW_MESSAGE_CACHE_ENTRIES: usize = 256;
 const MAX_RAW_MESSAGE_COMPACT_BYTES: usize = 64 * 1024;
 
-/// Serializes every test that reads or mutates `RAW_MESSAGE_CACHE` (Finding 31).
+/// Serializes every test that reads or mutates `RAW_MESSAGE_CACHE`.
 #[cfg(test)]
 pub(super) static RAW_CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -282,7 +282,7 @@ fn format_u64_stack(mut n: u64, buf: &mut [u8; 20]) -> &str {
     std::str::from_utf8(&buf[i..]).unwrap_or("")
 }
 
-/// Returns `true` iff `message_id` is currently present in `RAW_MESSAGE_CACHE` (Finding 28).
+/// Returns `true` iff `message_id` is currently present in `RAW_MESSAGE_CACHE`.
 pub(super) fn has_cached_raw_message(message_id: u64) -> bool {
     if message_id == 0 {
         return false;
@@ -298,7 +298,7 @@ pub(super) fn has_cached_raw_message(message_id: u64) -> bool {
 }
 
 /// Hover bar button for copying a message's raw JSON; `None` when `showRawMessage` is off or the
-/// message is not cached (Finding 28).
+/// message is not cached.
 pub(super) fn hover_button(msg: u64, show_raw_message: bool) -> Option<Ui> {
     if !show_raw_message || !has_cached_raw_message(msg) {
         return None;

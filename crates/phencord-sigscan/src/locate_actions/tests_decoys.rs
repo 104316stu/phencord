@@ -1,4 +1,4 @@
-//! Decoy, ambiguity, fallback, and mutation-killing tests for `locate_actions` (V1..V20).
+//! Decoy, ambiguity, fallback, and shape-rejection tests for `locate_actions`.
 
 use super::test_fixture::{
     arm64_add64, arm64_add_pageoff, arm64_adrp, arm64_b, arm64_bl, arm64_ldr32, arm64_ldr64,
@@ -9,7 +9,7 @@ use super::*;
 
 #[test]
 fn toast_rejects_panic_stub_single_vote_and_tie() {
-    // 1. Panic stub right after translate must be rejected even with 3 votes (Finding 10 / V2).
+    // 1. Panic stub right after translate must be rejected even with 3 votes.
     let mut b = SyntheticArm64::new();
     let str_copied = b.add_rodata(b"COPIED_TEXT");
     let translate_va = b.add_fn(&[ARM64_RET], 0x20);
@@ -58,7 +58,7 @@ fn entity_map_ignores_other_file_functions_and_rejects_two_matches() {
         .unwrap();
     assert_eq!(sigs.entity_map_read_rva, Some(img.va_to_rva(f.entity_read_va)));
 
-    // Second function with the exact same entity_map_read shape -> ambiguous -> None (Finding 11 / V16).
+    // Second function with the exact same entity_map_read shape -> ambiguous -> None.
     let loc_dup = f.b.add_location("desktop/vendor/gpui-pre/src/app/entity_map.rs", 555, 14);
     let dup = f.b.add_fn(
         &[arm64_str64(8, 0, 0x48), arm64_ldr64(8, 0, 0x60), arm64_ldr64(9, 0, 0x58), arm64_add64(22, 0, 0xb8), ARM64_RET],
@@ -88,7 +88,7 @@ fn deep_links_ignores_incomplete_decoy_and_rejects_conflicting_complete_tuple() 
         .unwrap();
     assert_eq!(sigs.app_finish_update_rva, Some(img.va_to_rva(f.finish_va)));
 
-    // Conflicting second complete tuple -> whole update wrapper returns None (V3/V5/V6/V7).
+    // Conflicting second complete tuple -> whole update wrapper returns None.
     let guard_drop_2 = f.b.add_fn(&[arm64_ldr64(8, 19, 8), ARM64_RET], 0x34);
     let conflict = f.b.begin_fn();
     push_words(&mut f.b.text, &[
@@ -112,7 +112,7 @@ fn deep_links_ignores_incomplete_decoy_and_rejects_conflicting_complete_tuple() 
 
 #[test]
 fn try_global_accounts_survives_leading_decoy_call_and_rejects_wrong_type_id() {
-    // Extra unrelated call before try_global::<Accounts> must NOT break lookup (Finding 15 / V13).
+    // Extra unrelated call before try_global::<Accounts> must NOT break lookup.
     let mut b = SyntheticArm64::new();
     let str_strict = b.add_rodata(b"DISCORD_DESKTOP_STRICT_SCOPES");
     let tid_acct = b.add_rodata(&[0x42; 16]);
@@ -140,7 +140,7 @@ fn try_global_accounts_survives_leading_decoy_call_and_rejects_wrong_type_id() {
     assert_eq!(sigs.first_account_rva, Some(img.va_to_rva(first_acct_va)));
 
     // With deep_link supplying Accounts TypeId, a second try_global with a DIFFERENT TypeId in
-    // bridge.rs must be filtered out by TypeId (kills S13).
+    // bridge.rs must be filtered out by TypeId.
     let mut f = build_full_arm64_fixture(23);
     let str_strict2 = f.b.add_rodata(b"DISCORD_DESKTOP_STRICT_SCOPES");
     let tid_other = f.b.add_rodata(&[0x55; 16]);
@@ -170,7 +170,7 @@ fn try_global_accounts_survives_leading_decoy_call_and_rejects_wrong_type_id() {
 
 #[test]
 fn platform_state_rejects_panicking_global_and_type_id_mismatch() {
-    // Only panicking App::global (size 0x80 > 0x60) in window_workspaces.rs, no deep_link try_global -> None (Finding 4).
+    // Only panicking App::global (size 0x80 > 0x60) in window_workspaces.rs, no deep_link try_global -> None.
     let mut b = SyntheticArm64::new();
     let loc_ws = b.add_location("desktop/src/window_workspaces.rs", 222, 8);
     let tid_plat = b.add_rodata(&[0x77; 16]);
@@ -195,7 +195,7 @@ fn platform_state_rejects_panicking_global_and_type_id_mismatch() {
 
 #[test]
 fn confirm_fallback_finds_dialog_when_ok_and_cancel_are_not_adjacent() {
-    // Separate "OK" and "CANCEL"/"Cancel" i18n descriptor + "Workspace" (no "OKCANCEL") -> Finding 17!
+    // Separate "OK" and "CANCEL"/"Cancel" i18n descriptor + "Workspace" (no contiguous "OKCANCEL").
     let mut b = SyntheticArm64::new();
     let ok_va = b.add_rodata(b"OK");
     let _gap = b.add_rodata(b"UNRELATED_SEPARATOR_STRING");
@@ -227,7 +227,7 @@ fn confirm_fallback_finds_dialog_when_ok_and_cancel_are_not_adjacent() {
 
 #[test]
 fn clipboard_rejects_wrong_shape_new_string_and_detach() {
-    // Decoy new_string (no alloc call) and decoy detach (only 1 call) next to +0x240 -> None (Finding 15).
+    // Decoy new_string (no alloc call) and decoy detach (only 1 call) next to +0x240 -> None.
     let mut b = SyntheticArm64::new();
     let loc_copy = b.add_location("desktop/src/chat/pane_message_actions.rs", 300, 14);
     let alloc_va = b.add_fn(&[ARM64_RET], 0x20);
@@ -270,7 +270,7 @@ fn ambiguous_deep_link_callers_leave_field_none() {
         .unwrap();
     assert_eq!(sigs.deep_link_rva, None);
 
-    // Tiny/panic caller (< 0x40, BRK) alongside real >= 0x40 caller is filtered out (kills S15).
+    // Tiny/panic caller (< 0x40, BRK) alongside real >= 0x40 caller is filtered out.
     let mut b2 = SyntheticArm64::new();
     let str_nothing2 = b2.add_rodata(b"deep link: nothing in the app");
     let nothing2 = b2.add_fn(&[ARM64_RET], 0x40);
@@ -290,9 +290,9 @@ fn ambiguous_deep_link_callers_leave_field_none() {
 
 #[test]
 fn app_update_rejects_borrow_finish_and_guard_decoys() {
-    // Decoys in deep_links.rs: (1) non-borrow callee before borrow_mut (kills S3),
-    // (2) load-only finish decoy without matching store before finish (kills S5),
-    // (3) second deep_links fn calling non-guard callee after finish (kills S4).
+    // Decoys in deep_links.rs: (1) non-borrow callee before borrow_mut,
+    // (2) load-only finish decoy without matching store before finish,
+    // (3) second deep_links fn calling non-guard callee after finish.
     let mut b = SyntheticArm64::new();
     let loc_dl = b.add_location("desktop/discord-desktop-workspace/src/deep_links.rs", 180, 10);
     let flush_va = b.add_fn(&[ARM64_RET], 0x440);
@@ -342,7 +342,7 @@ fn app_update_rejects_borrow_finish_and_guard_decoys() {
 
 #[test]
 fn open_url_ignores_non_slot_decoy_and_empty_image_returns_err() {
-    // Unrelated callee in external_url.rs alongside +0xe0 open_url thunk is ignored (kills S19).
+    // Unrelated callee in external_url.rs alongside +0xe0 open_url thunk is ignored.
     let mut b = SyntheticArm64::new();
     let loc_ext = b.add_location("desktop/mana-foundation/src/external_url.rs", 99, 12);
     let decoy_callee = b.add_fn(&[ARM64_RET], 0x24);
@@ -358,7 +358,7 @@ fn open_url_ignores_non_slot_decoy_and_empty_image_returns_err() {
     let sigs = ActionAnchors::collect(&img).locate(&img, &b.refs, None, None, None, None).unwrap();
     assert_eq!(sigs.open_url_rva, Some(img.va_to_rva(open_url_va)));
 
-    // Empty Mach-O image with zero anchors must return Err (kills S8).
+    // Empty Mach-O image with zero anchors must return Err.
     let empty = SyntheticArm64::new();
     let empty_img = empty.image();
     assert!(ActionAnchors::collect(&empty_img).locate(&empty_img, &[], None, None, None, None).is_err());

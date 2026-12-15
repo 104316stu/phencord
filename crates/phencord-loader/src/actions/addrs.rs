@@ -11,9 +11,8 @@ use phencord_sigscan::ActionSigs;
 /// Expected `App::windows` slot stride in bytes (`{ *mut Window (+0), version: u32 (+8) }`).
 const EXPECTED_WINDOW_SLOT_SIZE: usize = 16;
 
-/// Master switch keeping every action disabled by default on macOS until live Mac verification
-/// lands (`PLAN.md` section 9, Finding 30). Flipping this constant enables the macOS runtime once
-/// verified on a live Mac client.
+/// Master switch keeping every action disabled by default on macOS until live macOS verification
+/// lands. Flipping this constant enables the macOS runtime once verified on a live Mac client.
 pub(crate) const ACTIONS_ENABLED_ON_MACOS: bool = false;
 
 pub(super) const WARN_UNSUPPORTED: u64 = 1 << 0;
@@ -75,7 +74,7 @@ pub(super) struct ResolvedActions {
     pub open_url: Option<usize>,
     pub alloc: Option<usize>,
     pub dealloc: Option<usize>,
-    // Code-derived layout constants (Items 1 & 2).
+    // Code-derived layout constants validated against the running Discord binary.
     pub entity_map_off: Option<usize>,
     pub app_windows_ptr_off: Option<usize>,
     pub app_windows_len_off: Option<usize>,
@@ -272,10 +271,10 @@ pub(crate) fn has_keep_current_channel_sigs(sigs: &ActionSigs) -> bool {
 static ADDRS: RwLock<Option<ResolvedActions>> = RwLock::new(None);
 /// One-shot runtime sanity verdict for `APP_PTR`: `0` = unchecked, `1` = passed, `2` = failed.
 pub(super) static APP_SANITY: AtomicU8 = AtomicU8::new(0);
-/// Bitmask guarding once-per-field/once-per-action warnings (Finding 35).
+/// Bitmask guarding once-per-field/once-per-action warnings.
 static WARNED_BITS: AtomicU64 = AtomicU64::new(0);
 
-/// Logs `msg` at most once per process for `bit` (Finding 35).
+/// Logs `msg` at most once per process for `bit`.
 pub(super) fn warn_once(bit: u64, msg: &str) {
     if (WARNED_BITS.fetch_or(bit, Ordering::AcqRel) & bit) == 0 {
         log::warn!("{msg}");

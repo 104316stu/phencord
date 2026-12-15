@@ -1,4 +1,4 @@
-//! Wave-2 P1 tests for the `keepCurrentChannel` pilot plugin on top of `plugins::api::actions`.
+//! Integration tests for the `keepCurrentChannel` plugin on top of `plugins::api::actions`.
 
 use std::sync::PoisonError;
 
@@ -103,7 +103,7 @@ fn keep_current_channel_restores_ready_channel_thread_dm_and_drops_deleted_or_go
         vec![("navigate".to_owned(), format!("discord://-/channels/{LAB_GUILD}/{LAB_THREAD}"))]
     );
 
-    // 3. Deleted channel in a seen guild -> refused and saved location dropped (Finding 19).
+    // 3. Deleted channel in a seen guild -> refused and saved location dropped.
     reset_test_guards();
     keep_current_channel_record(
         Some(ACCT_ME),
@@ -135,7 +135,7 @@ fn keep_current_channel_restores_ready_channel_thread_dm_and_drops_deleted_or_go
     assert!(!is_guild_seen(GONE_GUILD));
     assert!(keep_current_channel_restore(Some(ACCT_ME)).is_none());
 
-    // 5. Missing DM absent from READY private_channels -> refused and dropped (Finding 19).
+    // 5. Missing DM absent from READY private_channels -> refused and dropped.
     reset_test_guards();
     keep_current_channel_record(Some(ACCT_ME), None, &DM_GONE.to_string(), 30_000, None);
     plugin.on_gateway_event("READY", &ready, &ctx);
@@ -170,8 +170,8 @@ fn keep_current_channel_mid_session_enable_never_saves_unknown_guild_as_dm() {
     plugin.on_enable(&ctx);
 
     // Mid-session enable before any READY: even if a CHANNEL_CREATE populated an entry in
-    // `channel_to_guild`, `channel_map_ready == false` must prevent saving anything until READY
-    // (Finding 20 / kills R2_kcc_midsession_saves), and polling channel-header must skip.
+    // `channel_to_guild`, `channel_map_ready == false` must prevent saving anything until READY,
+    // and polling channel-header must skip.
     plugin.on_gateway_event(
         "CHANNEL_CREATE",
         &json!({ "id": UNAVAIL_CH.to_string(), "guild_id": UNAVAIL_GUILD.to_string() }),
@@ -231,7 +231,7 @@ fn keep_current_channel_restores_once_per_account_and_skips_reidentify() {
     env.drain();
     assert_eq!(env.take_calls().len(), 1);
 
-    // 2. Two op-9 re-identifies for the same account must NOT navigate again (Finding 24).
+    // 2. Two op-9 re-identifies for the same account must NOT navigate again.
     plugin.on_gateway_event("READY", &sample_ready(ACCT_ME), &ctx);
     plugin.on_gateway_event("READY", &sample_ready(ACCT_ME), &ctx);
     env.drain();
@@ -271,7 +271,7 @@ fn keep_current_channel_defers_unavailable_guild_until_guild_create_and_checks_c
         "private_channels": []
     });
 
-    // 1. Saved channel in an unavailable guild -> NOT seen yet (Finding 26), deferred until
+    // 1. Saved channel in an unavailable guild -> NOT seen yet, deferred until
     //    GUILD_CREATE arrives with that channel.
     plugin.on_disable(&ctx);
     reset_test_guards();
@@ -300,7 +300,7 @@ fn keep_current_channel_defers_unavailable_guild_until_guild_create_and_checks_c
         vec![("navigate".to_owned(), format!("discord://-/channels/{UNAVAIL_GUILD}/{UNAVAIL_CH}"))]
     );
 
-    // 2. GUILD_CREATE arrives WITHOUT the saved channel -> refused and dropped (kills V9b).
+    // 2. GUILD_CREATE arrives WITHOUT the saved channel -> refused and dropped.
     reset_test_guards();
     keep_current_channel_record(
         Some(ACCT_ME),
@@ -351,21 +351,21 @@ fn keep_current_channel_guards_startup_restore_window_and_debounces_header_poll(
     plugin.on_enable(&ctx);
     assert!(
         has_awaiting_ready_guard_for_tests(),
-        "on_enable with saved state before READY must arm awaiting_ready guard (kills K10/K10b)"
+        "on_enable with saved state before READY must arm awaiting_ready guard"
     );
 
     // Pre-READY observation of default channel must NOT clobber LAB_LINKS even if channel map
-    // already knows LAB_GENERAL (kills K10 directly).
+    // already knows LAB_GENERAL.
     seed_channel_map_ready_for_tests(LAB_GENERAL, Some(LAB_GUILD));
     record_observed_channel(LAB_GENERAL);
     assert_eq!(
         keep_current_channel_restore(None).unwrap().channel_id,
         LAB_LINKS.to_string(),
-        "awaiting_ready_since_ms must protect last_location before READY (kills K10)"
+        "awaiting_ready_since_ms must protect last_location before READY"
     );
 
     // READY queues restore to LAB_LINKS and arms restore_guard; an immediate stale observation
-    // of LAB_GENERAL must NOT overwrite LAB_LINKS while restore_guard is active (kills K11).
+    // of LAB_GENERAL must NOT overwrite LAB_LINKS while restore_guard is active.
     plugin.on_gateway_event("READY", &sample_ready(ACCT_ME), &ctx);
     env.drain();
     assert_eq!(env.take_calls().len(), 1);
@@ -373,14 +373,14 @@ fn keep_current_channel_guards_startup_restore_window_and_debounces_header_poll(
     assert_eq!(
         keep_current_channel_restore(None).unwrap().channel_id,
         LAB_LINKS.to_string(),
-        "restore_guard must protect target channel while deep link switches panes (kills K11)"
+        "restore_guard must protect target channel while deep link switches panes"
     );
 
     // Observing the target clears restore_guard, then observing DM_ALICE updates saved location.
     record_observed_channel(LAB_LINKS);
     env.set_visible_channel(Some(DM_ALICE));
     poll_visible_channel_from_header();
-    // Second immediate poll within HEADER_POLL_DEBOUNCE_MS must be debounced (kills K17).
+    // Second immediate poll within HEADER_POLL_DEBOUNCE_MS must be debounced.
     poll_visible_channel_from_header();
     assert_eq!(
         crate::actions::tests::pending_jobs_for_tests(),

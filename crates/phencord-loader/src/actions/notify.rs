@@ -1,4 +1,4 @@
-//! One-view cached GPUI repaint (`App::notify` inside the App update wrapper, R27).
+//! One-view cached GPUI repaint (`App::notify` inside the App update wrapper).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -88,7 +88,7 @@ fn flush_pending_views() {
                 continue;
             }
             // SAFETY: `notify_fn` is `App::notify(app, first_u32, second_u32)` verified by sigscan,
-            // running on the UI thread inside the App update wrapper (facts/wave2-r27-view-repaint.md).
+            // running on the UI thread inside the App update wrapper.
             unsafe {
                 let notify: unsafe extern "C" fn(usize, u32, u32) = std::mem::transmute(notify_fn);
                 notify(app_ptr, lo, hi);

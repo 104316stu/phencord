@@ -1,4 +1,4 @@
-//! Visible chat-pane channel query and composer read / insert / replace / mention (`c`).
+//! Visible chat-pane channel query and composer read / insert / replace / mention.
 
 use super::abi::{self, OutBuf};
 use super::app::{self, DiscordString, ResolvedActions};
