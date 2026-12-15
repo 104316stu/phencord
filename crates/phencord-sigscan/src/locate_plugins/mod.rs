@@ -13,6 +13,10 @@ mod client_actions;
 mod client_actions_tests;
 mod composer_decode;
 mod composer_hooks;
+mod message_gates;
+#[cfg(test)]
+mod tests_message_gates;
+mod upload_slots;
 mod presence;
 #[cfg(test)]
 mod presence_tests;
@@ -35,6 +39,8 @@ pub(crate) use client_actions::ClientActionAnchors;
 pub use client_actions::ClientActionSigs;
 pub(crate) use composer_hooks::ComposerHookAnchors;
 pub use composer_hooks::ComposerHookSigs;
+pub(crate) use message_gates::{locate_message_gates, MessageGateAnchors};
+pub use message_gates::MessageGateSigs;
 pub use presence::PresenceLoopSigs;
 pub(crate) use taskbar_badge::anchor_vas as taskbar_badge_anchor_vas;
 pub(crate) use telemetry::{locate_telemetry, TelemetryAnchors};
@@ -132,6 +138,9 @@ pub struct PluginHookSigs {
     /// Composer, picker, super-reaction, quick-reaction, and hover-bar hooks.
     #[serde(default)]
     pub composer: ComposerHookSigs,
+    /// Jump confirmation gate, forum post serializer, and upload-slot request builders.
+    #[serde(default)]
+    pub message_gates: MessageGateSigs,
 }
 
 /// Collects `core::panic::Location` descriptor slots pointing to source files ending in `suffix`.
@@ -357,5 +366,6 @@ pub(crate) fn locate_plugin_hooks_from_refs(
         client: client_anchors.locate(img, all_refs),
         telemetry: TelemetrySigs::default(),
         composer: ComposerHookSigs::default(),
+        message_gates: MessageGateSigs::default(),
     })
 }
