@@ -220,14 +220,24 @@ fn canonicalize_existing_or_ancestor(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Computes the hex SHA-256 of a file using streaming reads.
-pub fn file_sha256(path: &Path) -> Result<String> {
+/// Computes the raw SHA-256 digest of a byte slice.
+pub fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// Computes the raw SHA-256 digest of a file using streaming reads.
+pub fn file_sha256_bytes(path: &Path) -> Result<[u8; 32]> {
     let mut file =
         fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let mut hasher = Sha256::new();
     std::io::copy(&mut file, &mut hasher)
         .with_context(|| format!("failed to hash {}", path.display()))?;
-    let digest = hasher.finalize();
+    Ok(hasher.finalize().into())
+}
+
+/// Computes the hex SHA-256 of a file using streaming reads.
+pub fn file_sha256(path: &Path) -> Result<String> {
+    let digest = file_sha256_bytes(path)?;
     let mut hex = String::with_capacity(64);
     for b in digest {
         use std::fmt::Write as _;

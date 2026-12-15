@@ -111,13 +111,13 @@ pub fn flush_pending_config_save() {
             .clone();
         if save_needed {
             if let Some(ref cfg) = snapshot {
-                crate::mark_self_config_write();
+                let prev_write = crate::mark_self_config_write(cfg);
                 if let Err(e) = cfg.save(&paths.config_file) {
+                    crate::restore_self_config_write(prev_write);
                     log::error!("settings ui: failed to flush debounced config: {e}");
                     CONFIG_DIRTY.store(true, Ordering::Release);
                     return;
                 }
-                crate::mark_self_config_write();
             }
         }
         let apply_plugins = PLUGIN_SETTINGS_DIRTY.swap(false, Ordering::AcqRel);
@@ -176,12 +176,11 @@ fn mutate_config_lightweight(
     update_cached_config(&cfg);
     if immediate {
         CONFIG_DIRTY.store(false, Ordering::Release);
-        crate::mark_self_config_write();
+        let prev_write = crate::mark_self_config_write(&cfg);
         if let Err(e) = cfg.save(&paths.config_file) {
+            crate::restore_self_config_write(prev_write);
             log::error!("settings ui: failed to save config: {e}");
             set_notice(format!("Failed to save config: {e}"));
-        } else {
-            crate::mark_self_config_write();
         }
     } else {
         CONFIG_DIRTY.store(true, Ordering::Release);
@@ -211,13 +210,13 @@ pub(super) fn mutate_config_and_reload(mutate: impl FnOnce(&mut PhencordConfig))
             PhencordConfig::load_or_default(&paths.config_file).unwrap_or_default()
         };
         mutate(&mut cfg);
-        crate::mark_self_config_write();
+        let prev_write = crate::mark_self_config_write(&cfg);
         if let Err(e) = cfg.save(&paths.config_file) {
+            crate::restore_self_config_write(prev_write);
             log::error!("settings ui: failed to save config: {e}");
             set_notice(format!("Failed to save config: {e}"));
             return;
         }
-        crate::mark_self_config_write();
         update_cached_config(&cfg);
         true
     };

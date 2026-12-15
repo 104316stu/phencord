@@ -295,11 +295,11 @@ pub(super) fn apply_settings_json(paths: &PhencordPaths, raw: &str) -> Result<()
         let local = PhencordConfig::load_or_default(&paths.config_file).unwrap_or_default();
         let sanitized = sanitize_imported_config(paths, &local, imported_cfg);
         CONFIG_DIRTY.store(false, Ordering::Release);
-        crate::mark_self_config_write();
-        sanitized
-            .save(&paths.config_file)
-            .map_err(|e| e.to_string())?;
-        crate::mark_self_config_write();
+        let prev_write = crate::mark_self_config_write(&sanitized);
+        if let Err(e) = sanitized.save(&paths.config_file) {
+            crate::restore_self_config_write(prev_write);
+            return Err(e.to_string());
+        }
         if let Some(qcss) = imported_quickcss {
             let _ = fs::write(paths.root.join("quickcss.css"), qcss);
         }
