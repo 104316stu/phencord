@@ -12,8 +12,11 @@ mod helpers;
 mod input_and_mentions;
 mod social_commands;
 mod stickers_and_reactions;
+mod super_reactions;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_composer;
 
 use crate::plugins::api::NativePlugin;
 
@@ -25,17 +28,27 @@ use self::composer_and_links::{CharacterCounter, GifPaste, NoMaskedUrlPaste};
 use self::emojis::{CopyEmojiMarkdown, ExpressionManager, FavoriteEmojiFirst, NoServerEmojis};
 use self::input_and_mentions::{NoF1, NoMiddleClickPaste, NoReplyMention};
 use self::social_commands::{FriendInvites, Petpet, QuickMention};
-use self::stickers_and_reactions::{
-    GreetStickerPicker, MoreQuickReactions, StickerPaste, SuperReactionTweaks,
-};
+use self::stickers_and_reactions::{GreetStickerPicker, MoreQuickReactions, StickerPaste};
+use self::super_reactions::SuperReactionTweaks;
 
 #[allow(unused_imports)]
-pub use self::composer_and_links::{CharCountDiag, evaluate_char_count, unmask_pasted_urls};
+pub use self::composer_and_links::{
+    CharCountDiag, handle_gif_picker_url, is_gif_paste_active, is_no_masked_url_paste_active,
+};
 #[cfg(test)]
-pub use self::composer_and_links::last_observed_char_count;
+pub use self::composer_and_links::{evaluate_char_count, last_observed_char_count};
 #[allow(unused_imports)]
 pub use self::emojis::{format_emoji_markdown, should_show_autocomplete_emoji};
 pub use self::input_and_mentions::{is_no_f1_active, is_no_middle_click_paste_active};
+#[allow(unused_imports)]
+pub use self::stickers_and_reactions::{
+    format_sticker_marker, handle_sticker_picker_id, is_sticker_paste_active,
+    quick_reaction_count_override,
+};
+#[allow(unused_imports)]
+pub use self::super_reactions::{
+    SuperReactionConfig, effective_burst_playing_count, super_reaction_config,
+};
 
 pub fn plugins() -> Vec<Box<dyn NativePlugin>> {
     vec![

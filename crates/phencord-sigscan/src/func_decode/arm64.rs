@@ -229,6 +229,25 @@ pub(super) fn decode_arm64(start: u64, bytes: &[u8]) -> Vec<Step> {
             continue;
         }
 
+        // STUR 64-bit unscaled signed offset (`stur xt, [xn, #simm9]`): bits[31:21] == 0xf80, bits[11:10] == 00
+        if (word & 0xffe0_0c00) == 0xf800_0000 {
+            let imm9 = sign_extend(((word >> 12) & 0x1ff) as u64, 9);
+            let rn = ((word >> 5) & 0x1f) as u8;
+            let rt = (word & 0x1f) as u8;
+            out.push(Step {
+                va: pc,
+                len: 4,
+                op: StepOp::Store {
+                    reg: Some(rt),
+                    base: rn,
+                    offset: imm9,
+                    size: 8,
+                    imm: if rt == 31 { Some(0) } else { None },
+                },
+            });
+            continue;
+        }
+
         // STP 64-bit signed offset (`stp xt1, xt2, [xn, #imm7*8]`): bits[31:22] == 0b1010100100 (0xa900_0000)
         if (word & 0xffc0_0000) == 0xa900_0000 {
             let imm7 = sign_extend(((word >> 15) & 0x7f) as u64, 7) * 8;

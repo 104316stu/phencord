@@ -267,6 +267,35 @@ impl ResolvedActions {
             && self.platform_state_layout().is_some()
             && self.pane_layout().is_some()
     }
+
+    /// Whether all action addresses and layouts required by `composer_insert` resolved.
+    pub(super) fn has_composer_insert_actions(&self) -> bool {
+        self.has_update_wrapper()
+            && self.platform_state.is_some()
+            && self.window_workspace.is_some()
+            && self.entity_map_read.is_some()
+            && self.dealloc.is_some()
+            && self.windows_slot_layout().is_some()
+            && self.platform_state_layout().is_some()
+            && self.pane_layout().is_some()
+    }
+
+    /// Whether all action addresses and layouts required by `composer_text` resolved.
+    pub(super) fn has_composer_text_actions(&self) -> bool {
+        self.has_composer_insert_actions()
+    }
+
+    /// Whether all action addresses and layouts required by `composer_mention` resolved.
+    pub(super) fn has_composer_mention_actions(&self) -> bool {
+        self.has_update_wrapper()
+            && self.platform_state.is_some()
+            && self.window_workspace.is_some()
+            && self.entity_map_read.is_some()
+            && self.entity_map_off.is_some()
+            && self.windows_slot_layout().is_some()
+            && self.platform_state_layout().is_some()
+            && self.composer_mention.is_some()
+    }
 }
 
 /// Returns `true` when `sigs` contains every action address needed for `actions::toast`.
@@ -282,6 +311,21 @@ pub(crate) fn has_view_raw_sigs(sigs: &ActionSigs) -> bool {
 /// Returns `true` when `sigs` contains every action address/layout needed by `keepCurrentChannel`.
 pub(crate) fn has_keep_current_channel_sigs(sigs: &ActionSigs) -> bool {
     ResolvedActions::from_sigs(0, sigs).has_keep_current_channel_actions()
+}
+
+/// Returns `true` when `sigs` contains every action address/layout needed by `composer_insert`.
+pub(crate) fn has_composer_insert_sigs(sigs: &ActionSigs) -> bool {
+    ResolvedActions::from_sigs(0, sigs).has_composer_insert_actions()
+}
+
+/// Returns `true` when `sigs` contains every action address/layout needed by `composer_text`.
+pub(crate) fn has_composer_text_sigs(sigs: &ActionSigs) -> bool {
+    ResolvedActions::from_sigs(0, sigs).has_composer_text_actions()
+}
+
+/// Returns `true` when `sigs` contains every action address/layout needed by `composer_mention`.
+pub(crate) fn has_composer_mention_sigs(sigs: &ActionSigs) -> bool {
+    ResolvedActions::from_sigs(0, sigs).has_composer_mention_actions()
 }
 
 static ADDRS: RwLock<Option<ResolvedActions>> = RwLock::new(None);

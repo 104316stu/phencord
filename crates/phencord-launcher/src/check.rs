@@ -286,17 +286,7 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
                 p.mosaic_single_row_rva.map(|r| format!("{r:#x}")),
                 p.mosaic_row_grow_rva.map(|r| format!("{r:#x}")),
             );
-            println!(
-                "       client       -> message_alert={:?}, afk=({:?}, {:?}), remote_volume={:?}, select_channel={:?}, voice_tick={:?}, streamer_mode=(set={:?}, get={:?})",
-                p.client.message_alert_rva.map(|r| format!("{r:#x}")),
-                p.client.afk_move_rva.map(|r| format!("{r:#x}")),
-                p.client.afk_disconnect_rva.map(|r| format!("{r:#x}")),
-                p.client.remote_volume_rva.map(|r| format!("{r:#x}")),
-                p.client.select_channel_rva.map(|r| format!("{r:#x}")),
-                p.client.voice_tick_rva.map(|r| format!("{r:#x}")),
-                p.client.streamer_set_rva.map(|r| format!("{r:#x}")),
-                p.client.streamer_get_rva.map(|r| format!("{r:#x}")),
-            );
+            check_actions::print_composer_hooks_report(p);
         }
         Err(e) => println!("[FAIL] plugin_hooks -> {e}"),
     }

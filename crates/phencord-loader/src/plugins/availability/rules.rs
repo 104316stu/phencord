@@ -3,6 +3,10 @@
 
 use std::sync::Arc;
 
+use super::plugin_rules::{
+    actions_platform_supported, actions_platform_unavailable_label, apply_plugin_scan_rules,
+    uses_discord_actions,
+};
 use super::{PartialNotice, ScanAvailability, TargetOs, TargetPlatform, UnavailabilityKind};
 use crate::plugins::api::{HookCaps, PluginSpec};
 
@@ -45,7 +49,7 @@ pub(in crate::plugins) const CAP_SCAN_CHECKS: &[CapCheck] = &[
     (HookCaps::STREAMER_MODE, |s| s.streamer_mode, "the streamer mode hooks"),
 ];
 
-fn push_unique<T: PartialEq>(out: &mut Vec<T>, val: T) {
+pub(super) fn push_unique<T: PartialEq>(out: &mut Vec<T>, val: T) {
     if !out.contains(&val) {
         out.push(val);
     }
@@ -74,33 +78,6 @@ fn partial_notice(title: Arc<str>, notes: Vec<String>) -> Option<PartialNotice> 
         title,
         body: Arc::from(notes.join(" ")),
     })
-}
-
-fn uses_discord_actions(id: &str) -> bool {
-    matches!(
-        id,
-        "viewRaw"
-            | "keepCurrentChannel"
-            | "newGuildSettings"
-            | "betterSessions"
-            | "autoDndWhilePlaying.discordDesktop"
-    )
-}
-
-fn actions_platform_supported(platform: TargetPlatform) -> bool {
-    platform.has_desktop_os_hooks()
-        && platform.has_actions_layout()
-        && (platform.os != TargetOs::MacOs || crate::actions::ACTIONS_ENABLED_ON_MACOS)
-}
-
-fn actions_platform_unavailable_label(platform: TargetPlatform) -> &'static str {
-    if !platform.has_desktop_os_hooks()
-        || (platform.os == TargetOs::MacOs && !crate::actions::ACTIONS_ENABLED_ON_MACOS)
-    {
-        platform.os.label()
-    } else {
-        platform.arch_label()
-    }
 }
 
 /// Evaluates whether `spec` is unavailable, partially limited, or fully available on `(platform, scan)`.
@@ -241,95 +218,7 @@ pub(in crate::plugins) fn evaluate(
     }
 
     let mut scan_missing: Vec<&'static str> = Vec::new();
-
-    match spec.id {
-        "clientTheme" if !s.mana_theme => push_unique(&mut scan_missing, "the ManaTheme hook"),
-        "customIdle" if !s.idle_task_poll => push_unique(&mut scan_missing, "the idle task poll hook"),
-        "messageLogger" | "messageLatency" if !s.gateway_dispatch => {
-            push_unique(&mut scan_missing, "the Gateway dispatch hook");
-        }
-        "_core/accessGate" if !s.access_gate => {
-            push_unique(&mut scan_missing, "the access gate evaluators");
-        }
-        "_core/settings" if !s.settings => {
-            push_unique(&mut scan_missing, "the Settings UI hooks");
-        }
-        "viewRaw" if !s.actions_view_raw => {
-            push_unique(&mut scan_missing, "the Discord clipboard and toast action hooks");
-        }
-        "keepCurrentChannel" if !s.actions_keep_current_channel => {
-            push_unique(
-                &mut scan_missing,
-                "the Discord navigation and visible-channel action hooks",
-            );
-        }
-        "newGuildSettings" if !s.actions_rest => {
-            push_unique(&mut scan_missing, "the Discord REST action hooks");
-        }
-        "betterSessions" => {
-            if !s.actions_rest {
-                push_unique(&mut scan_missing, "the Discord REST action hooks");
-            }
-            if !s.actions_toast {
-                push_unique(&mut scan_missing, "the Discord toast action hooks");
-            }
-        }
-        "autoDndWhilePlaying.discordDesktop" if !s.actions_set_status => {
-            push_unique(&mut scan_missing, "the Discord status action hooks");
-        }
-        "serverInfo" => {
-            let store_plat_ok = actions_platform_supported(platform);
-            let store_ready = store_plat_ok && s.actions_store;
-            match (store_ready, s.gateway_dispatch) {
-                (false, false) => {
-                    push_unique(&mut scan_missing, "the Gateway dispatch hook");
-                    if store_plat_ok {
-                        push_unique(&mut scan_missing, "the Discord store action hooks");
-                    }
-                }
-                (false, true) if store_plat_ok => {
-                    partial_notes.push(
-                        "The Discord store action hooks were not found on this Discord build, so ServerInfo uses Gateway events only."
-                            .to_owned(),
-                    );
-                }
-                (true, false) => {
-                    partial_notes.push(
-                        "The Gateway dispatch hook was not found, so ServerInfo reads Discord's live store only (guild features require Gateway events)."
-                            .to_owned(),
-                    );
-                }
-                _ => {}
-            }
-        }
-        "_core/noTrack" => {
-            // Crash-report blocking (`DISCORD_DESKTOP_CRASH_REPORTS=0`) needs no hook and runs
-            // inside `NoTrackPlugin::on_enable`, so `_core/noTrack` stays `Native` even if all
-            // three telemetry upload hooks are missing.
-            let mut missing_eps = Vec::new();
-            if !s.telemetry_science {
-                missing_eps.push("/science");
-            }
-            if !s.telemetry_beaker {
-                missing_eps.push("/beaker");
-            }
-            if !s.telemetry_metrics {
-                missing_eps.push("/metrics/v2");
-            }
-            if missing_eps.len() == 3 {
-                partial_notes.push(
-                    "Discord's analytics upload hooks (/science, /beaker, /metrics/v2) were not found on this Discord build, so analytics uploads are not blocked. Crash-report blocking still applies while Enable Sentry is off."
-                        .to_owned(),
-                );
-            } else if !missing_eps.is_empty() {
-                partial_notes.push(format!(
-                    "{} upload hook(s) were not found and are not blocked on this Discord build; located telemetry hooks keep blocking while Disable Analytics is on, and crash-report blocking applies while Enable Sentry is off.",
-                    missing_eps.join(", ")
-                ));
-            }
-        }
-        _ => {}
-    }
+    apply_plugin_scan_rules(spec.id, platform, s, &mut scan_missing, &mut partial_notes);
 
     // Windows-specific scan targets for `OPEN_URL` and `SYSTEM_BADGE` (macOS uses ObjC swizzles).
     if platform.os == TargetOs::Windows {

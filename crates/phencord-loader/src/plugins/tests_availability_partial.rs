@@ -287,6 +287,20 @@ fn partial_availability_keeps_plugins_native_and_describes_missing_parts() {
     let e = support_entry(mrp, TargetPlatform::WINDOWS_X64, Some(&no_pres));
     assert_eq!(e.support, PluginSupport::Native);
     assert!(e.partial.unwrap().body.contains("RPC publishing"));
+
+    // 7. `superReactionTweaks`: missing only burst counter or only default-toggle stays Native with a partial note.
+    let srt = find_spec("superReactionTweaks").unwrap();
+    let mut no_burst_cnt = full;
+    no_burst_cnt.burst_playing_count = false;
+    let e = support_entry(srt, TargetPlatform::WINDOWS_X64, Some(&no_burst_cnt));
+    assert_eq!(e.support, PluginSupport::Native);
+    assert!(e.partial.unwrap().body.contains("playing limits"));
+
+    let mut no_default_sr = full;
+    no_default_sr.super_react_default = false;
+    let e = support_entry(srt, TargetPlatform::WINDOWS_X64, Some(&no_default_sr));
+    assert_eq!(e.support, PluginSupport::Native);
+    assert!(e.partial.unwrap().body.contains("Super React By Default"));
 }
 
 #[test]
@@ -321,6 +335,10 @@ fn discord_actions_pilots_gate_by_os_arch_and_scan() {
         "newGuildSettings",
         "betterSessions",
         "autoDndWhilePlaying.discordDesktop",
+        "characterCounter",
+        "gifPaste",
+        "stickerPaste",
+        "quickMention",
     ] {
         let spec = find_spec(id).unwrap();
 
@@ -374,6 +392,9 @@ fn discord_actions_pilots_gate_by_os_arch_and_scan() {
         mac_missing.actions_rest = false;
         mac_missing.actions_toast = false;
         mac_missing.actions_set_status = false;
+        mac_missing.actions_composer_insert = false;
+        mac_missing.actions_composer_mention = false;
+        mac_missing.actions_composer_text = false;
         let mac_scan_fail = support_entry(spec, TargetPlatform::MACOS_ARM64, Some(&mac_missing));
         assert!(
             matches!(

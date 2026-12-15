@@ -399,4 +399,78 @@ mod tests {
             );
         }
     }
+
+    static ORIG_OUTLINED_SRET: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn detour_outlined_sret(
+        out: *mut [u64; 4],
+        a: u64,
+        b: u64,
+    ) -> *mut [u64; 4] {
+        let orig: unsafe extern "C" fn(*mut [u64; 4], u64, u64) -> *mut [u64; 4] =
+            unsafe { std::mem::transmute(ORIG_OUTLINED_SRET.load(Ordering::Acquire)) };
+        unsafe {
+            orig(out, a + 10, b + 20);
+            (*out)[3] += 1;
+        }
+        out
+    }
+
+    #[test]
+    fn attach_sret_relocates_outlined_prologue_bl_cleanly() {
+        // Target mimics LLVM's outlined prologue (`mov x4, x30; bl helper; mov x30, x4; stp x29, x30`).
+        let insns: &[u32] = &[
+            0xaa1e_03e4, // 0x00: mov x4, x30
+            0x9400_000f, // 0x04: bl +0x3c -> 0x40 (outlined helper)
+            0xaa04_03fe, // 0x08: mov x30, x4
+            0xa901_7bfd, // 0x0c: stp x29, x30, [sp, #0x10]
+            0x9100_43fd, // 0x10: add x29, sp, #0x10
+            0x8b01_0009, // 0x14: add x9, x0, x1
+            0xa900_0109, // 0x18: stp x9, x0, [x8]
+            0xa901_4d01, // 0x1c: stp x1, x19, [x8, #0x10]
+            0xaa08_03e0, // 0x20: mov x0, x8
+            0xa941_7bfd, // 0x24: ldp x29, x30, [sp, #0x10]
+            0xa8c2_4ff4, // 0x28: ldp x20, x19, [sp], #0x20
+            0xd65f_03c0, // 0x2c: ret
+            0xd503_201f, // 0x30: nop
+            0xd503_201f, // 0x34: nop
+            0xd503_201f, // 0x38: nop
+            0xd503_201f, // 0x3c: nop
+            // 0x40: outlined callee-save helper
+            0xa9be_4ff4, // 0x40: stp x20, x19, [sp, #-0x20]!
+            0xd280_0853, // 0x44: mov x19, #0x42
+            0xd65f_03c0, // 0x48: ret
+        ];
+        let mut code = Vec::with_capacity(insns.len() * 4);
+        for &w in insns {
+            emit_u32(&mut code, w);
+        }
+        let page = TrampolinePage::from_code(&code).expect("alloc outlined target page");
+        let target = page.as_ptr() as usize;
+        let caller = make_sret_caller(target).expect("make_sret_caller");
+        let call_fn: unsafe extern "C" fn(*mut [u64; 4], u64, u64) -> *mut [u64; 4] =
+            unsafe { std::mem::transmute(caller) };
+
+        let mut out = [0u64; 4];
+        unsafe { call_fn(&mut out, 3, 5) };
+        assert_eq!(out, [8, 3, 5, 0x42]);
+
+        ORIG_OUTLINED_SRET.store(0, Ordering::Release);
+        {
+            let _hook = unsafe {
+                InlineHook::attach_sret_into(
+                    target,
+                    detour_outlined_sret as *const () as usize,
+                    &ORIG_OUTLINED_SRET,
+                )
+                .expect("attach_sret_into on outlined prologue")
+            };
+            let mut hooked_out = [0u64; 4];
+            unsafe { call_fn(&mut hooked_out, 3, 5) };
+            assert_eq!(hooked_out, [38, 13, 25, 0x43]);
+        }
+        let mut restored = [0u64; 4];
+        unsafe { call_fn(&mut restored, 3, 5) };
+        assert_eq!(restored, [8, 3, 5, 0x42]);
+    }
 }

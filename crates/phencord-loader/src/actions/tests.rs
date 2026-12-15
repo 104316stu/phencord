@@ -179,6 +179,14 @@ impl EnvGuard {
         HOOKS.lock().unwrap_or_else(PoisonError::into_inner).visible_channel = Some(ch);
     }
 
+    pub(crate) fn set_plugin_active(&self, id: &'static str, active: bool) {
+        set_fake_plugin_active(id, active);
+    }
+
+    pub(crate) fn set_composer_text(&self, text: Option<String>) {
+        HOOKS.lock().unwrap_or_else(PoisonError::into_inner).composer_text = Some(text);
+    }
+
     pub(crate) fn drain(&self) {
         while jobs::pending_len() > 0 {
             jobs::on_ui_thread();

@@ -270,6 +270,9 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     let pl_telemetry = locate_plugins::TelemetryAnchors::collect(img);
     all_targets.extend(pl_telemetry.vas());
 
+    let pl_composer = locate_plugins::ComposerHookAnchors::collect(img);
+    pl_composer.extend_targets(&mut all_targets);
+
     let action_anchors = locate_actions::ActionAnchors::collect(img);
     action_anchors.extend_targets(&mut all_targets);
 
@@ -462,6 +465,7 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         fake_nitro,
         plugin_hooks: plugin_hooks.map(|mut hooks| {
             hooks.telemetry = locate_plugins::locate_telemetry(img, &pl_telemetry, &refs);
+            hooks.composer = pl_composer.locate(img, &refs);
             hooks
         }),
         actions,

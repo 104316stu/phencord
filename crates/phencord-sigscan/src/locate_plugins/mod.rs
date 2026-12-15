@@ -11,6 +11,8 @@ mod audio_voice;
 mod client_actions;
 #[cfg(test)]
 mod client_actions_tests;
+mod composer_decode;
+mod composer_hooks;
 mod presence;
 #[cfg(test)]
 mod presence_tests;
@@ -31,6 +33,8 @@ use crate::locate_settings::VisibilityGuardSig;
 
 pub(crate) use client_actions::ClientActionAnchors;
 pub use client_actions::ClientActionSigs;
+pub(crate) use composer_hooks::ComposerHookAnchors;
+pub use composer_hooks::ComposerHookSigs;
 pub use presence::PresenceLoopSigs;
 pub(crate) use taskbar_badge::anchor_vas as taskbar_badge_anchor_vas;
 pub(crate) use telemetry::{locate_telemetry, TelemetryAnchors};
@@ -125,6 +129,9 @@ pub struct PluginHookSigs {
     /// `/science`, `/beaker` and `/metrics/v2` upload futures. Powers `NoTrack`.
     #[serde(default)]
     pub telemetry: TelemetrySigs,
+    /// Composer, picker, super-reaction, quick-reaction, and hover-bar hooks.
+    #[serde(default)]
+    pub composer: ComposerHookSigs,
 }
 
 /// Collects `core::panic::Location` descriptor slots pointing to source files ending in `suffix`.
@@ -349,5 +356,6 @@ pub(crate) fn locate_plugin_hooks_from_refs(
         presence_loop,
         client: client_anchors.locate(img, all_refs),
         telemetry: TelemetrySigs::default(),
+        composer: ComposerHookSigs::default(),
     })
 }
