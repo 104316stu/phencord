@@ -22,7 +22,6 @@ pub(super) use super::addrs::{
     WARN_VISIBLE_CHANNEL,
 };
 #[cfg(test)]
-#[allow(unused_imports)]
 pub(super) use super::addrs::{app_sanity_state_for_tests, set_addrs_for_tests};
 
 /// Offset from `&App` back to `&AppCell` (`App - 0x70`).
@@ -388,7 +387,6 @@ pub(super) fn set_app_ptr_for_tests(ptr: usize) {
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
 pub(super) fn set_ui_thread_for_tests(tid: Option<ThreadId>) {
     *UI_THREAD_ID.write().unwrap_or_else(PoisonError::into_inner) = tid;
     UI_THREAD_SET.store(tid.is_some(), Ordering::Release);

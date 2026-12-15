@@ -16,6 +16,10 @@ mod workspace;
 pub(crate) mod tests;
 #[cfg(test)]
 mod tests_ffi;
+#[cfg(test)]
+mod tests_ffi_heap;
+#[cfg(test)]
+mod tests_ffi_workspace;
 
 use std::ffi::c_void;
 

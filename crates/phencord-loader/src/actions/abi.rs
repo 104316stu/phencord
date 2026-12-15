@@ -57,7 +57,6 @@ impl<const N: usize> OutBuf<N> {
     }
 
     #[cfg(test)]
-    #[allow(dead_code)]
     pub(super) fn corrupt_canary_for_test(&mut self) {
         self.canary ^= 1;
     }

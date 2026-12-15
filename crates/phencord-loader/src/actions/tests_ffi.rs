@@ -1,18 +1,21 @@
 //! Tests for lost-wakeup recovery, busy-borrow back-off, per-frame watchdog, and (in later
 //! commits) real GPUI update-wrapper / ABI / heap layouts.
 
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use crate::plugins::api::actions::ToastKind;
+use crate::plugins::api::actions::{NavigateStatus, ToastKind};
 
+use super::addrs;
 use super::app;
 use super::jobs;
 use super::notice;
 use super::tests::{
-    backoff_post_count, last_backoff_delay, post_count, recorded_calls, set_borrow_flag,
-    set_post_result, EnvGuard, ACTIONS_TEST_LOCK,
+    backoff_post_count, last_backoff_delay, post_count, recorded_calls, reset_hooks_to_real,
+    set_borrow_flag, set_fake_plugin_active, set_forced_platform, set_post_result, EnvGuard,
+    ACTIONS_TEST_LOCK,
 };
 
 #[test]
@@ -255,4 +258,184 @@ fn reposted_and_batched_jobs_are_never_lost_across_window_and_app_startup() {
     assert_eq!(done.load(Ordering::SeqCst), 150);
     assert_eq!(jobs::pending_len(), 0);
     assert!(ticks >= 3, "expected chunked drain across >=3 ticks, got {ticks}");
+}
+
+#[test]
+fn probe_unsupported_platform_and_macos_default_off_return_false() {
+    let _lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _env = EnvGuard::full();
+
+    // Forced unsupported platform (simulating Linux or disabled macOS; kills K7).
+    set_forced_platform(Some(false));
+    assert!(!jobs::enqueue(Box::new(|| panic!("must never run"))));
+    assert!(!super::toast("x", ToastKind::Plain));
+    assert!(!super::open_url("https://example.com"));
+    assert_eq!(
+        super::navigate("/channels/@me/170000000000000001", |_, _| true),
+        NavigateStatus::Unavailable
+    );
+    assert_eq!(jobs::pending_len(), 0);
+
+    // On macOS, default off-switch (`ACTIONS_ENABLED_ON_MACOS == false`) disables actions when no
+    // test hook overrides platform support (Finding 30).
+    #[cfg(target_os = "macos")]
+    {
+        const { assert!(!addrs::ACTIONS_ENABLED_ON_MACOS) };
+        reset_hooks_to_real();
+        assert!(!app::platform_actions_enabled());
+    }
+    let _ = (addrs::ACTIONS_ENABLED_ON_MACOS, reset_hooks_to_real);
+}
+
+#[test]
+fn probe_queue_cap_rate_limits_and_reports_queue_full() {
+    let _lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _env = EnvGuard::full();
+
+    // Fill queue to exact MAX_QUEUE_LEN (kills K8).
+    for _ in 0..jobs::MAX_QUEUE_LEN {
+        assert!(jobs::enqueue(Box::new(|| {})));
+    }
+    assert_eq!(jobs::pending_len(), jobs::MAX_QUEUE_LEN);
+
+    // Overflow by 250 calls: navigate reports QueueFull (distinct from Refused), callbacks return
+    // false, and queue-full warnings are rate-limited (Finding 23).
+    for _ in 0..248 {
+        assert!(!super::toast("overflow", ToastKind::Plain));
+    }
+    let cb_ran = Arc::new(AtomicBool::new(false));
+    let cb2 = cb_ran.clone();
+    assert!(!super::visible_channel(move |_| cb2.store(true, Ordering::SeqCst)));
+    assert_eq!(
+        super::navigate("/channels/@me/170000000000000001", |_, _| true),
+        NavigateStatus::QueueFull
+    );
+    assert_eq!(jobs::pending_len(), jobs::MAX_QUEUE_LEN);
+    assert_eq!(jobs::queue_dropped_count(), 250);
+    assert!(
+        jobs::queue_full_log_count() <= 4,
+        "queue-full logging must be rate-limited, got {} logs for 250 drops",
+        jobs::queue_full_log_count()
+    );
+    assert!(!cb_ran.load(Ordering::SeqCst));
+}
+
+#[test]
+fn probe_plugin_disable_drops_queued_jobs_confirm_slots_and_views() {
+    let _lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _env = EnvGuard::full();
+
+    set_fake_plugin_active("viewRaw", true);
+    set_fake_plugin_active("otherPlugin", true);
+
+    let vr_cb_ran = Arc::new(AtomicBool::new(false));
+    let vr_cf_ran = Arc::new(AtomicBool::new(false));
+    let other_ran = Arc::new(AtomicBool::new(false));
+    let (v1, v2, o1) = (vr_cb_ran.clone(), vr_cf_ran.clone(), other_ran.clone());
+
+    jobs::with_plugin_scope("viewRaw", || {
+        assert!(super::toast("vr toast", ToastKind::Plain));
+        assert!(super::visible_channel(move |_| v1.store(true, Ordering::SeqCst)));
+        assert!(super::confirm("vr confirm", move |_| v2.store(true, Ordering::SeqCst)));
+        assert!(super::notify_view(0x0001_0000_0001));
+    });
+    jobs::with_plugin_scope("otherPlugin", || {
+        assert!(super::visible_channel(move |_| o1.store(true, Ordering::SeqCst)));
+    });
+    assert_eq!(notice::pending_confirm_slots(), 1);
+
+    // Disabling "viewRaw" immediately purges its queued jobs, confirm slots, and pending views.
+    set_fake_plugin_active("viewRaw", false);
+    jobs::drop_plugin_jobs("viewRaw");
+    assert_eq!(notice::pending_confirm_slots(), 0);
+
+    // Even if a job was already queued when its owner became inactive without drop_plugin_jobs,
+    // `on_ui_thread` skips it cleanly (Finding 22).
+    let late_ran = Arc::new(AtomicBool::new(false));
+    let l1 = late_ran.clone();
+    jobs::with_plugin_scope("viewRaw", || {
+        assert!(jobs::enqueue(Box::new(move || l1.store(true, Ordering::SeqCst))));
+    });
+
+    while jobs::pending_len() > 0 {
+        jobs::on_ui_thread();
+    }
+    assert!(!vr_cb_ran.load(Ordering::SeqCst));
+    assert!(!vr_cf_ran.load(Ordering::SeqCst));
+    assert!(!late_ran.load(Ordering::SeqCst));
+    assert!(other_ran.load(Ordering::SeqCst), "active sibling plugin must still run");
+    assert!(recorded_calls().is_empty(), "disabled plugin toast/view must not run");
+}
+
+#[test]
+fn probe_in_loop_borrow_flag_stops_batch_mid_tick() {
+    let _lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _env = EnvGuard::full();
+
+    let count = Arc::new(AtomicUsize::new(0));
+    let (c1, c2, c3) = (count.clone(), count.clone(), count.clone());
+    assert!(jobs::enqueue(Box::new(move || {
+        c1.fetch_add(1, Ordering::SeqCst);
+        // Simulate Discord acquiring an App borrow mid-batch (kills K16).
+        set_borrow_flag(Some(-1));
+    })));
+    assert!(jobs::enqueue(Box::new(move || {
+        c2.fetch_add(1, Ordering::SeqCst);
+    })));
+    assert!(jobs::enqueue(Box::new(move || {
+        c3.fetch_add(1, Ordering::SeqCst);
+    })));
+
+    jobs::on_ui_thread();
+    assert_eq!(count.load(Ordering::SeqCst), 1, "must stop mid-tick when borrow turns nonzero");
+    assert_eq!(jobs::pending_len(), 2);
+    assert_eq!(jobs::busy_reposts(), 1);
+    assert_eq!(backoff_post_count(), 1);
+
+    set_borrow_flag(Some(0));
+    jobs::on_ui_thread();
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    assert_eq!(jobs::pending_len(), 0);
+}
+
+#[test]
+fn probe_confirm_trampoline_polarity_and_drop_cleanup() {
+    let _lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _env = EnvGuard::full();
+
+    let ans_ok = Arc::new(Mutex::new(None));
+    let ans_cancel = Arc::new(Mutex::new(None));
+    let (a1, a2) = (ans_ok.clone(), ans_cancel.clone());
+    assert!(super::confirm("ok?", move |v| *a1.lock().unwrap() = Some(v)));
+    assert!(super::confirm("cancel?", move |v| *a2.lock().unwrap() = Some(v)));
+    assert!(super::confirm("drop me", |_| {}));
+    jobs::on_ui_thread();
+
+    let slots: Vec<u64> = recorded_calls()
+        .iter()
+        .filter(|(k, _)| k == "confirm")
+        .map(|(_, v)| v.split(':').next().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(slots.len(), 3);
+    assert_eq!(notice::pending_confirm_slots(), 3);
+
+    // Real trampoline calls: OK sends 1 then 0 -> true; Cancel sends 0 -> false (kills K12).
+    // SAFETY: stack-allocated slot ids matching `ConfirmVtable` contract.
+    unsafe {
+        let s0 = slots[0];
+        notice::confirm_call_trampoline(&raw const s0, 1, std::ptr::null_mut::<c_void>());
+        notice::confirm_call_trampoline(&raw const s0, 0, std::ptr::null_mut::<c_void>());
+
+        let s1 = slots[1];
+        notice::confirm_call_trampoline(&raw const s1, 0, std::ptr::null_mut::<c_void>());
+
+        // Dropping unclicked dialog cleans up its slot (kills K13).
+        let mut s2 = slots[2];
+        notice::confirm_drop_in_place(&raw mut s2);
+    }
+    assert_eq!(notice::pending_confirm_slots(), 0);
+
+    jobs::on_ui_thread();
+    assert_eq!(*ans_ok.lock().unwrap(), Some(true));
+    assert_eq!(*ans_cancel.lock().unwrap(), Some(false));
 }

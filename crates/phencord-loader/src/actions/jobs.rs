@@ -349,7 +349,6 @@ pub(super) fn pending_len() -> usize {
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
 pub(super) fn queue_dropped_count() -> u64 {
     QUEUE
         .lock()
@@ -358,7 +357,6 @@ pub(super) fn queue_dropped_count() -> u64 {
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
 pub(super) fn queue_full_log_count() -> u64 {
     QUEUE
         .lock()

@@ -354,7 +354,6 @@ pub(super) fn reset_addrs_for_tests() {
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
 pub(super) fn app_sanity_state_for_tests() -> u8 {
     APP_SANITY.load(Ordering::Acquire)
 }
