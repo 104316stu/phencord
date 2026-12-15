@@ -464,6 +464,7 @@ mod tests {
         assert_eq!(double_click_secs_to_ms(0.5), Some(500));
         assert_eq!(double_click_secs_to_ms(0.4996), Some(500));
         assert_eq!(double_click_secs_to_ms(1.2345), Some(1235));
+        assert_eq!(double_click_secs_to_ms(1e10), Some(u64::from(u32::MAX)));
     }
 
     #[cfg(target_os = "macos")]
