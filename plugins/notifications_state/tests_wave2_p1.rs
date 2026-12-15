@@ -168,8 +168,14 @@ fn keep_current_channel_mid_session_enable_never_saves_unknown_guild_as_dm() {
     reset_test_guards();
     plugin.on_enable(&ctx);
 
-    // Mid-session enable before any READY: observing a guild channel must NOT save guild_id=None
-    // (Finding 20), and polling channel-header must skip until READY maps channels.
+    // Mid-session enable before any READY: even if a CHANNEL_CREATE populated an entry in
+    // `channel_to_guild`, `channel_map_ready == false` must prevent saving anything until READY
+    // (Finding 20 / kills R2_kcc_midsession_saves), and polling channel-header must skip.
+    plugin.on_gateway_event(
+        "CHANNEL_CREATE",
+        &json!({ "id": UNAVAIL_CH.to_string(), "guild_id": UNAVAIL_GUILD.to_string() }),
+        &ctx,
+    );
     env.set_visible_channel(Some(UNAVAIL_CH));
     poll_visible_channel_from_header();
     env.drain();
@@ -352,8 +358,9 @@ fn keep_current_channel_guards_startup_restore_window_and_debounces_header_poll(
     seed_channel_map_ready_for_tests(LAB_GENERAL, Some(LAB_GUILD));
     record_observed_channel(LAB_GENERAL);
     assert_eq!(
-        keep_current_channel_restore(Some(ACCT_ME)).unwrap().channel_id,
-        LAB_LINKS.to_string()
+        keep_current_channel_restore(None).unwrap().channel_id,
+        LAB_LINKS.to_string(),
+        "awaiting_ready_since_ms must protect last_location before READY (kills K10)"
     );
 
     // READY queues restore to LAB_LINKS and arms restore_guard; an immediate stale observation
@@ -363,9 +370,9 @@ fn keep_current_channel_guards_startup_restore_window_and_debounces_header_poll(
     assert_eq!(env.take_calls().len(), 1);
     record_observed_channel(LAB_GENERAL);
     assert_eq!(
-        keep_current_channel_restore(Some(ACCT_ME)).unwrap().channel_id,
+        keep_current_channel_restore(None).unwrap().channel_id,
         LAB_LINKS.to_string(),
-        "restore_guard must protect target channel while deep link switches panes"
+        "restore_guard must protect target channel while deep link switches panes (kills K11)"
     );
 
     // Observing the target clears restore_guard, then observing DM_ALICE updates saved location.

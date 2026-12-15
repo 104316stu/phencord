@@ -8,6 +8,9 @@ pub(super) fn arm64_b(pc: u64, target: u64) -> u32 {
 pub(super) fn arm64_bl(pc: u64, target: u64) -> u32 {
     0x9400_0000 | ((((target as i64 - pc as i64) >> 2) & 0x03ff_ffff) as u32)
 }
+pub(super) fn arm64_ldr32(rt: u32, rn: u32, off: u32) -> u32 {
+    0xb940_0000 | ((off / 4) << 10) | (rn << 5) | rt
+}
 pub(super) fn arm64_ldr64(rt: u32, rn: u32, off: u32) -> u32 {
     0xf940_0000 | ((off / 8) << 10) | (rn << 5) | rt
 }

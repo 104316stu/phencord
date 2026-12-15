@@ -1,9 +1,9 @@
 //! Decoy, ambiguity, fallback, and mutation-killing tests for `locate_actions` (V1..V20).
 
 use super::test_fixture::{
-    arm64_add64, arm64_add_pageoff, arm64_adrp, arm64_b, arm64_bl, arm64_ldr64, arm64_movz,
-    arm64_str64, build_full_arm64_fixture, pad_to, push_words, SyntheticArm64, ARM64_BRK1,
-    ARM64_BR_X3, ARM64_RET,
+    arm64_add64, arm64_add_pageoff, arm64_adrp, arm64_b, arm64_bl, arm64_ldr32, arm64_ldr64,
+    arm64_movz, arm64_str64, build_full_arm64_fixture, pad_to, push_words, SyntheticArm64,
+    ARM64_BRK1, ARM64_BR_X3, ARM64_RET,
 };
 use super::*;
 
@@ -119,12 +119,14 @@ fn try_global_accounts_survives_leading_decoy_call_and_rejects_wrong_type_id() {
     let decoy_first = b.add_fn(&[ARM64_RET], 0x44); // same size, NOT try_global shape!
     let try_global_va = b.add_try_global(tid_acct, 0x4b8, 0x44);
     let first_acct_va = b.add_fn(&[arm64_ldr64(8, 0, 0x40), ARM64_RET], 0x44);
+    let decoy_once = b.add_fn(&[arm64_ldr64(8, 0, 0x40), ARM64_RET], 0x44); // called once != 2
     let bridge = b.begin_fn();
     push_words(&mut b.text, &[
         arm64_bl(bridge, decoy_first),
         arm64_bl(bridge + 4, try_global_va),
-        arm64_bl(bridge + 8, first_acct_va),
+        arm64_bl(bridge + 8, decoy_once),
         arm64_bl(bridge + 12, first_acct_va),
+        arm64_bl(bridge + 16, first_acct_va),
         ARM64_RET,
     ]);
     pad_to(&mut b.text, (bridge - b.text_va) as usize + 0x50);
@@ -136,6 +138,34 @@ fn try_global_accounts_survives_leading_decoy_call_and_rejects_wrong_type_id() {
         .unwrap();
     assert_eq!(sigs.try_global_accounts_rva, Some(img.va_to_rva(try_global_va)));
     assert_eq!(sigs.first_account_rva, Some(img.va_to_rva(first_acct_va)));
+
+    // With deep_link supplying Accounts TypeId, a second try_global with a DIFFERENT TypeId in
+    // bridge.rs must be filtered out by TypeId (kills S13).
+    let mut f = build_full_arm64_fixture(23);
+    let str_strict2 = f.b.add_rodata(b"DISCORD_DESKTOP_STRICT_SCOPES");
+    let tid_other = f.b.add_rodata(&[0x55; 16]);
+    let try_global_other = f.b.add_try_global(tid_other, 0x4b8, 0x44);
+    let bridge2 = f.b.begin_fn();
+    push_words(&mut f.b.text, &[
+        arm64_bl(bridge2, try_global_other),
+        arm64_bl(bridge2 + 4, f.try_global_acct_va),
+        arm64_bl(bridge2 + 8, f.first_acct_va),
+        arm64_bl(bridge2 + 12, f.first_acct_va),
+        ARM64_RET,
+    ]);
+    pad_to(&mut f.b.text, (bridge2 - f.b.text_va) as usize + 0x50);
+    // Replace the single bridge reference so bridge2 is the sole STRICT_SCOPES function.
+    f.b.refs.retain(|r| {
+        f.b.rodata
+            .get((r.target_va.saturating_sub(f.b.rodata_va)) as usize..)
+            .is_none_or(|s| !s.starts_with(b"DISCORD_DESKTOP_STRICT_SCOPES"))
+    });
+    f.b.add_ref(bridge2, str_strict2);
+    let img2 = f.b.image();
+    let sigs2 = ActionAnchors::collect(&img2)
+        .locate(&img2, &f.b.refs, Some(1), Some(f.translate_rva), Some(f.alloc_rva), None)
+        .unwrap();
+    assert_eq!(sigs2.try_global_accounts_rva, Some(img2.va_to_rva(f.try_global_acct_va)));
 }
 
 #[test]
@@ -147,7 +177,7 @@ fn platform_state_rejects_panicking_global_and_type_id_mismatch() {
     let panicking_global = b.add_try_global(tid_plat, 0x4b8, 0x80);
     let ws_tail = b.add_fn(&[ARM64_RET], 0x34);
     let ws_leaf = b.begin_fn();
-    push_words(&mut b.text, &[arm64_ldr64(8, 0, 0xe8), arm64_b(ws_leaf + 4, ws_tail)]);
+    push_words(&mut b.text, &[arm64_ldr32(8, 0, 0xe8), arm64_b(ws_leaf + 4, ws_tail)]);
     pad_to(&mut b.text, (ws_leaf - b.text_va) as usize + 0x10);
     let win_ws = b.begin_fn();
     push_words(&mut b.text, &[arm64_bl(win_ws, panicking_global), arm64_b(win_ws + 4, ws_leaf)]);
@@ -158,6 +188,8 @@ fn platform_state_rejects_panicking_global_and_type_id_mismatch() {
     let sigs = ActionAnchors::collect(&img)
         .locate(&img, &b.refs, Some(1), None, None, None)
         .unwrap();
+    assert_eq!(sigs.window_workspace_rva, Some(img.va_to_rva(ws_leaf)));
+    assert_eq!(sigs.entry_window_off, Some(0xe8));
     assert_eq!(sigs.platform_state_rva, None, "panicking App::global must never be returned");
 }
 
@@ -237,4 +269,97 @@ fn ambiguous_deep_link_callers_leave_field_none() {
         .locate(&img, &b.refs, Some(0x1), None, None, None)
         .unwrap();
     assert_eq!(sigs.deep_link_rva, None);
+
+    // Tiny/panic caller (< 0x40, BRK) alongside real >= 0x40 caller is filtered out (kills S15).
+    let mut b2 = SyntheticArm64::new();
+    let str_nothing2 = b2.add_rodata(b"deep link: nothing in the app");
+    let nothing2 = b2.add_fn(&[ARM64_RET], 0x40);
+    b2.add_ref(nothing2, str_nothing2);
+    let tiny = b2.begin_fn();
+    push_words(&mut b2.text, &[arm64_bl(tiny, nothing2), ARM64_BRK1]);
+    pad_to(&mut b2.text, (tiny - b2.text_va) as usize + 0x18);
+    let real = b2.begin_fn();
+    push_words(&mut b2.text, &[arm64_bl(real, nothing2), ARM64_RET]);
+    pad_to(&mut b2.text, (real - b2.text_va) as usize + 0x60);
+    let img2 = b2.image();
+    let sigs2 = ActionAnchors::collect(&img2)
+        .locate(&img2, &b2.refs, Some(0x1), None, None, None)
+        .unwrap();
+    assert_eq!(sigs2.deep_link_rva, Some(img2.va_to_rva(real)));
+}
+
+#[test]
+fn app_update_rejects_borrow_finish_and_guard_decoys() {
+    // Decoys in deep_links.rs: (1) non-borrow callee before borrow_mut (kills S3),
+    // (2) load-only finish decoy without matching store before finish (kills S5),
+    // (3) second deep_links fn calling non-guard callee after finish (kills S4).
+    let mut b = SyntheticArm64::new();
+    let loc_dl = b.add_location("desktop/discord-desktop-workspace/src/deep_links.rs", 180, 10);
+    let flush_va = b.add_fn(&[ARM64_RET], 0x440);
+    let not_borrow = b.add_fn(&[ARM64_RET], 0x60);
+    let borrow_va = b.add_fn(
+        &[arm64_str64(9, 0, 0x68), arm64_movz(9, 7), arm64_add64(0, 0, 0x70), ARM64_RET],
+        0x60,
+    );
+    let load_only_finish = b.begin_fn();
+    push_words(&mut b.text, &[arm64_ldr64(8, 0, 0x5e0), arm64_bl(load_only_finish + 4, flush_va), ARM64_RET]);
+    pad_to(&mut b.text, (load_only_finish - b.text_va) as usize + 0x38);
+    let finish_va = b.begin_fn();
+    push_words(&mut b.text, &[arm64_ldr64(8, 0, 0x5e0), arm64_bl(finish_va + 4, flush_va), arm64_str64(8, 19, 0x5e0), ARM64_RET]);
+    pad_to(&mut b.text, (finish_va - b.text_va) as usize + 0x38);
+    let guard_va = b.add_fn(&[arm64_ldr64(8, 19, 8), ARM64_RET], 0x30);
+    let not_guard = b.add_fn(&[ARM64_RET], 0x30);
+
+    let handoff = b.begin_fn();
+    push_words(&mut b.text, &[
+        arm64_bl(handoff, not_borrow),
+        arm64_bl(handoff + 4, borrow_va),
+        arm64_bl(handoff + 8, load_only_finish),
+        arm64_bl(handoff + 12, finish_va),
+        arm64_bl(handoff + 16, guard_va),
+        ARM64_RET,
+    ]);
+    pad_to(&mut b.text, (handoff - b.text_va) as usize + 0x80);
+    b.add_ref(handoff, loc_dl);
+
+    let decoy_fn = b.begin_fn();
+    push_words(&mut b.text, &[
+        arm64_bl(decoy_fn, borrow_va),
+        arm64_bl(decoy_fn + 4, finish_va),
+        arm64_bl(decoy_fn + 8, not_guard),
+        ARM64_RET,
+    ]);
+    pad_to(&mut b.text, (decoy_fn - b.text_va) as usize + 0x80);
+    b.add_ref(decoy_fn, loc_dl);
+
+    let img = b.image();
+    let sigs = ActionAnchors::collect(&img).locate(&img, &b.refs, None, None, None, None).unwrap();
+    assert_eq!(sigs.app_borrow_mut_rva, Some(img.va_to_rva(borrow_va)));
+    assert_eq!(sigs.app_finish_update_rva, Some(img.va_to_rva(finish_va)));
+    assert_eq!(sigs.app_guard_drop_rva, Some(img.va_to_rva(guard_va)));
+    assert_eq!(sigs.pending_updates_off, Some(0x5e0));
+}
+
+#[test]
+fn open_url_ignores_non_slot_decoy_and_empty_image_returns_err() {
+    // Unrelated callee in external_url.rs alongside +0xe0 open_url thunk is ignored (kills S19).
+    let mut b = SyntheticArm64::new();
+    let loc_ext = b.add_location("desktop/mana-foundation/src/external_url.rs", 99, 12);
+    let decoy_callee = b.add_fn(&[ARM64_RET], 0x24);
+    let open_url_va = b.add_fn(
+        &[arm64_ldr64(8, 0, 0x300), arm64_ldr64(9, 0, 0x308), arm64_ldr64(3, 9, 0xe0), ARM64_BR_X3],
+        0x24,
+    );
+    let caller = b.begin_fn();
+    push_words(&mut b.text, &[arm64_bl(caller, decoy_callee), arm64_bl(caller + 4, open_url_va), ARM64_RET]);
+    pad_to(&mut b.text, (caller - b.text_va) as usize + 0x60);
+    b.add_ref(caller, loc_ext);
+    let img = b.image();
+    let sigs = ActionAnchors::collect(&img).locate(&img, &b.refs, None, None, None, None).unwrap();
+    assert_eq!(sigs.open_url_rva, Some(img.va_to_rva(open_url_va)));
+
+    // Empty Mach-O image with zero anchors must return Err (kills S8).
+    let empty = SyntheticArm64::new();
+    let empty_img = empty.image();
+    assert!(ActionAnchors::collect(&empty_img).locate(&empty_img, &[], None, None, None, None).is_err());
 }
