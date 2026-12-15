@@ -308,5 +308,10 @@ pub fn crash_reports_block_asked() -> Option<bool> {
 }
 
 #[cfg(test)]
+pub fn reset_crash_block_asked_for_tests() {
+    CRASH_BLOCK_ASKED.store(0, Ordering::Release);
+}
+
+#[cfg(test)]
 #[path = "telemetry_tests.rs"]
 mod tests;

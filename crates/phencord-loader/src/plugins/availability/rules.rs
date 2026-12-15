@@ -190,6 +190,9 @@ pub(in crate::plugins) fn evaluate(
             push_unique(&mut scan_missing, "the Settings UI hooks");
         }
         "_core/noTrack" => {
+            // Crash-report blocking (`DISCORD_DESKTOP_CRASH_REPORTS=0`) needs no hook and runs
+            // inside `NoTrackPlugin::on_enable`, so `_core/noTrack` stays `Native` even if all
+            // three telemetry upload hooks are missing.
             let mut missing_eps = Vec::new();
             if !s.telemetry_science {
                 missing_eps.push("/science");
@@ -201,13 +204,13 @@ pub(in crate::plugins) fn evaluate(
                 missing_eps.push("/metrics/v2");
             }
             if missing_eps.len() == 3 {
-                push_unique(
-                    &mut scan_missing,
-                    "the /science, /beaker, and /metrics/v2 upload hooks",
+                partial_notes.push(
+                    "Discord's analytics upload hooks (/science, /beaker, /metrics/v2) were not found on this Discord build, so analytics uploads are not blocked. Crash-report blocking still applies while Enable Sentry is off."
+                        .to_owned(),
                 );
             } else if !missing_eps.is_empty() {
                 partial_notes.push(format!(
-                    "{} upload hook(s) were not found and are not blocked on this Discord build; located telemetry hooks and crash-report blocking remain active.",
+                    "{} upload hook(s) were not found and are not blocked on this Discord build; located telemetry hooks keep blocking while Disable Analytics is on, and crash-report blocking applies while Enable Sentry is off.",
                     missing_eps.join(", ")
                 ));
             }

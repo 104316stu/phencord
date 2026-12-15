@@ -349,5 +349,6 @@ pub fn reset_for_tests() {
     super::api::clear_current_user_id_for_tests();
     super::availability::reset_for_tests();
     super::dispatch::reset_gateway_state_for_tests();
+    crate::plugin_bus::telemetry::reset_crash_block_asked_for_tests();
     phencord_themes::ThemeEngine::global().clear_plugin_overrides();
 }

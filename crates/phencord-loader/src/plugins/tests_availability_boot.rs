@@ -116,13 +116,22 @@ fn unavailable_plugins_and_required_no_track_match_their_support_status() {
     assert!(is_active("_core/noTrack"));
     assert!(plugin_partial_notice("_core/noTrack").is_some());
 
-    // 2. When ALL 3 telemetry hooks are missing, `_core/noTrack` becomes unavailable and does NOT activate.
+    // 2. When ALL 3 telemetry hooks are missing, `_core/noTrack` STILL stays Native and active
+    //    because crash-report blocking needs no hook.
     scan.telemetry_beaker = false;
     scan.telemetry_metrics = false;
     set_runtime_scan_for_tests(Some(scan));
-    apply_config(&cfg);
-    assert!(plugin_support("_core/noTrack").is_unavailable_on_platform());
-    assert!(!is_active("_core/noTrack"));
+    init_at_boot(&cfg);
+    assert_eq!(plugin_support("_core/noTrack"), PluginSupport::Native);
+    assert!(is_active("_core/noTrack"));
+    assert_eq!(
+        crate::plugin_bus::telemetry::crash_reports_block_asked(),
+        Some(true)
+    );
+    let (_, nt_body) = plugin_partial_notice("_core/noTrack")
+        .expect("noTrack with 3 missing upload hooks must expose partial note");
+    assert!(nt_body.contains("analytics uploads are not blocked"));
+    assert!(nt_body.contains("Crash-report blocking"));
 
     // 3. Hot-reload: enabling another unavailable plugin attaches no hook; restoring hook activates it.
     scan.expand_roles = false;
@@ -172,6 +181,7 @@ fn plugin_search_reaches_required_plugins_and_matches_visible_text_only() {
     let _env = TestEnvGuard::acquire();
     let mut scan = ScanAvailability::all_present();
     scan.voice_join_guard = false;
+    scan.settings = false;
     scan.telemetry_science = false;
     scan.telemetry_beaker = false;
     scan.telemetry_metrics = false;
@@ -180,19 +190,19 @@ fn plugin_search_reaches_required_plugins_and_matches_visible_text_only() {
 
     let vc = find_spec("vcDoubleClick").unwrap();
     let vc_sup = plugin_support(vc.id);
-    let nt = find_spec("_core/noTrack").unwrap();
-    let nt_sup = plugin_support(nt.id);
+    let req_settings = find_spec("_core/settings").unwrap();
+    let req_settings_sup = plugin_support(req_settings.id);
     let fix_css = find_spec("_core/fixDiscordCss").unwrap();
     let fix_sup = plugin_support(fix_css.id);
 
     // Visible pill badge matches both regular and Required Plugins.
     assert!(plugin_matches_search(vc, &vc_sup, "Not available"));
-    assert!(plugin_matches_search(nt, &nt_sup, "Not available"));
+    assert!(plugin_matches_search(req_settings, &req_settings_sup, "Not available"));
     assert!(plugin_matches_search(fix_css, &fix_sup, "Not working yet"));
 
-    // Hidden modal-only reason text ("guard hook", "/science") must NOT match card search.
+    // Hidden modal-only reason text ("guard hook", "Settings UI hooks") must NOT match card search.
     assert!(!plugin_matches_search(vc, &vc_sup, "guard hook"));
-    assert!(!plugin_matches_search(nt, &nt_sup, "/science"));
+    assert!(!plugin_matches_search(req_settings, &req_settings_sup, "Settings UI hooks"));
 
     // Arch-specific pill text is searchable too.
     set_platform_for_tests(Some(TargetPlatform::WINDOWS_ARM64));
@@ -202,4 +212,98 @@ fn plugin_search_reaches_required_plugins_and_matches_visible_text_only() {
         &plugin_support(one_ping.id),
         "Windows arm64"
     ));
+}
+
+#[test]
+fn no_track_stays_active_and_blocks_crash_reports_when_all_upload_hooks_missing() {
+    let _env = TestEnvGuard::acquire();
+    assert_eq!(crate::plugin_bus::telemetry::crash_reports_block_asked(), None);
+
+    let mut scan = ScanAvailability::all_present();
+    scan.telemetry_science = false;
+    scan.telemetry_beaker = false;
+    scan.telemetry_metrics = false;
+    set_platform_for_tests(Some(TargetPlatform::WINDOWS_X64));
+    set_runtime_scan_for_tests(Some(scan));
+
+    let cfg = base_config_matching_boot_fakenitro();
+    init_at_boot(&cfg);
+
+    assert_eq!(plugin_support("_core/noTrack"), PluginSupport::Native);
+    assert!(is_active("_core/noTrack"));
+    assert_eq!(
+        crate::plugin_bus::telemetry::crash_reports_block_asked(),
+        Some(true)
+    );
+    let (_, body) = plugin_partial_notice("_core/noTrack")
+        .expect("noTrack without upload hooks must expose a partial notice");
+    assert!(body.contains("analytics uploads are not blocked"));
+    assert!(body.contains("Crash-report blocking"));
+}
+
+#[test]
+fn expand_dependencies_skips_non_native_dependencies_and_registry_has_none() {
+    let _env = TestEnvGuard::acquire();
+
+    // 1. Direct gate check inside `expand_dependencies_with` (shared with `expand_dependencies`).
+    let mut scan = ScanAvailability::all_present();
+    scan.voice_join_guard = false;
+    set_platform_for_tests(Some(TargetPlatform::WINDOWS_X64));
+    set_runtime_scan_for_tests(Some(scan));
+
+    let seeds: std::collections::HashSet<&'static str> = ["gameActivityToggle"].into_iter().collect();
+    let expanded = super::registry::expand_dependencies_with(seeds, |id| match id {
+        "gameActivityToggle" => &[
+            "_api/userSettings", // Native
+            "_api/notices",      // NotYetWorking
+            "themeAttributes",   // UnsupportedOnPhoenix
+            "pinDms",            // BuiltIntoDiscord
+            "vcDoubleClick",     // UnavailableOnPlatform (missing voice_join_guard)
+        ],
+        _ => &[],
+    });
+    assert!(expanded.contains("gameActivityToggle"));
+    assert!(expanded.contains("_api/userSettings"));
+    for blocked in ["_api/notices", "themeAttributes", "pinDms", "vcDoubleClick"] {
+        assert!(
+            !expanded.contains(blocked),
+            "expand_dependencies must never activate non-Native dependency '{blocked}'"
+        );
+    }
+
+    // 2. Table check over every platform x scan state (None, full, empty):
+    //    no Native plugin in the registry may depend on a non-Native plugin.
+    let platforms = [
+        TargetPlatform::WINDOWS_X64,
+        TargetPlatform::WINDOWS_ARM64,
+        TargetPlatform::MACOS_ARM64,
+        TargetPlatform::MACOS_X64,
+        TargetPlatform::LINUX_X64,
+        TargetPlatform::LINUX_ARM64,
+    ];
+    let scans = [
+        ("none", None),
+        ("full", Some(ScanAvailability::all_present())),
+        ("empty", Some(ScanAvailability::default())),
+    ];
+    for plat in platforms {
+        set_platform_for_tests(Some(plat));
+        for (scan_name, scan_opt) in scans {
+            set_runtime_scan_for_tests(scan_opt);
+            for spec in all_native_specs() {
+                if !plugin_support(spec.id).is_working() {
+                    continue;
+                }
+                for &dep in spec.dependencies {
+                    assert!(
+                        plugin_support(dep).is_working(),
+                        "Native plugin '{}' depends on non-Native '{}' on {:?} (scan={scan_name})",
+                        spec.id,
+                        dep,
+                        plat
+                    );
+                }
+            }
+        }
+    }
 }

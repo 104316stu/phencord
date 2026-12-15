@@ -226,7 +226,6 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
         ("messageLatency", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
         ("_core/accessGate", |s| s.access_gate = false, "access gate evaluators"),
         ("_core/settings", |s| s.settings = false, "Settings UI hooks"),
-        ("_core/noTrack", |s| { s.telemetry_science = false; s.telemetry_beaker = false; s.telemetry_metrics = false; }, "/science, /beaker, and /metrics/v2"),
         ("openInApp", |s| s.shell_execute_slots = false, "ShellExecuteW import slot"),
         ("noSystemBadge.discordDesktop", |s| { s.taskbar_overlay_patch = false; s.tray_unread_patch = false; }, "taskbar overlay and tray unread patches"),
         ("ircColors", |s| s.ui_tap_div = false, "UI layout tap hook"),
@@ -386,13 +385,41 @@ fn partial_availability_keeps_plugins_native_and_describes_missing_parts() {
         assert!(note.body.contains("edit message hook"), "{id}: {}", note.body);
     }
 
-    // 3. Required `_core/noTrack`: 1 or 2 missing telemetry hooks is partial, not unavailable.
-    let mut no_science = full;
-    no_science.telemetry_science = false;
+    // 3. Required `_core/noTrack`: never unavailable (crash-report blocking needs no hook).
+    //    1, 2, or all 3 missing telemetry hooks stay Native with a settings-aware partial note.
     let nt = find_spec("_core/noTrack").unwrap();
-    assert_eq!(plugin_support_for(nt, TargetPlatform::WINDOWS_X64, Some(&no_science)), PluginSupport::Native);
-    let nt_note = plugin_partial_notice_for(nt, TargetPlatform::WINDOWS_X64, Some(&no_science)).unwrap();
-    assert!(nt_note.body.contains("/science") && nt_note.body.contains("remain active"));
+    for (label, mutate, expected_ep) in [
+        ("science only", (|s: &mut ScanAvailability| s.telemetry_science = false) as fn(&mut ScanAvailability), "/science"),
+        ("science+beaker", |s| { s.telemetry_science = false; s.telemetry_beaker = false; }, "/beaker"),
+        ("science+metrics", |s| { s.telemetry_science = false; s.telemetry_metrics = false; }, "/metrics/v2"),
+        ("beaker+metrics", |s| { s.telemetry_beaker = false; s.telemetry_metrics = false; }, "/beaker, /metrics/v2"),
+    ] {
+        let mut s = full;
+        mutate(&mut s);
+        assert_eq!(plugin_support_for(nt, TargetPlatform::WINDOWS_X64, Some(&s)), PluginSupport::Native, "{label}");
+        let note = plugin_partial_notice_for(nt, TargetPlatform::WINDOWS_X64, Some(&s)).unwrap();
+        assert!(
+            note.body.contains(expected_ep)
+                && note.body.contains("Disable Analytics")
+                && note.body.contains("Enable Sentry")
+                && !note.body.contains("remain active"),
+            "{label}: {}",
+            note.body
+        );
+    }
+    let mut no_telemetry = full;
+    no_telemetry.telemetry_science = false;
+    no_telemetry.telemetry_beaker = false;
+    no_telemetry.telemetry_metrics = false;
+    assert_eq!(plugin_support_for(nt, TargetPlatform::WINDOWS_X64, Some(&no_telemetry)), PluginSupport::Native);
+    let nt_all_missing = plugin_partial_notice_for(nt, TargetPlatform::WINDOWS_X64, Some(&no_telemetry)).unwrap();
+    assert!(
+        nt_all_missing.body.contains("analytics uploads are not blocked")
+            && nt_all_missing.body.contains("Crash-report blocking")
+            && nt_all_missing.body.contains("Enable Sentry"),
+        "all-3-missing note: {}",
+        nt_all_missing.body
+    );
 
     // 4. `noSystemBadge.discordDesktop` on Windows: missing only tray or only taskbar is partial.
     let mut no_tray = full;
