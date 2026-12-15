@@ -144,35 +144,46 @@ fn ensure_worker_and_post(msg: u32) {
     }
 }
 
+pub(super) fn try_replace_with_plain_toast(
+    slot: &mut Option<WinSession>,
+    title: &str,
+    body: &str,
+) -> bool {
+    if slot
+        .as_ref()
+        .is_some_and(|s| s.is_interactive() && !s.anim.is_exiting())
+    {
+        log::debug!(
+            "toast(windows): keeping active update prompt; skipping transient toast '{title}'"
+        );
+        return false;
+    }
+    *slot = Some(WinSession {
+        content: WinContent::Plain {
+            title: title.to_owned(),
+            body: body.to_owned(),
+        },
+        anim: ToastAnimState::new_entering(Instant::now()),
+        hover: PromptHit::None,
+        pressed: PromptHit::None,
+        tracking_mouse: false,
+        resting_x: 0,
+        resting_y: 0,
+        width_px: TOAST_WIDTH as i32,
+        height_px: TOAST_HEIGHT as i32,
+        dpi: 96,
+    });
+    true
+}
+
 pub fn show_update_toast(title: &str, body: &str) {
     {
         let mut guard = session_lock()
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if guard
-            .as_ref()
-            .is_some_and(|s| s.is_interactive() && !s.anim.is_exiting())
-        {
-            log::debug!(
-                "toast(windows): keeping active update prompt; skipping transient toast '{title}'"
-            );
+        if !try_replace_with_plain_toast(&mut guard, title, body) {
             return;
         }
-        *guard = Some(WinSession {
-            content: WinContent::Plain {
-                title: title.to_owned(),
-                body: body.to_owned(),
-            },
-            anim: ToastAnimState::new_entering(Instant::now()),
-            hover: PromptHit::None,
-            pressed: PromptHit::None,
-            tracking_mouse: false,
-            resting_x: 0,
-            resting_y: 0,
-            width_px: TOAST_WIDTH as i32,
-            height_px: TOAST_HEIGHT as i32,
-            dpi: 96,
-        });
     }
     ensure_worker_and_post(WM_APP_SHOW);
 }
@@ -312,7 +323,11 @@ pub(super) unsafe fn show_on_worker(hwnd: *mut c_void) {
         sess.width_px = w;
         sess.height_px = h;
         sess.dpi = dpi;
-        sess.anim = ToastAnimState::new_entering(Instant::now());
+        let now = Instant::now();
+        sess.anim = ToastAnimState::new_entering(now);
+        if let WinContent::Prompt { sm, .. } = &sess.content {
+            sess.anim.sync_progress(sm.progress(), sm.is_busy(), now);
+        }
         (sess.is_interactive(), x, y, w, h, dpi, sess.anim.alpha, sess.anim.y_slide_down)
     };
     // SAFETY: Applies rounded window clip region (Win10/Win11), timers, and shows layered window.
@@ -440,3 +455,7 @@ fn worker_main() {
     }
     TOAST_HWND.store(0, Ordering::Release);
 }
+
+#[cfg(test)]
+#[path = "windows_tests.rs"]
+mod tests;

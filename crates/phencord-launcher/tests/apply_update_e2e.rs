@@ -254,8 +254,8 @@ fn apply_update_rejects_invalid_magic_and_preserves_original_file() {
 
     #[cfg(unix)]
     {
-        let sym_dst = root.join("symlink-dst.dylib");
-        let sym_src = root.join("symlink-src.dylib");
+        let sym_dst = root.join("link-dst.dylib");
+        let sym_src = root.join("link-src.dylib");
         let valid_src = root.join("valid.dylib");
         create_valid_platform_payload(&valid_src);
         std::os::unix::fs::symlink(&dst, &sym_dst).unwrap();

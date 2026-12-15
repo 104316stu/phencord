@@ -88,7 +88,8 @@ fn macos_click_dispatch_routes_update_later_close_and_blocks_plain_toast_clobber
 
         let mut lc = TOAST_LIFECYCLE.lock().unwrap();
         let gen = lc.begin_show_prompt();
-        assert!(lc.mark_shown(gen, win_id));
+        lc.clear_active_window();
+        assert!(lc.mark_shown(gen, win_id, true));
         drop(lc);
 
         let uh = Arc::clone(&update_hits);

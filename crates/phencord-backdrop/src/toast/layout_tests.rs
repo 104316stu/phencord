@@ -165,29 +165,51 @@ fn lifecycle_coalesces_plain_toasts_and_protects_active_update_prompt() {
     assert!(lc.should_present(g2));
     assert!(!lc.should_teardown_for_gen(g1));
     assert!(lc.should_teardown_for_gen(g2));
-    assert!(lc.mark_shown(g2, 0x2002));
+    assert!(lc.mark_shown(g2, 0x2002, false));
     assert_eq!(lc.active_window(), Some(0x2002));
 
-    // Starting an interactive UpdatePrompt takes priority and blocks transient plain toasts.
+    // Starting an interactive UpdatePrompt takes priority and blocks transient plain toasts
+    // even across `clear_active_window()` tearing down the previous window during `show_on_main`.
     let g_prompt = lc.begin_show_prompt();
     assert_eq!(lc.current_gen(), g_prompt);
     assert_eq!(
         lc.begin_show_plain(),
         None,
-        "transient show_update_toast must not clobber a pending/active UpdatePrompt"
+        "transient show_update_toast must not clobber a pending UpdatePrompt"
     );
-    assert!(lc.mark_shown(g_prompt, 0x3003));
+    lc.clear_active_window();
+    assert_eq!(
+        lc.begin_show_plain(),
+        None,
+        "tearing down old window during show_on_main must not drop prompt protection"
+    );
+    assert!(lc.mark_shown(g_prompt, 0x3003, true));
     assert_eq!(
         lc.begin_show_plain(),
         None,
         "transient show_update_toast must not clobber a visible UpdatePrompt"
     );
 
-    // Dismissing the prompt re-enables plain toasts cleanly.
-    assert_eq!(lc.request_click_dismiss(0x3003), Some(g_prompt));
-    assert_eq!(lc.request_click_dismiss(0x3003), None);
-    let g_after = lc.begin_show_plain().expect("plain toast allowed after prompt dismiss");
-    assert!(g_after > g_prompt);
+    // Tearing down the active prompt window itself re-enables plain toasts cleanly.
+    lc.clear_active_window();
+    assert_eq!(lc.active_window(), None);
+    let g_after_teardown = lc
+        .begin_show_plain()
+        .expect("plain toast allowed after active prompt window is torn down");
+    assert!(g_after_teardown > g_prompt);
+
+    // Also test exact fresh-prompt sequence: begin_prompt -> clear_active_window -> mark_shown -> plain rejected -> clear -> plain allowed.
+    let g_fresh = lc.begin_show_prompt();
+    lc.clear_active_window();
+    assert!(lc.mark_shown(g_fresh, 0x4004, true));
+    assert_eq!(
+        lc.begin_show_plain(),
+        None,
+        "fresh prompt must remain protected after show_on_main teardown + mark_shown"
+    );
+    assert_eq!(lc.request_click_dismiss(0x4004), Some(g_fresh));
+    assert_eq!(lc.request_click_dismiss(0x4004), None);
+    assert!(lc.begin_show_plain().is_some());
 
     // Explicit mark_prompt_dismissing also releases prompt protection.
     let g_prompt2 = lc.begin_show_prompt();

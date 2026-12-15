@@ -273,6 +273,7 @@ pub(super) fn resolve_toast_placement_sized(
 pub(super) struct ToastLifecycle {
     current_gen: u64,
     active_window: Option<usize>,
+    active_gen: u64,
     click_dismissed: bool,
     prompt_active: bool,
 }
@@ -283,6 +284,7 @@ impl ToastLifecycle {
         Self {
             current_gen: 0,
             active_window: None,
+            active_gen: 0,
             click_dismissed: false,
             prompt_active: false,
         }
@@ -318,12 +320,14 @@ impl ToastLifecycle {
         self.current_gen == gen
     }
 
-    pub(super) fn mark_shown(&mut self, gen: u64, window_id: usize) -> bool {
+    pub(super) fn mark_shown(&mut self, gen: u64, window_id: usize, is_prompt: bool) -> bool {
         if self.current_gen != gen || window_id == 0 {
             return false;
         }
         self.active_window = Some(window_id);
+        self.active_gen = gen;
         self.click_dismissed = false;
+        self.prompt_active = is_prompt;
         true
     }
 
@@ -350,7 +354,12 @@ impl ToastLifecycle {
     pub(super) fn clear_active_window(&mut self) {
         self.active_window = None;
         self.click_dismissed = false;
-        self.prompt_active = false;
+        // Preserve `prompt_active` when tearing down an older window while a newer prompt
+        // generation (`current_gen != active_gen`) is in the middle of being presented.
+        if self.active_gen == self.current_gen {
+            self.prompt_active = false;
+        }
+        self.active_gen = 0;
     }
 
     #[cfg(test)]

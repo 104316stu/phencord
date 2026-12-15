@@ -93,7 +93,7 @@ fn in_flight_guard_resets_flag_on_drop_and_panic_and_keeps_flag_when_disarmed() 
 }
 
 #[test]
-fn persist_dismissed_version_saves_config_and_suppresses_repeat_banner() {
+fn prompt_dismiss_handler_persists_version_only_on_later_not_close() {
     let dir = std::env::temp_dir().join(format!(
         "phencord-dismiss-ver-{}",
         std::process::id()
@@ -102,7 +102,16 @@ fn persist_dismissed_version_saves_config_and_suppresses_repeat_banner() {
     let paths = PhencordPaths::from_root(dir.clone());
     paths.ensure_dirs().unwrap();
 
-    persist_dismissed_version(&paths, "1.0.9");
+    // Clicking `×` (Close) dismisses for this session ONLY and must NOT persist `dismissed_version`.
+    handle_prompt_dismiss(&paths, Some("1.0.9"), DismissKind::Close);
+    let cfg_after_close = PhencordConfig::load_or_default(&paths.config_file).unwrap();
+    assert_eq!(
+        cfg_after_close.updates.dismissed_version, None,
+        "DismissKind::Close must not persist dismissed_version"
+    );
+
+    // Clicking `Later` persists `dismissed_version` so repeat startup popups are suppressed.
+    handle_prompt_dismiss(&paths, Some("1.0.9"), DismissKind::Later);
     let cfg = PhencordConfig::load_or_default(&paths.config_file).unwrap();
     assert_eq!(cfg.updates.dismissed_version.as_deref(), Some("1.0.9"));
 

@@ -225,19 +225,16 @@ pub(super) unsafe extern "system" fn wnd_proc(
                                     fire_update = Some(Arc::clone(on_update));
                                     redraw_anim = true;
                                 }
-                                PromptHit::SecondaryButton => {
-                                    if sess.anim.start_exit(Instant::now()) {
-                                        fire_dismiss =
-                                            Some((Arc::clone(on_dismiss), DismissKind::Later));
-                                        start_exit = true;
-                                    }
-                                }
-                                PromptHit::CloseButton => {
-                                    if sess.anim.start_exit(Instant::now()) {
-                                        fire_dismiss =
-                                            Some((Arc::clone(on_dismiss), DismissKind::Close));
-                                        start_exit = true;
-                                    }
+                                PromptHit::SecondaryButton | PromptHit::CloseButton
+                                    if sess.anim.start_exit(Instant::now()) =>
+                                {
+                                    let kind = if hit == PromptHit::SecondaryButton {
+                                        DismissKind::Later
+                                    } else {
+                                        DismissKind::Close
+                                    };
+                                    fire_dismiss = Some((Arc::clone(on_dismiss), kind));
+                                    start_exit = true;
                                 }
                                 _ => {}
                             }

@@ -258,10 +258,11 @@ pub(super) extern "C" fn show_on_main(raw: *mut c_void) {
             let _pool = AutoreleasePool::new();
             let app: Id = msg_send!(cls(c"NSApplication"), sel(c"sharedApplication") => Id);
             if app.is_null() {
-                TOAST_LIFECYCLE
+                let mut lc = TOAST_LIFECYCLE
                     .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clear_active_window();
+                    .unwrap_or_else(PoisonError::into_inner);
+                lc.mark_prompt_dismissing(req.gen);
+                lc.clear_active_window();
                 return;
             }
             let app_hidden: bool = msg_send!(app, sel(c"isHidden") => i8) != 0;
@@ -274,6 +275,10 @@ pub(super) extern "C" fn show_on_main(raw: *mut c_void) {
                 req.width,
                 req.height,
             ) else {
+                TOAST_LIFECYCLE
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .mark_prompt_dismissing(req.gen);
                 dismiss_active_toast(app);
                 return;
             };
@@ -304,6 +309,10 @@ pub(super) extern "C" fn show_on_main(raw: *mut c_void) {
                 ptr::null_mut()
             };
             if toast_win.is_null() {
+                TOAST_LIFECYCLE
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .mark_prompt_dismissing(req.gen);
                 dismiss_active_toast(app);
                 return;
             }
@@ -337,24 +346,28 @@ pub(super) extern "C" fn show_on_main(raw: *mut c_void) {
             if custom_view.is_null() {
                 msg_send!(toast_win, sel(c"close") => ());
                 msg_send!(toast_win, sel(c"release") => ());
+                TOAST_LIFECYCLE
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .mark_prompt_dismissing(req.gen);
                 dismiss_active_toast(app);
                 return;
             }
             msg_send!(toast_win, sel(c"setContentView:"); (custom_view, Id) => ());
             msg_send!(custom_view, sel(c"release") => ());
 
+            let is_interactive = matches!(req.content, ActiveContent::Prompt { .. });
             dismiss_active_toast(app);
             let marked = TOAST_LIFECYCLE
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .mark_shown(req.gen, toast_win as usize);
+                .mark_shown(req.gen, toast_win as usize, is_interactive);
             if !marked {
                 msg_send!(toast_win, sel(c"close") => ());
                 msg_send!(toast_win, sel(c"release") => ());
                 return;
             }
 
-            let is_interactive = matches!(req.content, ActiveContent::Prompt { .. });
             *ACTIVE_SESSION
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some(ActiveSession {

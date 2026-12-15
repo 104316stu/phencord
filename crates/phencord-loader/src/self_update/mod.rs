@@ -179,6 +179,19 @@ fn persist_dismissed_version(paths: &PhencordPaths, version: &str) {
     }
 }
 
+fn handle_prompt_dismiss(
+    paths: &PhencordPaths,
+    dismiss_ver: Option<&str>,
+    kind: DismissKind,
+) {
+    dismiss_banner();
+    if kind == DismissKind::Later {
+        if let Some(ver) = dismiss_ver {
+            persist_dismissed_version(paths, ver);
+        }
+    }
+}
+
 /// Shows the persistent Discord-styled interactive update popup wired to native in-place self-update.
 pub(crate) fn present_update_prompt(
     paths: PhencordPaths,
@@ -221,12 +234,7 @@ pub(crate) fn present_update_prompt(
             let _ = start_native_update(paths_for_update.clone());
         }),
         on_dismiss: Arc::new(move |kind| {
-            dismiss_banner();
-            if kind == DismissKind::Later {
-                if let Some(ref ver) = dismiss_ver {
-                    persist_dismissed_version(&paths_for_dismiss, ver);
-                }
-            }
+            handle_prompt_dismiss(&paths_for_dismiss, dismiss_ver.as_deref(), kind);
         }),
     });
 }
