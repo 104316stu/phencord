@@ -7,7 +7,8 @@ use serde_json::json;
 
 use crate::actions::tests::{EnvGuard, ACTIONS_TEST_LOCK};
 use crate::plugins::api::{HookCaps, NativePlugin, PluginContext, UiTarget};
-use crate::plugins::{plugin_support, PluginSupport};
+use crate::plugins::support::static_plugin_support;
+use crate::plugins::PluginSupport;
 
 use super::keep_current_channel::{
     has_awaiting_ready_guard_for_tests, is_guild_seen, keep_current_channel_record,
@@ -48,7 +49,7 @@ fn sample_ready(user_id: &str) -> serde_json::Value {
 
 #[test]
 fn keep_current_channel_is_native_and_targets_channel_header() {
-    assert_eq!(plugin_support("keepCurrentChannel"), PluginSupport::Native);
+    assert_eq!(static_plugin_support("keepCurrentChannel"), PluginSupport::Native);
     let plugin = KeepCurrentChannelPlugin;
     let spec = plugin.spec();
     assert!(spec.capabilities.contains(HookCaps::UI));

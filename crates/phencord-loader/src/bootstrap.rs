@@ -40,19 +40,12 @@ fn sync_backdrop_theme_state(refresh_ui: bool) {
         let active_transparent = enabled && drawn;
         ThemeEngine::global().set_backdrop_drawn(active_transparent);
         theme_hook::notify_config_changed(active_transparent, opacity);
-        health::set_subsystem(
-            "backdrop",
-            if enabled {
-                HookState::Active
-            } else {
-                HookState::Skipped
-            },
-            if enabled {
-                format!("enabled (drawn={drawn})")
-            } else {
-                "disabled in config".to_owned()
-            },
-        );
+        let (state, detail) = if enabled {
+            (HookState::Active, format!("enabled (drawn={drawn})"))
+        } else {
+            (HookState::Skipped, "disabled in config".to_owned())
+        };
+        health::set_subsystem("backdrop", state, detail);
     }
     if refresh_ui {
         native_input::schedule_ui_refresh();

@@ -14,7 +14,7 @@ const EXPECTED_WINDOW_SLOT_SIZE: usize = 16;
 /// Master switch keeping every action disabled by default on macOS until live Mac verification
 /// lands (`PLAN.md` section 9, Finding 30). Flipping this constant enables the macOS runtime once
 /// verified on a live Mac client.
-pub(super) const ACTIONS_ENABLED_ON_MACOS: bool = false;
+pub(crate) const ACTIONS_ENABLED_ON_MACOS: bool = false;
 
 pub(super) const WARN_UNSUPPORTED: u64 = 1 << 0;
 pub(super) const WARN_UNINIT: u64 = 1 << 1;
@@ -105,7 +105,6 @@ fn valid_offset(off: Option<usize>, max: usize) -> Option<usize> {
 }
 
 impl ResolvedActions {
-    #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
     pub(super) fn from_sigs(base_live: usize, s: &ActionSigs) -> Self {
         let live = |rva: Option<u64>| rva.map(|r| base_live.wrapping_add(r as usize));
         Self {
@@ -232,6 +231,42 @@ impl ResolvedActions {
             replace_slot,
         })
     }
+
+    /// Whether all action addresses and layouts required by `viewRaw` (`copy_text` + `toast`) resolved.
+    pub(super) fn has_view_raw_actions(&self) -> bool {
+        self.has_update_wrapper()
+            && self.clipboard_new_string.is_some()
+            && self.write_to_clipboard.is_some()
+            && self.task_detach.is_some()
+            && self.try_global_accounts.is_some()
+            && self.first_account.is_some()
+            && self.account_key.is_some()
+            && self.toast.is_some()
+            && self.alloc.is_some()
+    }
+
+    /// Whether all action addresses and layouts required by `keepCurrentChannel` (`navigate` + `visible_channel`) resolved.
+    pub(super) fn has_keep_current_channel_actions(&self) -> bool {
+        self.has_update_wrapper()
+            && self.deep_link.is_some()
+            && self.platform_state.is_some()
+            && self.window_workspace.is_some()
+            && self.entity_map_read.is_some()
+            && self.dealloc.is_some()
+            && self.windows_slot_layout().is_some()
+            && self.platform_state_layout().is_some()
+            && self.pane_layout().is_some()
+    }
+}
+
+/// Returns `true` when `sigs` contains every action address/layout needed by `viewRaw`.
+pub(crate) fn has_view_raw_sigs(sigs: &ActionSigs) -> bool {
+    ResolvedActions::from_sigs(0, sigs).has_view_raw_actions()
+}
+
+/// Returns `true` when `sigs` contains every action address/layout needed by `keepCurrentChannel`.
+pub(crate) fn has_keep_current_channel_sigs(sigs: &ActionSigs) -> bool {
+    ResolvedActions::from_sigs(0, sigs).has_keep_current_channel_actions()
 }
 
 static ADDRS: RwLock<Option<ResolvedActions>> = RwLock::new(None);

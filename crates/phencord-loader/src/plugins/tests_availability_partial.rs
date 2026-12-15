@@ -297,3 +297,85 @@ fn static_marks_stay_primary_even_for_plugins_with_missing_scan_backed_hooks() {
         PluginSupport::BuiltIntoDiscord
     );
 }
+
+#[test]
+fn discord_actions_pilots_gate_by_os_arch_and_scan() {
+    let full = ScanAvailability::all_present();
+
+    for id in ["viewRaw", "keepCurrentChannel"] {
+        let spec = find_spec(id).unwrap();
+
+        // Windows x64 with full scan -> Native.
+        let win_x64 = support_entry(spec, TargetPlatform::WINDOWS_X64, Some(&full));
+        assert_eq!(win_x64.support, PluginSupport::Native, "{id} on WINDOWS_X64");
+        assert!(win_x64.partial.is_none());
+
+        // Windows arm64 -> Arch-unavailable ("Not available on Windows arm64").
+        let win_arm64 = support_entry(spec, TargetPlatform::WINDOWS_ARM64, Some(&full));
+        assert!(
+            matches!(
+                win_arm64.support,
+                PluginSupport::UnavailableOnPlatform { kind: UnavailabilityKind::Arch, .. }
+            ),
+            "{id} on WINDOWS_ARM64 must be Arch-unavailable, got {:?}",
+            win_arm64.support
+        );
+        assert_eq!(
+            win_arm64.support.card_badge(),
+            Some("Not available on Windows arm64")
+        );
+        let (_, body) = win_arm64.modal_notice.expect("arch modal notice");
+        assert!(body.contains("Discord actions layout") && body.contains("Windows arm64"));
+
+        // Linux (x64 & arm64) -> Os-unavailable with a single clean reason (no duplicate UI-tap text).
+        for linux in [TargetPlatform::LINUX_X64, TargetPlatform::LINUX_ARM64] {
+            let entry = support_entry(spec, linux, Some(&full));
+            assert!(
+                matches!(
+                    entry.support,
+                    PluginSupport::UnavailableOnPlatform { kind: UnavailabilityKind::Os, .. }
+                ),
+                "{id} on {linux:?} must be Os-unavailable, got {:?}",
+                entry.support
+            );
+            assert_eq!(entry.support.card_badge(), Some("Not available on Linux"));
+            let reason = entry.support.unavailable_reason().unwrap();
+            assert_eq!(reason, "the Discord actions runtime");
+        }
+
+        // macOS arm64 -> Os-unavailable while ACTIONS_ENABLED_ON_MACOS is false, Native once true.
+        let mac_arm64 = support_entry(spec, TargetPlatform::MACOS_ARM64, Some(&full));
+        if crate::actions::ACTIONS_ENABLED_ON_MACOS {
+            assert_eq!(mac_arm64.support, PluginSupport::Native);
+        } else {
+            assert!(
+                matches!(
+                    mac_arm64.support,
+                    PluginSupport::UnavailableOnPlatform { kind: UnavailabilityKind::Os, .. }
+                ),
+                "{id} on MACOS_ARM64 must be Os-unavailable while macOS actions are off"
+            );
+            assert_eq!(mac_arm64.support.card_badge(), Some("Not available on macOS"));
+            assert_eq!(
+                mac_arm64.support.unavailable_reason(),
+                Some("the macOS Discord actions runtime")
+            );
+        }
+
+        // macOS x64 -> Os-unavailable while off; Arch-unavailable ("Not available on Intel Mac") once on.
+        let mac_x64 = support_entry(spec, TargetPlatform::MACOS_X64, Some(&full));
+        if crate::actions::ACTIONS_ENABLED_ON_MACOS {
+            assert!(matches!(
+                mac_x64.support,
+                PluginSupport::UnavailableOnPlatform { kind: UnavailabilityKind::Arch, .. }
+            ));
+            assert_eq!(mac_x64.support.card_badge(), Some("Not available on Intel Mac"));
+        } else {
+            assert!(matches!(
+                mac_x64.support,
+                PluginSupport::UnavailableOnPlatform { kind: UnavailabilityKind::Os, .. }
+            ));
+            assert_eq!(mac_x64.support.card_badge(), Some("Not available on macOS"));
+        }
+    }
+}

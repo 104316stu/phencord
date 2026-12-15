@@ -215,7 +215,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
     "validUser",
     "vencordToolbox",
     "viewIcons",
-    "viewRaw",
     "voiceMessages",
     "whoReacted",
 ];

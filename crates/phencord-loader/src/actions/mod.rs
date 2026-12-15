@@ -25,6 +25,9 @@ use std::ffi::c_void;
 
 use phencord_sigscan::ActionSigs;
 
+pub(crate) use addrs::{
+    has_keep_current_channel_sigs, has_view_raw_sigs, ACTIONS_ENABLED_ON_MACOS,
+};
 pub(crate) use clipboard::copy_text;
 pub(crate) use composer::{
     composer_insert, composer_mention, composer_replace, composer_text, visible_channel,

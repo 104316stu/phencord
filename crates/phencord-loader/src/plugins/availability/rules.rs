@@ -76,6 +76,10 @@ fn partial_notice(title: Arc<str>, notes: Vec<String>) -> Option<PartialNotice> 
     })
 }
 
+fn uses_discord_actions(id: &str) -> bool {
+    matches!(id, "viewRaw" | "keepCurrentChannel")
+}
+
 /// Evaluates whether `spec` is unavailable, partially limited, or fully available on `(platform, scan)`.
 pub(in crate::plugins) fn evaluate(
     spec: &PluginSpec,
@@ -102,7 +106,17 @@ pub(in crate::plugins) fn evaluate(
         }
         _ => {}
     }
-    if caps.contains(HookCaps::UI) && !platform.has_desktop_os_hooks() {
+    if uses_discord_actions(spec.id) {
+        if !platform.has_desktop_os_hooks() {
+            push_unique(&mut os_missing, "the Discord actions runtime");
+        } else if platform.os == TargetOs::MacOs && !crate::actions::ACTIONS_ENABLED_ON_MACOS {
+            push_unique(&mut os_missing, "the macOS Discord actions runtime");
+        }
+    }
+    if caps.contains(HookCaps::UI)
+        && !platform.has_desktop_os_hooks()
+        && !uses_discord_actions(spec.id)
+    {
         push_unique(&mut os_missing, "UI-thread refresh support");
     }
     if caps.contains(HookCaps::OPEN_URL) && !platform.has_desktop_os_hooks() {
@@ -119,6 +133,9 @@ pub(in crate::plugins) fn evaluate(
     //    `notificationVolume` still scales call ringtones everywhere and gets a partial note below).
     if spec.id == "onePingPerDM" && !platform.has_one_shot_sound_layout() {
         return unavail(platform, UnavailabilityKind::Arch, &["one-shot sound layout"]);
+    }
+    if uses_discord_actions(spec.id) && !platform.has_actions_layout() {
+        return unavail(platform, UnavailabilityKind::Arch, &["Discord actions layout"]);
     }
 
     let mut partial_notes: Vec<String> = Vec::new();
@@ -207,6 +224,15 @@ pub(in crate::plugins) fn evaluate(
         }
         "_core/settings" if !s.settings => {
             push_unique(&mut scan_missing, "the Settings UI hooks");
+        }
+        "viewRaw" if !s.actions_view_raw => {
+            push_unique(&mut scan_missing, "the Discord clipboard and toast action hooks");
+        }
+        "keepCurrentChannel" if !s.actions_keep_current_channel => {
+            push_unique(
+                &mut scan_missing,
+                "the Discord navigation and visible-channel action hooks",
+            );
         }
         "_core/noTrack" => {
             // Crash-report blocking (`DISCORD_DESKTOP_CRASH_REPORTS=0`) needs no hook and runs

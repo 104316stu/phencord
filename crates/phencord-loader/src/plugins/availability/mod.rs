@@ -125,6 +125,15 @@ impl TargetPlatform {
         )
     }
 
+    /// Whether Discord Phoenix actions struct layouts and calling conventions are mapped on this
+    /// target (`Windows x64`, and `macOS arm64` once macOS actions enable).
+    pub const fn has_actions_layout(self) -> bool {
+        matches!(
+            (self.os, self.arch),
+            (TargetOs::Windows, TargetArch::X64) | (TargetOs::MacOs, TargetArch::Arm64)
+        )
+    }
+
     /// Human-readable OS + architecture name for architecture-gated rules.
     pub const fn arch_label(self) -> &'static str {
         match (self.os, self.arch) {
