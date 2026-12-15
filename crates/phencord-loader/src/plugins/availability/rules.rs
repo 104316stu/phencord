@@ -77,7 +77,30 @@ fn partial_notice(title: Arc<str>, notes: Vec<String>) -> Option<PartialNotice> 
 }
 
 fn uses_discord_actions(id: &str) -> bool {
-    matches!(id, "viewRaw" | "keepCurrentChannel")
+    matches!(
+        id,
+        "viewRaw"
+            | "keepCurrentChannel"
+            | "newGuildSettings"
+            | "betterSessions"
+            | "autoDndWhilePlaying.discordDesktop"
+    )
+}
+
+fn actions_platform_supported(platform: TargetPlatform) -> bool {
+    platform.has_desktop_os_hooks()
+        && platform.has_actions_layout()
+        && (platform.os != TargetOs::MacOs || crate::actions::ACTIONS_ENABLED_ON_MACOS)
+}
+
+fn actions_platform_unavailable_label(platform: TargetPlatform) -> &'static str {
+    if !platform.has_desktop_os_hooks()
+        || (platform.os == TargetOs::MacOs && !crate::actions::ACTIONS_ENABLED_ON_MACOS)
+    {
+        platform.os.label()
+    } else {
+        platform.arch_label()
+    }
 }
 
 /// Evaluates whether `spec` is unavailable, partially limited, or fully available on `(platform, scan)`.
@@ -139,20 +162,26 @@ pub(in crate::plugins) fn evaluate(
     }
 
     let mut partial_notes: Vec<String> = Vec::new();
-    let mut arch_partial = false;
+    let mut platform_partial_label: Option<&'static str> = None;
     if spec.id == "notificationVolume" && !platform.has_one_shot_sound_layout() {
-        arch_partial = true;
+        platform_partial_label = Some(platform.arch_label());
         partial_notes.push(format!(
             "Message sounds are not scaled on {}; only call ringtones are scaled.",
             platform.arch_label()
         ));
     }
+    if spec.id == "serverInfo" && !actions_platform_supported(platform) {
+        let label = actions_platform_unavailable_label(platform);
+        platform_partial_label = Some(label);
+        partial_notes.push(format!(
+            "Live Discord store reads are not enabled on {label} yet, so ServerInfo uses Gateway events only."
+        ));
+    }
 
     let Some(s) = scan else {
-        let title = if arch_partial {
-            Arc::from(format!("Limited on {}", platform.arch_label()))
-        } else {
-            Arc::from("Limited on this Discord build")
+        let title = match platform_partial_label {
+            Some(label) => Arc::from(format!("Limited on {label}")),
+            None => Arc::from("Limited on this Discord build"),
         };
         return PluginEvaluation {
             unavailable: None,
@@ -233,6 +262,45 @@ pub(in crate::plugins) fn evaluate(
                 &mut scan_missing,
                 "the Discord navigation and visible-channel action hooks",
             );
+        }
+        "newGuildSettings" if !s.actions_rest => {
+            push_unique(&mut scan_missing, "the Discord REST action hooks");
+        }
+        "betterSessions" => {
+            if !s.actions_rest {
+                push_unique(&mut scan_missing, "the Discord REST action hooks");
+            }
+            if !s.actions_toast {
+                push_unique(&mut scan_missing, "the Discord toast action hooks");
+            }
+        }
+        "autoDndWhilePlaying.discordDesktop" if !s.actions_set_status => {
+            push_unique(&mut scan_missing, "the Discord status action hooks");
+        }
+        "serverInfo" => {
+            let store_plat_ok = actions_platform_supported(platform);
+            let store_ready = store_plat_ok && s.actions_store;
+            match (store_ready, s.gateway_dispatch) {
+                (false, false) => {
+                    push_unique(&mut scan_missing, "the Gateway dispatch hook");
+                    if store_plat_ok {
+                        push_unique(&mut scan_missing, "the Discord store action hooks");
+                    }
+                }
+                (false, true) if store_plat_ok => {
+                    partial_notes.push(
+                        "The Discord store action hooks were not found on this Discord build, so ServerInfo uses Gateway events only."
+                            .to_owned(),
+                    );
+                }
+                (true, false) => {
+                    partial_notes.push(
+                        "The Gateway dispatch hook was not found, so ServerInfo reads Discord's live store only (guild features require Gateway events)."
+                            .to_owned(),
+                    );
+                }
+                _ => {}
+            }
         }
         "_core/noTrack" => {
             // Crash-report blocking (`DISCORD_DESKTOP_CRASH_REPORTS=0`) needs no hook and runs
@@ -397,7 +465,7 @@ pub(in crate::plugins) fn evaluate(
         if no_reply_mention && cap == HookCaps::INCOMING_MESSAGE {
             continue;
         }
-        if spec.id == "ircColors" && cap == HookCaps::GATEWAY {
+        if matches!(spec.id, "ircColors" | "serverInfo") && cap == HookCaps::GATEWAY {
             continue;
         }
         if caps.contains(cap) && !check(s) {
@@ -409,10 +477,9 @@ pub(in crate::plugins) fn evaluate(
         return unavail(platform, UnavailabilityKind::Scan, &scan_missing);
     }
 
-    let title = if arch_partial && partial_notes.len() == 1 {
-        Arc::from(format!("Limited on {}", platform.arch_label()))
-    } else {
-        Arc::from("Limited on this Discord build")
+    let title = match platform_partial_label {
+        Some(label) if partial_notes.len() == 1 => Arc::from(format!("Limited on {label}")),
+        _ => Arc::from("Limited on this Discord build"),
     };
     PluginEvaluation {
         unavailable: None,

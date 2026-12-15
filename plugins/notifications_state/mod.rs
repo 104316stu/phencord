@@ -35,6 +35,8 @@ mod tests_b;
 mod tests_c;
 #[cfg(test)]
 mod tests_wave2_p1;
+#[cfg(test)]
+mod tests_actions_store;
 
 use crate::plugins::api::NativePlugin;
 
@@ -48,8 +50,10 @@ pub use badges_and_guild::{
 };
 #[allow(unused_imports)]
 pub use better_sessions::{
-    better_sessions_display_name, better_sessions_policy, better_sessions_reconcile,
-    better_sessions_set_name, BetterSessionsPolicy, SessionSnapshot, BETTER_SESSIONS_SPEC,
+    better_sessions_display_name, better_sessions_policy, better_sessions_poll_if_due,
+    better_sessions_reconcile, better_sessions_set_name, parse_auth_sessions_response,
+    BetterSessionsPolicy, SessionSnapshot, BETTER_SESSIONS_MIN_POLL_MINUTES,
+    BETTER_SESSIONS_MIN_POLL_MS, BETTER_SESSIONS_SPEC,
 };
 #[allow(unused_imports)]
 pub use console_janitor::{

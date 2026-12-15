@@ -137,10 +137,11 @@ const SERVER_INFO_SPEC: PluginSpec = PluginSpec {
     settings: &[],
 };
 
-static LIVE_SERVER_INFO: LazyLock<RwLock<BTreeMap<String, ServerInfoSummary>>> =
+pub(super) static LIVE_SERVER_INFO: LazyLock<RwLock<BTreeMap<String, ServerInfoSummary>>> =
     LazyLock::new(|| RwLock::new(BTreeMap::new()));
 
 /// Returns live `ServerInfoSummary` snapshots collected from Discord Gateway events.
+#[allow(dead_code)]
 pub fn live_server_info_snapshot() -> Vec<ServerInfoSummary> {
     LIVE_SERVER_INFO
         .read()
@@ -280,39 +281,47 @@ impl NativePlugin for ServerInfoPlugin {
         &SERVER_INFO_SPEC
     }
 
+    fn on_enable(&self, _ctx: &PluginContext<'_>) {
+        super::server_info_store::set_server_info_active(true);
+        super::server_info_store::refresh_server_info_from_store();
+    }
+
     fn on_gateway_event(&self, event: &str, data: &Value, _ctx: &PluginContext<'_>) {
-        let Ok(mut map) = LIVE_SERVER_INFO.write() else {
-            return;
-        };
-        match event {
-            "READY" => {
-                if let Some(guilds) = data.get("guilds").and_then(Value::as_array) {
-                    for g in guilds {
-                        if let Some(summary) = extract_server_info(g) {
-                            if map.len() < 64 || map.contains_key(&summary.id) {
-                                map.insert(summary.id.clone(), summary);
+        if let Ok(mut map) = LIVE_SERVER_INFO.write() {
+            match event {
+                "READY" => {
+                    if let Some(guilds) = data.get("guilds").and_then(Value::as_array) {
+                        for g in guilds {
+                            if let Some(summary) = extract_server_info(g) {
+                                if map.len() < 64 || map.contains_key(&summary.id) {
+                                    map.insert(summary.id.clone(), summary);
+                                }
                             }
                         }
                     }
                 }
-            }
-            "GUILD_CREATE" | "GUILD_UPDATE" => {
-                if let Some(summary) = extract_server_info(data) {
-                    if map.len() < 64 || map.contains_key(&summary.id) {
-                        map.insert(summary.id.clone(), summary);
+                "GUILD_CREATE" | "GUILD_UPDATE" => {
+                    if let Some(summary) = extract_server_info(data) {
+                        if map.len() < 64 || map.contains_key(&summary.id) {
+                            map.insert(summary.id.clone(), summary);
+                        }
                     }
                 }
-            }
-            "GUILD_DELETE" => {
-                if let Some(id) = data.get("id").and_then(Value::as_str) {
-                    map.remove(id);
+                "GUILD_DELETE" => {
+                    if let Some(id) = data.get("id").and_then(Value::as_str) {
+                        map.remove(id);
+                    }
                 }
+                _ => {}
             }
-            _ => {}
+        }
+        if matches!(event, "READY" | "GUILD_CREATE" | "GUILD_UPDATE" | "GUILD_DELETE") {
+            super::server_info_store::refresh_server_info_from_store();
         }
     }
 
     fn on_disable(&self, ctx: &PluginContext<'_>) {
+        super::server_info_store::set_server_info_active(false);
         if let Ok(mut map) = LIVE_SERVER_INFO.write() {
             map.clear();
         }

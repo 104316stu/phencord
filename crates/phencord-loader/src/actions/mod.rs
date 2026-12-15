@@ -38,7 +38,7 @@ use std::ffi::c_void;
 use phencord_sigscan::ActionSigs;
 
 pub(crate) use addrs::{
-    has_keep_current_channel_sigs, has_view_raw_sigs, ACTIONS_ENABLED_ON_MACOS,
+    has_keep_current_channel_sigs, has_toast_sigs, has_view_raw_sigs, ACTIONS_ENABLED_ON_MACOS,
 };
 pub(crate) use clipboard::copy_text;
 pub(crate) use composer::{
@@ -56,6 +56,7 @@ pub(crate) use notify::notify_view;
 pub(crate) use ops::{mark_channel_read, mark_guilds_read, restore_status_on_disable, set_status};
 pub(crate) use rest::rest;
 pub(crate) use store::{enter_hook_scope, read, StoreBackend};
+pub(crate) use store_addrs::{has_rest_sigs, has_set_status_sigs, has_store_sigs};
 
 /// Initializes live action addresses from the verified `ScanReport` at loader bootstrap.
 ///

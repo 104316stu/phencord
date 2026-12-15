@@ -10,6 +10,8 @@ mod builder_cards;
 mod builder_inputs;
 #[forbid(unsafe_code)]
 mod cache;
+#[forbid(unsafe_code)]
+mod card_server_info;
 mod callbacks;
 #[forbid(unsafe_code)]
 mod dispatch;

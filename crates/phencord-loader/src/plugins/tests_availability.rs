@@ -6,7 +6,8 @@ use phencord_sigscan::locate_gpui::UiTapSigs;
 use phencord_sigscan::locate_plugins::{PollSite, TelemetrySigs};
 use phencord_sigscan::{
     AccessGateSigs, ActionSigs, ClientActionSigs, CodePatch, FakeNitroSigs, GatewaySigs, GpuiSigs,
-    ManaThemeSigs, PluginHookSigs, PresenceLoopSigs, ScanReport, SettingsSigs, StyleOffsets,
+    ManaThemeSigs, OpsActionSigs, PluginHookSigs, PresenceLoopSigs, RestActionSigs, ScanReport,
+    SettingsSigs, StoreActionSigs, StyleOffsets,
 };
 
 use super::availability::{
@@ -57,7 +58,46 @@ fn sample_action_sigs_full() -> ActionSigs {
         chat_pane_insert_slot: Some(0xc8),
         chat_pane_get_text_slot: Some(0x118),
         chat_pane_replace_slot: Some(0x120),
-        ..ActionSigs::default()
+        rest: RestActionSigs {
+            request_rva: Some(0x900),
+            options_default_rva: Some(0x904),
+            options_drop_rva: Some(0x908),
+            boxed_future_drop_rva: Some(0x90c),
+            response_drop_rva: Some(0x910),
+            json_parse_rva: Some(0x914),
+            json_value_drop_rva: Some(0x918),
+            http_error_drop_rva: Some(0x91c),
+            client_spawn_rva: Some(0x920),
+            join_handle_drop_rva: Some(0x924),
+            client_http_off: Some(0x790),
+            client_store_off: Some(0x798),
+        },
+        store: StoreActionSigs {
+            read_lock_rva: Some(0x930),
+            read_unlock_rva: Some(0x934),
+            user_get_rva: Some(0x938),
+            channel_get_rva: Some(0x93c),
+            guild_get_rva: Some(0x940),
+            current_user_off: Some(0x1450),
+            users_off: Some(0x1a90),
+            channels_off: Some(0x1ad0),
+            guilds_off: Some(0xac40),
+            read_states_off: Some(0xad80),
+            relationships_off: Some(0xadd0),
+            voice_guilds_off: Some(0x2dd0),
+        },
+        ops: OpsActionSigs {
+            save_to_downloads_rva: Some(0x950),
+            fetch_attachment_rva: Some(0x954),
+            mark_channel_read_spawn_rva: Some(0x958),
+            mark_channel_read_detach_rva: Some(0x95c),
+            mark_channel_read_fut_size: Some(0x198),
+            mark_guilds_read_spawn_rva: Some(0x960),
+            mark_guilds_read_detach_rva: Some(0x964),
+            mark_guilds_read_fut_size: Some(0x48),
+            pick_status_rva: Some(0x968),
+            status_label_rva: Some(0x96c),
+        },
     }
 }
 
@@ -257,12 +297,15 @@ fn from_report_checks_every_field_and_multi_field_conjunction() {
         ("telemetry science", |r| r.plugin_hooks.as_mut().unwrap().telemetry.science = None, |s| !s.telemetry_science),
         ("telemetry beaker", |r| r.plugin_hooks.as_mut().unwrap().telemetry.beaker = None, |s| !s.telemetry_beaker),
         ("telemetry metrics", |r| r.plugin_hooks.as_mut().unwrap().telemetry.metrics = None, |s| !s.telemetry_metrics),
-        ("actions err", |r| r.actions = Err("missing".into()), |s| !s.actions_view_raw && !s.actions_keep_current_channel),
-        ("actions toast", |r| r.actions.as_mut().unwrap().toast_rva = None, |s| !s.actions_view_raw && s.actions_keep_current_channel),
-        ("actions clipboard", |r| r.actions.as_mut().unwrap().write_to_clipboard_rva = None, |s| !s.actions_view_raw && s.actions_keep_current_channel),
+        ("actions err", |r| r.actions = Err("missing".into()), |s| !s.actions_view_raw && !s.actions_keep_current_channel && !s.actions_toast && !s.actions_rest && !s.actions_store && !s.actions_set_status),
+        ("actions toast", |r| r.actions.as_mut().unwrap().toast_rva = None, |s| !s.actions_view_raw && !s.actions_toast && s.actions_keep_current_channel && s.actions_rest),
+        ("actions clipboard", |r| r.actions.as_mut().unwrap().write_to_clipboard_rva = None, |s| !s.actions_view_raw && s.actions_toast && s.actions_keep_current_channel),
         ("actions deep_link", |r| r.actions.as_mut().unwrap().deep_link_rva = None, |s| s.actions_view_raw && !s.actions_keep_current_channel),
         ("actions pane slot", |r| r.actions.as_mut().unwrap().chat_pane_channel_slot = None, |s| s.actions_view_raw && !s.actions_keep_current_channel),
-        ("actions wrapper weak_self", |r| r.actions.as_mut().unwrap().app_weak_self_off = None, |s| !s.actions_view_raw && !s.actions_keep_current_channel),
+        ("actions wrapper weak_self", |r| r.actions.as_mut().unwrap().app_weak_self_off = None, |s| !s.actions_view_raw && !s.actions_keep_current_channel && !s.actions_rest && !s.actions_store && !s.actions_set_status),
+        ("actions rest request", |r| r.actions.as_mut().unwrap().rest.request_rva = None, |s| !s.actions_rest && s.actions_store && s.actions_set_status),
+        ("actions store read_lock", |r| r.actions.as_mut().unwrap().store.read_lock_rva = None, |s| s.actions_rest && !s.actions_store && s.actions_set_status),
+        ("actions ops pick_status", |r| r.actions.as_mut().unwrap().ops.pick_status_rva = None, |s| s.actions_rest && s.actions_store && !s.actions_set_status),
     ];
 
     for &(name, mutate, check) in cases {
@@ -318,6 +361,15 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
         ("keepCurrentChannel", |s| s.actions_keep_current_channel = false, "Discord navigation and visible-channel action hooks"),
         ("keepCurrentChannel", |s| s.ui_tap_div = false, "UI layout tap hook"),
         ("keepCurrentChannel", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
+        ("newGuildSettings", |s| s.actions_rest = false, "Discord REST action hooks"),
+        ("newGuildSettings", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
+        ("betterSessions", |s| s.actions_rest = false, "Discord REST action hooks"),
+        ("betterSessions", |s| s.actions_toast = false, "Discord toast action hooks"),
+        ("betterSessions", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
+        ("autoDndWhilePlaying.discordDesktop", |s| s.actions_set_status = false, "Discord status action hooks"),
+        ("autoDndWhilePlaying.discordDesktop", |s| s.presence_update = false, "presence update hook"),
+        ("autoDndWhilePlaying.discordDesktop", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
+        ("serverInfo", |s| { s.actions_store = false; s.gateway_dispatch = false; }, "Discord store action hooks"),
     ];
 
     for &(id, drop_hook, expected_phrase) in cases {

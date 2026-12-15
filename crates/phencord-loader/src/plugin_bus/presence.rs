@@ -62,9 +62,11 @@ pub fn os_idle_duration_ms() -> Option<u64> {
 }
 
 /// Evaluates `AutoDndWhilePlaying` against an outbound Gateway `PresenceUpdate`
-/// (`status`: `0=online, 1=idle, 2=dnd, 3=invisible, 4=offline`) and returns the status to send.
+/// (`status`: `0=online, 1=idle, 2=dnd, 3=invisible, 4=offline`) and posts `set_status` jobs on
+/// game start/end without calling `pick_status` synchronously inside the presence hook.
 /// `CustomIdle` does not rewrite packets: it changes Discord's own idle threshold instead.
 pub fn transform_outbound_presence_status(status: u8, has_playing_game: bool) -> u8 {
+    crate::plugins::permissions_rpc_dev::auto_dnd_on_presence_game(has_playing_game, status);
     crate::plugins::permissions_rpc_dev::auto_dnd_status_override(has_playing_game, status)
         .unwrap_or(status)
 }

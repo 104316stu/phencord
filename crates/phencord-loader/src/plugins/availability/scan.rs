@@ -51,6 +51,10 @@ pub struct ScanAvailability {
     pub telemetry_metrics: bool,
     pub actions_view_raw: bool,
     pub actions_keep_current_channel: bool,
+    pub actions_toast: bool,
+    pub actions_rest: bool,
+    pub actions_store: bool,
+    pub actions_set_status: bool,
 }
 
 impl ScanAvailability {
@@ -134,6 +138,10 @@ impl ScanAvailability {
         if let Ok(act) = &report.actions {
             out.actions_view_raw = crate::actions::has_view_raw_sigs(act);
             out.actions_keep_current_channel = crate::actions::has_keep_current_channel_sigs(act);
+            out.actions_toast = crate::actions::has_toast_sigs(act);
+            out.actions_rest = crate::actions::has_rest_sigs(act);
+            out.actions_store = crate::actions::has_store_sigs(act);
+            out.actions_set_status = crate::actions::has_set_status_sigs(act);
         }
         out
     }
@@ -170,6 +178,7 @@ impl ScanAvailability {
             taskbar_overlay_patch: true, tray_unread_patch: true,
             telemetry_science: true, telemetry_beaker: true, telemetry_metrics: true,
             actions_view_raw: true, actions_keep_current_channel: true,
+            actions_toast: true, actions_rest: true, actions_store: true, actions_set_status: true,
         }
     }
 

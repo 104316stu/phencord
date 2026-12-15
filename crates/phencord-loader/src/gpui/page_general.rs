@@ -344,29 +344,9 @@ pub(super) fn render_general_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
         root = b.push_div(root, tb_sec);
     }
 
-    // 8. Optional Server Info inspector
+    // 8. Optional Server Info picker card
     if crate::plugins::is_active("serverInfo") {
-        let lines: Vec<String> = crate::plugins::permissions_rpc_dev::live_server_info_snapshot()
-            .into_iter()
-            .take(4)
-            .map(|s| {
-                format!(
-                    "[ServerInfo] {} ({}) — {} members, {} channels, {} roles, Tier {}",
-                    s.name, s.id, s.member_count, s.channel_count, s.role_count, s.boost_tier
-                )
-            })
-            .collect();
-        if !lines.is_empty() {
-            root = b.push_div(root, b.divider());
-            let mut insp_sec = b.v_stack(8.0);
-            insp_sec = b.push_div(insp_sec, b.section_heading("Live Discord Inspectors"));
-            let mut insp_card = b.dark_card(6.0);
-            for line in &lines {
-                insp_card = b.push_div(insp_card, b.body_text(line));
-            }
-            insp_sec = b.push_div(insp_sec, insp_card);
-            root = b.push_div(root, insp_sec);
-        }
+        root = super::card_server_info::render_server_info_section(b, root);
     }
 
     root

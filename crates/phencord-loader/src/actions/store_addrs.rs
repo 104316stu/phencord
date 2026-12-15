@@ -181,6 +181,24 @@ impl ResolvedStoreActions {
     }
 }
 
+/// Returns `true` when `sigs` contains every field required by `actions::rest`.
+pub(crate) fn has_rest_sigs(sigs: &ActionSigs) -> bool {
+    let core = ResolvedActions::from_sigs(0, sigs);
+    ResolvedStoreActions::from_sigs(0, sigs).has_rest(&core)
+}
+
+/// Returns `true` when `sigs` contains every field required by `actions::read`.
+pub(crate) fn has_store_sigs(sigs: &ActionSigs) -> bool {
+    let core = ResolvedActions::from_sigs(0, sigs);
+    ResolvedStoreActions::from_sigs(0, sigs).has_store_read(&core)
+}
+
+/// Returns `true` when `sigs` contains every field required by `actions::set_status`.
+pub(crate) fn has_set_status_sigs(sigs: &ActionSigs) -> bool {
+    let core = ResolvedActions::from_sigs(0, sigs);
+    ResolvedStoreActions::from_sigs(0, sigs).has_set_status(&core)
+}
+
 static STORE_ADDRS: RwLock<Option<ResolvedStoreActions>> = RwLock::new(None);
 
 /// Stores validated live store/REST/ops addresses resolved at bootstrap (disabled on Linux and on

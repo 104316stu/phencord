@@ -269,6 +269,11 @@ impl ResolvedActions {
     }
 }
 
+/// Returns `true` when `sigs` contains every action address needed for `actions::toast`.
+pub(crate) fn has_toast_sigs(sigs: &ActionSigs) -> bool {
+    ResolvedActions::from_sigs(0, sigs).has_toast_actions()
+}
+
 /// Returns `true` when `sigs` contains every action address/layout needed by `viewRaw`.
 pub(crate) fn has_view_raw_sigs(sigs: &ActionSigs) -> bool {
     ResolvedActions::from_sigs(0, sigs).has_view_raw_actions()

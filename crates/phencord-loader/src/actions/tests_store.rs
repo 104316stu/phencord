@@ -77,17 +77,10 @@ impl StoreActionsTestGuard {
         Self { _lock: lock, env }
     }
 
-    pub(crate) fn set_full_addrs(&self) {
-        set_store_addrs_for_tests(Some(full_store_addrs()));
-    }
-
-    pub(crate) fn drain(&self) {
-        self.env.drain();
-    }
-
-    pub(crate) fn take_action_calls(&self) -> Vec<(String, String)> {
-        self.env.take_calls()
-    }
+    pub(crate) fn set_full_addrs(&self) { set_store_addrs_for_tests(Some(full_store_addrs())); }
+    pub(crate) fn set_plugin_active(&self, id: &'static str, active: bool) { tests::set_fake_plugin_active(id, active); }
+    pub(crate) fn drain(&self) { self.env.drain(); }
+    pub(crate) fn take_action_calls(&self) -> Vec<(String, String)> { self.env.take_calls() }
 
     pub(crate) fn set_mock_store(&self, mock: MockStore) {
         HARNESS

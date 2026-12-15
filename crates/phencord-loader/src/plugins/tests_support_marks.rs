@@ -11,11 +11,10 @@ use super::support::{
 use super::tests_lifecycle::{base_config_matching_boot_fakenitro, TestEnvGuard};
 use super::*;
 
-const AUDITED_NOT_YET_WORKING_41: &[&str] = &[
+const AUDITED_NOT_YET_WORKING_40: &[&str] = &[
     "addAttachments",
     "alwaysAnimate",
     "alwaysTrust",
-    "betterSessions",
     "betterSettings",
     "callTimer",
     "characterCounter",
@@ -58,8 +57,8 @@ const AUDITED_NOT_YET_WORKING_41: &[&str] = &[
 #[test]
 fn audited_broken_plugins_are_marked_not_yet_working() {
     let _env = TestEnvGuard::acquire();
-    assert_eq!(AUDITED_NOT_YET_WORKING_41.len(), 41);
-    for &id in AUDITED_NOT_YET_WORKING_41 {
+    assert_eq!(AUDITED_NOT_YET_WORKING_40.len(), 40);
+    for &id in AUDITED_NOT_YET_WORKING_40 {
         assert!(
             NOT_YET_WORKING_IDS.contains(&id),
             "{id} must be listed in NOT_YET_WORKING_IDS"
@@ -72,10 +71,17 @@ fn audited_broken_plugins_are_marked_not_yet_working() {
         assert!(!plugin_support(id).is_working(), "{id} must not report working");
         assert_eq!(plugin_support(id).card_badge(), Some("Not working yet"));
     }
-    for working_pilot in ["viewRaw", "keepCurrentChannel"] {
+    for working_pilot in [
+        "viewRaw",
+        "keepCurrentChannel",
+        "newGuildSettings",
+        "betterSessions",
+        "autoDndWhilePlaying.discordDesktop",
+        "serverInfo",
+    ] {
         assert!(
             !NOT_YET_WORKING_IDS.contains(&working_pilot),
-            "{working_pilot} is implemented via the Discord actions layer and must not be in NOT_YET_WORKING_IDS"
+            "{working_pilot} is implemented natively and must not be in NOT_YET_WORKING_IDS"
         );
         assert_eq!(
             support::static_plugin_support(working_pilot),
