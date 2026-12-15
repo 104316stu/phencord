@@ -168,3 +168,43 @@ pub fn schedule_ui_tap() -> bool {
         false
     }
 }
+
+/// Runs `actions::on_ui_thread` on the app main thread, from any thread. Returns `false` on
+/// platforms without a UI-thread post (Linux) or before a Windows host window is attached.
+pub fn schedule_actions() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::schedule_actions()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::actions::schedule()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
+}
+
+/// Runs `actions::on_ui_thread` on Discord's UI thread after `delay` (busy-borrow back-off).
+pub fn schedule_actions_after(delay: std::time::Duration) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::schedule_actions_after(delay)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::actions::schedule_after(delay)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = delay;
+        false
+    }
+}
+
+/// Ensures the dedicated Windows actions main-window subclass is attached (UI thread only).
+pub fn ensure_actions_window_on_ui_thread() {
+    #[cfg(target_os = "windows")]
+    windows::actions::ensure_attached_on_ui_thread();
+}

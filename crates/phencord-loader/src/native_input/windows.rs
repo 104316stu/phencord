@@ -1,5 +1,7 @@
 //! Windows Win32 window subclass keyboard/clipboard hook and UI refresh dispatcher.
 
+pub mod actions;
+mod clipboard;
 pub mod no_f1;
 #[cfg(test)]
 mod tests;
@@ -12,9 +14,12 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+pub(super) use clipboard::write_clipboard;
+use clipboard::read_clipboard;
+
 use super::state::{
     apply_edit, blur, decode_win_utf16_unit, ensure_settings_open_for_key_event, has_any_focus,
-    KeyEdit, MAX_INPUT_BYTES,
+    KeyEdit,
 };
 
 const SUBCLASS_ID: usize = 0x5048_454E; // "PHEN"
@@ -40,9 +45,6 @@ const VK_A: usize = 0x41;
 const VK_C: usize = 0x43;
 const VK_V: usize = 0x56;
 const VK_X: usize = 0x58;
-
-const CF_UNICODETEXT: u32 = 13;
-const GMEM_MOVEABLE: u32 = 0x0002;
 
 #[repr(C)]
 struct Msg {
@@ -104,11 +106,6 @@ unsafe extern "system" {
     ) -> i32;
     fn TranslateMessage(lp_msg: *const Msg) -> i32;
     fn GetKeyState(n_virt_key: i32) -> i16;
-    fn OpenClipboard(hwnd_new_owner: *mut c_void) -> i32;
-    fn CloseClipboard() -> i32;
-    fn EmptyClipboard() -> i32;
-    fn GetClipboardData(u_format: u32) -> *mut c_void;
-    fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
 }
 
 #[link(name = "comctl32")]
@@ -130,10 +127,6 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetCurrentThreadId() -> u32;
-    fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut c_void;
-    fn GlobalLock(h_mem: *mut c_void) -> *mut c_void;
-    fn GlobalUnlock(h_mem: *mut c_void) -> i32;
-    fn GlobalFree(h_mem: *mut c_void) -> *mut c_void;
 }
 
 static ATTACHED_HWND: AtomicUsize = AtomicUsize::new(0);
@@ -201,62 +194,6 @@ unsafe fn find_ui_thread_hwnd() -> *mut c_void {
     }
 }
 
-unsafe fn read_clipboard(hwnd: *mut c_void) -> Option<String> {
-    // SAFETY: Opens, reads bounded UTF-16 `CF_UNICODETEXT` under `GlobalLock`, unlocks, and closes clipboard.
-    unsafe {
-        if OpenClipboard(hwnd) == 0 {
-            return None;
-        }
-        let out = (|| {
-            let h = GetClipboardData(CF_UNICODETEXT);
-            if h.is_null() {
-                return None;
-            }
-            let p = GlobalLock(h).cast::<u16>();
-            if p.is_null() {
-                return None;
-            }
-            let max_units = MAX_INPUT_BYTES * 2;
-            let mut len = 0usize;
-            while len < max_units && *p.add(len) != 0 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts(p, len);
-            let text = String::from_utf16_lossy(slice);
-            let _ = GlobalUnlock(h);
-            Some(text)
-        })();
-        let _ = CloseClipboard();
-        out
-    }
-}
-
-pub(super) unsafe fn write_clipboard(hwnd: *mut c_void, text: &str) {
-    let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-    let bytes = wide.len().saturating_mul(2);
-    // SAFETY: Copies NUL-terminated UTF-16 into `GMEM_MOVEABLE` buffer and transfers ownership to clipboard on success.
-    unsafe {
-        if OpenClipboard(hwnd) == 0 {
-            return;
-        }
-        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-        if !hmem.is_null() {
-            let dst = GlobalLock(hmem).cast::<u16>();
-            if !dst.is_null() {
-                ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
-                let _ = GlobalUnlock(hmem);
-                let _ = EmptyClipboard();
-                if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
-                    let _ = GlobalFree(hmem);
-                }
-            } else {
-                let _ = GlobalFree(hmem);
-            }
-        }
-        let _ = CloseClipboard();
-    }
-}
-
 unsafe extern "system" fn subclass_proc(
     hwnd: *mut c_void,
     msg: u32,
@@ -275,6 +212,7 @@ unsafe extern "system" fn subclass_proc(
         PENDING_HIGH_SURROGATE.with(|c| c.set(0));
         blur();
         crate::ui_tap::input_window_destroyed();
+        crate::actions::on_host_window_changed();
         // SAFETY: Chaining `WM_NCDESTROY` to the next subclass/default window procedure.
         return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
     }
@@ -288,6 +226,16 @@ unsafe extern "system" fn subclass_proc(
     if msg == WM_PHENCORD_SYNC_NO_F1 {
         let _ = std::panic::catch_unwind(no_f1::sync);
         return 0;
+    }
+    if hwnd as usize != actions::actions_hwnd() {
+        if msg == actions::WM_PHENCORD_ACTIONS {
+            let _ = std::panic::catch_unwind(crate::actions::on_ui_thread);
+            return 0;
+        }
+        if msg == actions::WM_TIMER && wparam == actions::ACTIONS_BACKOFF_TIMER {
+            actions::on_timer(hwnd);
+            return 0;
+        }
     }
     if msg == ui_tap::WM_PHENCORD_UI_TAP && !ui_tap::is_watched_hwnd(hwnd as usize) {
         let _ = std::panic::catch_unwind(crate::ui_tap::on_ui_thread);
@@ -438,11 +386,16 @@ pub fn ensure_attached_on_ui_thread() {
             if !ui_tap::is_watched_hwnd(prev) {
                 ui_tap::stop_timer(prev as *mut c_void);
             }
+            if prev != actions::actions_hwnd() {
+                actions::stop_timer(prev as *mut c_void);
+            }
             let _ = RemoveWindowSubclass(prev as *mut c_void, subclass_proc, SUBCLASS_ID);
         }
         if SetWindowSubclass(hwnd, subclass_proc, SUBCLASS_ID, 0) != 0 {
             ATTACHED_HWND.store(hwnd as usize, Ordering::Release);
+            actions::ensure_attached_on_ui_thread();
             crate::ui_tap::host_window_changed();
+            crate::actions::on_host_window_changed();
             log::info!(
                 "native_input: attached Win32 window subclass (hwnd={:#x}) for in-Discord text inputs",
                 hwnd as usize

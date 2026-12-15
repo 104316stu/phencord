@@ -5,7 +5,7 @@ use phencord_sigscan::image::{Arch, BinaryFormat};
 use phencord_sigscan::locate_gpui::UiTapSigs;
 use phencord_sigscan::locate_plugins::{PollSite, TelemetrySigs};
 use phencord_sigscan::{
-    AccessGateSigs, ClientActionSigs, CodePatch, FakeNitroSigs, GatewaySigs, GpuiSigs,
+    AccessGateSigs, ActionSigs, ClientActionSigs, CodePatch, FakeNitroSigs, GatewaySigs, GpuiSigs,
     ManaThemeSigs, PluginHookSigs, PresenceLoopSigs, ScanReport, SettingsSigs, StyleOffsets,
 };
 
@@ -13,6 +13,52 @@ use super::availability::{
     support_entry, ScanAvailability, TargetPlatform, UnavailabilityKind, CAP_SCAN_CHECKS,
 };
 use super::*;
+
+fn sample_action_sigs_full() -> ActionSigs {
+    ActionSigs {
+        app_borrow_mut_rva: Some(0x700),
+        app_finish_update_rva: Some(0x710),
+        app_guard_drop_rva: Some(0x720),
+        pending_updates_off: Some(0x5e8),
+        location_rva: Some(0x730),
+        entity_map_read_rva: Some(0x740),
+        app_notify_rva: Some(0x750),
+        try_global_accounts_rva: Some(0x760),
+        first_account_rva: Some(0x770),
+        shared_client_rva: Some(0x780),
+        account_key_rva: Some(0x790),
+        deep_link_rva: Some(0x7a0),
+        platform_state_rva: Some(0x7b0),
+        window_workspace_rva: Some(0x7c0),
+        entry_window_off: Some(0xe8),
+        composer_mention_rva: Some(0x7d0),
+        workspace_panes_off: Some(0xd28),
+        toast_rva: Some(0x7e0),
+        confirm_rva: Some(0x7f0),
+        clipboard_new_string_rva: Some(0x800),
+        write_to_clipboard_rva: Some(0x810),
+        task_detach_rva: Some(0x820),
+        open_url_rva: Some(0x830),
+        alloc_rva: Some(0x840),
+        dealloc_rva: Some(0x850),
+        entity_map_off: Some(0x28),
+        app_windows_ptr_off: Some(0x108),
+        app_windows_len_off: Some(0x110),
+        app_windows_slot_size: Some(16),
+        app_weak_self_off: Some(0x300),
+        app_platform_off: Some(0x308),
+        platform_active_window_slot: Some(0xa0),
+        platform_state_ptr_off: Some(0x8),
+        platform_state_len_off: Some(0x10),
+        platform_state_entry_stride: Some(0x138),
+        panes_host_list_slot: Some(0x38),
+        chat_pane_channel_slot: Some(0x40),
+        chat_pane_in_window_slot: Some(0x88),
+        chat_pane_insert_slot: Some(0xc8),
+        chat_pane_get_text_slot: Some(0x118),
+        chat_pane_replace_slot: Some(0x120),
+    }
+}
 
 pub(super) fn sample_scan_report_full() -> ScanReport {
     let patch = CodePatch {
@@ -126,6 +172,7 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
             },
             ..PluginHookSigs::default()
         }),
+        actions: Ok(sample_action_sigs_full()),
     }
 }
 
@@ -209,6 +256,12 @@ fn from_report_checks_every_field_and_multi_field_conjunction() {
         ("telemetry science", |r| r.plugin_hooks.as_mut().unwrap().telemetry.science = None, |s| !s.telemetry_science),
         ("telemetry beaker", |r| r.plugin_hooks.as_mut().unwrap().telemetry.beaker = None, |s| !s.telemetry_beaker),
         ("telemetry metrics", |r| r.plugin_hooks.as_mut().unwrap().telemetry.metrics = None, |s| !s.telemetry_metrics),
+        ("actions err", |r| r.actions = Err("missing".into()), |s| !s.actions_view_raw && !s.actions_keep_current_channel),
+        ("actions toast", |r| r.actions.as_mut().unwrap().toast_rva = None, |s| !s.actions_view_raw && s.actions_keep_current_channel),
+        ("actions clipboard", |r| r.actions.as_mut().unwrap().write_to_clipboard_rva = None, |s| !s.actions_view_raw && s.actions_keep_current_channel),
+        ("actions deep_link", |r| r.actions.as_mut().unwrap().deep_link_rva = None, |s| s.actions_view_raw && !s.actions_keep_current_channel),
+        ("actions pane slot", |r| r.actions.as_mut().unwrap().chat_pane_channel_slot = None, |s| s.actions_view_raw && !s.actions_keep_current_channel),
+        ("actions wrapper weak_self", |r| r.actions.as_mut().unwrap().app_weak_self_off = None, |s| !s.actions_view_raw && !s.actions_keep_current_channel),
     ];
 
     for &(name, mutate, check) in cases {
@@ -258,6 +311,12 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
         ("ircColors", |s| s.ui_tap_text = false, "UI text model hook"),
         ("hideAttachments", |s| s.ui_tap_div = false, "UI layout tap hook"),
         ("hideAttachments", |s| s.ui_tap_display = false, "element display style offset"),
+        ("viewRaw", |s| s.actions_view_raw = false, "Discord clipboard and toast action hooks"),
+        ("viewRaw", |s| s.ui_tap_div = false, "UI layout tap hook"),
+        ("viewRaw", |s| s.incoming_message = false, "incoming message hook"),
+        ("keepCurrentChannel", |s| s.actions_keep_current_channel = false, "Discord navigation and visible-channel action hooks"),
+        ("keepCurrentChannel", |s| s.ui_tap_div = false, "UI layout tap hook"),
+        ("keepCurrentChannel", |s| s.gateway_dispatch = false, "Gateway dispatch hook"),
     ];
 
     for &(id, drop_hook, expected_phrase) in cases {

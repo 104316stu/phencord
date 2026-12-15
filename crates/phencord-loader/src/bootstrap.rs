@@ -18,7 +18,8 @@ use phencord_updater::{
 };
 
 use crate::{
-    boot_gate, fakenitro, gpui, native_input, plugin_bus, plugins, settings, theme_hook, watcher,
+    actions, boot_gate, fakenitro, gpui, native_input, plugin_bus, plugins, settings, theme_hook,
+    watcher,
 };
 
 static BOOTSTRAPPED: AtomicBool = AtomicBool::new(false);
@@ -39,19 +40,12 @@ fn sync_backdrop_theme_state(refresh_ui: bool) {
         let active_transparent = enabled && drawn;
         ThemeEngine::global().set_backdrop_drawn(active_transparent);
         theme_hook::notify_config_changed(active_transparent, opacity);
-        health::set_subsystem(
-            "backdrop",
-            if enabled {
-                HookState::Active
-            } else {
-                HookState::Skipped
-            },
-            if enabled {
-                format!("enabled (drawn={drawn})")
-            } else {
-                "disabled in config".to_owned()
-            },
-        );
+        let (state, detail) = if enabled {
+            (HookState::Active, format!("enabled (drawn={drawn})"))
+        } else {
+            (HookState::Skipped, "disabled in config".to_owned())
+        };
+        health::set_subsystem("backdrop", state, detail);
     }
     if refresh_ui {
         native_input::schedule_ui_refresh();
@@ -413,6 +407,10 @@ pub(crate) fn bootstrap_entry() {
         unsafe { plugin_bus::init_plugin_hooks(base_live, ph_sigs) };
         crate::open_in_app::init(base_live, ph_sigs);
         crate::system_badge::init(base_live, ph_sigs);
+    }
+    if let Ok(act_sigs) = &report.actions {
+        // SAFETY: `base_live` and `act_sigs` were verified against the live Discord Phoenix process image.
+        unsafe { actions::init(base_live, act_sigs) };
     }
 
     // SAFETY: `base_live` and `fn_sigs` were verified against the live Discord Phoenix image.

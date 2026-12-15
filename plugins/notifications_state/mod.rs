@@ -11,6 +11,8 @@ mod better_sessions;
 mod console_janitor;
 mod crash_handler;
 mod helpers;
+mod keep_current_channel;
+mod keep_current_channel_store;
 mod one_ping_per_dm;
 mod one_ping_per_dm_state;
 mod pending_typing_ack;
@@ -31,6 +33,8 @@ pub(crate) use tests_a::GLOBAL_TEST_LOCK;
 mod tests_b;
 #[cfg(test)]
 mod tests_c;
+#[cfg(test)]
+mod tests_wave2_p1;
 
 use crate::plugins::api::NativePlugin;
 

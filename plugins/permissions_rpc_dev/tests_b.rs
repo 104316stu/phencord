@@ -298,6 +298,9 @@ fn security_hardening_urls_masks_rpc_metadata_and_view_raw() {
     assert!(act["metadata"].get("has_api_key").is_none());
 
     // ViewRaw: strips expanded sensitive keys and clears cache on disable.
+    let _cache_lock = super::view_raw::RAW_CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let vr = find_plugin(&list, "viewRaw");
     let vr_ctx = PluginContext::new(vr.spec(), &cfg);
     let sensitive = json!({

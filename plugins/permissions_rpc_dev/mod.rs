@@ -31,6 +31,8 @@ mod tests_a;
 mod tests_b;
 #[cfg(test)]
 mod tests_presence;
+#[cfg(test)]
+mod tests_wave2_p1;
 
 use crate::plugins::api::NativePlugin;
 

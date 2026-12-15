@@ -22,7 +22,7 @@ pub fn dispatch_outgoing_message(msg: &mut serde_json::Value) -> bool {
     for idx in indices {
         let p = &REGISTRY.plugins[idx];
         let ctx = PluginContext::new(p.spec(), &cfg);
-        if p.on_outgoing_message(msg, &ctx) {
+        if crate::actions::with_plugin_scope(p.spec().id, || p.on_outgoing_message(msg, &ctx)) {
             modified = true;
         }
     }
@@ -44,7 +44,7 @@ pub fn dispatch_edit_message(content: &mut String) -> bool {
     for idx in indices {
         let p = &REGISTRY.plugins[idx];
         let ctx = PluginContext::new(p.spec(), &cfg);
-        if p.on_edit_message(content, &ctx) {
+        if crate::actions::with_plugin_scope(p.spec().id, || p.on_edit_message(content, &ctx)) {
             modified = true;
         }
     }
@@ -66,7 +66,7 @@ pub fn dispatch_incoming_message(msg: &mut serde_json::Value) -> bool {
     for idx in indices {
         let p = &REGISTRY.plugins[idx];
         let ctx = PluginContext::new(p.spec(), &cfg);
-        if p.on_incoming_message(msg, &ctx) {
+        if crate::actions::with_plugin_scope(p.spec().id, || p.on_incoming_message(msg, &ctx)) {
             modified = true;
         }
     }
@@ -172,7 +172,9 @@ pub fn dispatch_gateway_event_from(connection: usize, event: &str, data: &serde_
         for idx in indices {
             let p = &REGISTRY.plugins[idx];
             let ctx = PluginContext::new(p.spec(), &cfg);
-            p.on_gateway_event(event, data, &ctx);
+            crate::actions::with_plugin_scope(p.spec().id, || {
+                p.on_gateway_event(event, data, &ctx)
+            });
         }
     });
     if is_ready {

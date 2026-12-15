@@ -220,7 +220,7 @@ pub fn forget_main_window() {
 /// Preferred live `HWND` for UI-tap messages and timers: a visible watched `HWND` (or any live
 /// watched `HWND` if all watched windows are hidden), falling back to `ATTACHED_HWND` before
 /// `workspace` has been laid out.
-fn target_hwnd() -> *mut c_void {
+pub(super) fn target_hwnd() -> *mut c_void {
     let watched = WATCHED_HWNDS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

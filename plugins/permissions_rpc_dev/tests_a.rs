@@ -218,6 +218,9 @@ fn custom_rpc_validates_and_builds_discord_activity_payload() {
 
 #[test]
 fn view_raw_sorts_keys_strips_sensitive_data_and_honors_target_toggles() {
+    let _cache_lock = super::view_raw::RAW_CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let list = plugins();
     let plugin = find_plugin(&list, "viewRaw");
 
