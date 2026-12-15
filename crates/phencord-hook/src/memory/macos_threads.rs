@@ -20,8 +20,9 @@ extern "C" {
 }
 
 #[cfg(target_arch = "aarch64")]
-unsafe fn thread_pc(th: u32) -> Option<usize> {
+unsafe fn thread_pc_and_lr(th: u32) -> Option<(usize, usize)> {
     const ARM_THREAD_STATE64: i32 = 6;
+    const PTR_MASK: u64 = 0x0000_ffff_ffff_ffff;
     #[repr(C)]
     struct ArmThreadState64 {
         x: [u64; 29],
@@ -45,11 +46,14 @@ unsafe fn thread_pc(th: u32) -> Option<usize> {
     if kr != 0 {
         return None;
     }
-    Some((state.pc & 0x0000_ffff_ffff_ffff) as usize)
+    Some((
+        (state.pc & PTR_MASK) as usize,
+        (state.lr & PTR_MASK) as usize,
+    ))
 }
 
 #[cfg(target_arch = "x86_64")]
-unsafe fn thread_pc(th: u32) -> Option<usize> {
+unsafe fn thread_pc_and_lr(th: u32) -> Option<(usize, usize)> {
     const X86_THREAD_STATE64: i32 = 4;
     #[repr(C)]
     struct X86ThreadState64 {
@@ -88,7 +92,14 @@ unsafe fn thread_pc(th: u32) -> Option<usize> {
     if kr != 0 {
         return None;
     }
-    Some(state.rip as usize)
+    Some((state.rip as usize, 0))
+}
+
+/// Checks whether a parked thread's `pc` or `lr` falls inside `[target, patch_end)`.
+/// Checking `lr` prevents resuming a thread paused inside an outlined prologue helper (`bl`)
+/// whose return address points into the overwritten prologue bytes.
+fn addr_conflicts(pc: usize, lr: usize, target: usize, patch_end: usize) -> bool {
+    (pc >= target && pc < patch_end) || (lr >= target && lr < patch_end)
 }
 
 pub(super) struct ParkedThreads {
@@ -142,8 +153,8 @@ impl ParkedThreads {
 
             let parked = Self { task, threads };
             let conflict = parked.threads.iter().any(|&th| {
-                unsafe { thread_pc(th) }
-                    .is_some_and(|pc| pc >= target && pc < patch_end)
+                unsafe { thread_pc_and_lr(th) }
+                    .is_some_and(|(pc, lr)| addr_conflicts(pc, lr, target, patch_end))
             });
             if !conflict {
                 return Ok(parked);
@@ -166,5 +177,24 @@ impl Drop for ParkedThreads {
                 mach_port_deallocate(self.task, th);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::addr_conflicts;
+
+    #[test]
+    fn addr_conflicts_catches_both_pc_and_lr_inside_patch_range() {
+        let target = 0x1_0000_1000usize;
+        let patch_end = target + 16;
+        // Clean PC and LR outside the patched prologue.
+        assert!(!addr_conflicts(target + 0x40, target - 4, target, patch_end));
+        // PC directly inside the patched prologue.
+        assert!(addr_conflicts(target + 4, 0, target, patch_end));
+        // PC inside an outlined prologue helper while LR points to `target + 8`.
+        assert!(addr_conflicts(0x1_0000_9070, target + 8, target, patch_end));
+        // Boundary: `patch_end` itself is the first unpatched instruction.
+        assert!(!addr_conflicts(patch_end, patch_end, target, patch_end));
     }
 }
