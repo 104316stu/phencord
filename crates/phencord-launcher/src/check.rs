@@ -90,7 +90,7 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
                 .collect::<Vec<_>>(),
             g.matched_experiments
         ),
-        Err(e) => println!("[SKIP] access_gate  -> {e} (non-fatal)"),
+        Err(e) => println!("[FAIL] access_gate  -> {e}"),
     }
 
     match &report.mana_theme {
