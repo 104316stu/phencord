@@ -137,6 +137,108 @@ pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
     res
 }
 
+fn within_rip_range(target: usize, candidate: usize) -> bool {
+    const MAX_DIST: usize = 0x7800_0000;
+    target.abs_diff(candidate) <= MAX_DIST
+}
+
+fn alloc_rw_near(target: usize, alloc_len: usize) -> Result<*mut u8> {
+    let ps = page_size();
+    let base = target & !(ps - 1);
+    const DELTAS: [usize; 12] = [
+        0x0100_0000,
+        0x0400_0000,
+        0x1000_0000,
+        0x2000_0000,
+        0x3000_0000,
+        0x4000_0000,
+        0x5000_0000,
+        0x6000_0000,
+        0x6800_0000,
+        0x7000_0000,
+        0x7400_0000,
+        0x0040_0000,
+    ];
+    for delta in DELTAS {
+        for hint in [base.saturating_add(delta), base.saturating_sub(delta)] {
+            if hint < 0x10000 {
+                continue;
+            }
+            // SAFETY: Anonymous private RW `mmap` with non-fixed hint cannot overwrite existing mappings.
+            let ptr = unsafe {
+                libc::mmap(
+                    hint as *mut std::ffi::c_void,
+                    alloc_len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                continue;
+            }
+            if within_rip_range(target, ptr as usize) {
+                return Ok(ptr.cast::<u8>());
+            }
+            // SAFETY: `ptr` was just returned by `mmap` with length `alloc_len`.
+            unsafe {
+                libc::munmap(ptr, alloc_len);
+            }
+        }
+    }
+    // SAFETY: Unconstrained anonymous private RW `mmap` fallback (>2 GiB thunks handle arbitrary addresses).
+    let ptr = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            alloc_len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    if ptr == libc::MAP_FAILED {
+        return Err(HookError::TrampolineAlloc);
+    }
+    Ok(ptr.cast::<u8>())
+}
+
+pub fn alloc_and_build_trampoline_near<F>(
+    target: usize,
+    alloc_len: usize,
+    build: F,
+) -> Result<(*mut u8, usize)>
+where
+    F: FnOnce(usize) -> Result<Vec<u8>>,
+{
+    let ptr = alloc_rw_near(target, alloc_len)?;
+    let code = match build(ptr as usize) {
+        Ok(c) if c.len() <= alloc_len => c,
+        Ok(_) => {
+            free_trampoline(ptr, alloc_len);
+            return Err(HookError::TrampolineAlloc);
+        }
+        Err(e) => {
+            free_trampoline(ptr, alloc_len);
+            return Err(e);
+        }
+    };
+    // SAFETY: `ptr` is a freshly mapped RW region of `alloc_len >= code.len()` bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(code.as_ptr(), ptr, code.len());
+        let rc = libc::mprotect(ptr.cast(), alloc_len, libc::PROT_READ | libc::PROT_EXEC);
+        if rc != 0 {
+            libc::munmap(ptr.cast(), alloc_len);
+            return Err(HookError::MemoryProtect {
+                addr: ptr as usize,
+                code: rc,
+            });
+        }
+    }
+    Ok((ptr, code.len()))
+}
+
 pub fn alloc_and_write_trampoline(code: &[u8], alloc_len: usize) -> Result<*mut u8> {
     let ptr = unsafe {
         libc::mmap(

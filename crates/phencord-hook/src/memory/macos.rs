@@ -188,6 +188,137 @@ pub unsafe fn write_code(target: usize, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+pub fn alloc_and_build_trampoline_near<F>(
+    target: usize,
+    alloc_len: usize,
+    build: F,
+) -> Result<(*mut u8, usize)>
+where
+    F: FnOnce(usize) -> Result<Vec<u8>>,
+{
+    #[cfg(target_arch = "aarch64")]
+    {
+        let _ = target;
+        // SAFETY: `MAP_JIT` anonymous mapping for Apple Silicon executable trampoline pages.
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                alloc_len,
+                libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+                libc::MAP_PRIVATE | libc::MAP_ANON | MAP_JIT,
+                -1,
+                0,
+            )
+        };
+        if ptr != libc::MAP_FAILED {
+            let code = match build(ptr as usize) {
+                Ok(c) if c.len() <= alloc_len => c,
+                Ok(_) => {
+                    free_trampoline(ptr.cast(), alloc_len);
+                    return Err(HookError::TrampolineAlloc);
+                }
+                Err(e) => {
+                    free_trampoline(ptr.cast(), alloc_len);
+                    return Err(e);
+                }
+            };
+            // SAFETY: Thread-local JIT write enable around volatile copy into freshly mapped `MAP_JIT` page.
+            unsafe {
+                pthread_jit_write_protect_np(0);
+                for (i, &b) in code.iter().enumerate() {
+                    std::ptr::write_volatile(ptr.cast::<u8>().add(i), b);
+                }
+                pthread_jit_write_protect_np(1);
+            }
+            return Ok((ptr.cast::<u8>(), code.len()));
+        }
+    }
+
+    let ps = page_size();
+    let base = target & !(ps - 1);
+    const MAX_DIST: usize = 0x7800_0000;
+    let mut ptr: *mut std::ffi::c_void = libc::MAP_FAILED;
+    for delta in [
+        0x0100_0000usize,
+        0x0400_0000,
+        0x1000_0000,
+        0x2000_0000,
+        0x4000_0000,
+        0x6000_0000,
+    ] {
+        for hint in [base.saturating_add(delta), base.saturating_sub(delta)] {
+            if hint < 0x10000 {
+                continue;
+            }
+            // SAFETY: Non-fixed anonymous RW `mmap` hint cannot clobber existing mappings.
+            let cand = unsafe {
+                libc::mmap(
+                    hint as *mut std::ffi::c_void,
+                    alloc_len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON,
+                    -1,
+                    0,
+                )
+            };
+            if cand == libc::MAP_FAILED {
+                continue;
+            }
+            if target.abs_diff(cand as usize) <= MAX_DIST {
+                ptr = cand;
+                break;
+            }
+            // SAFETY: `cand` was just mapped with `alloc_len`.
+            unsafe {
+                libc::munmap(cand, alloc_len);
+            }
+        }
+        if ptr != libc::MAP_FAILED {
+            break;
+        }
+    }
+    if ptr == libc::MAP_FAILED {
+        // SAFETY: Unconstrained anonymous RW `mmap` fallback.
+        ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                alloc_len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+    }
+    if ptr == libc::MAP_FAILED {
+        return Err(HookError::TrampolineAlloc);
+    }
+    let code = match build(ptr as usize) {
+        Ok(c) if c.len() <= alloc_len => c,
+        Ok(_) => {
+            free_trampoline(ptr.cast(), alloc_len);
+            return Err(HookError::TrampolineAlloc);
+        }
+        Err(e) => {
+            free_trampoline(ptr.cast(), alloc_len);
+            return Err(e);
+        }
+    };
+    // SAFETY: `ptr` is a freshly mapped RW page of `alloc_len >= code.len()` bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(code.as_ptr(), ptr.cast::<u8>(), code.len());
+        let rc = libc::mprotect(ptr, alloc_len, libc::PROT_READ | libc::PROT_EXEC);
+        if rc != 0 {
+            libc::munmap(ptr, alloc_len);
+            return Err(HookError::MemoryProtect {
+                addr: ptr as usize,
+                code: rc,
+            });
+        }
+    }
+    Ok((ptr.cast::<u8>(), code.len()))
+}
+
 pub fn alloc_and_write_trampoline(code: &[u8], alloc_len: usize) -> Result<*mut u8> {
     #[cfg(target_arch = "aarch64")]
     {

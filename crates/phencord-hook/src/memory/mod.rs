@@ -78,6 +78,26 @@ impl TrampolinePage {
             len: alloc_len,
         })
     }
+
+    /// Allocates an executable page (preferring an address within ±2 GiB of `target` so x86-64
+    /// RIP-relative instructions can re-encode directly), passes its final base VA to `build`,
+    /// writes and seals the emitted bytes, and flushes icache.
+    pub fn from_builder_near<F>(target: usize, max_len: usize, build: F) -> Result<Self>
+    where
+        F: FnOnce(usize) -> Result<Vec<u8>>,
+    {
+        let ps = page_size();
+        let alloc_len = max_len.div_ceil(ps).max(1) * ps;
+        let (ptr, code_len) = os::alloc_and_build_trampoline_near(target, alloc_len, build)?;
+        // SAFETY: `ptr` points to a freshly mapped executable trampoline buffer of `alloc_len >= code_len` bytes.
+        unsafe {
+            flush_icache(ptr as usize, code_len);
+        }
+        Ok(Self {
+            ptr,
+            len: alloc_len,
+        })
+    }
 }
 
 impl Drop for TrampolinePage {
