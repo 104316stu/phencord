@@ -347,8 +347,8 @@ pub(crate) fn bootstrap_entry() {
             );
         }
         Err(e) => {
-            log::info!("access_gate: {e} (non-fatal, skipped)");
-            health::set_subsystem("access_gate", HookState::Skipped, e.clone());
+            log::warn!("access_gate: {e}");
+            health::set_subsystem("access_gate", HookState::Failed, e.clone());
         }
     }
     let _ = plugins::permissions_rpc_dev::record_startup_timing("access_gate:done");
