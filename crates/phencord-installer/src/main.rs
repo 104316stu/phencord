@@ -27,7 +27,14 @@ use wry::WebViewBuilder;
 const INSTALLER_HTML: &str = include_str!("installer.html");
 const INSTALLER_CSS: &str = include_str!("installer.css");
 const INSTALLER_JS: &str = include_str!("installer.js");
-const ICON_128_PNG: &[u8] = include_bytes!("../../../assets/phencord-128.png");
+const ICON_SVG: &[u8] = include_bytes!("../../../assets/phencord.svg");
+
+fn installer_icon_data_uri() -> String {
+    format!(
+        "data:image/svg+xml;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(ICON_SVG)
+    )
+}
 
 fn render_installer_html(icon_uri: &str) -> String {
     INSTALLER_HTML
@@ -119,10 +126,7 @@ fn main() -> Result<()> {
     let window_builder = window_builder.with_window_icon(load_windows_icon());
     let window = window_builder.build(&event_loop)?;
 
-    let icon_uri = format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(ICON_128_PNG)
-    );
+    let icon_uri = installer_icon_data_uri();
     let html_bytes = Arc::new(render_installer_html(&icon_uri).into_bytes());
 
     // On Windows, store WebView2 user data inside LocalAppData/Phencord/cache instead of

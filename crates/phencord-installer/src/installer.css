@@ -49,11 +49,9 @@
   .app-icon {
     width: 60px;
     height: 60px;
-    border-radius: 14px;
-    object-fit: cover;
+    object-fit: contain;
     flex: 0 0 auto;
-    background: var(--bg1);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.4));
   }
   .header-text { display: flex; flex-direction: column; gap: 4px; }
   .title {
