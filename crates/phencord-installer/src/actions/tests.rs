@@ -219,6 +219,7 @@ fn self_update_gate_blocks_archives_and_contained_cache_rejects_traversal_and_sy
             "https://github.com/phencord/phencord/releases/download/v1.0.2/checksums.sha256"
                 .to_owned(),
         ),
+        supported_phoenix_version: None,
     };
 
     assert!(can_self_update_release(&mk_rel(Some(standalone.clone()))));

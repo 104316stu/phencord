@@ -84,18 +84,37 @@ pub(crate) unsafe fn visible_window_rect(hwnd: *mut c_void) -> Option<Rect> {
     None
 }
 
-/// Applies Windows 11 rounded corners to `hwnd` (silently ignored on Windows 10).
+/// Applies Windows 11 rounded corners to `hwnd` and returns `true` when DWM accepted it
+/// (returns `false` on Windows 10 where `DWMWA_WINDOW_CORNER_PREFERENCE` is unsupported).
 ///
 /// # Safety
 /// `hwnd` must be a valid `HWND`.
-pub(crate) unsafe fn apply_rounded_corners(hwnd: *mut c_void) {
+pub(crate) unsafe fn apply_rounded_corners(hwnd: *mut c_void) -> bool {
     let pref = DWMWCP_ROUND;
     // SAFETY: `DwmSetWindowAttribute` reads `size_of::<u32>()` bytes from `&pref`.
-    let _ = unsafe {
+    let hr = unsafe {
         DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
             (&pref as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    hr == 0
+}
+
+/// Sets the Windows 11 DWM window border color (`DWMWA_BORDER_COLOR`, silently ignored on Win10).
+///
+/// # Safety
+/// `hwnd` must be a valid `HWND`.
+pub(crate) unsafe fn set_dwm_border_color(hwnd: *mut c_void, colorref: u32) {
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    // SAFETY: `DwmSetWindowAttribute` reads `size_of::<u32>()` bytes from `&colorref`.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&colorref as *const u32).cast(),
             std::mem::size_of::<u32>() as u32,
         )
     };

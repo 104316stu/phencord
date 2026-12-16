@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{bail, Context, Result};
 use phencord_common::{PhencordConfig, PhencordPaths};
 use phencord_updater::{
-    check_release, download_verified_release_asset, is_standalone_installer_asset,
-    is_update_available, validate_release_asset_name, ReleaseInfo, UpdateChannel, BUILD_CHANNEL,
-    BUILD_COMMIT, CURRENT_VERSION,
+    check_release, download_verified_release_asset, ensure_update_target,
+    is_standalone_installer_asset, is_update_available, validate_release_asset_name, ReleaseInfo,
+    UpdateChannel, BUILD_CHANNEL, BUILD_COMMIT, CURRENT_VERSION,
 };
 
 static UPDATE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -239,6 +239,7 @@ pub fn self_update_installer() -> Result<SelfUpdateOutcome> {
     let cfg = PhencordConfig::load_or_default(&paths.config_file).unwrap_or_default();
     let channel = UpdateChannel::parse(&cfg.updates.channel);
     let rel = check_release(&cfg.updates.github_repo, channel)?;
+    ensure_update_target(CURRENT_VERSION, BUILD_COMMIT, BUILD_CHANNEL, channel, &rel)?;
     if !can_self_update_release(&rel) {
         bail!("Release does not contain a verified standalone installer for this platform");
     }

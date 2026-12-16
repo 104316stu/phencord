@@ -170,6 +170,7 @@ fn nightly_commit_extraction_and_update_detection() {
         archive_asset_name: None,
         archive_asset_url: None,
         checksums_url: None,
+        supported_phoenix_version: None,
     };
     assert!(!is_update_available(
         "0.1.0",
@@ -206,6 +207,7 @@ fn nightly_commit_extraction_and_update_detection() {
         archive_asset_name: None,
         archive_asset_url: None,
         checksums_url: None,
+        supported_phoenix_version: None,
     };
     assert!(is_update_available(
         "1.0.0",
@@ -355,6 +357,7 @@ fn validates_release_asset_names_and_standalone_selection() {
             "https://github.com/phencord/phencord/releases/download/v1.0.2/checksums.sha256"
                 .to_owned(),
         ),
+        supported_phoenix_version: None,
     };
     assert!(download_verified_release_asset(&bad_rel).is_err());
     // Refuses non-archive asset in download_verified_archive_asset before network I/O.
@@ -424,4 +427,56 @@ fn parses_releases_atom_and_expanded_assets_safely() {
     assert!(is_api_fallback_status(429));
     assert!(is_api_fallback_status(503));
     assert!(!is_api_fallback_status(404));
+}
+
+#[test]
+fn stale_nightly_never_downgrades_newer_builds() {
+    let mk_nightly = |ver: &str, commit: &str| ReleaseInfo {
+        version: ver.to_owned(),
+        tag_name: format!("v{ver}"),
+        html_url: format!("https://github.com/phencord/phencord/releases/tag/v{ver}"),
+        body: String::new(),
+        prerelease: true,
+        channel: UpdateChannel::Nightly,
+        commit: Some(commit.to_owned()),
+        published_at: None,
+        platform_asset_name: None,
+        platform_asset_url: None,
+        archive_asset_name: None,
+        archive_asset_url: None,
+        checksums_url: None,
+        supported_phoenix_version: None,
+    };
+
+    let stale = mk_nightly("1.0.2-nightly.20261214.26", "old9999");
+    let same_pre = mk_nightly("1.0.3-nightly.20261215.27", "pre1111");
+    let newer = mk_nightly("1.0.4-nightly.20261216.28", "abc1234");
+    let newer_diff = mk_nightly("1.0.4-nightly.20261217.29", "def5678");
+
+    // Older versioned nightly must never be offered to newer stable/beta/nightly builds.
+    assert!(!is_update_available("1.0.3", "cc087c3", "stable", UpdateChannel::Nightly, &stale));
+    assert!(!is_update_available("1.0.3", "cc087c3", "stable", UpdateChannel::Nightly, &same_pre));
+    assert!(!is_update_available("1.0.3-beta.1", "cc087c3", "beta", UpdateChannel::Nightly, &stale));
+    assert!(!is_update_available("1.0.3", "abc1234", "nightly", UpdateChannel::Nightly, &stale));
+
+    // Newer versioned nightly is offered to stable and to nightly on another commit, but not same commit.
+    assert!(is_update_available("1.0.3", "cc087c3", "stable", UpdateChannel::Nightly, &newer));
+    assert!(!is_update_available("1.0.3", "abc1234", "nightly", UpdateChannel::Nightly, &newer));
+    assert!(is_update_available("1.0.3", "abc1234", "nightly", UpdateChannel::Nightly, &newer_diff));
+
+    // Guard used by both installer and loader self-updaters refuses downgrades and same-version writes.
+    let err = ensure_update_target("1.0.3", "cc087c3", "stable", UpdateChannel::Nightly, &stale)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Already up to date"), "unexpected err: {err}");
+    assert!(ensure_update_target("1.0.3", "cc087c3", "stable", UpdateChannel::Nightly, &newer).is_ok());
+
+    let mut stable_cur = stale.clone();
+    stable_cur.version = "1.0.3".to_owned();
+    stable_cur.tag_name = "v1.0.3".to_owned();
+    stable_cur.prerelease = false;
+    stable_cur.channel = UpdateChannel::Stable;
+    stable_cur.commit = None;
+    assert!(ensure_update_target("1.0.3", "cc087c3", "stable", UpdateChannel::Stable, &stable_cur).is_err());
+    assert!(ensure_update_target("1.0.3", "abc1234", "nightly", UpdateChannel::Stable, &stable_cur).is_ok());
 }

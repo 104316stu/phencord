@@ -3,7 +3,8 @@
 use std::ffi::{c_char, c_void};
 
 pub(crate) use super::win32_helpers::{
-    apply_rounded_corners, find_discord_host_hwnd, scale_px, visible_window_rect, window_dpi,
+    apply_rounded_corners, find_discord_host_hwnd, scale_px, set_dwm_border_color,
+    visible_window_rect, window_dpi,
 };
 pub(super) use super::win32_helpers::{create_dib_from_bgra, set_window_transparent};
 

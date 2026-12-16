@@ -77,6 +77,12 @@ pub struct UpdateConfig {
     pub channel: String,
     /// Dismissed version tag so toast stays hidden until a newer release ships.
     pub dismissed_version: Option<String>,
+    /// SHA-256 of the last Discord Phoenix binary Phencord booted on (detects Discord updates).
+    pub last_phoenix_sha: Option<String>,
+    /// Dismissed Discord Phoenix binary SHA-256 so post-update notices stay hidden until a patch ships.
+    pub dismissed_phoenix_sha: Option<String>,
+    /// Dismissed upstream Discord Phoenix version so pre-update notices stay hidden until the next Discord build.
+    pub dismissed_phoenix_version: Option<String>,
 }
 
 impl UpdateConfig {
@@ -98,6 +104,9 @@ impl Default for UpdateConfig {
             github_repo: "aerosstube/phencord".to_owned(),
             channel: "stable".to_owned(),
             dismissed_version: None,
+            last_phoenix_sha: None,
+            dismissed_phoenix_sha: None,
+            dismissed_phoenix_version: None,
         }
     }
 }
@@ -398,96 +407,5 @@ impl PhencordConfig {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_config_roundtrip() {
-        let cfg = PhencordConfig::default();
-        let json = serde_json::to_string(&cfg).unwrap();
-        let decoded: PhencordConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(cfg, decoded);
-    }
-
-    #[test]
-    fn sanitize_replaces_nan_and_infinity_and_clamps_ranges() {
-        let def = BackdropConfig::default();
-
-        let mut cfg = PhencordConfig::default();
-        cfg.backdrop.dim = f32::NAN;
-        cfg.backdrop.surface_opacity = f32::INFINITY;
-        cfg.backdrop.blur = f32::NEG_INFINITY;
-        cfg.fake_nitro.emoji_size = 4;
-        cfg.fake_nitro.sticker_size = 99999;
-        cfg.sanitize();
-
-        assert_eq!(cfg.backdrop.dim, def.dim);
-        assert_eq!(cfg.backdrop.surface_opacity, def.surface_opacity);
-        assert_eq!(cfg.backdrop.blur, def.blur);
-        assert_eq!(cfg.fake_nitro.emoji_size, 16);
-        assert_eq!(cfg.fake_nitro.sticker_size, 1024);
-
-        // Out-of-bounds finite floats clamp cleanly.
-        cfg.backdrop.dim = -2.5;
-        cfg.backdrop.surface_opacity = 0.01;
-        cfg.backdrop.blur = 500.0;
-        cfg.fake_nitro.emoji_size = 2048;
-        cfg.fake_nitro.sticker_size = 0;
-        cfg.sanitize();
-        assert_eq!(cfg.backdrop.dim, 0.0);
-        assert_eq!(cfg.backdrop.surface_opacity, 0.1);
-        assert_eq!(cfg.backdrop.blur, 64.0);
-        assert_eq!(cfg.fake_nitro.emoji_size, 1024);
-        assert_eq!(cfg.fake_nitro.sticker_size, 16);
-
-        // Migrate legacy placeholder or empty github_repo while preserving custom forks.
-        cfg.updates.github_repo = "phencord/phencord".to_owned();
-        cfg.sanitize();
-        assert_eq!(cfg.updates.github_repo, "aerosstube/phencord");
-        cfg.updates.github_repo = "   ".to_owned();
-        cfg.sanitize();
-        assert_eq!(cfg.updates.github_repo, "aerosstube/phencord");
-        cfg.updates.github_repo = " custom/fork ".to_owned();
-        cfg.sanitize();
-        assert_eq!(cfg.updates.github_repo, "custom/fork");
-    }
-
-    #[test]
-    fn load_or_default_sanitizes_overflowing_floats_and_ranges() {
-        let dir = std::env::temp_dir().join(format!(
-            "phencord-config-test-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.json");
-
-        // 1e39 overflows f32 to +inf during JSON deserialization.
-        let raw = r#"{
-            "backdrop": { "dim": 1e39, "surface_opacity": -1e39, "blur": 999.0 },
-            "fake_nitro": { "emoji_size": 1, "sticker_size": 50000 }
-        }"#;
-        fs::write(&path, raw).unwrap();
-
-        let loaded = PhencordConfig::load_or_default(&path).unwrap();
-        let def = BackdropConfig::default();
-        assert_eq!(loaded.backdrop.dim, def.dim);
-        assert_eq!(loaded.backdrop.surface_opacity, def.surface_opacity);
-        assert_eq!(loaded.backdrop.blur, 64.0);
-        assert_eq!(loaded.fake_nitro.emoji_size, 16);
-        assert_eq!(loaded.fake_nitro.sticker_size, 1024);
-
-        // Verify atomic save works and sets 0o600 on Unix.
-        loaded.save(&path).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-        let reloaded = PhencordConfig::load_or_default(&path).unwrap();
-        assert_eq!(loaded, reloaded);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "config_tests.rs"]
+mod tests;

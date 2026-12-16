@@ -261,9 +261,12 @@ fn sanitize_imported_config(
     local: &PhencordConfig,
     mut imported: PhencordConfig,
 ) -> PhencordConfig {
-    // Preserve local-only security-critical settings so untrusted imports/cloud payloads
-    // cannot hijack the updater repository, cloud sync endpoint, or safe mode.
+    // Preserve local-only security-critical and host-build state so untrusted imports/cloud payloads
+    // cannot hijack the updater repository, cloud sync endpoint, safe mode, or local Phoenix tracking.
     imported.updates.github_repo = local.updates.github_repo.clone();
+    imported.updates.last_phoenix_sha = local.updates.last_phoenix_sha.clone();
+    imported.updates.dismissed_phoenix_sha = local.updates.dismissed_phoenix_sha.clone();
+    imported.updates.dismissed_phoenix_version = local.updates.dismissed_phoenix_version.clone();
     imported.cloud.backend_url = local.cloud.backend_url.clone();
     imported.safe_mode = local.safe_mode;
 

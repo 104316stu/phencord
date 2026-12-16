@@ -60,6 +60,9 @@ fn keep_current_channel_is_native_and_targets_channel_header() {
 
 #[test]
 fn keep_current_channel_restores_ready_channel_thread_dm_and_drops_deleted_or_gone() {
+    let _theme_lock = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _g_lock = GLOBAL_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _a_lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let env = EnvGuard::full();
@@ -158,6 +161,9 @@ fn keep_current_channel_restores_ready_channel_thread_dm_and_drops_deleted_or_go
 
 #[test]
 fn keep_current_channel_mid_session_enable_never_saves_unknown_guild_as_dm() {
+    let _theme_lock = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _g_lock = GLOBAL_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _a_lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let env = EnvGuard::full();
@@ -207,6 +213,9 @@ fn keep_current_channel_mid_session_enable_never_saves_unknown_guild_as_dm() {
 
 #[test]
 fn keep_current_channel_restores_once_per_account_and_skips_reidentify() {
+    let _theme_lock = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _g_lock = GLOBAL_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _a_lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let env = EnvGuard::full();
@@ -255,6 +264,9 @@ fn keep_current_channel_restores_once_per_account_and_skips_reidentify() {
 
 #[test]
 fn keep_current_channel_defers_unavailable_guild_until_guild_create_and_checks_channel() {
+    let _theme_lock = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _g_lock = GLOBAL_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _a_lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let env = EnvGuard::full();
@@ -329,6 +341,9 @@ fn keep_current_channel_defers_unavailable_guild_until_guild_create_and_checks_c
 
 #[test]
 fn keep_current_channel_guards_startup_restore_window_and_debounces_header_poll() {
+    let _theme_lock = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _g_lock = GLOBAL_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _a_lock = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let env = EnvGuard::full();

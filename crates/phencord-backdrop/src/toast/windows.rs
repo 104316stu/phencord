@@ -2,26 +2,29 @@
 
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use crate::windows::win32::{
-    apply_rounded_corners, find_discord_host_hwnd, scale_px, visible_window_rect, window_dpi,
-    CreateWindowExW, DeleteObject, DispatchMessageW, GetMessageW, GetModuleHandleW, InvalidateRect,
-    KillTimer, Msg, PostMessageW, Rect, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow,
-    WndClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    apply_rounded_corners, find_discord_host_hwnd, scale_px, set_dwm_border_color,
+    visible_window_rect, window_dpi, CreateWindowExW, DeleteObject, DispatchMessageW, GetMessageW,
+    GetModuleHandleW, InvalidateRect, KillTimer, Msg, PostMessageW, Rect, RegisterClassExW,
+    SetTimer, SetWindowPos, ShowWindow, WndClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use super::anim::ToastAnimState;
 use super::layout::{
     PromptHit, PromptStateMachine, PROMPT_HEIGHT, PROMPT_WIDTH, TOAST_HEIGHT, TOAST_WIDTH,
 };
-use super::style::CARD_RADIUS;
+use super::style::{CARD_BORDER, CARD_RADIUS};
 use super::windows_gdi::WinRenderMode;
 use super::windows_proc::wnd_proc;
-use super::{DismissCallback, PromptCallback, PromptProgress, UpdatePromptSpec};
+use super::{
+    DismissCallback, PromptCallback, PromptHeaderMeta, PromptProgress, PromptTone,
+    UpdatePromptSpec,
+};
 
 const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_EX_LAYERED: u32 = 0x0008_0000;
@@ -59,11 +62,11 @@ pub(super) enum WinContent {
         body: String,
     },
     Prompt {
-        title: String,
-        current_version: String,
-        target_version: String,
-        secondary_label: String,
-        sm: PromptStateMachine,
+        tone: PromptTone,
+        header_meta: PromptHeaderMeta,
+        secondary_label: Option<String>,
+        primary_dismisses: bool,
+        sm: Box<PromptStateMachine>,
         on_update: PromptCallback,
         on_dismiss: DismissCallback,
     },
@@ -87,6 +90,20 @@ impl WinSession {
         matches!(self.content, WinContent::Prompt { .. })
     }
 
+    pub(super) fn hit_flags(&self) -> (bool, bool) {
+        match &self.content {
+            WinContent::Plain { .. } => (false, false),
+            WinContent::Prompt {
+                secondary_label,
+                sm,
+                ..
+            } => (
+                sm.is_single_button(secondary_label.is_some()),
+                sm.show_close(),
+            ),
+        }
+    }
+
     pub(super) fn snapshot(&self) -> WinRenderMode {
         match &self.content {
             WinContent::Plain { title, body } => WinRenderMode::Plain {
@@ -94,19 +111,20 @@ impl WinSession {
                 body: body.clone(),
             },
             WinContent::Prompt {
-                title,
-                current_version,
-                target_version,
+                tone,
+                header_meta,
                 secondary_label,
                 sm,
                 ..
             } => WinRenderMode::Prompt {
-                title: title.clone(),
-                current_version: current_version.clone(),
-                target_version: target_version.clone(),
+                tone: sm.effective_tone(*tone),
+                title: sm.title_text().to_owned(),
+                header_meta: header_meta.clone(),
                 body: sm.body_text().to_owned(),
                 primary_label: sm.primary_label().to_owned(),
                 secondary_label: secondary_label.clone(),
+                single_button: sm.is_single_button(secondary_label.is_some()),
+                show_close: sm.show_close(),
                 progress: sm.progress().clone(),
                 is_busy: sm.is_busy(),
                 is_error: sm.is_error(),
@@ -123,6 +141,7 @@ impl WinSession {
 
 static SESSION: OnceLock<Mutex<Option<WinSession>>> = OnceLock::new();
 pub(super) static TOAST_HWND: AtomicUsize = AtomicUsize::new(0);
+pub(super) static DWM_ROUNDED: AtomicBool = AtomicBool::new(false);
 static WORKER_STARTED: OnceLock<()> = OnceLock::new();
 
 pub(super) fn session_lock() -> &'static Mutex<Option<WinSession>> {
@@ -189,15 +208,22 @@ pub fn show_update_toast(title: &str, body: &str) {
 }
 
 pub fn show_update_prompt(spec: UpdatePromptSpec) {
-    let sm = PromptStateMachine::new(spec.body, spec.primary_label);
+    let sm = Box::new(PromptStateMachine::new(
+        spec.title,
+        spec.busy_title,
+        spec.complete_title,
+        spec.body,
+        spec.primary_label,
+        spec.busy_primary_label,
+    ));
     *session_lock()
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(WinSession {
         content: WinContent::Prompt {
-            title: spec.title,
-            current_version: spec.current_version,
-            target_version: spec.target_version,
+            tone: spec.tone,
+            header_meta: spec.header_meta,
             secondary_label: spec.secondary_label,
+            primary_dismisses: spec.primary_dismisses,
             sm,
             on_update: spec.on_update,
             on_dismiss: spec.on_dismiss,
@@ -330,12 +356,14 @@ pub(super) unsafe fn show_on_worker(hwnd: *mut c_void) {
         }
         (sess.is_interactive(), x, y, w, h, dpi, sess.anim.alpha, sess.anim.y_slide_down)
     };
-    // SAFETY: Applies rounded window clip region (Win10/Win11), timers, and shows layered window.
+    // SAFETY: Applies rounded clip region ONLY on Win10 fallback (Win11 uses anti-aliased DWM corners).
     unsafe {
-        let diam = (scale_px(CARD_RADIUS as i32, dpi) * 2).max(2);
-        let hrgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, diam, diam);
-        if !hrgn.is_null() && SetWindowRgn(hwnd, hrgn, 1) == 0 {
-            DeleteObject(hrgn);
+        if !DWM_ROUNDED.load(Ordering::Acquire) {
+            let diam = (scale_px(CARD_RADIUS as i32, dpi) * 2).max(2);
+            let hrgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, diam, diam);
+            if !hrgn.is_null() && SetWindowRgn(hwnd, hrgn, 1) == 0 {
+                DeleteObject(hrgn);
+            }
         }
         let _ = KillTimer(hwnd, TIMER_DISMISS_ID);
         apply_win_anim(hwnd, x, y, w, h, dpi, alpha, slide, true);
@@ -443,9 +471,13 @@ fn worker_main() {
         log::warn!("toast(windows): CreateWindowExW failed");
         return;
     }
-    // SAFETY: Applies Windows 11 rounded corners and runs message loop until `WM_QUIT`.
+    // SAFETY: Applies Windows 11 smooth DWM rounded corners + border and runs message loop until `WM_QUIT`.
     unsafe {
-        apply_rounded_corners(hwnd);
+        let dwm_ok = apply_rounded_corners(hwnd);
+        DWM_ROUNDED.store(dwm_ok, Ordering::Release);
+        if dwm_ok {
+            set_dwm_border_color(hwnd, CARD_BORDER.colorref_over_card());
+        }
         TOAST_HWND.store(hwnd as usize, Ordering::Release);
         show_on_worker(hwnd);
         let mut msg: Msg = std::mem::zeroed();

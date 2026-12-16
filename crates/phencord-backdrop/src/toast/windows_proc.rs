@@ -106,7 +106,9 @@ pub(super) unsafe extern "system" fn wnd_proc(
                 if let Some(sess) = g.as_mut() {
                     if sess.is_interactive() {
                         let (lx, ly) = lparam_to_logical(lparam, sess.dpi);
-                        let next = PromptLayout::STANDARD.hit_test_top_left(lx, ly);
+                        let (single_btn, show_close) = sess.hit_flags();
+                        let next = PromptLayout::STANDARD
+                            .hit_test_top_left_for(lx, ly, single_btn, show_close);
                         let ch = sess.hover != next;
                         sess.hover = next;
                         let tr = !sess.tracking_mouse;
@@ -163,7 +165,7 @@ pub(super) unsafe extern "system" fn wnd_proc(
                 g.as_ref().is_some_and(|s| match &s.content {
                     WinContent::Plain { .. } => true,
                     WinContent::Prompt { sm, .. } => match s.hover {
-                        PromptHit::PrimaryButton => !sm.is_busy(),
+                        PromptHit::PrimaryButton => !sm.is_busy() && !sm.is_complete(),
                         PromptHit::SecondaryButton | PromptHit::CloseButton => true,
                         PromptHit::None => false,
                     },
@@ -185,7 +187,9 @@ pub(super) unsafe extern "system" fn wnd_proc(
                 if let Some(sess) = g.as_mut() {
                     if sess.is_interactive() {
                         let (lx, ly) = lparam_to_logical(lparam, sess.dpi);
-                        sess.pressed = PromptLayout::STANDARD.hit_test_top_left(lx, ly);
+                        let (single_btn, show_close) = sess.hit_flags();
+                        sess.pressed = PromptLayout::STANDARD
+                            .hit_test_top_left_for(lx, ly, single_btn, show_close);
                         false
                     } else {
                         true
@@ -210,9 +214,12 @@ pub(super) unsafe extern "system" fn wnd_proc(
                     let pressed = sess.pressed;
                     sess.pressed = PromptHit::None;
                     let (lx, ly) = lparam_to_logical(lparam, sess.dpi);
-                    let hit = PromptLayout::STANDARD.hit_test_top_left(lx, ly);
+                    let (single_btn, show_close) = sess.hit_flags();
+                    let hit = PromptLayout::STANDARD
+                        .hit_test_top_left_for(lx, ly, single_btn, show_close);
                     if !sess.anim.is_exiting() && hit == pressed {
                         if let WinContent::Prompt {
+                            primary_dismisses,
                             sm,
                             on_update,
                             on_dismiss,
@@ -220,6 +227,13 @@ pub(super) unsafe extern "system" fn wnd_proc(
                         } = &mut sess.content
                         {
                             match hit {
+                                PromptHit::PrimaryButton if *primary_dismisses => {
+                                    if sess.anim.start_exit(Instant::now()) {
+                                        fire_dismiss =
+                                            Some((Arc::clone(on_dismiss), DismissKind::Later));
+                                        start_exit = true;
+                                    }
+                                }
                                 PromptHit::PrimaryButton if sm.on_primary_click() => {
                                     sess.anim.sync_progress(sm.progress(), true, Instant::now());
                                     fire_update = Some(Arc::clone(on_update));

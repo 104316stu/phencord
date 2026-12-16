@@ -145,6 +145,9 @@ impl Drop for DetourResetGuard {
 
 #[test]
 fn gif_and_sticker_picker_detours_intercept_state_zero_and_fallback_otherwise() {
+    let _theme_lock = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _det = DETOUR_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _act = ACTIONS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _reset = DetourResetGuard;
@@ -241,6 +244,9 @@ fn gif_and_sticker_picker_detours_intercept_state_zero_and_fallback_otherwise() 
 
 #[test]
 fn masked_paste_quick_reactions_hover_shift_and_super_reaction_detours_honor_settings() {
+    let _theme_lock = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _det = DETOUR_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _reset = DetourResetGuard;
     let cfg_default = PhencordConfig::default();

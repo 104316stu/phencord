@@ -22,8 +22,29 @@ use super::{
     attach_edit_message_poll, ensure_caps, BUS_HEALTH_REPORTED, DESIRED_CAPS, ORIG_EDIT_MSG_POLL,
 };
 
-#[cfg(target_arch = "aarch64")]
+/// Relocatable busy stub for `HookError::Busy` retry tests.
+/// - macOS arm64: `bl +12` keeps `lr == target + 8` inside `[target, target + 16)` for 100% of the
+///   spin without ever branching back to `+0`, while `bl +12` targets outside `[0, 16)` and stays
+///   cleanly relocatable once workers exit.
+/// - Other arm64: checks `[target + 0] == isb` before looping back to `+0` so a patched prologue
+///   can never recurse into a detour.
+/// - x86-64: spends >99.9% of each iteration at `RIP == target + 0` (`rep lodsb` over 4 KiB) and
+///   verifies `[target + 0] == 0xf3` before jumping back to `+0`, preventing detour recursion.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub(in crate::plugin_bus) const RELOCATABLE_BUSY_STUB: [u8; 36] = [
+    0xe4, 0x03, 0x1e, 0xaa, // +0:  mov x4, x30
+    0x03, 0x00, 0x00, 0x94, // +4:  bl +12 (-> +16; pins lr = target + 8 inside [0..16))
+    0xfe, 0x03, 0x04, 0xaa, // +8:  mov x30, x4
+    0xc0, 0x03, 0x5f, 0xd6, // +12: ret
+    0x22, 0x00, 0x80, 0x52, // +16: mov w2, #1
+    0x22, 0xfc, 0x9f, 0x08, // +20: stlrb w2, [x1]
+    0x02, 0xfc, 0xdf, 0x08, // +24: ldarb w2, [x0]
+    0xe2, 0xff, 0xff, 0x34, // +28: cbz w2, -4 (-> +24)
+    0xc0, 0x03, 0x5f, 0xd6, // +32: ret
+];
+
+#[cfg(all(target_arch = "aarch64", not(target_os = "macos")))]
+pub(in crate::plugin_bus) const RELOCATABLE_BUSY_STUB: [u8; 60] = [
     0xdf, 0x3f, 0x03, 0xd5, // +0:  isb
     0xdf, 0x3f, 0x03, 0xd5, // +4:  isb
     0xdf, 0x3f, 0x03, 0xd5, // +8:  isb
@@ -31,33 +52,64 @@ pub(in crate::plugin_bus) const RELOCATABLE_BUSY_STUB: [u8; 36] = [
     0x22, 0x00, 0x80, 0x52, // +16: mov w2, #1
     0x22, 0xfc, 0x9f, 0x08, // +20: stlrb w2, [x1]
     0x02, 0xfc, 0xdf, 0x08, // +24: ldarb w2, [x0]
-    0x22, 0xff, 0xff, 0x34, // +28: cbz w2, -28 (-> +0)
-    0xc0, 0x03, 0x5f, 0xd6, // +32: ret
+    0xc2, 0x00, 0x00, 0x35, // +28: cbnz w2, +24 (-> +52: ret)
+    0x03, 0xff, 0xff, 0x10, // +32: adr x3, -32 (-> +0)
+    0x63, 0x00, 0x40, 0xb9, // +36: ldr w3, [x3]
+    0x84, 0x00, 0x00, 0x18, // +40: ldr w4, +16 (-> +56: isb word)
+    0x7f, 0x00, 0x04, 0x6b, // +44: cmp w3, w4
+    0x80, 0xfe, 0xff, 0x54, // +48: b.eq -48 (-> +0)
+    0xc0, 0x03, 0x5f, 0xd6, // +52: ret
+    0xdf, 0x3f, 0x03, 0xd5, // +56: .word 0xd5033fdf (isb)
+];
+
+#[cfg(target_arch = "x86_64")]
+pub(in crate::plugin_bus) const RELOCATABLE_BUSY_STUB: [u8; 44] = [
+    0xf3, 0xac, // +0..+2:   rep lodsb (4096 iters at RIP == target + 0)
+    0xf3, 0x90, 0xf3, 0x90, 0xf3, 0x90, 0xf3, 0x90, // +2..+10:  pause x4
+    0xf3, 0x90, 0xf3, 0x90, // +10..+14: pause x2 (stolen == 14)
+    0x41, 0xc6, 0x03, 0x01, // +14..+18: mov byte ptr [r11], 1 (entered = 1)
+    0x41, 0x80, 0x3a, 0x00, // +18..+22: cmp byte ptr [r10], 0 (stop == 0?)
+    0x75, 0x13, // +22..+24: jne +19 (-> +43: ret)
+    0x80, 0x3d, 0xe1, 0xff, 0xff, 0xff, 0xf3, // +24..+31: cmp byte ptr [rip - 31], 0xf3 (+0 intact?)
+    0x75, 0x0a, // +31..+33: jne +10 (-> +43: ret; never jump into patched detour)
+    0x4c, 0x89, 0xc6, // +33..+36: mov rsi, r8
+    0xb9, 0x00, 0x10, 0x00, 0x00, // +36..+41: mov ecx, 4096
+    0xeb, 0xd5, // +41..+43: jmp -43 (-> +0)
+    0xc3, // +43..+44: ret
+];
+
+#[cfg(target_arch = "x86_64")]
+static BUSY_READ_BUF: [u8; 4096] = [0u8; 4096];
+
+#[cfg(all(target_arch = "x86_64", windows))]
+const X64_CALLER_THUNK: [u8; 20] = [
+    0x56, // push rsi (preserve Win64 non-volatile rsi)
+    0x4c, 0x89, 0xc6, // mov rsi, r8 (buf)
+    0x49, 0x89, 0xca, // mov r10, rcx (stop)
+    0x49, 0x89, 0xd3, // mov r11, rdx (entered)
+    0xb9, 0x00, 0x10, 0x00, 0x00, // mov ecx, 4096
+    0x41, 0xff, 0xd1, // call r9 (RELOCATABLE_BUSY_STUB)
+    0x5e, // pop rsi
+    0xc3, // ret
 ];
 
 #[cfg(all(target_arch = "x86_64", unix))]
-pub(in crate::plugin_bus) const RELOCATABLE_BUSY_STUB: [u8; 24] = [
-    0xf3, 0x90, 0xf3, 0x90, 0xf3, 0x90, 0xf3, 0x90, // +0..+8:  pause x4
-    0xf3, 0x90, 0xf3, 0x90, 0xf3, 0x90, // +8..+14: pause x3
-    0xc6, 0x06, 0x01, // +14: mov byte ptr [rsi], 1
-    0x80, 0x3f, 0x00, // +17: cmp byte ptr [rdi], 0
-    0x74, 0xea, // +20: je -22 (-> +0)
-    0xc3, 0x90, // +22: ret; nop
-];
-
-#[cfg(all(target_arch = "x86_64", windows))]
-pub(in crate::plugin_bus) const RELOCATABLE_BUSY_STUB: [u8; 24] = [
-    0xf3, 0x90, 0xf3, 0x90, 0xf3, 0x90, 0xf3, 0x90, // +0..+8:  pause x4
-    0xf3, 0x90, 0xf3, 0x90, 0xf3, 0x90, // +8..+14: pause x3
-    0xc6, 0x02, 0x01, // +14: mov byte ptr [rdx], 1
-    0x80, 0x39, 0x00, // +17: cmp byte ptr [rcx], 0
-    0x74, 0xea, // +20: je -22 (-> +0)
-    0xc3, 0x90, // +22: ret; nop
+const X64_CALLER_THUNK: [u8; 24] = [
+    0x49, 0x89, 0xc9, // mov r9, rcx (code_addr)
+    0x49, 0x89, 0xd0, // mov r8, rdx (buf)
+    0x49, 0x89, 0xfa, // mov r10, rdi (stop)
+    0x49, 0x89, 0xf3, // mov r11, rsi (entered)
+    0x48, 0x89, 0xd6, // mov rsi, rdx (buf)
+    0xb9, 0x00, 0x10, 0x00, 0x00, // mov ecx, 4096
+    0x41, 0xff, 0xd1, // call r9 (RELOCATABLE_BUSY_STUB)
+    0xc3, // ret
 ];
 
 pub(in crate::plugin_bus) struct BusyWorkers {
     stop: Arc<AtomicBool>,
     handles: Vec<thread::JoinHandle<()>>,
+    #[cfg(target_arch = "x86_64")]
+    _caller_thunk: TrampolinePage,
 }
 
 impl BusyWorkers {
@@ -65,16 +117,38 @@ impl BusyWorkers {
         let stop = Arc::new(AtomicBool::new(false));
         let mut entered = Vec::with_capacity(count);
         let mut handles = Vec::with_capacity(count);
+        #[cfg(target_arch = "x86_64")]
+        let caller_thunk =
+            TrampolinePage::from_code(&X64_CALLER_THUNK).expect("alloc x64 busy caller thunk");
+        #[cfg(target_arch = "x86_64")]
+        let thunk_addr = caller_thunk.as_ptr() as usize;
         for _ in 0..count {
             let stop_c = Arc::clone(&stop);
             let ent = Arc::new(AtomicBool::new(false));
             let ent_c = Arc::clone(&ent);
             entered.push(ent);
             handles.push(thread::spawn(move || {
-                // SAFETY: `code_addr` holds `RELOCATABLE_BUSY_STUB` on a live `TrampolinePage`.
-                let stub: extern "C" fn(*const AtomicBool, *const AtomicBool) =
-                    unsafe { std::mem::transmute(code_addr) };
-                stub(Arc::as_ptr(&stop_c), Arc::as_ptr(&ent_c));
+                #[cfg(target_arch = "x86_64")]
+                {
+                    // SAFETY: `thunk_addr` holds `X64_CALLER_THUNK` alive until after `handles`
+                    // are joined in `Drop`; `code_addr` holds `RELOCATABLE_BUSY_STUB` on a live
+                    // `TrampolinePage`, and `BUSY_READ_BUF` is a 4096-byte static read buffer.
+                    let run: extern "C" fn(*const AtomicBool, *const AtomicBool, *const u8, usize) =
+                        unsafe { std::mem::transmute(thunk_addr) };
+                    run(
+                        Arc::as_ptr(&stop_c),
+                        Arc::as_ptr(&ent_c),
+                        BUSY_READ_BUF.as_ptr(),
+                        code_addr,
+                    );
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                {
+                    // SAFETY: `code_addr` holds `RELOCATABLE_BUSY_STUB` on a live `TrampolinePage`.
+                    let stub: extern "C" fn(*const AtomicBool, *const AtomicBool) =
+                        unsafe { std::mem::transmute(code_addr) };
+                    stub(Arc::as_ptr(&stop_c), Arc::as_ptr(&ent_c));
+                }
             }));
         }
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -85,7 +159,12 @@ impl BusyWorkers {
             entered.iter().all(|e| e.load(Ordering::Acquire)),
             "busy workers did not enter stub"
         );
-        Self { stop, handles }
+        Self {
+            stop,
+            handles,
+            #[cfg(target_arch = "x86_64")]
+            _caller_thunk: caller_thunk,
+        }
     }
 }
 

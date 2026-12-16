@@ -247,27 +247,37 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
     }
 
     match &report.fake_nitro {
-        Ok(f) => println!(
-            "[OK]   fake_nitro   -> ({}/{}) feat={:?}, caps={:?}, stream={:?}, themes={:?}, emoji={:?}, sticker={:?}, create_msg={:?}, sched_msg={:?}, parse_json={:?}, edit_poll={:?}, str_val={:?}, msg_in={:?}, ctx={:?}, perms={:?}, golive_promo={:?}, typing={:?}",
-            f.resolved_count(),
-            phencord_sigscan::FakeNitroSigs::TOTAL_HOOKS,
-            f.has_premium_feature_rva.map(|r| format!("{r:#x}")),
-            f.build_user_caps_rva.map(|r| format!("{r:#x}")),
-            f.can_stream_core_rva.map(|r| format!("{r:#x}")),
-            f.custom_themes_nitro_rva.map(|r| format!("{r:#x}")),
-            f.emoji_disabled_reason_rva.map(|r| format!("{r:#x}")),
-            f.sticker_pack_disabled_rva.map(|r| format!("{r:#x}")),
-            f.create_message_to_value_rva.map(|r| format!("{r:#x}")),
-            f.sched_message_to_value_rva.map(|r| format!("{r:#x}")),
-            f.parse_json_value_rva.map(|r| format!("{r:#x}")),
-            f.edit_message_poll_rva.map(|r| format!("{r:#x}")),
-            f.json_str_to_value_rva.map(|r| format!("{r:#x}")),
-            f.from_str_message_rva.map(|r| format!("{r:#x}")),
-            f.emoji_ctx_builder_rva.map(|r| format!("{r:#x}")),
-            f.channel_perms_rva.map(|r| format!("{r:#x}")),
-            f.golive_promo_guard_rva.map(|r| format!("{r:#x}")),
-            f.trigger_typing_rva.map(|r| format!("{r:#x}")),
-        ),
+        Ok(f) => {
+            let resolved = f.resolved_count();
+            let total = phencord_sigscan::FakeNitroSigs::TOTAL_HOOKS;
+            let tag = if resolved == total {
+                "[OK]  "
+            } else if resolved > 0 {
+                "[WARN]"
+            } else {
+                "[FAIL]"
+            };
+            println!(
+                "{tag} fake_nitro   -> ({resolved}/{total}) feat={:?}, caps={:?}, stream={:?}, themes={:?}, emoji={:?}, sticker={:?}, create_msg={:?}, sched_msg={:?}, parse_json={:?}, edit_poll={:?}, str_val={:?}, msg_in={:?}, ctx={:?}, perms={:?}, golive_promo={:?}, typing={:?}, sticker_send={:?}",
+                f.has_premium_feature_rva.map(|r| format!("{r:#x}")),
+                f.build_user_caps_rva.map(|r| format!("{r:#x}")),
+                f.can_stream_core_rva.map(|r| format!("{r:#x}")),
+                f.custom_themes_nitro_rva.map(|r| format!("{r:#x}")),
+                f.emoji_disabled_reason_rva.map(|r| format!("{r:#x}")),
+                f.sticker_pack_disabled_rva.map(|r| format!("{r:#x}")),
+                f.create_message_to_value_rva.map(|r| format!("{r:#x}")),
+                f.sched_message_to_value_rva.map(|r| format!("{r:#x}")),
+                f.parse_json_value_rva.map(|r| format!("{r:#x}")),
+                f.edit_message_poll_rva.map(|r| format!("{r:#x}")),
+                f.json_str_to_value_rva.map(|r| format!("{r:#x}")),
+                f.from_str_message_rva.map(|r| format!("{r:#x}")),
+                f.emoji_ctx_builder_rva.map(|r| format!("{r:#x}")),
+                f.channel_perms_rva.map(|r| format!("{r:#x}")),
+                f.golive_promo_guard_rva.map(|r| format!("{r:#x}")),
+                f.trigger_typing_rva.map(|r| format!("{r:#x}")),
+                f.sticker_send_reason_rva.map(|r| format!("{r:#x}")),
+            );
+        }
         Err(e) => println!("[FAIL] fake_nitro   -> {e}"),
     }
 

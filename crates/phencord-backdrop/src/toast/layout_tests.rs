@@ -62,12 +62,14 @@ fn prompt_layout_rects_fit_card_bounds_without_button_overlap() {
     for (name, r) in [
         ("medallion", l.medallion),
         ("title", l.title),
+        ("title_no_close", l.title_no_close),
         ("pills_row", l.pills_row),
         ("close_btn", l.close_btn),
         ("body", l.body),
         ("status_row", l.status_row),
         ("progress_track", l.progress_track),
         ("primary_btn", l.primary_btn),
+        ("full_primary_btn", l.full_primary_btn),
         ("secondary_btn", l.secondary_btn),
     ] {
         assert!(r.width > 0.0 && r.height > 0.0, "{name} must have positive size");
@@ -95,32 +97,43 @@ fn prompt_layout_rects_fit_card_bounds_without_button_overlap() {
 fn prompt_layout_hit_testing_matches_buttons_in_both_coordinate_spaces() {
     let l = PromptLayout::STANDARD;
     // Primary button center (top-left and AppKit Y-up).
-    assert_eq!(l.hit_test_top_left(128.0, 126.0), PromptHit::PrimaryButton);
-    assert_eq!(l.hit_test_appkit(128.0, PROMPT_HEIGHT - 126.0), PromptHit::PrimaryButton);
+    assert_eq!(l.hit_test_top_left(130.0, 134.0), PromptHit::PrimaryButton);
+    assert_eq!(l.hit_test_appkit(130.0, PROMPT_HEIGHT - 134.0), PromptHit::PrimaryButton);
     // Secondary button center.
-    assert_eq!(l.hit_test_top_left(300.0, 126.0), PromptHit::SecondaryButton);
-    assert_eq!(l.hit_test_appkit(300.0, PROMPT_HEIGHT - 126.0), PromptHit::SecondaryButton);
+    assert_eq!(l.hit_test_top_left(310.0, 134.0), PromptHit::SecondaryButton);
+    assert_eq!(l.hit_test_appkit(310.0, PROMPT_HEIGHT - 134.0), PromptHit::SecondaryButton);
     // Close button center.
-    assert_eq!(l.hit_test_top_left(346.0, 22.0), PromptHit::CloseButton);
-    assert_eq!(l.hit_test_appkit(346.0, PROMPT_HEIGHT - 22.0), PromptHit::CloseButton);
+    assert_eq!(l.hit_test_top_left(354.0, 22.0), PromptHit::CloseButton);
+    assert_eq!(l.hit_test_appkit(354.0, PROMPT_HEIGHT - 22.0), PromptHit::CloseButton);
+    // Single-button mode spans full width and hides close button when requested.
+    assert_eq!(l.hit_test_top_left_for(310.0, 134.0, true, false), PromptHit::PrimaryButton);
+    assert_eq!(l.hit_test_top_left_for(354.0, 22.0, true, false), PromptHit::None);
     // Empty card area & button gap.
-    assert_eq!(l.hit_test_top_left(246.0, 126.0), PromptHit::None);
+    assert_eq!(l.hit_test_top_left(254.0, 134.0), PromptHit::None);
     assert_eq!(l.hit_test_top_left(100.0, 75.0), PromptHit::None);
 }
 
 #[test]
 fn prompt_state_machine_blocks_double_click_and_allows_retry_after_error() {
     let mut sm = PromptStateMachine::new(
+        "Phencord Update Available".to_owned(),
+        Some("Updating Phencord".to_owned()),
+        Some("Update Ready".to_owned()),
         "Ready to update.".to_owned(),
         "Update & Restart".to_owned(),
+        Some("Updating...".to_owned()),
     );
     assert!(!sm.is_busy());
     assert!(!sm.is_error());
+    assert_eq!(sm.title_text(), "Phencord Update Available");
     assert_eq!(sm.primary_label(), "Update & Restart");
+    assert!(sm.show_close());
+    assert!(!sm.is_single_button(true));
 
     // First click transitions Ready -> Busy.
     assert!(sm.on_primary_click());
     assert!(sm.is_busy());
+    assert_eq!(sm.title_text(), "Updating Phencord");
     assert_eq!(sm.primary_label(), "Updating...");
     assert_eq!(*sm.progress(), PromptProgress::Indeterminate);
 
@@ -144,15 +157,20 @@ fn prompt_state_machine_blocks_double_click_and_allows_retry_after_error() {
     sm.apply_status("SHA-256 mismatch", PromptProgress::Hidden, true, false);
     assert!(!sm.is_busy());
     assert!(sm.is_error());
+    assert_eq!(sm.title_text(), "Phencord Update Available");
     assert_eq!(sm.primary_label(), "Retry Update");
     assert_eq!(sm.body_text(), "SHA-256 mismatch");
 
     // Retry succeeds and transitions back to Busy -> Complete.
     assert!(sm.on_primary_click());
     assert!(sm.is_busy());
-    sm.apply_status("Verified — restarting Discord...", PromptProgress::Complete, false, true);
+    sm.apply_status("Verified. Restarting Discord...", PromptProgress::Complete, false, true);
     assert!(sm.is_complete());
-    assert_eq!(sm.primary_label(), "Restarting...");
+    assert_eq!(sm.title_text(), "Update Ready");
+    assert_eq!(sm.effective_tone(PromptTone::Update), PromptTone::Success);
+    assert!(!sm.show_close());
+    assert!(sm.is_single_button(true));
+    assert_eq!(sm.primary_label(), "Restarting Discord...");
 }
 
 #[test]

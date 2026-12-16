@@ -1,6 +1,7 @@
 //! Double-buffered Win32 GDI card composer for the Discord Dark/Ash update popup and toast.
 
 use std::ffi::c_void;
+use std::sync::atomic::Ordering;
 
 use crate::windows::win32::{
     scale_px, window_dpi, BitBlt, CreateCompatibleDC, DeleteDC, DeleteObject, GetClientRect, Rect,
@@ -10,28 +11,43 @@ use crate::windows::win32::{
 use super::layout::{PromptHit, PromptLayout, PromptRect};
 use super::style::{
     BTN_PRIMARY_BG, BTN_PRIMARY_BUSY, BTN_PRIMARY_DONE, BTN_PRIMARY_HOVER, BTN_SECONDARY_BG,
-    BTN_SECONDARY_HOVER, BUTTON_RADIUS, CARD_BG, CARD_BORDER, CARD_RADIUS, CLOSE_FG,
-    CLOSE_HOVER_BG, CLOSE_HOVER_FG, CLOSE_RADIUS, PILL_NEW_BG, PILL_NEW_BORDER, PILL_OLD_BG,
-    PILL_OLD_BORDER, PILL_RADIUS, PROGRESS_HEIGHT, TEXT_BODY, TEXT_BUSY, TEXT_ERROR, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, TEXT_SUCCESS, TEXT_WHITE, TRACK_BG, TRACK_FILL_BLURPLE,
-    TRACK_FILL_GREEN, TRACK_FILL_SHIMMER,
+    BTN_SECONDARY_HOVER, BTN_SUCCESS_HOVER, BUTTON_RADIUS, CARD_BG, CARD_BORDER, CARD_RADIUS,
+    CLOSE_FG, CLOSE_HOVER_BG, CLOSE_HOVER_FG, CLOSE_RADIUS, PILL_NEW_BG, PILL_NEW_BORDER,
+    PILL_OLD_BG, PILL_OLD_BORDER, PILL_RADIUS, PILL_SUCCESS_BG, PILL_SUCCESS_BORDER,
+    PILL_SUCCESS_FG, PILL_WARN_BG, PILL_WARN_BORDER, PILL_WARN_FG, PROGRESS_HEIGHT, TEXT_BODY,
+    TEXT_BUSY, TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_SUCCESS, TEXT_WHITE,
+    TRACK_BG, TRACK_FILL_BLURPLE, TRACK_FILL_GREEN, TRACK_FILL_SHIMMER,
 };
+use super::windows::DWM_ROUNDED;
 use super::windows_gdi::{
     draw_line, draw_medallion, draw_round_box, draw_text, fill_rect, measure_text_width, s,
     to_rect, CreateCompatibleBitmap, SetBkMode, TextStyle, WinRenderMode, DT_CENTER,
     DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
     FW_BOLD, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, TRANSPARENT_BK,
 };
-use super::PromptProgress;
+use super::{PromptHeaderMeta, PromptProgress, PromptTone};
 
-unsafe fn draw_version_pills(
+unsafe fn draw_header_meta(
     hdc: *mut c_void,
     face: &[u16],
     row: PromptRect,
     dpi: u32,
-    cur: &str,
-    target: &str,
+    meta: &PromptHeaderMeta,
+    tone: PromptTone,
 ) {
+    let (left_text, right_text, show_arrow) = match meta {
+        PromptHeaderMeta::VersionTransition { current, target } => {
+            (current.as_str(), target.as_str(), true)
+        }
+        PromptHeaderMeta::StatusBadges { subject, status } => {
+            (subject.as_str(), status.as_str(), false)
+        }
+    };
+    let (accent_bg, accent_border, accent_fg) = match tone {
+        PromptTone::Success => (PILL_SUCCESS_BG, PILL_SUCCESS_BORDER, PILL_SUCCESS_FG),
+        PromptTone::Warning => (PILL_WARN_BG, PILL_WARN_BORDER, PILL_WARN_FG),
+        PromptTone::Update => (PILL_NEW_BG, PILL_NEW_BORDER, TEXT_WHITE),
+    };
     let px = s(12.0, dpi);
     let mut x = s(row.x, dpi);
     let y0 = s(row.y, dpi);
@@ -39,40 +55,46 @@ unsafe fn draw_version_pills(
     let max_x = s(row.x + row.width, dpi);
     let rad = s(PILL_RADIUS, dpi);
 
-    // SAFETY: Measures and draws `vOld → vNew` pills inside valid paint DC.
+    // SAFETY: Measures and draws header pill pair inside valid paint DC.
     unsafe {
-        if !cur.is_empty() {
-            let tw = measure_text_width(hdc, cur, face, px, FW_MEDIUM);
-            let pw = (tw + s(12.0, dpi)).min(s(108.0, dpi));
+        if !left_text.is_empty() {
+            let tw = measure_text_width(hdc, left_text, face, px, FW_MEDIUM);
+            let max_left = if show_arrow { s(108.0, dpi) } else { s(156.0, dpi) };
+            let pw = (tw + s(12.0, dpi)).min(max_left);
             let mut rc = Rect { left: x, top: y0, right: x + pw, bottom: y1 };
             draw_round_box(hdc, rc, rad, PILL_OLD_BG, Some((PILL_OLD_BORDER, 1)));
-            draw_text(hdc, cur, face, &mut rc, TextStyle {
+            draw_text(hdc, left_text, face, &mut rc, TextStyle {
                 px,
                 weight: FW_MEDIUM,
                 color: TEXT_BODY,
                 fmt: DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             });
-            x += pw + s(4.0, dpi);
-            if !target.is_empty() && x + s(16.0, dpi) < max_x {
-                let mut arrow_rc = Rect { left: x, top: y0, right: x + s(14.0, dpi), bottom: y1 };
-                draw_text(hdc, "→", face, &mut arrow_rc, TextStyle {
-                    px,
-                    weight: FW_MEDIUM,
-                    color: TEXT_MUTED,
-                    fmt: DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                });
-                x += s(18.0, dpi);
+            x += pw;
+            if !right_text.is_empty() {
+                if show_arrow && x + s(20.0, dpi) < max_x {
+                    x += s(4.0, dpi);
+                    let mut arrow_rc = Rect { left: x, top: y0, right: x + s(14.0, dpi), bottom: y1 };
+                    draw_text(hdc, "→", face, &mut arrow_rc, TextStyle {
+                        px,
+                        weight: FW_MEDIUM,
+                        color: TEXT_MUTED,
+                        fmt: DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    });
+                    x += s(18.0, dpi);
+                } else {
+                    x += s(6.0, dpi);
+                }
             }
         }
-        if !target.is_empty() && x + s(28.0, dpi) <= max_x {
-            let tw = measure_text_width(hdc, target, face, px, FW_SEMIBOLD);
+        if !right_text.is_empty() && x + s(28.0, dpi) <= max_x {
+            let tw = measure_text_width(hdc, right_text, face, px, FW_SEMIBOLD);
             let pw = (tw + s(14.0, dpi)).min((max_x - x).max(s(28.0, dpi)));
             let mut rc = Rect { left: x, top: y0, right: x + pw, bottom: y1 };
-            draw_round_box(hdc, rc, rad, PILL_NEW_BG, Some((PILL_NEW_BORDER, 1)));
-            draw_text(hdc, target, face, &mut rc, TextStyle {
+            draw_round_box(hdc, rc, rad, accent_bg, Some((accent_border, 1)));
+            draw_text(hdc, right_text, face, &mut rc, TextStyle {
                 px,
                 weight: FW_SEMIBOLD,
-                color: TEXT_WHITE,
+                color: accent_fg,
                 fmt: DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             });
         }
@@ -131,10 +153,21 @@ unsafe fn paint_into_dc(hdc: *mut c_void, rc: Rect, dpi: u32, mode: &WinRenderMo
     unsafe {
         SetBkMode(hdc, TRANSPARENT_BK);
         fill_rect(hdc, rc, CARD_BG);
-        draw_round_box(hdc, rc, s(CARD_RADIUS, dpi), CARD_BG, Some((CARD_BORDER, scale_px(1, dpi))));
+        if !DWM_ROUNDED.load(Ordering::Acquire) {
+            draw_round_box(hdc, rc, s(CARD_RADIUS, dpi), CARD_BG, Some((CARD_BORDER, scale_px(1, dpi))));
+        }
         match mode {
             WinRenderMode::Plain { title, body } => {
-                draw_medallion(hdc, PromptRect::new(14.0, 26.0, 32.0, 32.0), dpi, false, false, 0.0, 0.0);
+                draw_medallion(
+                    hdc,
+                    PromptRect::new(14.0, 26.0, 32.0, 32.0),
+                    dpi,
+                    PromptTone::Update,
+                    false,
+                    true,
+                    0.0,
+                    0.0,
+                );
                 let mut t_rc = Rect {
                     left: s(56.0, dpi),
                     top: s(14.0, dpi),
@@ -161,12 +194,14 @@ unsafe fn paint_into_dc(hdc: *mut c_void, rc: Rect, dpi: u32, mode: &WinRenderMo
                 });
             }
             WinRenderMode::Prompt {
+                tone,
                 title,
-                current_version,
-                target_version,
+                header_meta,
                 body,
                 primary_label,
                 secondary_label,
+                single_button,
+                show_close,
                 progress,
                 is_busy,
                 is_error,
@@ -182,31 +217,34 @@ unsafe fn paint_into_dc(hdc: *mut c_void, rc: Rect, dpi: u32, mode: &WinRenderMo
                     hdc,
                     l.medallion,
                     dpi,
-                    *is_complete,
+                    *tone,
                     *is_error,
+                    false,
                     *icon_bob_px,
                     *medallion_pulse,
                 );
-                let mut title_rc = to_rect(l.title, dpi);
+                let mut title_rc = to_rect(if *show_close { l.title } else { l.title_no_close }, dpi);
                 draw_text(hdc, title, &face, &mut title_rc, TextStyle {
                     px: s(15.0, dpi),
                     weight: FW_BOLD,
                     color: TEXT_PRIMARY,
                     fmt: DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
                 });
-                draw_version_pills(hdc, &face, l.pills_row, dpi, current_version, target_version);
+                draw_header_meta(hdc, &face, l.pills_row, dpi, header_meta, *tone);
 
-                let close_rc = to_rect(l.close_btn, dpi);
-                let close_hov = *hover == PromptHit::CloseButton;
-                if close_hov {
-                    draw_round_box(hdc, close_rc, s(CLOSE_RADIUS, dpi), CLOSE_HOVER_BG, None);
+                if *show_close {
+                    let close_rc = to_rect(l.close_btn, dpi);
+                    let close_hov = *hover == PromptHit::CloseButton;
+                    if close_hov {
+                        draw_round_box(hdc, close_rc, s(CLOSE_RADIUS, dpi), CLOSE_HOVER_BG, None);
+                    }
+                    let cx = (close_rc.left + close_rc.right) / 2;
+                    let cy = (close_rc.top + close_rc.bottom) / 2;
+                    let d = s(4.0, dpi);
+                    let c_fg = if close_hov { CLOSE_HOVER_FG } else { CLOSE_FG };
+                    draw_line(hdc, cx - d, cy - d, cx + d, cy + d, scale_px(2, dpi), c_fg);
+                    draw_line(hdc, cx + d, cy - d, cx - d, cy + d, scale_px(2, dpi), c_fg);
                 }
-                let cx = (close_rc.left + close_rc.right) / 2;
-                let cy = (close_rc.top + close_rc.bottom) / 2;
-                let d = s(4.0, dpi);
-                let c_fg = if close_hov { CLOSE_HOVER_FG } else { CLOSE_FG };
-                draw_line(hdc, cx - d, cy - d, cx + d, cy + d, scale_px(2, dpi), c_fg);
-                draw_line(hdc, cx + d, cy - d, cx - d, cy + d, scale_px(2, dpi), c_fg);
 
                 if matches!(progress, PromptProgress::Hidden) {
                     let mut body_rc = to_rect(l.body, dpi);
@@ -221,7 +259,7 @@ unsafe fn paint_into_dc(hdc: *mut c_void, rc: Rect, dpi: u32, mode: &WinRenderMo
                         PromptProgress::Determinate { meta, .. } => meta.as_deref(),
                         _ => None,
                     };
-                    let meta_px = if meta.is_some() { s(132.0, dpi) } else { 0 };
+                    let meta_px = if meta.is_some() { s(136.0, dpi) } else { 0 };
                     let mut st_rc = to_rect(l.status_row, dpi);
                     st_rc.right -= meta_px;
                     draw_text(hdc, body, &face, &mut st_rc, TextStyle {
@@ -247,12 +285,26 @@ unsafe fn paint_into_dc(hdc: *mut c_void, rc: Rect, dpi: u32, mode: &WinRenderMo
                     (BTN_PRIMARY_DONE, TEXT_WHITE)
                 } else if *is_busy {
                     (BTN_PRIMARY_BUSY, TEXT_BUSY)
+                } else if *tone == PromptTone::Success {
+                    let bg = if *hover == PromptHit::PrimaryButton {
+                        BTN_SUCCESS_HOVER
+                    } else {
+                        BTN_PRIMARY_DONE
+                    };
+                    (bg, TEXT_WHITE)
                 } else if *hover == PromptHit::PrimaryButton {
                     (BTN_PRIMARY_HOVER, TEXT_WHITE)
                 } else {
                     (BTN_PRIMARY_BG, TEXT_WHITE)
                 };
-                let mut p_rc = to_rect(l.primary_btn, dpi);
+                let mut p_rc = to_rect(
+                    if *single_button {
+                        l.full_primary_btn
+                    } else {
+                        l.primary_btn
+                    },
+                    dpi,
+                );
                 draw_round_box(hdc, p_rc, s(BUTTON_RADIUS, dpi), pri_bg, None);
                 draw_text(hdc, primary_label, &face, &mut p_rc, TextStyle {
                     px: s(13.5, dpi),
@@ -261,19 +313,23 @@ unsafe fn paint_into_dc(hdc: *mut c_void, rc: Rect, dpi: u32, mode: &WinRenderMo
                     fmt: DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
                 });
 
-                let sec_bg = if *hover == PromptHit::SecondaryButton {
-                    BTN_SECONDARY_HOVER
-                } else {
-                    BTN_SECONDARY_BG
-                };
-                let mut s_rc = to_rect(l.secondary_btn, dpi);
-                draw_round_box(hdc, s_rc, s(BUTTON_RADIUS, dpi), sec_bg, None);
-                draw_text(hdc, secondary_label, &face, &mut s_rc, TextStyle {
-                    px: s(13.5, dpi),
-                    weight: FW_SEMIBOLD,
-                    color: TEXT_PRIMARY,
-                    fmt: DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-                });
+                if !*single_button {
+                    if let Some(sec_label) = secondary_label.as_deref() {
+                        let sec_bg = if *hover == PromptHit::SecondaryButton {
+                            BTN_SECONDARY_HOVER
+                        } else {
+                            BTN_SECONDARY_BG
+                        };
+                        let mut s_rc = to_rect(l.secondary_btn, dpi);
+                        draw_round_box(hdc, s_rc, s(BUTTON_RADIUS, dpi), sec_bg, None);
+                        draw_text(hdc, sec_label, &face, &mut s_rc, TextStyle {
+                            px: s(13.5, dpi),
+                            weight: FW_SEMIBOLD,
+                            color: TEXT_PRIMARY,
+                            fmt: DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                        });
+                    }
+                }
             }
         }
     }

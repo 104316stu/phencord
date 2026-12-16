@@ -3,6 +3,9 @@
 
 use std::path::Path;
 
+use phencord_backdrop::toast::DismissKind;
+use phencord_updater::compute_banner;
+
 use super::*;
 
 #[test]
@@ -103,7 +106,8 @@ fn prompt_dismiss_handler_persists_version_only_on_later_not_close() {
     paths.ensure_dirs().unwrap();
 
     // Clicking `×` (Close) dismisses for this session ONLY and must NOT persist `dismissed_version`.
-    handle_prompt_dismiss(&paths, Some("1.0.9"), DismissKind::Close);
+    let target_ver = DismissTarget::PhencordVersion("1.0.9".to_owned());
+    handle_prompt_dismiss(&paths, &target_ver, DismissKind::Close);
     let cfg_after_close = PhencordConfig::load_or_default(&paths.config_file).unwrap();
     assert_eq!(
         cfg_after_close.updates.dismissed_version, None,
@@ -111,9 +115,27 @@ fn prompt_dismiss_handler_persists_version_only_on_later_not_close() {
     );
 
     // Clicking `Later` persists `dismissed_version` so repeat startup popups are suppressed.
-    handle_prompt_dismiss(&paths, Some("1.0.9"), DismissKind::Later);
+    handle_prompt_dismiss(&paths, &target_ver, DismissKind::Later);
     let cfg = PhencordConfig::load_or_default(&paths.config_file).unwrap();
     assert_eq!(cfg.updates.dismissed_version.as_deref(), Some("1.0.9"));
+
+    // Clicking `Got it` on a Phoenix warning persists `dismissed_phoenix_sha` and `dismissed_phoenix_version`.
+    handle_prompt_dismiss(
+        &paths,
+        &DismissTarget::PhoenixSha("deadbeef".to_owned()),
+        DismissKind::Later,
+    );
+    handle_prompt_dismiss(
+        &paths,
+        &DismissTarget::PhoenixUpstreamVersion("2.0.102000".to_owned()),
+        DismissKind::Later,
+    );
+    let cfg_phx = PhencordConfig::load_or_default(&paths.config_file).unwrap();
+    assert_eq!(cfg_phx.updates.dismissed_phoenix_sha.as_deref(), Some("deadbeef"));
+    assert_eq!(
+        cfg_phx.updates.dismissed_phoenix_version.as_deref(),
+        Some("2.0.102000")
+    );
 
     let rel = phencord_updater::ReleaseInfo {
         tag_name: "v1.0.9".to_owned(),
@@ -129,6 +151,7 @@ fn prompt_dismiss_handler_persists_version_only_on_later_not_close() {
         archive_asset_name: None,
         archive_asset_url: None,
         checksums_url: None,
+        supported_phoenix_version: None,
     };
     let banner = compute_banner(
         "1.0.1",

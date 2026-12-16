@@ -309,7 +309,7 @@ fn worker_main() {
     }
 
     // SAFETY: `hwnd` was just created on this thread.
-    unsafe { apply_rounded_corners(hwnd) };
+    let _ = unsafe { apply_rounded_corners(hwnd) };
     BACKDROP_HWND.store(hwnd as usize, Ordering::Release);
 
     // SAFETY: Installs out-of-context WinEvent hooks for the current process on this message-loop thread.
