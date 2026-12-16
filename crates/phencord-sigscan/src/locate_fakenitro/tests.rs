@@ -189,3 +189,95 @@ fn x64_sticker_send_reason_is_found_through_split_ctx_builder_wrapper() {
     stickers::locate_sticker_send_reason(&img, Some(caps), &hits, &mut sigs);
     assert_eq!(sigs.sticker_send_reason_rva, Some(img.va_to_rva(base + 0x60)));
 }
+
+#[test]
+fn x64_emoji_disabled_reason_skips_guild_lookup_helper_in_wrap() {
+    // 0x000 entry (`PREMIUM_LOCKED` ref_va at 0x000): call mid (+0x020); ret
+    // 0x020 mid: call wrap (+0x040); ret
+    // 0x040 wrap (<= 0x80): call ctx_builder (+0x080); call guild_lookup (+0x0c0); call reason (+0x120); ret
+    // 0x080 ctx_builder: mov byte ptr [rcx + 0x18/0x19/0x1a/0x1c], 0; ret
+    // 0x0c0 guild_lookup (>= 0x40 bytes, only reads [rcx + 0x10]): mov rax, [rcx + 0x10]; ...; ret
+    // 0x120 emoji_disabled_reason (>= 0x40 bytes, reads +0x18/+0x1a/+0x1b/+0x1c and +0x4a): ret
+    let mut code = vec![0x90u8; 0x180];
+    let put_call = |buf: &mut [u8], at: usize, dst: usize| {
+        buf[at] = 0xe8;
+        let rel = (dst as i32) - ((at + 5) as i32);
+        buf[at + 1..at + 5].copy_from_slice(&rel.to_le_bytes());
+    };
+    put_call(&mut code, 0x002, 0x020);
+    code[0x007] = 0xc3;
+    put_call(&mut code, 0x020, 0x040);
+    code[0x025] = 0xc3;
+    put_call(&mut code, 0x040, 0x080);
+    put_call(&mut code, 0x045, 0x0c0);
+    put_call(&mut code, 0x04a, 0x120);
+    code[0x04f] = 0xc3;
+
+    let ctx_body: [u8; 17] = [
+        0xc6, 0x41, 0x18, 0x00, // mov byte ptr [rcx + 0x18], 0
+        0xc6, 0x41, 0x19, 0x00, // mov byte ptr [rcx + 0x19], 0
+        0xc6, 0x41, 0x1a, 0x00, // mov byte ptr [rcx + 0x1a], 0
+        0xc6, 0x41, 0x1c, 0x00, // mov byte ptr [rcx + 0x1c], 0
+        0xc3,
+    ];
+    code[0x080..0x080 + ctx_body.len()].copy_from_slice(&ctx_body);
+
+    let lookup_body: [u8; 5] = [0x48, 0x8b, 0x41, 0x10, 0xc3]; // mov rax, [rcx + 0x10]; ret
+    code[0x0c0..0x0c0 + 4].copy_from_slice(&lookup_body[..4]);
+    code[0x108] = 0xc3;
+
+    let reason_body: [u8; 17] = [
+        0x8a, 0x46, 0x18, // mov al, [rsi + 0x18]
+        0x8a, 0x4e, 0x1a, // mov cl, [rsi + 0x1a]
+        0x8a, 0x56, 0x1b, // mov dl, [rsi + 0x1b]
+        0x8a, 0x5e, 0x1c, // mov bl, [rsi + 0x1c]
+        0x80, 0x7b, 0x4a, 0x00, // cmp byte ptr [rbx + 0x4a], 0
+        0xc3,
+    ];
+    code[0x120..0x120 + reason_body.len() - 1].copy_from_slice(&reason_body[..reason_body.len() - 1]);
+    code[0x170] = 0xc3;
+
+    let base = 0x1_4000_1000;
+    let starts = vec![
+        base,
+        base + 0x020,
+        base + 0x040,
+        base + 0x080,
+        base + 0x0c0,
+        base + 0x120,
+        base + 0x180,
+    ];
+    let img = synthetic_x64_image(&code, starts);
+    assert!(looks_like_emoji_ctx_builder(&img, base + 0x080));
+    assert!(!looks_like_emoji_disabled_reason(&img, base + 0x0c0));
+    assert!(looks_like_emoji_disabled_reason(&img, base + 0x120));
+
+    let mut sigs = FakeNitroSigs::default();
+    let (ctx_va, reason_va) =
+        premium::locate_emoji_and_premium_feature(&img, None, &[(base, base)], &mut sigs);
+    assert_eq!(ctx_va, Some(base + 0x080));
+    assert_eq!(reason_va, Some(base + 0x120));
+    assert_eq!(sigs.emoji_disabled_reason_rva, Some(img.va_to_rva(base + 0x120)));
+}
+
+#[test]
+fn arm64_emoji_disabled_reason_matches_ldrb_and_rejects_guild_lookup() {
+    let nop = 0xd503_201fu32;
+    let ret = 0xd65f_03c0u32;
+    let mut words = [nop; 0x30];
+    // 0x00: guild lookup helper (reads ldr x8, [x0, #0x10])
+    words[0] = 0xf940_0808; // ldr x8, [x0, #0x10]
+    words[1] = ret;
+    // 0x40 (word index 0x10): real emoji_disabled_reason reading +0x18, +0x1a, +0x1b, +0x1c, +0x4a
+    words[0x10] = 0x3940_626c; // ldrb w12, [x19, #0x18]
+    words[0x11] = 0x3940_6a6a; // ldrb w10, [x19, #0x1a]
+    words[0x12] = 0x3940_6e68; // ldrb w8, [x19, #0x1b]
+    words[0x13] = 0x3940_7269; // ldrb w9, [x19, #0x1c]
+    words[0x14] = 0x3941_2afb; // ldrb w27, [x23, #0x4a]
+    words[0x15] = ret;
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let base = 0x1_0000_1000;
+    let img = synthetic_arm64_image(&code, vec![base, base + 0x40, base + code.len() as u64]);
+    assert!(!looks_like_emoji_disabled_reason(&img, base));
+    assert!(looks_like_emoji_disabled_reason(&img, base + 0x40));
+}

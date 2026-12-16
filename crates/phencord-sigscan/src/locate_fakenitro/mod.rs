@@ -197,6 +197,29 @@ pub(super) fn looks_like_emoji_ctx_builder(img: &BinaryImage<'_>, va: u64) -> bo
     saw_18 && saw_19 && saw_1a && saw_1c
 }
 
+/// Returns true if `va` looks like the 5-argument `emoji_disabled_reason`, which reads the
+/// context flags (`+0x18`, `+0x1a`, `+0x1b`, `+0x1c`) and the emoji's `available` byte (`+0x4a`),
+/// distinguishing it from the 2-argument guild lookup helper called right before it.
+pub(super) fn looks_like_emoji_disabled_reason(img: &BinaryImage<'_>, va: u64) -> bool {
+    let mut seen = [false; 5];
+    for s in func_decode::decode_func_at(img, va) {
+        if let StepOp::Load {
+            offset, size: 1, ..
+        } = s.op
+        {
+            match offset {
+                0x18 => seen[0] = true,
+                0x1a => seen[1] = true,
+                0x1b => seen[2] = true,
+                0x1c => seen[3] = true,
+                0x4a => seen[4] = true,
+                _ => {}
+            }
+        }
+    }
+    seen.iter().all(|&b| b)
+}
+
 /// Returns the final tail-jump (or Win64 non-tail forwarding call) destination of a short
 /// wrapper function (`<= 0x80` bytes), if any.
 pub(super) fn final_tail_jump(img: &BinaryImage<'_>, va: u64) -> Option<u64> {
