@@ -34,6 +34,14 @@ fn x64_can_stream_core_recognizes_movzx_and_test_byte_loads() {
     let base = 0x1_4000_1000;
     let img = synthetic_x64_image(&code, vec![base, base + code.len() as u64]);
     assert!(looks_like_can_stream_core(&img, base));
+    assert_eq!(detect_stream_t1_off(&img, base), Some(0x4f));
+
+    let code_101686: [u8; 13] = [
+        0x56, 0x57, 0x55, 0x53, 0x0f, 0xb6, 0x59, 0x50, 0xf6, 0x41, 0x51, 0x01, 0xc3,
+    ];
+    let img_101686 = synthetic_x64_image(&code_101686, vec![base, base + code_101686.len() as u64]);
+    assert!(looks_like_can_stream_core(&img_101686, base));
+    assert_eq!(detect_stream_t1_off(&img_101686, base), Some(0x50));
 }
 
 #[test]
@@ -152,4 +160,32 @@ fn x64_sticker_send_reason_is_found_through_the_caps_wrapper_and_fails_closed() 
     let hits = vec![(base, caps), (base + 0x20, caps)];
     stickers::locate_sticker_send_reason(&img, Some(caps), &hits, &mut sigs);
     assert_eq!(sigs.sticker_send_reason_rva, None);
+}
+
+#[test]
+fn x64_sticker_send_reason_is_found_through_split_ctx_builder_wrapper() {
+    // 0x00 parent wrapper (<= 0x100): call ctx_builder (+0x20); call check (+0x60); ret
+    // 0x20 ctx_builder (<= 0x180):    call caps (+0x40); ret
+    // 0x40 build_user_caps: ret       0x60 check
+    let mut code = vec![0x90u8; 0xa0];
+    code[0x00] = 0xe8;
+    code[0x01..0x05].copy_from_slice(&(0x20i32 - 0x05).to_le_bytes());
+    code[0x05] = 0xe8;
+    code[0x06..0x0a].copy_from_slice(&(0x60i32 - 0x0a).to_le_bytes());
+    code[0x0a] = 0xc3;
+    code[0x20] = 0xe8;
+    code[0x21..0x25].copy_from_slice(&(0x40i32 - 0x25).to_le_bytes());
+    code[0x25] = 0xc3;
+    code[0x40] = 0xc3;
+    code[0x60..0x60 + X64_STICKER_CHECK.len()].copy_from_slice(&X64_STICKER_CHECK);
+
+    let base = 0x1_4000_1000;
+    let starts = vec![base, base + 0x20, base + 0x40, base + 0x60, base + 0xa0];
+    let caps = base + 0x40;
+    let hits = vec![(base + 0x20, caps)];
+
+    let img = synthetic_x64_image(&code, starts);
+    let mut sigs = FakeNitroSigs::default();
+    stickers::locate_sticker_send_reason(&img, Some(caps), &hits, &mut sigs);
+    assert_eq!(sigs.sticker_send_reason_rva, Some(img.va_to_rva(base + 0x60)));
 }

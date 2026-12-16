@@ -6,7 +6,7 @@ use crate::func_decode::{self, StepOp};
 use crate::image::BinaryImage;
 
 use super::{
-    final_tail_jump, follow_tail_jumps, looks_like_can_stream_core, looks_like_emoji_ctx_builder,
+    detect_stream_t1_off, final_tail_jump, follow_tail_jumps, looks_like_emoji_ctx_builder,
     FakeNitroSigs,
 };
 
@@ -25,10 +25,11 @@ pub(super) fn locate_golive_caps(
         for pair in calls.windows(2) {
             let prev_dst = follow_tail_jumps(img, pair[0].1, 4);
             let curr_dst = follow_tail_jumps(img, pair[1].1, 4);
-            if looks_like_can_stream_core(img, curr_dst) {
+            if let Some(t1_off) = detect_stream_t1_off(img, curr_dst) {
                 build_user_caps_va = Some(prev_dst);
                 sigs.build_user_caps_rva = Some(img.va_to_rva(prev_dst));
                 sigs.can_stream_core_rva = Some(img.va_to_rva(curr_dst));
+                sigs.stream_t1_off = Some(t1_off);
                 break;
             }
         }
@@ -119,7 +120,12 @@ pub(super) fn locate_emoji_and_premium_feature(
                     if found_ctx.is_none() && looks_like_emoji_ctx_builder(img, dst) {
                         found_ctx = Some(dst);
                     } else if found_ctx.is_some() {
-                        if let Some(tail) = final_tail_jump(img, dst) {
+                        let resolved = final_tail_jump(img, dst).or_else(|| {
+                            img.find_function(dst)
+                                .filter(|r| r.end.saturating_sub(r.start) >= 0x40)
+                                .map(|_| dst)
+                        });
+                        if let Some(tail) = resolved {
                             found_reason = Some(tail);
                             break;
                         }
@@ -225,6 +231,46 @@ pub(super) fn locate_sticker_pack_disabled(
         }
         if sigs.sticker_pack_disabled_rva.is_some() {
             break;
+        }
+    }
+
+    // 2.0.101686 fallback: `sticker_pack_disabled` is in the same module as `emoji_disabled_reason`,
+    // contains bitmask `#0x145d`, and calls into the premium store (`effective_premium_tier`).
+    if sigs.sticker_pack_disabled_rva.is_none() {
+        let lo = ed_va.saturating_sub(0x40_000);
+        let hi = ed_va.saturating_add(0x40_000);
+        let start_idx = img.function_starts.partition_point(|&v| v < lo);
+        for &fn_va in img.function_starts[start_idx..]
+            .iter()
+            .take_while(|&&v| v <= hi)
+        {
+            if fn_va == ed_va {
+                continue;
+            }
+            let Some(range) = img.find_function(fn_va) else {
+                continue;
+            };
+            let size = range.end.saturating_sub(range.start);
+            if !(0x80..=0x300).contains(&size) {
+                continue;
+            }
+            let steps = func_decode::decode_func(img, range.start, range.end);
+            let has_pack_mask = steps
+                .iter()
+                .any(|s| matches!(s.op, StepOp::MovImm { value: 0x145d, .. }));
+            if !has_pack_mask {
+                continue;
+            }
+            let cand_calls = func_decode::func_calls(img, range.start, range.end);
+            let calls_store = build_user_caps_va.is_none_or(|caps_va| {
+                cand_calls
+                    .iter()
+                    .any(|&(_, c)| follow_tail_jumps(img, c, 4).abs_diff(caps_va) <= 0x10_000)
+            });
+            if calls_store {
+                sigs.sticker_pack_disabled_rva = Some(img.va_to_rva(fn_va));
+                break;
+            }
         }
     }
 }

@@ -63,6 +63,7 @@ pub(super) static ORIG_EMOJI_CTX_BUILDER: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_CHANNEL_PERMS: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_GOLIVE_PROMO_GUARD: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_STICKER_SEND_REASON: AtomicUsize = AtomicUsize::new(0);
+pub(super) static STREAM_T1_OFF: AtomicUsize = AtomicUsize::new(0x4f);
 
 // ---------------------------------------------------------------------------
 // Per-Channel & Per-Emoji Usability Tracker

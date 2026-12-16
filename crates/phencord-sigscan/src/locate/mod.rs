@@ -18,7 +18,7 @@ pub use batch::locate_all;
 pub use core::{locate_access_gate, locate_gateway, locate_mana_theme};
 
 /// Increment whenever `ScanReport` fields change so stale disk caches auto-refresh.
-pub const SCAN_SCHEMA_VERSION: u32 = 35;
+pub const SCAN_SCHEMA_VERSION: u32 = 36;
 
 pub(super) const ACCESS_EXPERIMENTS: &[&str] = &[
     "2026-11-phoenix-app-access",
@@ -184,27 +184,50 @@ pub(crate) fn find_str_descriptor_slots(
 
     // One level of pointer indirection (e.g. GOT or static pointer table).
     if !slots.is_empty() {
-        let defs = slots.clone();
-        for sec in &img.data {
-            let align_pad = ((8 - (sec.va % 8)) % 8) as usize;
-            let bytes = sec.bytes;
-            let mut off = align_pad;
-            while off + 8 <= bytes.len() {
-                let raw = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
-                if let Some(decoded) = img.decode_pointer(raw) {
-                    if defs.contains(&decoded) {
-                        slots.insert(sec.va + off as u64);
-                    }
-                }
-                off += 8;
-            }
-        }
-        for rel in &img.relocs {
-            if defs.contains(&rel.target_va) && rel.va % 8 == 0 {
-                slots.insert(rel.va);
-            }
-        }
+        add_indirect_slots(img, &slots.clone(), &mut slots);
     }
 
     slots
+}
+
+/// Appends one level of data/reloc pointer indirection targeting any VA in `seeds`.
+fn add_indirect_slots(img: &BinaryImage<'_>, seeds: &HashSet<u64>, out: &mut HashSet<u64>) {
+    if seeds.is_empty() {
+        return;
+    }
+    for sec in &img.data {
+        let align_pad = ((8 - (sec.va % 8)) % 8) as usize;
+        let bytes = sec.bytes;
+        let mut off = align_pad;
+        while off + 8 <= bytes.len() {
+            let raw = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
+            if let Some(decoded) = img.decode_pointer(raw) {
+                if seeds.contains(&decoded) {
+                    out.insert(sec.va + off as u64);
+                }
+            }
+            off += 8;
+        }
+    }
+    for rel in &img.relocs {
+        if seeds.contains(&rel.target_va) && rel.va % 8 == 0 {
+            out.insert(rel.va);
+        }
+    }
+}
+
+/// Collects both direct `(&str)` descriptor slots and `slot - 0x10` experiment struct headers
+/// (plus one level of GOT/static pointer indirection for each).
+pub(crate) fn find_access_gate_slots(
+    img: &BinaryImage<'_>,
+    string_vas: &HashSet<u64>,
+    str_len: u64,
+) -> (HashSet<u64>, HashSet<u64>) {
+    let direct = find_str_descriptor_slots(img, string_vas, str_len);
+    let mut struct_hdrs: HashSet<u64> = direct
+        .iter()
+        .filter_map(|&s| s.checked_sub(0x10))
+        .collect();
+    add_indirect_slots(img, &struct_hdrs.clone(), &mut struct_hdrs);
+    (direct, struct_hdrs)
 }

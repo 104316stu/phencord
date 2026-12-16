@@ -371,6 +371,25 @@ fn collect_state_offsets_in_range(
     }
 }
 
+fn unique_cluster_min(hits: &BTreeSet<usize>, min_count: usize) -> Option<usize> {
+    let mut clusters: Vec<(usize, usize)> = Vec::new();
+    for &h in hits {
+        if let Some(last) = clusters.last_mut() {
+            if h.saturating_sub(last.0) <= 0x28 {
+                last.1 += 1;
+                continue;
+            }
+        }
+        clusters.push((h, 1));
+    }
+    only(
+        clusters
+            .into_iter()
+            .filter(|&(_, cnt)| cnt >= min_count)
+            .map(|(min, _)| min),
+    )
+}
+
 pub(super) fn locate_state_offset_in_range(
     img: &BinaryImage<'_>,
     handler: Option<Func>,
@@ -380,27 +399,9 @@ pub(super) fn locate_state_offset_in_range(
     let f = handler?;
     let mut hits = BTreeSet::new();
     collect_state_offsets_in_range(img, f, &range, exclude, &mut hits);
-    if let Some(m) = single_cluster_min(&hits, 0x28) {
-        return Some(m);
-    }
     // When a handler also touches an isolated single offset (e.g. `MESSAGE_ACK` in `2.0.101686`),
     // partition into `<= 0x28`-span clusters and pick the unique multi-field HashMap cluster.
-    let mut clusters: Vec<(usize, usize)> = Vec::new();
-    for &h in &hits {
-        if let Some(last) = clusters.last_mut() {
-            if h.saturating_sub(last.0) <= 0x28 {
-                last.1 += 1;
-                continue;
-            }
-        }
-        clusters.push((h, 1));
-    }
-    let multi: Vec<usize> = clusters
-        .into_iter()
-        .filter(|&(_, cnt)| cnt >= 2)
-        .map(|(min, _)| min)
-        .collect();
-    only(multi)
+    single_cluster_min(&hits, 0x28).or_else(|| unique_cluster_min(&hits, 2))
 }
 
 pub(super) fn state_off_before_call(
@@ -458,29 +459,30 @@ pub(super) fn locate_voice_guilds_off(img: &BinaryImage<'_>) -> Option<usize> {
     let handler = find_gateway_handler(img, "VOICE_STATE_UPDATE")?;
     let range = 0x2000..=0x3000;
     let pick = |cands: &BTreeSet<usize>| {
-        single_cluster_min(cands, 0x28).or_else(|| {
-            let min = single_cluster_min(cands, 0x60)?;
-            (cands.contains(&(min + 8))
-                && cands.contains(&(min + 0x18))
-                && cands.contains(&(min + 0x20)))
-            .then_some(min)
-        })
+        single_cluster_min(cands, 0x28)
+            .or_else(|| {
+                let min = single_cluster_min(cands, 0x60)?;
+                (cands.contains(&(min + 8))
+                    && cands.contains(&(min + 0x18))
+                    && cands.contains(&(min + 0x20)))
+                .then_some(min)
+            })
+            .or_else(|| unique_cluster_min(cands, 3))
     };
     let mut depth1 = vec![handler];
     let mut depth2 = Vec::new();
     for c in resolved_calls(img, handler) {
-        if let Some(r) = img.find_function(c) {
-            let f = (r.start, r.end);
-            if size(f) >= 0x400 {
-                depth1.push(f);
-                for c2 in resolved_calls(img, f) {
-                    if let Some(r2) = img.find_function(c2) {
-                        let f2 = (r2.start, r2.end);
-                        if size(f2) >= 0x100 {
-                            depth2.push(f2);
-                        }
-                    }
-                }
+        let Some(r) = img.find_function(c) else {
+            continue;
+        };
+        let f = (r.start, r.end);
+        if size(f) < 0x400 {
+            continue;
+        }
+        depth1.push(f);
+        for c2 in resolved_calls(img, f) {
+            if let Some(r2) = img.find_function(c2).filter(|r2| size((r2.start, r2.end)) >= 0x100) {
+                depth2.push((r2.start, r2.end));
             }
         }
     }

@@ -4,7 +4,7 @@
 //! into a check context and asks `fn(ctx, sticker) -> u8` whether the sticker may be sent in the
 //! channel. The send validation, the sticker picker and sticker autocomplete all ask it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::func_decode::{self, StepOp};
 use crate::image::BinaryImage;
@@ -13,6 +13,11 @@ use super::{FakeNitroSigs, follow_tail_jumps};
 
 /// Largest store wrapper around the check (`0xEA` bytes on Windows x64, `0x244` on macOS arm64).
 const MAX_WRAPPER_SIZE: u64 = 0x400;
+
+/// Largest standalone sticker context-builder wrapper (`0xE0` bytes on Windows x64 `2.0.101321`)
+/// when `sticker_send_reason` is called by the parent wrapper instead of directly.
+const MAX_CTX_WRAPPER_SIZE: u64 = 0x180;
+const MAX_PARENT_WRAPPER_SIZE: u64 = 0x100;
 
 /// Returns true if `va` reads the sticker's `available` (`+0x118`) and `type` (`+0x119`) bytes and
 /// the context's "stickers everywhere" (`+0x30`) and external-sticker permission (`+0x31`) bytes.
@@ -54,11 +59,37 @@ pub(super) fn locate_sticker_send_reason(
         .map(|r| (r.start, r.end))
         .collect();
     let mut found = BTreeSet::new();
-    for (start, end) in wrappers {
+    for &(start, end) in &wrappers {
         for (_, raw) in func_decode::func_calls(img, start, end) {
             let dst = follow_tail_jumps(img, raw, 3);
             if dst != caps_va && looks_like_sticker_send_reason(img, dst) {
                 found.insert(dst);
+            }
+        }
+    }
+    if found.is_empty() {
+        // In builds such as `2.0.101321`, a tiny wrapper calls a small `build_user_caps`
+        // context-builder helper and then calls `sticker_send_reason` directly.
+        let ctx_wrappers: HashSet<u64> = wrappers
+            .iter()
+            .filter(|&&(s, e)| e.saturating_sub(s) <= MAX_CTX_WRAPPER_SIZE)
+            .map(|&(s, _)| s)
+            .collect();
+        let parent_wrappers: BTreeSet<(u64, u64)> = func_decode::find_callers(img, &ctx_wrappers)
+            .into_iter()
+            .filter_map(|(site, _)| img.find_function(site))
+            .filter(|r| r.end.saturating_sub(r.start) <= MAX_PARENT_WRAPPER_SIZE)
+            .map(|r| (r.start, r.end))
+            .collect();
+        for (start, end) in parent_wrappers {
+            for (_, raw) in func_decode::func_calls(img, start, end) {
+                let dst = follow_tail_jumps(img, raw, 3);
+                if dst != caps_va
+                    && !ctx_wrappers.contains(&dst)
+                    && looks_like_sticker_send_reason(img, dst)
+                {
+                    found.insert(dst);
+                }
             }
         }
     }

@@ -15,7 +15,7 @@ use super::state::{
     ORIG_GOLIVE_PROMO_GUARD, ORIG_HAS_PREMIUM_FEATURE, ORIG_STICKER_PACK_DISABLED,
     MAX_TRACKED_STICKERS, ORIG_STICKER_SEND_REASON, PERM_EMBED_LINKS, REAL_CAN_ANIMATED_EMOJIS,
     REAL_CAN_CUSTOM_STICKERS, REAL_CAN_EXTERNAL_EMOJIS, STICKER_BYPASS, STICKER_CTX_SIZE,
-    STICKER_TRACKER, STREAM_BYPASS, StickerVerdict, ThreadFlagGuard,
+    STICKER_TRACKER, STREAM_BYPASS, STREAM_T1_OFF, StickerVerdict, ThreadFlagGuard,
 };
 use super::verdict::{
     STICKER_ID_OFFSET, STICKER_PREMIUM_LOCKED, SpoofFlags, USER_CAPS_SIZE, emoji_bypass_on,
@@ -70,6 +70,8 @@ pub unsafe fn install(base_live: usize, sigs: &FakeNitroSigs) -> Result<String, 
             }
         };
     }
+
+    STREAM_T1_OFF.store(sigs.stream_t1_off.unwrap_or(0x4f), Ordering::Release);
 
     hook_plain!(
         sigs.has_premium_feature_rva,
@@ -223,7 +225,10 @@ unsafe extern "C" fn detour_build_user_caps(sret: *mut u8, store: *const u8) -> 
     // SAFETY: Non-null `sret` points to Discord's initialized 0x58-byte `UserCapabilities` buffer,
     // exclusively ours until this detour returns.
     let caps = unsafe { std::slice::from_raw_parts_mut(sret, USER_CAPS_SIZE) };
-    let _ = panic::catch_unwind(AssertUnwindSafe(|| spoof_user_caps(caps, SpoofFlags::current())));
+    let t1 = STREAM_T1_OFF.load(Ordering::Relaxed);
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+        spoof_user_caps(caps, SpoofFlags::current(), t1);
+    }));
 
     sret
 }
@@ -256,8 +261,11 @@ unsafe extern "C" fn detour_can_stream_core(
         unsafe {
             std::ptr::copy_nonoverlapping(user_caps, caps_copy.0.as_mut_ptr(), caps_copy.0.len());
         }
-        caps_copy.0[0x4f] = 1;
-        caps_copy.0[0x50] = 1;
+        let t1 = STREAM_T1_OFF.load(Ordering::Relaxed);
+        if t1 + 1 < caps_copy.0.len() {
+            caps_copy.0[t1] = 1;
+            caps_copy.0[t1 + 1] = 1;
+        }
         // SAFETY: `caps_copy` is 16-byte aligned and valid for the duration of this synchronous trampoline call.
         return unsafe { orig(caps_copy.0.as_ptr(), 1, 3, preset, res, fps) };
     }

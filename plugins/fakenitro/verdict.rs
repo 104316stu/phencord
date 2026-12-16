@@ -93,7 +93,7 @@ impl SpoofFlags {
 
 /// Spoofs a freshly built `UserCapabilities` and records the real message length limit (`+0x38`,
 /// never spoofed). Super Reactions (`+0x4E`) stay real: the server refuses them without Nitro.
-pub(super) fn spoof_user_caps(caps: &mut [u8], flags: SpoofFlags) {
+pub(super) fn spoof_user_caps(caps: &mut [u8], flags: SpoofFlags, stream_t1_off: usize) {
     if caps.len() < USER_CAPS_SIZE {
         return;
     }
@@ -118,9 +118,9 @@ pub(super) fn spoof_user_caps(caps: &mut [u8], flags: SpoofFlags) {
         caps[0x44] = 1; // feature_2 (Custom Stickers Everywhere)
         caps[0x45] = 1; // feature_3 (Sticker Packs)
     }
-    if flags.stream {
-        caps[0x4f] = 1; // stream_t1 (1080p / 60fps)
-        caps[0x50] = 1; // stream_t2 (1440p / Source)
+    if flags.stream && stream_t1_off + 1 < caps.len() {
+        caps[stream_t1_off] = 1; // stream_t1 (1080p / 60fps)
+        caps[stream_t1_off + 1] = 1; // stream_t2 (1440p / Source)
     }
 }
 
