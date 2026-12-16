@@ -160,7 +160,7 @@ impl<const N: usize> Scratch<N> {
 pub type RawDiv = Scratch<0x100>;
 pub type RawSwitch = Scratch<0x500>;
 pub type RawButton = Scratch<0x500>;
-pub type RawSelect = Scratch<0x4b0>;
+pub type RawSelect = Scratch<0x500>;
 pub type RawImg = Scratch<0x400>;
 
 /// Native `mana::SelectOption` (`0x138` = 312 bytes, verified against Discord Phoenix).
@@ -190,7 +190,7 @@ impl RawSelectOption {
 
 /// Decodes a `gpui::SharedString` passed by Discord into a Rust `&str`
 /// (supports inline `tag <= 0x17`, static `0x18`, and `Arc<str>` `0x19`).
-pub(super) unsafe fn shared_string_to_str<'a>(ss: *const SharedString) -> Option<&'a str> {
+pub(crate) unsafe fn shared_string_to_str<'a>(ss: *const SharedString) -> Option<&'a str> {
     if ss.is_null() {
         return None;
     }

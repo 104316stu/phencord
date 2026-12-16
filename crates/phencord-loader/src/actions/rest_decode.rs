@@ -60,6 +60,27 @@ pub(super) fn read_u64_le(buf: &[u8], off: usize) -> u64 {
     u64::from_le_bytes(buf[off..off + 8].try_into().unwrap())
 }
 
+/// Initializes a `2.0.101686+` `RequestOptions` (`0x2A0` bytes = `0x54` qwords) to `Default::default()`
+/// when `RequestOptions::default` was inlined by the compiler. Every sentinel/empty-Vec offset was
+/// verified directly against Discord's `drop_in_place::<RequestOptions>` on Windows x64 & macOS arm64.
+pub(super) fn init_default_request_options(opts: &mut [u64; 0x54]) {
+    opts.fill(0);
+    opts[0] = 2;
+    opts[0xb0 / 8] = u64::MAX;
+    opts[0xd8 / 8] = 8;
+    opts[0xf0 / 8] = 8;
+    opts[0x100 / 8] = u64::MAX;
+    opts[0x148 / 8] = u64::MAX;
+    opts[0x160 / 8] = u64::MAX;
+    opts[0x178 / 8] = u64::MAX;
+    opts[0x1b0 / 8] = u64::MAX;
+    opts[0x1e0 / 8] = u64::MAX;
+    opts[0x1f8 / 8] = u64::MAX;
+    opts[0x218 / 8] = u64::from(u32::MAX);
+    opts[0x228 / 8] = u64::from(u32::MAX);
+    opts[0x238 / 8] = u64::from(u32::MAX);
+}
+
 /// Decodes Discord's `HttpError` qwords (`err = &out[1..]`, `0x78` bytes) into a safe [`RestError`].
 pub(super) fn decode_http_error(err: &[u64; 15], read_str: impl Fn(u64, u64) -> String) -> RestError {
     match err[0] {

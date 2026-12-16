@@ -13,6 +13,7 @@
     allow(dead_code)
 )]
 
+mod alloc;
 mod extras;
 mod layout;
 mod pipeline1;
@@ -94,6 +95,11 @@ pub(crate) unsafe fn init(base_live: usize, sigs: &MenuSigs) {
         // SAFETY: `alloc` and `dealloc` are Discord's `__rust_alloc` and `__rust_dealloc`.
         unsafe { layout::set_allocator(resolved.alloc, resolved.dealloc) };
     }
+    layout::set_layout_strides(
+        sigs.menu_item_stride,
+        sigs.hosted_item_stride,
+        sigs.msg_target_msg_off,
+    );
     let _ = ADDRS.set(resolved);
 }
 
@@ -217,5 +223,6 @@ pub(crate) fn requested_hook_mask_for_tests() -> u8 {
 pub(crate) fn reset_for_tests() {
     registry::reset_for_tests();
     targets::reset_targets_for_tests();
+    layout::reset_layout_strides_for_tests();
     REQUESTED_HOOK_MASK_FOR_TESTS.store(0, Ordering::Release);
 }

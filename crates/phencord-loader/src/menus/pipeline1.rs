@@ -17,7 +17,7 @@ use phencord_hook::InlineHook;
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
-use super::layout::{self, AppMenuItemBuf, APP_ITEM_SIZE};
+use super::layout;
 #[cfg(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
@@ -208,23 +208,25 @@ unsafe extern "C-unwind" fn convert_app_menu_detour(
                 }
             }
             if !built.is_empty() {
+                let stride = layout::app_item_stride();
                 let total_len = items_len + built.len();
-                let mut tmp = vec![AppMenuItemBuf::zeroed(); total_len];
-                // SAFETY: `tmp` is 8-byte aligned (`AppMenuItemBuf`) and borrows `items_ptr[0..items_len]`
-                // plus `built[..]` only for the duration of `orig`; `built` drops afterward on both
-                // normal return and `C-unwind`.
+                let mut tmp = vec![0u64; (total_len * stride).div_ceil(8)];
+                let tmp_ptr = tmp.as_mut_ptr().cast::<u8>();
+                // SAFETY: `tmp` is 8-byte aligned (`Vec<u64>`) and borrows `items_ptr[0..items_len]`
+                // plus `built[..]` at exact `stride` (`0x210` or `0x220`) only for the duration of
+                // `orig`; `built` drops afterward on both normal return and `C-unwind`.
                 return unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        items_ptr,
-                        tmp.as_mut_ptr().cast::<u8>(),
-                        items_len * APP_ITEM_SIZE,
-                    );
+                    std::ptr::copy_nonoverlapping(items_ptr, tmp_ptr, items_len * stride);
                     for (idx, item) in built.iter().enumerate() {
-                        tmp[items_len + idx] = item.buf;
+                        std::ptr::copy_nonoverlapping(
+                            item.buf.as_ptr(),
+                            tmp_ptr.add((items_len + idx) * stride),
+                            stride,
+                        );
                     }
                     orig(
                         out,
-                        tmp.as_ptr().cast::<u8>(),
+                        tmp_ptr as *const u8,
                         total_len,
                         prefix_ptr,
                         prefix_len,
@@ -254,12 +256,14 @@ unsafe extern "C-unwind" fn msg_menu_items_detour(
     a8: usize,
 ) -> *mut u8 {
     if (target as usize) > 0x10000 {
-        // SAFETY: `target` is `&MessageMenuTarget` (`+0x70 = *const Message`, `+0x80 = channel_id`,
-        // `+0x88 = msg_id`; `Message` has `+0x1E8 = msg_id`, `+0x1F0 = channel_id`, `+0x1D0->+0x38 = author_id`).
+        // SAFETY: `target` is `&MessageMenuTarget` (`+msg_off = *const Message`,
+        // `+msg_off+0x10 = channel_id`, `+msg_off+0x18 = msg_id`; `Message` has `+0x1E8 = msg_id`,
+        // `+0x1F0 = channel_id`, `+0x1D0->+0x38 = author_id`).
+        let msg_off = layout::msg_target_msg_off();
         unsafe {
-            let msg_ptr = target.add(0x70).cast::<*const u8>().read();
-            let mut ch = target.add(0x80).cast::<u64>().read();
-            let mut mid = target.add(0x88).cast::<u64>().read();
+            let msg_ptr = target.add(msg_off).cast::<*const u8>().read();
+            let mut ch = target.add(msg_off + 0x10).cast::<u64>().read();
+            let mut mid = target.add(msg_off + 0x18).cast::<u64>().read();
             let mut author = 0u64;
             if (msg_ptr as usize) > 0x10000 {
                 let m_id = msg_ptr.add(0x1E8).cast::<u64>().read();

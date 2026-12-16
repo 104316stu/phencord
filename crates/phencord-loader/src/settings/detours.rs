@@ -7,15 +7,18 @@ use std::sync::atomic::Ordering;
 use crate::gpui::{self, RawAnyElement, RcFnVtbl, Scratch, SharedString, Tab};
 
 use super::lifecycle::{capture_entity, capture_window, notify_app, refresh_window};
+use super::splice::push_overlay_elem;
+use super::visibility::phoenix_page;
 use super::{
     Heading, HeadingFn, Mode, OverlayRenderFn, PageChangedFn, PageNameFn, PushFn, RawDeferred,
     RawVecAnyElement, RenderFn, Rows, SelectFn, SelectedFn, SidebarFn, TitleHelperFn, Untranslated,
-    AFTER_EXPERIENCE, MAX_CLOSURE, MAX_ENTRY, MODAL_DEFERRED_PRIORITY, MODE, NEXT_CATEGORY,
-    NO_PAGE, OPEN, ORIG_HEADING, ORIG_OVERLAY, ORIG_PAGE_CHANGED, ORIG_PAGE_NAME, ORIG_PUSH,
-    ORIG_SECTION, ORIG_SELECT, ORIG_SELECTED, ORIG_SIDEBAR, ORIG_TITLE_HELPER,
-    OVERLAY_DEFERRED_INTO_ANY, OVERLAY_MARK_MODAL, OVERLAY_VEC_PUSH, OVERLAY_WITH_LAYER_PRIORITY,
-    PAGE_OFFSET, PENDING, PHOENIX_PAGE, ROWS, SECTION_KEY, SECTION_TEXT, SELECTING, SETTER,
-    SETTINGS_WINDOW_PTR, TITLE_PAGE, TITLE_TRANSLATE, UNSELECT, UNTITLED,
+    AFTER_EXPERIENCE, IN_SIDEBAR, MAX_CLOSURE, MAX_ENTRY, MODAL_DEFERRED_PRIORITY, MODE,
+    NEXT_CATEGORY, NEXT_CATEGORY_LABEL, NO_PAGE, OPEN, ORIG_HEADING, ORIG_OVERLAY,
+    ORIG_PAGE_CHANGED, ORIG_PAGE_NAME, ORIG_PUSH, ORIG_SECTION, ORIG_SELECT, ORIG_SELECTED,
+    ORIG_SIDEBAR, ORIG_TITLE_HELPER, OVERLAY_DEFERRED_INTO_ANY, OVERLAY_GROW_ONE,
+    OVERLAY_MARK_MODAL, OVERLAY_VEC_PUSH, OVERLAY_WITH_LAYER_PRIORITY, PAGE_OFFSET, PENDING, ROWS,
+    SECTION_KEY, SECTION_TEXT, SELECTING, SETTER, SETTINGS_WINDOW_PTR, TITLE_PAGE,
+    TITLE_TRANSLATE, UNSELECT, UNTITLED,
 };
 
 pub(super) unsafe extern "C" fn overlay_detour(
@@ -58,48 +61,47 @@ pub(super) unsafe extern "C" fn overlay_detour(
     if !OPEN.load(Ordering::Acquire) || !gpui::has_active_modal() {
         return sret;
     }
-    if let (Some(push_any), Some(deferred_into_any)) = (
-        OVERLAY_VEC_PUSH.get().copied(),
-        OVERLAY_DEFERRED_INTO_ANY.get().copied(),
-    ) {
-        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-            gpui::build_modal_overlay_element,
-        ));
-        if let Ok(Some(mut elem)) = built {
-            // Wrap identically to Discord's own `overlay_detour` (`MaybeMarkModalLayer(1)` +
-            // `WithLayerPriority(MODAL_DEFERRED_PRIORITY + 1)`) so native `Mana::Select` popovers
-            // (`PopoverAnchor::prepaint`) and tooltips compute a deferred priority strictly ABOVE
-            // our modal layer instead of falling back behind it.
-            if let Some(mark_modal) = OVERLAY_MARK_MODAL.get().copied() {
-                let mut wrapped = std::mem::MaybeUninit::<RawAnyElement>::zeroed();
-                // SAFETY: `mark_modal` initializes `wrapped` via sret and consumes `elem`.
-                unsafe {
-                    mark_modal(wrapped.as_mut_ptr(), 1, &raw mut elem);
-                    elem = wrapped.assume_init();
+    if let Some(deferred_into_any) = OVERLAY_DEFERRED_INTO_ANY.get().copied() {
+        if OVERLAY_VEC_PUSH.get().is_some() || OVERLAY_GROW_ONE.get().is_some() {
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                gpui::build_modal_overlay_element,
+            ));
+            if let Ok(Some(mut elem)) = built {
+                // Wrap identically to Discord's own `overlay_detour` (`MaybeMarkModalLayer(1)` +
+                // `WithLayerPriority(MODAL_DEFERRED_PRIORITY + 1)`) so native `Mana::Select` popovers
+                // (`PopoverAnchor::prepaint`) and tooltips compute a deferred priority strictly ABOVE
+                // our modal layer instead of falling back behind it.
+                if let Some(mark_modal) = OVERLAY_MARK_MODAL.get().copied() {
+                    let mut wrapped = std::mem::MaybeUninit::<RawAnyElement>::zeroed();
+                    // SAFETY: `mark_modal` initializes `wrapped` via sret and consumes `elem`.
+                    unsafe {
+                        mark_modal(wrapped.as_mut_ptr(), 1, &raw mut elem);
+                        elem = wrapped.assume_init();
+                    }
                 }
-            }
-            if let Some(with_prio) = OVERLAY_WITH_LAYER_PRIORITY.get().copied() {
-                let mut wrapped = std::mem::MaybeUninit::<RawAnyElement>::zeroed();
-                // SAFETY: `with_prio` initializes `wrapped` via sret and consumes `elem`.
-                unsafe {
-                    with_prio(
-                        wrapped.as_mut_ptr(),
-                        MODAL_DEFERRED_PRIORITY + 1,
-                        &raw mut elem,
-                    );
-                    elem = wrapped.assume_init();
+                if let Some(with_prio) = OVERLAY_WITH_LAYER_PRIORITY.get().copied() {
+                    let mut wrapped = std::mem::MaybeUninit::<RawAnyElement>::zeroed();
+                    // SAFETY: `with_prio` initializes `wrapped` via sret and consumes `elem`.
+                    unsafe {
+                        with_prio(
+                            wrapped.as_mut_ptr(),
+                            MODAL_DEFERRED_PRIORITY + 1,
+                            &raw mut elem,
+                        );
+                        elem = wrapped.assume_init();
+                    }
                 }
-            }
-            let mut def = RawDeferred {
-                child: elem,
-                priority: MODAL_DEFERRED_PRIORITY,
-            };
-            let mut deferred_any = std::mem::MaybeUninit::<RawAnyElement>::zeroed();
-            // SAFETY: `deferred_into_any` initializes `deferred_any`, and `push_any` appends it to `sret`.
-            unsafe {
-                deferred_into_any(deferred_any.as_mut_ptr(), &raw mut def);
-                let mut deferred_any = deferred_any.assume_init();
-                push_any(sret, &raw mut deferred_any);
+                let mut def = RawDeferred {
+                    child: elem,
+                    priority: MODAL_DEFERRED_PRIORITY,
+                };
+                let mut deferred_any = std::mem::MaybeUninit::<RawAnyElement>::zeroed();
+                // SAFETY: `deferred_into_any` initializes `deferred_any`, and `push_overlay_elem`
+                // appends it to `sret` using `Vec::push` or `RawVec::grow_one`.
+                unsafe {
+                    deferred_into_any(deferred_any.as_mut_ptr(), &raw mut def);
+                    push_overlay_elem(sret, deferred_any.assume_init());
+                }
             }
         }
     }
@@ -124,7 +126,7 @@ pub(super) unsafe extern "C" fn section_detour(
         let show = match MODE.get().copied() {
             Some(Mode::Entry) => OPEN.load(Ordering::Acquire),
             Some(Mode::TakeOver) => {
-                let is_phoenix = page == PHOENIX_PAGE;
+                let is_phoenix = page == phoenix_page();
                 OPEN.store(is_phoenix, Ordering::Release);
                 if !is_phoenix {
                     crate::native_input::blur();
@@ -169,16 +171,19 @@ pub(super) unsafe extern "C" fn sidebar_detour(
     let orig: SidebarFn = unsafe { std::mem::transmute(tramp) };
     AFTER_EXPERIENCE.set(false);
     NEXT_CATEGORY.set(ptr::null_mut());
+    NEXT_CATEGORY_LABEL.with(|c| c.borrow_mut().clear());
+    IN_SIDEBAR.set(true);
 
     if PENDING.swap(false, Ordering::AcqRel) && !host_state.is_null() && !cx.is_null() {
         if let Some(setter) = SETTER.get().copied() {
             let offset = PAGE_OFFSET.load(Ordering::Acquire);
             // SAFETY: `host_state` is non-null and `offset` is the verified `HostState::page` offset.
             let cur_page = unsafe { *host_state.cast::<u8>().add(offset) };
-            if cur_page != PHOENIX_PAGE {
+            let target_page = phoenix_page();
+            if cur_page != target_page {
                 SELECTING.set(true);
                 // SAFETY: `setter` is Discord's verified `HostState::set_page` method.
-                unsafe { setter(host_state, PHOENIX_PAGE, cx) };
+                unsafe { setter(host_state, target_page, cx) };
                 SELECTING.set(false);
             }
         }
@@ -189,6 +194,7 @@ pub(super) unsafe extern "C" fn sidebar_detour(
     // SAFETY: Forwarding original host arguments to the trampoline.
     let out = unsafe { orig(sret, host_state, host_data, window, cx) };
     UNSELECT.store(false, Ordering::Release);
+    IN_SIDEBAR.set(false);
     out
 }
 
@@ -264,6 +270,16 @@ pub(super) unsafe extern "C" fn heading_detour(out: *mut u8, heading: *const Hea
             AFTER_EXPERIENCE.set(true);
         } else if AFTER_EXPERIENCE.replace(false) {
             NEXT_CATEGORY.set(out);
+            if !out.is_null() {
+                // SAFETY: `orig` just initialized `out` as `Entry::Heading` (`SharedString` at `+8`).
+                if let Some(lbl) = unsafe { gpui::shared_string_to_str(out.add(8).cast()) } {
+                    NEXT_CATEGORY_LABEL.with(|c| {
+                        let mut slot = c.borrow_mut();
+                        slot.clear();
+                        slot.push_str(lbl);
+                    });
+                }
+            }
         }
     }
     res
@@ -301,9 +317,9 @@ pub(super) unsafe extern "C" fn push_detour(list: *mut c_void, entry: *mut u8) {
     unsafe { orig(list, entry) };
 }
 
-fn push_phencord_entries(push: PushFn, list: *mut c_void, rows: &Rows) {
+pub(super) fn build_phencord_entries(rows: &Rows) -> Vec<Scratch<MAX_ENTRY>> {
+    let mut out = Vec::with_capacity(8);
     if let Some(group) = &rows.group {
-        // 1. Category heading: "Phencord Settings"
         let mut entry = Scratch::<MAX_ENTRY>::zeroed();
         let heading = Heading {
             kind: group.kind,
@@ -313,36 +329,38 @@ fn push_phencord_entries(push: PushFn, list: *mut c_void, rows: &Rows) {
             text_len: SECTION_TEXT.count_bytes(),
             hash: 0x5048_454e_434f_5244,
         };
-        // SAFETY: `group.heading` initializes `entry` and `push` moves it into `list`.
-        unsafe {
-            (group.heading)(entry.as_mut_ptr(), &raw const heading);
-            push(list, entry.as_mut_ptr());
-        }
+        // SAFETY: `group.heading` initializes `entry` via sret.
+        unsafe { (group.heading)(entry.as_mut_ptr(), &raw const heading) };
+        out.push(entry);
 
-        // 2. Six native sidebar rows (Vencord-style).
         for ((tab, icon), click) in Tab::ALL.into_iter().zip(group.icons).zip(&group.clicks) {
-            push_row(push, list, rows, tab, icon, click);
+            out.push(build_row(rows, tab, icon, click));
         }
 
-        // 3. Native separator after our category.
         let mut sep = Scratch::<MAX_ENTRY>::zeroed();
         sep.put(0, group.separator);
-        // SAFETY: `sep` holds a valid separator discriminant and `push` moves it into `list`.
-        unsafe { push(list, sep.as_mut_ptr()) };
+        out.push(sep);
     } else {
-        push_row(push, list, rows, Tab::General, rows.icon, &rows.click);
+        out.push(build_row(rows, Tab::General, rows.icon, &rows.click));
+    }
+    out
+}
+
+fn push_phencord_entries(push: PushFn, list: *mut c_void, rows: &Rows) {
+    for mut entry in build_phencord_entries(rows) {
+        // SAFETY: `entry` was initialized by `build_phencord_entries` and `push` moves it into `list`.
+        unsafe { push(list, entry.as_mut_ptr()) };
     }
 }
 
-fn push_row(push: PushFn, list: *mut c_void, rows: &Rows, tab: Tab, icon: u16, click: &RcFnVtbl) {
+fn build_row(rows: &Rows, tab: Tab, icon: u16, click: &RcFnVtbl) -> Scratch<MAX_ENTRY> {
     let id = tab.id();
     let mut entry = Scratch::<MAX_ENTRY>::zeroed();
     let closure = Scratch::<MAX_CLOSURE>::zeroed();
     let label = SharedString::from_static(tab.sidebar_label());
     let selected =
         OPEN.load(Ordering::Acquire) && (rows.group.is_none() || gpui::selected_tab() == tab);
-    // SAFETY: `rows.row` initializes `entry` via sret, `click_offset` patches the static vtable
-    // pointer, and `push` moves the entry into `list`.
+    // SAFETY: `rows.row` initializes `entry` via sret, and `click_offset` patches the static vtable.
     unsafe {
         (rows.row)(
             entry.as_mut_ptr(),
@@ -355,8 +373,8 @@ fn push_row(push: PushFn, list: *mut c_void, rows: &Rows, tab: Tab, icon: u16, c
             closure.as_ptr(),
         );
         entry.put(rows.click_offset, ptr::from_ref(click));
-        push(list, entry.as_mut_ptr());
     }
+    entry
 }
 
 /// Sidebar row click closure (`Rc<dyn Fn(&mut Window, &mut App)>` - 3 args: self, window, app).

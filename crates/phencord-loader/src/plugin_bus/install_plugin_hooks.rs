@@ -8,8 +8,7 @@ use phencord_sigscan::PluginHookSigs;
 use crate::plugins::api::HookCaps;
 
 use super::audio_voice::{
-    detour_call_idle_poll, detour_experiments_page_vis, detour_remote_volume,
-    detour_send_sound_cmd, detour_voice_join_guard,
+    detour_call_idle_poll, detour_remote_volume, detour_send_sound_cmd, detour_voice_join_guard,
 };
 use super::client_actions::{
     detour_afk_disconnect, detour_afk_move, detour_message_alert, detour_select_channel,
@@ -21,11 +20,11 @@ use super::wave2_ui::{
     detour_compute_mosaic_layout, detour_expand_roles, detour_translate_i18n,
 };
 use super::{
-    MOSAIC_ROW_GROW_FN, MOSAIC_SINGLE_ROW_FN, ORIG_AFK_DISCONNECT, ORIG_AFK_MOVE,
-    ORIG_CALL_IDLE_POLL, ORIG_EXPAND_ROLES, ORIG_EXPERIMENTS_PAGE_VIS, ORIG_GATEWAY_DISPATCH,
-    ORIG_MESSAGE_ALERT, ORIG_MOSAIC_LAYOUT, ORIG_PRESENCE_UPDATE, ORIG_REMOTE_VOLUME,
-    ORIG_SELECT_CHANNEL, ORIG_SOUND_CMD_SEND, ORIG_TRANSLATE_I18N, ORIG_VOICE_JOIN_GUARD,
-    ORIG_VOICE_TICK, STREAMER_GET_FN, STREAMER_SET_FN,
+    DISCORD_ALLOC_FN, MOSAIC_ROW_GROW_FN, MOSAIC_SINGLE_ROW_FN, ORIG_AFK_DISCONNECT, ORIG_AFK_MOVE,
+    ORIG_CALL_IDLE_POLL, ORIG_EXPAND_ROLES, ORIG_GATEWAY_DISPATCH, ORIG_MESSAGE_ALERT,
+    ORIG_MOSAIC_LAYOUT, ORIG_PRESENCE_UPDATE, ORIG_REMOTE_VOLUME, ORIG_SELECT_CHANNEL,
+    ORIG_SOUND_CMD_SEND, ORIG_TRANSLATE_I18N, ORIG_VOICE_JOIN_GUARD, ORIG_VOICE_TICK,
+    STREAMER_GET_FN, STREAMER_SET_FN,
 };
 
 /// Attaches `detour` at `rva` unless `slot` already holds a trampoline; records errors into
@@ -281,19 +280,21 @@ pub(super) unsafe fn attach_plugin_hooks(
     }
 
     if missing.contains(HookCaps::EXPERIMENTS) {
-        // SAFETY: `is_page_visible` is a validated entry matching `detour_experiments_page_vis`.
-        if unsafe {
-            attach_once(
-                base_live,
-                ph.experiments_page_vis_rva,
-                detour_experiments_page_vis as *const () as usize,
-                &ORIG_EXPERIMENTS_PAGE_VIS,
-                false,
-                &mut outcome,
-            )
+        // Coordinates with `settings::visibility` so `is_page_visible` is hooked at most once even
+        // on `2.0.101686+` where Settings already attached it at boot.
+        // SAFETY: `experiments_page_vis_rva` is a validated `is_page_visible(u8, u64) -> u8` entry.
+        match unsafe {
+            crate::settings::ensure_is_page_visible_hook(base_live, ph.experiments_page_vis_rva)
         } {
-            newly_attached = newly_attached.union(HookCaps::EXPERIMENTS);
-            log::info!("plugin_bus: lazily attached EXPERIMENTS hook (is_page_visible)");
+            Ok(true) => {
+                newly_attached = newly_attached.union(HookCaps::EXPERIMENTS);
+                log::info!("plugin_bus: lazily activated EXPERIMENTS hook (shared is_page_visible)");
+            }
+            Ok(false) => {}
+            Err(e) => {
+                outcome.record_hook_error(&e);
+                log::warn!("plugin_bus: failed to hook experiments is_page_visible: {e}");
+            }
         }
     }
 
@@ -362,24 +363,22 @@ pub(super) unsafe fn attach_plugin_hooks(
     }
 
     if missing.contains(HookCaps::NO_MOSAIC) {
-        if let (Some(layout_rva), Some(single_rva), Some(grow_rva)) = (
-            ph.mosaic_layout_rva,
-            ph.mosaic_single_row_rva,
-            ph.mosaic_row_grow_rva,
-        ) {
-            if MOSAIC_SINGLE_ROW_FN.load(Ordering::Acquire) == 0 {
-                let single_addr = base_live.wrapping_add(single_rva as usize);
-                if let Ok(caller) = phencord_hook::sret_caller(single_addr) {
-                    MOSAIC_SINGLE_ROW_FN.store(caller, Ordering::Release);
+        if let (Some(layout_rva), Some(grow_rva)) = (ph.mosaic_layout_rva, ph.mosaic_row_grow_rva) {
+            if let Some(single_rva) = ph.mosaic_single_row_rva {
+                if MOSAIC_SINGLE_ROW_FN.load(Ordering::Acquire) == 0 {
+                    let single_addr = base_live.wrapping_add(single_rva as usize);
+                    if let Ok(caller) = phencord_hook::sret_caller(single_addr) {
+                        MOSAIC_SINGLE_ROW_FN.store(caller, Ordering::Release);
+                    }
                 }
             }
             if MOSAIC_ROW_GROW_FN.load(Ordering::Acquire) == 0 {
                 MOSAIC_ROW_GROW_FN
                     .store(base_live.wrapping_add(grow_rva as usize), Ordering::Release);
             }
-            if MOSAIC_SINGLE_ROW_FN.load(Ordering::Acquire) != 0
-                && MOSAIC_ROW_GROW_FN.load(Ordering::Acquire) != 0
-            {
+            let can_build_row = MOSAIC_SINGLE_ROW_FN.load(Ordering::Acquire) != 0
+                || DISCORD_ALLOC_FN.load(Ordering::Acquire) != 0;
+            if can_build_row && MOSAIC_ROW_GROW_FN.load(Ordering::Acquire) != 0 {
                 // SAFETY: `compute_mosaic_layout` is a validated `sret` entry matching detour.
                 let _ = unsafe {
                     attach_once(

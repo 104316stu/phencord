@@ -239,7 +239,8 @@ fn set_status_inner(status: Status, duration: Option<StatusDuration>, plugin_own
                     return;
                 };
                 let mut label = OutBuf::<0x40>::new();
-                abi::call_sret_2(label_fn, label.as_mut_ptr(), usize::from(status_byte), 0);
+                // 3rd arg (`is_vr: bool = 0`) is read on `2.0.101686+` and harmlessly ignored on `2.0.101081`.
+                abi::call_sret_3(label_fn, label.as_mut_ptr(), usize::from(status_byte), 0, 0);
                 if !label.check_canary("status_label") {
                     return;
                 }

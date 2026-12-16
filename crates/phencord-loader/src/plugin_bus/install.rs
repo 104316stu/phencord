@@ -12,8 +12,8 @@ use crate::plugins::api::HookCaps;
 use super::install_plugin_hooks::{attach_once, attach_plugin_hooks};
 use super::messages::{
     detour_create_message_to_value, detour_edit_message_poll, detour_from_str_message,
-    detour_json_str_to_value, detour_parse_json_value, detour_sched_message_to_value,
-    detour_trigger_typing,
+    detour_json_str_to_value, detour_json_str_to_value_indirect, detour_parse_json_value,
+    detour_sched_message_to_value, detour_trigger_typing,
 };
 use super::retry::{clear_caps_retry, schedule_caps_retry, RetryOutcome, SyncOutcome};
 use super::{
@@ -374,12 +374,17 @@ unsafe fn attach_message_and_typing_hooks(
         && sigs.edit_message_poll_rva.is_some()
         && sigs.json_str_to_value_rva.is_some()
     {
-        // SAFETY: `json_str_to_value` is a validated `sret` entry matching detour.
+        let json_detour = if sigs.json_str_to_value_indirect {
+            detour_json_str_to_value_indirect as *const () as usize
+        } else {
+            detour_json_str_to_value as *const () as usize
+        };
+        // SAFETY: `json_str_to_value` is a validated `sret` entry matching direct or indirect detour.
         let json_ok = unsafe {
             attach_once(
                 base_live,
                 sigs.json_str_to_value_rva,
-                detour_json_str_to_value as *const () as usize,
+                json_detour,
                 &ORIG_JSON_STR_TO_VALUE,
                 true,
                 &mut outcome,

@@ -44,6 +44,7 @@ pub(super) type DivIntoAnyFn =
     unsafe extern "C" fn(*mut RawAnyElement, *mut RawDiv) -> *mut RawAnyElement;
 pub(super) type DivPushAnyFn = unsafe extern "C" fn(*mut c_void, *mut RawAnyElement);
 pub(super) type RawVecGrowFn = unsafe extern "C" fn(*mut c_void);
+pub(super) type DiscordAllocFn = unsafe extern "C" fn(usize, usize) -> *mut u8;
 pub(super) type HitboxIsHoveredFn = unsafe extern "C" fn(*const c_void, *mut c_void) -> u8;
 pub(super) type TextBlockFn =
     unsafe extern "C" fn(*mut RawDiv, *const SharedString, *const SharedString) -> *mut RawDiv;
@@ -78,6 +79,9 @@ pub(super) struct GpuiSymbols {
     pub(super) div_child_img: Option<DivChildImgFn>,
     pub(super) select_new: Option<SelectNewFn>,
     pub(super) select_options: Option<SelectOptionsFn>,
+    pub(super) select_options_takes_vec: bool,
+    pub(super) select_options_vec_off: Option<usize>,
+    pub(super) discord_alloc: Option<DiscordAllocFn>,
     pub(super) div_child_select: Option<DivChildSelectFn>,
     pub(super) select_selected_off: Option<usize>,
     pub(super) select_placeholder_off: Option<usize>,
@@ -217,6 +221,9 @@ pub unsafe fn init(base_live: usize, sigs: &GpuiSigs, icons: Option<&SettingsIco
     let hitbox_is_hovered = sigs.hitbox_is_hovered_rva.map(|rva| unsafe {
         std::mem::transmute::<usize, HitboxIsHoveredFn>(base_live.wrapping_add(rva as usize))
     });
+    let discord_alloc = sigs.ui_tap.map(|t| unsafe {
+        std::mem::transmute::<usize, DiscordAllocFn>(base_live.wrapping_add(t.alloc_rva as usize))
+    });
 
     let syms = unsafe {
         GpuiSymbols {
@@ -235,6 +242,9 @@ pub unsafe fn init(base_live: usize, sigs: &GpuiSigs, icons: Option<&SettingsIco
             div_child_img,
             select_new,
             select_options,
+            select_options_takes_vec: sigs.select_options_takes_vec,
+            select_options_vec_off: sigs.select_options_vec_off,
+            discord_alloc,
             div_child_select,
             select_selected_off: sigs.select_selected_off,
             select_placeholder_off: sigs.select_placeholder_off,
@@ -282,7 +292,8 @@ pub unsafe fn init(base_live: usize, sigs: &GpuiSigs, icons: Option<&SettingsIco
         sigs.button_icon_off.is_some(),
         sigs.button_icon_only_off.is_some() && sigs.button_fg_off.is_some(),
         sigs.select_new_rva.is_some()
-            && sigs.select_options_rva.is_some()
+            && ((sigs.select_options_rva.is_some() && !sigs.select_options_takes_vec)
+                || (sigs.select_options_vec_off.is_some() && sigs.ui_tap.is_some()))
             && sigs.div_child_select_rva.is_some(),
         supports_floating_modal(),
         sigs.div_id_rva.is_some() && sigs.stateful_into_any_rva.is_some(),

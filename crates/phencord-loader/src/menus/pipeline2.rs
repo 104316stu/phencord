@@ -133,12 +133,14 @@ pub(super) unsafe fn inject_into_hosted_menu(menu: *mut u8) -> usize {
         if len > 128 || (len > 0 && ptr.is_null()) {
             return 0;
         }
+        let stride = layout::hosted_item_stride();
+        let delta = stride.saturating_sub(HOSTED_ITEM_SIZE);
         let mut existing_ids = HashSet::new();
         let mut existing_labels = HashSet::new();
         for i in 0..len {
-            let it = ptr.add(i * HOSTED_ITEM_SIZE);
-            if *it.add(0x30) == 0x1A {
-                let row = it.add(0x38).cast::<*const u8>().read();
+            let it = ptr.add(i * stride);
+            if *it.add(0x30 + delta) == 0x1A {
+                let row = it.add(0x38 + delta).cast::<*const u8>().read();
                 if (row as usize) > 0x10000 {
                     if let Some(rid) = layout::read_shared_str(row.add(0x70)) {
                         if !rid.is_empty() {

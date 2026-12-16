@@ -60,6 +60,7 @@ pub use raw_div::{
     intern, noop_drop, RawAnyElement, RawButton, RawDiv, RawImg, RawSelect, RawSwitch, RcFnVtbl,
     RcInner, Scratch, SharedString,
 };
+pub(crate) use raw_div::shared_string_to_str;
 #[allow(unused_imports)]
 pub use state::{
     clear_notice, close_modal, close_modal_immediate, has_active_modal, has_open_modal, select_tab,

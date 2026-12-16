@@ -25,14 +25,12 @@ impl Builder {
     ) -> Option<RawDiv> {
         let (
             Some(select_new),
-            Some(select_options),
             Some(div_child_select),
             Some(sel_off),
             Some(ph_off),
             Some(chg_off),
         ) = (
             self.sym.select_new,
-            self.sym.select_options,
             self.sym.div_child_select,
             self.sym.select_selected_off,
             self.sym.select_placeholder_off,
@@ -42,18 +40,56 @@ impl Builder {
             return None;
         };
 
+        let slice_options_fn = if !self.sym.select_options_takes_vec {
+            self.sym.select_options
+        } else {
+            None
+        };
+        let direct_vec = self.sym.select_options_vec_off.zip(self.sym.discord_alloc);
+        if slice_options_fn.is_none() && direct_vec.is_none() {
+            return None;
+        }
+
         let id_s = intern(id);
         let mut sel = RawSelect::zeroed();
+        // SAFETY: `select_new` initializes `sel` via sret; `RawSelect` (`0x500` B) fits both
+        // `2.0.101081` (`0x4B0` B) and `2.0.101686` (`0x4B8` B).
         unsafe { select_new(&raw mut sel, id_s.as_ptr(), id_s.len()) };
 
         let raw_opts: Vec<RawSelectOption> = options
             .iter()
             .map(|(val, lbl)| RawSelectOption::new(val, lbl))
             .collect();
-        let start = raw_opts.as_ptr();
-        let end = unsafe { start.add(raw_opts.len()) };
-        let mut sel_with_opts = RawSelect::zeroed();
-        unsafe { select_options(&raw mut sel_with_opts, &raw mut sel, start, end) };
+        let mut sel_with_opts = if let Some(select_options) = slice_options_fn {
+            let start = raw_opts.as_ptr();
+            // SAFETY: `raw_opts` stays alive across `select_options`.
+            let end = unsafe { start.add(raw_opts.len()) };
+            let mut out = RawSelect::zeroed();
+            // SAFETY: `select_options` clones `raw_opts` into `out` via sret (`2.0.101081` slice ABI).
+            unsafe { select_options(&raw mut out, &raw mut sel, start, end) };
+            out
+        } else {
+            let (vec_off, alloc_fn) = direct_vec?;
+            if !raw_opts.is_empty() {
+                let len = raw_opts.len();
+                let bytes = len.checked_mul(std::mem::size_of::<RawSelectOption>())?;
+                let align = std::mem::align_of::<RawSelectOption>();
+                // SAFETY: `alloc_fn` is Discord's `__rust_alloc`; `RawSelectOption` holds only
+                // inline/static `SharedString` values and transfers ownership cleanly to `Select`.
+                let ptr = unsafe { alloc_fn(bytes, align) };
+                if ptr.is_null() {
+                    return None;
+                }
+                // SAFETY: `ptr` is freshly allocated with `bytes` writable bytes, align 8.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(raw_opts.as_ptr().cast::<u8>(), ptr, bytes);
+                }
+                sel.put(vec_off, len);
+                sel.put(vec_off + 8, ptr as usize);
+                sel.put(vec_off + 16, len);
+            }
+            sel
+        };
 
         if !selected_value.is_empty() {
             sel_with_opts.put(sel_off, SharedString::from_interned(selected_value));

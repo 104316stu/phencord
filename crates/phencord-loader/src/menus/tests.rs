@@ -19,7 +19,7 @@ use super::extras::{
 use super::layout::{
     self, build_app_api_menu_item, drop_owned_shared_string, read_shared_str,
     release_local_action_rc, AppActionFnVtable, AppMenuItemBuf, HostedActionFnVtable,
-    APP_ITEM_SIZE, HOSTED_ITEM_SIZE, ROW_DATA_SIZE,
+    APP_ITEM_SIZE, HOSTED_ITEM_SIZE, MAX_APP_ITEM_SIZE, MAX_HOSTED_ITEM_SIZE, ROW_DATA_SIZE,
 };
 use super::targets::{
     classify_app_menu, inspect_app_items, record_msg_target, record_role_target,
@@ -229,7 +229,8 @@ fn pipeline1_item_layout_click_and_zero_leak_drop() {
     assert_eq!(prepared.len(), 1);
 
     let built = build_app_api_menu_item(&prepared[0]).expect("build Pipeline 1 item");
-    assert_eq!(built.buf.0.len(), APP_ITEM_SIZE);
+    assert_eq!(built.buf.0.len(), MAX_APP_ITEM_SIZE);
+    assert_eq!(layout::app_item_stride(), APP_ITEM_SIZE);
     // Label + ID (>23 bytes each -> 2 Arc<str> allocs) + 1 RcBox alloc = 3 live allocs.
     assert_eq!(LIVE_TEST_ALLOCS.load(Ordering::SeqCst), 3);
 
@@ -440,4 +441,50 @@ fn motion_fade_override_and_pipeline_classifiers_behave_accurately() {
     assert_eq!(expr.message_id, Some(808080));
     let mv = classify_hosted_menu("media-viewer-more", &HashSet::new()).expect("media viewer");
     assert_eq!(mv.kind, MenuKind::MediaViewer);
+}
+
+#[test]
+fn pipeline1_and_pipeline2_support_2_0_101686_strides() {
+    let _g = MenuTestGuard::new();
+    // SAFETY: test allocator matches `set_allocator` layout contract.
+    unsafe {
+        layout::set_allocator(
+            test_discord_alloc as *const () as usize,
+            test_discord_dealloc as *const () as usize,
+        )
+    };
+    layout::set_layout_strides(Some(MAX_APP_ITEM_SIZE), Some(MAX_HOSTED_ITEM_SIZE), Some(0x80));
+    assert_eq!((layout::app_item_stride(), layout::hosted_item_stride(), layout::msg_target_msg_off()), (0x220, 0xE8, 0x80));
+    registry::set_active_override_for_tests("test_101686", Some(true));
+    register_contributor("test_101686", &[MenuKind::Role, MenuKind::User], Arc::new(|_| {
+        vec![MenuItemSpec::new("p16-danger-item", "Danger Action", None, |_| {}).danger()]
+    }));
+
+    let mut target = MenuTarget::new(MenuKind::Role);
+    target.role_id = Some(42);
+    let prepared = registry::collect_prepared_items(&target, &HashSet::new(), &HashSet::new());
+    let built = build_app_api_menu_item(&prepared[0]).expect("build 0x220 Pipeline 1 item");
+    // SAFETY: `built.buf` holds a `0x220`-byte `2.0.101686` `MenuItem::Action`.
+    unsafe {
+        let meta = built.buf.as_ptr().add(0x20);
+        assert_eq!((meta.add(0x1D8).cast::<u64>().read(), *meta.add(0x1E9), *meta.add(0x1EF)), (u64::MAX, 1, 0xFF));
+    }
+    drop(built);
+
+    let mut menu = HostedMenuBuf::zeroed();
+    let menu_id = SharedString::from_static("user-menu-12345");
+    // SAFETY: `menu` is 8-byte aligned and sized `0xB0` (`leyline::hosted::menu::Menu`).
+    unsafe {
+        std::ptr::copy_nonoverlapping((&raw const menu_id).cast::<u8>(), menu.as_mut_ptr().add(0x58), 24);
+        assert_eq!(inject_into_hosted_menu(menu.as_mut_ptr()), 1);
+        let (items_cap, items_ptr) = (menu.as_ptr().cast::<usize>().read(), menu.as_ptr().add(8).cast::<*mut u8>().read());
+        assert_eq!((*items_ptr.add(0x18), *items_ptr.add(0x38), *items_ptr.add(0x70), *items_ptr.add(0xE0)), (2, 0x1A, 0xFF, 0xFF));
+        let row = items_ptr.add(0x40).cast::<*mut u8>().read();
+        assert_eq!(read_shared_str(row.add(0x70)), Some("p16-danger-item"));
+        assert_eq!(inject_into_hosted_menu(menu.as_mut_ptr()), 0);
+        release_local_action_rc(row.add(0x100).cast::<*mut u8>().read());
+        test_discord_dealloc(row, ROW_DATA_SIZE, 8);
+        test_discord_dealloc(items_ptr, items_cap * MAX_HOSTED_ITEM_SIZE, 8);
+    }
+    assert_eq!(LIVE_TEST_ALLOCS.load(Ordering::SeqCst), 0);
 }

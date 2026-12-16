@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use crate::plugins::api::menus::{MenuKind, MenuTarget};
 
-use super::layout::{self, APP_ITEM_SIZE};
+use super::layout;
 use super::registry::normalize_menu_label;
 
 /// Maximum age (ms) a captured Pipeline 1 builder target stays valid before expiring, preventing
@@ -193,10 +193,11 @@ pub(super) fn classify_app_menu(summary: &AppMenuSummary, item_count: usize) -> 
 )]
 pub(super) unsafe fn inspect_app_items(items_ptr: *const u8, items_len: usize) -> AppMenuSummary {
     let mut sum = AppMenuSummary::default();
+    let stride = layout::app_item_stride();
     for i in 0..items_len {
-        // SAFETY: caller guarantees `items_ptr` holds `items_len` contiguous `0x210`-byte items.
+        // SAFETY: caller guarantees `items_ptr` holds `items_len` contiguous `stride`-byte items.
         unsafe {
-            let it = items_ptr.add(i * APP_ITEM_SIZE);
+            let it = items_ptr.add(i * stride);
             let tag = it.cast::<u64>().read();
             let (label_off, id_off) = match tag {
                 2 => (0xB0usize, 0xC8usize),        // MenuItem::Action (MenuItemMeta @ +0x20)

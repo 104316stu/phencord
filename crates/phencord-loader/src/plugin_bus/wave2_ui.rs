@@ -5,8 +5,9 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::Ordering;
 
 use super::{
-    ACTIVE_EXPAND_ROLES, ACTIVE_LOADING_QUOTES, ACTIVE_NO_MOSAIC, MOSAIC_ROW_GROW_FN,
-    MOSAIC_SINGLE_ROW_FN, ORIG_EXPAND_ROLES, ORIG_MOSAIC_LAYOUT, ORIG_TRANSLATE_I18N,
+    discord_alloc, discord_dealloc, ACTIVE_EXPAND_ROLES, ACTIVE_LOADING_QUOTES, ACTIVE_NO_MOSAIC,
+    DISCORD_ALLOC_FN, MOSAIC_ROW_GROW_FN, MOSAIC_SINGLE_ROW_FN, ORIG_EXPAND_ROLES,
+    ORIG_MOSAIC_LAYOUT, ORIG_TRANSLATE_I18N,
 };
 
 /// Detour for `compute_visible_roles(sret, roles_ptr, roles_len, limit, width_f32, expanded_bool)`.
@@ -199,7 +200,8 @@ pub(super) unsafe extern "C" fn detour_compute_mosaic_layout(
 
     let single_row_addr = MOSAIC_SINGLE_ROW_FN.load(Ordering::Acquire);
     let row_grow_addr = MOSAIC_ROW_GROW_FN.load(Ordering::Acquire);
-    if single_row_addr == 0 || row_grow_addr == 0 {
+    let has_alloc = DISCORD_ALLOC_FN.load(Ordering::Acquire) != 0;
+    if row_grow_addr == 0 || (single_row_addr == 0 && !has_alloc) {
         // SAFETY: Forwarding original host arguments to the trampoline.
         return unsafe { orig(sret, ratios_ptr, ratios_len, max_width) };
     }
@@ -210,9 +212,8 @@ pub(super) unsafe extern "C" fn detour_compute_mosaic_layout(
     type ColGrowFn = unsafe extern "C" fn(*mut RawVecMosaicCol);
     // SAFETY: Both helper addresses were validated by `locate_mosaic_hooks` and wrapped for sret/C ABI.
     // The grow helper only depends on the 0x20-byte, align-8 element layout that columns share.
-    let (build_single_row, row_vec_grow, col_vec_grow) = unsafe {
+    let (row_vec_grow, col_vec_grow) = unsafe {
         (
-            std::mem::transmute::<usize, SingleRowFn>(single_row_addr),
             std::mem::transmute::<usize, RowGrowFn>(row_grow_addr),
             std::mem::transmute::<usize, ColGrowFn>(row_grow_addr),
         )
@@ -225,21 +226,58 @@ pub(super) unsafe extern "C" fn detour_compute_mosaic_layout(
     };
 
     for i in 0..ratios_len {
-        let slice = RawRatioSlice {
-            // SAFETY: `i < ratios_len` within the caller-owned `ratios` slice.
-            ptr: unsafe { ratios_ptr.add(i) },
-            len: 1,
+        let mut row_val = if single_row_addr != 0 {
+            let slice = RawRatioSlice {
+                // SAFETY: `i < ratios_len` within the caller-owned `ratios` slice.
+                ptr: unsafe { ratios_ptr.add(i) },
+                len: 1,
+            };
+            let ctx = RawSingleRowCtx {
+                max_width: &raw const max_width,
+                slice: &raw const slice,
+            };
+            let mut row = std::mem::MaybeUninit::<RawMosaicRow>::zeroed();
+            // SAFETY: Calling Discord's own `build_single_item_row` so allocations belong to Discord.
+            unsafe {
+                let build_single_row: SingleRowFn = std::mem::transmute(single_row_addr);
+                build_single_row(row.as_mut_ptr(), &raw const ctx);
+                row.assume_init()
+            }
+        } else {
+            // `2.0.101686+`: `build_single_item_row` was inlined; allocate the 1-item row via
+            // Discord's `__rust_alloc` so Discord frees it cleanly on drop.
+            let Some(idx_raw) = discord_alloc(std::mem::size_of::<usize>(), std::mem::align_of::<usize>()) else {
+                continue;
+            };
+            let Some(col_raw) = discord_alloc(std::mem::size_of::<RawMosaicCol>(), std::mem::align_of::<RawMosaicCol>()) else {
+                // SAFETY: release `idx_raw` on partial allocation failure.
+                unsafe { discord_dealloc(idx_raw, std::mem::size_of::<usize>(), std::mem::align_of::<usize>()) };
+                continue;
+            };
+            let indices_ptr = idx_raw.cast::<usize>();
+            let cols_ptr = col_raw.cast::<RawMosaicCol>();
+            // SAFETY: Both pointers are fresh Discord heap allocations with exact layout.
+            unsafe {
+                indices_ptr.write(i);
+                cols_ptr.write(RawMosaicCol {
+                    indices_cap: 1,
+                    indices_ptr,
+                    indices_len: 1,
+                    width: max_width,
+                    _pad: 0,
+                });
+            }
+            RawMosaicRow {
+                cols_cap: 1,
+                cols_ptr,
+                cols_len: 1,
+                height: max_width.min(NO_MOSAIC_MAX_ROW_HEIGHT),
+                kind: 0,
+                _pad: [0; 3],
+            }
         };
-        let ctx = RawSingleRowCtx {
-            max_width: &raw const max_width,
-            slice: &raw const slice,
-        };
-        let mut row = std::mem::MaybeUninit::<RawMosaicRow>::zeroed();
-        // SAFETY: Calling Discord's own `build_single_item_row` and `RawVec::<MosaicRow>::grow_one`
-        // so all heap allocations belong to Discord's allocator; `out.len < out.cap` after grow.
+        // SAFETY: `row_val` owns Discord-allocated vectors; `row_vec_grow`/`col_vec_grow` use Discord's allocator.
         unsafe {
-            build_single_row(row.as_mut_ptr(), &raw const ctx);
-            let mut row_val = row.assume_init();
             if !row_val.cols_ptr.is_null() && row_val.cols_len == 1 {
                 let col = &mut *row_val.cols_ptr;
                 // Fix single-item column index `0 -> i` so Discord renders each attachment in
