@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/phencord-128.png" width="112" height="112" alt="Phencord Logo" />
+  <img src="assets/phencord.svg" width="112" height="112" alt="Phencord Logo" />
 </p>
 
 <h1 align="center">Phencord</h1>

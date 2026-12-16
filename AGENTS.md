@@ -79,7 +79,7 @@ phencord-loader (injected cdylib: libphencord.dylib / phencord.dll / libphencord
 | `plugins/fakenitro/` | Native FakeNitro implementation (`mod.rs`, `hooks.rs`, `incoming.rs`, `outgoing.rs`, `state.rs`, `tests.rs`) |
 | `plugins/<group>/` | 10 thematic group directories (`chat_input/`, `core_api/`, `css_theming/`, `message_pipeline/`, `network_urls/`, `notifications_state/`, `permissions_rpc_dev/`, `ui_rendering_a/`, `ui_rendering_b/`, `voice_audio/`) covering all **180 built-in native Rust plugins** |
 | `themes/` | Built-in starter `.theme.css` theme (`phencord-glass.theme.css`) |
-| `assets/` | App icons (`Phencord.icns`, `phencord.ico`, `phencord.png`, `phencord-128.png`) and Retina DMG background (`dmg-background.png`) |
+| `assets/` | App icons (`phencord.svg` vector source, `Phencord.icns`, `phencord.ico`, `phencord.png`, `phencord-128.png`) and Retina DMG background (`dmg-background.png`) |
 | `scripts/` | `check-file-lines.sh`, `check-git-conventions.sh`, `package-macos.sh`, `create-dmg.sh`, `gen-dmg-background.m`, `package-windows.ps1`, `package-linux.sh`, `install.sh`, `install.ps1` |
 | `.github/workflows/` | `ci.yml` (line-limit check + Linux/macOS/Windows tests + strict clippy), `conventions.yml`, `release.yml` (Beta `v0.x.y` releases), `nightly.yml` (scheduled daily / manual `v0.x.y-nightly.YYYYMMDD.<run>` prereleases from `main`) |
 

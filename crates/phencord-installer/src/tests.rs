@@ -67,8 +67,18 @@ fn in_flight_guard_serializes_concurrent_mutations() {
 
 #[test]
 fn installer_html_has_csp_zero_inner_html_and_macos_gated_quit_shortcut() {
-    let rendered = render_installer_html("data:image/png;base64,");
+    let icon_uri = installer_icon_data_uri();
+    assert!(icon_uri.starts_with("data:image/svg+xml;base64,"));
+    let svg_src = std::str::from_utf8(ICON_SVG).expect("assets/phencord.svg must be valid UTF-8");
+    assert!(svg_src.starts_with("<svg"));
+    assert!(svg_src.contains("</svg>"));
+    assert!(!svg_src.to_ascii_lowercase().contains("<image"));
+    assert!(!svg_src.to_ascii_lowercase().contains("base64"));
+
+    let rendered = render_installer_html(&icon_uri);
     assert!(rendered.contains("Content-Security-Policy"));
+    assert!(rendered.contains("data:image/svg+xml;base64,"));
+    assert!(!rendered.contains("__PHENCORD_ICON_DATA_URI__"));
     assert!(!rendered.contains("__PHENCORD_INSTALLER_CSS__"));
     assert!(!rendered.contains("__PHENCORD_INSTALLER_JS__"));
     assert!(!rendered.contains("innerHTML"));
