@@ -93,12 +93,16 @@ fn validates_github_release_urls() {
 
 #[test]
 fn channel_parsing_and_beta_selection_skip_drafts_and_nightly() {
-    assert_eq!(UpdateChannel::parse("stable"), UpdateChannel::Stable);
+    assert_eq!(UpdateChannel::parse("stable"), UpdateChannel::Beta);
     assert_eq!(UpdateChannel::parse("beta"), UpdateChannel::Beta);
     assert_eq!(UpdateChannel::parse("alpha"), UpdateChannel::Beta);
     assert_eq!(UpdateChannel::parse("prerelease"), UpdateChannel::Beta);
     assert_eq!(UpdateChannel::parse("nightly"), UpdateChannel::Nightly);
-    assert_eq!(UpdateChannel::parse("unknown"), UpdateChannel::Stable);
+    assert_eq!(UpdateChannel::parse("unknown"), UpdateChannel::Beta);
+    assert_eq!(
+        serde_json::from_str::<UpdateChannel>("\"stable\"").unwrap(),
+        UpdateChannel::Beta
+    );
 
     let mk = |tag: &str, draft: bool, pre: bool| GhRelease {
         tag_name: tag.to_owned(),
@@ -113,14 +117,19 @@ fn channel_parsing_and_beta_selection_skip_drafts_and_nightly() {
 
     let chosen = select_beta_release(vec![
         mk("nightly", false, true),
-        mk("v0.1.1-nightly.20261210.15", false, true),
-        mk("v0.2.0-beta.1", true, true),
+        mk("v0.1.1-nightly.20261216.29", false, true),
+        mk("v0.2.0", true, false),
         mk("v0.1.0-alpha.2", false, true),
         mk("v0.1.0-beta.1", false, true),
-        mk("v0.1.0-beta.3", false, true),
+        mk("v0.1.0", false, false),
     ])
-    .expect("should select highest non-draft SemVer release");
-    assert_eq!(chosen.tag_name, "v0.1.0-beta.3");
+    .expect("should select highest non-draft non-nightly SemVer release");
+    assert_eq!(chosen.tag_name, "v0.1.0");
+    assert!(select_beta_release(vec![
+        mk("nightly", false, true),
+        mk("v0.1.1-nightly.20261216.29", false, true),
+    ])
+    .is_none());
 
     let chosen_nightly = select_nightly_release(vec![
         mk("nightly", false, true),
@@ -186,43 +195,16 @@ fn nightly_commit_extraction_and_update_detection() {
         UpdateChannel::Nightly,
         &nightly_rel
     ));
-    assert!(is_update_available(
-        "0.1.0",
-        "deadbee",
-        "stable",
-        UpdateChannel::Nightly,
-        &nightly_rel
-    ));
-    let stable_rel = ReleaseInfo {
-        version: "1.0.0".to_owned(),
-        tag_name: "v1.0.0".to_owned(),
-        html_url: "https://github.com/phencord/phencord/releases/tag/v1.0.0".to_owned(),
-        body: String::new(),
-        prerelease: false,
-        channel: UpdateChannel::Stable,
-        commit: None,
-        published_at: None,
-        platform_asset_name: None,
-        platform_asset_url: None,
-        archive_asset_name: None,
-        archive_asset_url: None,
-        checksums_url: None,
-        supported_phoenix_version: None,
-    };
-    assert!(is_update_available(
-        "1.0.0",
-        "deadbee",
-        "nightly",
-        UpdateChannel::Stable,
-        &stable_rel
-    ));
-    assert!(!is_update_available(
-        "1.0.0",
-        "deadbee",
-        "stable",
-        UpdateChannel::Stable,
-        &stable_rel
-    ));
+    assert!(is_update_available("0.1.0", "deadbee", "beta", UpdateChannel::Nightly, &nightly_rel));
+    assert!(!is_update_available("0.1.0", "deadbee", "beta", UpdateChannel::Beta, &nightly_rel));
+    let mut beta_rel = nightly_rel.clone();
+    beta_rel.version = "0.1.0".to_owned();
+    beta_rel.tag_name = "v0.1.0".to_owned();
+    beta_rel.prerelease = false;
+    beta_rel.channel = UpdateChannel::Beta;
+    beta_rel.commit = None;
+    assert!(is_update_available("0.1.0", "deadbee", "nightly", UpdateChannel::Beta, &beta_rel));
+    assert!(!is_update_available("0.1.0", "deadbee", "beta", UpdateChannel::Beta, &beta_rel));
 }
 
 #[test]
@@ -301,7 +283,7 @@ fn validates_release_asset_names_and_standalone_selection() {
                 "https://github.com/phencord/phencord/releases/download/v1.0.2/a".to_owned(),
         }],
     };
-    assert!(gh_release_to_info(bad_gh, UpdateChannel::Stable).is_err());
+    assert!(gh_release_to_info(bad_gh, UpdateChannel::Beta).is_err());
 
     // Prefers standalone installer over archive regardless of listing order.
     let ok_gh = GhRelease {
@@ -327,7 +309,7 @@ fn validates_release_asset_names_and_standalone_selection() {
             },
         ],
     };
-    let info = gh_release_to_info(ok_gh, UpdateChannel::Stable).unwrap();
+    let info = gh_release_to_info(ok_gh, UpdateChannel::Beta).unwrap();
     assert_eq!(info.platform_asset_name.as_deref(), Some(standalone.as_str()));
     assert_eq!(info.archive_asset_name.as_deref(), Some(archive.as_str()));
     assert!(info
@@ -342,7 +324,7 @@ fn validates_release_asset_names_and_standalone_selection() {
         html_url: "https://github.com/phencord/phencord/releases/tag/v1.0.2".to_owned(),
         body: String::new(),
         prerelease: false,
-        channel: UpdateChannel::Stable,
+        channel: UpdateChannel::Beta,
         commit: None,
         published_at: None,
         platform_asset_name: Some("../escape.dmg".to_owned()),
@@ -448,35 +430,45 @@ fn stale_nightly_never_downgrades_newer_builds() {
         supported_phoenix_version: None,
     };
 
-    let stale = mk_nightly("1.0.2-nightly.20261214.26", "old9999");
-    let same_pre = mk_nightly("1.0.3-nightly.20261215.27", "pre1111");
-    let newer = mk_nightly("1.0.4-nightly.20261216.28", "abc1234");
-    let newer_diff = mk_nightly("1.0.4-nightly.20261217.29", "def5678");
+    let stale = mk_nightly("0.1.0-nightly.20261214.26", "old9999");
+    let same_pre = mk_nightly("0.1.1-nightly.20261215.27", "pre1111");
+    let newer = mk_nightly("0.1.2-nightly.20261216.28", "abc1234");
+    let newer_diff = mk_nightly("0.1.2-nightly.20261217.29", "def5678");
 
-    // Older versioned nightly must never be offered to newer stable/beta/nightly builds.
-    assert!(!is_update_available("1.0.3", "cc087c3", "stable", UpdateChannel::Nightly, &stale));
-    assert!(!is_update_available("1.0.3", "cc087c3", "stable", UpdateChannel::Nightly, &same_pre));
-    assert!(!is_update_available("1.0.3-beta.1", "cc087c3", "beta", UpdateChannel::Nightly, &stale));
-    assert!(!is_update_available("1.0.3", "abc1234", "nightly", UpdateChannel::Nightly, &stale));
+    // Older versioned nightly must never be offered to newer beta/nightly builds.
+    assert!(!is_update_available("0.1.1", "cc087c3", "beta", UpdateChannel::Nightly, &stale));
+    assert!(!is_update_available("0.1.1", "cc087c3", "beta", UpdateChannel::Nightly, &same_pre));
+    assert!(!is_update_available("0.1.1", "abc1234", "nightly", UpdateChannel::Nightly, &stale));
 
-    // Newer versioned nightly is offered to stable and to nightly on another commit, but not same commit.
-    assert!(is_update_available("1.0.3", "cc087c3", "stable", UpdateChannel::Nightly, &newer));
-    assert!(!is_update_available("1.0.3", "abc1234", "nightly", UpdateChannel::Nightly, &newer));
-    assert!(is_update_available("1.0.3", "abc1234", "nightly", UpdateChannel::Nightly, &newer_diff));
+    // Beta channel must NEVER notify or update to a newer nightly release (even if mislabeled).
+    assert!(!is_update_available("0.1.0", "cc087c3", "beta", UpdateChannel::Beta, &newer));
+    assert!(ensure_update_target("0.1.0", "cc087c3", "beta", UpdateChannel::Beta, &newer).is_err());
+    let mut mislabeled_nightly = newer.clone();
+    mislabeled_nightly.channel = UpdateChannel::Beta;
+    assert!(!is_update_available("0.1.0", "cc087c3", "beta", UpdateChannel::Beta, &mislabeled_nightly));
+    assert!(ensure_update_target("0.1.0", "cc087c3", "beta", UpdateChannel::Beta, &mislabeled_nightly).is_err());
 
-    // Guard used by both installer and loader self-updaters refuses downgrades and same-version writes.
-    let err = ensure_update_target("1.0.3", "cc087c3", "stable", UpdateChannel::Nightly, &stale)
+    // Newer versioned nightly is offered on Nightly channel (not same commit).
+    assert!(is_update_available("0.1.1", "cc087c3", "beta", UpdateChannel::Nightly, &newer));
+    assert!(!is_update_available("0.1.1", "abc1234", "nightly", UpdateChannel::Nightly, &newer));
+    assert!(is_update_available("0.1.1", "abc1234", "nightly", UpdateChannel::Nightly, &newer_diff));
+
+    let err = ensure_update_target("0.1.1", "cc087c3", "beta", UpdateChannel::Nightly, &stale)
         .unwrap_err()
         .to_string();
     assert!(err.contains("Already up to date"), "unexpected err: {err}");
-    assert!(ensure_update_target("1.0.3", "cc087c3", "stable", UpdateChannel::Nightly, &newer).is_ok());
+    assert!(ensure_update_target("0.1.1", "cc087c3", "beta", UpdateChannel::Nightly, &newer).is_ok());
 
-    let mut stable_cur = stale.clone();
-    stable_cur.version = "1.0.3".to_owned();
-    stable_cur.tag_name = "v1.0.3".to_owned();
-    stable_cur.prerelease = false;
-    stable_cur.channel = UpdateChannel::Stable;
-    stable_cur.commit = None;
-    assert!(ensure_update_target("1.0.3", "cc087c3", "stable", UpdateChannel::Stable, &stable_cur).is_err());
-    assert!(ensure_update_target("1.0.3", "abc1234", "nightly", UpdateChannel::Stable, &stable_cur).is_ok());
+    let mut beta_cur = stale.clone();
+    beta_cur.version = "0.1.0".to_owned();
+    beta_cur.tag_name = "v0.1.0".to_owned();
+    beta_cur.prerelease = false;
+    beta_cur.channel = UpdateChannel::Beta;
+    beta_cur.commit = None;
+    assert!(ensure_update_target("0.1.0", "cc087c3", "beta", UpdateChannel::Beta, &beta_cur).is_err());
+    assert!(ensure_update_target("0.1.0", "abc1234", "nightly", UpdateChannel::Beta, &beta_cur).is_ok());
+    let mut beta_next = beta_cur.clone();
+    beta_next.version = "0.1.1".to_owned();
+    beta_next.tag_name = "v0.1.1".to_owned();
+    assert!(ensure_update_target("0.1.0", "cc087c3", "beta", UpdateChannel::Beta, &beta_next).is_ok());
 }

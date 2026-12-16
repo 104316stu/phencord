@@ -113,7 +113,7 @@ pub fn compute_banner(
     dismissed_version: Option<&str>,
     last_error: Option<String>,
 ) -> UpdateBannerState {
-    let channel = release.map(|r| r.channel).unwrap_or(UpdateChannel::Stable);
+    let channel = release.map(|r| r.channel).unwrap_or(UpdateChannel::Beta);
     compute_banner_for_channel(
         current_version,
         BUILD_COMMIT,

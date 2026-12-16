@@ -10,7 +10,7 @@ fn mk_release(version: &str, phoenix: Option<&str>) -> ReleaseInfo {
             .map(|p| format!("- Discord Phoenix: `{p}`\n"))
             .unwrap_or_default(),
         prerelease: false,
-        channel: UpdateChannel::Stable,
+        channel: UpdateChannel::Beta,
         commit: None,
         published_at: None,
         platform_asset_name: None,
@@ -24,7 +24,7 @@ fn mk_release(version: &str, phoenix: Option<&str>) -> ReleaseInfo {
 
 #[test]
 fn extracts_supported_phoenix_version_from_release_notes() {
-    let body = "## What's Changed\n- fix(loader): update hooks\n\n- Discord Phoenix: `2.0.101686`\n- Channel: `stable`\n";
+    let body = "## What's Changed\n- fix(loader): update hooks\n\n- Discord Phoenix: `2.0.101686`\n- Channel: `beta`\n";
     assert_eq!(
         extract_supported_phoenix_version(body).as_deref(),
         Some("2.0.101686")
@@ -61,9 +61,9 @@ fn upstream_pre_update_states_cover_supported_patch_ready_and_wait() {
     let info = evaluate_phoenix_compat(&PhoenixCompatInput {
         current_phencord_version: "1.0.3",
         current_commit: "abc1234",
-        current_build_channel: "stable",
+        current_build_channel: "beta",
         built_for_phoenix_version: "2.0.101686",
-        channel: UpdateChannel::Stable,
+        channel: UpdateChannel::Beta,
         release: Some(&same_rel),
         installed_phoenix_version: Some("2.0.101081"),
         installed_phoenix_channel: Some("development"),
@@ -84,9 +84,9 @@ fn upstream_pre_update_states_cover_supported_patch_ready_and_wait() {
     let info_ready = evaluate_phoenix_compat(&PhoenixCompatInput {
         current_phencord_version: "1.0.2",
         current_commit: "old1111",
-        current_build_channel: "stable",
+        current_build_channel: "beta",
         built_for_phoenix_version: "2.0.101081",
-        channel: UpdateChannel::Stable,
+        channel: UpdateChannel::Beta,
         release: Some(&same_rel),
         installed_phoenix_version: Some("2.0.101081"),
         installed_phoenix_channel: Some("development"),
@@ -108,9 +108,9 @@ fn upstream_pre_update_states_cover_supported_patch_ready_and_wait() {
     let info_wait = evaluate_phoenix_compat(&PhoenixCompatInput {
         current_phencord_version: "1.0.3",
         current_commit: "abc1234",
-        current_build_channel: "stable",
+        current_build_channel: "beta",
         built_for_phoenix_version: "2.0.101686",
-        channel: UpdateChannel::Stable,
+        channel: UpdateChannel::Beta,
         release: Some(&older_target_rel),
         installed_phoenix_version: Some("2.0.101686"),
         installed_phoenix_channel: Some("development"),
@@ -137,9 +137,9 @@ fn degraded_states_distinguish_patch_ready_from_waiting_and_respect_dismissal() 
     let waiting = evaluate_phoenix_compat(&PhoenixCompatInput {
         current_phencord_version: "1.0.3",
         current_commit: "abc1234",
-        current_build_channel: "stable",
+        current_build_channel: "beta",
         built_for_phoenix_version: "2.0.101686",
-        channel: UpdateChannel::Stable,
+        channel: UpdateChannel::Beta,
         release: Some(&same_rel),
         installed_phoenix_version: Some("2.0.101686"),
         installed_phoenix_channel: Some("development"),
@@ -164,9 +164,9 @@ fn degraded_states_distinguish_patch_ready_from_waiting_and_respect_dismissal() 
     let ready = evaluate_phoenix_compat(&PhoenixCompatInput {
         current_phencord_version: "1.0.3",
         current_commit: "abc1234",
-        current_build_channel: "stable",
+        current_build_channel: "beta",
         built_for_phoenix_version: "2.0.101081",
-        channel: UpdateChannel::Stable,
+        channel: UpdateChannel::Beta,
         release: Some(&newer_rel),
         installed_phoenix_version: Some("2.0.101686"),
         installed_phoenix_channel: Some("development"),
@@ -190,9 +190,9 @@ fn clean_discord_update_surfaces_updated_all_good_once() {
     let ok = evaluate_phoenix_compat(&PhoenixCompatInput {
         current_phencord_version: "1.0.3",
         current_commit: "abc1234",
-        current_build_channel: "stable",
+        current_build_channel: "beta",
         built_for_phoenix_version: "2.0.101686",
-        channel: UpdateChannel::Stable,
+        channel: UpdateChannel::Beta,
         release: Some(&same_rel),
         installed_phoenix_version: Some("2.0.101686"),
         installed_phoenix_channel: Some("development"),
@@ -208,4 +208,59 @@ fn clean_discord_update_surfaces_updated_all_good_once() {
     assert_eq!(ok.status, PhoenixCompatStatus::UpdatedAllGood);
     assert!(ok.phoenix_just_updated);
     assert!(!ok.dismissed);
+}
+
+#[test]
+fn beta_channel_never_notifies_or_offers_nightly_release_in_banner_or_compat() {
+    let nightly = ReleaseInfo {
+        version: "0.1.1-nightly.20261216.29".to_owned(),
+        tag_name: "v0.1.1-nightly.20261216.29".to_owned(),
+        html_url: "https://github.com/aerosstube/phencord/releases/tag/v0.1.1-nightly.20261216.29"
+            .to_owned(),
+        body: "- Discord Phoenix: `2.0.102500`\n".to_owned(),
+        prerelease: true,
+        channel: UpdateChannel::Nightly,
+        commit: Some("deadbee".to_owned()),
+        published_at: None,
+        platform_asset_name: None,
+        platform_asset_url: None,
+        archive_asset_name: None,
+        archive_asset_url: None,
+        checksums_url: None,
+        supported_phoenix_version: Some("2.0.102500".to_owned()),
+    };
+
+    let banner = crate::compute_banner_for_channel(
+        "0.1.0",
+        "1111111",
+        "beta",
+        UpdateChannel::Beta,
+        Some(&nightly),
+        Vec::new(),
+        None,
+        None,
+    );
+    assert_eq!(banner.kind, crate::UpdateKind::UpToDate);
+    assert!(banner.title.is_none());
+
+    let compat = evaluate_phoenix_compat(&PhoenixCompatInput {
+        current_phencord_version: "0.1.0",
+        current_commit: "1111111",
+        current_build_channel: "beta",
+        built_for_phoenix_version: "2.0.101686",
+        channel: UpdateChannel::Beta,
+        release: Some(&nightly),
+        installed_phoenix_version: Some("2.0.101686"),
+        installed_phoenix_channel: Some("development"),
+        installed_phoenix_sha: Some("sha-cur"),
+        last_phoenix_sha: Some("sha-cur"),
+        upstream_phoenix_version: Some("2.0.102500"),
+        degraded_subsystems: &[],
+        active_hooks: 7,
+        total_hooks: 7,
+        dismissed_phoenix_sha: None,
+        dismissed_phoenix_version: None,
+    });
+    assert_eq!(compat.status, PhoenixCompatStatus::UpstreamWaitForPatch);
+    assert!(!compat.status.has_installable_patch());
 }

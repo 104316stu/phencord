@@ -178,13 +178,13 @@ fn fetch_expanded_assets(agent: &ureq::Agent, repo: &str, tag: &str) -> Result<V
     Ok(parse_expanded_assets_html(&html, repo, tag))
 }
 
-fn fetch_latest_stable_via_web(agent: &ureq::Agent, repo: &str) -> Result<GhRelease> {
+fn fetch_latest_non_nightly_via_web(agent: &ureq::Agent, repo: &str) -> Result<GhRelease> {
     let url = format!("https://github.com/{repo}/releases/latest");
     validate_github_url(&url)?;
     let resp = agent
         .get(&url)
         .call()
-        .with_context(|| format!("GitHub web stable release check failed for {repo}"))?;
+        .with_context(|| format!("GitHub web beta release check failed for {repo}"))?;
     let status = resp.status();
     if !matches!(status, 301 | 302 | 303 | 307 | 308) {
         bail!("GitHub releases/latest returned unexpected HTTP {status} for {repo}");
@@ -196,6 +196,9 @@ fn fetch_latest_stable_via_web(agent: &ureq::Agent, repo: &str) -> Result<GhRele
     let tag = extract_tag_from_release_url(loc, repo)
         .with_context(|| format!("GitHub releases/latest did not point to a release tag: {loc}"))?
         .to_owned();
+    if is_nightly_tag(&tag) {
+        bail!("GitHub releases/latest points to a nightly tag: {tag}");
+    }
     let assets = fetch_expanded_assets(agent, repo, &tag)?;
     Ok(GhRelease {
         html_url: format!("https://github.com/{repo}/releases/tag/{tag}"),
@@ -259,7 +262,6 @@ pub(super) fn fetch_release_via_web(
     channel: UpdateChannel,
 ) -> Result<GhRelease> {
     match channel {
-        UpdateChannel::Stable => fetch_latest_stable_via_web(agent, repo),
         UpdateChannel::Beta => {
             let releases = fetch_atom_releases(agent, repo)?;
             let mut semver_cands: Vec<_> = releases
@@ -272,8 +274,8 @@ pub(super) fn fetch_release_via_web(
             if let Some(best) = attach_best_candidate_assets(agent, repo, ordered)? {
                 Ok(best)
             } else {
-                fetch_latest_stable_via_web(agent, repo)
-                    .context("no published beta or stable SemVer release found on GitHub")
+                fetch_latest_non_nightly_via_web(agent, repo)
+                    .context("no published beta SemVer release found on GitHub")
             }
         }
         UpdateChannel::Nightly => {

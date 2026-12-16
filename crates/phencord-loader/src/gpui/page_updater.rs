@@ -165,10 +165,9 @@ pub(super) fn render_updater_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
     ch_sec = b.push_div(ch_sec, b.section_heading("Release Channel"));
     ch_sec = b.push_div(
         ch_sec,
-        b.body_text("Choose Stable for official releases, Beta for versioned prereleases (vX.Y.Z-beta.N), or Nightly for rolling builds from main."),
+        b.body_text("Choose Beta for versioned releases (v0.x.y) or Nightly for rolling builds from main."),
     );
     let ch_opts = vec![
-        ("stable".to_owned(), "Stable".to_owned()),
         ("beta".to_owned(), "Beta".to_owned()),
         ("nightly".to_owned(), "Nightly".to_owned()),
     ];
@@ -188,19 +187,14 @@ pub(super) fn render_updater_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
                 channel.label(),
                 vec![
                     (
-                        "Stable".to_owned(),
-                        channel == UpdateChannel::Stable,
-                        Action::SetUpdateChannel(0),
-                    ),
-                    (
                         "Beta".to_owned(),
                         channel == UpdateChannel::Beta,
-                        Action::SetUpdateChannel(1),
+                        Action::SetUpdateChannel(0),
                     ),
                     (
                         "Nightly".to_owned(),
                         channel == UpdateChannel::Nightly,
-                        Action::SetUpdateChannel(2),
+                        Action::SetUpdateChannel(1),
                     ),
                 ],
             )

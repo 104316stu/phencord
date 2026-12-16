@@ -34,7 +34,7 @@ Classic Discord client mods like **Vencord**, **BetterDiscord**, **Equicord**, a
 - **Event-Driven Metal Wallpaper Backdrop (macOS)** — custom PNG/JPEG/WebP wallpapers with blur, dim, surface opacity, and fit controls at **~0% idle CPU & GPU**.
 - **Built-in Official Discord Phoenix Downloader & Access Gate Bypass** — install official Discord Phoenix straight from the GUI installer and unlock desktop Phoenix access in memory without touching Discord's server logic.
 - **Cross-Platform Native GUI Installer** — styled Vencord-like installer for **macOS** (Universal `arm64` + Intel `x86_64` styled DMG), **Windows** (standalone single-file `.exe` for `x86_64` + `arm64`), and **Linux** (`x86_64` + `arm64`).
-- **Release Channels (`Stable` / `Beta` / `Nightly`)** — switch update channels directly inside Discord Settings (`Phencord > Updater`), with Vencord-style bottom-right update toast notifications.
+- **Release Channels (`Beta` / `Nightly`)** — switch update channels directly inside Discord Settings (`Phencord > Updater`), with Vencord-style bottom-right update toast notifications.
 - **Sandboxed QuickJS User Plugins** — optional custom user scripts with execution-time interrupts, stack caps, and directory-bound enablement.
 
 ---
@@ -51,7 +51,7 @@ Classic Discord client mods like **Vencord**, **BetterDiscord**, **Equicord**, a
 | Custom Wallpaper Background | CSS background | **Zero-idle GPU Metal backdrop** (macOS) |
 | Settings UI | React inside Discord Settings | **Native GPUI widgets inside Discord Phoenix Settings** |
 | Installer | VencordInstaller | **Phencord Installer** (macOS DMG, Windows standalone `.exe`, Linux binary) |
-| Update Channels | Stable / Dev | **`Stable`, `Beta` (`vX.Y.Z-beta.N`), and rolling `Nightly`** |
+| Update Channels | Stable / Dev | **`Beta` (`v0.x.y`) and rolling `Nightly`** |
 
 ---
 
@@ -101,7 +101,7 @@ curl -fsSL https://raw.githubusercontent.com/aerosstube/phencord/main/scripts/in
 
 ### Installing a Specific Release Channel
 
-To pick `stable`, `beta`, or `nightly` explicitly with the install scripts:
+To pick `beta` or `nightly` explicitly with the install scripts:
 
 ```sh
 # macOS / Linux
@@ -125,7 +125,7 @@ phencord install                        # Patch Discord Phoenix with Phencord
 phencord uninstall                      # Cleanly restore stock Discord Phoenix
 phencord run                            # Launch Discord Phoenix with Phencord
 phencord safe                           # Launch in Safe Mode (plugins & themes paused)
-phencord update --channel nightly       # Check Stable, Beta, or Nightly releases
+phencord update --channel nightly       # Check Beta or Nightly releases
 phencord download-phoenix               # Download & verify official Discord Phoenix
 ```
 
@@ -133,11 +133,10 @@ phencord download-phoenix               # Download & verify official Discord Pho
 
 ## Release Channels
 
-Phencord ships three channels via GitHub Actions:
+Phencord ships two channels via GitHub Actions while Discord Phoenix is still in pre-release:
 
-- **Stable** (`vX.Y.Z`) — tested tagged releases marked as `Latest`.
-- **Beta** (`vX.Y.Z-beta.N` / `alpha` / `rc`) — versioned prereleases for testing new features ahead of stable.
-- **Nightly** (`vX.Y.Z-nightly.YYYYMMDD.<run>`) — automated prereleases built daily at `03:00 UTC` when `main` has new changes (or manually via `workflow_dispatch`).
+- **Beta** (`v0.x.y`) — tested versioned releases marked as `Latest` (default channel; does not notify or update to Nightly builds).
+- **Nightly** (`v0.x.y-nightly.YYYYMMDD.<run>`) — automated prereleases built daily at `03:00 UTC` when `main` has new changes (or manually via `workflow_dispatch`).
 
 You can switch channels anytime in Discord under **User Settings → Phencord → Updater → Release Channel**.
 

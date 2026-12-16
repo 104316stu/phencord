@@ -84,7 +84,7 @@ pub enum PromptTone {
 /// Header pill row content rendered beneath the popup title.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptHeaderMeta {
-    /// Version upgrade transition (`v1.0.3 -> v1.0.4 · Stable`).
+    /// Version upgrade transition (`v0.1.0 -> v0.1.1 · Beta`).
     VersionTransition { current: String, target: String },
     /// Subject and status badges (`[Phoenix 2.0.101686]` `[No patch yet]`) without an upgrade arrow.
     StatusBadges { subject: String, status: String },

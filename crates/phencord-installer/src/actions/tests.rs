@@ -206,7 +206,7 @@ fn self_update_gate_blocks_archives_and_contained_cache_rejects_traversal_and_sy
         html_url: "https://github.com/phencord/phencord/releases/tag/v1.0.2".to_owned(),
         body: String::new(),
         prerelease: false,
-        channel: UpdateChannel::Stable,
+        channel: UpdateChannel::Beta,
         commit: None,
         published_at: None,
         platform_asset_name: name,

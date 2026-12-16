@@ -63,30 +63,32 @@ find_nightly_tag() {
 }
 
 REQUESTED_CHANNEL="${PHENCORD_CHANNEL:-}"
-CHANNEL="${REQUESTED_CHANNEL:-stable}"
+CHANNEL="${REQUESTED_CHANNEL:-beta}"
 SUMS_DOWNLOADED=0
 
 case "$CHANNEL" in
-  stable)
+  beta|stable)
+    CHANNEL="beta"
     BASE="https://github.com/$REPO/releases/latest/download"
-    if [ -z "$REQUESTED_CHANNEL" ]; then
-      if curl --proto '=https' --tlsv1.2 -fsSL "$BASE/checksums.sha256" -o "$TMP/checksums.sha256" 2>/dev/null; then
-        SUMS_DOWNLOADED=1
-      else
-        BETA_TAG="$(find_beta_tag)"
-        if [ -n "$BETA_TAG" ]; then
-          CHANNEL="beta ($BETA_TAG)"
-          BASE="https://github.com/$REPO/releases/download/$BETA_TAG"
-        else
-          NIGHTLY_TAG="$(find_nightly_tag)"
-          if [ -z "$NIGHTLY_TAG" ]; then
-            echo "No published release found in $REPO" >&2
-            exit 1
-          fi
-          CHANNEL="nightly ($NIGHTLY_TAG)"
-          BASE="https://github.com/$REPO/releases/download/$NIGHTLY_TAG"
+    if curl --proto '=https' --tlsv1.2 -fsSL "$BASE/checksums.sha256" -o "$TMP/checksums.sha256" 2>/dev/null; then
+      SUMS_DOWNLOADED=1
+    else
+      BETA_TAG="$(find_beta_tag)"
+      if [ -n "$BETA_TAG" ]; then
+        CHANNEL="beta ($BETA_TAG)"
+        BASE="https://github.com/$REPO/releases/download/$BETA_TAG"
+      elif [ -z "$REQUESTED_CHANNEL" ]; then
+        NIGHTLY_TAG="$(find_nightly_tag)"
+        if [ -z "$NIGHTLY_TAG" ]; then
+          echo "No published release found in $REPO" >&2
+          exit 1
         fi
-        echo "No stable release published yet; falling back to $CHANNEL..."
+        CHANNEL="nightly ($NIGHTLY_TAG)"
+        BASE="https://github.com/$REPO/releases/download/$NIGHTLY_TAG"
+        echo "No beta release published yet; falling back to $CHANNEL..."
+      else
+        echo "No published beta release found in $REPO" >&2
+        exit 1
       fi
     fi
     ;;
@@ -99,16 +101,8 @@ case "$CHANNEL" in
     CHANNEL="nightly ($TAG)"
     BASE="https://github.com/$REPO/releases/download/$TAG"
     ;;
-  beta)
-    TAG="$(find_beta_tag)"
-    if [ -z "$TAG" ]; then
-      echo "No published beta/stable SemVer release found in $REPO" >&2
-      exit 1
-    fi
-    BASE="https://github.com/$REPO/releases/download/$TAG"
-    ;;
   *)
-    echo "Invalid PHENCORD_CHANNEL: $CHANNEL (expected stable, beta, or nightly)" >&2
+    echo "Invalid PHENCORD_CHANNEL: $CHANNEL (expected beta or nightly)" >&2
     exit 1
     ;;
 esac
