@@ -9,8 +9,8 @@ use super::abi::{self, OutBuf, OUT_BUF_CANARY};
 use super::app::{self, ResolvedActions};
 use super::jobs;
 use super::rest_decode::{
-    decode_http_error, deliver_rest_result, method_tag, read_u64_le, register_rest_slot,
-    remove_rest_slot, validate_rest_path, RestSlotGuard,
+    decode_http_error, deliver_rest_result, init_default_request_options, method_tag, read_u64_le,
+    register_rest_slot, remove_rest_slot, validate_rest_path, RestSlotGuard,
 };
 use super::store::{self, SHARED_CLIENT_SLOT_OFF};
 use super::store_addrs::ResolvedStoreActions;
@@ -349,8 +349,8 @@ unsafe fn spawn_rest_future(
     body_json: Option<&str>,
     slot_id: u64,
 ) -> bool {
-    let (Some(req_fn), Some(opts_def_fn), Some(opts_drop_fn), Some(box_drop_fn)) =
-        (st.request, st.options_default, st.options_drop, st.boxed_future_drop)
+    let (Some(req_fn), Some(opts_drop_fn), Some(box_drop_fn)) =
+        (st.request, st.options_drop, st.boxed_future_drop)
     else {
         return false;
     };
@@ -443,7 +443,11 @@ unsafe fn spawn_rest_future(
                 http_error_drop: err_drop_fn,
             },
         });
-        abi::call_sret_0(opts_def_fn, (&raw mut (*fut).opts).cast::<u8>());
+        if let Some(opts_def_fn) = st.options_default {
+            abi::call_sret_0(opts_def_fn, (&raw mut (*fut).opts).cast::<u8>());
+        } else {
+            init_default_request_options(&mut (*fut).opts);
+        }
         let observed = std::ptr::read_volatile(&raw const (*fut).opts_canary);
         if observed != OUT_BUF_CANARY {
             log::error!(

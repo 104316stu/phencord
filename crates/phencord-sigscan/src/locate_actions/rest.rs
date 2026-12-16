@@ -1,7 +1,7 @@
 //! Line-number-free locators for Discord Phoenix REST HTTP client helpers, tokio task spawning,
 //! `serde_json::Value` / `HttpError` drop glue, and `Client` field offsets.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +9,7 @@ use crate::func_decode::{self, is_stack_reg, StepOp};
 use crate::image::{Arch, BinaryImage, CodeRef};
 
 use super::find_location_slots_by_file;
+use super::rest_route::{locate_request_via_typing_poll, locate_route_helpers};
 use super::shapes::{has_normal_return, only, size};
 use super::{Func, Funcs};
 
@@ -34,18 +35,12 @@ impl RestActionSigs {
     /// Number of non-`None` REST/client fields resolved in this scan (out of 12).
     pub fn resolved_count(&self) -> usize {
         [
-            self.request_rva.is_some(),
-            self.options_default_rva.is_some(),
-            self.options_drop_rva.is_some(),
-            self.boxed_future_drop_rva.is_some(),
-            self.response_drop_rva.is_some(),
-            self.json_parse_rva.is_some(),
-            self.json_value_drop_rva.is_some(),
-            self.http_error_drop_rva.is_some(),
-            self.client_spawn_rva.is_some(),
-            self.join_handle_drop_rva.is_some(),
-            self.client_http_off.is_some(),
-            self.client_store_off.is_some(),
+            self.request_rva.is_some(), self.options_default_rva.is_some(),
+            self.options_drop_rva.is_some(), self.boxed_future_drop_rva.is_some(),
+            self.response_drop_rva.is_some(), self.json_parse_rva.is_some(),
+            self.json_value_drop_rva.is_some(), self.http_error_drop_rva.is_some(),
+            self.client_spawn_rva.is_some(), self.join_handle_drop_rva.is_some(),
+            self.client_http_off.is_some(), self.client_store_off.is_some(),
         ]
         .into_iter()
         .filter(|&b| b)
@@ -76,6 +71,7 @@ impl RestAnchors {
         targets.extend(&self.checkout_sku);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn locate(
         &self,
         img: &BinaryImage<'_>,
@@ -83,6 +79,7 @@ impl RestAnchors {
         parse_json_value_rva: Option<u64>,
         trigger_typing_rva: Option<u64>,
         alloc_rva: Option<u64>,
+        dealloc_rva: Option<u64>,
         store_read_lock_rva: Option<u64>,
     ) -> RestActionSigs {
         let funcs = |anchors: &HashSet<u64>| -> Funcs {
@@ -97,16 +94,28 @@ impl RestAnchors {
             img,
             &funcs(&self.meaningfully_online),
             &funcs(&self.debug_notifs),
+            alloc_rva,
+            dealloc_rva,
         );
 
         let json_value_drop_rva = locate_json_value_drop(img, &funcs(&self.checkout_sku));
         let (client_spawn_rva, join_handle_drop_rva, typing_poll_va) =
-            locate_typing_spawn_and_poll(img, trigger_typing_rva, alloc_rva, route.request_rva);
+            locate_typing_spawn_and_poll(
+                img,
+                trigger_typing_rva,
+                alloc_rva,
+                route.request_rva,
+                route.box_request_future_va,
+                store_read_lock_rva,
+            );
+        let request_rva = route.request_rva.or_else(|| {
+            locate_request_via_typing_poll(img, typing_poll_va, route.box_request_future_va)
+        });
         let (client_store_off, client_http_off, http_error_drop_rva) =
             locate_from_typing_poll(img, typing_poll_va, store_read_lock_rva);
 
         RestActionSigs {
-            request_rva: route.request_rva,
+            request_rva,
             options_default_rva: route.options_default_rva,
             options_drop_rva: route.options_drop_rva,
             boxed_future_drop_rva: route.boxed_future_drop_rva,
@@ -185,78 +194,6 @@ pub(super) fn resolved_calls(img: &BinaryImage<'_>, f: Func) -> Vec<u64> {
             _ => None,
         })
         .collect()
-}
-
-struct RouteHelperSigs {
-    options_default_rva: Option<u64>,
-    request_rva: Option<u64>,
-    boxed_future_drop_rva: Option<u64>,
-    response_drop_rva: Option<u64>,
-    options_drop_rva: Option<u64>,
-}
-
-fn locate_route_helpers(
-    img: &BinaryImage<'_>,
-    users_funcs: &Funcs,
-    debug_funcs: &Funcs,
-) -> RouteHelperSigs {
-    let empty = RouteHelperSigs {
-        options_default_rva: None,
-        request_rva: None,
-        boxed_future_drop_rva: None,
-        response_drop_rva: None,
-        options_drop_rva: None,
-    };
-    let (Some(users_f), Some(debug_f)) = (
-        only(users_funcs.iter().copied()),
-        only(debug_funcs.iter().copied()),
-    ) else {
-        return empty;
-    };
-    let u_calls = resolved_calls(img, users_f);
-    let d_set: HashSet<u64> = resolved_calls(img, debug_f).into_iter().collect();
-
-    let mut freq = HashMap::<u64, usize>::new();
-    for &c in &u_calls {
-        *freq.entry(c).or_insert(0) += 1;
-    }
-    let mut seen = HashSet::new();
-    let core_shared: Vec<u64> = u_calls
-        .iter()
-        .copied()
-        .filter(|c| d_set.contains(c) && freq.get(c).copied().unwrap_or(0) <= 2 && seen.insert(*c))
-        .collect();
-
-    if core_shared.len() < 4 {
-        return empty;
-    }
-    let (opts_default, request, boxed_drop, opts_drop) =
-        (core_shared[0], core_shared[1], core_shared[2], core_shared[3]);
-    let fn_size = |va: u64| img.find_function(va).map_or(0, |r| size((r.start, r.end)));
-    if !(0x30..=0xc0).contains(&fn_size(request)) || fn_size(opts_drop) < 0x80 {
-        return empty;
-    }
-
-    let pos_boxed = u_calls.iter().position(|&c| c == boxed_drop);
-    let pos_opts = u_calls.iter().position(|&c| c == opts_drop);
-    let resp_drop = match (pos_boxed, pos_opts) {
-        (Some(a), Some(b)) if a + 1 < b => only(
-            u_calls[a + 1..b]
-                .iter()
-                .copied()
-                .filter(|c| !d_set.contains(c) && freq.get(c).copied().unwrap_or(0) == 1)
-                .collect::<BTreeSet<_>>(),
-        ),
-        _ => None,
-    };
-
-    RouteHelperSigs {
-        options_default_rva: Some(img.va_to_rva(opts_default)),
-        request_rva: Some(img.va_to_rva(request)),
-        boxed_future_drop_rva: Some(img.va_to_rva(boxed_drop)),
-        response_drop_rva: resp_drop.map(|va| img.va_to_rva(va)),
-        options_drop_rva: Some(img.va_to_rva(opts_drop)),
-    }
 }
 
 /// Locates `serde_json::Value::drop` across all functions referencing `checkout_sku_record.rs`
@@ -341,6 +278,8 @@ fn locate_typing_spawn_and_poll(
     trigger_typing_rva: Option<u64>,
     alloc_rva: Option<u64>,
     request_rva: Option<u64>,
+    box_request_future_va: Option<u64>,
+    store_read_lock_rva: Option<u64>,
 ) -> (Option<u64>, Option<u64>, Option<u64>) {
     let (Some(tt_rva), Some(alloc_rva)) = (trigger_typing_rva, alloc_rva) else {
         return (None, None, None);
@@ -352,14 +291,13 @@ fn locate_typing_spawn_and_poll(
     };
     let steps = func_decode::decode_func(img, range.start, range.end);
 
-    let Some(alloc_idx) = steps
+    let tail_start = steps
         .iter()
         .position(|s| matches!(s.op, StepOp::Call { target } if follow_stubs(img, target) == alloc_va))
-    else {
-        return (None, None, None);
-    };
-    let tail = &steps[alloc_idx + 1..];
+        .map_or(0, |idx| idx + 1);
+    let tail = &steps[tail_start..];
     let req_va = request_rva.map(|r| img.base_va.wrapping_add(r));
+    let lock_va = store_read_lock_rva.map(|r| img.base_va.wrapping_add(r));
 
     let mut vt_hits = Vec::new();
     for (i, s) in tail.iter().enumerate() {
@@ -372,10 +310,23 @@ fn locate_typing_spawn_and_poll(
         if !img.text.contains_va(poll_va) {
             continue;
         }
-        let ok = match (req_va, img.find_function(poll_va)) {
-            (Some(rv), Some(pr)) => resolved_calls(img, (pr.start, pr.end)).contains(&rv),
-            (None, Some(_)) => true,
-            _ => false,
+        let ok = match img.find_function(poll_va) {
+            Some(pr) => {
+                let pcalls = resolved_calls(img, (pr.start, pr.end));
+                let direct_req = req_va.is_some_and(|rv| pcalls.contains(&rv));
+                let direct_lock = lock_va.is_some_and(|lv| pcalls.contains(&lv));
+                let one_hop_box = box_request_future_va.is_some_and(|bv| {
+                    pcalls.iter().any(|&c| {
+                        img.find_function(c).is_some_and(|cr| {
+                            size((cr.start, cr.end)) <= 0x100
+                                && resolved_calls(img, (cr.start, cr.end)).contains(&bv)
+                        })
+                    })
+                });
+                direct_req || one_hop_box || (req_va.is_none() && direct_lock)
+                    || (req_va.is_none() && box_request_future_va.is_none() && lock_va.is_none())
+            }
+            None => false,
         };
         if ok {
             vt_hits.push((i, poll_va));

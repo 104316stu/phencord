@@ -92,14 +92,26 @@ pub struct SettingsSigs {
     pub desktop_phoenix_rvas: Vec<u64>,
     /// `is_page_visible` range-guard `cmp` sites (`pages 9..=24`).
     pub visibility_guards: Vec<VisibilityGuardSig>,
-    /// `host::section` render function RVA (`privacy-loading` + `notifications-loading`).
+    /// `is_page_visible(page: u8, flags: u64) -> bool` function entry RVA.
+    #[serde(default)]
+    pub is_page_visible_rva: Option<u64>,
+    /// `Phoenix Dev` settings page enum discriminant (`24` on 2.0.101081, `25` on 2.0.101686).
+    #[serde(default = "default_phoenix_page")]
+    pub phoenix_page: u8,
+    /// `host::section` render function RVA (`privacy-loading`).
     pub section_rva: Option<u64>,
-    /// Active page byte offset inside `HostState` (`0x65c` on 2.0.101081).
+    /// Active page byte offset inside `HostState` (`0x65c` on 2.0.101081, `0x3d0` on 2.0.101686).
     pub page_offset: Option<usize>,
     /// User Settings sidebar render function RVA (`us-logout`).
     pub sidebar_rva: Option<u64>,
-    /// `Vec<Entry>::push` RVA for sidebar entries.
+    /// `Vec<Entry>::push` RVA for sidebar entries (when not inlined).
     pub push_rva: Option<u64>,
+    /// `RawVec::grow_one` RVA for `Vec<Entry>` (when `Vec::push` is inlined, e.g. 2.0.101686).
+    #[serde(default)]
+    pub entry_grow_one_rva: Option<u64>,
+    /// Bridge vtable `[+0x120]` sidebar entries renderer receiving `(top_entries, bottom_entries)`.
+    #[serde(default)]
+    pub sidebar_entries_rva: Option<u64>,
     /// Byte size of one sidebar `Entry` (`0xa8` on 2.0.101081).
     pub entry_size: Option<usize>,
     /// Log Out's row constructor `RowFn` RVA.
@@ -135,6 +147,9 @@ pub struct SettingsSigs {
     /// `Vec<AnyElement>::push(&mut Vec<AnyElement>, &mut AnyElement)` called by `overlay_render_rva`.
     #[serde(default)]
     pub overlay_vec_push_rva: Option<u64>,
+    /// `RawVec::grow_one(&mut RawVec)` for `Vec<AnyElement>` (when `Vec::push` is inlined).
+    #[serde(default)]
+    pub overlay_grow_one_rva: Option<u64>,
     /// `<gpui::Deferred as IntoElement>::into_any_element(sret, &mut Deferred)` called right before `overlay_vec_push_rva`.
     #[serde(default)]
     pub overlay_deferred_into_any_rva: Option<u64>,
@@ -167,6 +182,10 @@ pub struct SettingsSigs {
     /// Fallback relabel RVAs for page 24 (`Phoenix` / `PHOENIX`).
     pub phoenix_name_rva: Option<u64>,
     pub phoenix_suffix_rva: Option<u64>,
+}
+
+fn default_phoenix_page() -> u8 {
+    24
 }
 
 /// Returns `true` if `va` is a tiny outlined register-setup stub (<= 24 bytes, no calls/jumps, ends in `ret`).
@@ -212,6 +231,7 @@ pub fn locate_settings_from_refs(
     lang_time_vas: &HashSet<u64>,
     nav_overlay_vas: &HashSet<u64>,
     overlay_dialog_vas: &HashSet<u64>,
+    sidebar_landmark_vas: &HashSet<u64>,
     refs: &[CodeRef],
 ) -> Result<SettingsSigs, String> {
     let mut dp_funcs = BTreeSet::new();
@@ -243,14 +263,15 @@ pub fn locate_settings_from_refs(
 
     let visibility_guards = locate_visibility_guards(img);
 
-    // 1. `host::section` (loads BOTH `privacy-loading` and `notifications-loading`).
+    // 1. `host::section` (`privacy-loading` + `notifications-loading`, or sole `privacy-loading` in 2.0.101686).
     let section_va = privacy_funcs
         .intersection(&notif_funcs)
         .copied()
-        .next();
+        .next()
+        .or_else(|| (privacy_funcs.len() == 1).then(|| *privacy_funcs.iter().next().unwrap()));
     let page_offset = section_va.and_then(|va| {
         let steps = func_decode::decode_func_at(img, va);
-        steps.iter().take(64).find_map(|s| match s.op {
+        steps.iter().take(96).find_map(|s| match s.op {
             StepOp::Load {
                 base,
                 offset,
@@ -265,8 +286,15 @@ pub fn locate_settings_from_refs(
         })
     });
 
-    // 2. `sidebar_render`, `push`, `entry_size`, `row`, `click_vtable`, `click_offset`, category `heading`, `Experience`, `separator`, `selected`.
-    let sb = sidebar::locate_sidebar(img, logout_vas, &logout_funcs, page_offset);
+    // 2. `sidebar_render`, `push`/`grow_one`, `entry_size`, `row`, `click_vtable`, `click_offset`, category `heading`, `Experience`, `separator`, `selected`.
+    let sb = sidebar::locate_sidebar(
+        img,
+        logout_vas,
+        &logout_funcs,
+        sidebar_landmark_vas,
+        refs,
+        page_offset,
+    );
 
     // 3. `setter`, `page_changed`, `select`, `app_notify`, plus `overlay_render_rva` & `Window::refresh`.
     let (setter_rva, page_changed_rva, select_rva, app_notify_rva) = match page_offset {
@@ -276,6 +304,7 @@ pub fn locate_settings_from_refs(
     let (
         overlay_render_rva,
         overlay_vec_push_rva,
+        overlay_grow_one_rva,
         overlay_deferred_into_any_rva,
         overlay_with_layer_priority_rva,
         overlay_mark_modal_rva,
@@ -286,8 +315,11 @@ pub fn locate_settings_from_refs(
         None => (None, None, None),
     };
 
-    // 4. `page_name`, `translate`, `title_helper`, `title_call`.
+    // 4. `page_name`, `is_page_visible`, `phoenix_page`, `translate`, `title_helper`, `title_call`.
     let page_name_va = dp_funcs.iter().copied().find(|f| lang_funcs.contains(f));
+    let (is_page_visible_rva, phoenix_page) = page_name_va
+        .map(|pn| visibility::locate_page_visible_after(img, pn))
+        .unwrap_or((None, 24));
     let translate_rva = page_name_va.and_then(|pn| {
         let steps = func_decode::decode_func_at(img, pn);
         steps
@@ -359,10 +391,14 @@ pub fn locate_settings_from_refs(
     Ok(SettingsSigs {
         desktop_phoenix_rvas: dp_funcs.into_iter().map(|v| img.va_to_rva(v)).collect(),
         visibility_guards,
+        is_page_visible_rva,
+        phoenix_page,
         section_rva: section_va.map(|v| img.va_to_rva(v)),
         page_offset,
         sidebar_rva: sb.sidebar_va.map(|v| img.va_to_rva(v)),
         push_rva: sb.push_rva,
+        entry_grow_one_rva: sb.entry_grow_one_rva,
+        sidebar_entries_rva: sb.sidebar_entries_rva,
         entry_size: sb.entry_size,
         row_rva: sb.row_rva,
         click_vtable_rva: sb.click_vtable_rva,
@@ -379,6 +415,7 @@ pub fn locate_settings_from_refs(
         app_notify_rva,
         overlay_render_rva,
         overlay_vec_push_rva,
+        overlay_grow_one_rva,
         overlay_deferred_into_any_rva,
         overlay_with_layer_priority_rva,
         overlay_mark_modal_rva,

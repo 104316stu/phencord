@@ -13,182 +13,67 @@ use super::{
     ScanReport, ACCESS_EXPERIMENTS, SCAN_SCHEMA_VERSION,
 };
 
+fn rodata_set(img: &BinaryImage<'_>, needle: &[u8]) -> HashSet<u64> {
+    img.find_bytes_in_rodata(needle).into_iter().collect()
+}
+
 /// Runs all Phoenix locators in a single batched pass over `__TEXT,__text` for maximum speed.
 pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     // Collect ALL target addresses up front so we only scan the 140MB text section ONCE!
     let mut access_slots = HashSet::new();
     let mut matched_exps = Vec::new();
     for &exp in ACCESS_EXPERIMENTS {
-        let vas: HashSet<u64> = img
-            .find_bytes_in_rodata(exp.as_bytes())
-            .into_iter()
-            .collect();
+        let vas = rodata_set(img, exp.as_bytes());
         if !vas.is_empty() {
             matched_exps.push(exp.to_owned());
             access_slots.extend(find_str_descriptor_slots(img, &vas, exp.len() as u64));
         }
     }
 
-    let mana_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"mana_gpui::theme::ManaTheme")
-        .into_iter()
-        .collect();
-    let tok_a_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"background-base-low")
-        .into_iter()
-        .collect();
-    let tok_b_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"background-base-lower")
-        .into_iter()
-        .collect();
-    let tok_c_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"background-base-lowest")
-        .into_iter()
-        .collect();
-    let adopt_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"gateway connect adopted the early socket")
-        .into_iter()
-        .collect();
-    let dispatch_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"dispatch observer panicked")
-        .into_iter()
-        .collect();
-    let settings_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"DESKTOP_PHOENIX")
-        .into_iter()
-        .collect();
-    let privacy_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"privacy-loading")
-        .into_iter()
-        .collect();
-    let notif_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"notifications-loading")
-        .into_iter()
-        .collect();
-    let logout_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"us-logout")
-        .into_iter()
-        .collect();
-    let lang_time_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"LANGUAGE_AND_TIME")
-        .into_iter()
-        .collect();
-    let devmode_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"set-devmodeDeveloper Mode")
-        .into_iter()
-        .collect();
-    let upload_logs_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"phoenix-upload-logs")
-        .into_iter()
-        .collect();
-    let style_ref_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"StyleRefinement")
-        .into_iter()
-        .collect();
-    let justify_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"justify_content")
-        .into_iter()
-        .collect();
-    let sidebar_landmark_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"user-settings-sidebar-landmark")
-        .into_iter()
-        .collect();
-    let nav_overlay_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"nav-overlay")
-        .into_iter()
-        .collect();
-    let overlay_dialog_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"overlay-dialog")
-        .into_iter()
-        .collect();
-    let tooltip_hover_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"mana-tooltip-hover")
-        .into_iter()
-        .collect();
-    let fn_can_stream_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"canStreamWithSettings")
-        .into_iter()
-        .collect();
-    let fn_custom_theme_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"New! Custom Themes")
-        .into_iter()
-        .collect();
-    let fn_premium_locked_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"PREMIUM_LOCKED")
-        .into_iter()
-        .collect();
-    let fn_sticker_ids_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"sticker_ids")
-        .into_iter()
-        .collect();
-    let fn_shared_theme_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"shared_client_theme")
-        .into_iter()
-        .collect();
-    let fn_sched_ts_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"scheduled_timestamp")
-        .into_iter()
-        .collect();
-    let fn_edit_url_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"\n/channels/\xc0\n/messages/\xc0\x00")
-        .into_iter()
-        .collect();
-    let fn_allowed_mentions_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"allowed_mentions")
-        .into_iter()
-        .collect();
-    let fn_msg_struct_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"Messagemembertimestamp")
-        .into_iter()
-        .collect();
-    let fn_golive_promo_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"GoLiveModal.GO_LIVE_MODAL_GET_NITRO")
-        .into_iter()
-        .collect();
-    let fn_typing_url_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"\n/channels/\xc0\x07/typing\x00")
-        .into_iter()
-        .collect();
-    let banner_art_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"custom-themes-banner-art")
-        .into_iter()
-        .collect();
-    let add_game_select_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"add-game-select")
-        .into_iter()
-        .collect();
-    let pl_ringtone_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"call_ringing_beat")
-        .into_iter()
-        .collect();
-    let pl_call_idle_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"call_idle_disconnect")
-        .into_iter()
-        .collect();
-    let pl_presence_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"PresenceUpdatestatussinceactivitiesafk")
-        .into_iter()
-        .collect();
-    let pl_roles_list_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"pb-roles-list")
-        .into_iter()
-        .collect();
-    let pl_typing_dots_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"typing-dots")
-        .into_iter()
-        .collect();
-    let pl_typing_dots_leaf_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"typing-dots-leaf")
-        .into_iter()
-        .collect();
-    let pl_loading_dyk_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"LOADING_DID_YOU_KNOW")
-        .into_iter()
-        .collect();
-    let pl_embed_audio_hidden_vas: HashSet<u64> = img
-        .find_bytes_in_rodata(b"embed-audio-hidden")
-        .into_iter()
-        .collect();
+    let mana_vas = rodata_set(img, b"mana_gpui::theme::ManaTheme");
+    let tok_a_vas = rodata_set(img, b"activity-timebar-progress-background");
+    let tok_b_vas = rodata_set(img, b"android-navigation-bar-background");
+    let tok_c_vas = rodata_set(img, b"android-navigation-scrim-background");
+    let adopt_vas = rodata_set(img, b"gateway connect adopted the early socket");
+    let dispatch_vas = rodata_set(img, b"dispatch observer panicked");
+    let settings_vas = rodata_set(img, b"DESKTOP_PHOENIX");
+    let privacy_vas = rodata_set(img, b"privacy-loading");
+    let notif_vas = rodata_set(img, b"notifications-loading");
+    let logout_vas = rodata_set(img, b"us-logout");
+    let lang_time_vas = rodata_set(img, b"LANGUAGE_AND_TIME");
+    let devmode_vas = rodata_set(img, b"set-devmode");
+    let a11y_switch_vas = rodata_set(img, b"a11y-switch-icons");
+    let upload_logs_vas = rodata_set(img, b"phoenix-upload-logs");
+    let style_ref_vas = rodata_set(img, b"StyleRefinement");
+    let justify_vas = rodata_set(img, b"justify_content");
+    let sidebar_landmark_vas = rodata_set(img, b"user-settings-sidebar-landmark");
+    let nav_overlay_vas = rodata_set(img, b"nav-overlay");
+    let overlay_dialog_vas = rodata_set(img, b"overlay-dialog");
+    let tooltip_hover_vas = rodata_set(img, b"mana-tooltip-hover");
+    let fn_can_stream_vas = rodata_set(img, b"canStreamWithSettings");
+    let fn_custom_theme_vas = rodata_set(img, b"New! Custom Themes");
+    let fn_premium_locked_vas = rodata_set(img, b"PREMIUM_LOCKED");
+    let fn_sticker_ids_vas = rodata_set(img, b"sticker_ids");
+    let fn_shared_theme_vas = rodata_set(img, b"shared_client_theme");
+    let fn_sched_ts_vas = rodata_set(img, b"scheduled_timestamp");
+    let fn_edit_url_vas = rodata_set(img, b"\n/channels/\xc0\n/messages/\xc0\x00");
+    let fn_allowed_mentions_vas = rodata_set(img, b"allowed_mentions");
+    let fn_msg_struct_vas = rodata_set(img, b"Messagemembertimestamp");
+    let fn_golive_promo_vas = rodata_set(img, b"GoLiveModal.GO_LIVE_MODAL_GET_NITRO");
+    let fn_typing_url_vas = rodata_set(img, b"\n/channels/\xc0\x07/typing\x00");
+    let banner_art_vas = rodata_set(img, b"custom-themes-banner-art");
+    let add_game_select_vas = rodata_set(img, b"add-game-select");
+    let pl_ringtone_vas = rodata_set(img, b"call_ringing_beat");
+    let pl_call_idle_vas = rodata_set(img, b"call_idle_disconnect");
+    let mut pl_presence_vas = rodata_set(img, b"PresenceUpdatestatussinceactivitiesafk");
+    if pl_presence_vas.is_empty() {
+        pl_presence_vas = rodata_set(img, b"statussinceactivitiesafk");
+    }
+    let pl_roles_list_vas = rodata_set(img, b"pb-roles-list");
+    let pl_typing_dots_vas = rodata_set(img, b"typing-dots");
+    let pl_typing_dots_leaf_vas = rodata_set(img, b"typing-dots-leaf");
+    let pl_loading_dyk_vas = rodata_set(img, b"LOADING_DID_YOU_KNOW");
+    let pl_embed_audio_hidden_vas = rodata_set(img, b"embed-audio-hidden");
     let mut pl_voice_joins_slots =
         locate_plugins::find_location_slots_by_suffix(img, b"voice\\joins.rs");
     if pl_voice_joins_slots.is_empty() {
@@ -233,6 +118,7 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     all_targets.extend(&logout_vas);
     all_targets.extend(&lang_time_vas);
     all_targets.extend(&devmode_vas);
+    all_targets.extend(&a11y_switch_vas);
     all_targets.extend(&upload_logs_vas);
     all_targets.extend(&style_ref_vas);
     all_targets.extend(&justify_vas);
@@ -381,12 +267,14 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         &lang_time_vas,
         &nav_overlay_vas,
         &overlay_dialog_vas,
+        &sidebar_landmark_vas,
         &refs,
     );
 
     let gpui = locate_gpui::locate_gpui_from_refs(
         img,
         &devmode_vas,
+        &a11y_switch_vas,
         &upload_logs_vas,
         &style_ref_vas,
         &justify_vas,
@@ -419,10 +307,8 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         .as_ref()
         .map(|g| g.dispatch_observer_rvas.as_slice())
         .unwrap_or(&[]);
-    let visibility_guards = settings
-        .as_ref()
-        .map(|s| s.visibility_guards.as_slice())
-        .unwrap_or(&[]);
+    let visibility_guards = settings.as_ref().map(|s| s.visibility_guards.as_slice()).unwrap_or(&[]);
+    let is_page_visible_rva = settings.as_ref().ok().and_then(|s| s.is_page_visible_rva);
     let translate_rva = settings.as_ref().ok().and_then(|s| s.translate_rva);
     let plugin_hooks = locate_plugins::locate_plugin_hooks_from_refs(
         img,
@@ -439,6 +325,7 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         &pl_select_panic_vas,
         dispatch_rvas,
         visibility_guards,
+        is_page_visible_rva,
         translate_rva,
         &pl_client_anchors,
         &refs,

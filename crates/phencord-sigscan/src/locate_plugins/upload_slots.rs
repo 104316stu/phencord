@@ -21,15 +21,17 @@ pub(super) struct UploadSlotResolved {
     pub(super) value_from_str_rva: Option<u64>,
     pub(super) map_insert_rva: Option<u64>,
     pub(super) drop_opt_val_rva: Option<u64>,
+    pub(super) insert_returns_full: bool,
+    pub(super) drop_is_bare_value: bool,
 }
 
 pub(super) fn locate_upload_slot_builders(
     img: &BinaryImage<'_>,
     upload_hits: &BTreeMap<u64, u8>,
 ) -> UploadSlotResolved {
+    // 1. `2.0.101081`: requires `original_content_type` (1) + `is_clip` (2) + `file_size` (4).
     let mut candidates: Vec<(u64, UploadSlotResolved)> = Vec::new();
     for (&fn_va, &mask) in upload_hits {
-        // Require at least `original_content_type` (1) + `is_clip` (2) + `file_size` (4).
         if (mask & 0b0111) != 0b0111 {
             continue;
         }
@@ -44,12 +46,173 @@ pub(super) fn locate_upload_slot_builders(
             candidates.push((fn_va, decoded));
         }
     }
-    if candidates.len() != 1 {
+    if candidates.len() == 1 {
+        let (primary_va, mut resolved) = candidates.into_iter().next().unwrap();
+        resolved.alt_rva = locate_upload_slot_alt(img, primary_va, &resolved);
+        return resolved;
+    }
+
+    // 2. `2.0.101686+`: `is_clip` is absent from the upload-slot request builder and `"id"` /
+    // `"filename"` (and on x86-64 `"file_size"`) are constructed inline with immediate stores.
+    let mut inline_cands: Vec<(u64, UploadSlotResolved)> = Vec::new();
+    for (&fn_va, &mask) in upload_hits {
+        if (mask & 0b0001) == 0 {
+            continue;
+        }
+        let Some(fr) = img.find_function(fn_va) else {
+            continue;
+        };
+        let sz = fr.end.saturating_sub(fr.start);
+        if !(0x180..=0x1200).contains(&sz) {
+            continue;
+        }
+        if let Some(decoded) = decode_upload_builder_inline(img, fn_va) {
+            inline_cands.push((fn_va, decoded));
+        }
+    }
+    if inline_cands.len() != 1 {
         return UploadSlotResolved::default();
     }
-    let (primary_va, mut resolved) = candidates.into_iter().next().unwrap();
+    let (primary_va, mut resolved) = inline_cands.into_iter().next().unwrap();
     resolved.alt_rva = locate_upload_slot_alt(img, primary_va, &resolved);
     resolved
+}
+
+/// Decodes `2.0.101686+` upload-slot builders where `"id"` (`0x6469 = 25705`) and `"filename"`
+/// (`0x6966 = 26982` or `u64::from_le_bytes(*b"filename")`) are constructed inline with
+/// `RawVec::try_allocate_in` instead of calling `String::from_str`.
+fn decode_upload_builder_inline(img: &BinaryImage<'_>, fn_va: u64) -> Option<UploadSlotResolved> {
+    const ID_IMM16: u64 = u16::from_le_bytes(*b"id") as u64;
+    const FI_IMM16: u64 = u16::from_le_bytes(*b"fi") as u64;
+    const FILENAME_IMM64: u64 = u64::from_le_bytes(*b"filename");
+
+    let steps = decode_func_at(img, fn_va);
+    let id_i = steps.iter().position(|s| {
+        matches!(
+            s.op,
+            StepOp::MovImm { value, .. } if value == ID_IMM16
+        ) || matches!(
+            s.op,
+            StepOp::Store { imm: Some(value), .. } if value == ID_IMM16
+        )
+    })?;
+    let fn_i = steps[id_i + 1..]
+        .iter()
+        .position(|s| {
+            matches!(
+                s.op,
+                StepOp::MovImm { value, .. } if value == FI_IMM16 || value == FILENAME_IMM64
+            ) || matches!(
+                s.op,
+                StepOp::Store { imm: Some(value), .. } if value == FI_IMM16 || value == FILENAME_IMM64
+            )
+        })
+        .map(|rel| id_i + 1 + rel)?;
+
+    let id_calls: Vec<(usize, u64)> = steps[id_i + 1..fn_i]
+        .iter()
+        .enumerate()
+        .filter_map(|(rel, s)| match s.op {
+            StepOp::Call { target } => {
+                let resolved = through_outlined(img, target);
+                (!is_outlined_leaf_ret(img, resolved)).then_some((id_i + 1 + rel, resolved))
+            }
+            _ => None,
+        })
+        .collect();
+    if id_calls.len() < 3 {
+        return None;
+    }
+    // After `"id"` immediate store: `[0]=Value::from_str`, `[1]=Map::insert[_full]`, `[2]=drop`.
+    let val_from_str = id_calls[0].1;
+    let (ins_idx, map_insert) = id_calls[1];
+    let (drop_idx, drop_opt_val) = id_calls[2];
+
+    let mut fn_calls_after = Vec::new();
+    let mut filename_off = None;
+    for s in &steps[fn_i + 1..] {
+        match s.op {
+            StepOp::Call { target } => {
+                let resolved = through_outlined(img, target);
+                if is_outlined_leaf_ret(img, resolved) {
+                    continue;
+                }
+                fn_calls_after.push(resolved);
+                if fn_calls_after.len() >= 3 {
+                    break;
+                }
+            }
+            StepOp::AddImm { rn, imm, .. }
+                if fn_calls_after.is_empty()
+                    && filename_off.is_none()
+                    && !is_stack_reg(img.arch, rn)
+                    && (0x10..=0x1000).contains(&imm) =>
+            {
+                filename_off = Some(imm as usize);
+            }
+            _ => {}
+        }
+    }
+    if fn_calls_after.len() < 3 || fn_calls_after[1] != map_insert || fn_calls_after[2] != drop_opt_val
+    {
+        return None;
+    }
+    let (insert_returns_full, drop_is_bare_value) =
+        detect_upload_return_layout(img, &steps, ins_idx, drop_idx, map_insert);
+
+    Some(UploadSlotResolved {
+        primary_rva: Some(img.va_to_rva(fn_va)),
+        alt_rva: None,
+        filename_off: Some(filename_off?),
+        string_from_rva: None,
+        value_from_str_rva: Some(img.va_to_rva(val_from_str)),
+        map_insert_rva: Some(img.va_to_rva(map_insert)),
+        drop_opt_val_rva: Some(img.va_to_rva(drop_opt_val)),
+        insert_returns_full,
+        drop_is_bare_value,
+    })
+}
+
+/// Detects whether `map_insert` returns `IndexMap::insert_full`'s `(usize, Option<Value>)` tuple
+/// (with `Option<Value>` at byte offset `+8`) and whether `drop_fn` is bare
+/// `drop_in_place::<Value>` (gated by an inline `Option::None` check in the caller).
+fn detect_upload_return_layout(
+    img: &BinaryImage<'_>,
+    caller_steps: &[Step],
+    ins_idx: usize,
+    drop_idx: usize,
+    map_insert_va: u64,
+) -> (bool, bool) {
+    let drop_is_bare_value = ins_idx < drop_idx
+        && caller_steps[ins_idx + 1..drop_idx]
+            .iter()
+            .any(|s| matches!(s.op, StepOp::CondBranch));
+    let insert_steps = decode_func_at(img, map_insert_va);
+    // `IndexMap::insert_full` hashes with `self.hash_builder` at `map + 0x38` and forwards `sret`
+    // directly (`(usize, Option<Value>)`), whereas `Map::insert` wraps `insert_full` without `+0x38`.
+    let insert_hashes_builder = insert_steps.iter().take(16).any(|s| {
+        matches!(
+            s.op,
+            StepOp::AddImm { rn, imm: 0x38, .. } if !is_stack_reg(img.arch, rn)
+        )
+    });
+    let sret_reg = crate::func_decode::sret_reg(img);
+    let sret = caller_steps[ins_idx.saturating_sub(10)..ins_idx]
+        .iter()
+        .rev()
+        .find_map(|s| match s.op {
+            StepOp::AddImm { rd, rn, imm } if rd == sret_reg => Some((rn, imm)),
+            _ => None,
+        });
+    let caller_skips_index = sret.is_some_and(|(sb, so)| {
+        ins_idx < drop_idx
+            && caller_steps[ins_idx + 1..drop_idx].iter().any(|s| match s.op {
+                StepOp::AddImm { rn, imm, .. } => rn == sb && imm == so + 8,
+                StepOp::Load { base, offset, .. } => base == sb && (offset == so + 8 || offset == so + 0x48),
+                _ => false,
+            })
+    });
+    (insert_hashes_builder || caller_skips_index, drop_is_bare_value)
 }
 
 fn decode_upload_builder(img: &BinaryImage<'_>, fn_va: u64) -> Option<UploadSlotResolved> {
@@ -75,12 +238,13 @@ fn decode_upload_builder(img: &BinaryImage<'_>, fn_va: u64) -> Option<UploadSlot
     }
     let (id_i, fn_i) = (id_idx?, filename_idx?);
 
-    let id_calls: Vec<u64> = steps[id_i..fn_i]
+    let id_calls: Vec<(usize, u64)> = steps[id_i..fn_i]
         .iter()
-        .filter_map(|s| match s.op {
+        .enumerate()
+        .filter_map(|(rel, s)| match s.op {
             StepOp::Call { target } => {
                 let resolved = through_outlined(img, target);
-                (!is_outlined_leaf_ret(img, resolved)).then_some(resolved)
+                (!is_outlined_leaf_ret(img, resolved)).then_some((id_i + rel, resolved))
             }
             _ => None,
         })
@@ -88,8 +252,9 @@ fn decode_upload_builder(img: &BinaryImage<'_>, fn_va: u64) -> Option<UploadSlot
     if id_calls.len() < 4 {
         return None;
     }
-    let (str_from, val_from_str, map_insert, drop_opt_val) =
-        (id_calls[0], id_calls[1], id_calls[2], id_calls[3]);
+    let (str_from, val_from_str) = (id_calls[0].1, id_calls[1].1);
+    let (ins_idx, map_insert) = id_calls[2];
+    let (drop_idx, drop_opt_val) = id_calls[3];
 
     // Cross-check the `"filename"` insertion uses the exact same `String::from_str`, `Map::insert`,
     // and `drop_in_place::<Option<Value>>`, and decode the non-stack `filename: String` field offset.
@@ -126,6 +291,9 @@ fn decode_upload_builder(img: &BinaryImage<'_>, fn_va: u64) -> Option<UploadSlot
         return None;
     }
 
+    let (insert_returns_full, drop_is_bare_value) =
+        detect_upload_return_layout(img, &steps, ins_idx, drop_idx, map_insert);
+
     Some(UploadSlotResolved {
         primary_rva: Some(img.va_to_rva(fn_va)),
         alt_rva: None,
@@ -134,6 +302,8 @@ fn decode_upload_builder(img: &BinaryImage<'_>, fn_va: u64) -> Option<UploadSlot
         value_from_str_rva: Some(img.va_to_rva(val_from_str)),
         map_insert_rva: Some(img.va_to_rva(map_insert)),
         drop_opt_val_rva: Some(img.va_to_rva(drop_opt_val)),
+        insert_returns_full,
+        drop_is_bare_value,
     })
 }
 
@@ -244,10 +414,14 @@ fn locate_upload_slot_alt(
     primary_va: u64,
     primary: &UploadSlotResolved,
 ) -> Option<u64> {
-    let str_from_va = img.base_va.checked_add(primary.string_from_rva?)?;
+    let str_from_va = primary
+        .string_from_rva
+        .and_then(|r| img.base_va.checked_add(r));
     let map_insert_va = img.base_va.checked_add(primary.map_insert_rva?)?;
     let drop_opt_va = img.base_va.checked_add(primary.drop_opt_val_rva?)?;
     let expected_off = primary.filename_off? as i64;
+    const FI_IMM16: u64 = u16::from_le_bytes(*b"fi") as u64;
+    const FILENAME_IMM64: u64 = u64::from_le_bytes(*b"filename");
 
     let mut caller_funcs: BTreeSet<u64> = BTreeSet::new();
     for (site_va, _) in find_callers(img, &HashSet::from([primary_va])) {
@@ -272,7 +446,7 @@ fn locate_upload_slot_alt(
                 continue;
             }
             let steps = decode_func_at(img, dst);
-            let mut has_str = false;
+            let mut has_str = str_from_va.is_none();
             let mut has_ins = false;
             let mut has_drop = false;
             let mut has_fn_off = false;
@@ -281,7 +455,9 @@ fn locate_upload_slot_alt(
                 match s.op {
                     StepOp::Call { target } => {
                         let resolved = through_outlined(img, target);
-                        has_str |= resolved == str_from_va;
+                        if let Some(sv) = str_from_va {
+                            has_str |= resolved == sv;
+                        }
                         has_ins |= resolved == map_insert_va;
                         has_drop |= resolved == drop_opt_va;
                     }
@@ -291,6 +467,11 @@ fn locate_upload_slot_alt(
                                 has_fn_key = true;
                             }
                         }
+                    }
+                    StepOp::MovImm { value, .. }
+                        if str_from_va.is_none() && (value == FI_IMM16 || value == FILENAME_IMM64) =>
+                    {
+                        has_fn_key = true;
                     }
                     StepOp::AddImm { rn, imm, .. }
                         if !is_stack_reg(img.arch, rn) && imm == expected_off =>

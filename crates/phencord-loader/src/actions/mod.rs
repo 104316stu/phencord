@@ -23,6 +23,8 @@ mod workspace;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
+mod tests_101686;
+#[cfg(test)]
 mod tests_ffi;
 #[cfg(test)]
 mod tests_ffi_heap;

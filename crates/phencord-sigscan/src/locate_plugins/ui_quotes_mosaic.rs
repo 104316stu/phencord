@@ -8,49 +8,69 @@ use crate::image::{Arch, BinaryImage};
 use super::CodePatch;
 
 /// Locates the `cmp idx, N; b.hi/ja default` jump-table range guard immediately following
-/// `"LOADING_DID_YOU_KNOW"` in `LoadingView::render` and builds a reversible patch making it
-/// branch unconditionally to the plain-text default loading tip.
+/// `"LOADING_DID_YOU_KNOW"` in `LoadingView::render` (or in the outlined quote-selector callee
+/// invoked immediately afterward in `2.0.101686`) and builds a reversible patch making it branch
+/// unconditionally to the plain-text default loading tip.
 pub(super) fn locate_loading_quote_branch_patch(
     img: &BinaryImage<'_>,
     loading_dyk_refs: &[(u64, u64, u64)],
 ) -> Option<CodePatch> {
     for &(ref_va, _start, end) in loading_dyk_refs {
-        let scan_len = end.saturating_sub(ref_va).min(0x300) as usize;
-        if scan_len < 16 {
-            continue;
+        let scan_end = end.min(ref_va.saturating_add(0x300));
+        if let Some(patch) = find_loading_quote_branch_in(img, ref_va, scan_end) {
+            return Some(patch);
         }
-        let Some(bytes) = img.text.slice_at(ref_va, scan_len) else {
-            continue;
-        };
-        match img.arch {
-            Arch::Arm64 => {
-                let (chunks, _) = bytes.as_chunks::<4>();
-                for i in 0..chunks.len().saturating_sub(1) {
-                    let w0 = u32::from_le_bytes(chunks[i]);
-                    let w1 = u32::from_le_bytes(chunks[i + 1]);
-                    // `cmp xN, #imm12` (`subs xzr, xN, #imm12`: 0xf100_001f mask 0xffc0_001f)
-                    if (w0 & 0xffc0_001f) == 0xf100_001f {
-                        let imm12 = (w0 >> 10) & 0xfff;
-                        // `b.hi target` (`0x5400_0008`, mask `0xff00_001f`)
-                        if (20..=200).contains(&imm12) && (w1 & 0xff00_001f) == 0x5400_0008 {
-                            let patched = (w1 & !0xf) | 0xe; // `b.al target`
-                            return Some(CodePatch {
-                                rva: img.va_to_rva(ref_va + ((i + 1) * 4) as u64),
-                                orig_bytes: w1.to_le_bytes().to_vec(),
-                                patch_bytes: patched.to_le_bytes().to_vec(),
-                            });
-                        }
-                    }
-                }
+        let mut seen = HashSet::new();
+        for (_, callee_va) in func_decode::func_calls(img, ref_va, scan_end) {
+            if !seen.insert(callee_va) {
+                continue;
             }
-            Arch::X64 => {
-                if let Some(patch) = find_loading_quote_branch_x64(img, ref_va, bytes) {
-                    return Some(patch);
-                }
+            let Some(fr) = img.find_function(callee_va) else {
+                continue;
+            };
+            let cend = fr.end.min(fr.start.saturating_add(0x100));
+            if let Some(patch) = find_loading_quote_branch_in(img, fr.start, cend) {
+                return Some(patch);
             }
         }
     }
     None
+}
+
+fn find_loading_quote_branch_in(
+    img: &BinaryImage<'_>,
+    scan_start: u64,
+    scan_end: u64,
+) -> Option<CodePatch> {
+    let scan_len = scan_end.saturating_sub(scan_start) as usize;
+    if scan_len < 16 {
+        return None;
+    }
+    let bytes = img.text.slice_at(scan_start, scan_len)?;
+    match img.arch {
+        Arch::Arm64 => {
+            let (chunks, _) = bytes.as_chunks::<4>();
+            for i in 0..chunks.len().saturating_sub(1) {
+                let w0 = u32::from_le_bytes(chunks[i]);
+                let w1 = u32::from_le_bytes(chunks[i + 1]);
+                // `cmp xN, #imm12` (`subs xzr, xN, #imm12`: 0xf100_001f mask 0xffc0_001f)
+                if (w0 & 0xffc0_001f) == 0xf100_001f {
+                    let imm12 = (w0 >> 10) & 0xfff;
+                    // `b.hi target` (`0x5400_0008`, mask `0xff00_001f`)
+                    if (20..=200).contains(&imm12) && (w1 & 0xff00_001f) == 0x5400_0008 {
+                        let patched = (w1 & !0xf) | 0xe; // `b.al target`
+                        return Some(CodePatch {
+                            rva: img.va_to_rva(scan_start + ((i + 1) * 4) as u64),
+                            orig_bytes: w1.to_le_bytes().to_vec(),
+                            patch_bytes: patched.to_le_bytes().to_vec(),
+                        });
+                    }
+                }
+            }
+            None
+        }
+        Arch::X64 => find_loading_quote_branch_x64(img, scan_start, bytes),
+    }
 }
 
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
@@ -115,7 +135,7 @@ pub(super) fn locate_mosaic_hooks(
                 continue;
             };
             let size = fr.end.saturating_sub(fr.start);
-            if !(0x280..=0x600).contains(&size) {
+            if !(0x280..=0xa00).contains(&size) {
                 continue;
             }
             if !has_mosaic_max_height_350(img, fr.start, fr.end) {
@@ -138,7 +158,9 @@ pub(super) fn locate_mosaic_hooks(
                     row_grow_rva = Some(img.va_to_rva(sfr.start));
                 }
             }
-            if single_row_rva.is_some() && row_grow_rva.is_some() {
+            if row_grow_rva.is_some()
+                && (single_row_rva.is_some() || has_mosaic_clamp_280(img, fr.start, fr.end))
+            {
                 return (Some(img.va_to_rva(fr.start)), single_row_rva, row_grow_rva);
             }
         }
@@ -168,9 +190,10 @@ fn has_mosaic_max_height_350(img: &BinaryImage<'_>, start: u64, end: u64) -> boo
 /// clamping height to `280.0f32` = `0x438c_0000`).
 fn is_mosaic_single_row_fn(img: &BinaryImage<'_>, start: u64, end: u64) -> bool {
     let size = end.saturating_sub(start);
-    if !(0x70..=0x160).contains(&size) {
-        return false;
-    }
+    (0x70..=0x160).contains(&size) && has_mosaic_clamp_280(img, start, end)
+}
+
+fn has_mosaic_clamp_280(img: &BinaryImage<'_>, start: u64, end: u64) -> bool {
     match img.arch {
         Arch::Arm64 => {
             let steps = func_decode::decode_func(img, start, end);
@@ -194,7 +217,7 @@ fn is_mosaic_single_row_x64(img: &BinaryImage<'_>, start: u64, end: u64) -> bool
 
     let Some(bytes) = img
         .text
-        .slice_at(start, end.saturating_sub(start).min(0x160) as usize)
+        .slice_at(start, end.saturating_sub(start).min(0xa00) as usize)
     else {
         return false;
     };
@@ -238,5 +261,8 @@ fn is_mosaic_row_grow_fn(img: &BinaryImage<'_>, start: u64, end: u64) -> bool {
         .iter()
         .filter(|s| matches!(s.op, StepOp::Call { .. }))
         .count();
-    has_elem_32 && (2..=4).contains(&call_count)
+    let has_tail = steps
+        .iter()
+        .any(|s| matches!(s.op, StepOp::Jump { target } if target < start || target >= end));
+    has_elem_32 && ((2..=4).contains(&call_count) || ((1..=2).contains(&call_count) && has_tail))
 }

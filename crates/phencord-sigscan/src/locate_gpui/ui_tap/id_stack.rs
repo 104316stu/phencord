@@ -28,12 +28,72 @@ pub(super) fn locate_window_id_stack_off(
                 break;
             }
             let callee_steps = func_decode::decode_func_at(img, callee);
-            if let Some(off) = find_window_id_stack_in_steps(img.arch, &callee_steps) {
+            if let Some(off) = find_window_id_stack_in_steps(img.arch, &callee_steps)
+                .or_else(|| find_window_id_stack_wrapper(img, &callee_steps))
+            {
                 found.insert(off);
             }
         }
     }
     (found.len() == 1).then(|| found.into_iter().next()).flatten()
+}
+
+/// `2.0.101686`: `Window::with_element_id` forms `window + off` (`AddImm` on x64, `MovImm` + `add`
+/// on arm64) and passes it directly into `SmallVec<[ElementId; 32]>::push`, which loads `[ptr + 8]`
+/// and `[ptr + 0x500]`.
+fn find_window_id_stack_wrapper(img: &BinaryImage<'_>, steps: &[Step]) -> Option<usize> {
+    if steps.len() > 24 {
+        return None;
+    }
+    for (idx, s) in steps.iter().enumerate() {
+        let StepOp::Call { target } = s.op else {
+            continue;
+        };
+        let Some(inner) = crate::locate_settings::resolve_real_call(img, target) else {
+            continue;
+        };
+        let inner_steps = func_decode::decode_func_at(img, inner);
+        let mut by_base: HashMap<u8, HashSet<i64>> = HashMap::new();
+        for is in &inner_steps {
+            if let StepOp::Load {
+                base,
+                offset,
+                size: 8,
+                ..
+            } = is.op
+            {
+                if !func_decode::is_stack_reg(img.arch, base) {
+                    by_base.entry(base).or_default().insert(offset);
+                }
+            }
+        }
+        let is_id_stack_push = by_base
+            .values()
+            .any(|offs| offs.contains(&8) && offs.contains(&ID_STACK_CAP_STRIDE));
+        if !is_id_stack_push {
+            continue;
+        }
+        if let Some(off) = steps[..idx].iter().rev().take(4).find_map(|prev| match prev.op {
+            StepOp::AddImm { rn, imm, .. }
+                if !func_decode::is_stack_reg(img.arch, rn)
+                    && (0x1000..=0x8000).contains(&imm)
+                    && imm % 8 == 0 =>
+            {
+                Some(imm as usize)
+            }
+            StepOp::MovImm { value, .. }
+                if img.arch == Arch::Arm64
+                    && (0x1000..=0x8000).contains(&value)
+                    && value % 8 == 0 =>
+            {
+                Some(value as usize)
+            }
+            _ => None,
+        }) {
+            return Some(off);
+        }
+    }
+    None
 }
 
 pub(super) fn find_window_id_stack_in_steps(arch: Arch, steps: &[Step]) -> Option<usize> {

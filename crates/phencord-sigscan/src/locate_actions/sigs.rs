@@ -37,9 +37,14 @@ pub struct ActionSigs {
     pub deep_link_rva: Option<u64>,
     /// `App::try_global::<PlatformState>(app) -> *const PlatformState` (non-panicking, TypeId-verified).
     pub platform_state_rva: Option<u64>,
-    /// Resolves `WeakEntity<Workspace>` from a `PlatformState` account entry.
+    /// Resolves `WeakEntity<Workspace>` from a `PlatformState` account entry (`101081`) or
+    /// `(win_ver, win_idx, app)` (`101686`, indicated by `window_workspace_takes_window_id`).
     pub window_workspace_rva: Option<u64>,
-    /// Byte offset of `WindowId` inside a `PlatformState` entry (`0xe8`).
+    /// `true` on `2.0.101686+` where `window_workspace` takes `(sret, win_ver: u32, win_idx: u32, app)`
+    /// and writes a tagged `Option` (`tag` at `+0`) instead of `(sret, entry_ptr, app)`.
+    #[serde(default)]
+    pub window_workspace_takes_window_id: bool,
+    /// Byte offset of `WindowId` inside a `PlatformState` entry (`0xe8` in `101081`, `0xf8` in `101686`).
     pub entry_window_off: Option<usize>,
     /// Higher-level mention helper (`&mut Workspace, 1, channel_id, text_ptr, text_len, window, &mut Context`).
     pub composer_mention_rva: Option<u64>,

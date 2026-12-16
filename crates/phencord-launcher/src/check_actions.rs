@@ -13,7 +13,11 @@ pub(crate) fn format_actions_report(actions: &Result<ActionSigs, String>) -> Str
             let core_ok = a.core_resolved_count();
             let total_ok = a.resolved_count();
             let total = ActionSigs::TOTAL_FIELDS;
-            let status = if core_ok == ActionSigs::CORE_FIELDS && total_ok == total {
+            let inlined_opts_ok = a.rest.options_default_rva.is_none()
+                && a.rest.request_rva.is_some()
+                && a.rest.options_drop_rva.is_some();
+            let effective_ok = total_ok + usize::from(inlined_opts_ok);
+            let status = if core_ok == ActionSigs::CORE_FIELDS && effective_ok == total {
                 "[OK]  "
             } else {
                 "[FAIL]"
@@ -27,6 +31,9 @@ pub(crate) fn format_actions_report(actions: &Result<ActionSigs, String>) -> Str
                 match val {
                     Some(v) => {
                         let _ = writeln!(out, "       [OK]   {name:<34} = {v:#x}");
+                    }
+                    None if name == "rest.options_default_rva" && inlined_opts_ok => {
+                        let _ = writeln!(out, "       [SKIP] {name:<34} = inlined (inline init)");
                     }
                     None => {
                         let _ = writeln!(out, "       [FAIL] {name:<34} = NONE");
@@ -56,11 +63,14 @@ pub(crate) fn format_menus_report(menus: &Result<MenuSigs, String>) -> String {
             };
             let _ = writeln!(
                 out,
-                "{status} menus        -> ({total_ok}/{total} total, p1={}, p2={}, search={}, motion={})",
+                "{status} menus        -> ({total_ok}/{total} total, p1={}, p2={}, search={}, motion={}, item={:?}, target_msg={:?}, hosted={:?})",
                 m.has_pipeline1(),
                 m.has_pipeline2(),
                 m.has_search_serializer(),
                 m.has_motion_fade(),
+                m.menu_item_stride.map(|v| format!("{v:#x}")),
+                m.msg_target_msg_off.map(|v| format!("{v:#x}")),
+                m.hosted_item_stride.map(|v| format!("{v:#x}")),
             );
             for (name, val) in m.all_fields() {
                 match val {
@@ -89,7 +99,7 @@ pub(crate) fn format_message_gates_report(mg: &MessageGateSigs) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "       msg_gates    -> jump_alert={:?}, jump_gate={:?}, jump_defer={:?}, forum_post={:?}, upload_slot=({:?}, alt={:?}, fn_off={:?}, str={:?}, val={:?}, ins={:?}, drop={:?})",
+        "       msg_gates    -> jump_alert={:?}, jump_gate={:?}, jump_defer={:?}, forum_post={:?}, upload_slot=({:?}, alt={:?}, fn_off={:?}, str={:?}, val={:?}, ins={:?}, drop={:?}, full={}, bare_drop={})",
         mg.jump_alert_rva.map(|r| format!("{r:#x}")),
         mg.jump_gate_rva.map(|r| format!("{r:#x}")),
         mg.jump_confirm_defer_rva.map(|r| format!("{r:#x}")),
@@ -101,6 +111,8 @@ pub(crate) fn format_message_gates_report(mg: &MessageGateSigs) -> String {
         mg.upload_value_from_str_rva.map(|r| format!("{r:#x}")),
         mg.upload_map_insert_rva.map(|r| format!("{r:#x}")),
         mg.upload_drop_opt_val_rva.map(|r| format!("{r:#x}")),
+        mg.upload_insert_returns_full,
+        mg.upload_drop_is_bare_value,
     );
     out
 }
@@ -111,15 +123,20 @@ pub(crate) fn format_composer_hooks_report(c: &ComposerHookSigs) -> String {
         p.map(|s| format!("{:#x}@{:#x}", s.rva, s.state_offset))
     };
     format!(
-        "       composer     -> ({}/{}) gif_send={:?}, sticker_send={:?}, masked_paste={:?}, burst_count={:?}, emoji_picker={:?}, toggle_burst={:?}, quick_react={:?}, hover_shift={:?}\n",
+        "       composer     -> ({}/{}) gif_send={:?} (url_off={:?}), sticker_send={:?}, masked_paste={:?}, burst_count={:?}, emoji_picker={:?}, toggle_burst={:?} (picker={:?}, intent={:?}, burst={:?}, takes_picker={}), quick_react={:?}, hover_shift={:?}\n",
         c.resolved_count(),
         ComposerHookSigs::TOTAL_HOOKS,
         fmt_poll(c.gif_picker_send),
+        c.gif_url_off.map(|o| format!("{o:#x}")),
         fmt_poll(c.sticker_picker_send),
         fmt_rva(c.masked_url_paste_rva),
         fmt_rva(c.burst_playing_count_rva),
         fmt_rva(c.open_emoji_picker_rva),
         fmt_rva(c.toggle_burst_rva),
+        c.chat_pane_picker_off.map(|o| format!("{o:#x}")),
+        c.chat_pane_intention_off.map(|o| format!("{o:#x}")),
+        c.chat_pane_burst_off.map(|o| format!("{o:#x}")),
+        c.toggle_burst_takes_picker,
         fmt_rva(c.quick_reactions_take_rva),
         fmt_rva(c.hover_bar_shift_rva),
     )
@@ -185,7 +202,7 @@ mod tests {
         };
         let text = format_menus_report(&Ok(sigs));
         assert!(text.starts_with(
-            "[FAIL] menus        -> (6/20 total, p1=true, p2=true, search=true, motion=false)\n"
+            "[FAIL] menus        -> (6/20 total, p1=true, p2=true, search=true, motion=false, item=None, target_msg=None, hosted=None)\n"
         ));
         assert!(text.contains("[OK]   convert_app_menu_rva               = 0x70c138f\n"));
         assert!(text.contains("[FAIL] motion_exit_rva                    = NONE\n"));

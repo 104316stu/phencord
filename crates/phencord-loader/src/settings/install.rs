@@ -13,12 +13,15 @@ use super::detours::{
     page_name_detour, push_detour, section_detour, select_detour, selected_detour, sidebar_detour,
     title_helper_detour,
 };
+use super::splice::{sidebar_entries_detour, EntryGrowOneFn, OverlayGrowOneFn};
+use super::visibility::install_visibility;
 use super::{
     AppNotifyFn, DeferredIntoAnyFn, Group, HeadingFn, MarkModalLayerFn, Mode, RowFn, Rows,
     SetterFn, TranslateFn, VecPushAnyFn, WindowRefresh, WindowSetDirtyFn, WithLayerPriorityFn,
-    APP_NOTIFY, MAX_CLOSURE, MAX_ENTRY, MODE, ORIG_HEADING, ORIG_OVERLAY, ORIG_PAGE_CHANGED,
-    ORIG_PAGE_NAME, ORIG_PUSH, ORIG_SECTION, ORIG_SELECT, ORIG_SELECTED, ORIG_SIDEBAR,
-    ORIG_TITLE_HELPER, OVERLAY_DEFERRED_INTO_ANY, OVERLAY_MARK_MODAL, OVERLAY_VEC_PUSH,
+    APP_NOTIFY, ENTRY_GROW_ONE, ENTRY_SIZE, MAX_CLOSURE, MAX_ENTRY, MODE, ORIG_HEADING,
+    ORIG_OVERLAY, ORIG_PAGE_CHANGED, ORIG_PAGE_NAME, ORIG_PUSH, ORIG_SECTION, ORIG_SELECT,
+    ORIG_SELECTED, ORIG_SIDEBAR, ORIG_SIDEBAR_ENTRIES, ORIG_TITLE_HELPER,
+    OVERLAY_DEFERRED_INTO_ANY, OVERLAY_GROW_ONE, OVERLAY_MARK_MODAL, OVERLAY_VEC_PUSH,
     OVERLAY_WITH_LAYER_PRIORITY, PAGE_OFFSET, ROWS, SETTER, TITLE_TRANSLATE, WINDOW_REFRESH,
 };
 
@@ -29,66 +32,10 @@ pub unsafe fn install(
     s: &SettingsSigs,
     g: Option<&GpuiSigs>,
 ) -> Result<String, String> {
-    // 1. Lower `is_page_visible` range guard (`pages 9..=24` -> `9..=23`) so page 24 is always visible.
-    let mut guards_patched = 0usize;
-    for guard in &s.visibility_guards {
-        let addr = base_live.wrapping_add(guard.cmp_rva as usize);
-        #[cfg(target_arch = "aarch64")]
-        {
-            // SAFETY: `addr` is a verified instruction address inside the live process image.
-            let word = unsafe { (addr as *const u32).read_unaligned() };
-            // Verify exact `cmp wN, #0xf` encoding (`0x7100_3c1f | (rn << 5)`) before patching.
-            if (word & 0xffff_fc1f) != 0x7100_3c1f {
-                log::warn!(
-                    "settings: skipped visibility guard @ {:#x}: unexpected arm64 word {word:#010x}",
-                    guard.cmp_rva
-                );
-                continue;
-            }
-            // Replace `#0xf` (imm12=15) with `#0xe` (imm12=14).
-            let lowered = (word & !(0xfff << 10)) | (0xe << 10);
-            // SAFETY: `addr` was verified to hold `cmp wN, #0xf`; patching 4-byte immediate in place.
-            if unsafe { phencord_hook::patch_bytes(addr, &lowered.to_le_bytes()) }.is_ok() {
-                guards_patched += 1;
-            }
-        }
-        #[cfg(target_arch = "x86_64")]
-        {
-            if !(3..=4).contains(&guard.len) {
-                log::warn!(
-                    "settings: skipped visibility guard @ {:#x}: unexpected x64 len {}",
-                    guard.cmp_rva,
-                    guard.len
-                );
-                continue;
-            }
-            let op_addr = addr + (guard.len as usize) - 3;
-            // SAFETY: `op_addr..op_addr+3` lies within the verified `cmp` instruction in live text.
-            let (b0, b1, imm) = unsafe {
-                (
-                    *(op_addr as *const u8),
-                    *((op_addr + 1) as *const u8),
-                    *((op_addr + 2) as *const u8),
-                )
-            };
-            if b0 != 0x83 || (b1 & 0xf8) != 0xf8 || imm != 0x0f {
-                log::warn!(
-                    "settings: skipped visibility guard @ {:#x}: unexpected x64 bytes {b0:02x} {b1:02x} {imm:02x}",
-                    guard.cmp_rva
-                );
-                continue;
-            }
-            let imm_addr = op_addr + 2;
-            // SAFETY: `imm_addr` is the verified `0x0f` immediate byte of the `cmp r, 0xf` instruction.
-            if unsafe { phencord_hook::patch_bytes(imm_addr, &[0x0e]) }.is_ok() {
-                guards_patched += 1;
-            }
-        }
-    }
-    log::info!(
-        "settings: patched {guards_patched}/{} page visibility guard(s)",
-        s.visibility_guards.len()
-    );
+    // 1. Keep `SettingsPage::Phoenix` visible (range guard patch on `2.0.101081`, shared
+    //    `is_page_visible` detour on `2.0.101686+`).
+    // SAFETY: `base_live` and `s` were verified against the live Discord Phoenix process image.
+    unsafe { install_visibility(base_live, s) };
 
     if let Some(notify_rva) = s.app_notify_rva {
         let notify_addr = base_live.wrapping_add(notify_rva as usize);
@@ -124,60 +71,74 @@ pub unsafe fn install(
     // 2b. Hook full-window nav-overlay layer stack so Phencord modals float dead-center above the
     // entire dimmed Discord window (wrapped in `gpui::Deferred` at priority > User Settings).
     if gpui::supports_floating_modal() {
-        if let (Some(overlay_rva), Some(push_rva), Some(defer_rva)) = (
-            s.overlay_render_rva,
-            s.overlay_vec_push_rva,
-            s.overlay_deferred_into_any_rva,
-        ) {
-            if let Ok(defer_callable) =
-                phencord_hook::sret_caller(base_live.wrapping_add(defer_rva as usize))
-            {
-                let push_addr = base_live.wrapping_add(push_rva as usize);
-                // SAFETY: `push_addr` and `defer_callable` are validated host function addresses.
-                let _ = OVERLAY_VEC_PUSH
-                    .set(unsafe { std::mem::transmute::<usize, VecPushAnyFn>(push_addr) });
-                let _ = OVERLAY_DEFERRED_INTO_ANY.set(unsafe {
-                    std::mem::transmute::<usize, DeferredIntoAnyFn>(defer_callable)
-                });
-                if let Some(prio_rva) = s.overlay_with_layer_priority_rva {
-                    if let Ok(callable) =
-                        phencord_hook::sret_caller(base_live.wrapping_add(prio_rva as usize))
-                    {
-                        // SAFETY: `callable` is a validated sret caller thunk for `WithLayerPriority`.
-                        let _ = OVERLAY_WITH_LAYER_PRIORITY.set(unsafe {
-                            std::mem::transmute::<usize, WithLayerPriorityFn>(callable)
+        let has_overlay_append =
+            s.overlay_vec_push_rva.is_some() || s.overlay_grow_one_rva.is_some();
+        if let (Some(overlay_rva), Some(defer_rva)) =
+            (s.overlay_render_rva, s.overlay_deferred_into_any_rva)
+        {
+            if has_overlay_append {
+                if let Ok(defer_callable) =
+                    phencord_hook::sret_caller(base_live.wrapping_add(defer_rva as usize))
+                {
+                    if let Some(push_rva) = s.overlay_vec_push_rva {
+                        let push_addr = base_live.wrapping_add(push_rva as usize);
+                        // SAFETY: `push_addr` is a validated `Vec<AnyElement>::push` entry.
+                        let _ = OVERLAY_VEC_PUSH
+                            .set(unsafe { std::mem::transmute::<usize, VecPushAnyFn>(push_addr) });
+                    }
+                    if let Some(grow_rva) = s.overlay_grow_one_rva {
+                        let grow_addr = base_live.wrapping_add(grow_rva as usize);
+                        // SAFETY: `grow_addr` is a validated `RawVec::grow_one` entry.
+                        let _ = OVERLAY_GROW_ONE.set(unsafe {
+                            std::mem::transmute::<usize, OverlayGrowOneFn>(grow_addr)
                         });
                     }
-                }
-                if let Some(mark_rva) = s.overlay_mark_modal_rva {
-                    if let Ok(callable) =
-                        phencord_hook::sret_caller(base_live.wrapping_add(mark_rva as usize))
-                    {
-                        // SAFETY: `callable` is a validated sret caller thunk for `MaybeMarkModalLayer`.
-                        let _ = OVERLAY_MARK_MODAL.set(unsafe {
-                            std::mem::transmute::<usize, MarkModalLayerFn>(callable)
-                        });
+                    // SAFETY: `defer_callable` is a validated sret caller thunk for `Deferred::into_any`.
+                    let _ = OVERLAY_DEFERRED_INTO_ANY.set(unsafe {
+                        std::mem::transmute::<usize, DeferredIntoAnyFn>(defer_callable)
+                    });
+                    if let Some(prio_rva) = s.overlay_with_layer_priority_rva {
+                        if let Ok(callable) =
+                            phencord_hook::sret_caller(base_live.wrapping_add(prio_rva as usize))
+                        {
+                            // SAFETY: `callable` is a validated sret caller thunk for `WithLayerPriority`.
+                            let _ = OVERLAY_WITH_LAYER_PRIORITY.set(unsafe {
+                                std::mem::transmute::<usize, WithLayerPriorityFn>(callable)
+                            });
+                        }
                     }
-                }
-                let overlay_addr = base_live.wrapping_add(overlay_rva as usize);
-                // SAFETY: `overlay_addr` is a validated `overlay_render` entry; `attach_sret_into`
-                // publishes the trampoline into `ORIG_OVERLAY` strictly before patching.
-                match unsafe {
-                    InlineHook::attach_sret_into(
-                        overlay_addr,
-                        overlay_detour as *const () as usize,
-                        &ORIG_OVERLAY,
-                    )
-                } {
-                    Ok(h) => {
-                        let _ = h.leak();
-                        log::info!(
-                            "settings: hooked full-window nav-overlay @ {overlay_rva:#x} (vec_push={push_rva:#x}, defer={defer_rva:#x}, layer_prio={:?}, mark_modal={:?}, floating modals active)",
-                            s.overlay_with_layer_priority_rva.map(|r| format!("{r:#x}")),
-                            s.overlay_mark_modal_rva.map(|r| format!("{r:#x}")),
-                        );
+                    if let Some(mark_rva) = s.overlay_mark_modal_rva {
+                        if let Ok(callable) =
+                            phencord_hook::sret_caller(base_live.wrapping_add(mark_rva as usize))
+                        {
+                            // SAFETY: `callable` is a validated sret caller thunk for `MaybeMarkModalLayer`.
+                            let _ = OVERLAY_MARK_MODAL.set(unsafe {
+                                std::mem::transmute::<usize, MarkModalLayerFn>(callable)
+                            });
+                        }
                     }
-                    Err(e) => log::warn!("settings: overlay render hook skipped: {e}"),
+                    let overlay_addr = base_live.wrapping_add(overlay_rva as usize);
+                    // SAFETY: `overlay_addr` is a validated `overlay_render` entry; `attach_sret_into`
+                    // publishes the trampoline into `ORIG_OVERLAY` strictly before patching.
+                    match unsafe {
+                        InlineHook::attach_sret_into(
+                            overlay_addr,
+                            overlay_detour as *const () as usize,
+                            &ORIG_OVERLAY,
+                        )
+                    } {
+                        Ok(h) => {
+                            let _ = h.leak();
+                            log::info!(
+                                "settings: hooked full-window nav-overlay @ {overlay_rva:#x} (vec_push={:?}, grow={:?}, defer={defer_rva:#x}, layer_prio={:?}, mark_modal={:?}, floating modals active)",
+                                s.overlay_vec_push_rva.map(|r| format!("{r:#x}")),
+                                s.overlay_grow_one_rva.map(|r| format!("{r:#x}")),
+                                s.overlay_with_layer_priority_rva.map(|r| format!("{r:#x}")),
+                                s.overlay_mark_modal_rva.map(|r| format!("{r:#x}")),
+                            );
+                        }
+                        Err(e) => log::warn!("settings: overlay render hook skipped: {e}"),
+                    }
                 }
             }
         }
@@ -237,7 +198,6 @@ pub unsafe fn install(
 unsafe fn install_sidebar_entry(base_live: usize, s: &SettingsSigs) -> bool {
     let (
         Some(sidebar_rva),
-        Some(push_rva),
         Some(entry_size),
         Some(row_rva),
         Some(click_vt_rva),
@@ -246,7 +206,6 @@ unsafe fn install_sidebar_entry(base_live: usize, s: &SettingsSigs) -> bool {
         Some(setter_rva),
     ) = (
         s.sidebar_rva,
-        s.push_rva,
         s.entry_size,
         s.row_rva,
         s.click_vtable_rva,
@@ -259,10 +218,17 @@ unsafe fn install_sidebar_entry(base_live: usize, s: &SettingsSigs) -> bool {
         return false;
     };
 
+    let splice_pair = s.sidebar_entries_rva.zip(s.entry_grow_one_rva);
+    if s.push_rva.is_none() && splice_pair.is_none() {
+        log::warn!("settings: missing both Vec<Entry>::push and sidebar_entries splice signatures");
+        return false;
+    }
+
     if entry_size > MAX_ENTRY {
         log::warn!("settings: sidebar entry_size {entry_size:#x} > MAX_ENTRY");
         return false;
     }
+    ENTRY_SIZE.store(entry_size, Ordering::Release);
 
     let click_vt_addr = base_live.wrapping_add(click_vt_rva as usize);
     // SAFETY: `click_vt_addr` is a Rust trait-object vtable (`size` at +8, `align` at +16).
@@ -368,16 +334,39 @@ unsafe fn install_sidebar_entry(base_live: usize, s: &SettingsSigs) -> bool {
     };
     let _ = sidebar_hook.leak();
 
-    // Hook `Vec<Entry>::push` (inserts Phencord Settings category + 6 rows).
-    let push_addr = base_live.wrapping_add(push_rva as usize);
-    // SAFETY: `push_addr` is a validated `Vec<Entry>::push` entry; trampoline published atomically.
-    let Ok(push_hook) = (unsafe {
-        InlineHook::attach_into(push_addr, push_detour as *const () as usize, &ORIG_PUSH)
-    }) else {
-        log::warn!("settings: sidebar push hook failed");
-        return false;
-    };
-    let _ = push_hook.leak();
+    // Hook either `Vec<Entry>::push` (`2.0.101081`) or `sidebar_entries` + `RawVec::grow_one` (`2.0.101686+`).
+    if let Some(push_rva) = s.push_rva {
+        let push_addr = base_live.wrapping_add(push_rva as usize);
+        // SAFETY: `push_addr` is a validated `Vec<Entry>::push` entry; trampoline published atomically.
+        let Ok(push_hook) = (unsafe {
+            InlineHook::attach_into(push_addr, push_detour as *const () as usize, &ORIG_PUSH)
+        }) else {
+            log::warn!("settings: sidebar push hook failed");
+            return false;
+        };
+        let _ = push_hook.leak();
+    } else if let Some((entries_rva, grow_rva)) = splice_pair {
+        let grow_addr = base_live.wrapping_add(grow_rva as usize);
+        // SAFETY: `grow_addr` is a validated `RawVec<Entry>::grow_one` entry.
+        let _ = ENTRY_GROW_ONE
+            .set(unsafe { std::mem::transmute::<usize, EntryGrowOneFn>(grow_addr) });
+        let entries_addr = base_live.wrapping_add(entries_rva as usize);
+        // SAFETY: `entries_addr` is a validated `sidebar_entries` sret entry; trampoline published atomically.
+        let Ok(entries_hook) = (unsafe {
+            InlineHook::attach_sret_into(
+                entries_addr,
+                sidebar_entries_detour as *const () as usize,
+                &ORIG_SIDEBAR_ENTRIES,
+            )
+        }) else {
+            log::warn!("settings: sidebar_entries hook failed");
+            return false;
+        };
+        let _ = entries_hook.leak();
+        log::info!(
+            "settings: hooked sidebar_entries @ {entries_rva:#x} (grow={grow_rva:#x}, entry_sz={entry_size:#x})"
+        );
+    }
 
     true
 }

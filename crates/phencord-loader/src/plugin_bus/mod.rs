@@ -43,6 +43,7 @@ use crate::plugins::api::HookCaps;
 
 #[allow(unused_imports)]
 pub use audio_voice::{apply_volume_booster, process_sound_play};
+pub(crate) use audio_voice::experiments_page_flags;
 pub use install::ensure_caps;
 #[cfg(test)]
 pub use tests_gateway::observe_ready_for_tests;
@@ -113,7 +114,6 @@ pub(super) static STREAMER_GET_FN: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_CALL_IDLE_POLL: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_GATEWAY_DISPATCH: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_VOICE_JOIN_GUARD: AtomicUsize = AtomicUsize::new(0);
-pub(super) static ORIG_EXPERIMENTS_PAGE_VIS: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_PRESENCE_UPDATE: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_EXPAND_ROLES: AtomicUsize = AtomicUsize::new(0);
 pub(super) static TYPING_DOTS_ANIM_PATCHED: AtomicBool = AtomicBool::new(false);
@@ -123,6 +123,43 @@ pub(super) static LOADING_QUOTE_BRANCH_PATCHED: AtomicBool = AtomicBool::new(fal
 pub(super) static ORIG_MOSAIC_LAYOUT: AtomicUsize = AtomicUsize::new(0);
 pub(super) static MOSAIC_SINGLE_ROW_FN: AtomicUsize = AtomicUsize::new(0);
 pub(super) static MOSAIC_ROW_GROW_FN: AtomicUsize = AtomicUsize::new(0);
+pub(super) static DISCORD_ALLOC_FN: AtomicUsize = AtomicUsize::new(0);
+pub(super) static DISCORD_DEALLOC_FN: AtomicUsize = AtomicUsize::new(0);
+
+/// Publishes Discord's `__rust_alloc` and `__rust_dealloc` for `plugin_bus` fallbacks when small
+/// builder helpers (`String::from`, `build_single_item_row`) are inlined (`2.0.101686+`).
+///
+/// # Safety
+/// Both addresses must be Discord's verified `__rust_alloc(size, align) -> *mut u8` and
+/// `__rust_dealloc(ptr, size, align)` in the live process image.
+pub unsafe fn set_discord_allocator(alloc: usize, dealloc: usize) {
+    DISCORD_ALLOC_FN.store(alloc, Ordering::Release);
+    DISCORD_DEALLOC_FN.store(dealloc, Ordering::Release);
+}
+
+pub(super) fn discord_alloc(size: usize, align: usize) -> Option<*mut u8> {
+    let f = DISCORD_ALLOC_FN.load(Ordering::Acquire);
+    if f == 0 || size == 0 {
+        return None;
+    }
+    // SAFETY: `f` is Discord's verified `__rust_alloc`.
+    let p = unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(usize, usize) -> *mut u8>(f)(size, align) };
+    (!p.is_null()).then_some(p)
+}
+
+pub(super) unsafe fn discord_dealloc(ptr: *mut u8, size: usize, align: usize) {
+    let f = DISCORD_DEALLOC_FN.load(Ordering::Acquire);
+    if f != 0 && !ptr.is_null() {
+        // SAFETY: `f` is Discord's verified `__rust_dealloc`; caller guarantees matching layout.
+        unsafe {
+            std::mem::transmute::<usize, unsafe extern "C" fn(*mut u8, usize, usize)>(f)(ptr, size, align);
+        }
+    }
+}
+
+pub(crate) fn is_experiments_active() -> bool {
+    ACTIVE_EXPERIMENTS.load(Ordering::Relaxed)
+}
 
 /// Records the live process base and located RVAs without attaching any hooks yet.
 ///

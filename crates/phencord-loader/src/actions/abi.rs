@@ -326,12 +326,32 @@ pub(super) unsafe fn call_sret_0(f: usize, out: *mut u8) {
     }
 }
 
+/// Calls an indirect-return (`sret`) function taking `(out, a0, a1, a2)`.
+/// # Safety: `f` must be a valid `(out, a0, a1, a2)` target and `out` sized for the return type.
+pub(super) unsafe fn call_sret_3(f: usize, out: *mut u8, a0: usize, a1: usize, a2: usize) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: On x86_64, `sret` is arg 0 and `a0..=a2` occupy integer slots 1..=3.
+    unsafe {
+        let func: unsafe extern "C" fn(*mut u8, usize, usize, usize) = std::mem::transmute(f);
+        func(out, a0, a1, a2);
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: On AAPCS64, `sret` is in `x8` and `a0..=a2` in `x0..=x2`.
+    unsafe {
+        std::arch::asm!(
+            "blr {f}",
+            f = in(reg) f,
+            inout("x8") out => _,
+            inout("x0") a0 => _,
+            inout("x1") a1 => _,
+            inout("x2") a2 => _,
+            clobber_abi("C"),
+        );
+    }
+}
+
 /// Calls an indirect-return (`sret`) function taking `(out, a0, a1, a2, a3)`.
-///
-/// # Safety
-/// - `f` must be a valid executable function pointer matching `(out, a0, a1, a2, a3)`.
-/// - `out` must point to a writable, aligned buffer (e.g. [`OutBuf`]) large enough for the return type.
-/// - `a0..=a3` must satisfy all preconditions of `f`.
+/// # Safety: `f` must match `(out, a0..=a3)` and `out` must fit the return type.
 pub(super) unsafe fn call_sret_4(
     f: usize,
     out: *mut u8,
@@ -364,11 +384,7 @@ pub(super) unsafe fn call_sret_4(
 }
 
 /// Calls an indirect-return (`sret`) function taking `(out, a0, a1, a2, a3, a4)`.
-///
-/// # Safety
-/// - `f` must be a valid executable function pointer matching `(out, a0, a1, a2, a3, a4)`.
-/// - `out` must point to a writable, aligned buffer (e.g. [`OutBuf`]) large enough for the return type.
-/// - `a0..=a4` must satisfy all preconditions of `f`.
+/// # Safety: `f` must match `(out, a0..=a4)` and `out` must fit the return type.
 pub(super) unsafe fn call_sret_5(
     f: usize,
     out: *mut u8,

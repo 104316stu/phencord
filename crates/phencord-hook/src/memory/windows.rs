@@ -171,6 +171,82 @@ pub unsafe fn write_pointer(slot: usize, value: usize) -> Result<()> {
     Ok(())
 }
 
+fn alloc_rw_near(target: usize, alloc_len: usize) -> Result<*mut u8> {
+    const GRANULARITY: usize = 0x1_0000;
+    const STEP: usize = 0x0100_0000;
+    const STEPS: usize = 112; // ~1.75 GiB in each direction.
+    let base = target & !(GRANULARITY - 1);
+    for k in 1..=STEPS {
+        let delta = k * STEP;
+        for hint in [base.saturating_add(delta), base.saturating_sub(delta)] {
+            if hint < GRANULARITY {
+                continue;
+            }
+            // SAFETY: `VirtualAlloc(hint, ...)` fails cleanly with NULL if the region is occupied.
+            let ptr = unsafe {
+                VirtualAlloc(
+                    hint as *mut std::ffi::c_void,
+                    alloc_len,
+                    MEM_COMMIT | MEM_RESERVE,
+                    PAGE_READWRITE,
+                )
+            };
+            if !ptr.is_null() {
+                return Ok(ptr.cast::<u8>());
+            }
+        }
+    }
+    // SAFETY: Unconstrained `VirtualAlloc` fallback (>2 GiB thunks handle arbitrary addresses).
+    let ptr = unsafe {
+        VirtualAlloc(
+            std::ptr::null_mut(),
+            alloc_len,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        )
+    };
+    if ptr.is_null() {
+        return Err(HookError::TrampolineAlloc);
+    }
+    Ok(ptr.cast::<u8>())
+}
+
+pub fn alloc_and_build_trampoline_near<F>(
+    target: usize,
+    alloc_len: usize,
+    build: F,
+) -> Result<(*mut u8, usize)>
+where
+    F: FnOnce(usize) -> Result<Vec<u8>>,
+{
+    let ptr = alloc_rw_near(target, alloc_len)?;
+    let code = match build(ptr as usize) {
+        Ok(c) if c.len() <= alloc_len => c,
+        Ok(_) => {
+            free_trampoline(ptr, alloc_len);
+            return Err(HookError::TrampolineAlloc);
+        }
+        Err(e) => {
+            free_trampoline(ptr, alloc_len);
+            return Err(e);
+        }
+    };
+    let mut old = 0u32;
+    // SAFETY: `ptr` is a freshly allocated RW region of `alloc_len >= code.len()` bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(code.as_ptr(), ptr, code.len());
+        let ok = VirtualProtect(ptr.cast(), alloc_len, PAGE_EXECUTE_READ, &mut old);
+        if ok == 0 {
+            VirtualFree(ptr.cast(), 0, MEM_RELEASE);
+            return Err(HookError::MemoryProtect {
+                addr: ptr as usize,
+                code: -1,
+            });
+        }
+    }
+    Ok((ptr, code.len()))
+}
+
 pub fn alloc_and_write_trampoline(code: &[u8], alloc_len: usize) -> Result<*mut u8> {
     let ptr = unsafe {
         VirtualAlloc(

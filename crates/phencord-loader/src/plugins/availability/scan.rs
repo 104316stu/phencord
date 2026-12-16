@@ -156,8 +156,8 @@ impl ScanAvailability {
             out.translate_i18n = ph.translate_i18n_rva.is_some();
             out.loading_quote_branch = ph.loading_quote_branch_patch.is_some();
             out.mosaic_layout = ph.mosaic_layout_rva.is_some()
-                && ph.mosaic_single_row_rva.is_some()
-                && ph.mosaic_row_grow_rva.is_some();
+                && ph.mosaic_row_grow_rva.is_some()
+                && (ph.mosaic_single_row_rva.is_some() || out.ui_tap_div);
             out.message_alert = ph.client.message_alert_rva.is_some();
             out.streamer_mode = ph.client.streamer_set_rva.is_some()
                 && ph.client.streamer_get_rva.is_some()
@@ -178,7 +178,9 @@ impl ScanAvailability {
             out.hover_bar_shift = ph.composer.hover_bar_shift_rva.is_some();
             out.jump_gate = ph.message_gates.has_jump_gate();
             out.forum_post_to_value = ph.message_gates.forum_post_to_value_rva.is_some();
-            out.upload_slot_rename = ph.message_gates.has_upload_slot_rename();
+            out.upload_slot_rename = ph
+                .message_gates
+                .has_upload_slot_rename_with_alloc(out.ui_tap_div);
         }
         if let Ok(act) = &report.actions {
             out.actions_view_raw = crate::actions::has_view_raw_sigs(act);

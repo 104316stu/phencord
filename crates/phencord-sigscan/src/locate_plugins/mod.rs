@@ -13,6 +13,7 @@ mod client_actions;
 mod client_actions_tests;
 mod composer_decode;
 mod composer_hooks;
+mod composer_offsets;
 mod message_gates;
 #[cfg(test)]
 mod tests_message_gates;
@@ -239,6 +240,7 @@ pub(crate) fn locate_plugin_hooks_from_refs(
     select_panic_vas: &HashSet<u64>,
     dispatch_observer_rvas: &[u64],
     visibility_guards: &[VisibilityGuardSig],
+    is_page_visible_rva: Option<u64>,
     translate_rva: Option<u64>,
     client_anchors: &ClientActionAnchors,
     all_refs: &[CodeRef],
@@ -298,16 +300,18 @@ pub(crate) fn locate_plugin_hooks_from_refs(
     let call_idle_poll_rva = audio_voice::locate_call_idle_poll(img, &call_idle_funcs);
     let gateway_dispatch_rva = audio_voice::locate_gateway_dispatch(img, dispatch_observer_rvas);
     let voice_join_guard_rva = audio_voice::locate_voice_join_guard(img, &voice_join_funcs);
-    let experiments_page_vis_rva = visibility_guards.iter().find_map(|g| {
-        let cmp_va = img.base_va.checked_add(g.cmp_rva)?;
-        let fr = img.find_function(cmp_va)?;
-        // Ensure prologue does not collide with `settings.rs` guard patch (`>= 0x20` bytes after start).
-        if cmp_va.saturating_sub(fr.start) >= 0x20 {
-            Some(img.va_to_rva(fr.start))
-        } else {
-            None
-        }
-    });
+    let experiments_page_vis_rva = visibility_guards
+        .iter()
+        .find_map(|g| {
+            let cmp_va = img.base_va.checked_add(g.cmp_rva)?;
+            let fr = img.find_function(cmp_va)?;
+            if cmp_va.saturating_sub(fr.start) >= 0x20 {
+                Some(img.va_to_rva(fr.start))
+            } else {
+                None
+            }
+        })
+        .or(is_page_visible_rva);
 
     let presence_update_rva = presence_update_funcs
         .iter()

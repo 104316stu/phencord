@@ -120,6 +120,33 @@ fn validate_phoenix_target_rejects_arbitrary_binaries() {
         assert!(validate_phoenix_target(&calc_app).is_err());
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let linux_app = root.join("discord-phoenix-101686");
+        let bin_dir = linux_app.join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let elf = bin_dir.join("discord-phoenix");
+        let wrapper = linux_app.join("DiscordDevelopment");
+        fs::write(&elf, b"\x7fELF\x02\x01\x01\x00").unwrap();
+        fs::write(
+            &wrapper,
+            "#!/bin/sh\nexec \"$(dirname \"$0\")/bin/discord-phoenix\" \"$@\"\n",
+        )
+        .unwrap();
+        let canon_elf = fs::canonicalize(&elf).unwrap();
+        assert_eq!(validate_phoenix_target(&linux_app).unwrap().canon_exe, canon_elf);
+        assert_eq!(validate_phoenix_target(&wrapper).unwrap().canon_exe, canon_elf);
+        assert_eq!(validate_phoenix_target(&elf).unwrap().canon_exe, canon_elf);
+
+        // Symlinked `bin/discord-phoenix` escaping the install root must be rejected.
+        let outside = root.join("outside-elf");
+        fs::write(&outside, b"\x7fELF\x02\x01\x01\x00").unwrap();
+        fs::remove_file(&elf).unwrap();
+        std::os::unix::fs::symlink(&outside, &elf).unwrap();
+        assert!(validate_phoenix_target(&linux_app).is_err());
+        assert!(validate_phoenix_target(&wrapper).is_err());
+    }
+
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -241,6 +268,55 @@ fn self_update_gate_blocks_archives_and_contained_cache_rejects_traversal_and_sy
     let tmp2 = write_exclusive_temp(&paths.cache_dir, "phencord-test", ".tmp", b"world", false)
         .unwrap();
     assert_ne!(tmp, tmp2);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn find_all_installs_deduplicates_by_canonical_executable() {
+    let root = temp_dir("dedup-canon-exe");
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let bin_dir = root.join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let elf = bin_dir.join("discord-phoenix");
+        let wrapper = root.join("DiscordDevelopment");
+        fs::write(&elf, b"\x7fELF\x02\x01\x01\x00").unwrap();
+        fs::write(
+            &wrapper,
+            "#!/bin/sh\nexec \"$(dirname \"$0\")/bin/discord-phoenix\" \"$@\"\n",
+        )
+        .unwrap();
+        super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", elf, false);
+        super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", wrapper, false);
+        super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", root.clone(), false);
+        assert_eq!(found.len(), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let app = root.join("Discord Development.app");
+        let exe = app.join("Contents/MacOS/Discord Development");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(app.join("Contents/Info.plist"), b"<plist/>").unwrap();
+        // Minimal Mach-O 64-bit little-endian magic header (`MH_MAGIC_64`).
+        fs::write(&exe, 0xfeed_facfu32.to_le_bytes()).unwrap();
+        super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", app, false);
+        super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", exe, false);
+        assert_eq!(found.len(), 1);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let exe = root.join("DiscordDevelopment.exe");
+        fs::write(&exe, b"MZ\x90\x00").unwrap();
+        super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", root.clone(), false);
+        super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", exe, false);
+        assert_eq!(found.len(), 1);
+    }
 
     let _ = fs::remove_dir_all(&root);
 }

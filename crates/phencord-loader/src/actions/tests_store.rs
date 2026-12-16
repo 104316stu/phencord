@@ -236,6 +236,7 @@ pub(super) fn full_store_addrs() -> ResolvedStoreActions {
         mark_guilds_read_fut_size: Some(0x48),
         pick_status: Some(0x2026),
         status_label: Some(0x2027),
+        ..ResolvedStoreActions::default()
     }
 }
 

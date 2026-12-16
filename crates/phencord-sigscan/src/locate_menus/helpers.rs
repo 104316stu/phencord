@@ -26,10 +26,14 @@ pub(super) fn intersect3(a: &Funcs, b: &Funcs, c: &Funcs) -> Funcs {
         .collect()
 }
 
-/// Locates `convert_app_menu` (Pipeline 1 converter, `0x210`-byte item stride) by finding the
-/// unique callee invoked by at least 4 functions referencing `discord-desktop-workspace/src/menu.rs`
-/// whose body is `0x300..0x1400` bytes and computes the `0x210`-byte `MenuItem` stride.
-pub(super) fn locate_convert_app_menu(img: &BinaryImage<'_>, menu_rs_funcs: &Funcs) -> Option<u64> {
+/// Locates `convert_app_menu` (Pipeline 1 converter, `0x210`- or `0x220`-byte item stride) by
+/// finding the unique callee invoked by at least 4 functions referencing
+/// `discord-desktop-workspace/src/menu.rs` whose body is `0x300..0x1400` bytes and computes a
+/// supported `MenuItem` stride. Returns `(va, stride)`.
+pub(super) fn locate_convert_app_menu(
+    img: &BinaryImage<'_>,
+    menu_rs_funcs: &Funcs,
+) -> Option<(u64, usize)> {
     let mut votes: BTreeMap<u64, usize> = BTreeMap::new();
     for &(start, end) in menu_rs_funcs {
         let mut seen = BTreeSet::new();
@@ -47,7 +51,7 @@ pub(super) fn locate_convert_app_menu(img: &BinaryImage<'_>, menu_rs_funcs: &Fun
         }
     }
 
-    let candidates: Vec<u64> = votes
+    let candidates: Vec<(u64, usize)> = votes
         .into_iter()
         .filter(|&(_, count)| count >= 4)
         .filter_map(|(va, _)| {
@@ -59,26 +63,180 @@ pub(super) fn locate_convert_app_menu(img: &BinaryImage<'_>, menu_rs_funcs: &Fun
             if !(0x300..0x1400).contains(&sz) {
                 return None;
             }
-            has_menu_item_stride_0x210(img, r.start, r.end).then_some(va)
+            detect_menu_item_stride(img, r.start, r.end).map(|stride| (va, stride))
         })
         .collect();
     only(candidates)
 }
 
-/// Checks whether `[start, end)` encodes the `0x210`-byte `app_api::menu::MenuItem` element stride:
-/// - x86_64: `imul r64, r64, 0x210` (`48|49|4c|4d 69 <modrm> 10 02 00 00`)
-/// - arm64: `add xd, xn, xn, lsl #5` followed within 2 insns by `lsl x?, xd, #4` (33 * 16 = 0x210),
-///   or an explicit `add`/`sub` immediate `#0x210` on a loop cursor register.
-fn has_menu_item_stride_0x210(img: &BinaryImage<'_>, start: u64, end: u64) -> bool {
-    let Some(bytes) = img.text.slice_at(start, end.saturating_sub(start) as usize) else {
-        return false;
+/// Decodes `MessageMenuTarget`'s `*const Message` field offset (`0x70` in `2.0.101081`,
+/// `0x80` in `2.0.101686`) from the prologue of `msg_menu_items(sret, target, ...)`.
+pub(super) fn detect_msg_target_msg_off(img: &BinaryImage<'_>, func: Func) -> Option<usize> {
+    let steps = func_decode::decode_func(img, func.0, func.1);
+    // On ARM64, `sret` occupies `x8`, so `target` arrives in `arg0` (`x0`).
+    // On x86_64 (Win64 and SysV), `sret` occupies `arg0`, so `target` arrives in `arg1`.
+    let target_arg = match img.arch {
+        Arch::Arm64 => func_decode::arg0_reg(img),
+        Arch::X64 => func_decode::arg1_reg(img),
     };
+    let mut target_regs = HashSet::from([target_arg]);
+    let mut target_spills: HashSet<(u8, i64)> = HashSet::new();
+    for s in steps.iter().take(64) {
+        match s.op {
+            StepOp::MovReg { rd, rm } => {
+                if target_regs.contains(&rm) {
+                    target_regs.insert(rd);
+                } else {
+                    target_regs.remove(&rd);
+                }
+            }
+            StepOp::Store {
+                reg: Some(sr),
+                base,
+                offset,
+                size: 8,
+                ..
+            } if func_decode::is_stack_reg(img.arch, base) => {
+                if target_regs.contains(&sr) {
+                    target_spills.insert((base, offset));
+                } else {
+                    target_spills.remove(&(base, offset));
+                }
+            }
+            StepOp::Load {
+                reg,
+                base,
+                offset,
+                size: 8,
+            } => {
+                if target_regs.contains(&base)
+                    && (0x60..=0xa0).contains(&offset)
+                    && offset % 8 == 0
+                {
+                    return Some(offset as usize);
+                }
+                if func_decode::is_stack_reg(img.arch, base)
+                    && target_spills.contains(&(base, offset))
+                {
+                    target_regs.insert(reg);
+                } else {
+                    target_regs.remove(&reg);
+                }
+            }
+            StepOp::AddImm { rd, rn, imm } => {
+                if target_regs.contains(&rn) && (0x60..=0xa0).contains(&imm) && imm % 8 == 0 {
+                    return Some(imm as usize);
+                }
+                if !func_decode::is_stack_reg(img.arch, rd) {
+                    target_regs.remove(&rd);
+                }
+            }
+            StepOp::MovImm { reg, .. }
+            | StepOp::Addr { reg, .. }
+            | StepOp::Load { reg, .. } => {
+                target_regs.remove(&reg);
+            }
+            StepOp::Call { target } => {
+                // Prologue stack-probe (`__chkstk`) and outlined register-save stubs preserve arg
+                // registers; normal calls clobber the volatile argument register while callee-saved
+                // registers and stack spills persist.
+                let is_prologue_stub = img
+                    .find_function(target)
+                    .is_some_and(|r| r.end.saturating_sub(r.start) <= 0x60);
+                if !is_prologue_stub {
+                    target_regs.remove(&target_arg);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Decodes `leyline::hosted::menu::MenuItem` stride (`0xE0` in `2.0.101081`, `0xE8` in `2.0.101686`)
+/// from `hosted_menu_render` and its direct callees (or `expr_picker_menu` callees as fallback).
+pub(super) fn detect_hosted_item_stride(
+    img: &BinaryImage<'_>,
+    render_fn: Option<Func>,
+    expr_fn: Option<Func>,
+) -> Option<usize> {
+    let mut candidates: Vec<Func> = Vec::new();
+    for f in [render_fn, expr_fn].into_iter().flatten() {
+        candidates.push(f);
+        for s in func_decode::decode_func(img, f.0, f.1) {
+            if let StepOp::Call { target } = s.op {
+                let dst = resolve_real_call(img, target)
+                    .unwrap_or_else(|| func_decode::through_outlined(img, target));
+                if let Some(r) = img.find_function(dst) {
+                    if r.start == dst {
+                        candidates.push((r.start, r.end));
+                    }
+                }
+            }
+        }
+    }
+    for (start, end) in candidates {
+        let Some(bytes) = img.text.slice_at(start, end.saturating_sub(start) as usize) else {
+            continue;
+        };
+        match img.arch {
+            Arch::X64 => {
+                for stride in [0xE8usize, 0xE0usize] {
+                    let imm = (stride as u32).to_le_bytes();
+                    if bytes.windows(7).any(|w| {
+                        matches!(w[0], 0x48 | 0x49 | 0x4c | 0x4d) && w[1] == 0x69 && w[3..7] == imm
+                    }) {
+                        return Some(stride);
+                    }
+                }
+            }
+            Arch::Arm64 => {
+                let words = bytes.as_chunks::<4>().0;
+                for win in words.windows(3) {
+                    let w0 = u32::from_le_bytes(win[0]);
+                    // `mov wN, #0xe8` (`0x5280_1d00`) or `mov wN, #0xe0` (`0x5280_1c00`),
+                    // followed within 2 insns by `madd`/`mul` (`0x9b00_0000`).
+                    let stride = match w0 & 0xffff_ffe0 {
+                        0x5280_1d00 => Some(0xE8),
+                        0x5280_1c00 => Some(0xE0),
+                        _ => None,
+                    };
+                    if let Some(sz) = stride {
+                        let has_mul = win[1..].iter().any(|c| {
+                            let w = u32::from_le_bytes(*c);
+                            (w & 0xffe0_0000) == 0x9b00_0000
+                        });
+                        if has_mul {
+                            return Some(sz);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Checks whether `[start, end)` encodes the `app_api::menu::MenuItem` element stride
+/// (`0x210` in `2.0.101081`, `0x220` in `2.0.101686`):
+/// - x86_64: `imul r64, r64, 0x210|0x220` (`48|49|4c|4d 69 <modrm> (10|20) 02 00 00`)
+/// - arm64: `add xd, xn, xn, lsl #5` + `lsl x?, xd, #4` (`33 * 16 = 0x210`),
+///   `add xd, xn, xn, lsl #4` + `lsl x?, xd, #5` (`17 * 32 = 0x220`),
+///   or an explicit `add xd, xn, #0x210|#0x220` on a non-stack loop cursor register.
+fn detect_menu_item_stride(img: &BinaryImage<'_>, start: u64, end: u64) -> Option<usize> {
+    let bytes = img.text.slice_at(start, end.saturating_sub(start) as usize)?;
     match img.arch {
-        Arch::X64 => bytes.windows(7).any(|w| {
-            matches!(w[0], 0x48 | 0x49 | 0x4c | 0x4d)
-                && w[1] == 0x69
-                && w[3..7] == [0x10, 0x02, 0x00, 0x00]
-        }),
+        Arch::X64 => {
+            for stride in [0x220usize, 0x210usize] {
+                let imm = (stride as u32).to_le_bytes();
+                if bytes.windows(7).any(|w| {
+                    matches!(w[0], 0x48 | 0x49 | 0x4c | 0x4d) && w[1] == 0x69 && w[3..7] == imm
+                }) {
+                    return Some(stride);
+                }
+            }
+            None
+        }
         Arch::Arm64 => {
             let words: Vec<u32> = bytes
                 .as_chunks::<4>()
@@ -88,30 +246,42 @@ fn has_menu_item_stride_0x210(img: &BinaryImage<'_>, start: u64, end: u64) -> bo
                 .collect();
             for i in 0..words.len() {
                 let w = words[i];
-                // 64-bit `ADD Xd, Xn, Xm, LSL #5` with `Xn == Xm` (computes `x * 33`).
+                // 64-bit `ADD Xd, Xn, Xm, LSL #5` with `Xn == Xm` (`x * 33`), followed by `LSL #4` (`0x210`).
                 if (w & 0xffe0_fc00) == 0x8b00_1400 {
                     let rd = w & 0x1f;
                     let rn = (w >> 5) & 0x1f;
                     let rm = (w >> 16) & 0x1f;
                     if rn == rm {
-                        // Followed shortly by `LSL X?, Xd, #4` (`UBFM X?, Xd, #60, #59`).
                         for &next in words.iter().skip(i + 1).take(3) {
                             if (next & 0xffff_fc00) == 0xd37c_ec00 && ((next >> 5) & 0x1f) == rd {
-                                return true;
+                                return Some(0x210);
                             }
                         }
                     }
                 }
-                // Also recognize explicit `ADD Xd, Xn, #0x210` on a non-stack register.
+                // 64-bit `ADD Xd, Xn, Xm, LSL #4` with `Xn == Xm` (`x * 17`), followed by `LSL #5` (`0x220`).
+                if (w & 0xffe0_fc00) == 0x8b00_1000 {
+                    let rd = w & 0x1f;
+                    let rn = (w >> 5) & 0x1f;
+                    let rm = (w >> 16) & 0x1f;
+                    if rn == rm {
+                        for &next in words.iter().skip(i + 1).take(3) {
+                            if (next & 0xffff_fc00) == 0xd37b_e800 && ((next >> 5) & 0x1f) == rd {
+                                return Some(0x220);
+                            }
+                        }
+                    }
+                }
+                // Explicit `ADD Xd, Xn, #0x210|#0x220` on a non-stack cursor register.
                 if (w & 0xffc0_0000) == 0x9100_0000 {
                     let imm12 = (w >> 10) & 0xfff;
                     let rn = (w >> 5) & 0x1f;
-                    if imm12 == 0x210 && rn != 31 && rn != 29 {
-                        return true;
+                    if (imm12 == 0x220 || imm12 == 0x210) && rn != 31 && rn != 29 {
+                        return Some(imm12 as usize);
                     }
                 }
             }
-            false
+            None
         }
     }
 }

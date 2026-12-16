@@ -14,6 +14,51 @@ fn emit_abs_jump(buf: &mut Vec<u8>, dest: u64) {
     buf.extend_from_slice(&dest.to_le_bytes());
 }
 
+/// Emits a 19-byte register- and flag-preserving `jmp qword ptr [abs_slot]` (`push rax; movabs
+/// rax, slot; mov rax, [rax]; xchg [rsp], rax; ret`) for trampolines >2 GiB from `slot`.
+fn emit_far_indirect_jmp(buf: &mut Vec<u8>, slot_addr: u64) {
+    buf.push(0x50); // push rax
+    buf.extend_from_slice(&[0x48, 0xb8]); // movabs rax, slot_addr
+    buf.extend_from_slice(&slot_addr.to_le_bytes());
+    buf.extend_from_slice(&[0x48, 0x8b, 0x00]); // mov rax, qword ptr [rax]
+    buf.extend_from_slice(&[0x48, 0x87, 0x04, 0x24]); // xchg qword ptr [rsp], rax
+    buf.push(0xc3); // ret
+}
+
+/// Emits a 26-byte register-, flag-, and stack-frame-preserving `call qword ptr [abs_slot]`
+/// (`call +2; jmp short +0x13; <19-byte indirect jmp>`) for trampolines >2 GiB from `slot`.
+fn emit_far_indirect_call(buf: &mut Vec<u8>, slot_addr: u64) {
+    buf.extend_from_slice(&[0xe8, 0x02, 0x00, 0x00, 0x00]); // call +2 (pushes +0x05)
+    buf.extend_from_slice(&[0xeb, 0x13]); // jmp short +0x13 (lands at +0x1a after return)
+    emit_far_indirect_jmp(buf, slot_addr);
+}
+
+/// Emits a RIP-relative indirect `call`/`jmp qword ptr [rip+disp32]` (`ff 15` / `ff 25`) directly
+/// when `slot_addr` is within ±2 GiB of `tramp_base`, or falls back to a register/flag/stack-safe
+/// absolute-slot thunk when farther than ±2 GiB.
+fn emit_rip_indirect_branch(
+    buf: &mut Vec<u8>,
+    is_call: bool,
+    slot_addr: u64,
+    tramp_base: Option<u64>,
+) {
+    if let Some(base) = tramp_base {
+        let next_rip = (base as i128) + (buf.len() as i128) + 6;
+        let disp = (slot_addr as i128) - next_rip;
+        if let Ok(disp32) = i32::try_from(disp) {
+            buf.push(0xff);
+            buf.push(if is_call { 0x15 } else { 0x25 });
+            buf.extend_from_slice(&disp32.to_le_bytes());
+            return;
+        }
+    }
+    if is_call {
+        emit_far_indirect_call(buf, slot_addr);
+    } else {
+        emit_far_indirect_jmp(buf, slot_addr);
+    }
+}
+
 fn gpr64_encoding(reg: Register) -> Option<(u8, u8)> {
     // Returns `(rex_b, low3)` for `movabs r64, imm64` (`48/49 B8+low3 imm64`).
     Some(match reg {
@@ -60,7 +105,18 @@ fn jcc_short_opcode(m: Mnemonic) -> Option<u8> {
 }
 
 /// Relocates stolen x86-64 prologue bytes into `tramp_code` (excluding the final jump back).
+#[cfg(test)]
 pub(crate) fn relocate_prologue(target: u64, probe: &[u8]) -> Result<(usize, Vec<u8>)> {
+    relocate_prologue_at(target, probe, None)
+}
+
+/// Relocates stolen x86-64 prologue bytes into `tramp_code`, optionally using `tramp_base` to
+/// re-encode RIP-relative GOT-indirect `call`/`jmp [rip+disp32]` within ±2 GiB in place.
+pub(crate) fn relocate_prologue_at(
+    target: u64,
+    probe: &[u8],
+    tramp_base: Option<u64>,
+) -> Result<(usize, Vec<u8>)> {
     let mut decoder = Decoder::with_ip(64, probe, target, DecoderOptions::NONE);
     let mut stolen = 0usize;
     let mut insns = Vec::new();
@@ -75,7 +131,7 @@ pub(crate) fn relocate_prologue(target: u64, probe: &[u8]) -> Result<(usize, Vec
         stolen += insn.len();
     }
 
-    let mut tramp_code = Vec::with_capacity(stolen + 64);
+    let mut tramp_code = Vec::with_capacity(stolen + 96);
 
     for insn in &insns {
         let offset = (insn.ip() - target) as usize;
@@ -89,6 +145,20 @@ pub(crate) fn relocate_prologue(target: u64, probe: &[u8]) -> Result<(usize, Vec
                     tramp_code.extend_from_slice(&abs_addr.to_le_bytes());
                     continue;
                 }
+            }
+            if matches!(insn.mnemonic(), Mnemonic::Call | Mnemonic::Jmp)
+                && insn.op0_kind() == OpKind::Memory
+                && insn.memory_base() == Register::RIP
+                && insn.memory_index() == Register::None
+            {
+                let slot_addr = insn.ip_rel_memory_address();
+                emit_rip_indirect_branch(
+                    &mut tramp_code,
+                    insn.mnemonic() == Mnemonic::Call,
+                    slot_addr,
+                    tramp_base,
+                );
+                continue;
             }
             return Err(HookError::UnsupportedInstruction {
                 addr: insn.ip() as usize,
@@ -152,9 +222,13 @@ pub unsafe fn attach_with_slot(
         std::ptr::copy_nonoverlapping(target as *const u8, probe.as_mut_ptr(), probe.len());
     }
 
-    let (stolen, tramp_code) = relocate_prologue(target as u64, &probe)?;
+    let mut stolen = 0usize;
+    let trampoline = TrampolinePage::from_builder_near(target, 512, |tramp_va| {
+        let (n, code) = relocate_prologue_at(target as u64, &probe, Some(tramp_va as u64))?;
+        stolen = n;
+        Ok(code)
+    })?;
     let original = probe[..stolen].to_vec();
-    let trampoline = TrampolinePage::from_code(&tramp_code)?;
 
     let mut patch = Vec::with_capacity(stolen);
     emit_abs_jump(&mut patch, detour as u64);
@@ -245,5 +319,141 @@ mod tests {
         let (stolen2, tramp2) = relocate_prologue(0x1000, &jcc_probe).expect("relocate jcc");
         assert_eq!(stolen2, 15);
         assert!(tramp2.windows(4).any(|w| w == [0x74, 0x02, 0xeb, 0x0e]));
+    }
+
+    #[test]
+    fn relocates_got_indirect_call_and_jmp_both_near_and_far() {
+        // Real Linux 2.0.101686 PIC ELF `active_theme` (`0x14e442c0`):
+        //   41 57                push r15
+        //   41 56                push r14
+        //   53                   push rbx
+        //   48 83 ec 60          sub rsp, 0x60
+        //   48 89 fb             mov rbx, rdi
+        //   ff 15 d6 96 08 06    call qword ptr [rip + 0x60896d6]  ; GOT slot 0x1aecd9a8
+        let target = 0x5555_14e4_42c0u64;
+        let expected_slot = (target + 18).wrapping_add(0x0608_96d6);
+        let probe: [u8; 32] = [
+            0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x60, 0x48, 0x89, 0xfb, 0xff, 0x15,
+            0xd6, 0x96, 0x08, 0x06, 0x48, 0x85, 0xc0, 0x74, 0x24, 0x90, 0x90, 0x90, 0x90, 0x90,
+            0x90, 0x90, 0x90, 0x90,
+        ];
+
+        // 1. Near trampoline (within ±2 GiB): re-encodes `ff 15 <new_disp32>` pointing at `expected_slot`.
+        let near_base = target - 0x0200_0000;
+        let (stolen_near, tramp_near) =
+            relocate_prologue_at(target, &probe, Some(near_base)).expect("near ff 15");
+        assert_eq!(stolen_near, 18);
+        let mut dec = Decoder::with_ip(64, &tramp_near, near_base, DecoderOptions::NONE);
+        let insns: Vec<_> = dec.iter().collect();
+        let got_call = insns
+            .iter()
+            .find(|i| i.mnemonic() == Mnemonic::Call && i.is_ip_rel_memory_operand())
+            .expect("near trampoline must re-encode RIP-relative call");
+        assert_eq!(got_call.ip_rel_memory_address(), expected_slot);
+
+        // 2. Far trampoline (>2 GiB away): emits 26-byte register/flag/stack-preserving call thunk.
+        let far_base = target + 0x2_0000_0000;
+        let (stolen_far, tramp_far) =
+            relocate_prologue_at(target, &probe, Some(far_base)).expect("far ff 15");
+        assert_eq!(stolen_far, 18);
+        // Strip the trailing 8-byte `.quad` data word after the final `ff 25 00 00 00 00` jump.
+        let mut dec_far = Decoder::with_ip(
+            64,
+            &tramp_far[..tramp_far.len() - 8],
+            far_base,
+            DecoderOptions::NONE,
+        );
+        let far_insns: Vec<_> = dec_far.iter().collect();
+        assert!(far_insns.iter().all(|i| !i.is_invalid()));
+        // Verify `call +2; jmp short +0x13; push rax; movabs rax, expected_slot; mov rax, [rax]; xchg [rsp], rax; ret`
+        let call_i = far_insns
+            .iter()
+            .position(|i| i.mnemonic() == Mnemonic::Call)
+            .expect("far call");
+        assert_eq!(far_insns[call_i].near_branch64(), far_insns[call_i + 2].ip());
+        assert_eq!(far_insns[call_i + 1].mnemonic(), Mnemonic::Jmp);
+        assert_eq!(far_insns[call_i + 1].near_branch64(), far_insns[call_i + 7].ip());
+        assert_eq!(far_insns[call_i + 2].mnemonic(), Mnemonic::Push);
+        assert_eq!(far_insns[call_i + 3].immediate64(), expected_slot);
+        assert_eq!(far_insns[call_i + 4].mnemonic(), Mnemonic::Mov);
+        assert_eq!(far_insns[call_i + 5].mnemonic(), Mnemonic::Xchg);
+        assert_eq!(far_insns[call_i + 6].mnemonic(), Mnemonic::Ret);
+
+        // 3. Real Linux `parse_json_value` (`0x1a0e7d10`) also relocates cleanly.
+        let pj_probe: [u8; 32] = [
+            0x53, 0x48, 0x83, 0xec, 0x40, 0x48, 0x89, 0xfb, 0x48, 0x89, 0xe7, 0xff, 0x15, 0xef,
+            0xd3, 0xbd, 0x00, 0x83, 0x3c, 0x24, 0x01, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+            0x90, 0x90, 0x90, 0x90,
+        ];
+        let (stolen_pj, _) =
+            relocate_prologue_at(0x5555_1a0e_7d10, &pj_probe, Some(0x5555_1900_0000))
+                .expect("parse_json_value ff 15");
+        assert_eq!(stolen_pj, 17);
+
+        // 4. Indirect tail-jump `jmp qword ptr [rip+disp32]` (`ff 25`) relocates both near and far.
+        let jmp_probe: [u8; 32] = [
+            0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xf8, 0x48, 0x83, 0xc4, 0x28, 0xff, 0x25, 0x10,
+            0x20, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+            0x90, 0x90, 0x90, 0x90,
+        ];
+        let (_, jmp_near) =
+            relocate_prologue_at(0x1_0000_0000, &jmp_probe, Some(0x1_0010_0000)).expect("near ff 25");
+        assert!(jmp_near.windows(2).any(|w| w == [0xff, 0x25]));
+        let (_, jmp_far) =
+            relocate_prologue_at(0x1_0000_0000, &jmp_probe, None).expect("far ff 25");
+        assert!(jmp_far.windows(4).any(|w| w == [0x48, 0x87, 0x04, 0x24]));
+    }
+
+    #[test]
+    fn live_executes_relocated_got_indirect_call_near_and_far() {
+        extern "sysv64" fn helper(a: u64, b: u64) -> u64 {
+            a.wrapping_mul(3).wrapping_add(b)
+        }
+        static HELPER_SLOT: AtomicUsize = AtomicUsize::new(0);
+        HELPER_SLOT.store(helper as *const () as usize, Ordering::Release);
+        let slot_addr = &raw const HELPER_SLOT as u64;
+
+        // Synthetic executable target page containing a prologue with `call qword ptr [rip + disp32]`:
+        //   push rbx; sub rsp, 0x20; mov rbx, rdi; call [rip + disp32]; add rax, rbx; add rsp, 0x20; pop rbx; ret
+        let synth = TrampolinePage::from_builder_near(slot_addr as usize, 128, |page_va| {
+            let mut code = vec![
+                0x53, // push rbx
+                0x48, 0x83, 0xec, 0x20, // sub rsp, 0x20
+                0x48, 0x89, 0xfb, // mov rbx, rdi (9 bytes so far -> ff 15 straddles 14-byte boundary!)
+                0x90, 0x90, 0x90, // pad to +11 bytes
+            ];
+            let next_rip = (page_va as i128) + (code.len() as i128) + 6;
+            let disp = i32::try_from((slot_addr as i128) - next_rip).expect("slot near synth");
+            code.extend_from_slice(&[0xff, 0x15]);
+            code.extend_from_slice(&disp.to_le_bytes()); // +11..+17 (stolen=17)
+            code.extend_from_slice(&[
+                0x48, 0x01, 0xd8, // add rax, rbx
+                0x48, 0x83, 0xc4, 0x20, // add rsp, 0x20
+                0x5b, // pop rbx
+                0xc3, // ret
+            ]);
+            Ok(code)
+        })
+        .expect("build synthetic ff 15 target");
+
+        let target_addr = synth.as_ptr() as u64;
+        // SAFETY: `synth` is a valid mapped executable page of >= 32 bytes.
+        let probe = unsafe { std::slice::from_raw_parts(synth.as_ptr(), 32) };
+
+        // Test BOTH near (re-encoded `ff 15`) and far (>2 GiB `call +2; jmp +0x13; ...`) trampolines live!
+        for force_far in [false, true] {
+            let tramp = TrampolinePage::from_builder_near(target_addr as usize, 256, |va| {
+                let base = if force_far { None } else { Some(va as u64) };
+                let (_, code) = relocate_prologue_at(target_addr, probe, base)?;
+                Ok(code)
+            })
+            .expect("build trampoline");
+            // SAFETY: `tramp` is sealed RX code with the exact SysV/Win64 `extern "C" fn(u64, u64) -> u64` ABI
+            // (using `rdi` -> `rbx` on SysV; on Windows `a` is in `rcx`, so pass `rdi` via `sysv64`).
+            let f: unsafe extern "sysv64" fn(u64, u64) -> u64 =
+                unsafe { std::mem::transmute(tramp.as_ptr()) };
+            // helper(10, 5) + 10 = (10*3 + 5) + 10 = 45.
+            assert_eq!(unsafe { f(10, 5) }, 45, "force_far={force_far}");
+        }
     }
 }

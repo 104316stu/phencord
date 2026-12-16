@@ -198,19 +198,34 @@ pub(super) unsafe fn read_channel(state_ptr: usize, addrs: &ResolvedStoreActions
     }
 }
 
-/// Returns the `0x3C0`-byte guild bucket base (`guild_ptr - 8`) for `guild_id`.
+fn guild_bucket_stride(addrs: &ResolvedStoreActions) -> usize {
+    let s = addrs.guild_bucket_stride;
+    if (0x380..=0x500).contains(&s) && s.is_multiple_of(8) { s } else { GUILD_BUCKET_STRIDE }
+}
+
+/// Returns the guild bucket base (`0x3C0` B in `2.0.101081`, `0x3C8` B in `2.0.101686+`) for `guild_id`.
 /// # Safety: `state_ptr` is valid under `StoreReadGuard` with verified `addrs`.
 unsafe fn find_guild_bucket(state_ptr: usize, addrs: &ResolvedStoreActions, guild_id: u64) -> Option<usize> {
-    if guild_id == 0 {
-        return None;
+    if guild_id == 0 { return None; }
+    let off = addrs.guilds_off?;
+    if !addrs.guild_get_takes_state_and_id {
+        if let Some(get_fn) = addrs.guild_get {
+            // SAFETY: `guild_get(State + guilds_off, &guild_id)` returns `bucket + 8` or 0 (`2.0.101081`).
+            unsafe {
+                let getter: unsafe extern "C" fn(usize, *const u64) -> usize = std::mem::transmute(get_fn);
+                let guild_ptr = getter(state_ptr + off, &raw const guild_id);
+                return (guild_ptr >= MIN_PTR + 8).then(|| guild_ptr - 8);
+            }
+        }
     }
-    let (off, get_fn) = (addrs.guilds_off?, addrs.guild_get?);
-    // SAFETY: `guild_get(State + guilds_off, &guild_id)` returns `bucket + 8` or 0.
+    let mut found = None;
+    // SAFETY: Scanning `State + guilds_off` hashbrown table under `StoreReadGuard` (`2.0.101686+`).
     unsafe {
-        let getter: unsafe extern "C" fn(usize, *const u64) -> usize = std::mem::transmute(get_fn);
-        let guild_ptr = getter(state_ptr + off, &raw const guild_id);
-        (guild_ptr >= MIN_PTR + 8).then(|| guild_ptr - 8)
+        scan_raw_table(state_ptr + off, guild_bucket_stride(addrs), |bucket| {
+            if found.is_none() && *(bucket as *const u64) == guild_id { found = Some(bucket); }
+        });
     }
+    found
 }
 
 /// Reads an owned snapshot of one guild by snowflake.
@@ -272,7 +287,7 @@ pub(super) unsafe fn read_guild_ids(state_ptr: usize, addrs: &ResolvedStoreActio
     let mut ids = Vec::new();
     // SAFETY: Scanning `State + guilds_off` hashbrown table under `StoreReadGuard`.
     unsafe {
-        scan_raw_table(state_ptr + off, GUILD_BUCKET_STRIDE, |bucket| {
+        scan_raw_table(state_ptr + off, guild_bucket_stride(addrs), |bucket| {
             let id = *(bucket as *const u64);
             if id != 0 {
                 ids.push(id);

@@ -1,10 +1,11 @@
 //! Locators behind the live UI tap: the functions every `Div` and every text element is laid out
 //! through, and the `Interactivity` fields that identify an element.
 
+mod alloc_fields;
 mod id_stack;
 mod listeners;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -12,12 +13,14 @@ use crate::func_decode::{self, Step, StepOp};
 use crate::image::{Arch, BinaryImage, CodeRef};
 use crate::locate_settings::resolve_real_call;
 
+use alloc_fields::{constant_stores, dealloc_after, interactivity_fields};
+
 /// `Div` inside `Drawable<Div>` (`0x88`) plus `Div::children` (`0x40`).
-const DRAWABLE_CHILDREN_OFF: i64 = 0xc8;
+const DRAWABLE_ELEMENT_OFF: i64 = 0x88;
+const DIV_CHILDREN_OFF: i64 = 0x40;
+const DRAWABLE_CHILDREN_OFF: i64 = DRAWABLE_ELEMENT_OFF + DIV_CHILDREN_OFF;
 /// Vtable slot of `ElementObject::request_layout`.
 const REQUEST_LAYOUT_SLOT: u64 = 0x20;
-/// `size_of::<SharedString>()`.
-const FIELD_STRIDE: i64 = 0x18;
 /// `__rust_alloc` returns its pointer in `x0` on arm64 and in `rax` on x64, both decode as `0`.
 const RET_REG: u8 = 0;
 
@@ -154,40 +157,65 @@ fn request_layouts(img: &BinaryImage<'_>, into_any_va: u64) -> Vec<Vec<Step>> {
         .collect()
 }
 
-/// `Drawable<Div>::request_layout` passes `&self.element.children` to the function we look for.
+/// `Drawable<Div>::request_layout` passes `&self.element.children` to the function we look for
+/// (directly at `+0xc8` when `<Div as Element>::request_layout` is inlined, or via `+0x88` -> `+0x40`
+/// on Linux ELF builds where it stays outlined).
 fn div_layout_from(img: &BinaryImage<'_>, into_any_va: u64) -> Option<u64> {
-    request_layouts(img, into_any_va).iter().find_map(|steps| {
+    let first_call_after = |steps: &[Step], off: i64| -> Option<u64> {
         let at = steps.iter().position(|s| {
-            matches!(s.op, StepOp::AddImm { rn, imm: DRAWABLE_CHILDREN_OFF, .. }
-                if !func_decode::is_stack_reg(img.arch, rn))
+            matches!(s.op, StepOp::AddImm { rn, imm, .. }
+                if imm == off && !func_decode::is_stack_reg(img.arch, rn))
         })?;
         steps[at + 1..].iter().find_map(|s| match s.op {
             StepOp::Call { target } => resolve_real_call(img, target),
             _ => None,
         })
+    };
+    request_layouts(img, into_any_va).iter().find_map(|steps| {
+        first_call_after(steps, DRAWABLE_CHILDREN_OFF).or_else(|| {
+            let elem_layout = first_call_after(steps, DRAWABLE_ELEMENT_OFF)?;
+            let inner = func_decode::decode_func_at(img, elem_layout);
+            first_call_after(&inner, DIV_CHILDREN_OFF)
+        })
     })
 }
 
-/// `<SharedString as Element>::request_layout` allocates a `TextLayout` and builds its model.
+/// `<SharedString as Element>::request_layout` allocates a `TextLayout` and builds its model
+/// (2 call hops in `2.0.101081`, 3 on Mac/Win `2.0.101686`, 4 on Linux ELF `2.0.101686`).
 fn text_model_from(img: &BinaryImage<'_>, div_child_str_va: u64) -> Option<u64> {
-    let real_calls = |steps: &[Step]| -> Vec<u64> {
-        steps
-            .iter()
-            .filter_map(|s| match s.op {
-                StepOp::Call { target } => resolve_real_call(img, target),
-                _ => None,
-            })
-            .collect()
-    };
-    let into_any = *real_calls(&func_decode::decode_func_at(img, div_child_str_va)).first()?;
-    request_layouts(img, into_any).iter().find_map(|drawable| {
-        real_calls(drawable).into_iter().take(2).find_map(|layout| {
-            real_calls(&func_decode::decode_func_at(img, layout))
-                .into_iter()
-                .take(4)
-                .find(|&va| is_text_model_builder(img, va))
+    let into_any = *real_calls(img, &func_decode::decode_func_at(img, div_child_str_va)).first()?;
+    let mut visited = HashSet::new();
+    for drawable in request_layouts(img, into_any) {
+        let mut frontier: Vec<u64> = real_calls(img, &drawable).into_iter().take(2).collect();
+        for _depth in 0..4 {
+            let mut next = Vec::new();
+            for va in frontier {
+                if !visited.insert(va) {
+                    continue;
+                }
+                if is_text_model_builder(img, va) {
+                    return Some(va);
+                }
+                next.extend(
+                    real_calls(img, &func_decode::decode_func_at(img, va))
+                        .into_iter()
+                        .take(4),
+                );
+            }
+            frontier = next;
+        }
+    }
+    None
+}
+
+fn real_calls(img: &BinaryImage<'_>, steps: &[Step]) -> Vec<u64> {
+    steps
+        .iter()
+        .filter_map(|s| match s.op {
+            StepOp::Call { target } => resolve_real_call(img, target),
+            _ => None,
         })
-    })
+        .collect()
 }
 
 /// Checks the parts of the model and of `TextRun` the loader touches: the default run is `0x90`
@@ -200,10 +228,25 @@ fn is_text_model_builder(img: &BinaryImage<'_>, va: u64) -> bool {
         return false;
     }
     let steps = func_decode::decode_func_at(img, va);
+    // On Linux ELF (`-fomit-frame-pointer`), `rbp` (reg 5) is a callee-saved GPR that often holds
+    // the allocated `TextRun` pointer; only exclude `rbp` when the prologue establishes it from `rsp`.
+    let uses_rbp_fp = img.arch == Arch::X64
+        && steps.iter().take(16).any(|s| {
+            matches!(
+                s.op,
+                StepOp::MovReg { rd: 5, rm: 4 } | StepOp::AddImm { rd: 5, rn: 4, .. }
+            )
+        });
+    let is_local_stack = |reg: u8| match img.arch {
+        Arch::Arm64 => func_decode::is_stack_reg(Arch::Arm64, reg),
+        Arch::X64 => reg == 4 || (uses_rbp_fp && reg == 5),
+    };
     let stores = |offset: i64, size: u8| {
         steps.iter().any(|s| {
             matches!(s.op, StepOp::Store { base, offset: o, size: z, .. }
-                if o == offset && z == size && !func_decode::is_stack_reg(img.arch, base))
+                if o == offset
+                    && (z == size || (size == 8 && z == 16))
+                    && !is_local_stack(base))
         })
     };
     // arm64 writes these words in pairs, a pair is reported by its first word.
@@ -280,33 +323,71 @@ fn confirmed_by_default(
 }
 
 /// `(base, offset)` of the only field the pointer from the first call to `alloc_va` is stored
-/// into, followed until the register is overwritten or the straight path ends. Stack slots do not
-/// count.
+/// into, tracking register copies and stack spills across `StyleRefinement::default` / `memcpy`
+/// until no tracked register or stack slot remains.
 fn boxed_field(img: &BinaryImage<'_>, steps: &[Step], alloc_va: u64) -> Option<(u8, i64)> {
     let call = steps.iter().position(|s| {
         matches!(s.op, StepOp::Call { target } if resolve_real_call(img, target) == Some(alloc_va))
     })?;
+    let mut ptr_regs: HashSet<u8> = HashSet::from([RET_REG]);
+    let mut ptr_slots: HashSet<(u8, i64)> = HashSet::new();
     let mut fields = Vec::new();
     for s in &steps[call + 1..] {
         match s.op {
             StepOp::Store {
-                reg: Some(RET_REG),
+                reg: Some(r),
                 base,
                 offset,
                 size: 8,
                 ..
-            } if !func_decode::is_stack_reg(img.arch, base) => fields.push((base, offset)),
-            StepOp::MovImm { reg, .. }
-            | StepOp::Load { reg, .. }
-            | StepOp::Addr { reg, .. }
-            | StepOp::AddImm { rd: reg, .. }
-            | StepOp::MovReg { rd: reg, .. }
-                if reg == RET_REG =>
-            {
-                break
+            } if ptr_regs.contains(&r) => {
+                if func_decode::is_stack_reg(img.arch, base) {
+                    ptr_slots.insert((base, offset));
+                } else {
+                    fields.push((base, offset));
+                }
             }
-            StepOp::Call { .. } | StepOp::Jump { .. } | StepOp::Ret => break,
+            StepOp::Store {
+                base,
+                offset,
+                size: 8,
+                ..
+            } if func_decode::is_stack_reg(img.arch, base) => {
+                ptr_slots.remove(&(base, offset));
+            }
+            StepOp::Load {
+                reg,
+                base,
+                offset,
+                size: 8,
+            } if func_decode::is_stack_reg(img.arch, base) => {
+                if ptr_slots.contains(&(base, offset)) {
+                    ptr_regs.insert(reg);
+                } else {
+                    ptr_regs.remove(&reg);
+                }
+            }
+            StepOp::MovReg { rd, rm } => {
+                if ptr_regs.contains(&rm) {
+                    ptr_regs.insert(rd);
+                } else {
+                    ptr_regs.remove(&rd);
+                }
+            }
+            StepOp::MovImm { reg, .. } | StepOp::Load { reg, .. } | StepOp::Addr { reg, .. } => {
+                ptr_regs.remove(&reg);
+            }
+            StepOp::AddImm { rd, .. } => {
+                ptr_regs.remove(&rd);
+            }
+            StepOp::Call { .. } => {
+                ptr_regs.retain(|&r| listeners::is_callee_saved_for_abi(img, r));
+            }
+            StepOp::Jump { .. } | StepOp::Ret => break,
             _ => {}
+        }
+        if ptr_regs.is_empty() && ptr_slots.is_empty() {
+            break;
         }
     }
     match fields[..] {
@@ -356,88 +437,6 @@ fn alloc_call(img: &BinaryImage<'_>, steps: &[Step]) -> Option<u64> {
             }
             _ => None,
         })
-}
-
-/// `#[global_allocator]` emits `__rust_alloc` and `__rust_dealloc` one after the other. Both work on
-/// the same allocator static, that is checked here.
-fn dealloc_after(img: &BinaryImage<'_>, alloc_va: u64) -> Option<u64> {
-    let next = img.find_function(alloc_va)?.end;
-    let range = img.find_function(next)?;
-    let steps = func_decode::decode_func_at(img, range.start);
-    let calls = steps
-        .iter()
-        .filter(|s| matches!(s.op, StepOp::Call { .. }))
-        .count();
-    // The arm64 step decoder keeps the ADRP page when an ADD writes back into the same register, so
-    // a later ADD from it can be off by up to a page: compare by distance, not by exact address.
-    let alloc_addrs = addresses(&func_decode::decode_func_at(img, alloc_va));
-    let shared = addresses(&steps)
-        .iter()
-        .any(|a| alloc_addrs.iter().any(|b| a.abs_diff(*b) < 0x1000));
-    (shared && range.end - range.start <= 0x80 && (1..=3).contains(&calls)).then_some(range.start)
-}
-
-/// Every address a function forms, including `address + constant`.
-fn addresses(steps: &[Step]) -> HashSet<u64> {
-    let mut regs: HashMap<u8, u64> = HashMap::new();
-    let mut out = HashSet::new();
-    for s in steps {
-        let (reg, value) = match s.op {
-            StepOp::Addr { reg, target } => (reg, target),
-            StepOp::AddImm { rd, rn, imm } => match regs.get(&rn) {
-                Some(base) => (rd, base.wrapping_add_signed(imm)),
-                None => continue,
-            },
-            _ => continue,
-        };
-        regs.insert(reg, value);
-        out.insert(value);
-    }
-    out
-}
-
-/// Reads the constants `Interactivity::default` writes. The accessibility strings are the first run
-/// of `None::<SharedString>` (`0xff`) fields.
-fn interactivity_fields(img: &BinaryImage<'_>, default_steps: &[Step]) -> Option<usize> {
-    let fields = constant_stores(img.arch, default_steps);
-    let none_at = |o: i64| fields.get(&(o, 1)).is_some_and(|v| v & 0xff == 0xff);
-    (0..0x400)
-        .step_by(8)
-        .find(|&o| (0..4).all(|i| none_at(o + i * FIELD_STRIDE)))
-        .map(|o| o as usize)
-}
-
-/// `(offset, size) -> value` of every constant a function stores through a non-stack register.
-fn constant_stores(arch: Arch, steps: &[Step]) -> HashMap<(i64, u8), u64> {
-    let mut regs: HashMap<u8, u64> = HashMap::new();
-    let mut out = HashMap::new();
-    for s in steps {
-        match s.op {
-            StepOp::MovImm { reg, value } => {
-                regs.insert(reg, value);
-            }
-            StepOp::Addr { reg, .. } | StepOp::Load { reg, .. } => {
-                regs.remove(&reg);
-            }
-            StepOp::AddImm { rd, .. } | StepOp::MovReg { rd, .. } => {
-                regs.remove(&rd);
-            }
-            StepOp::Call { .. } => regs.retain(|&r, _| is_callee_saved(arch, r)),
-            StepOp::Store {
-                reg,
-                offset,
-                size,
-                imm,
-                ..
-            } => {
-                if let Some(v) = imm.or_else(|| reg.and_then(|r| regs.get(&r).copied())) {
-                    out.entry((offset, size)).or_insert(v);
-                }
-            }
-            _ => {}
-        }
-    }
-    out
 }
 
 /// Registers every supported ABI keeps across a call.

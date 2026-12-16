@@ -6,7 +6,7 @@
 mod arm64;
 mod x64;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::image::{Arch, BinaryFormat, BinaryImage};
 
@@ -102,7 +102,15 @@ pub fn decode_func(img: &BinaryImage<'_>, start: u64, end: u64) -> Vec<Step> {
     };
     match img.arch {
         Arch::Arm64 => arm64::decode_arm64(start, bytes),
-        Arch::X64 => x64::decode_x64(start, bytes),
+        Arch::X64 => x64::decode_x64(start, bytes, |slot| {
+            if img.relocs.is_empty() {
+                return None;
+            }
+            img.relocs
+                .binary_search_by_key(&slot, |r| r.va)
+                .ok()
+                .map(|idx| img.relocs[idx].target_va)
+        }),
     }
 }
 
@@ -189,6 +197,14 @@ pub fn find_callers(img: &BinaryImage<'_>, targets: &HashSet<u64>) -> Vec<(u64, 
             }
         }
         Arch::X64 => {
+            let mut got_map: HashMap<u64, u64> = HashMap::new();
+            if !img.relocs.is_empty() {
+                for r in &img.relocs {
+                    if targets.contains(&r.target_va) {
+                        got_map.insert(r.va, r.target_va);
+                    }
+                }
+            }
             if bytes.len() >= 5 {
                 for i in 0..bytes.len() - 4 {
                     let op = bytes[i];
@@ -197,6 +213,17 @@ pub fn find_callers(img: &BinaryImage<'_>, targets: &HashSet<u64>) -> Vec<(u64, 
                         let next_rip = base_va + (i + 5) as u64;
                         let dst = (next_rip as i64).wrapping_add(rel) as u64;
                         if targets.contains(&dst) {
+                            hits.push((base_va + i as u64, dst));
+                        }
+                    } else if !got_map.is_empty()
+                        && op == 0xff
+                        && i + 5 < bytes.len()
+                        && (bytes[i + 1] == 0x15 || bytes[i + 1] == 0x25)
+                    {
+                        let rel = i32::from_le_bytes(bytes[i + 2..i + 6].try_into().unwrap()) as i64;
+                        let next_rip = base_va + (i + 6) as u64;
+                        let slot = (next_rip as i64).wrapping_add(rel) as u64;
+                        if let Some(&dst) = got_map.get(&slot) {
                             hits.push((base_va + i as u64, dst));
                         }
                     }

@@ -18,6 +18,12 @@ static ORIG_CALLS: AtomicUsize = AtomicUsize::new(0);
 static LAST_SHIFT_SEEN: AtomicUsize = AtomicUsize::new(99);
 static LAST_TAKE_SEEN: AtomicUsize = AtomicUsize::new(99);
 static TOGGLE_CALLS: AtomicUsize = AtomicUsize::new(0);
+static LAST_TOGGLE_ARG0: AtomicUsize = AtomicUsize::new(0);
+static LAST_TOGGLE_ARG2: AtomicUsize = AtomicUsize::new(0);
+
+const LEGACY_PICKER_OFF: usize = 0x878;
+const LEGACY_INTENT_OFF: usize = 0x8f0;
+const LEGACY_BURST_OFF: usize = 0xe40;
 
 unsafe extern "C" fn fake_picker_poll(out: *mut u64, _fut: *const u8, _cx: *mut c_void) -> *mut u64 {
     ORIG_CALLS.fetch_add(1, Ordering::AcqRel);
@@ -56,9 +62,13 @@ unsafe extern "C" fn fake_open_emoji_picker(
     ORIG_CALLS.fetch_add(1, Ordering::AcqRel);
 }
 
-unsafe extern "C" fn fake_toggle_burst(pane: *mut u8, _win: *mut c_void, _cx: *mut c_void) {
+unsafe extern "C" fn fake_toggle_burst(arg0: *mut u8, _win: *mut c_void, arg2: *mut c_void) {
     TOGGLE_CALLS.fetch_add(1, Ordering::AcqRel);
-    unsafe { pane.add(CHAT_PANE_BURST_OFF).write(1) };
+    LAST_TOGGLE_ARG0.store(arg0 as usize, Ordering::Release);
+    LAST_TOGGLE_ARG2.store(arg2 as usize, Ordering::Release);
+    if !TOGGLE_BURST_TAKES_PICKER.load(Ordering::Acquire) {
+        unsafe { arg0.add(LEGACY_BURST_OFF).write(1) };
+    }
 }
 
 unsafe extern "C" fn fake_quick_reactions_take(out: *mut u8, take_iter: *mut u8) -> *mut u8 {
@@ -127,16 +137,9 @@ impl Drop for DetourResetGuard {
         ] {
             disable_plugin(id);
         }
-        ORIG_GIF_PICKER_SEND.store(0, Ordering::Release);
-        GIF_PICKER_STATE_OFF.store(0, Ordering::Release);
-        ORIG_STICKER_PICKER_SEND.store(0, Ordering::Release);
-        STICKER_PICKER_STATE_OFF.store(0, Ordering::Release);
-        ORIG_MASKED_URL_PASTE.store(0, Ordering::Release);
-        ORIG_BURST_PLAYING_COUNT.store(0, Ordering::Release);
-        ORIG_OPEN_EMOJI_PICKER.store(0, Ordering::Release);
-        TOGGLE_BURST_FN.store(0, Ordering::Release);
-        ORIG_QUICK_REACTIONS_TAKE.store(0, Ordering::Release);
-        ORIG_HOVER_BAR_SHIFT.store(0, Ordering::Release);
+        reset_for_tests();
+        LAST_TOGGLE_ARG0.store(0, Ordering::Release);
+        LAST_TOGGLE_ARG2.store(0, Ordering::Release);
     }
 }
 
@@ -149,14 +152,15 @@ fn gif_and_sticker_picker_detours_intercept_state_zero_and_fallback_otherwise() 
 
     ORIG_GIF_PICKER_SEND.store(fake_picker_poll as *const () as usize, Ordering::Release);
     GIF_PICKER_STATE_OFF.store(0x60, Ordering::Release);
+    GIF_URL_OFF.store(0x40, Ordering::Release);
     ORIG_STICKER_PICKER_SEND.store(fake_picker_poll as *const () as usize, Ordering::Release);
     STICKER_PICKER_STATE_OFF.store(0x40, Ordering::Release);
 
-    // Prepare fake GIF future with valid URL String at +0x38 and state=0 at +0x60.
+    // Prepare fake GIF future with valid URL String at dynamic +0x40 (`2.0.101686`) and state=0 at +0x60.
     let url = String::from("https://media.tenor.com/demo.gif");
     let mut gif_fut = [0u8; 0x80];
     unsafe {
-        let base = gif_fut.as_mut_ptr().add(GIF_URL_STRING_OFF);
+        let base = gif_fut.as_mut_ptr().add(0x40);
         base.cast::<usize>().write_unaligned(url.capacity());
         base.add(8).cast::<*const u8>().write_unaligned(url.as_ptr());
         base.add(16).cast::<usize>().write_unaligned(url.len());
@@ -293,6 +297,10 @@ fn masked_paste_quick_reactions_hover_shift_and_super_reaction_detours_honor_set
     ORIG_BURST_PLAYING_COUNT.store(fake_burst_count as *const () as usize, Ordering::Release);
     ORIG_OPEN_EMOJI_PICKER.store(fake_open_emoji_picker as *const () as usize, Ordering::Release);
     TOGGLE_BURST_FN.store(fake_toggle_burst as *const () as usize, Ordering::Release);
+    CHAT_PANE_PICKER_OFF.store(LEGACY_PICKER_OFF, Ordering::Release);
+    CHAT_PANE_INTENTION_OFF.store(LEGACY_INTENT_OFF, Ordering::Release);
+    CHAT_PANE_BURST_OFF.store(LEGACY_BURST_OFF, Ordering::Release);
+    TOGGLE_BURST_TAKES_PICKER.store(false, Ordering::Release);
 
     disable_plugin("superReactionTweaks");
     assert_eq!(unsafe { detour_burst_playing_count(0, 0, 0) }, 7);
@@ -314,14 +322,15 @@ fn masked_paste_quick_reactions_hover_shift_and_super_reaction_detours_honor_set
     enable_plugin("superReactionTweaks", &cfg_sr);
     assert_eq!(unsafe { detour_burst_playing_count(0, 0, 0) }, 0);
 
-    // Reaction picker open (`tag=0, intent=1, burst=0`) triggers `toggle_burst` once.
-    let mut pane = vec![0u8; 0xf00];
+    // Reaction picker open (`tag=0, intent=1, burst=0`) triggers `toggle_burst` once (`2.0.101081` ABI).
+    let mut pane = vec![0u8; 0x1100];
     let mut dummy_win = 1u8;
-    let mut dummy_cx = 1u8;
+    let mut dummy_app = 7u8;
+    let mut dummy_cx: *mut c_void = (&raw mut dummy_app).cast::<c_void>();
     unsafe {
-        pane.as_mut_ptr().add(CHAT_PANE_PICKER_TAG_OFF).cast::<u32>().write_unaligned(0);
-        pane.as_mut_ptr().add(CHAT_PANE_INTENTION_OFF).cast::<u64>().write_unaligned(1);
-        pane[CHAT_PANE_BURST_OFF] = 0;
+        pane.as_mut_ptr().add(LEGACY_PICKER_OFF).cast::<u32>().write_unaligned(0);
+        pane.as_mut_ptr().add(LEGACY_INTENT_OFF).cast::<u64>().write_unaligned(1);
+        pane[LEGACY_BURST_OFF] = 0;
     }
     TOGGLE_CALLS.store(0, Ordering::Release);
     unsafe {
@@ -338,7 +347,9 @@ fn masked_paste_quick_reactions_hover_shift_and_super_reaction_detours_honor_set
         );
     }
     assert_eq!(TOGGLE_CALLS.load(Ordering::Acquire), 1);
-    assert_eq!(pane[CHAT_PANE_BURST_OFF], 1);
+    assert_eq!(pane[LEGACY_BURST_OFF], 1);
+    assert_eq!(LAST_TOGGLE_ARG0.load(Ordering::Acquire), pane.as_mut_ptr() as usize);
+    assert_eq!(LAST_TOGGLE_ARG2.load(Ordering::Acquire), (&raw mut dummy_cx) as usize);
 
     // Already in Super Reaction mode (`burst=1`) must NOT double-toggle burst back off.
     unsafe {
@@ -355,13 +366,13 @@ fn masked_paste_quick_reactions_hover_shift_and_super_reaction_detours_honor_set
         );
     }
     assert_eq!(TOGGLE_CALLS.load(Ordering::Acquire), 1);
-    assert_eq!(pane[CHAT_PANE_BURST_OFF], 1);
+    assert_eq!(pane[LEGACY_BURST_OFF], 1);
 
     // Closed picker (`tag=2`, `CHAT_PANE_PICKER_CLOSED`) must NOT toggle burst.
-    pane[CHAT_PANE_BURST_OFF] = 0;
+    pane[LEGACY_BURST_OFF] = 0;
     unsafe {
         pane.as_mut_ptr()
-            .add(CHAT_PANE_PICKER_TAG_OFF)
+            .add(LEGACY_PICKER_OFF)
             .cast::<u32>()
             .write_unaligned(CHAT_PANE_PICKER_CLOSED);
         detour_open_emoji_picker(
@@ -377,18 +388,18 @@ fn masked_paste_quick_reactions_hover_shift_and_super_reaction_detours_honor_set
         );
     }
     assert_eq!(TOGGLE_CALLS.load(Ordering::Acquire), 1);
-    assert_eq!(pane[CHAT_PANE_BURST_OFF], 0);
+    assert_eq!(pane[LEGACY_BURST_OFF], 0);
     unsafe {
         pane.as_mut_ptr()
-            .add(CHAT_PANE_PICKER_TAG_OFF)
+            .add(LEGACY_PICKER_OFF)
             .cast::<u32>()
             .write_unaligned(0);
     }
 
     // Non-reaction picker (`intent=3`, composer emoji picker) must NOT toggle burst.
-    pane[CHAT_PANE_BURST_OFF] = 0;
+    pane[LEGACY_BURST_OFF] = 0;
     unsafe {
-        pane.as_mut_ptr().add(CHAT_PANE_INTENTION_OFF).cast::<u64>().write_unaligned(3);
+        pane.as_mut_ptr().add(LEGACY_INTENT_OFF).cast::<u64>().write_unaligned(3);
         detour_open_emoji_picker(
             pane.as_mut_ptr(),
             0,
@@ -403,11 +414,16 @@ fn masked_paste_quick_reactions_hover_shift_and_super_reaction_detours_honor_set
     }
     assert_eq!(TOGGLE_CALLS.load(Ordering::Acquire), 1);
 
-    // `superReactByDefault = false` must NOT toggle burst even for reaction picker.
-    cfg_sr.set_plugin_setting("superReactionTweaks", "superReactByDefault", json!(false));
-    enable_plugin("superReactionTweaks", &cfg_sr);
+    // `2.0.101686` ABI (`takes_picker=true`, shifted `0x9c8/0xa40/0x1020`): flips `burst=1` directly
+    // and passes `(&mut EmojiPicker = pane + 0x9c8, window, *cx = app)`, NEVER `chat_pane`!
+    CHAT_PANE_PICKER_OFF.store(0x9c8, Ordering::Release);
+    CHAT_PANE_INTENTION_OFF.store(0xa40, Ordering::Release);
+    CHAT_PANE_BURST_OFF.store(0x1020, Ordering::Release);
+    TOGGLE_BURST_TAKES_PICKER.store(true, Ordering::Release);
     unsafe {
-        pane.as_mut_ptr().add(CHAT_PANE_INTENTION_OFF).cast::<u64>().write_unaligned(1);
+        pane.as_mut_ptr().add(0x9c8).cast::<u32>().write_unaligned(0);
+        pane.as_mut_ptr().add(0xa40).cast::<u64>().write_unaligned(1);
+        pane[0x1020] = 0;
         detour_open_emoji_picker(
             pane.as_mut_ptr(),
             0,
@@ -420,5 +436,47 @@ fn masked_paste_quick_reactions_hover_shift_and_super_reaction_detours_honor_set
             (&raw mut dummy_cx).cast::<c_void>(),
         );
     }
-    assert_eq!(TOGGLE_CALLS.load(Ordering::Acquire), 1);
+    assert_eq!(TOGGLE_CALLS.load(Ordering::Acquire), 2);
+    assert_eq!(pane[0x1020], 1);
+    assert_eq!(LAST_TOGGLE_ARG0.load(Ordering::Acquire), pane.as_mut_ptr() as usize + 0x9c8);
+    assert_eq!(LAST_TOGGLE_ARG2.load(Ordering::Acquire), (&raw mut dummy_app) as usize);
+
+    // Fail closed when any required offset is 0 (unscanned).
+    pane[0x1020] = 0;
+    CHAT_PANE_BURST_OFF.store(0, Ordering::Release);
+    unsafe {
+        detour_open_emoji_picker(
+            pane.as_mut_ptr(),
+            0,
+            0,
+            0.0,
+            0.0,
+            0,
+            0,
+            (&raw mut dummy_win).cast::<c_void>(),
+            (&raw mut dummy_cx).cast::<c_void>(),
+        );
+    }
+    assert_eq!(TOGGLE_CALLS.load(Ordering::Acquire), 2);
+    assert_eq!(pane[0x1020], 0);
+    CHAT_PANE_BURST_OFF.store(0x1020, Ordering::Release);
+
+    // `superReactByDefault = false` must NOT toggle burst even for reaction picker.
+    cfg_sr.set_plugin_setting("superReactionTweaks", "superReactByDefault", json!(false));
+    enable_plugin("superReactionTweaks", &cfg_sr);
+    unsafe {
+        pane.as_mut_ptr().add(0xa40).cast::<u64>().write_unaligned(1);
+        detour_open_emoji_picker(
+            pane.as_mut_ptr(),
+            0,
+            0,
+            0.0,
+            0.0,
+            0,
+            0,
+            (&raw mut dummy_win).cast::<c_void>(),
+            (&raw mut dummy_cx).cast::<c_void>(),
+        );
+    }
+    assert_eq!(TOGGLE_CALLS.load(Ordering::Acquire), 2);
 }

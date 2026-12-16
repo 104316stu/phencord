@@ -70,40 +70,26 @@ struct ThreadFlagGuard {
     cell: &'static std::thread::LocalKey<Cell<bool>>,
     prev: bool,
 }
-
 impl ThreadFlagGuard {
     fn enter(cell: &'static std::thread::LocalKey<Cell<bool>>) -> Self {
-        let prev = cell.with(|c| {
-            let old = c.get();
-            c.set(true);
-            old
-        });
-        Self { cell, prev }
+        Self { cell, prev: cell.with(|c| c.replace(true)) }
     }
 }
-
 impl Drop for ThreadFlagGuard {
-    fn drop(&mut self) {
-        self.cell.with(|c| c.set(self.prev));
-    }
+    fn drop(&mut self) { self.cell.with(|c| c.set(self.prev)); }
 }
 
 struct ThreadModeGuard {
     cell: &'static std::thread::LocalKey<Cell<u8>>,
     prev: u8,
 }
-
 impl ThreadModeGuard {
     fn enter(cell: &'static std::thread::LocalKey<Cell<u8>>, mode: u8) -> Self {
-        let prev = cell.with(|c| c.replace(mode));
-        Self { cell, prev }
+        Self { cell, prev: cell.with(|c| c.replace(mode)) }
     }
 }
-
 impl Drop for ThreadModeGuard {
-    fn drop(&mut self) {
-        self.cell.with(|c| c.set(self.prev));
-    }
+    fn drop(&mut self) { self.cell.with(|c| c.set(self.prev)); }
 }
 
 pub(super) unsafe extern "C" fn detour_create_message_to_value(
@@ -237,40 +223,65 @@ pub(super) unsafe extern "C" fn detour_edit_message_poll(
     unsafe { orig(a0, a1, a2) }
 }
 
+unsafe fn rewrite_edit_slice(ptr: *const u8, len: usize) -> Option<String> {
+    if !IN_EDIT_POLL.with(Cell::get) || ptr.is_null() || len == 0 {
+        return None;
+    }
+    panic::catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `ptr`/`len` is a valid non-null UTF-8 slice borrowed from Discord.
+        let raw = unsafe { std::slice::from_raw_parts(ptr, len) };
+        dispatch_edit_content(std::str::from_utf8(raw).ok()?)
+    }))
+    .ok()
+    .flatten()
+}
+
 pub(super) unsafe extern "C" fn detour_json_str_to_value(
     sret: *mut c_void,
     ptr: *const u8,
     len: usize,
 ) -> *mut c_void {
     let tramp = ORIG_JSON_STR_TO_VALUE.load(Ordering::Acquire);
-    if tramp == 0 {
-        return sret;
-    }
+    if tramp == 0 { return sret; }
     // SAFETY: `ORIG_JSON_STR_TO_VALUE` was published by `attach_sret_into` for `json_str_to_value`.
     let orig: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> *mut c_void =
         unsafe { std::mem::transmute(tramp) };
-
-    if !IN_EDIT_POLL.with(Cell::get) || ptr.is_null() || len == 0 {
-        // SAFETY: Forwarding original host arguments to the trampoline.
-        unsafe { orig(sret, ptr, len) };
-        return sret;
-    }
-
-    let rewritten = panic::catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: `ptr`/`len` is a valid non-null UTF-8 slice borrowed from Discord.
-        let raw = unsafe { std::slice::from_raw_parts(ptr, len) };
-        let text = std::str::from_utf8(raw).ok()?;
-        dispatch_edit_content(text)
-    }))
-    .ok()
-    .flatten();
-
-    if let Some(ref buf) = rewritten {
-        // SAFETY: `buf` stays alive across `orig`; Discord copies it into its own allocator.
+    // SAFETY: `ptr`/`len` is borrowed from Discord for the duration of `rewrite_edit_slice`.
+    if let Some(ref buf) = unsafe { rewrite_edit_slice(ptr, len) } {
+        // SAFETY: `buf` stays alive across `orig`; Discord copies into its own allocator.
         unsafe { orig(sret, buf.as_ptr(), buf.len()) };
     } else {
-        // SAFETY: Forwarding original host arguments to the trampoline.
+        // SAFETY: Forwarding original host arguments to the trampoline unchanged.
         unsafe { orig(sret, ptr, len) };
+    }
+    sret
+}
+
+/// Indirect `&&str` (`(sret, *const (*const u8, usize))`) detour used on `2.0.101686+`.
+pub(super) unsafe extern "C" fn detour_json_str_to_value_indirect(
+    sret: *mut c_void,
+    str_ref: *const (*const u8, usize),
+) -> *mut c_void {
+    let tramp = ORIG_JSON_STR_TO_VALUE.load(Ordering::Acquire);
+    if tramp == 0 { return sret; }
+    // SAFETY: `ORIG_JSON_STR_TO_VALUE` was published by `attach_sret_into` for indirect `json_str_to_value`.
+    let orig: unsafe extern "C" fn(*mut c_void, *const (*const u8, usize)) -> *mut c_void =
+        unsafe { std::mem::transmute(tramp) };
+    let rewritten = if !IN_EDIT_POLL.with(Cell::get) || str_ref.is_null() {
+        None
+    } else {
+        // SAFETY: Inside active edit poll, `str_ref` is a non-null `&&str` fat pointer borrowed from Discord.
+        let (ptr, len) = unsafe { str_ref.read_unaligned() };
+        // SAFETY: `(ptr, len)` was just read from Discord's live `&&str` argument.
+        unsafe { rewrite_edit_slice(ptr, len) }
+    };
+    if let Some(ref buf) = rewritten {
+        let next_ref = (buf.as_ptr(), buf.len());
+        // SAFETY: `buf` and `next_ref` stay alive across `orig`; Discord copies into its allocator.
+        unsafe { orig(sret, &raw const next_ref) };
+    } else {
+        // SAFETY: Forwarding original host arguments to the trampoline.
+        unsafe { orig(sret, str_ref) };
     }
     sret
 }

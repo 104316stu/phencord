@@ -69,6 +69,7 @@ pub(super) struct ResolvedActions {
     pub deep_link: Option<usize>,
     pub platform_state: Option<usize>,
     pub window_workspace: Option<usize>,
+    pub window_workspace_takes_window_id: bool,
     pub entry_window_off: Option<usize>,
     pub composer_mention: Option<usize>,
     pub workspace_panes_off: Option<usize>,
@@ -127,6 +128,7 @@ impl ResolvedActions {
             deep_link: live(s.deep_link_rva),
             platform_state: live(s.platform_state_rva),
             window_workspace: live(s.window_workspace_rva),
+            window_workspace_takes_window_id: s.window_workspace_takes_window_id,
             entry_window_off: s.entry_window_off,
             composer_mention: live(s.composer_mention_rva),
             workspace_panes_off: s.workspace_panes_off,
@@ -409,10 +411,16 @@ pub(super) fn store_from_sigs(base_live: usize, sigs: &ActionSigs) {
     ))]
     {
         let resolved = ResolvedActions::from_sigs(base_live, sigs);
+        let inlined_opts = sigs.rest.options_default_rva.is_none()
+            && sigs.rest.request_rva.is_some()
+            && sigs.rest.options_drop_rva.is_some();
         let missing: Vec<&'static str> = sigs
             .all_fields()
             .into_iter()
-            .filter_map(|(name, val)| val.is_none().then_some(name))
+            .filter_map(|(name, val)| {
+                (val.is_none() && !(inlined_opts && name == "rest.options_default_rva"))
+                    .then_some(name)
+            })
             .collect();
         if !missing.is_empty() {
             log::warn!(

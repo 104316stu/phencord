@@ -3,7 +3,10 @@
 use super::Step;
 
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
-pub(super) fn decode_x64(start: u64, bytes: &[u8]) -> Vec<Step> {
+pub(super) fn decode_x64<F>(start: u64, bytes: &[u8], resolve_got: F) -> Vec<Step>
+where
+    F: Fn(u64) -> Option<u64>,
+{
     use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
     use super::StepOp;
 
@@ -99,9 +102,25 @@ pub(super) fn decode_x64(start: u64, bytes: &[u8]) -> Vec<Step> {
             Mnemonic::Call if insn.op0_kind() == OpKind::NearBranch64 => StepOp::Call {
                 target: insn.near_branch64(),
             },
+            Mnemonic::Call
+                if insn.op0_kind() == OpKind::Memory && insn.memory_base() == Register::RIP =>
+            {
+                match resolve_got(insn.memory_displacement64()) {
+                    Some(target) => StepOp::Call { target },
+                    None => StepOp::Other,
+                }
+            }
             Mnemonic::Jmp if insn.op0_kind() == OpKind::NearBranch64 => StepOp::Jump {
                 target: insn.near_branch64(),
             },
+            Mnemonic::Jmp
+                if insn.op0_kind() == OpKind::Memory && insn.memory_base() == Register::RIP =>
+            {
+                match resolve_got(insn.memory_displacement64()) {
+                    Some(target) => StepOp::Jump { target },
+                    None => StepOp::Other,
+                }
+            }
             Mnemonic::Je
             | Mnemonic::Jne
             | Mnemonic::Ja
@@ -173,6 +192,19 @@ pub(super) fn decode_x64(start: u64, bytes: &[u8]) -> Vec<Step> {
                 StepOp::MovReg {
                     rd: reg_id(insn.op0_register()),
                     rm: reg_id(insn.op1_register()),
+                }
+            }
+            Mnemonic::Mov
+                if insn.op0_kind() == OpKind::Register
+                    && insn.op1_kind() == OpKind::Memory
+                    && insn.memory_base() == Register::RIP =>
+            {
+                match resolve_got(insn.memory_displacement64()) {
+                    Some(target) => StepOp::Addr {
+                        reg: reg_id(insn.op0_register()),
+                        target,
+                    },
+                    None => StepOp::Other,
                 }
             }
             Mnemonic::Mov | Mnemonic::Movzx
@@ -274,7 +306,10 @@ pub(super) fn decode_x64(start: u64, bytes: &[u8]) -> Vec<Step> {
 }
 
 #[cfg(not(any(target_arch = "x86_64", feature = "all-targets")))]
-pub(super) fn decode_x64(_start: u64, _bytes: &[u8]) -> Vec<Step> {
+pub(super) fn decode_x64<F>(_start: u64, _bytes: &[u8], _resolve_got: F) -> Vec<Step>
+where
+    F: Fn(u64) -> Option<u64>,
+{
     Vec::new()
 }
 
@@ -297,7 +332,7 @@ mod tests {
             0x48, 0x83, 0x61, 0x10, 0x00, // and qword ptr [rcx + 0x10], 0
             0x83, 0x49, 0x20, 0xff, // or dword ptr [rcx + 0x20], -1
         ];
-        let steps = decode_x64(0x1000, code);
+        let steps = decode_x64(0x1000, code, |_| None);
         let ops: Vec<StepOp> = steps.into_iter().map(|s| s.op).collect();
         assert_eq!(
             ops,

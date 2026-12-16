@@ -304,3 +304,43 @@ fn pe_inject_rejects_malformed_headers_and_missing_padding() {
     bad_imp[0x628..0xA00].fill(0x11);
     assert!(pe_inject_import_dll(&mut bad_imp, WINDOWS_DLL_NAME, WINDOWS_ENTRY_SYMBOL).is_err());
 }
+
+#[test]
+fn resolve_executable_supports_linux_2_0_101686_bin_discord_phoenix_layout() {
+    let root = std::env::temp_dir().join(format!(
+        "phencord-linux-layout-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let bin_dir = root.join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+
+    let elf_bin = bin_dir.join("discord-phoenix");
+    let wrapper = root.join("DiscordDevelopment");
+    fs::write(&elf_bin, b"\x7fELF\x02\x01\x01\x00").unwrap();
+    fs::write(
+        &wrapper,
+        "#!/bin/sh\nexec \"$(dirname \"$0\")/bin/discord-phoenix\" \"$@\"\n",
+    )
+    .unwrap();
+
+    // Directory, shell wrapper, and direct ELF path all resolve to `bin/discord-phoenix`.
+    assert_eq!(resolve_executable(&root).unwrap(), elf_bin);
+    assert_eq!(resolve_executable(&wrapper).unwrap(), elf_bin);
+    assert_eq!(resolve_executable(&elf_bin).unwrap(), elf_bin);
+
+    // Legacy layout where root `DiscordDevelopment` is itself an ELF binary stays intact,
+    // even when a large ELF sits beside a `bin/discord-phoenix` file (bounded prefix read).
+    let legacy = root.join("legacy");
+    fs::create_dir_all(legacy.join("bin")).unwrap();
+    fs::write(legacy.join("bin/discord-phoenix"), b"\x7fELF\x02\x01\x01\x00").unwrap();
+    let legacy_elf = legacy.join("DiscordDevelopment");
+    let mut big_elf = vec![0u8; 64 * 1024];
+    big_elf[..8].copy_from_slice(b"\x7fELF\x02\x01\x01\x00");
+    // Embed `discord-phoenix` past the 4 KiB bounded prefix; must still be treated as ELF.
+    big_elf[8192..8207].copy_from_slice(b"discord-phoenix");
+    fs::write(&legacy_elf, &big_elf).unwrap();
+    assert_eq!(resolve_executable(&legacy_elf).unwrap(), legacy_elf);
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -11,7 +11,7 @@ use crate::plugins::api::HookCaps;
 use super::install_plugin_hooks::attach_once;
 use super::messages::detour_forum_post_to_value;
 use super::retry::SyncOutcome;
-use super::{ACTIVE_OUTGOING, ORIG_PARSE_JSON_VALUE};
+use super::{discord_alloc, ACTIVE_OUTGOING, DISCORD_ALLOC_FN, ORIG_PARSE_JSON_VALUE};
 
 /// Fast-path gate flag for `HookCaps::CLIENT_GATES` subscribers.
 pub(super) static ACTIVE_CLIENT_GATES: AtomicBool = AtomicBool::new(false);
@@ -27,6 +27,8 @@ static UPLOAD_STRING_FROM_FN: AtomicUsize = AtomicUsize::new(0);
 static UPLOAD_VALUE_FROM_STR_FN: AtomicUsize = AtomicUsize::new(0);
 static UPLOAD_MAP_INSERT_FN: AtomicUsize = AtomicUsize::new(0);
 static UPLOAD_DROP_OPT_VAL_FN: AtomicUsize = AtomicUsize::new(0);
+static UPLOAD_INSERT_RETURNS_FULL: AtomicBool = AtomicBool::new(false);
+static UPLOAD_DROP_IS_BARE_VALUE: AtomicBool = AtomicBool::new(false);
 
 /// `JumpGateDecision::Allowed` discriminant (`0 | (1 << 63)`).
 const JUMP_DECISION_ALLOWED_TAG: u64 = 0x8000_0000_0000_0000;
@@ -189,8 +191,36 @@ unsafe fn read_attachment_filename(attachment: *const u8) -> Option<String> {
     std::str::from_utf8(bytes).ok().map(str::to_owned)
 }
 
+/// Drops the displaced `Option<serde_json::Value>` returned by `Map::insert` (`+0`) or
+/// `IndexMap::insert_full` (`+8`, after the leading `usize` index).
+///
+/// When `drop_is_bare_value` is `true`, `drop_fn` is `drop_in_place::<serde_json::Value>` rather
+/// than `drop_in_place::<Option<Value>>`, so we skip dropping when the `Option::None` niche word
+/// (`u64::MAX`) is present.
+///
+/// # Safety
+/// `old_buf` must hold the live return value of `Map::insert` or `IndexMap::insert_full`, and
+/// `drop_fn` must match `drop_is_bare_value`.
+pub(super) unsafe fn drop_displaced_insert_value(
+    old_buf: &mut [u64; 12],
+    insert_returns_full: bool,
+    drop_is_bare_value: bool,
+    drop_fn: unsafe extern "C" fn(*mut u8),
+) {
+    let opt_word = usize::from(insert_returns_full);
+    if drop_is_bare_value && old_buf[opt_word] == u64::MAX {
+        return;
+    }
+    // SAFETY: `opt_word` skips the leading `usize` index for `insert_full` (pointing strictly at
+    // `Option<Value>`), and `old_buf[opt_word] != u64::MAX` guarantees `Some(Value)` for bare drops.
+    unsafe {
+        drop_fn(old_buf.as_mut_ptr().add(opt_word).cast::<u8>());
+    }
+}
+
 /// Replaces the `"filename"` entry in Discord's `serde_json::Map<String, Value>` at `map_ptr`
-/// using Discord's own `String::from_str`, `Value::from_str`, `Map::insert`, and `Option<Value>` drop.
+/// using Discord's own `String::from_str` (or `__rust_alloc`), `Value::from_str`, `Map::insert` /
+/// `IndexMap::insert_full`, and the matching drop helper.
 ///
 /// # Safety
 /// `map_ptr` must point to an initialized Discord `serde_json::Map<String, Value>` (`0x48` bytes).
@@ -199,26 +229,40 @@ unsafe fn replace_map_filename(map_ptr: *mut u8, new_name: &str) {
     let val_from_str = UPLOAD_VALUE_FROM_STR_FN.load(Ordering::Acquire);
     let map_insert = UPLOAD_MAP_INSERT_FN.load(Ordering::Acquire);
     let drop_opt_val = UPLOAD_DROP_OPT_VAL_FN.load(Ordering::Acquire);
-    if str_from == 0 || val_from_str == 0 || map_insert == 0 || drop_opt_val == 0 {
+    if val_from_str == 0 || map_insert == 0 || drop_opt_val == 0 {
         return;
     }
+    let insert_returns_full = UPLOAD_INSERT_RETURNS_FULL.load(Ordering::Acquire);
+    let drop_is_bare_value = UPLOAD_DROP_IS_BARE_VALUE.load(Ordering::Acquire);
+
     #[repr(C, align(16))]
     struct AlignedBuf<const WORDS: usize>([u64; WORDS]);
 
     let mut key_buf = AlignedBuf::<4>([0; 4]);
     let mut val_buf = AlignedBuf::<10>([0; 10]);
-    let mut old_buf = AlignedBuf::<10>([0; 10]);
+    let mut old_buf = AlignedBuf::<12>([u64::MAX; 12]);
 
-    // SAFETY: All 4 targets were decoded and cross-checked from `upload_slot_req_rva` itself;
-    // `key_buf` (24B String), `val_buf` (72B Value), and `old_buf` (72B Option<Value>) are
-    // 16-byte aligned with headroom, and `drop_opt_val` frees the displaced previous Value.
+    // SAFETY: All targets were decoded from `upload_slot_req_rva` (or Discord's `__rust_alloc`
+    // when `String::from` was inlined on `2.0.101686+`); `key_buf` (32B >= 24B `String`),
+    // `val_buf` (80B >= 72B `Value`), and `old_buf` (96B >= 80B `(usize, Option<Value>)`) are
+    // 16-byte aligned with headroom.
     unsafe {
-        call_sret_2(
-            str_from,
-            key_buf.0.as_mut_ptr().cast::<u8>(),
-            b"filename".as_ptr() as usize,
-            8,
-        );
+        if str_from != 0 {
+            call_sret_2(
+                str_from,
+                key_buf.0.as_mut_ptr().cast::<u8>(),
+                b"filename".as_ptr() as usize,
+                8,
+            );
+        } else {
+            let Some(key_ptr) = discord_alloc(8, 1) else {
+                return;
+            };
+            std::ptr::copy_nonoverlapping(b"filename".as_ptr(), key_ptr, 8);
+            key_buf.0[0] = 8; // cap
+            key_buf.0[1] = key_ptr as usize as u64; // ptr
+            key_buf.0[2] = 8; // len
+        }
         call_sret_2(
             val_from_str,
             val_buf.0.as_mut_ptr().cast::<u8>(),
@@ -233,7 +277,12 @@ unsafe fn replace_map_filename(map_ptr: *mut u8, new_name: &str) {
             val_buf.0.as_mut_ptr() as usize,
         );
         let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(drop_opt_val);
-        drop_fn(old_buf.0.as_mut_ptr().cast::<u8>());
+        drop_displaced_insert_value(
+            &mut old_buf.0,
+            insert_returns_full,
+            drop_is_bare_value,
+            drop_fn,
+        );
     }
 }
 
@@ -350,19 +399,23 @@ pub(super) unsafe fn sync_message_gate_hooks(
     let need_upload_attach = ORIG_UPLOAD_SLOT_REQ.load(Ordering::Acquire) == 0
         || (mg.upload_slot_req_alt_rva.is_some()
             && ORIG_UPLOAD_SLOT_REQ_ALT.load(Ordering::Acquire) == 0);
-    if want_upload_slot && mg.has_upload_slot_rename() && need_upload_attach {
-        if let (Some(off), Some(sf), Some(vf), Some(mi), Some(dp)) = (
+    let has_alloc = DISCORD_ALLOC_FN.load(Ordering::Acquire) != 0;
+    if want_upload_slot && mg.has_upload_slot_rename_with_alloc(has_alloc) && need_upload_attach {
+        if let (Some(off), Some(vf), Some(mi), Some(dp)) = (
             mg.upload_filename_off,
-            mg.upload_string_from_rva,
             mg.upload_value_from_str_rva,
             mg.upload_map_insert_rva,
             mg.upload_drop_opt_val_rva,
         ) {
             UPLOAD_FILENAME_OFF.store(off, Ordering::Release);
-            UPLOAD_STRING_FROM_FN.store(base_live.wrapping_add(sf as usize), Ordering::Release);
+            if let Some(sf) = mg.upload_string_from_rva {
+                UPLOAD_STRING_FROM_FN.store(base_live.wrapping_add(sf as usize), Ordering::Release);
+            }
             UPLOAD_VALUE_FROM_STR_FN.store(base_live.wrapping_add(vf as usize), Ordering::Release);
             UPLOAD_MAP_INSERT_FN.store(base_live.wrapping_add(mi as usize), Ordering::Release);
             UPLOAD_DROP_OPT_VAL_FN.store(base_live.wrapping_add(dp as usize), Ordering::Release);
+            UPLOAD_INSERT_RETURNS_FULL.store(mg.upload_insert_returns_full, Ordering::Release);
+            UPLOAD_DROP_IS_BARE_VALUE.store(mg.upload_drop_is_bare_value, Ordering::Release);
         }
         // SAFETY: `upload_slot_req_rva` is a validated `sret` entry matching `detour_upload_slot_req`.
         let primary_ok = unsafe {

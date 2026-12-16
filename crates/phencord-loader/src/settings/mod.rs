@@ -8,8 +8,10 @@
 mod detours;
 mod install;
 mod lifecycle;
+mod splice;
+mod visibility;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_void, CStr};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicUsize};
@@ -25,8 +27,8 @@ pub(crate) use lifecycle::set_open_for_tests;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(unused_imports))]
 pub use lifecycle::refresh_cached_ui;
 pub use lifecycle::{has_overlay_hook, is_open, notify_app, refresh_host_window, refresh_window};
+pub(crate) use visibility::{ensure_is_page_visible_hook, phoenix_page};
 
-pub(super) const PHOENIX_PAGE: u8 = 24;
 pub(super) const NO_PAGE: u8 = 0xff;
 pub(super) const UNTITLED: u16 = u16::MAX;
 pub(super) const MAX_ENTRY: usize = 0x200;
@@ -196,10 +198,14 @@ pub(super) static ORIG_SECTION: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_SIDEBAR: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_OVERLAY: AtomicUsize = AtomicUsize::new(0);
 pub(super) static OVERLAY_VEC_PUSH: OnceLock<VecPushAnyFn> = OnceLock::new();
+pub(in crate::settings) static OVERLAY_GROW_ONE: OnceLock<splice::OverlayGrowOneFn> = OnceLock::new();
 pub(super) static OVERLAY_DEFERRED_INTO_ANY: OnceLock<DeferredIntoAnyFn> = OnceLock::new();
 pub(super) static OVERLAY_WITH_LAYER_PRIORITY: OnceLock<WithLayerPriorityFn> = OnceLock::new();
 pub(super) static OVERLAY_MARK_MODAL: OnceLock<MarkModalLayerFn> = OnceLock::new();
 pub(super) static ORIG_PUSH: AtomicUsize = AtomicUsize::new(0);
+pub(super) static ORIG_SIDEBAR_ENTRIES: AtomicUsize = AtomicUsize::new(0);
+pub(in crate::settings) static ENTRY_GROW_ONE: OnceLock<splice::EntryGrowOneFn> = OnceLock::new();
+pub(super) static ENTRY_SIZE: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_HEADING: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_SELECTED: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ORIG_PAGE_CHANGED: AtomicUsize = AtomicUsize::new(0);
@@ -213,5 +219,7 @@ pub(super) static ORIG_TITLE_HELPER: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
     pub(super) static AFTER_EXPERIENCE: Cell<bool> = const { Cell::new(false) };
     pub(super) static NEXT_CATEGORY: Cell<*mut u8> = const { Cell::new(ptr::null_mut()) };
+    pub(super) static IN_SIDEBAR: Cell<bool> = const { Cell::new(false) };
+    pub(super) static NEXT_CATEGORY_LABEL: RefCell<String> = const { RefCell::new(String::new()) };
     pub(super) static SELECTING: Cell<bool> = const { Cell::new(false) };
 }

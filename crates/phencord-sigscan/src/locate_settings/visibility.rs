@@ -180,6 +180,100 @@ fn locate_visibility_guards_x64(img: &BinaryImage<'_>) -> Vec<VisibilityGuardSig
     found
 }
 
+/// Locates `is_page_visible(page: u8, flags: u64) -> bool` immediately after `page_name_va`
+/// and extracts the `Phoenix Dev` page discriminant (`24` on 2.0.101081, `25` on 2.0.101686).
+pub(super) fn locate_page_visible_after(
+    img: &BinaryImage<'_>,
+    page_name_va: u64,
+) -> (Option<u64>, u8) {
+    let Ok(idx) = img.function_starts.binary_search(&page_name_va) else {
+        return (None, 24);
+    };
+    let end = (idx + 6).min(img.function_starts.len());
+    for &cand in &img.function_starts[idx + 1..end] {
+        let Some(range) = img.find_function(cand) else {
+            continue;
+        };
+        let sz = range.end.saturating_sub(range.start) as usize;
+        if !(0x40..=0x240).contains(&sz) {
+            continue;
+        }
+        let Some(bytes) = img.text.slice_at(range.start, sz) else {
+            continue;
+        };
+        match img.arch {
+            Arch::Arm64 => {
+                let mut has_bit32 = false;
+                let mut has_bit40 = false;
+                let mut max_page = 0u8;
+                for chunk in bytes.as_chunks::<4>().0 {
+                    let w = u32::from_le_bytes(*chunk);
+                    // `ubfx xD, x1, #32, #1` (`0xd360_8020 | rd`)
+                    if (w & 0xffff_ffe0) == 0xd360_8020 {
+                        has_bit32 = true;
+                    }
+                    // `ubfx xD, x1, #40, #1` (`0xd368_a020 | rd`) or `#40, #8` (`0xd368_bc20 | rd`)
+                    if (w & 0xffff_ffe0) == 0xd368_a020 || (w & 0xffff_ffe0) == 0xd368_bc20 {
+                        has_bit40 = true;
+                    }
+                    // `cmp wN, #imm12` (`0x7100_001f`)
+                    if (w & 0xffc0_001f) == 0x7100_001f {
+                        let imm = (w >> 10) & 0xfff;
+                        if (0x14..=0x28).contains(&imm) {
+                            max_page = max_page.max(imm as u8);
+                        }
+                    }
+                }
+                if has_bit32 && has_bit40 {
+                    let page = if max_page >= 0x14 { max_page } else { 24 };
+                    return (Some(img.va_to_rva(range.start)), page);
+                }
+            }
+            Arch::X64 => {
+                #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+                {
+                    use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
+                    let mut dec = Decoder::with_ip(64, bytes, range.start, DecoderOptions::NONE);
+                    let mut has_bit32 = false;
+                    let mut has_bit40 = false;
+                    let mut max_page = 0u8;
+                    while dec.can_decode() {
+                        let insn = dec.decode();
+                        match insn.mnemonic() {
+                            Mnemonic::Shr if insn.op1_kind() == OpKind::Immediate8 => {
+                                match insn.immediate8() {
+                                    0x20 => has_bit32 = true,
+                                    0x28 => has_bit40 = true,
+                                    _ => {}
+                                }
+                            }
+                            Mnemonic::Cmp if insn.op0_kind() == OpKind::Register => {
+                                let imm = match insn.op1_kind() {
+                                    OpKind::Immediate8 => Some(insn.immediate8() as u64),
+                                    OpKind::Immediate8to32 => Some(insn.immediate8to32() as u64),
+                                    OpKind::Immediate32 => Some(insn.immediate32() as u64),
+                                    _ => None,
+                                };
+                                if let Some(v) = imm {
+                                    if (0x14..=0x28).contains(&v) {
+                                        max_page = max_page.max(v as u8);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if has_bit32 && has_bit40 {
+                        let page = if max_page >= 0x14 { max_page } else { 24 };
+                        return (Some(img.va_to_rva(range.start)), page);
+                    }
+                }
+            }
+        }
+    }
+    (None, 24)
+}
+
 /// Locates `is_page_visible` page-range guards (`sub page, #9; cmp page, #15`).
 pub fn locate_visibility_guards(img: &BinaryImage<'_>) -> Vec<VisibilityGuardSig> {
     let mut found = Vec::new();

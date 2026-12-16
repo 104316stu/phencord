@@ -202,3 +202,51 @@ fn forum_post_fallback_works_without_attachment_pointer_anchor() {
         );
     }
 }
+
+#[test]
+fn detects_upload_insert_full_and_bare_value_drop_vs_map_insert_option_drop() {
+    for arch in archs() {
+        // 1. 2.0.101081 layout: `Map::insert` wrapper (no `+0x38`) + unconditional `drop_in_place::<Option<Value>>`.
+        let (legacy_prog, vtables) = full_program(0);
+        let (legacy_sigs, _) = scan_fixture(
+            arch,
+            &legacy_prog,
+            &vtables,
+            Some("parse_json_value"),
+            Some("create_msg_to_val"),
+            None,
+        );
+        assert!(!legacy_sigs.upload_insert_returns_full, "{arch:?}");
+        assert!(!legacy_sigs.upload_drop_is_bare_value, "{arch:?}");
+
+        // 2. 2.0.101686 layout: `IndexMap::insert_full` (reads `hash_builder` at `+0x38`) +
+        //    `CondBranch`-gated bare `drop_in_place::<Value>`.
+        let (mut new_prog, vtables2) = full_program(0);
+        if let Some((_, ops)) = new_prog.iter_mut().find(|(n, _)| *n == "map_insert") {
+            *ops = vec![Op::FieldAddr(0x38), Op::Pad(48)];
+        }
+        if let Some((_, ops)) = new_prog
+            .iter_mut()
+            .find(|(n, _)| *n == "upload_slot_primary")
+        {
+            let mut updated = Vec::with_capacity(ops.len() + 2);
+            for op in ops.iter().copied() {
+                if matches!(op, Op::Call("drop_opt_val")) {
+                    updated.push(Op::CondBranch);
+                }
+                updated.push(op);
+            }
+            *ops = updated;
+        }
+        let (new_sigs, _) = scan_fixture(
+            arch,
+            &new_prog,
+            &vtables2,
+            Some("parse_json_value"),
+            Some("create_msg_to_val"),
+            None,
+        );
+        assert!(new_sigs.upload_insert_returns_full, "{arch:?}");
+        assert!(new_sigs.upload_drop_is_bare_value, "{arch:?}");
+    }
+}

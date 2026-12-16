@@ -114,6 +114,13 @@ pub struct GpuiSigs {
     pub select_new_rva: Option<u64>,
     #[serde(default)]
     pub select_options_rva: Option<u64>,
+    /// `true` when `Select::options` takes `Vec<SelectOption>` by pointer (`(sret, select, *mut Vec)`)
+    /// instead of a slice (`(sret, select, ptr, len)`), e.g. Windows `2.0.101686`.
+    #[serde(default)]
+    pub select_options_takes_vec: bool,
+    /// `Select.options: Vec<SelectOption>` byte offset (`0x1f8` in `2.0.101081`, `0x200` in `2.0.101686`).
+    #[serde(default)]
+    pub select_options_vec_off: Option<usize>,
     #[serde(default)]
     pub div_child_select_rva: Option<u64>,
     #[serde(default)]
@@ -136,7 +143,8 @@ pub(super) fn is_glue(img: &BinaryImage<'_>, va: u64) -> bool {
 }
 
 /// Extracts the `Option<SharedString>` field offset from `Switch::label` or `Switch::description`
-/// (or its inner callee). Look for `ldrb w*, [x*, #off]` where `0x20 <= off <= 0x180`.
+/// (or its inner callee). Looks for `ldrb w*, [x*, #off]` or `add r, self, #off` followed by a
+/// 16-byte store to `[self, #off]` where `0x20 <= off <= 0x180`.
 pub(super) fn decode_switch_string_off(img: &BinaryImage<'_>, setter_va: u64) -> Option<usize> {
     let inspect = |fn_va: u64| -> Option<usize> {
         let steps = func_decode::decode_func_at(img, fn_va);
@@ -152,6 +160,20 @@ pub(super) fn decode_switch_string_off(img: &BinaryImage<'_>, setter_va: u64) ->
                 Some(offset as usize)
             }
             _ => None,
+        }).or_else(|| {
+            // 2.0.101686 `Switch::description` drops in place via `add/lea r, self + #off`
+            // followed immediately by a call to `drop_in_place`.
+            steps.iter().take(24).enumerate().find_map(|(i, s)| match s.op {
+                StepOp::AddImm { rn, imm, .. }
+                    if !func_decode::is_stack_reg(img.arch, rn)
+                        && (0x20..=0x180).contains(&imm)
+                        && imm % 8 == 0
+                        && steps[i + 1..].iter().take(4).any(|n| matches!(n.op, StepOp::Call { .. })) =>
+                {
+                    Some(imm as usize)
+                }
+                _ => None,
+            })
         })
     };
     if let Some(off) = inspect(setter_va) {
@@ -219,6 +241,7 @@ pub(super) fn decode_handler_offset(img: &BinaryImage<'_>, setter_va: u64) -> Op
 pub fn locate_gpui_from_refs(
     img: &BinaryImage<'_>,
     devmode_vas: &HashSet<u64>,
+    a11y_switch_vas: &HashSet<u64>,
     upload_logs_vas: &HashSet<u64>,
     style_ref_vas: &HashSet<u64>,
     justify_vas: &HashSet<u64>,
@@ -230,8 +253,14 @@ pub fn locate_gpui_from_refs(
     invalidation_rs_slots: &HashSet<u64>,
     refs: &[CodeRef],
 ) -> Result<GpuiSigs, String> {
-    // 1. Anchor on `"set-devmodeDeveloper Mode"`.
-    let ds = div_switch::locate_devmode_div_and_switch(img, devmode_vas, refs)?;
+    // 1. Anchor on `"set-devmode"` (2.0.101081) or `"phoenix-upload-logs"` + `"a11y-switch-icons"` (2.0.101686+).
+    let ds = div_switch::locate_devmode_div_and_switch(
+        img,
+        devmode_vas,
+        a11y_switch_vas,
+        upload_logs_vas,
+        refs,
+    )?;
 
     // 2. Anchor on `"phoenix-upload-logs"` for `Button::new`, `Button::on_click`, and `ActionRow`.
     let btn = button::locate_button_and_action_row(
@@ -271,15 +300,17 @@ pub fn locate_gpui_from_refs(
         None => (None, None, None),
     };
     let (img_from_url_rva, img_into_element_rva, div_child_img_rva) =
-        select_img::locate_img_helpers(img, banner_art_vas, refs);
+        select_img::locate_img_helpers(img, banner_art_vas, ds.div_new_va, refs);
     let (
         select_new_rva,
         select_options_rva,
+        select_options_takes_vec,
+        select_options_vec_off,
         div_child_select_rva,
         select_selected_off,
         select_placeholder_off,
         select_on_change_off,
-    ) = select_img::locate_select_helpers(img, add_game_select_vas, refs);
+    ) = select_img::locate_select_helpers(img, add_game_select_vas, ds.div_new_va, refs);
 
     let style = style::locate_style_offsets(img, style_ref_vas, justify_vas, refs);
 
@@ -345,6 +376,8 @@ pub fn locate_gpui_from_refs(
         button_pad_x_off: btn.button_pad_x_off,
         select_new_rva,
         select_options_rva,
+        select_options_takes_vec,
+        select_options_vec_off,
         div_child_select_rva,
         select_selected_off,
         select_placeholder_off,

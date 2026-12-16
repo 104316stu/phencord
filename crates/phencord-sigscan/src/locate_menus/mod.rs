@@ -17,7 +17,8 @@ use crate::image::{BinaryImage, CodeRef};
 use crate::locate_actions::find_location_slots_by_file;
 
 use helpers::{
-    batch_direct_callers, classify_role_menus, intersect2, intersect3, locate_convert_app_menu,
+    batch_direct_callers, classify_role_menus, detect_hosted_item_stride,
+    detect_msg_target_msg_off, intersect2, intersect3, locate_convert_app_menu,
     locate_floating_motion, locate_search_query_serializers, only, Funcs,
 };
 
@@ -165,15 +166,19 @@ impl MenuAnchors {
                 .collect()
         };
 
-        let convert_app_menu_rva =
-            locate_convert_app_menu(img, &funcs(&self.workspace_menu_rs)).map(|va| img.va_to_rva(va));
+        let (convert_app_menu_rva, menu_item_stride) =
+            match locate_convert_app_menu(img, &funcs(&self.workspace_menu_rs)) {
+                Some((va, stride)) => (Some(img.va_to_rva(va)), Some(stride)),
+                None => (None, None),
+            };
 
-        let msg_menu_items_rva = only(intersect3(
+        let msg_menu_items_fn = only(intersect3(
             &funcs(&self.msg_ctx_menu_str),
             &funcs(&self.chat_ctx_menu_rs),
             &funcs(&self.copy_image_item),
-        ))
-        .map(|(va, _)| img.va_to_rva(va));
+        ));
+        let msg_menu_items_rva = msg_menu_items_fn.map(|(va, _)| img.va_to_rva(va));
+        let msg_target_msg_off = msg_menu_items_fn.and_then(|f| detect_msg_target_msg_off(img, f));
 
         let guild_menu_items_rva = only(intersect3(
             &funcs(&self.guild_menu_rs),
@@ -194,8 +199,9 @@ impl MenuAnchors {
         ));
         let search_result_menu_rva = search_result_menu_fn.map(|(va, _)| img.va_to_rva(va));
 
-        // Tiny `"Copy Role ID"` + `"COPY_ID_ROLE"` builders (< 0x100 B) and search result menu
-        // callers are resolved in a single `.text` caller scan pass.
+        // Tiny `"Copy Role ID"` + `"COPY_ID_ROLE"` builders (< 0x1c0 B; grew from < 0x100 B in
+        // `2.0.101081` to 0x124..0x140 B in `2.0.101686`) and search result menu callers are
+        // resolved in a single `.text` caller scan pass.
         let role_candidates: Funcs = intersect2(
             &funcs(&self.copy_id_role),
             &funcs(&self.copy_role_id_label),
@@ -203,7 +209,7 @@ impl MenuAnchors {
         .into_iter()
         .filter(|&(s, e)| {
             let sz = e.saturating_sub(s);
-            sz > 0 && sz < 0x100
+            sz > 0 && sz < 0x1c0
         })
         .collect();
         let mut caller_targets: Vec<u64> = role_candidates.iter().map(|&(s, _)| s).collect();
@@ -226,18 +232,20 @@ impl MenuAnchors {
             .and_then(|callers| only(intersect2(callers, &search_results_funcs)))
             .map(|(va, _)| img.va_to_rva(va));
 
-        let hosted_menu_render_rva = only(intersect3(
+        let hosted_menu_render_fn = only(intersect3(
             &funcs(&self.hosted_menu_rs),
             &funcs(&self.hosted_menu_parts),
             &funcs(&self.mana_menu_surface),
-        ))
-        .map(|(va, _)| img.va_to_rva(va));
+        ));
+        let hosted_menu_render_rva = hosted_menu_render_fn.map(|(va, _)| img.va_to_rva(va));
 
-        let expr_picker_menu_rva = only(intersect2(
+        let expr_picker_menu_fn = only(intersect2(
             &funcs(&self.expr_picker_title),
             &funcs(&self.copy_id_emoji),
-        ))
-        .map(|(va, _)| img.va_to_rva(va));
+        ));
+        let expr_picker_menu_rva = expr_picker_menu_fn.map(|(va, _)| img.va_to_rva(va));
+        let hosted_item_stride =
+            detect_hosted_item_stride(img, hosted_menu_render_fn, expr_picker_menu_fn);
 
         let user_menu_rva = only(intersect2(
             &funcs(&self.user_menu_rs),
@@ -277,6 +285,9 @@ impl MenuAnchors {
 
         let sigs = MenuSigs {
             convert_app_menu_rva,
+            menu_item_stride,
+            msg_target_msg_off,
+            hosted_item_stride,
             msg_menu_items_rva,
             guild_menu_items_rva,
             channel_menu_items_rva,

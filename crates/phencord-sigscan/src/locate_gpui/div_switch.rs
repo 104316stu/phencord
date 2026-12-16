@@ -31,15 +31,45 @@ pub(super) struct ActionRowDivs {
     pub(super) div_child_str_va: Option<u64>,
 }
 
-/// 1. Anchor on `"set-devmodeDeveloper Mode"` for `div_new`/`div_flex`/`div_flex_col` and `Switch`.
+/// Locates `div_new`/`div_flex`/`div_flex_col` and `Switch` methods.
+///
+/// Tries `"set-devmode"` first (`2.0.101081`); falls back to `"phoenix-upload-logs"` for `div_*`
+/// and `"a11y-switch-icons"` for `Switch::*` (`2.0.101686+`).
 pub(super) fn locate_devmode_div_and_switch(
     img: &BinaryImage<'_>,
     devmode_vas: &HashSet<u64>,
+    a11y_switch_vas: &HashSet<u64>,
+    upload_logs_vas: &HashSet<u64>,
+    refs: &[CodeRef],
+) -> Result<DevmodeDivSwitch, String> {
+    if let Ok(ds) = locate_from_single_anchor(img, devmode_vas, refs) {
+        return Ok(ds);
+    }
+    let (caller_loc_va, div_new_va, div_flex_va, div_flex_col_va) =
+        locate_div_triple_after_upload_logs(img, upload_logs_vas, refs)?;
+    let (switch_new_va, switch_into_div_va, switch_label_off, switch_desc_off, switch_on_change_off) =
+        locate_switch_from_anchor(img, a11y_switch_vas, refs)?;
+    Ok(DevmodeDivSwitch {
+        caller_loc_va,
+        div_new_va,
+        div_flex_va,
+        div_flex_col_va,
+        switch_new_va,
+        switch_into_div_va,
+        switch_label_off,
+        switch_desc_off,
+        switch_on_change_off,
+    })
+}
+
+fn locate_from_single_anchor(
+    img: &BinaryImage<'_>,
+    anchor_vas: &HashSet<u64>,
     refs: &[CodeRef],
 ) -> Result<DevmodeDivSwitch, String> {
     let dev_ref = refs
         .iter()
-        .find(|r| devmode_vas.contains(&r.target_va))
+        .find(|r| anchor_vas.contains(&r.target_va))
         .ok_or_else(|| "set-devmode reference not found".to_owned())?;
     let dev_fn = img
         .find_function(dev_ref.insn_va)
@@ -77,8 +107,96 @@ pub(super) fn locate_devmode_div_and_switch(
         .next()
         .ok_or_else(|| "div_flex_col not found after div_flex".to_owned())?;
 
-    // Collect real calls after `set-devmode` load.
-    let blob_start = dev_ref.target_va;
+    let (switch_new_va, switch_into_div_va, switch_label_off, switch_desc_off, switch_on_change_off) =
+        decode_switch_after_ref(img, &dev_steps, dev_idx, dev_ref.target_va)?;
+
+    Ok(DevmodeDivSwitch {
+        caller_loc_va,
+        div_new_va,
+        div_flex_va,
+        div_flex_col_va,
+        switch_new_va,
+        switch_into_div_va,
+        switch_label_off,
+        switch_desc_off,
+        switch_on_change_off,
+    })
+}
+
+fn locate_div_triple_after_upload_logs(
+    img: &BinaryImage<'_>,
+    upload_logs_vas: &HashSet<u64>,
+    refs: &[CodeRef],
+) -> Result<(u64, u64, u64, u64), String> {
+    let uref = refs
+        .iter()
+        .find(|r| upload_logs_vas.contains(&r.target_va))
+        .ok_or_else(|| "phoenix-upload-logs reference not found".to_owned())?;
+    let ufn = img
+        .find_function(uref.insn_va)
+        .ok_or_else(|| "phoenix-upload-logs function bounds not found".to_owned())?;
+    let steps = func_decode::decode_func(img, ufn.start, ufn.end);
+    let uidx = steps
+        .iter()
+        .position(|s| s.va == uref.insn_va)
+        .ok_or_else(|| "phoenix-upload-logs instruction not decoded".to_owned())?;
+    for (rel, s) in steps[uidx + 1..].iter().enumerate() {
+        let StepOp::Addr { target, .. } = s.op else {
+            continue;
+        };
+        if !img.is_location_at(target) {
+            continue;
+        }
+        let loc_idx = uidx + 1 + rel;
+        let mut calls = steps[loc_idx + 1..]
+            .iter()
+            .take(18)
+            .filter_map(|n| match n.op {
+                StepOp::Call { target } => resolve_real_call(img, target),
+                _ => None,
+            });
+        if let (Some(dnew), Some(dflex), Some(dflex_col)) =
+            (calls.next(), calls.next(), calls.next())
+        {
+            if dnew != dflex
+                && dflex != dflex_col
+                && dnew != dflex_col
+                && dflex.abs_diff(dflex_col) <= 0x2000
+                && dnew.abs_diff(dflex) <= 0x100000
+            {
+                return Ok((target, dnew, dflex, dflex_col));
+            }
+        }
+    }
+    Err("div_new/div_flex/div_flex_col triple not found after phoenix-upload-logs".to_owned())
+}
+
+fn locate_switch_from_anchor(
+    img: &BinaryImage<'_>,
+    anchor_vas: &HashSet<u64>,
+    refs: &[CodeRef],
+) -> Result<(u64, u64, usize, usize, usize), String> {
+    let sref = refs
+        .iter()
+        .find(|r| anchor_vas.contains(&r.target_va))
+        .ok_or_else(|| "a11y-switch-icons reference not found".to_owned())?;
+    let sfn = img
+        .find_function(sref.insn_va)
+        .ok_or_else(|| "a11y-switch-icons function bounds not found".to_owned())?;
+    let steps = func_decode::decode_func(img, sfn.start, sfn.end);
+    let sidx = steps
+        .iter()
+        .position(|s| s.va == sref.insn_va)
+        .ok_or_else(|| "a11y-switch-icons instruction not decoded".to_owned())?;
+    decode_switch_after_ref(img, &steps, sidx, sref.target_va)
+}
+
+fn decode_switch_after_ref(
+    img: &BinaryImage<'_>,
+    dev_steps: &[func_decode::Step],
+    dev_idx: usize,
+    blob_start: u64,
+) -> Result<(u64, u64, usize, usize, usize), String> {
     let blob_end = blob_start + 0x400;
     let after_calls: Vec<(usize, u64)> = dev_steps[dev_idx + 1..]
         .iter()
@@ -93,11 +211,15 @@ pub(super) fn locate_devmode_div_and_switch(
 
     let &(sw_idx, switch_new_va) = after_calls
         .first()
-        .ok_or_else(|| "Switch::new not found after set-devmode".to_owned())?;
+        .ok_or_else(|| "Switch::new not found after switch anchor".to_owned())?;
 
     // Collect non-glue calls after `Switch::new` that don't load i18n literals from the same blob.
-    // On Windows x64, `cx.entity()` may appear as a non-inlined helper call between `Switch::description`
-    // and `Switch::on_change`, so classify each setter by its decoded body rather than rigid indices.
+    // Ignore repeated calls to the same helper (e.g. `memcpy` on Windows MSVC, where `memcpy` is
+    // larger than 32 bytes and repeats between every large-struct builder call).
+    let mut call_counts: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    for &(_, callee) in after_calls.iter().skip(1).take(24) {
+        *call_counts.entry(callee).or_insert(0) += 1;
+    }
     let mut setters = Vec::new();
     let mut prev_call_idx = sw_idx;
     for &(c_idx, callee) in after_calls.iter().skip(1) {
@@ -105,16 +227,19 @@ pub(super) fn locate_devmode_div_and_switch(
             matches!(s.op, StepOp::Addr { target, .. } if target >= blob_start && target < blob_end)
         });
         prev_call_idx = c_idx;
-        if !gap_loads_blob && !is_glue(img, callee) {
+        if !gap_loads_blob
+            && !is_glue(img, callee)
+            && call_counts.get(&callee).copied().unwrap_or(0) <= 2
+        {
             setters.push(callee);
-            if setters.len() == 8 {
+            if setters.len() == 10 {
                 break;
             }
         }
     }
     if setters.len() < 4 {
         return Err(format!(
-            "expected at least 4 Switch setters after set-devmode, got {}",
+            "expected at least 4 Switch setters after switch anchor, got {}",
             setters.len()
         ));
     }
@@ -144,17 +269,13 @@ pub(super) fn locate_devmode_div_and_switch(
         .get(chg_pos + 1)
         .ok_or_else(|| "Switch::into_div not found after Switch::on_change".to_owned())?;
 
-    Ok(DevmodeDivSwitch {
-        caller_loc_va,
-        div_new_va,
-        div_flex_va,
-        div_flex_col_va,
+    Ok((
         switch_new_va,
         switch_into_div_va,
         switch_label_off,
         switch_desc_off,
         switch_on_change_off,
-    })
+    ))
 }
 
 /// 3. Decode `ActionRow` to extract `div_gap`, `div_style_mut`, `text_block`, `div_child_div`,

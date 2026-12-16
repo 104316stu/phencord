@@ -33,6 +33,8 @@ pub(super) struct ResolvedStoreActions {
     pub user_get: Option<usize>,
     pub channel_get: Option<usize>,
     pub guild_get: Option<usize>,
+    pub guild_get_takes_state_and_id: bool,
+    pub guild_bucket_stride: usize,
     pub current_user_off: Option<usize>,
     pub users_off: Option<usize>,
     pub channels_off: Option<usize>,
@@ -75,6 +77,8 @@ impl ResolvedStoreActions {
             user_get: live(st.user_get_rva),
             channel_get: live(st.channel_get_rva),
             guild_get: live(st.guild_get_rva),
+            guild_get_takes_state_and_id: st.guild_get_takes_state_and_id,
+            guild_bucket_stride: st.guild_bucket_stride.unwrap_or(0x3C0),
             current_user_off: st.current_user_off,
             users_off: st.users_off,
             channels_off: st.channels_off,
@@ -103,7 +107,6 @@ impl ResolvedStoreActions {
             && core.alloc.is_some()
             && core.dealloc.is_some()
             && self.request.is_some()
-            && self.options_default.is_some()
             && self.options_drop.is_some()
             && self.boxed_future_drop.is_some()
             && self.response_drop.is_some()

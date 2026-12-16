@@ -347,8 +347,8 @@ pub(crate) fn bootstrap_entry() {
             );
         }
         Err(e) => {
-            log::warn!("access_gate: {e}");
-            health::set_subsystem("access_gate", HookState::Failed, e.clone());
+            log::info!("access_gate: {e} (non-fatal, skipped)");
+            health::set_subsystem("access_gate", HookState::Skipped, e.clone());
         }
     }
     let _ = plugins::permissions_rpc_dev::record_startup_timing("access_gate:done");
@@ -399,6 +399,17 @@ pub(crate) fn bootstrap_entry() {
     if let Ok(fn_sigs) = &report.fake_nitro {
         // SAFETY: `base_live` and `fn_sigs` were verified against the live Discord Phoenix process image.
         unsafe { plugin_bus::init(base_live, fn_sigs) };
+    }
+    if let Ok(gpui_sigs) = &report.gpui {
+        if let Some(tap) = &gpui_sigs.ui_tap {
+            // SAFETY: `tap.alloc_rva` and `tap.dealloc_rva` are Discord's verified `__rust_alloc`/`__rust_dealloc`.
+            unsafe {
+                plugin_bus::set_discord_allocator(
+                    base_live.wrapping_add(tap.alloc_rva as usize),
+                    base_live.wrapping_add(tap.dealloc_rva as usize),
+                );
+            }
+        }
     }
     if let Ok(ph_sigs) = &report.plugin_hooks {
         // SAFETY: `base_live` and `ph_sigs` were verified against the live Discord Phoenix process image.

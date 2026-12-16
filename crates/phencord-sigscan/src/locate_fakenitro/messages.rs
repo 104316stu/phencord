@@ -11,25 +11,42 @@ use super::{follow_tail_jumps, FakeNitroSigs};
 /// 4b. Outgoing `CreateMessage` / `ScheduledMessage` `serde_json::to_value` + `parse_json_value`.
 pub(super) fn locate_outgoing_json_helpers(
     img: &BinaryImage<'_>,
-    create_ser_va: Option<u64>,
+    create_ser_vas: &[u64],
     sched_ser_va: Option<u64>,
     caller_hits: &[(u64, u64)],
     sigs: &mut FakeNitroSigs,
 ) {
-    let mut create_to_val_va: Option<u64> = None;
-    let mut sched_to_val_va: Option<u64> = None;
+    let mut create_pairs: Vec<(u64, u64)> = Vec::new();
+    let mut sched_callers: Vec<u64> = Vec::new();
     for &(site, dst) in caller_hits {
         let Some(caller_range) = img.find_function(site) else {
             continue;
         };
-        if Some(dst) == create_ser_va && create_to_val_va.is_none() {
-            create_to_val_va = Some(caller_range.start);
-            sigs.create_message_to_value_rva = Some(img.va_to_rva(caller_range.start));
+        if create_ser_vas.contains(&dst) && !create_pairs.contains(&(caller_range.start, dst)) {
+            create_pairs.push((caller_range.start, dst));
         }
-        if Some(dst) == sched_ser_va && sched_to_val_va.is_none() {
-            sched_to_val_va = Some(caller_range.start);
-            sigs.sched_message_to_value_rva = Some(img.va_to_rva(caller_range.start));
+        if Some(dst) == sched_ser_va && !sched_callers.contains(&caller_range.start) {
+            sched_callers.push(caller_range.start);
         }
+    }
+
+    // Collect `serde_json::from_str::<Value>` candidates from all `sched_ser_va` callers so we can
+    // disambiguate when `create_ser_va` has an earlier unrelated caller (e.g. Win `2.0.101686`).
+    let mut sched_targets: HashSet<u64> = HashSet::new();
+    let mut sched_to_val_va: Option<u64> = None;
+    for &stv_va in &sched_callers {
+        if let Some(srange) = img.find_function(stv_va) {
+            let sz = srange.end.saturating_sub(srange.start);
+            if sched_to_val_va.is_none() || sz <= 0x200 {
+                sched_to_val_va = Some(stv_va);
+            }
+            for (_, c) in func_decode::func_calls(img, srange.start, srange.end) {
+                sched_targets.insert(follow_tail_jumps(img, c, 3));
+            }
+        }
+    }
+    if let Some(stv_va) = sched_to_val_va {
+        sigs.sched_message_to_value_rva = Some(img.va_to_rva(stv_va));
     }
 
     // `parse_json_value` is called inside `create_message_to_value` after `create_ser_va`.
@@ -37,45 +54,47 @@ pub(super) fn locate_outgoing_json_helpers(
     //  - being outside the local REST crate (`abs_diff > 0x200000` from `create_to_val_va`),
     //  - having a real function body (`size >= 0x40`, not an outlined stub),
     //  - and NOT being the unwind resume stub at the very end of the function.
-    if let (Some(ctv_va), Some(cser_va)) = (create_to_val_va, create_ser_va) {
-        if let Some(range) = img.find_function(ctv_va) {
-            let calls = func_decode::func_calls(img, range.start, range.end);
-            let ser_idx = calls
-                .iter()
-                .position(|&(_, c)| follow_tail_jumps(img, c, 3) == cser_va);
-            if let Some(idx) = ser_idx {
-                let mut sched_targets: HashSet<u64> = HashSet::new();
-                if let Some(stv_va) = sched_to_val_va {
-                    if let Some(srange) = img.find_function(stv_va) {
-                        for (_, c) in func_decode::func_calls(img, srange.start, srange.end) {
-                            sched_targets.insert(follow_tail_jumps(img, c, 3));
-                        }
-                    }
-                }
-                for &(_, c) in &calls[idx + 1..] {
-                    let dst = follow_tail_jumps(img, c, 3);
-                    if dst.abs_diff(ctv_va) <= 0x200000 {
-                        continue;
-                    }
-                    let Some(dr) = img.find_function(dst) else {
-                        continue;
-                    };
-                    let dsz = dr.end.saturating_sub(dr.start);
-                    if !(0x40..=0x400).contains(&dsz) {
-                        continue;
-                    }
-                    if !sched_targets.is_empty() && !sched_targets.contains(&dst) {
-                        continue;
-                    }
-                    // Verify it does not end in `_Unwind_Resume` (i.e. has a `Ret` instruction).
-                    let dsteps = func_decode::decode_func(img, dr.start, dr.end);
-                    let has_ret = dsteps.iter().any(|s| matches!(s.op, StepOp::Ret));
-                    if has_ret {
-                        sigs.parse_json_value_rva = Some(img.va_to_rva(dst));
-                        break;
-                    }
-                }
+    let find_parse_in = |ctv_va: u64, cser_va: u64| -> Option<u64> {
+        let range = img.find_function(ctv_va)?;
+        let calls = func_decode::func_calls(img, range.start, range.end);
+        let ser_idx = calls
+            .iter()
+            .position(|&(_, c)| follow_tail_jumps(img, c, 3) == cser_va)?;
+        for &(_, c) in &calls[ser_idx + 1..] {
+            let dst = follow_tail_jumps(img, c, 3);
+            if dst.abs_diff(ctv_va) <= 0x200000 {
+                continue;
             }
+            let Some(dr) = img.find_function(dst) else {
+                continue;
+            };
+            let dsz = dr.end.saturating_sub(dr.start);
+            if !(0x40..=0x400).contains(&dsz) {
+                continue;
+            }
+            if !sched_targets.is_empty() && !sched_targets.contains(&dst) {
+                continue;
+            }
+            let dsteps = func_decode::decode_func(img, dr.start, dr.end);
+            if dsteps.iter().any(|s| matches!(s.op, StepOp::Ret)) {
+                return Some(dst);
+            }
+        }
+        None
+    };
+
+    if !create_pairs.is_empty() {
+        let mut chosen_create = None;
+        for &(ctv_va, cser_va) in &create_pairs {
+            if let Some(parse_va) = find_parse_in(ctv_va, cser_va) {
+                chosen_create = Some(ctv_va);
+                sigs.parse_json_value_rva = Some(img.va_to_rva(parse_va));
+                break;
+            }
+        }
+        let ctv = chosen_create.or_else(|| create_pairs.first().map(|&(va, _)| va));
+        if let Some(ctv_va) = ctv {
+            sigs.create_message_to_value_rva = Some(img.va_to_rva(ctv_va));
         }
     }
 }
@@ -182,7 +201,7 @@ pub(super) fn locate_edit_message_helpers(
         if !is_content_lit {
             continue;
         }
-        let window_end = (i + 20).min(steps.len());
+        let window_end = (i + 24).min(steps.len());
         for st in &steps[i + 1..window_end] {
             let StepOp::Call { target: call_dst } = st.op else {
                 continue;
@@ -192,13 +211,13 @@ pub(super) fn locate_edit_message_helpers(
                 continue;
             };
             let rsz = rr.end.saturating_sub(rr.start);
-            if !(0x18..=0x80).contains(&rsz) {
+            if !(0x18..=0xb0).contains(&rsz) {
                 continue;
             }
+            let rsteps = func_decode::decode_func(img, rr.start, rr.end);
             if img.arch == Arch::X64 {
                 // Skip `String::from("content")`; `json_str_to_value` sets `Value::String`
                 // discriminant (`0x8000_0000_0000_0003`) or is reached via `&String -> &str` thunk.
-                let rsteps = func_decode::decode_func(img, rr.start, rr.end);
                 let writes_str_tag = rsteps.iter().any(|rs| {
                     matches!(
                         rs.op,
@@ -220,9 +239,37 @@ pub(super) fn locate_edit_message_helpers(
                 continue;
             }
             sigs.json_str_to_value_rva = Some(img.va_to_rva(resolved));
+            sigs.json_str_to_value_indirect = is_indirect_str_arg(img, &rr, &rsteps);
             break 'edit_search;
         }
     }
+}
+
+/// Returns `true` when `json_str_to_value` takes an indirect `&&str` pointer (`[arg + 0]`, `[arg + 8]`)
+/// rather than direct `(ptr, len)` scalar args (`2.0.101686` vs `2.0.101081`).
+fn is_indirect_str_arg(img: &BinaryImage<'_>, range: &Range<u64>, steps: &[func_decode::Step]) -> bool {
+    let str_arg_reg = match img.arch {
+        Arch::Arm64 => 0,                      // x0 (sret is x8)
+        Arch::X64 => func_decode::arg1_reg(img), // rdx on PE, rsi on SysV (sret is rcx/rdi)
+    };
+    if img.arch == Arch::Arm64 {
+        // Arm64 loads `[x0]` via `ldp x*, x*, [x0]` (`0xa940_0000` with `rn == 0`, `imm7 == 0`).
+        if let Some(bytes) = img.text.slice_at(range.start, range.end.saturating_sub(range.start).min(0x40) as usize) {
+            if bytes.as_chunks::<4>().0.iter().any(|c| {
+                let w = u32::from_le_bytes(*c);
+                (w & 0xffc0_03e0) == 0xa940_0000 && ((w >> 5) & 0x1f) == 0 && ((w >> 15) & 0x7f) == 0
+            }) {
+                return true;
+            }
+        }
+    }
+    let loads0 = steps.iter().take(16).any(|s| {
+        matches!(s.op, StepOp::Load { base, offset: 0, size: 8, .. } if base == str_arg_reg)
+    });
+    let loads8 = steps.iter().take(16).any(|s| {
+        matches!(s.op, StepOp::Load { base, offset: 8, size: 8, .. } if base == str_arg_reg)
+    });
+    loads0 && loads8
 }
 
 /// 6. Incoming `Message` JSON parser (`from_str_message_rva`):

@@ -6,11 +6,14 @@ use crate::func_decode::{self, StepOp};
 use crate::image::{Arch, BinaryImage};
 
 /// Locates the shared non-generic `voice_join_guard(window, channel_id, flag, app) -> bool`
-/// tail-called from the tiny wrapper invoked at the entry of `select_voice_channel`.
+/// called at the entry of `select_voice_channel` (either via a tiny tail-jump thunk in `101081`
+/// or directly across multiple `voice/joins.rs` callers in `101686`).
 pub(super) fn locate_voice_join_guard(
     img: &BinaryImage<'_>,
     voice_join_funcs: &BTreeSet<(u64, u64)>,
 ) -> Option<u64> {
+    let mut direct_counts = std::collections::BTreeMap::<u64, usize>::new();
+    let mut tail_thunks = Vec::<u64>::new();
     for &(start, end) in voice_join_funcs {
         let size = end.saturating_sub(start);
         if !(0x120..=0x450).contains(&size) {
@@ -21,43 +24,88 @@ pub(super) fn locate_voice_join_guard(
             let StepOp::Call { target } = s.op else {
                 continue;
             };
-            let Some(wrapper) = img.find_function(target) else {
+            let Some(callee) = img.find_function(target) else {
                 continue;
             };
-            let wsize = wrapper.end.saturating_sub(wrapper.start);
-            if !(8..=0x20).contains(&wsize) {
-                continue;
-            }
-            let wsteps = func_decode::decode_func(img, wrapper.start, wrapper.end);
-            // Tiny tail-jump thunk (`mov` + zero flag + `jmp/b` -> real guard `0x30..=0x120` bytes).
-            let has_calls = wsteps.iter().any(|ws| matches!(ws.op, StepOp::Call { .. }));
-            let tail_target = wsteps.iter().rev().find_map(|ws| match ws.op {
-                StepOp::Jump { target: t } => Some(t),
-                _ => None,
-            });
-            if !has_calls && wsteps.len() <= 6 {
-                if let Some(inner_va) = tail_target {
-                    if let Some(inner) = img.find_function(inner_va) {
-                        let isize = inner.end.saturating_sub(inner.start);
-                        if (0x30..=0x120).contains(&isize) {
-                            return Some(img.va_to_rva(inner.start));
+            let csize = callee.end.saturating_sub(callee.start);
+            if (8..=0x20).contains(&csize) {
+                let wsteps = func_decode::decode_func(img, callee.start, callee.end);
+                let has_calls = wsteps.iter().any(|ws| matches!(ws.op, StepOp::Call { .. }));
+                let tail_target = wsteps.iter().rev().find_map(|ws| match ws.op {
+                    StepOp::Jump { target: t } => Some(t),
+                    _ => None,
+                });
+                if !has_calls && wsteps.len() <= 6 {
+                    if let Some(inner_va) = tail_target {
+                        if let Some(inner) = img.find_function(inner_va) {
+                            let isize = inner.end.saturating_sub(inner.start);
+                            if (0x30..=0x120).contains(&isize) {
+                                tail_thunks.push(inner.start);
+                                break;
+                            }
                         }
                     }
                 }
+            } else if (0x30..=0x120).contains(&csize)
+                && looks_like_voice_join_guard(img, callee.start, callee.end)
+            {
+                *direct_counts.entry(callee.start).or_insert(0) += 1;
+                break;
             }
         }
     }
+    // `2.0.101081`: `select_voice_channel` calls a tiny tail-jump thunk into `voice_join_guard`
+    // as its first guard call.
+    if let Some(&va) = tail_thunks.first() {
+        return Some(img.va_to_rva(va));
+    }
+    // `2.0.101686+`: all `select_voice_channel` monomorphizations call `voice_join_guard` directly
+    // as their first call (count >= 4). Exclude helpers (like `first_account`) called BY the guard.
+    let multi: Vec<(u64, usize)> = direct_counts
+        .into_iter()
+        .filter(|&(_, cnt)| cnt >= 2)
+        .collect();
+    if !multi.is_empty() {
+        let called_by_candidate: HashSet<u64> = multi
+            .iter()
+            .filter_map(|&(va, _)| img.find_function(va))
+            .flat_map(|fr| func_decode::func_calls(img, fr.start, fr.end))
+            .filter_map(|(_, dst)| img.find_function(dst).map(|r| r.start))
+            .collect();
+        let top: Vec<u64> = multi
+            .iter()
+            .filter(|&&(va, _)| !called_by_candidate.contains(&va))
+            .map(|&(va, _)| va)
+            .collect();
+        if top.len() == 1 {
+            return Some(img.va_to_rva(top[0]));
+        }
+    }
     None
+}
+
+/// Checks `voice_join_guard(window, channel_id, flag, app) -> bool`: 2..=4 direct calls,
+/// at least one conditional branch (short-circuit check before calling the modal helper),
+/// and normal return.
+fn looks_like_voice_join_guard(img: &BinaryImage<'_>, start: u64, end: u64) -> bool {
+    let steps = func_decode::decode_func(img, start, end);
+    let calls = steps
+        .iter()
+        .filter(|s| matches!(s.op, StepOp::Call { .. }))
+        .count();
+    let has_branch = steps.iter().any(|s| matches!(s.op, StepOp::CondBranch));
+    let has_ret = steps.iter().any(|s| matches!(s.op, StepOp::Ret));
+    (2..=4).contains(&calls) && has_branch && has_ret
 }
 
 pub(super) fn locate_sound_cmd_send(
     img: &BinaryImage<'_>,
     ringtone_funcs: &BTreeSet<(u64, u64)>,
 ) -> Option<u64> {
+    let mut first_hop = Vec::new();
+    let mut seen = HashSet::new();
     for &(start, end) in ringtone_funcs {
-        let steps = func_decode::decode_func(img, start, end);
-        let mut seen = HashSet::new();
-        for s in &steps {
+        for s in func_decode::decode_func(img, start, end) {
             let StepOp::Call { target } = s.op else {
                 continue;
             };
@@ -68,10 +116,28 @@ pub(super) fn locate_sound_cmd_send(
                 continue;
             };
             let size = fr.end.saturating_sub(fr.start);
-            if !(0x60..=0x260).contains(&size) {
+            if (0x60..=0x260).contains(&size) && is_sound_cmd_send_fn(img, fr.start, fr.end) {
+                return Some(img.va_to_rva(fr.start));
+            }
+            if (0x40..=0x180).contains(&size) {
+                first_hop.push((fr.start, fr.end));
+            }
+        }
+    }
+    // `2.0.101686`: `call_ringing_beat` calls a small dispatch wrapper that calls `Sender::<SoundCmd>::send`.
+    for (start, end) in first_hop {
+        for s in func_decode::decode_func(img, start, end) {
+            let StepOp::Call { target } = s.op else {
+                continue;
+            };
+            if !seen.insert(target) {
                 continue;
             }
-            if is_sound_cmd_send_fn(img, fr.start, fr.end) {
+            let Some(fr) = img.find_function(target) else {
+                continue;
+            };
+            let size = fr.end.saturating_sub(fr.start);
+            if (0x60..=0x260).contains(&size) && is_sound_cmd_send_fn(img, fr.start, fr.end) {
                 return Some(img.va_to_rva(fr.start));
             }
         }
@@ -83,7 +149,8 @@ fn is_sound_cmd_send_fn(img: &BinaryImage<'_>, start: u64, end: u64) -> bool {
     let steps = func_decode::decode_func(img, start, end);
     let mut cond_branches = 0usize;
     let mut has_cmd_size_imm = false;
-    let mut call_count = 0usize;
+    let mut neg1_count = 0usize;
+    let mut call_targets = Vec::new();
 
     for s in &steps {
         match s.op {
@@ -91,11 +158,36 @@ fn is_sound_cmd_send_fn(img: &BinaryImage<'_>, start: u64, end: u64) -> bool {
             StepOp::MovImm { value, .. } if (0x60..=0x100).contains(&value) && value % 8 == 0 => {
                 has_cmd_size_imm = true;
             }
-            StepOp::Call { .. } => call_count += 1,
+            StepOp::MovImm { value, .. } if value == 0xffff_ffff || value == u64::MAX => {
+                neg1_count += 1;
+            }
+            StepOp::Call { target } => call_targets.push(target),
             _ => {}
         }
     }
-    cond_branches >= 2 && has_cmd_size_imm && call_count >= 3
+    if cond_branches < 2 || call_targets.len() < 3 {
+        return false;
+    }
+    if has_cmd_size_imm {
+        return true;
+    }
+    // When LLVM copies `SoundCmd` (`0x70` bytes) with SIMD `ldp/stp q*` instead of `memcpy`,
+    // `Sender::send` still passes `-1` (no deadline) to bounded/zero send and calls unbounded
+    // send whose slot stride (`sizeof(SoundCmd) + 8 = 0x78`) appears as an immediate.
+    neg1_count >= 2
+        && call_targets.into_iter().any(|t| {
+            img.find_function(t).is_some_and(|fr| {
+                let sz = fr.end.saturating_sub(fr.start);
+                (0x60..=0x200).contains(&sz)
+                    && func_decode::decode_func(img, fr.start, fr.end).iter().any(|cs| {
+                        matches!(
+                            cs.op,
+                            StepOp::MovImm { value, .. }
+                                if (0x68..=0x108).contains(&value) && value % 8 == 0
+                        )
+                    })
+            })
+        })
 }
 
 pub(super) fn locate_call_idle_poll(
@@ -152,7 +244,7 @@ fn has_wildcard_star_x64(img: &BinaryImage<'_>, start: u64, end: u64) -> bool {
 
     let Some(bytes) = img
         .text
-        .slice_at(start, end.saturating_sub(start).min(0x1000) as usize)
+        .slice_at(start, end.saturating_sub(start).min(0x4000) as usize)
     else {
         return false;
     };

@@ -50,6 +50,7 @@ static ORIG_ACTIVE_THEME: AtomicUsize = AtomicUsize::new(0);
 static ORIG_GLOBAL_THEME: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) static SEM_BYTES: AtomicUsize = AtomicUsize::new(0xbb4);
+static SEM_TAG1_OFF: AtomicUsize = AtomicUsize::new(0x40);
 static THEME_BYTES: AtomicUsize = AtomicUsize::new(0x180);
 
 /// `0` means passthrough (default unmodified Discord theme). Non-zero increments on every reload.
@@ -81,7 +82,12 @@ pub unsafe fn install(base_live: usize, sigs: &ManaThemeSigs) -> Result<String, 
     if !(0x20..=MAX_THEME_BYTES).contains(&theme_bytes) {
         return Err(format!("unexpected ManaTheme size {theme_bytes:#x}"));
     }
+    let sem_tag1_off = sigs.semantic_tag1_offset;
+    if sem_tag1_off > 0x400 {
+        return Err(format!("unexpected SemanticColors tag1 offset {sem_tag1_off:#x}"));
+    }
     SEM_BYTES.store(sem_bytes, Ordering::Release);
+    SEM_TAG1_OFF.store(sem_tag1_off, Ordering::Release);
     THEME_BYTES.store(theme_bytes, Ordering::Release);
     init_palette_offsets(sem_bytes);
 
@@ -163,7 +169,7 @@ unsafe fn resolve_semantic_ptr(orig_theme: *const u8) -> Option<*const u8> {
     }
     let sem_addr = match tag {
         0 => ptr,
-        1 => ptr.wrapping_add(0x40),
+        1 => ptr.wrapping_add(SEM_TAG1_OFF.load(Ordering::Acquire)),
         2 => ptr.wrapping_add(0x10),
         _ => return None,
     };

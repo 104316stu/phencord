@@ -1,7 +1,7 @@
 mod batch;
 mod core;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +18,7 @@ pub use batch::locate_all;
 pub use core::{locate_access_gate, locate_gateway, locate_mana_theme};
 
 /// Increment whenever `ScanReport` fields change so stale disk caches auto-refresh.
-pub const SCAN_SCHEMA_VERSION: u32 = 33;
+pub const SCAN_SCHEMA_VERSION: u32 = 35;
 
 pub(super) const ACCESS_EXPERIMENTS: &[&str] = &[
     "2026-11-phoenix-app-access",
@@ -56,6 +56,13 @@ pub struct ManaThemeSigs {
     pub semantic_table_bytes: usize,
     /// Discovered `SemanticColors` token count inside `get_mut` / `rodata`.
     pub semantic_anchor_count: usize,
+    /// Byte offset inside tag-1 (`Dynamic` / custom) `ManaTheme` semantic color storage (`0x40` on 101081, `0x70` on 101686).
+    #[serde(default = "default_semantic_tag1_offset")]
+    pub semantic_tag1_offset: usize,
+}
+
+fn default_semantic_tag1_offset() -> usize {
+    0x40
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -102,6 +109,25 @@ fn default_missing_menus() -> Result<MenuSigs, String> {
 }
 
 pub(crate) fn find_code_refs(img: &BinaryImage<'_>, targets: &HashSet<u64>) -> Vec<CodeRef> {
+    if !img.relocs.is_empty() && img.arch == Arch::X64 {
+        let mut got_to_target: HashMap<u64, u64> = HashMap::new();
+        for r in &img.relocs {
+            if targets.contains(&r.target_va) {
+                got_to_target.insert(r.va, r.target_va);
+            }
+        }
+        if !got_to_target.is_empty() {
+            let mut expanded = targets.clone();
+            expanded.extend(got_to_target.keys().copied());
+            let mut refs = arch_x64::find_references(&img.text, &expanded);
+            for r in &mut refs {
+                if let Some(&orig) = got_to_target.get(&r.target_va) {
+                    r.target_va = orig;
+                }
+            }
+            return refs;
+        }
+    }
     match img.arch {
         Arch::Arm64 => arch_arm64::find_references(&img.text, targets),
         Arch::X64 => arch_x64::find_references(&img.text, targets),

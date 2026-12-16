@@ -64,9 +64,21 @@ pub fn validate_phoenix_target(app_path: &Path) -> Result<ValidatedPhoenixTarget
     if !canon_exe.is_file() {
         bail!("Target path is not a regular file: {}", canon_exe.display());
     }
-    if canon_app.is_dir() && !canon_exe.starts_with(&canon_app) {
+    if canon_app.is_dir() {
+        if !canon_exe.starts_with(&canon_app) {
+            bail!(
+                "Executable {} escapes target directory {}",
+                canon_exe.display(),
+                canon_app.display()
+            );
+        }
+    } else if canon_exe != canon_app
+        && !canon_app
+            .parent()
+            .is_some_and(|dir| canon_exe.starts_with(dir))
+    {
         bail!(
-            "Executable {} escapes target directory {}",
+            "Executable {} escapes target root {}",
             canon_exe.display(),
             canon_app.display()
         );
@@ -150,16 +162,21 @@ pub fn validate_phoenix_target(app_path: &Path) -> Result<ValidatedPhoenixTarget
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        if !matches!(exe_name, "DiscordDevelopment" | "DiscordPhoenix") {
+        if !matches!(
+            exe_name,
+            "DiscordDevelopment" | "DiscordPhoenix" | "discord-phoenix"
+        ) {
             bail!(
-                "Only DiscordDevelopment / DiscordPhoenix is allowed (got '{}')",
+                "Only DiscordDevelopment / DiscordPhoenix / discord-phoenix is allowed (got '{}')",
                 exe_name
             );
         }
         let magic = read_magic(&canon_exe)?;
         let is_elf = &magic == b"\x7fELF";
         let is_phencord_wrapper = if !is_elf {
-            let orig = canon_exe.with_extension("phencord-orig");
+            let mut orig_os = canon_exe.as_os_str().to_os_string();
+            orig_os.push(".phencord-orig");
+            let orig = PathBuf::from(orig_os);
             orig.is_file()
                 && read_magic(&orig).is_ok_and(|m| &m == b"\x7fELF")
                 && fs::read_to_string(&canon_exe)
@@ -180,24 +197,36 @@ pub fn validate_phoenix_target(app_path: &Path) -> Result<ValidatedPhoenixTarget
     }
 }
 
+pub(super) fn push_install_if_unique(
+    found: &mut Vec<DetectedInstall>,
+    seen: &mut std::collections::HashSet<PathBuf>,
+    label: &str,
+    path: PathBuf,
+    is_managed: bool,
+) {
+    if !path.exists() {
+        return;
+    }
+    let Ok(validated) = validate_phoenix_target(&path) else {
+        return;
+    };
+    if seen.insert(validated.canon_exe) {
+        let patched = patcher::is_patched(&path);
+        found.push(DetectedInstall {
+            label: label.to_owned(),
+            path: path.display().to_string(),
+            is_patched: patched,
+            is_managed,
+        });
+    }
+}
+
 pub fn find_all_phoenix_installs() -> Vec<DetectedInstall> {
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
     let mut push_if_valid = |label: &str, path: PathBuf, is_managed: bool| {
-        if !path.exists() || validate_phoenix_target(&path).is_err() {
-            return;
-        }
-        let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if seen.insert(canon) {
-            let patched = patcher::is_patched(&path);
-            found.push(DetectedInstall {
-                label: label.to_owned(),
-                path: path.display().to_string(),
-                is_patched: patched,
-                is_managed,
-            });
-        }
+        push_install_if_unique(&mut found, &mut seen, label, path, is_managed);
     };
 
     if let Ok(paths) = PhencordPaths::resolve() {
@@ -286,12 +315,23 @@ pub fn find_all_phoenix_installs() -> Vec<DetectedInstall> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         if let Some(home) = env::var_os("HOME").filter(|h| !h.is_empty()) {
+            let opt = PathBuf::from(home).join(".local/opt/discord-phoenix");
             push_if_valid(
                 "Discord Phoenix",
-                PathBuf::from(home).join(".local/opt/discord-phoenix/bin/DiscordDevelopment"),
+                opt.join("bin/discord-phoenix"),
+                false,
+            );
+            push_if_valid(
+                "Discord Phoenix",
+                opt.join("bin/DiscordDevelopment"),
                 false,
             );
         }
+        push_if_valid(
+            "Discord Development",
+            PathBuf::from("/opt/discord-development/bin/discord-phoenix"),
+            false,
+        );
         push_if_valid(
             "Discord Development",
             PathBuf::from("/opt/discord-development/DiscordDevelopment"),

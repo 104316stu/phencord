@@ -60,9 +60,9 @@ pub fn locate_access_gate(img: &BinaryImage<'_>) -> Result<AccessGateSigs, Strin
 /// Locates `ManaTheme` global accessors and `SemanticColors::get` / `get_mut`.
 pub fn locate_mana_theme(img: &BinaryImage<'_>) -> Result<ManaThemeSigs, String> {
     let mana_anchor = b"mana_gpui::theme::ManaTheme";
-    let tok_a = b"background-base-low";
-    let tok_b = b"background-base-lower";
-    let tok_c = b"background-base-lowest";
+    let tok_a = b"activity-timebar-progress-background";
+    let tok_b = b"android-navigation-bar-background";
+    let tok_c = b"android-navigation-scrim-background";
 
     let mana_vas: HashSet<u64> = img.find_bytes_in_rodata(mana_anchor).into_iter().collect();
     let tok_a_vas: HashSet<u64> = img.find_bytes_in_rodata(tok_a).into_iter().collect();
@@ -262,6 +262,51 @@ pub(super) fn build_mana_theme_sigs(
     }
     let semantic_table_bytes = if max_off > 0 { max_off + 8 } else { 0xbc0 };
 
+    // Decode tag-1 semantic storage offset (`0x40` on 2.0.101081, `0x70` on 2.0.101686) from
+    // callers of `active_theme` (`ldp/mov tag, ptr, [theme + 0x10]; tag == 1 => ptr + off`).
+    let mut tag1_votes: BTreeMap<usize, usize> = BTreeMap::new();
+    if let Some(arva) = active_theme_rva.or(global_theme_rva) {
+        let mut targets = HashSet::new();
+        targets.insert(img.base_va + arva);
+        let callers = func_decode::find_callers(img, &targets);
+        for &(site, _) in callers.iter().take(48) {
+            let Some(range) = img.find_function(site) else {
+                continue;
+            };
+            let steps = func_decode::decode_func(img, range.start, range.end);
+            let Some(pos) = steps.iter().position(|s| s.va == site) else {
+                continue;
+            };
+            let mut saw_0x10 = false;
+            let mut cand_off = None;
+            for s in steps[pos + 1..].iter().take(16) {
+                if let StepOp::AddImm { rd, rn, imm } = s.op {
+                    if !func_decode::is_stack_reg(img.arch, rd)
+                        && !func_decode::is_stack_reg(img.arch, rn)
+                        && imm > 0
+                        && imm % 8 == 0
+                    {
+                        if imm == 0x10 {
+                            saw_0x10 = true;
+                        } else if (0x20..=0x200).contains(&imm) && cand_off.is_none() {
+                            cand_off = Some(imm as usize);
+                        }
+                    }
+                }
+            }
+            if saw_0x10 {
+                if let Some(off) = cand_off {
+                    *tag1_votes.entry(off).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    let semantic_tag1_offset = tag1_votes
+        .into_iter()
+        .max_by_key(|&(_, count)| count)
+        .map(|(off, _)| off)
+        .unwrap_or(0x40);
+
     ManaThemeSigs {
         mana_theme_ref_rvas: mana_funcs.iter().copied().collect(),
         active_theme_rva,
@@ -271,6 +316,7 @@ pub(super) fn build_mana_theme_sigs(
         semantic_get_rva,
         semantic_table_bytes,
         semantic_anchor_count,
+        semantic_tag1_offset,
     }
 }
 

@@ -7,7 +7,6 @@
 //! - `status_label` (`STATUS_ONLINE_MOBILE` ∩ `STATUS_INVISIBLE`)
 
 use std::collections::{BTreeSet, HashSet};
-use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
@@ -16,8 +15,9 @@ use crate::image::{BinaryImage, CodeRef};
 use crate::locate::find_code_refs;
 
 use super::find_location_slots_by_file;
+use super::ops_vtable::locate_op_via_poll_vtable;
 use super::rest::{follow_stubs, resolved_calls};
-use super::shapes::{has_normal_return, only, size, unwrap_reg_shuffle_stub};
+use super::shapes::{batch_callers, has_normal_return, only, size, unwrap_reg_shuffle_stub};
 use super::{Func, Funcs};
 
 /// Dynamically located RVAs & sizes powering `actions::ops` and `actions::files`.
@@ -70,7 +70,7 @@ impl OpsActionSigs {
 /// Line-number-free rodata string & file-level `Location` anchor VAs for ops and file locators.
 #[derive(Default)]
 pub(crate) struct OpsAnchors {
-    no_downloads_folder: HashSet<u64>,
+    pub(super) no_downloads_folder: HashSet<u64>,
     media_viewer: HashSet<u64>,
     channel_menu: HashSet<u64>,
     read_ack: HashSet<u64>,
@@ -85,12 +85,14 @@ impl OpsAnchors {
     pub(crate) fn collect(img: &BinaryImage<'_>) -> Self {
         let text = |s: &str| img.find_bytes_in_rodata(s.as_bytes()).into_iter().collect();
         let file = |p: &str| find_location_slots_by_file(img, p);
+        let mut rail_menus = file("discord-desktop-guild-rail/src/rail/menus.rs");
+        rail_menus.extend(file("discord-desktop-guild-rail-view/src/ops.rs"));
         Self {
             no_downloads_folder: text("no Downloads folder"),
             media_viewer: file("discord-desktop-app-api/src/media_viewer.rs"),
             channel_menu: file("discord-desktop-channel-list/src/channel_menu.rs"),
             read_ack: file("crates/client/src/ops/read_ack.rs"),
-            rail_menus: file("discord-desktop-guild-rail/src/rail/menus.rs"),
+            rail_menus,
             read_states: file("crates/client/src/ops/read_states.rs"),
             nav: file("discord-desktop-app-api/src/nav.rs"),
             status_online_mobile: text("STATUS_ONLINE_MOBILE"),
@@ -162,17 +164,18 @@ impl OpsAnchors {
                 0x30..=0x100,
             );
 
+        let status_label_rva =
+            intersect_only(&funcs(&self.status_online_mobile), &funcs(&self.status_invisible))
+                .map(|(s, _)| img.va_to_rva(s));
+
         let pick_status_rva = locate_pick_status(
             img,
             refs,
             &self.nav,
             account_key_rva,
             shared_client_rva,
+            status_label_rva,
         );
-
-        let status_label_rva =
-            intersect_only(&funcs(&self.status_online_mobile), &funcs(&self.status_invisible))
-                .map(|(s, _)| img.va_to_rva(s));
 
         OpsActionSigs {
             save_to_downloads_rva,
@@ -258,138 +261,6 @@ fn locate_fetch_attachment(
     only(hits).map(|va| img.va_to_rva(va))
 }
 
-/// Locates an async menu op's `(spawn_rva, detach_rva, fut_size)` without line numbers:
-/// scans click handlers in `menu_funcs` that load two distinct `menu_locs` slots in sequence,
-/// extracts the `(spawn_va, detach_va)` calls following each slot, verifies that `spawn_va` (or
-/// its bridge helper) constructs a `dyn Future` vtable whose `+0x18` poll slot equals `poll_va`,
-/// and reads the exact future size from `vtable + 0x08`.
-fn locate_op_via_poll_vtable(
-    img: &BinaryImage<'_>,
-    menu_funcs: &Funcs,
-    menu_locs: &HashSet<u64>,
-    poll_va: Option<u64>,
-    fut_size_range: RangeInclusive<usize>,
-) -> (Option<u64>, Option<u64>, Option<usize>) {
-    let Some(poll_va) = poll_va else {
-        return (None, None, None);
-    };
-    let mut matches = BTreeSet::new();
-    for &f in menu_funcs {
-        if !(0x60..=0x240).contains(&size(f)) || !has_normal_return(img, f) {
-            continue;
-        }
-        let Some((spawn_va, detach_va)) = extract_spawn_and_detach(img, f, menu_locs) else {
-            continue;
-        };
-        let Some(fut_size) = vtable_fut_size_for_poll(img, spawn_va, poll_va, &fut_size_range)
-        else {
-            continue;
-        };
-        matches.insert((spawn_va, detach_va, fut_size));
-    }
-    match only(matches) {
-        Some((s, d, sz)) => (Some(img.va_to_rva(s)), Some(img.va_to_rva(d)), Some(sz)),
-        None => (None, None, None),
-    }
-}
-
-/// Finds the first two distinct `Location` references inside `f` belonging to `menu_locs` and
-/// returns `(call_after_first, call_after_second)` where both callees are real `>= 0x40`-byte
-/// functions and distinct.
-fn extract_spawn_and_detach(
-    img: &BinaryImage<'_>,
-    f: Func,
-    menu_locs: &HashSet<u64>,
-) -> Option<(u64, u64)> {
-    let steps = func_decode::decode_func(img, f.0, f.1);
-    let mut loc_positions: Vec<(usize, u64)> = Vec::new();
-    for (i, s) in steps.iter().enumerate() {
-        if let StepOp::Addr { target, .. } = s.op {
-            if menu_locs.contains(&target) && !loc_positions.iter().any(|&(_, t)| t == target) {
-                loc_positions.push((i, target));
-                if loc_positions.len() == 2 {
-                    break;
-                }
-            }
-        }
-    }
-    if loc_positions.len() < 2 {
-        return None;
-    }
-    let first_call = first_real_call_in(&steps[loc_positions[0].0 + 1..loc_positions[1].0], img)?;
-    let second_call = first_real_call_in(&steps[loc_positions[1].0 + 1..], img)?;
-    (first_call != second_call).then_some((first_call, second_call))
-}
-
-fn first_real_call_in(steps: &[func_decode::Step], img: &BinaryImage<'_>) -> Option<u64> {
-    for s in steps {
-        if let StepOp::Call { target } = s.op {
-            let dst = follow_stubs(img, target);
-            if img.text.contains_va(dst) {
-                if let Some(r) = img.find_function(dst) {
-                    if size((r.start, r.end)) >= 0x40 {
-                        return Some(dst);
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Checks `spawn_va` and its direct bridge helpers for a `dyn Future` vtable (`+0x00` drop in
-/// `.text`, `+0x08` size in `range`, `+0x10` power-of-two align, `+0x18` poll == `poll_va`).
-fn vtable_fut_size_for_poll(
-    img: &BinaryImage<'_>,
-    spawn_va: u64,
-    poll_va: u64,
-    range: &RangeInclusive<usize>,
-) -> Option<usize> {
-    let r = img.find_function(spawn_va)?;
-    let spawn_f = (r.start, r.end);
-    let mut to_check = vec![spawn_f];
-    for c in resolved_calls(img, spawn_f) {
-        if let Some(cr) = img.find_function(c) {
-            let cf = (cr.start, cr.end);
-            if size(cf) <= 0x200 {
-                to_check.push(cf);
-            }
-        }
-    }
-    let mut sizes = BTreeSet::new();
-    for f in to_check {
-        for s in func_decode::decode_func(img, f.0, f.1) {
-            let StepOp::Addr { target, .. } = s.op else {
-                continue;
-            };
-            if img.read_ptr(target.wrapping_add(0x18)) != Some(poll_va) {
-                continue;
-            }
-            let Some(drop_va) = img.read_ptr(target) else {
-                continue;
-            };
-            let (Some(sz), Some(align)) = (
-                img.read_u64(target.wrapping_add(8)),
-                img.read_u64(target.wrapping_add(16)),
-            ) else {
-                continue;
-            };
-            let Ok(sz) = usize::try_from(sz) else {
-                continue;
-            };
-            if img.text.contains_va(drop_va)
-                && align.is_power_of_two()
-                && align <= 64
-                && range.contains(&sz)
-                && sz.is_multiple_of(8)
-            {
-                sizes.insert(sz);
-            }
-        }
-    }
-    only(sizes)
-}
-
 /// Locates `pick_status` in `discord-desktop-app-api/src/nav.rs` without line numbers:
 /// the unique function referencing at least 2 distinct `nav.rs` `Location` slots that calls both
 /// `account_key` and `shared_client` (unwrapping ARM64 register-shuffle stubs).
@@ -399,6 +270,7 @@ fn locate_pick_status(
     nav_locs: &HashSet<u64>,
     account_key_rva: Option<u64>,
     shared_client_rva: Option<u64>,
+    status_label_rva: Option<u64>,
 ) -> Option<u64> {
     let key_va = img.base_va.wrapping_add(account_key_rva?);
     let client_va = img.base_va.wrapping_add(shared_client_rva?);
@@ -414,9 +286,10 @@ fn locate_pick_status(
         }
     }
 
-    let mut hits = BTreeSet::new();
+    let mut hits_multi = BTreeSet::new();
+    let mut hits_any = BTreeSet::new();
     for (f, locs) in fn_locs {
-        if locs.len() < 2 || !(0x100..=0x380).contains(&size(f)) || !has_normal_return(img, f) {
+        if !(0x100..=0x380).contains(&size(f)) || !has_normal_return(img, f) {
             continue;
         }
         let mut calls_key = false;
@@ -433,8 +306,44 @@ fn locate_pick_status(
             }
         }
         if calls_key && calls_client {
-            hits.insert(f.0);
+            hits_any.insert(f.0);
+            if locs.len() >= 2 {
+                hits_multi.insert(f.0);
+            }
         }
     }
-    only(hits).map(|va| img.va_to_rva(va))
+    if let Some(va) = only(hits_multi.iter().copied()).or_else(|| only(hits_any)) {
+        return Some(img.va_to_rva(va));
+    }
+    // `2.0.101686`: `nav.rs` also hosts `set_custom_status` and `focus_mode` next to `pick_status`;
+    // disambiguate via the caller that invokes `status_label` (via a 1-hop helper/stub) directly
+    // before `pick_status`.
+    let label_va = img.base_va.wrapping_add(status_label_rva?);
+    let cands: Vec<u64> = hits_multi.into_iter().collect();
+    let cmap = batch_callers(img, &cands);
+    let reaches_label = |target: u64| -> bool {
+        let dst = follow_stubs(img, target);
+        if dst == label_va {
+            return true;
+        }
+        img.find_function(dst).is_some_and(|r| {
+            size((r.start, r.end)) <= 0xa0
+                && resolved_calls(img, (r.start, r.end)).contains(&label_va)
+        })
+    };
+    let mut label_preceded = BTreeSet::new();
+    for &cand in &cands {
+        let Some(callers) = cmap.get(&cand) else {
+            continue;
+        };
+        for &caller in callers {
+            let calls = resolved_calls(img, caller);
+            if let Some(pos) = calls.iter().position(|&c| c == cand) {
+                if pos > 0 && reaches_label(calls[pos - 1]) {
+                    label_preceded.insert(cand);
+                }
+            }
+        }
+    }
+    only(label_preceded).map(|va| img.va_to_rva(va))
 }
