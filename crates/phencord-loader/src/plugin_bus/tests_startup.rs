@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, MutexGuard, PoisonError};
 
 use phencord_common::PhencordConfig;
+use phencord_hook::memory::TrampolinePage;
 use phencord_sigscan::{CodePatch, PluginHookSigs};
 
 use crate::plugins::api::HookCaps;
@@ -30,21 +31,13 @@ const FAKENITRO_BUS_CAPS: HookCaps = HookCaps(
 );
 
 #[cfg(target_arch = "aarch64")]
+const RETURN_ZERO_PROBE: &[u8] = &[0x00, 0x00, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6];
+#[cfg(target_arch = "aarch64")]
 const RETURN_ONE_PATCH: &[u8] = &[0x20, 0x00, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6];
 #[cfg(target_arch = "x86_64")]
+const RETURN_ZERO_PROBE: &[u8] = &[0xb0, 0x00, 0xc3];
+#[cfg(target_arch = "x86_64")]
 const RETURN_ONE_PATCH: &[u8] = &[0xb0, 0x01, 0xc3];
-
-#[inline(never)]
-extern "C" fn typing_anim_patch_probe() -> u8 {
-    let v = std::hint::black_box(0u8);
-    std::hint::black_box(v.wrapping_add(0))
-}
-
-#[inline(never)]
-extern "C" fn loading_quote_patch_probe() -> u8 {
-    let v = std::hint::black_box(0u8);
-    std::hint::black_box(v.wrapping_add(0))
-}
 
 #[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn fake_gateway_orig(
@@ -64,6 +57,7 @@ struct StartupEnv {
     _lock: MutexGuard<'static, ()>,
     _global: MutexGuard<'static, ()>,
     saved_patches: Vec<(usize, Vec<u8>)>,
+    probe_pages: Vec<TrampolinePage>,
 }
 
 impl StartupEnv {
@@ -87,17 +81,21 @@ impl StartupEnv {
             _lock: lock,
             _global: global,
             saved_patches: Vec::new(),
+            probe_pages: Vec::new(),
         }
     }
 
-    fn install_reversible_patch_probes(&mut self) {
-        let typing_addr = typing_anim_patch_probe as *const () as usize;
-        let quote_addr = loading_quote_patch_probe as *const () as usize;
-        let len = RETURN_ONE_PATCH.len();
-        // SAFETY: Both probe functions are live code entries in this test binary longer than `len`.
-        let typing_orig = unsafe { std::slice::from_raw_parts(typing_addr as *const u8, len) }.to_vec();
-        // SAFETY: Same as above.
-        let quote_orig = unsafe { std::slice::from_raw_parts(quote_addr as *const u8, len) }.to_vec();
+    fn install_reversible_patch_probes(&mut self) -> (usize, usize) {
+        // Dedicated executable pages guarantee distinct addresses even under release-mode ICF.
+        let typing_page = TrampolinePage::from_code(RETURN_ZERO_PROBE).expect("alloc typing probe");
+        let quote_page = TrampolinePage::from_code(RETURN_ZERO_PROBE).expect("alloc quote probe");
+        let typing_addr = typing_page.as_ptr() as usize;
+        let quote_addr = quote_page.as_ptr() as usize;
+        assert_ne!(typing_addr, quote_addr);
+        self.probe_pages.push(typing_page);
+        self.probe_pages.push(quote_page);
+        let typing_orig = RETURN_ZERO_PROBE.to_vec();
+        let quote_orig = RETURN_ZERO_PROBE.to_vec();
         assert_ne!(typing_orig, RETURN_ONE_PATCH);
         assert_ne!(quote_orig, RETURN_ONE_PATCH);
         self.saved_patches.push((typing_addr, typing_orig.clone()));
@@ -122,6 +120,7 @@ impl StartupEnv {
             base_live: 0,
             sigs,
         });
+        (typing_addr, quote_addr)
     }
 }
 
@@ -264,13 +263,15 @@ fn fakenitro_bus_sync_keeps_other_active_flags_and_delivers_early_ready() {
 #[test]
 fn fakenitro_bus_sync_does_not_restore_reversible_patches_and_apply_config_toggles_them() {
     let mut env = StartupEnv::acquire();
-    env.install_reversible_patch_probes();
+    let (typing_addr, quote_addr) = env.install_reversible_patch_probes();
 
     let mut cfg = boot_config_with_gateway_and_patches();
     crate::plugins::init_at_boot(&cfg);
 
-    let typing_fn: extern "C" fn() -> u8 = std::hint::black_box(typing_anim_patch_probe);
-    let quote_fn: extern "C" fn() -> u8 = std::hint::black_box(loading_quote_patch_probe);
+    // SAFETY: Both addresses point to live executable probe pages held by `env` for this test.
+    let typing_fn: extern "C" fn() -> u8 = unsafe { std::mem::transmute(typing_addr) };
+    // SAFETY: Same as above.
+    let quote_fn: extern "C" fn() -> u8 = unsafe { std::mem::transmute(quote_addr) };
     assert_eq!(typing_fn(), 1, "typing anim patch must be active after init_at_boot");
     assert_eq!(quote_fn(), 1, "loading quote patch must be active after init_at_boot");
     assert!(TYPING_DOTS_ANIM_PATCHED.load(Ordering::Acquire));

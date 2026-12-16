@@ -183,6 +183,9 @@ impl Drop for ClientGatesBusGuard {
 
 #[test]
 fn detour_jump_gate_bypasses_non_allowed_decisions_and_forwards_allowed_or_disabled() {
+    let _theme_lock = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _det = DETOUR_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _reset = MessageGatesResetGuard;
     let cfg = PhencordConfig::default();
@@ -305,6 +308,9 @@ fn read_attachment_filename_uses_cap_ptr_len_layout_and_rejects_corrupt_fields()
 
 #[test]
 fn replace_map_filename_and_handle_upload_slot_insert_new_name_and_drop_displaced_value() {
+    let _theme_lock = crate::plugins::api::THEME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let _det = DETOUR_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _reset = MessageGatesResetGuard;
 
