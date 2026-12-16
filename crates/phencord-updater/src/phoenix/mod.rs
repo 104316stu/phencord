@@ -1,24 +1,32 @@
+#[cfg(feature = "phoenix-download")]
 mod extract;
+#[cfg(feature = "phoenix-download")]
 mod paths;
-#[cfg(test)]
+#[cfg(all(test, feature = "phoenix-download"))]
 mod tests;
 
 use std::io::Read;
+#[cfg(feature = "phoenix-download")]
 use std::path::{Path, PathBuf};
+#[cfg(feature = "phoenix-download")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "phoenix-download")]
 use extract::verify_extract_and_swap_from_reader;
 
 const MAX_MANIFEST_JSON_BYTES: u64 = 1024 * 1024;
 pub(super) const MAX_COMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+#[cfg(feature = "phoenix-download")]
 pub(super) const MAX_DECOMPRESSED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+#[cfg(feature = "phoenix-download")]
 pub(super) const MAX_ARCHIVE_ENTRIES: usize = 100_000;
 const MAX_REDIRECT_HOPS: usize = 5;
 
+#[cfg(feature = "phoenix-download")]
 static UNIQUE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -80,6 +88,17 @@ pub fn validate_platform_arch(platform: &str, arch: &str) -> Result<()> {
     Ok(())
 }
 
+/// Normalizes and validates a Discord Phoenix release channel (`development`, `stable`, `ptb`, `canary`).
+pub fn validate_discord_channel(channel: &str) -> Result<&'static str> {
+    match channel.trim().to_ascii_lowercase().as_str() {
+        "development" | "dev" => Ok("development"),
+        "stable" => Ok("stable"),
+        "ptb" => Ok("ptb"),
+        "canary" => Ok("canary"),
+        other => bail!("unsupported Discord Phoenix channel: {other:?}"),
+    }
+}
+
 /// Validates that `url` is an `https://` URL on an expected Discord CDN host.
 pub fn validate_discord_cdn_url(url: &str) -> Result<()> {
     if url.is_empty() || url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
@@ -126,6 +145,7 @@ pub(super) fn validate_sha256_hex(hex: &str) -> Result<String> {
     Ok(trimmed.to_ascii_lowercase())
 }
 
+#[cfg(feature = "phoenix-download")]
 pub(super) fn unique_tag() -> String {
     let seq = UNIQUE_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{}-{seq}", std::process::id())
@@ -156,16 +176,21 @@ fn fetch_with_verified_redirects(agent: &ureq::Agent, initial_url: &str) -> Resu
     bail!("too many redirects while downloading from Discord CDN");
 }
 
-/// Queries Discord's official Phoenix development manifest endpoint and validates the URL.
-pub fn fetch_phoenix_manifest(platform: &str, arch: &str) -> Result<PhoenixManifest> {
+/// Queries Discord's official Phoenix manifest endpoint for a specific channel and validates the URL.
+pub fn fetch_phoenix_manifest_for_channel(
+    platform: &str,
+    arch: &str,
+    channel: &str,
+) -> Result<PhoenixManifest> {
     validate_platform_arch(platform, arch)?;
+    let norm_channel = validate_discord_channel(channel)?;
 
     let url = format!(
-        "https://updates.discord.com/distributions/phoenix/manifests/latest?platform={platform}&arch={arch}&channel=development"
+        "https://updates.discord.com/distributions/phoenix/manifests/latest?platform={platform}&arch={arch}&channel={norm_channel}"
     );
     let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(15))
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(10))
         .redirects(0)
         .user_agent(concat!("Phencord/", env!("CARGO_PKG_VERSION")))
         .build();
@@ -207,8 +232,14 @@ pub fn fetch_phoenix_manifest(platform: &str, arch: &str) -> Result<PhoenixManif
     })
 }
 
+/// Queries Discord's official Phoenix development manifest endpoint and validates the URL.
+pub fn fetch_phoenix_manifest(platform: &str, arch: &str) -> Result<PhoenixManifest> {
+    fetch_phoenix_manifest_for_channel(platform, arch, "development")
+}
+
 /// Downloads Discord's official brotli-compressed `full.distro`, verifies exact `SHA-256`
 /// strictly before decompressing, and extracts into `dest_dir` safely via backup swap.
+#[cfg(feature = "phoenix-download")]
 pub fn download_and_extract_phoenix(
     manifest: &PhoenixManifest,
     dest_dir: &Path,

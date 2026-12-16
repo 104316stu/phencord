@@ -3,8 +3,8 @@
 #![forbid(unsafe_code)]
 
 pub mod archive;
+pub mod compat;
 pub mod github;
-#[cfg(feature = "phoenix-download")]
 pub mod phoenix;
 
 use std::sync::{OnceLock, RwLock};
@@ -15,22 +15,29 @@ pub use archive::{
     extract_release_archive, extract_release_archive_for_target, validate_binary_magic,
     ArchiveTarget, ExtractedUpdate,
 };
+pub use compat::{
+    evaluate_phoenix_compat, format_degraded_summary, friendly_subsystem_name, PhoenixCompatInfo,
+    PhoenixCompatInput, PhoenixCompatStatus,
+};
 pub use github::{
-    check_latest_release, check_release, download_verified_archive_asset,
+    check_latest_release, check_release, compare_phoenix_versions, download_verified_archive_asset,
     download_verified_archive_asset_with_progress, download_verified_release_asset,
-    is_newer_semver, is_platform_archive_asset, is_standalone_installer_asset,
-    is_update_available, parse_checksums, validate_release_asset_name, verify_bytes_sha256,
+    ensure_update_target, extract_supported_phoenix_version, is_newer_semver,
+    is_platform_archive_asset, is_standalone_installer_asset, is_update_available,
+    parse_checksums, parse_phoenix_version, validate_release_asset_name, verify_bytes_sha256,
     ReleaseInfo, UpdateChannel,
 };
 #[cfg(feature = "phoenix-download")]
+pub use phoenix::download_and_extract_phoenix;
 pub use phoenix::{
-    current_discord_arch, current_discord_platform, download_and_extract_phoenix,
-    fetch_phoenix_manifest, PhoenixManifest,
+    current_discord_arch, current_discord_platform, fetch_phoenix_manifest,
+    fetch_phoenix_manifest_for_channel, validate_discord_channel, PhoenixManifest,
 };
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BUILD_CHANNEL: &str = env!("PHENCORD_BUILD_CHANNEL");
 pub const BUILD_COMMIT: &str = env!("PHENCORD_BUILD_COMMIT");
+pub const SUPPORTED_PHOENIX_VERSION: &str = env!("PHENCORD_PHOENIX_VERSION");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +62,8 @@ pub struct UpdateBannerState {
     pub asset_url: Option<String>,
     pub checksums_url: Option<String>,
     pub degraded_subsystems: Vec<String>,
+    #[serde(default)]
+    pub phoenix: PhoenixCompatInfo,
     pub dismissed: bool,
     pub last_checked_unix: Option<u64>,
     pub last_error: Option<String>,
@@ -87,6 +96,12 @@ pub fn set_banner(next: UpdateBannerState) {
 pub fn dismiss_banner() {
     if let Ok(mut g) = state_lock().write() {
         g.dismissed = true;
+    }
+}
+
+pub fn dismiss_phoenix_notice() {
+    if let Ok(mut g) = state_lock().write() {
+        g.phoenix.dismissed = true;
     }
 }
 
@@ -140,43 +155,52 @@ pub fn compute_banner_for_channel(
         ..Default::default()
     };
 
-    if !degraded_subsystems.is_empty() {
-        state.kind = UpdateKind::PhoenixUpdated;
-        state.title = Some("Discord Phoenix Updated".to_owned());
-        state.message = Some(format!(
-            "Some hooks did not apply ({}). Update Phencord for full compatibility.",
-            degraded_subsystems.join(", ")
-        ));
-        return state;
-    }
-
-    if let Some(rel) = release {
-        if is_update_available(
+    let newer_release = release.filter(|rel| {
+        is_update_available(
             current_version,
             current_commit,
             current_build_channel,
             channel,
             rel,
-        ) {
-            state.kind = UpdateKind::NewRelease;
-            let label = if rel.channel == UpdateChannel::Nightly {
-                format!("Phencord {} Available", rel.version)
+        )
+    });
+
+    if !degraded_subsystems.is_empty() {
+        let summary = format_degraded_summary(&degraded_subsystems);
+        state.kind = UpdateKind::PhoenixUpdated;
+        state.title = Some("Discord Phoenix Updated".to_owned());
+        state.message = Some(if let Some(rel) = newer_release {
+            let ver = if rel.channel == UpdateChannel::Nightly {
+                rel.version.clone()
             } else {
-                format!("Phencord v{} Available", rel.version)
+                format!("v{}", rel.version)
             };
-            state.title = Some(label);
-            state.message = Some(format!(
-                "Update to {} on the {} channel and restart Discord automatically.",
-                if rel.channel == UpdateChannel::Nightly {
-                    rel.version.clone()
-                } else {
-                    format!("v{}", rel.version)
-                },
-                channel.label()
-            ));
-            if dismissed_version == Some(rel.version.as_str()) {
-                state.dismissed = true;
-            }
+            format!("Some hooks did not apply ({summary}). Update to {ver} for compatibility.")
+        } else {
+            format!("Some hooks did not apply ({summary}). Waiting for a Phencord patch.")
+        });
+        return state;
+    }
+
+    if let Some(rel) = newer_release {
+        state.kind = UpdateKind::NewRelease;
+        let label = if rel.channel == UpdateChannel::Nightly {
+            format!("Phencord {} Available", rel.version)
+        } else {
+            format!("Phencord v{} Available", rel.version)
+        };
+        state.title = Some(label);
+        state.message = Some(format!(
+            "Update to {} on the {} channel and restart Discord automatically.",
+            if rel.channel == UpdateChannel::Nightly {
+                rel.version.clone()
+            } else {
+                format!("v{}", rel.version)
+            },
+            channel.label()
+        ));
+        if dismissed_version == Some(rel.version.as_str()) {
+            state.dismissed = true;
         }
     }
 

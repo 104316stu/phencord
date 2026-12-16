@@ -17,7 +17,9 @@ use super::macos_objc::{cls, dispatch_async_f, msg_send, sel, Id, Sel, _dispatch
 use super::macos_window::{
     anim_timer_tick, begin_exit_if_matching, refresh_prompt_on_main, show_on_main, ShowRequest,
 };
-use super::{DismissCallback, PromptCallback, PromptProgress, UpdatePromptSpec};
+use super::{
+    DismissCallback, PromptCallback, PromptHeaderMeta, PromptProgress, PromptTone, UpdatePromptSpec,
+};
 
 pub(super) enum ActiveContent {
     Plain {
@@ -25,11 +27,11 @@ pub(super) enum ActiveContent {
         body: String,
     },
     Prompt {
-        title: String,
-        current_version: String,
-        target_version: String,
-        secondary_label: String,
-        sm: PromptStateMachine,
+        tone: PromptTone,
+        header_meta: PromptHeaderMeta,
+        secondary_label: Option<String>,
+        primary_dismisses: bool,
+        sm: Box<PromptStateMachine>,
         on_update: PromptCallback,
         on_dismiss: DismissCallback,
     },
@@ -45,6 +47,20 @@ pub(super) struct ActiveSession {
 }
 
 impl ActiveSession {
+    pub(super) fn hit_flags(&self) -> (bool, bool) {
+        match &self.content {
+            ActiveContent::Plain { .. } => (false, false),
+            ActiveContent::Prompt {
+                secondary_label,
+                sm,
+                ..
+            } => (
+                sm.is_single_button(secondary_label.is_some()),
+                sm.show_close(),
+            ),
+        }
+    }
+
     pub(super) fn snapshot(&self) -> RenderMode {
         match &self.content {
             ActiveContent::Plain { title, body } => RenderMode::PlainToast {
@@ -52,19 +68,20 @@ impl ActiveSession {
                 body: body.clone(),
             },
             ActiveContent::Prompt {
-                title,
-                current_version,
-                target_version,
+                tone,
+                header_meta,
                 secondary_label,
                 sm,
                 ..
             } => RenderMode::InteractivePrompt {
-                title: title.clone(),
-                current_version: current_version.clone(),
-                target_version: target_version.clone(),
+                tone: sm.effective_tone(*tone),
+                title: sm.title_text().to_owned(),
+                header_meta: header_meta.clone(),
                 body: sm.body_text().to_owned(),
                 primary_label: sm.primary_label().to_owned(),
                 secondary_label: secondary_label.clone(),
+                single_button: sm.is_single_button(secondary_label.is_some()),
+                show_close: sm.show_close(),
                 progress: sm.progress().clone(),
                 is_busy: sm.is_busy(),
                 is_error: sm.is_error(),
@@ -249,14 +266,21 @@ pub fn show_update_prompt(spec: UpdatePromptSpec) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .begin_show_prompt();
-    let sm = PromptStateMachine::new(spec.body, spec.primary_label);
+    let sm = Box::new(PromptStateMachine::new(
+        spec.title,
+        spec.busy_title,
+        spec.complete_title,
+        spec.body,
+        spec.primary_label,
+        spec.busy_primary_label,
+    ));
     dispatch_show_gen(
         gen,
         ActiveContent::Prompt {
-            title: spec.title,
-            current_version: spec.current_version,
-            target_version: spec.target_version,
+            tone: spec.tone,
+            header_meta: spec.header_meta,
             secondary_label: spec.secondary_label,
+            primary_dismisses: spec.primary_dismisses,
             sm,
             on_update: spec.on_update,
             on_dismiss: spec.on_dismiss,

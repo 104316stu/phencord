@@ -2,26 +2,33 @@
 //! release archive with streaming progress, extracts and stages the updated loader, swaps it
 //! in place, and restarts Discord cleanly without ever launching the standalone GUI installer.
 
+mod check;
+mod phoenix_info;
 mod platform;
+mod prompt;
 #[forbid(unsafe_code)]
 mod swap;
 
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
-use phencord_backdrop::toast::{
-    show_update_prompt, update_prompt_status, DismissKind, PromptProgress, UpdatePromptSpec,
-};
+use phencord_backdrop::toast::{update_prompt_status, PromptProgress};
 use phencord_common::config::UpdateConfig;
-use phencord_common::health::{self, HookState};
 use phencord_common::{PhencordConfig, PhencordPaths};
 use phencord_updater::{
-    check_release, compute_banner, dismiss_banner, download_verified_archive_asset_with_progress,
-    extract_release_archive, set_banner, UpdateBannerState, UpdateChannel, UpdateKind,
+    check_release, download_verified_archive_asset_with_progress, ensure_update_target,
+    extract_release_archive, set_banner, UpdateChannel, BUILD_CHANNEL, BUILD_COMMIT,
     CURRENT_VERSION,
 };
+
+pub(crate) use check::run_full_update_check;
+use check::should_prompt_at_startup;
+#[cfg(test)]
+use check::{handle_prompt_dismiss, DismissTarget};
+pub(crate) use phoenix_info::detect_installed_phoenix;
+pub(crate) use prompt::present_banner_prompt;
 
 use crate::{gpui, native_input};
 
@@ -144,7 +151,7 @@ pub(crate) fn cleanup_stale_update_artifacts(paths: &PhencordPaths) {
     }
 }
 
-fn format_version_pill(version: &str, channel: UpdateChannel) -> String {
+pub(super) fn format_version_pill(version: &str, channel: UpdateChannel) -> String {
     let trimmed = version.trim();
     if trimmed.is_empty() {
         return channel.label().to_owned();
@@ -160,121 +167,19 @@ fn format_version_pill(version: &str, channel: UpdateChannel) -> String {
     format!("{prefixed} · {}", channel.label())
 }
 
-fn persist_dismissed_version(paths: &PhencordPaths, version: &str) {
-    let trimmed = version.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    let mut cfg = PhencordConfig::load_or_default(&paths.config_file).unwrap_or_default();
-    if cfg.updates.dismissed_version.as_deref() == Some(trimmed) {
-        return;
-    }
-    cfg.updates.dismissed_version = Some(trimmed.to_owned());
-    let prev_write = crate::mark_self_config_write(&cfg);
-    if let Err(err) = cfg.save(&paths.config_file) {
-        crate::restore_self_config_write(prev_write);
-        log::warn!("self_update: failed to persist dismissed_version: {err}");
-    } else {
-        gpui::invalidate_ui_caches();
-    }
-}
-
-fn handle_prompt_dismiss(
-    paths: &PhencordPaths,
-    dismiss_ver: Option<&str>,
-    kind: DismissKind,
-) {
-    dismiss_banner();
-    if kind == DismissKind::Later {
-        if let Some(ver) = dismiss_ver {
-            persist_dismissed_version(paths, ver);
-        }
-    }
-}
-
-/// Shows the persistent Discord-styled interactive update popup wired to native in-place self-update.
-pub(crate) fn present_update_prompt(
-    paths: PhencordPaths,
-    banner: &UpdateBannerState,
-    channel: UpdateChannel,
-) {
-    let title = match banner.kind {
-        UpdateKind::PhoenixUpdated => "Discord Phoenix Updated".to_owned(),
-        _ => "Phencord Update Available".to_owned(),
-    };
-    let current_version = format!("v{CURRENT_VERSION}");
-    let target_version = banner
-        .latest_version
-        .as_deref()
-        .map(|v| format_version_pill(v, channel))
-        .unwrap_or_else(|| channel.label().to_owned());
-    let body = match banner.kind {
-        UpdateKind::PhoenixUpdated => banner.message.clone().unwrap_or_else(|| {
-            "Some hooks degraded after a Discord update. Update Phencord and restart automatically."
-                .to_owned()
-        }),
-        _ => "Download the verified update in place and restart Discord automatically.".to_owned(),
-    };
-
-    let paths_for_update = paths.clone();
-    let paths_for_dismiss = paths;
-    let dismiss_ver = if banner.kind == UpdateKind::NewRelease {
-        banner.latest_version.clone()
-    } else {
-        None
-    };
-    show_update_prompt(UpdatePromptSpec {
-        title,
-        current_version,
-        target_version,
-        body,
-        primary_label: "Update & Restart".to_owned(),
-        secondary_label: "Later".to_owned(),
-        on_update: Arc::new(move || {
-            let _ = start_native_update(paths_for_update.clone());
-        }),
-        on_dismiss: Arc::new(move |kind| {
-            handle_prompt_dismiss(&paths_for_dismiss, dismiss_ver.as_deref(), kind);
-        }),
-    });
-}
-
-/// Spawns the delayed startup update check that surfaces the Discord-style interactive popup.
+/// Spawns the delayed startup update & Discord Phoenix compatibility check.
 pub(crate) fn spawn_startup_update_check(paths: PhencordPaths, upd_cfg: UpdateConfig) {
     let _ = std::thread::Builder::new()
         .name("phencord-updater".to_owned())
         .spawn(move || {
             std::thread::sleep(Duration::from_secs(2));
-            let degraded: Vec<String> = health::snapshot()
-                .subsystems
-                .into_iter()
-                .filter(|(_, s)| s.state == HookState::Failed)
-                .map(|(k, _)| k)
-                .collect();
             let channel = UpdateChannel::parse(&upd_cfg.channel);
-            let banner = match check_release(&upd_cfg.github_repo, channel) {
-                Ok(rel) => compute_banner(
-                    CURRENT_VERSION,
-                    Some(&rel),
-                    degraded,
-                    upd_cfg.dismissed_version.as_deref(),
-                    None,
-                ),
-                Err(e) => compute_banner(
-                    CURRENT_VERSION,
-                    None,
-                    degraded,
-                    upd_cfg.dismissed_version.as_deref(),
-                    Some(e.to_string()),
-                ),
-            };
-            let should_prompt = upd_cfg.notify_on_update
-                && banner.kind != UpdateKind::UpToDate
-                && !banner.dismissed;
+            let banner = run_full_update_check(&paths, &upd_cfg);
+            let show_prompt = should_prompt_at_startup(&banner, upd_cfg.notify_on_update);
             let banner_for_prompt = banner.clone();
             set_banner(banner);
-            if should_prompt {
-                present_update_prompt(paths, &banner_for_prompt, channel);
+            if show_prompt {
+                present_banner_prompt(paths, &banner_for_prompt, channel, false);
             }
         });
 }
@@ -332,6 +237,8 @@ fn run_native_update(paths: &PhencordPaths) -> Result<(), String> {
     let cfg = PhencordConfig::load_or_default(&paths.config_file).unwrap_or_default();
     let channel = UpdateChannel::parse(&cfg.updates.channel);
     let rel = check_release(&cfg.updates.github_repo, channel).map_err(|e| format!("{e:#}"))?;
+    ensure_update_target(CURRENT_VERSION, BUILD_COMMIT, BUILD_CHANNEL, channel, &rel)
+        .map_err(|e| format!("{e:#}"))?;
 
     let ver_label = if rel.version.starts_with('v') || rel.version.starts_with("nightly") {
         rel.version.clone()
@@ -357,7 +264,7 @@ fn run_native_update(paths: &PhencordPaths) -> Result<(), String> {
     let staged = swap::stage_extracted_update(paths, &extracted).map_err(|e| format!("{e:#}"))?;
 
     broadcast_progress(
-        "Verified — restarting Discord...",
+        "Verified. Restarting Discord...",
         PromptProgress::Complete,
         false,
         true,

@@ -19,7 +19,10 @@ pub use download::{
 pub(crate) use download::{
     download_verified_asset_from_local_test_server, fetch_local_test_url_capped,
 };
-pub use semver::is_newer_semver;
+pub use semver::{
+    compare_phoenix_versions, extract_supported_phoenix_version, is_newer_semver,
+    parse_phoenix_version,
+};
 
 use semver::{is_nightly_tag, parse_semver, SemVer};
 
@@ -78,6 +81,8 @@ pub struct ReleaseInfo {
     #[serde(default)]
     pub archive_asset_url: Option<String>,
     pub checksums_url: Option<String>,
+    #[serde(default)]
+    pub supported_phoenix_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -262,6 +267,8 @@ fn gh_release_to_info(gh: GhRelease, channel: UpdateChannel) -> Result<ReleaseIn
         }
     }
 
+    let supported_phoenix_version = extract_supported_phoenix_version(&gh.body);
+
     Ok(ReleaseInfo {
         version,
         tag_name: gh.tag_name,
@@ -276,6 +283,7 @@ fn gh_release_to_info(gh: GhRelease, channel: UpdateChannel) -> Result<ReleaseIn
         archive_asset_name,
         archive_asset_url,
         checksums_url,
+        supported_phoenix_version,
     })
 }
 
@@ -322,6 +330,13 @@ pub fn is_update_available(
 ) -> bool {
     match channel {
         UpdateChannel::Nightly => {
+            if let (Some(cur), Some(cand)) =
+                (parse_semver(current_version), parse_semver(&rel.version))
+            {
+                if cand < cur {
+                    return false;
+                }
+            }
             if !current_build_channel.eq_ignore_ascii_case("nightly") {
                 return true;
             }
@@ -349,6 +364,30 @@ pub fn is_update_available(
             is_newer_semver(current_version, &rel.version)
         }
     }
+}
+
+/// Validates that `rel` is an allowed update target and refuses accidental downgrades.
+pub fn ensure_update_target(
+    current_version: &str,
+    current_commit: &str,
+    current_build_channel: &str,
+    channel: UpdateChannel,
+    rel: &ReleaseInfo,
+) -> Result<()> {
+    if is_update_available(
+        current_version,
+        current_commit,
+        current_build_channel,
+        channel,
+        rel,
+    ) {
+        return Ok(());
+    }
+    bail!(
+        "Already up to date (latest {} release {} is not newer than v{current_version})",
+        channel.label(),
+        rel.version
+    );
 }
 
 fn is_api_fallback_status(code: u16) -> bool {

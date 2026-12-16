@@ -352,6 +352,7 @@ jobs:
                   print(stable_candidates[0][1])
           PY
           )"
+          PHOENIX_VER="$(awk -F'"' '/^\[workspace\.metadata\.phencord\]/{in_meta=1; next} /^\[/{in_meta=0} in_meta && /^phoenix_version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
           {
             echo "Automated nightly build \`${CUR_VERSION}\` from \`main\`."
             echo ""
@@ -397,6 +398,9 @@ jobs:
               '' \
               '*(Or allow it in **System Settings → Privacy & Security → Open Anyway**.)*'
             echo ""
+            if [ -n "$PHOENIX_VER" ]; then
+              echo "- Discord Phoenix: \`${PHOENIX_VER}\`"
+            fi
             echo "- Commit: \`${GITHUB_SHA}\`"
             echo "- Built: \`${BUILD_DATE}\` (UTC) · Channel: \`nightly\` · Verify with \`checksums.sha256\`."
           } > nightly-notes.md

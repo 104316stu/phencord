@@ -2,11 +2,8 @@
 
 use std::fs;
 
-use phencord_common::health;
 use phencord_common::PhencordPaths;
-use phencord_updater::{
-    check_release, compute_banner, set_banner, UpdateChannel, UpdateKind, CURRENT_VERSION,
-};
+use phencord_updater::{set_banner, UpdateChannel, UpdateKind, CURRENT_VERSION};
 
 use crate::{native_input, self_update};
 
@@ -20,53 +17,34 @@ use super::state::set_notice;
 
 pub(super) fn spawn_update_check(paths: &PhencordPaths) {
     let cfg = cached_config(paths);
-    let repo = cfg.updates.github_repo.clone();
-    let channel = UpdateChannel::parse(&cfg.updates.channel);
-    let dismissed = cfg.updates.dismissed_version.clone();
+    let upd_cfg = cfg.updates.clone();
+    let channel = UpdateChannel::parse(&upd_cfg.channel);
     let paths_owned = paths.clone();
     set_notice(format!(
-        "Checking GitHub {} releases for updates...",
+        "Checking GitHub {} releases and Discord Phoenix compatibility...",
         channel.label()
     ));
     std::thread::spawn(move || {
-        let degraded: Vec<String> = health::snapshot()
-            .subsystems
-            .into_iter()
-            .filter(|(_, s)| s.state == health::HookState::Failed)
-            .map(|(k, _)| k)
-            .collect();
-        let banner = match check_release(&repo, channel) {
-            Ok(rel) => compute_banner(
-                CURRENT_VERSION,
-                Some(&rel),
-                degraded,
-                dismissed.as_deref(),
-                None,
-            ),
-            Err(e) => {
-                let err_msg = format!("{e:#}");
-                log::warn!("updater: check_release({repo}, {}) failed: {err_msg}", channel.as_str());
-                compute_banner(
-                    CURRENT_VERSION,
-                    None,
-                    degraded,
-                    dismissed.as_deref(),
-                    Some(err_msg),
-                )
-            }
+        let banner = self_update::run_full_update_check(&paths_owned, &upd_cfg);
+        let msg = if banner.phoenix.status.should_notify() {
+            banner
+                .phoenix
+                .settings_summary(banner.latest_version.as_deref())
+        } else {
+            banner
+                .message
+                .clone()
+                .or_else(|| banner.last_error.clone())
+                .unwrap_or_else(|| format!("Up to Date! (v{CURRENT_VERSION} · {})", channel.label()))
         };
-        let msg = banner
-            .message
-            .clone()
-            .or_else(|| banner.last_error.clone())
-            .unwrap_or_else(|| format!("Up to Date! (v{CURRENT_VERSION} · {})", channel.label()));
-        let show_prompt = banner.kind != UpdateKind::UpToDate;
+        let show_prompt =
+            banner.kind != UpdateKind::UpToDate || banner.phoenix.status.should_notify();
         let banner_for_prompt = banner.clone();
         self_update::clear_update_status();
         set_banner(banner);
         set_notice(msg);
         if show_prompt {
-            self_update::present_update_prompt(paths_owned, &banner_for_prompt, channel);
+            self_update::present_banner_prompt(paths_owned, &banner_for_prompt, channel, true);
         }
         native_input::schedule_ui_refresh();
     });

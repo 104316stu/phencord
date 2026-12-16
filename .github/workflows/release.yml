@@ -288,6 +288,7 @@ jobs:
         run: |
           git fetch --tags --force >/dev/null 2>&1 || true
           PREV_TAG="$(git tag --list 'v*' --sort=-version:refname | grep -Ev -- '-nightly(\.|$)' | grep -Fxv "$CUR_TAG" | head -n 1 || true)"
+          PHOENIX_VER="$(awk -F'"' '/^\[workspace\.metadata\.phencord\]/{in_meta=1; next} /^\[/{in_meta=0} in_meta && /^phoenix_version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
           {
             echo "## What's Changed"
             echo ""
@@ -331,6 +332,9 @@ jobs:
               '' \
               '*(Or allow it in **System Settings → Privacy & Security → Open Anyway**.)*'
             echo ""
+            if [ -n "$PHOENIX_VER" ]; then
+              echo "- Discord Phoenix: \`${PHOENIX_VER}\`"
+            fi
             echo "- Channel: \`${CUR_CHANNEL}\` · Commit: \`${GITHUB_SHA::7}\` · Verify downloads with \`checksums.sha256\`."
           } > release-notes.md
       - name: Remove superseded release for tag

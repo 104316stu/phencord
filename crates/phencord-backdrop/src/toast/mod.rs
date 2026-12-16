@@ -69,14 +69,39 @@ pub enum PromptProgress {
     Complete,
 }
 
-/// Specification for the persistent Discord-styled interactive update popup.
+/// Semantic visual accent for the interactive update or compatibility popup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PromptTone {
+    /// Blurple download accent (Phencord update available or downloading).
+    #[default]
+    Update,
+    /// Amber warning accent (new Discord build or degraded hooks awaiting a patch).
+    Warning,
+    /// Green success accent (Discord updated with all hooks healthy, or update verified).
+    Success,
+}
+
+/// Header pill row content rendered beneath the popup title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromptHeaderMeta {
+    /// Version upgrade transition (`v1.0.3 -> v1.0.4 · Stable`).
+    VersionTransition { current: String, target: String },
+    /// Subject and status badges (`[Phoenix 2.0.101686]` `[No patch yet]`) without an upgrade arrow.
+    StatusBadges { subject: String, status: String },
+}
+
+/// Specification for the persistent Discord-styled interactive update/compatibility popup.
 pub struct UpdatePromptSpec {
+    pub tone: PromptTone,
     pub title: String,
-    pub current_version: String,
-    pub target_version: String,
+    pub busy_title: Option<String>,
+    pub complete_title: Option<String>,
+    pub header_meta: PromptHeaderMeta,
     pub body: String,
     pub primary_label: String,
-    pub secondary_label: String,
+    pub busy_primary_label: Option<String>,
+    pub secondary_label: Option<String>,
+    pub primary_dismisses: bool,
     pub on_update: PromptCallback,
     pub on_dismiss: DismissCallback,
 }
@@ -98,13 +123,22 @@ pub fn show_update_toast(title: &str, body: &str) {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn show_update_prompt(spec: UpdatePromptSpec) {
-    log::info!(
-        "update prompt: {} ({} -> {}) - {}",
-        spec.title,
-        spec.current_version,
-        spec.target_version,
-        spec.body
-    );
+    match &spec.header_meta {
+        PromptHeaderMeta::VersionTransition { current, target } => {
+            log::info!(
+                "update prompt: {} ({current} -> {target}) - {}",
+                spec.title,
+                spec.body
+            );
+        }
+        PromptHeaderMeta::StatusBadges { subject, status } => {
+            log::info!(
+                "update prompt: {} ({subject} | {status}) - {}",
+                spec.title,
+                spec.body
+            );
+        }
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

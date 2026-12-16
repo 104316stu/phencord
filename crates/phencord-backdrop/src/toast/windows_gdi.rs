@@ -10,9 +10,9 @@ use super::layout::{PromptHit, PromptRect};
 use super::style::{
     Color, MEDALLION_BLURPLE_BG, MEDALLION_BLURPLE_FG, MEDALLION_BLURPLE_RING, MEDALLION_GREEN_BG,
     MEDALLION_GREEN_FG, MEDALLION_GREEN_RING, MEDALLION_RED_BG, MEDALLION_RED_FG,
-    MEDALLION_RED_RING, TEXT_WHITE,
+    MEDALLION_RED_RING, MEDALLION_WARN_BG, MEDALLION_WARN_FG, MEDALLION_WARN_RING, TEXT_WHITE,
 };
-use super::PromptProgress;
+use super::{PromptHeaderMeta, PromptProgress, PromptTone};
 
 pub(super) const TRANSPARENT_BK: i32 = 1;
 pub(super) const DT_LEFT: u32 = 0x0000;
@@ -89,12 +89,14 @@ pub(super) enum WinRenderMode {
         body: String,
     },
     Prompt {
+        tone: PromptTone,
         title: String,
-        current_version: String,
-        target_version: String,
+        header_meta: PromptHeaderMeta,
         body: String,
         primary_label: String,
-        secondary_label: String,
+        secondary_label: Option<String>,
+        single_button: bool,
+        show_close: bool,
         progress: PromptProgress,
         is_busy: bool,
         is_error: bool,
@@ -279,36 +281,42 @@ pub(super) unsafe fn measure_text_width(
     rc.width()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn draw_medallion(
     hdc: *mut c_void,
     r: PromptRect,
     dpi: u32,
-    is_complete: bool,
+    tone: PromptTone,
     is_error: bool,
+    is_info: bool,
     bob_px: f64,
     pulse: f64,
 ) {
     let p = pulse.clamp(0.0, 1.0);
-    let (bg, ring, fg) = if is_complete {
-        (MEDALLION_GREEN_BG, MEDALLION_GREEN_RING, MEDALLION_GREEN_FG)
-    } else if is_error {
+    let (bg, ring, fg) = if is_error {
         (MEDALLION_RED_BG, MEDALLION_RED_RING, MEDALLION_RED_FG)
+    } else if is_info {
+        (MEDALLION_BLURPLE_BG, MEDALLION_BLURPLE_RING, MEDALLION_BLURPLE_FG)
     } else {
-        (
-            Color::rgba(
-                MEDALLION_BLURPLE_BG.r,
-                MEDALLION_BLURPLE_BG.g,
-                MEDALLION_BLURPLE_BG.b,
-                MEDALLION_BLURPLE_BG.a + 0.12 * p,
+        match tone {
+            PromptTone::Success => (MEDALLION_GREEN_BG, MEDALLION_GREEN_RING, MEDALLION_GREEN_FG),
+            PromptTone::Warning => (MEDALLION_WARN_BG, MEDALLION_WARN_RING, MEDALLION_WARN_FG),
+            PromptTone::Update => (
+                Color::rgba(
+                    MEDALLION_BLURPLE_BG.r,
+                    MEDALLION_BLURPLE_BG.g,
+                    MEDALLION_BLURPLE_BG.b,
+                    MEDALLION_BLURPLE_BG.a + 0.12 * p,
+                ),
+                Color::rgba(
+                    MEDALLION_BLURPLE_RING.r,
+                    MEDALLION_BLURPLE_RING.g,
+                    MEDALLION_BLURPLE_RING.b,
+                    MEDALLION_BLURPLE_RING.a + 0.24 * p,
+                ),
+                MEDALLION_BLURPLE_FG,
             ),
-            Color::rgba(
-                MEDALLION_BLURPLE_RING.r,
-                MEDALLION_BLURPLE_RING.g,
-                MEDALLION_BLURPLE_RING.b,
-                MEDALLION_BLURPLE_RING.a + 0.24 * p,
-            ),
-            MEDALLION_BLURPLE_FG,
-        )
+        }
     };
     let rc = to_rect(r, dpi);
     let cx = (rc.left + rc.right) / 2;
@@ -342,18 +350,36 @@ pub(super) unsafe fn draw_medallion(
             DeleteObject(pen);
         }
 
-        if is_complete {
-            draw_line(hdc, cx - s(5.0, dpi), cy, cx - s(1.5, dpi), cy + s(4.0, dpi), sw, fg);
-            draw_line(hdc, cx - s(1.5, dpi), cy + s(4.0, dpi), cx + s(5.5, dpi), cy - s(4.0, dpi), sw, fg);
-        } else if is_error {
+        if is_error {
             draw_line(hdc, cx, cy - s(5.0, dpi), cx, cy + s(1.5, dpi), sw, fg);
             draw_line(hdc, cx, cy + s(4.5, dpi), cx, cy + s(5.5, dpi), sw, fg);
+        } else if is_info {
+            draw_line(hdc, cx, cy - s(5.5, dpi), cx, cy - s(4.5, dpi), sw, fg);
+            draw_line(hdc, cx, cy - s(1.5, dpi), cx, cy + s(5.5, dpi), sw, fg);
         } else {
-            let ay = s(bob_px, dpi);
-            draw_line(hdc, cx, cy - s(6.0, dpi) + ay, cx, cy + s(2.0, dpi) + ay, sw, fg);
-            draw_line(hdc, cx - s(4.0, dpi), cy - s(1.5, dpi) + ay, cx, cy + s(2.5, dpi) + ay, sw, fg);
-            draw_line(hdc, cx + s(4.0, dpi), cy - s(1.5, dpi) + ay, cx, cy + s(2.5, dpi) + ay, sw, fg);
-            draw_line(hdc, cx - s(5.5, dpi), cy + s(5.5, dpi), cx + s(5.5, dpi), cy + s(5.5, dpi), sw, fg);
+            match tone {
+                PromptTone::Success => {
+                    draw_line(hdc, cx - s(5.0, dpi), cy, cx - s(1.5, dpi), cy + s(4.0, dpi), sw, fg);
+                    draw_line(hdc, cx - s(1.5, dpi), cy + s(4.0, dpi), cx + s(5.5, dpi), cy - s(4.0, dpi), sw, fg);
+                }
+                PromptTone::Warning => {
+                    let top = (cx, cy - s(7.0, dpi));
+                    let br = (cx + s(7.2, dpi), cy + s(5.8, dpi));
+                    let bl = (cx - s(7.2, dpi), cy + s(5.8, dpi));
+                    draw_line(hdc, top.0, top.1, br.0, br.1, sw, fg);
+                    draw_line(hdc, br.0, br.1, bl.0, bl.1, sw, fg);
+                    draw_line(hdc, bl.0, bl.1, top.0, top.1, sw, fg);
+                    draw_line(hdc, cx, cy - s(2.6, dpi), cx, cy + s(0.8, dpi), sw, fg);
+                    draw_line(hdc, cx, cy + s(2.5, dpi), cx, cy + s(3.4, dpi), sw, fg);
+                }
+                PromptTone::Update => {
+                    let ay = s(bob_px, dpi);
+                    draw_line(hdc, cx, cy - s(6.0, dpi) + ay, cx, cy + s(2.0, dpi) + ay, sw, fg);
+                    draw_line(hdc, cx - s(4.0, dpi), cy - s(1.5, dpi) + ay, cx, cy + s(2.5, dpi) + ay, sw, fg);
+                    draw_line(hdc, cx + s(4.0, dpi), cy - s(1.5, dpi) + ay, cx, cy + s(2.5, dpi) + ay, sw, fg);
+                    draw_line(hdc, cx - s(5.5, dpi), cy + s(5.5, dpi), cx + s(5.5, dpi), cy + s(5.5, dpi), sw, fg);
+                }
+            }
         }
     }
 }

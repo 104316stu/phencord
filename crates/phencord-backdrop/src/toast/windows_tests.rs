@@ -7,6 +7,7 @@ use super::super::anim::ToastAnimState;
 use super::super::layout::{
     PromptHit, PromptStateMachine, PROMPT_HEIGHT, PROMPT_WIDTH,
 };
+use super::super::{PromptHeaderMeta, PromptTone};
 use super::{
     session_lock, show_update_toast, try_replace_with_plain_toast, WinContent, WinSession,
 };
@@ -16,11 +17,21 @@ static WIN_TOAST_TEST_LOCK: Mutex<()> = Mutex::new(());
 fn sample_prompt_session() -> WinSession {
     WinSession {
         content: WinContent::Prompt {
-            title: "Phencord Update Available".to_owned(),
-            current_version: "v1.0.1".to_owned(),
-            target_version: "v1.0.2 · Stable".to_owned(),
-            secondary_label: "Later".to_owned(),
-            sm: PromptStateMachine::new("Ready".to_owned(), "Update & Restart".to_owned()),
+            tone: PromptTone::Update,
+            header_meta: PromptHeaderMeta::VersionTransition {
+                current: "v1.0.1".to_owned(),
+                target: "v1.0.2 · Stable".to_owned(),
+            },
+            secondary_label: Some("Later".to_owned()),
+            primary_dismisses: false,
+            sm: Box::new(PromptStateMachine::new(
+                "Phencord Update Available".to_owned(),
+                Some("Updating Phencord".to_owned()),
+                Some("Update Ready".to_owned()),
+                "Ready".to_owned(),
+                "Update & Restart".to_owned(),
+                Some("Updating...".to_owned()),
+            )),
             on_update: Arc::new(|| {}),
             on_dismiss: Arc::new(|_| {}),
         },

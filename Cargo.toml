@@ -18,6 +18,9 @@ version = "1.0.3"
 edition = "2021"
 license = "MIT"
 
+[workspace.metadata.phencord]
+phoenix_version = "2.0.101686"
+
 [workspace.dependencies]
 anyhow = "1"
 base64 = "0.22"

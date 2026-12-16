@@ -68,9 +68,12 @@ fn update_hover(view: Id, next: PromptHit) {
         }
         let changed = sess.hover != next;
         sess.hover = next;
-        let busy = matches!(&sess.content, ActiveContent::Prompt { sm, .. } if sm.is_busy());
+        let busy_or_done = matches!(
+            &sess.content,
+            ActiveContent::Prompt { sm, .. } if sm.is_busy() || sm.is_complete()
+        );
         let pointer = match next {
-            PromptHit::PrimaryButton => !busy,
+            PromptHit::PrimaryButton => !busy_or_done,
             PromptHit::SecondaryButton | PromptHit::CloseButton => true,
             PromptHit::None => false,
         };
@@ -107,7 +110,12 @@ extern "C" fn toast_view_mouse_moved(this: Id, _cmd: Sel, event: Id) {
                 (win_pt, CGPoint), (ptr::null_mut(), Id)
                 => CGPoint
             );
-            let hit = PromptLayout::STANDARD.hit_test_top_left(pt.x, pt.y);
+            let (single_btn, show_close) = ACTIVE_SESSION
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .map_or((false, true), ActiveSession::hit_flags);
+            let hit = PromptLayout::STANDARD.hit_test_top_left_for(pt.x, pt.y, single_btn, show_close);
             update_hover(this, hit);
         }
     }));
@@ -141,38 +149,57 @@ pub(super) unsafe fn dispatch_click_for_window(win_id: usize, view: Id, pt: CGPo
                             .request_click_dismiss(win_id);
                     }
                     ActiveContent::Prompt {
+                        secondary_label,
+                        primary_dismisses,
                         sm,
                         on_update,
                         on_dismiss,
                         ..
-                    } => match PromptLayout::STANDARD.hit_test_top_left(pt.x, pt.y) {
-                        PromptHit::PrimaryButton => {
-                            if sm.on_primary_click() {
-                                sess.anim.sync_progress(sm.progress(), true, Instant::now());
-                                fire_update = Some(Arc::clone(on_update));
-                                redraw_and_animate = true;
+                    } => {
+                        let single_btn = sm.is_single_button(secondary_label.is_some());
+                        let show_close = sm.show_close();
+                        match PromptLayout::STANDARD
+                            .hit_test_top_left_for(pt.x, pt.y, single_btn, show_close)
+                        {
+                            PromptHit::PrimaryButton => {
+                                if *primary_dismisses {
+                                    should_exit_gen = TOAST_LIFECYCLE
+                                        .lock()
+                                        .unwrap_or_else(PoisonError::into_inner)
+                                        .request_click_dismiss(win_id);
+                                    if should_exit_gen.is_some() {
+                                        fire_dismiss =
+                                            Some((Arc::clone(on_dismiss), DismissKind::Later));
+                                    }
+                                } else if sm.on_primary_click() {
+                                    sess.anim.sync_progress(sm.progress(), true, Instant::now());
+                                    fire_update = Some(Arc::clone(on_update));
+                                    redraw_and_animate = true;
+                                }
                             }
-                        }
-                        PromptHit::SecondaryButton => {
-                            should_exit_gen = TOAST_LIFECYCLE
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .request_click_dismiss(win_id);
-                            if should_exit_gen.is_some() {
-                                fire_dismiss = Some((Arc::clone(on_dismiss), DismissKind::Later));
+                            PromptHit::SecondaryButton => {
+                                should_exit_gen = TOAST_LIFECYCLE
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .request_click_dismiss(win_id);
+                                if should_exit_gen.is_some() {
+                                    fire_dismiss =
+                                        Some((Arc::clone(on_dismiss), DismissKind::Later));
+                                }
                             }
-                        }
-                        PromptHit::CloseButton => {
-                            should_exit_gen = TOAST_LIFECYCLE
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .request_click_dismiss(win_id);
-                            if should_exit_gen.is_some() {
-                                fire_dismiss = Some((Arc::clone(on_dismiss), DismissKind::Close));
+                            PromptHit::CloseButton => {
+                                should_exit_gen = TOAST_LIFECYCLE
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .request_click_dismiss(win_id);
+                                if should_exit_gen.is_some() {
+                                    fire_dismiss =
+                                        Some((Arc::clone(on_dismiss), DismissKind::Close));
+                                }
                             }
+                            PromptHit::None => {}
                         }
-                        PromptHit::None => {}
-                    },
+                    }
                 }
             }
         }
