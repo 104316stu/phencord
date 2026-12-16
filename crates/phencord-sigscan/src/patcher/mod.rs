@@ -103,19 +103,50 @@ pub(super) fn read_header_prefix(file: &mut fs::File) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
+/// Returns `true` when `path` is a small Linux shell wrapper script (not an ELF binary and not a
+/// Phencord `LD_PRELOAD` wrapper) that launches a sibling `bin/discord-phoenix` binary (`2.0.101686+`).
+fn resolve_linux_wrapper_target(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name().and_then(|n| n.to_str())?;
+    if !matches!(name, "DiscordDevelopment" | "DiscordPhoenix") {
+        return None;
+    }
+    let candidate = path.parent()?.join("bin/discord-phoenix");
+    if !candidate.is_file() {
+        return None;
+    }
+    let head = std::fs::read(path).ok()?;
+    if head.starts_with(b"\x7fELF") {
+        return None;
+    }
+    let text = std::str::from_utf8(&head[..head.len().min(512)]).ok()?;
+    if text.starts_with("#!") && !text.contains("libphencord.so") && text.contains("discord-phoenix")
+    {
+        return Some(candidate);
+    }
+    None
+}
+
 /// Resolves the main executable file inside a Discord Phoenix bundle or directory.
 pub fn resolve_executable(app_path: &Path) -> Result<PathBuf> {
     if app_path.is_file() {
+        if let Some(real_exe) = resolve_linux_wrapper_target(app_path) {
+            return Ok(real_exe);
+        }
         return Ok(app_path.to_path_buf());
     }
     for c in [
         app_path.join("Contents/MacOS/Discord Development"),
         app_path.join("Contents/MacOS/Discord"),
         app_path.join("Discord Development.app/Contents/MacOS/Discord Development"),
+        app_path.join("bin/discord-phoenix"),
         app_path.join("bin/DiscordDevelopment"),
         app_path.join("DiscordDevelopment.exe"),
+        app_path.join("DiscordDevelopment"),
     ] {
         if c.is_file() {
+            if let Some(real_exe) = resolve_linux_wrapper_target(&c) {
+                return Ok(real_exe);
+            }
             return Ok(c);
         }
     }

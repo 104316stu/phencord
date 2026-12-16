@@ -120,6 +120,33 @@ fn validate_phoenix_target_rejects_arbitrary_binaries() {
         assert!(validate_phoenix_target(&calc_app).is_err());
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let linux_app = root.join("discord-phoenix-101686");
+        let bin_dir = linux_app.join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let elf = bin_dir.join("discord-phoenix");
+        let wrapper = linux_app.join("DiscordDevelopment");
+        fs::write(&elf, b"\x7fELF\x02\x01\x01\x00").unwrap();
+        fs::write(
+            &wrapper,
+            "#!/bin/sh\nexec \"$(dirname \"$0\")/bin/discord-phoenix\" \"$@\"\n",
+        )
+        .unwrap();
+        let canon_elf = fs::canonicalize(&elf).unwrap();
+        assert_eq!(validate_phoenix_target(&linux_app).unwrap().canon_exe, canon_elf);
+        assert_eq!(validate_phoenix_target(&wrapper).unwrap().canon_exe, canon_elf);
+        assert_eq!(validate_phoenix_target(&elf).unwrap().canon_exe, canon_elf);
+
+        // Symlinked `bin/discord-phoenix` escaping the install root must be rejected.
+        let outside = root.join("outside-elf");
+        fs::write(&outside, b"\x7fELF\x02\x01\x01\x00").unwrap();
+        fs::remove_file(&elf).unwrap();
+        std::os::unix::fs::symlink(&outside, &elf).unwrap();
+        assert!(validate_phoenix_target(&linux_app).is_err());
+        assert!(validate_phoenix_target(&wrapper).is_err());
+    }
+
     let _ = fs::remove_dir_all(&root);
 }
 

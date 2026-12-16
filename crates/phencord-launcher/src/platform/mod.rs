@@ -100,9 +100,11 @@ pub fn find_phoenix_app(explicit: Option<PathBuf>) -> Result<PathBuf> {
     {
         let mut candidates = Vec::new();
         if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
-            candidates
-                .push(PathBuf::from(home).join(".local/opt/discord-phoenix/bin/DiscordDevelopment"));
+            let opt = PathBuf::from(home).join(".local/opt/discord-phoenix");
+            candidates.push(opt.join("bin/discord-phoenix"));
+            candidates.push(opt.join("bin/DiscordDevelopment"));
         }
+        candidates.push(PathBuf::from("/opt/discord-development/bin/discord-phoenix"));
         candidates.push(PathBuf::from("/opt/discord-development/DiscordDevelopment"));
         candidates.push(PathBuf::from("/usr/bin/discord-development"));
         for c in candidates {
@@ -115,25 +117,7 @@ pub fn find_phoenix_app(explicit: Option<PathBuf>) -> Result<PathBuf> {
 }
 
 pub fn resolve_executable(app_path: &Path) -> Result<PathBuf> {
-    if app_path.is_file() {
-        return Ok(app_path.to_path_buf());
-    }
-    let candidates = [
-        app_path.join("Contents/MacOS/Discord Development"),
-        app_path.join("Contents/MacOS/Discord"),
-        app_path.join("Discord Development.app/Contents/MacOS/Discord Development"),
-        app_path.join("bin/DiscordDevelopment"),
-        app_path.join("DiscordDevelopment.exe"),
-    ];
-    for c in candidates {
-        if c.is_file() {
-            return Ok(c);
-        }
-    }
-    bail!(
-        "could not locate main executable inside {}",
-        app_path.display()
-    )
+    phencord_sigscan::patcher::resolve_executable(app_path)
 }
 
 #[cfg(target_os = "macos")]
