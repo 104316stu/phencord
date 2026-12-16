@@ -185,10 +185,27 @@ pub(super) fn derive_chat_pane_text_slots(
             off += 8;
         }
     }
+    let mut complete_pairs = BTreeSet::new();
+    for &vt_va in &valid_vts {
+        if let (Some(gt), Some(rep)) = extract_chat_pane_text_slots(img, vt_va, entity_map_read_va)
+        {
+            complete_pairs.insert((gt, rep));
+        }
+    }
+    if let Some((gt, rep)) = only(complete_pairs) {
+        return (Some(gt), Some(rep));
+    }
     let Some(vt_va) = only(valid_vts) else {
         return (None, None);
     };
+    extract_chat_pane_text_slots(img, vt_va, entity_map_read_va)
+}
 
+fn extract_chat_pane_text_slots(
+    img: &BinaryImage<'_>,
+    vt_va: u64,
+    entity_map_read_va: Option<u64>,
+) -> (Option<usize>, Option<usize>) {
     let mut get_text_hits = BTreeSet::new();
     let mut replace_hits = BTreeSet::new();
     for slot in (0x18usize..=0x180).step_by(8) {
