@@ -50,9 +50,15 @@ impl MessageGateSigs {
     /// Whether the upload-slot filename rewrite detour has its primary target, field offset, and
     /// Discord-allocator helpers.
     pub const fn has_upload_slot_rename(&self) -> bool {
+        self.has_upload_slot_rename_with_alloc(false)
+    }
+
+    /// Whether upload-slot filename renaming can run, allowing `upload_string_from_rva == None`
+    /// (`2.0.101686+`, inlined `String::from`) when Discord's `__rust_alloc` is available.
+    pub const fn has_upload_slot_rename_with_alloc(&self, has_discord_alloc: bool) -> bool {
         self.upload_slot_req_rva.is_some()
             && self.upload_filename_off.is_some()
-            && self.upload_string_from_rva.is_some()
+            && (self.upload_string_from_rva.is_some() || has_discord_alloc)
             && self.upload_value_from_str_rva.is_some()
             && self.upload_map_insert_rva.is_some()
             && self.upload_drop_opt_val_rva.is_some()
@@ -186,7 +192,20 @@ pub(crate) fn locate_message_gates(
         create_msg_rva,
         sched_msg_rva,
     );
-    let upload = locate_upload_slot_builders(img, &upload_hits);
+    let mut upload = locate_upload_slot_builders(img, &upload_hits);
+    // On x86-64 `2.0.101686`, LLVM copies `"original_content_type"` via RIP-relative `movups`
+    // (XMM load) which `find_code_refs` (`lea`-only) does not index; scan XMM loads on miss.
+    if upload.primary_rva.is_none()
+        && img.arch == crate::image::Arch::X64
+        && !anchors.upload_orig_ct_vas.is_empty()
+    {
+        for site_va in find_x64_xmm_rip_refs(img, &anchors.upload_orig_ct_vas) {
+            if let Some(range) = img.find_function(site_va) {
+                *upload_hits.entry(range.start).or_insert(0) |= 1;
+            }
+        }
+        upload = locate_upload_slot_builders(img, &upload_hits);
+    }
 
     MessageGateSigs {
         jump_alert_rva,
@@ -294,16 +313,7 @@ fn decode_jump_confirm_defer(img: &BinaryImage<'_>, gate_va: u64) -> Option<u64>
 }
 
 fn read_ptr_at(img: &BinaryImage<'_>, va: u64) -> Option<u64> {
-    if let Some(raw) = img.read_va(va, 8) {
-        let word = u64::from_le_bytes(raw.try_into().ok()?);
-        if let Some(decoded) = img.decode_pointer(word) {
-            return Some(decoded);
-        }
-    }
-    img.relocs
-        .iter()
-        .find(|r| r.va == va)
-        .map(|r| r.target_va)
+    img.read_ptr(va)
 }
 
 fn fn_vtable_call_mut(img: &BinaryImage<'_>, vt_va: u64) -> Option<u64> {
@@ -404,4 +414,21 @@ fn locate_forum_post_to_value(
         }
     }
     None
+}
+
+fn find_x64_xmm_rip_refs(img: &BinaryImage<'_>, targets: &HashSet<u64>) -> Vec<u64> {
+    let mut out = Vec::new();
+    let bytes = img.text.bytes;
+    let base = img.text.va;
+    for i in 0..bytes.len().saturating_sub(7) {
+        if bytes[i] == 0x0f && bytes[i + 1] == 0x10 && (bytes[i + 2] & 0xc7) == 0x05 {
+            let disp = i32::from_le_bytes(bytes[i + 3..i + 7].try_into().unwrap_or([0; 4]));
+            let site = base + i as u64;
+            let dst = (site + 7).wrapping_add(disp as i64 as u64);
+            if targets.contains(&dst) {
+                out.push(site);
+            }
+        }
+    }
+    out
 }

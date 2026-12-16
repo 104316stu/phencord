@@ -44,6 +44,10 @@ pub struct FakeNitroSigs {
     pub parse_json_value_rva: Option<u64>,
     pub edit_message_poll_rva: Option<u64>,
     pub json_str_to_value_rva: Option<u64>,
+    /// True when `json_str_to_value_rva` takes `(sret, &&str)` (indirect pointer to `[ptr, len]`,
+    /// as in `2.0.101686`) instead of direct `(sret, ptr, len)` (`2.0.101081`).
+    #[serde(default)]
+    pub json_str_to_value_indirect: bool,
     pub from_str_message_rva: Option<u64>,
     pub emoji_ctx_builder_rva: Option<u64>,
     pub channel_perms_rva: Option<u64>,
@@ -308,10 +312,11 @@ pub fn locate_fakenitro_from_refs(
     //    - `emoji_disabled_va` -> caller that also calls `emoji_ctx_builder_va` -> `sticker_pack_disabled_rva`
     //    - `create_msg_ser_va` (`sticker_ids` + `shared_client_theme`) -> `create_message_to_value_rva`
     //    - `sched_msg_ser_va` (`sticker_ids` + `scheduled_timestamp`) -> `sched_message_to_value_rva`
-    let create_ser_va = ser_hits
+    let create_ser_vas: Vec<u64> = ser_hits
         .iter()
-        .find(|(_, &mask)| (mask & 0b011) == 0b011)
-        .map(|(&va, _)| va);
+        .filter(|(_, &mask)| (mask & 0b011) == 0b011)
+        .map(|(&va, _)| va)
+        .collect();
     let sched_ser_va = ser_hits
         .iter()
         .find(|(_, &mask)| (mask & 0b101) == 0b101)
@@ -321,7 +326,7 @@ pub fn locate_fakenitro_from_refs(
     if let Some(va) = emoji_disabled_va {
         caller_targets.insert(va);
     }
-    if let Some(va) = create_ser_va {
+    for &va in &create_ser_vas {
         caller_targets.insert(va);
     }
     if let Some(va) = sched_ser_va {
@@ -348,7 +353,7 @@ pub fn locate_fakenitro_from_refs(
     stickers::locate_sticker_send_reason(img, build_user_caps_va, &caller_hits, &mut sigs);
 
     // 4c. Outgoing `CreateMessage` / `ScheduledMessage` `serde_json::to_value` + `parse_json_value`.
-    messages::locate_outgoing_json_helpers(img, create_ser_va, sched_ser_va, &caller_hits, &mut sigs);
+    messages::locate_outgoing_json_helpers(img, &create_ser_vas, sched_ser_va, &caller_hits, &mut sigs);
 
     // 5. `EditMessage` (`PATCH /channels/{id}/messages/{id}`) + `json_str_to_value_rva`.
     messages::credit_snippet_callers(img, &edit_snippets, &caller_hits, &mut edit_hits);

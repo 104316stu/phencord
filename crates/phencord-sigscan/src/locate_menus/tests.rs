@@ -299,6 +299,9 @@ fn build_arm64_fixture(line_delta: u32, with_decoys: bool) -> (SyntheticImg, Exp
         search_query_core_rva: rva(sq_core_va),
         motion_enter_rva: rva(motion_enter_va),
         motion_exit_rva: rva(motion_exit_va),
+        menu_item_stride: Some(0x210),
+        msg_target_msg_off: None,
+        hosted_item_stride: None,
     };
     (img, ExpectedMenuRvas { sigs })
 }

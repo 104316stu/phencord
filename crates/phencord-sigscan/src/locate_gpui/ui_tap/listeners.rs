@@ -454,7 +454,7 @@ pub(super) fn extract_app_propagate_off(img: &BinaryImage<'_>, steps: &[Step]) -
     }
 }
 
-fn is_callee_saved_for_abi(img: &BinaryImage<'_>, reg: u8) -> bool {
+pub(super) fn is_callee_saved_for_abi(img: &BinaryImage<'_>, reg: u8) -> bool {
     match (img.arch, img.format) {
         (Arch::Arm64, _) => (19..=28).contains(&reg),
         (Arch::X64, BinaryFormat::Pe) => matches!(reg, 3 | 6 | 7 | 12..=15),

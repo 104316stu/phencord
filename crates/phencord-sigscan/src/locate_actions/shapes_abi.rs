@@ -12,16 +12,16 @@ use super::shapes::{
 };
 use super::Func;
 
-/// Checks `toast` wrapper shape: size `0x18..=0x60`, normal return, 1 real call, stores `1`.
+/// Checks `toast` wrapper shape: size `0x18..=0x88`, normal return, 1..=2 real calls, stores `1`.
 pub(super) fn is_toast_shape(img: &BinaryImage<'_>, va: u64) -> bool {
     let Some(r) = img.find_function(va) else {
         return false;
     };
     let f = (r.start, r.end);
-    if !(0x18..=0x60).contains(&size(f)) || !has_normal_return(img, f) {
+    if !(0x18..=0x88).contains(&size(f)) || !has_normal_return(img, f) {
         return false;
     }
-    if ordered_real_calls(img, f).len() != 1 {
+    if !(1..=2).contains(&ordered_real_calls(img, f).len()) {
         return false;
     }
     let steps = func_decode::decode_func(img, f.0, f.1);
@@ -59,7 +59,7 @@ pub(super) fn inspect_global_getter(
 ) -> Option<([u8; 16], usize, bool)> {
     let r = img.find_function(va)?;
     let f = (r.start, r.end);
-    if !(0x28..=0x160).contains(&size(f)) || !has_normal_return(img, f) {
+    if !(0x28..=0x200).contains(&size(f)) || !has_normal_return(img, f) {
         return None;
     }
     let steps = func_decode::decode_func(img, f.0, f.1);
@@ -126,14 +126,26 @@ fn classify_is_try_global(img: &BinaryImage<'_>, f: Func, steps: &[Step]) -> boo
         .iter()
         .filter(|&&c| img.find_function(c).is_some_and(|r| is_panic_stub(img, (r.start, r.end))))
         .count();
-    if panic_calls >= 2 {
+    let len = size(f);
+    if len <= 0x60 {
+        return panic_calls == 0 && !steps.is_empty();
+    }
+    if panic_calls >= 2 || len > 0x200 {
         return false;
     }
-    let len = size(f);
-    match img.arch {
-        Arch::X64 => len <= 0x90 && panic_calls <= 1,
-        Arch::Arm64 => len <= 0x60 && panic_calls <= 1 && !steps.is_empty(),
-    }
+    // `2.0.101686+`: `try_global::<T>` inlines the hashbrown probe loop (`>= 2` conditional
+    // branches, at most `__stack_chk_fail`, never `"no global"` panic strings).
+    let cond_branches = steps
+        .iter()
+        .filter(|s| matches!(s.op, StepOp::CondBranch))
+        .count();
+    let loads_panic_msg = steps.iter().any(|s| {
+        matches!(s.op, StepOp::Addr { target, .. }
+            if img.read_va(target, 10).is_some_and(|b| {
+                b.starts_with(b"no global") || b.starts_with(b"global ")
+            }))
+    });
+    !loads_panic_msg && cond_branches >= 2
 }
 
 /// Extracts the 16-byte `TypeId` constant loaded from `.rdata` by x64 `movdqu`/`movups`/`pcmpeqb`
@@ -234,20 +246,33 @@ pub(super) fn is_task_detach_shape(img: &BinaryImage<'_>, va: u64) -> bool {
     loads_field_offset(img, f.0, f.1, 0x10, 8) && stores_one
 }
 
-/// Matches GPUI's `Rc<dyn Platform>` vtable-dispatch tail-jump thunks (`+0xe0` / `+0x240`).
-pub(super) fn is_platform_slot_thunk(img: &BinaryImage<'_>, va: u64, slot_off: i64) -> bool {
-    for s in decode_prefix(img, va, 48).iter().take(12) {
+/// Matches GPUI's `Rc<dyn Platform>` vtable-dispatch tail-jump thunks (loads `App::platform`
+/// pair `(off, off+8)` in `0x200..=0x480` and a vtable slot inside `slot_range`).
+pub(super) fn is_platform_slot_thunk_in(
+    img: &BinaryImage<'_>,
+    va: u64,
+    slot_range: std::ops::RangeInclusive<i64>,
+) -> bool {
+    let max_bytes = img
+        .find_function(va)
+        .map_or(56usize, |r| r.end.saturating_sub(va).min(56) as usize);
+    let mut saw_slot = false;
+    let mut saw_plat_load = false;
+    for s in decode_prefix(img, va, max_bytes).iter().take(14) {
         match s.op {
-            StepOp::Load { base, offset, size: 8, .. }
-                if !is_stack_reg(img.arch, base) && offset == slot_off =>
-            {
-                return true;
+            StepOp::Load { base, offset, size: 8, .. } if !is_stack_reg(img.arch, base) => {
+                if (0x200..=0x480).contains(&offset) && offset % 8 == 0 {
+                    saw_plat_load = true;
+                }
+                if slot_range.contains(&offset) && offset % 8 == 0 {
+                    saw_slot = true;
+                }
             }
             StepOp::Call { .. } | StepOp::Ret => return false,
             _ => {}
         }
     }
-    false
+    saw_slot && (saw_plat_load || *slot_range.end() <= 0x108)
 }
 
 /// Extracts the vtable method slot offset from an `Rc<dyn T>` dispatch thunk.
@@ -339,14 +364,18 @@ pub(super) fn is_shared_client_leaf(steps: &[Step], arg0: u8) -> bool {
 }
 
 pub(super) fn is_account_key_leaf(steps: &[Step], arg0: u8) -> bool {
-    let prefix: Vec<StepOp> = steps.iter().take(6).map(|s| s.op).collect();
+    let prefix: Vec<StepOp> = steps.iter().take(10).map(|s| s.op).collect();
     let loads_30 = prefix.iter().any(|op| {
         matches!(op, StepOp::Load { base, offset: 0x30, size: 8, .. } if *base == arg0)
     });
     let adds_20 = prefix.iter().any(|op| {
         matches!(op, StepOp::AddImm { rn, imm: 0x20, .. } if *rn == arg0)
     });
-    loads_30 && adds_20 && prefix.iter().any(|op| matches!(op, StepOp::Jump { .. }))
+    loads_30
+        && adds_20
+        && prefix
+            .iter()
+            .any(|op| matches!(op, StepOp::Jump { .. } | StepOp::Call { .. }))
 }
 
 pub(super) fn is_app_borrow_mut(img: &BinaryImage<'_>, va: u64) -> bool {

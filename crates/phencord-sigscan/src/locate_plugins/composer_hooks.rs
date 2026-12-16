@@ -247,23 +247,47 @@ fn locate_burst_playing_count(
     burst_funcs: &Funcs,
     reactions_funcs: &Funcs,
 ) -> Option<Func> {
-    let reactions_owner = only(reactions_funcs.iter().copied().filter(|&rx| {
-        callees(img, rx)
-            .into_iter()
-            .filter(|c| burst_funcs.contains(c))
-            .count()
-            >= 2
-    }))?;
-    let mut count_candidates = BTreeSet::new();
-    for start_burst in callees(img, reactions_owner) {
-        if !(0x40..=0x380).contains(&size(start_burst)) {
-            continue;
+    let owners: Vec<Func> = reactions_funcs
+        .iter()
+        .copied()
+        .filter(|&rx| {
+            callees(img, rx)
+                .into_iter()
+                .filter(|c| burst_funcs.contains(c))
+                .count()
+                >= 2
+        })
+        .collect();
+    if owners.len() > 1 {
+        return None;
+    }
+    if let Some(&reactions_owner) = owners.first() {
+        let mut count_candidates = BTreeSet::new();
+        for start_burst in callees(img, reactions_owner) {
+            if !(0x40..=0x380).contains(&size(start_burst)) {
+                continue;
+            }
+            if let Some(counter) = find_playing_count_callee(img, start_burst) {
+                count_candidates.insert(counter);
+            }
         }
-        if let Some(counter) = find_playing_count_callee(img, start_burst) {
-            count_candidates.insert(counter);
+        return only(count_candidates);
+    }
+    // `2.0.101686`: `reactions.rs` calls `start_burst` directly without referencing two panic
+    // locations in `burst.rs`, and `burst_playing_count` inlines its helper (`<= 0x160` bytes).
+    let mut all_candidates = BTreeSet::new();
+    let mut checked = HashSet::new();
+    for &rx in reactions_funcs {
+        for start_burst in callees(img, rx) {
+            if !(0x40..=0x380).contains(&size(start_burst)) || !checked.insert(start_burst) {
+                continue;
+            }
+            if let Some(counter) = find_playing_count_callee(img, start_burst) {
+                all_candidates.insert(counter);
+            }
         }
     }
-    only(count_candidates)
+    only(all_candidates)
 }
 
 /// Finds a small leaf callee inside `start_burst` whose return value is compared against `4`
@@ -280,7 +304,7 @@ fn find_playing_count_callee(img: &BinaryImage<'_>, start_burst: Func) -> Option
             continue;
         };
         let callee = (range.start, range.end);
-        if callee == start_burst || !(0x14..=0x60).contains(&size(callee)) {
+        if callee == start_burst || !(0x14..=0x160).contains(&size(callee)) {
             continue;
         }
         let mut end_idx = (idx + 12).min(steps.len());
@@ -324,12 +348,33 @@ fn locate_toggle_burst(
     let mut pool = BTreeSet::new();
     pool.extend(super_funcs.iter().copied());
     pool.extend(field_state_funcs.iter().copied());
-    only(pool.into_iter().filter(|&f| {
-        let has_super =
-            super_funcs.contains(&f) || func_refs_target(img, f, search_super_slots);
-        let has_field =
-            field_state_funcs.contains(&f) || func_refs_target_or_outlined(img, f, field_state_vas);
-        has_super && has_field
+    let matches: Vec<Func> = pool
+        .into_iter()
+        .filter(|&f| {
+            size(f) <= 0x400 && {
+                let has_super =
+                    super_funcs.contains(&f) || func_refs_target(img, f, search_super_slots);
+                let has_field = field_state_funcs.contains(&f)
+                    || func_refs_target_or_outlined(img, f, field_state_vas);
+                has_super && has_field
+            }
+        })
+        .collect();
+    if matches.len() == 1 {
+        return Some(matches[0]);
+    }
+    // `2.0.101686`: both `toggle_burst(pane, window, cx)` (3 args) and the click closure
+    // `on_click(self, ev, window, app)` (4 args, reading `arg3` in prologue) reference both anchors.
+    let arg3 = match (img.arch, img.format) {
+        (crate::image::Arch::Arm64, _) => 3u8,
+        (crate::image::Arch::X64, BinaryFormat::Pe) => 9u8,
+        (crate::image::Arch::X64, _) => 1u8,
+    };
+    only(matches.into_iter().filter(|&f| {
+        !func_decode::decode_func(img, f.0, f.1)
+            .iter()
+            .take(16)
+            .any(|s| matches!(s.op, StepOp::MovReg { rm, .. } if rm == arg3))
     }))
 }
 

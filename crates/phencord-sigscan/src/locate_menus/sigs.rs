@@ -29,6 +29,16 @@ pub struct MenuSigs {
     /// Discord's `__rust_dealloc` paired with `alloc_rva`.
     pub dealloc_rva: Option<u64>,
 
+    /// `app_api::menu::MenuItem` element stride in bytes (`0x210` in `2.0.101081`, `0x220` in `2.0.101686`).
+    #[serde(default)]
+    pub menu_item_stride: Option<usize>,
+    /// `MessageMenuTarget` pointer offset to `*const Message` (`0x70` in `2.0.101081`, `0x80` in `2.0.101686`).
+    #[serde(default)]
+    pub msg_target_msg_off: Option<usize>,
+    /// `leyline::hosted::menu::MenuItem` element stride in bytes (`0xE0` in `2.0.101081`, `0xE8` in `2.0.101686`).
+    #[serde(default)]
+    pub hosted_item_stride: Option<usize>,
+
     // Pipeline 2 (`leyline::hosted::menu::Menu`, 0xB0 B / `MenuItem` 0xE0 B / `RowData` 0x178 B)
     /// `leyline::hosted::menu::Menu::render` choke point.
     pub hosted_menu_render_rva: Option<u64>,

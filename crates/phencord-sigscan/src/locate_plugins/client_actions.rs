@@ -64,8 +64,10 @@ impl ClientActionAnchors {
             };
             super::find_location_slots_by_suffix(img, path.as_bytes())
         };
+        let mut notifications_src = source("ops/notifications.rs");
+        notifications_src.extend(source("domains/notifications.rs"));
         Self {
-            notifications_src: source("ops/notifications.rs"),
+            notifications_src,
             nav_core_src: source("nav/nav_core.rs"),
             message1: text("message1"),
             message3: text("message3"),
@@ -109,8 +111,16 @@ impl ClientActionAnchors {
         let sole = |anchors: &HashSet<u64>| only(funcs(anchors));
         let rva = |f: Option<Func>| f.map(|(start, _)| img.va_to_rva(start));
 
-        let (streamer_set, streamer_get) =
-            locate_streamer_mode(img, sole(&self.streamer_toggle)).unzip();
+        let mut streamer_by_fn = std::collections::BTreeMap::<Func, u64>::new();
+        for r in refs {
+            if self.streamer_toggle.contains(&r.target_va) {
+                if let Some(f) = img.find_function(r.insn_va) {
+                    streamer_by_fn.entry((f.start, f.end)).or_insert(r.insn_va);
+                }
+            }
+        }
+        let streamer_event = only(streamer_by_fn);
+        let (streamer_set, streamer_get) = locate_streamer_mode(img, streamer_event).unzip();
         ClientActionSigs {
             message_alert_rva: rva(locate_message_alert(
                 img,
@@ -184,6 +194,13 @@ fn locate_message_alert(
             .copied()
             .filter(|&f| reaches_picker(f)),
     )
+    .or_else(|| {
+        only(
+            callers(img, &[*picker])
+                .into_iter()
+                .filter(|&f| (0x180..=0x800).contains(&size(f))),
+        )
+    })
 }
 
 /// The command builder is the small callee of the media sender which stores an `f32` next to two
@@ -191,7 +208,7 @@ fn locate_message_alert(
 fn locate_remote_volume(img: &BinaryImage<'_>, media_funcs: &Funcs) -> Option<Func> {
     let sender = only(media_funcs.iter().copied())?;
     only(callees(img, sender).into_iter().filter(|&f| {
-        (0x20..=0x90).contains(&size(f)) && stores_f32_field(img, f) && {
+        (0x20..=0x110).contains(&size(f)) && stores_f32_field(img, f) && {
             let steps = func_decode::decode_func(img, f.0, f.1);
             steps.iter().any(|s| {
                 matches!(s.op, StepOp::Store { base, offset: 0, size: 8, .. }
@@ -216,8 +233,18 @@ fn locate_select_channel(img: &BinaryImage<'_>, nav_funcs: &Funcs) -> Option<Fun
 /// `track` wraps the event and has two callers, the setter of one account and the general setter,
 /// which calls the former. The toggle command calls both setters and reads the state through the
 /// getter, so the getter is the one other function shared by the toggle and the general setter.
-fn locate_streamer_mode(img: &BinaryImage<'_>, event: Option<Func>) -> Option<(Func, Func)> {
-    let track = only(callers(img, &[event?]))?;
+fn locate_streamer_mode(
+    img: &BinaryImage<'_>,
+    event: Option<(Func, u64)>,
+) -> Option<(Func, Func)> {
+    let (ev, ref_insn_va) = event?;
+    // On PE `2.0.101686`, tiny leaf `AnalyticsEvent::name()` thunks lack `.pdata` entries and merge
+    // into one large block; the `lea` instruction VA itself is the leaf function start.
+    let track = if size(ev) > 0x400 {
+        locate_vtable_event_tracker(img, ref_insn_va)
+    } else {
+        only(callers(img, &[ev])).or_else(|| locate_vtable_event_tracker(img, ev.0))
+    }?;
     let setters: Vec<Func> = callers(img, &[track]).into_iter().collect();
     let &[a, b] = setters.as_slice() else {
         return None;
@@ -227,18 +254,88 @@ fn locate_streamer_mode(img: &BinaryImage<'_>, event: Option<Func>) -> Option<(F
         (false, true) => (b, a),
         _ => return None,
     };
+    let account_callers = callers(img, &[account]);
     let toggle = only(
-        callers(img, &[account])
-            .into_iter()
+        account_callers
+            .iter()
+            .copied()
             .filter(|&f| f != general && size(f) <= 0x100 && callees(img, f).contains(&general)),
-    )?;
+    )
+    .or_else(|| {
+        only(
+            account_callers
+                .iter()
+                .copied()
+                .filter(|&f| f != general && size(f) <= 0x300 && callees(img, f).contains(&general)),
+        )
+    })?;
+    let general_callees = callees(img, general);
+    let toggle_callees = callees(img, toggle);
     let getter = only(
-        callees(img, general)
-            .intersection(&callees(img, toggle))
+        general_callees
+            .intersection(&toggle_callees)
             .copied()
             .filter(|&f| f != account && (0x30..=0x100).contains(&size(f))),
-    )?;
+    )
+    .or_else(|| {
+        // `2.0.101686` inlines `streamer_mode_enabled` into `toggle`, so `getter` is the unique
+        // `0x30..=0x100` callee of `general` (not in `account`) whose own callees overlap `toggle`.
+        let account_callees = callees(img, account);
+        only(general_callees.iter().copied().filter(|&f| {
+            f != account
+                && f != track
+                && !account_callees.contains(&f)
+                && (0x30..=0x100).contains(&size(f))
+                && callees(img, f).intersection(&toggle_callees).count() >= 2
+        }))
+    })?;
     Some((general, getter))
+}
+
+/// In `2.0.101686`, `streamer_mode_toggle` is a tiny `dyn AnalyticsEvent` vtable method (`slot +0x20`)
+/// instead of a direct callee; follow `event_va -> vtable_base -> track`.
+fn locate_vtable_event_tracker(img: &BinaryImage<'_>, event_va: u64) -> Option<Func> {
+    let mut vt_bases = HashSet::new();
+    for sec in &img.data {
+        let pad = ((8 - (sec.va % 8)) % 8) as usize;
+        let bytes = sec.bytes;
+        let mut off = pad;
+        while off + 8 <= bytes.len() {
+            let raw = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
+            if img.decode_pointer(raw) == Some(event_va) {
+                let slot_va = sec.va + off as u64;
+                for delta in [0x18u64, 0x20, 0x28] {
+                    let Some(vt_va) = slot_va.checked_sub(delta) else {
+                        continue;
+                    };
+                    let (Some(drop_fn), Some(sz), Some(align)) = (
+                        img.read_ptr(vt_va),
+                        img.read_u64(vt_va + 8),
+                        img.read_u64(vt_va + 16),
+                    ) else {
+                        continue;
+                    };
+                    if img.text.contains_va(drop_fn)
+                        && (1..=0x100).contains(&sz)
+                        && align.is_power_of_two()
+                        && align <= 16
+                    {
+                        vt_bases.insert(vt_va);
+                    }
+                }
+            }
+            off += 8;
+        }
+    }
+    if vt_bases.is_empty() {
+        return None;
+    }
+    let funcs: Funcs = crate::locate::find_code_refs(img, &vt_bases)
+        .into_iter()
+        .filter_map(|r| img.find_function(r.insn_va))
+        .map(|f| (f.start, f.end))
+        .collect();
+    only(funcs)
 }
 
 /// Whether `f` stores a single-precision float into a structure (never into its own stack frame).

@@ -6,6 +6,7 @@ use crate::func_decode::{self, StepOp};
 use crate::image::{Arch, BinaryImage, CodeRef};
 
 use super::resolve_real_call;
+use super::sidebar::decode_raw_vec_grow_one_elem_size;
 
 /// Locates `setter`, `page_changed`, `select`, and `App::notify` from stores to `[arg0 + page_offset]`.
 pub(super) fn locate_page_setters(
@@ -61,6 +62,11 @@ pub(super) fn locate_page_setters(
 
     candidates.sort_unstable();
     candidates.dedup();
+    if candidates.is_empty() {
+        // 2.0.101686+: `setter(self, page, cx)` delegates the `[self + page_offset]` store to a
+        // helper (`set_page_internal`), then calls `page_changed` and tail-jumps to `App::notify`.
+        candidates = locate_delegated_page_setters(img, page_offset);
+    }
     if candidates.is_empty() {
         return (None, None, None, None);
     }
@@ -125,12 +131,23 @@ pub(super) fn locate_page_setters(
                 StepOp::Call { target } => resolve_real_call(img, target),
                 _ => None,
             });
-            // `cx.notify()` is a tiny 4-insn thunk tail-calling `gpui::App::notify(app, gen, idx)`.
-            let notify_steps = func_decode::decode_func_at(img, cx_notify_va);
-            app_notify_va = notify_steps.iter().take(12).find_map(|s| match s.op {
-                StepOp::Jump { target } | StepOp::Call { target } => Some(target),
-                _ => None,
-            });
+            // `cx.notify()` is either a tiny `<= 0x28`-byte thunk tail-calling `gpui::App::notify`
+            // (2.0.101081) or an inlined direct tail-jump to `gpui::App::notify` (2.0.101686+).
+            let resolved = resolve_real_call(img, cx_notify_va).unwrap_or(cx_notify_va);
+            let is_tiny_thunk = img
+                .find_function(resolved)
+                .is_some_and(|r| r.end.saturating_sub(r.start) <= 0x28);
+            app_notify_va = if is_tiny_thunk {
+                let notify_steps = func_decode::decode_func_at(img, resolved);
+                notify_steps.iter().take(12).find_map(|s| match s.op {
+                    StepOp::Jump { target } | StepOp::Call { target } => {
+                        resolve_real_call(img, target).or(Some(target))
+                    }
+                    _ => None,
+                })
+            } else {
+                Some(resolved)
+            };
         }
     }
 
@@ -140,6 +157,80 @@ pub(super) fn locate_page_setters(
         chosen_select.map(|v| img.va_to_rva(v)),
         app_notify_va.map(|v| img.va_to_rva(v)),
     )
+}
+
+/// Fallback for 2.0.101686+: finds compact `setter` wrappers (`<= 0x80` bytes) that call a
+/// `set_page_internal` helper storing 1 byte to `[non-stack + page_offset]`, then call
+/// `page_changed` (`>= 0x400` bytes), and tail-jump to `App::notify`.
+fn locate_delegated_page_setters(img: &BinaryImage<'_>, page_offset: usize) -> Vec<u64> {
+    let bytes = img.text.bytes;
+    let base_va = img.text.va;
+    let mut helpers = HashSet::new();
+    match img.arch {
+        Arch::Arm64 if page_offset < 0x1000 => {
+            let imm_bits = (page_offset as u32) << 10;
+            for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                let w = u32::from_le_bytes(*chunk);
+                if (w & 0xffff_fc00) == (0x3900_0000 | imm_bits) && ((w >> 5) & 0x1f) != 31 {
+                    if let Some(r) = img.find_function(base_va + (i as u64) * 4) {
+                        if (0x80..=0x300).contains(&(r.end - r.start)) {
+                            helpers.insert(r.start);
+                        }
+                    }
+                }
+            }
+        }
+        Arch::X64 => {
+            let off_bytes = (page_offset as u32).to_le_bytes();
+            for i in 2..bytes.len().saturating_sub(4) {
+                if bytes[i..i + 4] == off_bytes
+                    && bytes[i - 2] == 0x88
+                    && (bytes[i - 1] & 0xc0) == 0x80
+                    && (bytes[i - 1] & 7) != 4
+                {
+                    if let Some(r) = img.find_function(base_va + (i as u64) - 2) {
+                        if (0x80..=0x300).contains(&(r.end - r.start)) {
+                            helpers.insert(r.start);
+                        }
+                    }
+                }
+            }
+        }
+        _ => return Vec::new(),
+    }
+    if helpers.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (site, callee) in func_decode::find_callers(img, &helpers) {
+        let Some(r) = img.find_function(site) else {
+            continue;
+        };
+        if r.end.saturating_sub(r.start) > 0x80 {
+            continue;
+        }
+        let steps = func_decode::decode_func(img, r.start, r.end);
+        let calls: Vec<u64> = steps
+            .iter()
+            .filter_map(|s| match s.op {
+                StepOp::Call { target } => resolve_real_call(img, target),
+                _ => None,
+            })
+            .collect();
+        let has_tail_jmp = steps.iter().any(|s| matches!(s.op, StepOp::Jump { .. }));
+        if calls.len() == 2
+            && calls[0] == callee
+            && has_tail_jmp
+            && img
+                .find_function(calls[1])
+                .is_some_and(|cr| cr.end - cr.start >= 0x400)
+        {
+            out.push(r.start);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Locates `(window_set_dirty_rva, window_invalidator_off, window_refreshing_off)` from the
@@ -254,6 +345,7 @@ pub(super) type OverlayRvas = (
     Option<u64>,
     Option<u64>,
     Option<u64>,
+    Option<u64>,
 );
 
 /// Locates the full-window nav-overlay layer stack renderer (`"nav-overlay"` + `"overlay-dialog"`),
@@ -279,7 +371,7 @@ pub(super) fn locate_full_window_overlay(
     }
     let both: Vec<u64> = nav_funcs.intersection(&dlg_funcs).copied().collect();
     if both.is_empty() {
-        return (None, None, None, None, None);
+        return (None, None, None, None, None, None);
     }
 
     // Two functions reference both strings: the outer layer-stack renderer (`Vec<AnyElement>`)
@@ -302,14 +394,33 @@ pub(super) fn locate_full_window_overlay(
     // `<gpui::Deferred as IntoElement>::into_any_element` immediately preceding that push,
     // and the adjacent `(MaybeMarkModalLayer, WithLayerPriority)` wrapper pair in the same module.
     let steps = func_decode::decode_func_at(img, overlay_va);
-    let push_hit = steps.iter().enumerate().rev().find_map(|(idx, s)| {
-        let StepOp::Call { target } = s.op else {
-            return None;
-        };
-        let real = resolve_real_call(img, target)?;
-        is_vec_push_any_element(img, real).then_some((idx, real))
-    });
-    let (push_va, deferred_va, with_prio_va, mark_modal_va) = match push_hit {
+    let mut is_grow_one = false;
+    let push_hit = steps
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(idx, s)| {
+            let StepOp::Call { target } = s.op else {
+                return None;
+            };
+            let real = resolve_real_call(img, target)?;
+            is_vec_push_any_element(img, real).then_some((idx, real))
+        })
+        .or_else(|| {
+            let hit = steps.iter().enumerate().rev().find_map(|(idx, s)| {
+                let StepOp::Call { target } = s.op else {
+                    return None;
+                };
+                let real = resolve_real_call(img, target)?;
+                (decode_raw_vec_grow_one_elem_size(img, real) == Some(0x20))
+                    .then_some((idx, real))
+            });
+            if hit.is_some() {
+                is_grow_one = true;
+            }
+            hit
+        });
+    let (push_va, grow_va, deferred_va, with_prio_va, mark_modal_va) = match push_hit {
         Some((push_idx, pva)) => {
             let dva = steps[..push_idx].iter().rev().find_map(|s| {
                 let StepOp::Call { target } = s.op else {
@@ -365,17 +476,23 @@ pub(super) fn locate_full_window_overlay(
                 }
                 (is_tiny_wrapper(mark) && is_tiny_wrapper(prio)).then_some((prio, mark))
             });
+            let (pv, gv) = if is_grow_one {
+                (None, Some(pva))
+            } else {
+                (Some(pva), None)
+            };
             match pair {
-                Some((prio, mark)) => (Some(pva), dva, Some(prio), Some(mark)),
-                None => (Some(pva), dva, None, None),
+                Some((prio, mark)) => (pv, gv, dva, Some(prio), Some(mark)),
+                None => (pv, gv, dva, None, None),
             }
         }
-        None => (None, None, None, None),
+        None => (None, None, None, None, None),
     };
 
     (
         Some(img.va_to_rva(overlay_va)),
         push_va.map(|v| img.va_to_rva(v)),
+        grow_va.map(|v| img.va_to_rva(v)),
         deferred_va.map(|v| img.va_to_rva(v)),
         with_prio_va.map(|v| img.va_to_rva(v)),
         mark_modal_va.map(|v| img.va_to_rva(v)),

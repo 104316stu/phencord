@@ -90,12 +90,12 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
                 .collect::<Vec<_>>(),
             g.matched_experiments
         ),
-        Err(e) => println!("[FAIL] access_gate  -> {e}"),
+        Err(e) => println!("[SKIP] access_gate  -> {e} (non-fatal)"),
     }
 
     match &report.mana_theme {
         Ok(m) => println!(
-            "[OK]   mana_theme   -> {} ref(s) {:?}, active={:?}, global={:?} (sz={:#x}), get_mut={:?}, get={:?} (table={:#x}, candidates={})",
+            "[OK]   mana_theme   -> {} ref(s) {:?}, active={:?}, global={:?} (sz={:#x}), get_mut={:?}, get={:?} (table={:#x}, tag1={:#x}, candidates={})",
             m.mana_theme_ref_rvas.len(),
             m.mana_theme_ref_rvas
                 .iter()
@@ -107,6 +107,7 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
             m.semantic_get_mut_rva.map(|r| format!("{r:#x}")),
             m.semantic_get_rva.map(|r| format!("{r:#x}")),
             m.semantic_table_bytes,
+            m.semantic_tag1_offset,
             m.semantic_anchor_count
         ),
         Err(e) => println!("[FAIL] mana_theme   -> {e}"),
@@ -130,16 +131,19 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
     match &report.settings {
         Ok(s) => {
             println!(
-                "[OK]   settings     -> guards={:?}, section={:?} (page_off={:?}), sidebar={:?}, overlay={:?} (vec_push={:?}, defer={:?}, layer_prio={:?}, mark_modal={:?}), win_dirty={:?} (inv={:?}, ref={:?}), push={:?} (entry_sz={:?}), row={:?} (click_vt={:?}+{:?}), heading={:?}, exp={:?}, sep={:?}, selected={:?}@{:?}, setter={:?}, changed={:?}, select={:?}, notify={:?}, title={:?}/{:?}, icons={:?}",
+                "[OK]   settings     -> guards={:?}, page_vis={:?} (p{}), section={:?} (page_off={:?}), sidebar={:?}, overlay={:?} (vec_push={:?}, grow={:?}, defer={:?}, layer_prio={:?}, mark_modal={:?}), win_dirty={:?} (inv={:?}, ref={:?}), push={:?} (grow={:?}, entries={:?}, entry_sz={:?}), row={:?} (click_vt={:?}+{:?}), heading={:?}, exp={:?}, sep={:?}, selected={:?}@{:?}, setter={:?}, changed={:?}, select={:?}, notify={:?}, title={:?}/{:?}, icons={}",
                 s.visibility_guards
                     .iter()
                     .map(|g| format!("{:#x}", g.cmp_rva))
                     .collect::<Vec<_>>(),
+                s.is_page_visible_rva.map(|r| format!("{r:#x}")),
+                s.phoenix_page,
                 s.section_rva.map(|r| format!("{r:#x}")),
                 s.page_offset.map(|o| format!("{o:#x}")),
                 s.sidebar_rva.map(|r| format!("{r:#x}")),
                 s.overlay_render_rva.map(|r| format!("{r:#x}")),
                 s.overlay_vec_push_rva.map(|r| format!("{r:#x}")),
+                s.overlay_grow_one_rva.map(|r| format!("{r:#x}")),
                 s.overlay_deferred_into_any_rva.map(|r| format!("{r:#x}")),
                 s.overlay_with_layer_priority_rva.map(|r| format!("{r:#x}")),
                 s.overlay_mark_modal_rva.map(|r| format!("{r:#x}")),
@@ -147,6 +151,8 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
                 s.window_invalidator_off.map(|o| format!("{o:#x}")),
                 s.window_refreshing_off.map(|o| format!("{o:#x}")),
                 s.push_rva.map(|r| format!("{r:#x}")),
+                s.entry_grow_one_rva.map(|r| format!("{r:#x}")),
+                s.sidebar_entries_rva.map(|r| format!("{r:#x}")),
                 s.entry_size.map(|o| format!("{o:#x}")),
                 s.row_rva.map(|r| format!("{r:#x}")),
                 s.click_vtable_rva.map(|r| format!("{r:#x}")),
@@ -162,7 +168,7 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
                 s.app_notify_rva.map(|r| format!("{r:#x}")),
                 s.page_name_rva.map(|r| format!("{r:#x}")),
                 s.title_helper_rva.map(|r| format!("{r:#x}")),
-                s.icons,
+                s.icons.as_ref().map_or(0, |ic| ic.names.len()),
             );
         }
         Err(e) => println!("[FAIL] settings     -> {e}"),
@@ -171,7 +177,7 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
     match &report.gpui {
         Ok(g) => {
             println!(
-                "[OK]   gpui         -> loc={:#x}, div_new={:#x}, flex={:#x}, flex_col={:#x}, gap={:?}, style_mut={:?}, div_id={:?}, inter={:?}, child_div={:#x}, child_btn={:?}, child_str={:?}, img=({:?}, {:?}, {:?}), select=({:?}, {:?}, {:?}, sel={:?}, ph={:?}, chg={:?}), into_any={:#x}, st_any={:?}, push_any={:?}, occlude={:?}, md_off={:?}, vec_grow={:?}, hovered={:?}, text_block={:#x}, sw_new={:#x} (lbl={:#x}, desc={:#x}, chg={:#x}), sw_div={:#x}, btn_new={:#x} (clk={:#x}, var={:?}, scale={:?}, icon={:?}, io={:?}, isz={:?}, lbl={:?}, minw={:?}, bg={:?}, brd={:?}, fg={:?}, hfg={:?}, h={:?}, px={:?}), action_row={:#x}",
+                "[OK]   gpui         -> loc={:#x}, div_new={:#x}, flex={:#x}, flex_col={:#x}, gap={:?}, style_mut={:?}, div_id={:?}, inter={:?}, child_div={:#x}, child_btn={:?}, child_str={:?}, img=({:?}, {:?}, {:?}), select=({:?}, {:?}, vec={:?}, {:?}, sel={:?}, ph={:?}, chg={:?}), into_any={:#x}, st_any={:?}, push_any={:?}, occlude={:?}, md_off={:?}, vec_grow={:?}, hovered={:?}, text_block={:#x}, sw_new={:#x} (lbl={:#x}, desc={:#x}, chg={:#x}), sw_div={:#x}, btn_new={:#x} (clk={:#x}, var={:?}, scale={:?}, icon={:?}, io={:?}, isz={:?}, lbl={:?}, minw={:?}, bg={:?}, brd={:?}, fg={:?}, hfg={:?}, h={:?}, px={:?}), action_row={:#x}",
                 g.caller_loc_rva,
                 g.div_new_rva,
                 g.div_flex_rva,
@@ -188,6 +194,7 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
                 g.div_child_img_rva.map(|r| format!("{r:#x}")),
                 g.select_new_rva.map(|r| format!("{r:#x}")),
                 g.select_options_rva.map(|r| format!("{r:#x}")),
+                g.select_options_vec_off.map(|o| format!("{o:#x}")),
                 g.div_child_select_rva.map(|r| format!("{r:#x}")),
                 g.select_selected_off.map(|o| format!("{o:#x}")),
                 g.select_placeholder_off.map(|o| format!("{o:#x}")),

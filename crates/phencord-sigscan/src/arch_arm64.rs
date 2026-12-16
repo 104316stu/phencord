@@ -228,8 +228,8 @@ pub fn function_returns_loaded_u32(code: &Section<'_>, func_start: u64, func_end
         .collect();
     for (i, &w) in insns.iter().enumerate() {
         if w == 0xd65f_03c0 && i >= 1 {
-            // Inspect up to 6 instructions before RET for 32-bit load into w0/w1.
-            let win_start = i.saturating_sub(6);
+            // Inspect up to 24 instructions before RET for 32-bit load into w0/w1 (epilogue can restore 6+ register pairs).
+            let win_start = i.saturating_sub(24);
             for &prev in &insns[win_start..i] {
                 // `ldr w0, [xn, #imm]` or `ldr w1, [xn, #imm]`: bits[31:22] == 0b1011100101 (0x2e5)
                 if (prev & 0xffc0_0000) == 0xb940_0000 {

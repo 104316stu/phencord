@@ -75,7 +75,7 @@ pub(super) fn derive_app_windows_layout(
     pending_updates_off: Option<usize>,
 ) -> (Option<usize>, Option<usize>, Option<usize>) {
     let mut callee_counts: BTreeMap<u64, usize> = BTreeMap::new();
-    for &f in window_not_found_funcs.iter().take(96) {
+    for &f in window_not_found_funcs.iter().take(256) {
         for c in ordered_real_calls(img, f) {
             *callee_counts.entry(c).or_insert(0) += 1;
         }
@@ -84,7 +84,7 @@ pub(super) fn derive_app_windows_layout(
     ranked.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
 
     let mut matches = BTreeSet::new();
-    for &(_, va) in ranked.iter().take(8) {
+    for &(_, va) in ranked.iter().take(24) {
         if let Some(layout) = match_update_window_layout(img, va, pending_updates_off) {
             matches.insert(layout);
         }
@@ -123,9 +123,13 @@ fn match_update_window_layout(
             return None;
         }
     }
+    let (shift, shift_va) = find_index_shift_4(img, f.0, prefix_end)?;
     let prefix = &steps[..steps.len().min(56)];
     let mut off_set = BTreeSet::new();
     for s in prefix {
+        if s.va >= shift_va {
+            break;
+        }
         if let StepOp::Load { base, offset, size: 8, .. } = s.op {
             if !is_stack_reg(img.arch, base) && (0x80..=0x280).contains(&offset) && offset % 8 == 0
             {
@@ -134,7 +138,7 @@ fn match_update_window_layout(
         }
     }
     if img.arch == Arch::X64 {
-        collect_x64_mem_disp32(img, f.0, prefix_end, 0x80..=0x280, &mut off_set);
+        collect_x64_mem_disp32(img, f.0, shift_va, 0x80..=0x280, &mut off_set);
     }
     let pair = only(
         off_set
@@ -143,7 +147,6 @@ fn match_update_window_layout(
             .filter(|&o| off_set.contains(&(o + 8)))
             .map(|o| (o, o + 8)),
     )?;
-    let shift = find_index_shift_4(img, f.0, prefix_end)?;
     Some((pair.0, pair.1, 1usize << shift))
 }
 
@@ -194,22 +197,22 @@ fn collect_x64_mem_disp32(
     }
 }
 
-fn find_index_shift_4(img: &BinaryImage<'_>, start: u64, end: u64) -> Option<u32> {
+fn find_index_shift_4(img: &BinaryImage<'_>, start: u64, end: u64) -> Option<(u32, u64)> {
     let bytes = img.text.slice_at(start, end.saturating_sub(start) as usize)?;
     match img.arch {
         Arch::X64 => {
-            for w in bytes.windows(4) {
+            for (i, w) in bytes.windows(4).enumerate() {
                 if (w[0] == 0x48 || w[0] == 0x49) && w[1] == 0xc1 && (w[2] & 0xf8) == 0xe0 && w[3] == 4 {
-                    return Some(4);
+                    return Some((4, start + i as u64));
                 }
             }
             None
         }
         Arch::Arm64 => {
-            for c in bytes.as_chunks::<4>().0 {
+            for (i, c) in bytes.as_chunks::<4>().0.iter().enumerate() {
                 let w = u32::from_le_bytes(*c);
                 if (w & 0xffe0_fc00) == 0x8b00_1000 {
-                    return Some(4);
+                    return Some((4, start + (i as u64) * 4));
                 }
             }
             None
@@ -392,6 +395,19 @@ pub(super) fn derive_platform_state_layout(
         if let StepOp::Load { base, offset, size: 8, .. } = s.op {
             if !is_stack_reg(img.arch, base) && (0..=0x40).contains(&offset) && offset % 8 == 0 {
                 small_offs.insert(offset as usize);
+            }
+        } else if img.arch == Arch::Arm64 {
+            // `ldp xA, xB, [xN, #imm7*8]` (unsigned-offset 64-bit pair load, `0xa940_0000`).
+            if let Some(w) = img.read_u32(s.va) {
+                if (w & 0xffc0_0000) == 0xa940_0000 {
+                    let rn = ((w >> 5) & 0x1f) as u8;
+                    let imm7 = ((w >> 15) & 0x7f) as i32;
+                    let off = if imm7 >= 64 { (imm7 - 128) * 8 } else { imm7 * 8 };
+                    if !is_stack_reg(Arch::Arm64, rn) && (0..=0x38).contains(&off) {
+                        small_offs.insert(off as usize);
+                        small_offs.insert(off as usize + 8);
+                    }
+                }
             }
         }
     }

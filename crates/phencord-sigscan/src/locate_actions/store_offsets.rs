@@ -93,60 +93,160 @@ fn is_gateway_table_entry(img: &BinaryImage<'_>, slot: u64) -> bool {
 pub(super) fn locate_guild_get_and_off(
     img: &BinaryImage<'_>,
     handler: Option<Func>,
-) -> (Option<u64>, Option<usize>) {
+) -> (Option<u64>, Option<usize>, Option<usize>, bool) {
     let Some(f) = handler else {
-        return (None, None);
+        return (None, None, None, false);
     };
     let steps = func_decode::decode_func(img, f.0, f.1);
-    let mut guild_fns = BTreeSet::new();
-    let mut offs = BTreeSet::new();
+    // 1. `2.0.101081`: `HashMap::<GuildId, Guild>::get(state + guilds_off, &guild_id)` (`sub #0x3b8`).
+    let mut legacy_fns = BTreeSet::new();
+    let mut legacy_offs = BTreeSet::new();
     for (i, s) in steps.iter().enumerate() {
         let StepOp::Call { target } = s.op else {
             continue;
         };
         let dst = follow_stubs(img, target);
-        if !looks_like_guild_get(img, dst) {
+        if guild_get_sub_imm(img, dst) != Some(0x3b8) {
             continue;
         }
-        guild_fns.insert(dst);
+        legacy_fns.insert(dst);
         for prev in steps[i.saturating_sub(8)..i].iter().rev() {
             if let Some(off) = step_offset_imm(img, prev, false) {
                 if (0x8000..=0xD000).contains(&off) && off % 8 == 0 {
-                    offs.insert(off as usize);
+                    legacy_offs.insert(off as usize);
                     break;
                 }
             }
         }
     }
-    (only(guild_fns).map(|va| img.va_to_rva(va)), only(offs))
+    if let (Some(fn_va), Some(off)) = (only(legacy_fns), only(legacy_offs)) {
+        return (Some(img.va_to_rva(fn_va)), Some(off), Some(0x3c0), false);
+    }
+
+    // 2. `2.0.101686+`: `HashMap::<GuildId, Guild>::get` is inlined into callers; locate
+    // `State::is_guild_loaded(state: &State, guild_id: GuildId) -> bool`, which reads
+    // `State.guilds` (`ctrl/mask/items/hasher` at `[arg0 + off .. +off+0x20]`) inline and
+    // subtracts the exact `Guild` bucket stride (`0x3c8`) from `ctrl` to compare the bucket key.
+    let arg0 = func_decode::arg0_reg(img);
+    let mut state_hits = BTreeSet::new();
+    for s in &steps {
+        let StepOp::Call { target } = s.op else {
+            continue;
+        };
+        let dst = follow_stubs(img, target);
+        let Some(stride) = guild_get_sub_imm(img, dst) else {
+            continue;
+        };
+        if let Some(off) = decode_inline_guilds_off_from_arg0(img, dst, arg0) {
+            state_hits.insert((dst, off, stride));
+        }
+    }
+    match only(state_hits) {
+        Some((fn_va, off, stride)) => (Some(img.va_to_rva(fn_va)), Some(off), Some(stride), true),
+        None => (None, None, None, false),
+    }
 }
 
-fn looks_like_guild_get(img: &BinaryImage<'_>, va: u64) -> bool {
-    let Some(range) = img.find_function(va) else {
-        return false;
-    };
+fn guild_get_sub_imm(img: &BinaryImage<'_>, va: u64) -> Option<usize> {
+    let range = img.find_function(va)?;
     let len = size((range.start, range.end));
     if !(0xd0..=0x180).contains(&len) {
-        return false;
+        return None;
     }
-    // `guild_get` returns `bucket + 8 = ctrl - 0x3B8` (bucket stride `0x3C0`).
+    // `guild_get` returns `bucket + 8 = ctrl - (stride - 8)` where `stride` is 16-byte aligned
+    // (`0x3c0` -> `0x3b8`, `0x3d0` -> `0x3c8`), so `imm % 16 == 8` (excludes `stride` itself).
     match img.arch {
-        Arch::X64 => func_decode::decode_func(img, range.start, range.end)
-            .iter()
-            .any(|s| matches!(s.op, StepOp::AddImm { imm: -0x3b8, .. })),
+        Arch::X64 => {
+            let subs: BTreeSet<usize> = func_decode::decode_func(img, range.start, range.end)
+                .iter()
+                .filter_map(|s| match s.op {
+                    StepOp::AddImm { rn, imm, .. }
+                        if !is_stack_reg(img.arch, rn)
+                            && (-0x440..=-0x380).contains(&imm)
+                            && (-imm) % 16 == 8 =>
+                    {
+                        Some((-imm) as usize)
+                    }
+                    _ => None,
+                })
+                .collect();
+            only(subs)
+        }
         Arch::Arm64 => {
-            // `sub xD, xN, #0x3b8` (`0xd100_0000 | (0x3b8 << 10) = 0xd10e_e000`).
-            let Some(bytes) = img.text.slice_at(range.start, len as usize) else {
-                return false;
-            };
-            bytes
+            let bytes = img.text.slice_at(range.start, len as usize)?;
+            let subs: BTreeSet<usize> = bytes
                 .as_chunks::<4>()
                 .0
                 .iter()
                 .map(|c| u32::from_le_bytes(*c))
-                .any(|w| (w & 0xffff_fc00) == 0xd10e_e000)
+                .filter_map(|w| {
+                    if (w & 0xffc0_0000) != 0xd100_0000 {
+                        return None;
+                    }
+                    let rn = ((w >> 5) & 0x1f) as u8;
+                    let imm12 = ((w >> 10) & 0xfff) as usize;
+                    (!is_stack_reg(Arch::Arm64, rn)
+                        && (0x380..=0x440).contains(&imm12)
+                        && imm12 % 16 == 8)
+                        .then_some(imm12)
+                })
+                .collect();
+            only(subs)
         }
     }
+}
+
+/// Extracts `State.guilds` offset from `State::guild_get(state: &State, guild_id: GuildId)` by
+/// checking that `arg0` is indexed for `ctrl/mask/items/hasher` (`off .. off + 0x20`).
+fn decode_inline_guilds_off_from_arg0(
+    img: &BinaryImage<'_>,
+    va: u64,
+    arg0: u8,
+) -> Option<usize> {
+    let range = img.find_function(va)?;
+    let steps = func_decode::decode_func(img, range.start, range.end);
+    let prefix = &steps[..steps.len().min(36)];
+    let mut offs = BTreeSet::new();
+    match img.arch {
+        Arch::Arm64 => {
+            for (i, s) in prefix.iter().enumerate() {
+                let StepOp::AddImm { rd, rn, imm: hi } = s.op else {
+                    continue;
+                };
+                if rn != arg0 || hi < 0x8000 || hi % 0x1000 != 0 {
+                    continue;
+                }
+                for n in &prefix[i + 1..] {
+                    if let StepOp::Load { base, offset, size: 8, .. } = n.op {
+                        if base == rd && (0..0x1000).contains(&offset) {
+                            offs.insert((hi + offset) as usize);
+                        }
+                    }
+                }
+            }
+        }
+        Arch::X64 => {
+            // Check arg0 (`rcx`) is copied or indexed directly with `disp32` in `0x8000..=0xF000`.
+            let mut state_regs = HashSet::from([arg0]);
+            for s in prefix {
+                match s.op {
+                    StepOp::MovReg { rd, rm } if state_regs.contains(&rm) => {
+                        state_regs.insert(rd);
+                    }
+                    StepOp::Load { base, offset, size: 8, .. }
+                        if state_regs.contains(&base)
+                            && (0x8000..=0xF000).contains(&offset)
+                            && offset % 8 == 0 =>
+                    {
+                        offs.insert(offset as usize);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let min = *offs.first()?;
+    (offs.contains(&(min + 8)) && offs.contains(&(min + 0x20))).then_some(min)
 }
 
 pub(super) fn locate_current_user_off(
@@ -163,7 +263,7 @@ pub(super) fn locate_current_user_off(
                     continue;
                 };
                 if is_stack_reg(img.arch, base)
-                    || !(0x1000..=0x2400).contains(&offset)
+                    || !(0x1000..=0x6000).contains(&offset)
                     || offset % 8 != 0
                 {
                     continue;
@@ -184,7 +284,7 @@ pub(super) fn locate_current_user_off(
             for i in 0..bytes.len().saturating_sub(7) {
                 if bytes[i] == 0x83 && (0xb8..=0xbf).contains(&bytes[i + 1]) && bytes[i + 6] == 2 {
                     let disp = i32::from_le_bytes(bytes[i + 2..i + 6].try_into().ok()?);
-                    if (0x1000..=0x2400).contains(&disp) && disp % 8 == 0 {
+                    if (0x1000..=0x6000).contains(&disp) && disp % 8 == 0 {
                         let id_disp = (disp + 0x28).to_le_bytes();
                         let win_end = (i + 56).min(bytes.len());
                         if bytes[i + 7..win_end].windows(4).any(|w| w == id_disp) {
@@ -198,6 +298,79 @@ pub(super) fn locate_current_user_off(
     only(hits)
 }
 
+fn collect_state_offsets_in_range(
+    img: &BinaryImage<'_>,
+    f: Func,
+    range: &RangeInclusive<i64>,
+    exclude: Option<usize>,
+    hits: &mut BTreeSet<usize>,
+) {
+    let is_excluded = |off: usize| exclude.is_some_and(|ex| (ex..=ex + 0x28).contains(&off));
+    let steps = func_decode::decode_func(img, f.0, f.1);
+    for (i, s) in steps.iter().enumerate() {
+        // Combine ARM64 page-shifted `add rd, base, #(hi<<12)` + `ldr`/`add`/`ldp [rd + lo]`.
+        if let StepOp::AddImm { rd, rn, imm: hi } = s.op {
+            if !is_stack_reg(img.arch, rn) && hi >= 0x1000 && hi % 0x1000 == 0 {
+                let mut combined = false;
+                for n in steps[i + 1..steps.len().min(i + 14)].iter() {
+                    let lo_pair: Option<(i64, Option<i64>)> = match n.op {
+                        StepOp::Load { base, offset, size: 8, .. } if base == rd => {
+                            Some((offset, None))
+                        }
+                        StepOp::AddImm { rn: r2, imm, .. } if r2 == rd => Some((imm, None)),
+                        _ if img.arch == Arch::Arm64 => {
+                            img.read_u32(n.va).and_then(|w| {
+                                if (w & 0xffc0_0000) != 0xa940_0000
+                                    || ((w >> 5) & 0x1f) as u8 != rd
+                                {
+                                    return None;
+                                }
+                                let imm7 = ((w >> 15) & 0x7f) as i64;
+                                let off = if imm7 >= 64 { (imm7 - 128) * 8 } else { imm7 * 8 };
+                                (off >= 0).then_some((off, Some(off + 8)))
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some((lo0, lo1)) = lo_pair {
+                        for lo in std::iter::once(lo0).chain(lo1) {
+                            let off = hi + lo;
+                            if range.contains(&off) && off % 8 == 0 && !is_excluded(off as usize) {
+                                hits.insert(off as usize);
+                                combined = true;
+                            }
+                        }
+                    }
+                    let overwrites_rd = matches!(
+                        n.op,
+                        StepOp::Load { reg, .. }
+                            | StepOp::MovReg { rd: reg, .. }
+                            | StepOp::MovImm { reg, .. }
+                            | StepOp::AddImm { rd: reg, .. }
+                            | StepOp::Addr { reg, .. }
+                            if reg == rd
+                    ) || (img.arch == Arch::Arm64
+                        && img.read_u32(n.va).is_some_and(|w| {
+                            (w & 0xffc0_0000) == 0xa940_0000
+                                && (((w & 0x1f) as u8 == rd) || (((w >> 10) & 0x1f) as u8 == rd))
+                        }));
+                    if overwrites_rd {
+                        break;
+                    }
+                }
+                if combined {
+                    continue;
+                }
+            }
+        }
+        if let Some(off) = step_offset_imm(img, s, true) {
+            if range.contains(&off) && off % 8 == 0 && !is_excluded(off as usize) {
+                hits.insert(off as usize);
+            }
+        }
+    }
+}
+
 pub(super) fn locate_state_offset_in_range(
     img: &BinaryImage<'_>,
     handler: Option<Func>,
@@ -206,14 +379,28 @@ pub(super) fn locate_state_offset_in_range(
 ) -> Option<usize> {
     let f = handler?;
     let mut hits = BTreeSet::new();
-    for s in func_decode::decode_func(img, f.0, f.1) {
-        if let Some(off) = step_offset_imm(img, &s, true) {
-            if range.contains(&off) && off % 8 == 0 && exclude != Some(off as usize) {
-                hits.insert(off as usize);
+    collect_state_offsets_in_range(img, f, &range, exclude, &mut hits);
+    if let Some(m) = single_cluster_min(&hits, 0x28) {
+        return Some(m);
+    }
+    // When a handler also touches an isolated single offset (e.g. `MESSAGE_ACK` in `2.0.101686`),
+    // partition into `<= 0x28`-span clusters and pick the unique multi-field HashMap cluster.
+    let mut clusters: Vec<(usize, usize)> = Vec::new();
+    for &h in &hits {
+        if let Some(last) = clusters.last_mut() {
+            if h.saturating_sub(last.0) <= 0x28 {
+                last.1 += 1;
+                continue;
             }
         }
+        clusters.push((h, 1));
     }
-    single_cluster_min(&hits, 0x28)
+    let multi: Vec<usize> = clusters
+        .into_iter()
+        .filter(|&(_, cnt)| cnt >= 2)
+        .map(|(min, _)| min)
+        .collect();
+    only(multi)
 }
 
 pub(super) fn state_off_before_call(
@@ -269,32 +456,43 @@ pub(super) fn lock_adjusted_off_from_callers(
 
 pub(super) fn locate_voice_guilds_off(img: &BinaryImage<'_>) -> Option<usize> {
     let handler = find_gateway_handler(img, "VOICE_STATE_UPDATE")?;
-    let mut candidates = BTreeSet::new();
-    let mut funcs_to_scan = vec![handler];
+    let range = 0x2000..=0x3000;
+    let pick = |cands: &BTreeSet<usize>| {
+        single_cluster_min(cands, 0x28).or_else(|| {
+            let min = single_cluster_min(cands, 0x60)?;
+            (cands.contains(&(min + 8))
+                && cands.contains(&(min + 0x18))
+                && cands.contains(&(min + 0x20)))
+            .then_some(min)
+        })
+    };
+    let mut depth1 = vec![handler];
+    let mut depth2 = Vec::new();
     for c in resolved_calls(img, handler) {
         if let Some(r) = img.find_function(c) {
             let f = (r.start, r.end);
             if size(f) >= 0x400 {
-                funcs_to_scan.push(f);
+                depth1.push(f);
                 for c2 in resolved_calls(img, f) {
                     if let Some(r2) = img.find_function(c2) {
                         let f2 = (r2.start, r2.end);
                         if size(f2) >= 0x100 {
-                            funcs_to_scan.push(f2);
+                            depth2.push(f2);
                         }
                     }
                 }
             }
         }
     }
-    for f in funcs_to_scan {
-        for s in func_decode::decode_func(img, f.0, f.1) {
-            if let Some(off) = step_offset_imm(img, &s, true) {
-                if (0x2D80..=0x2E40).contains(&off) && off % 16 == 0 {
-                    candidates.insert(off as usize);
-                }
-            }
-        }
+    let mut candidates = BTreeSet::new();
+    for f in depth1 {
+        collect_state_offsets_in_range(img, f, &range, None, &mut candidates);
     }
-    only(candidates)
+    if let Some(found) = pick(&candidates) {
+        return Some(found);
+    }
+    for f in depth2 {
+        collect_state_offsets_in_range(img, f, &range, None, &mut candidates);
+    }
+    pick(&candidates)
 }

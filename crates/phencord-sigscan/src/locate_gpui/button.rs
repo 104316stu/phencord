@@ -63,7 +63,8 @@ pub(super) fn locate_button_and_action_row(
         .first()
         .ok_or_else(|| "Button::new not found after phoenix-upload-logs".to_owned())?;
 
-    // Find `ActionRow`: first call after `Button::new` whose own calls include `div_new` first and `div_flex` soon after.
+    // Find `ActionRow`: first call after `Button::new` whose own calls include `div_new` at least
+    // twice (outer row + inner button container) with `div_new` first and `div_flex` soon after.
     let (ar_pos, action_row_va) = btn_calls
         .iter()
         .enumerate()
@@ -76,11 +77,12 @@ pub(super) fn locate_button_and_action_row(
                     StepOp::Call { target } => resolve_real_call(img, target),
                     _ => None,
                 })
-                .take(8)
+                .take(24)
                 .collect();
             let has_div_new = inner.iter().take(2).any(|&c| c == div_new_va);
+            let div_new_count = inner.iter().filter(|&&c| c == div_new_va).count();
             let has_div_flex = inner.iter().take(6).any(|&c| c == div_flex_va);
-            (has_div_new && has_div_flex).then_some((pos, callee))
+            (has_div_new && div_new_count >= 2 && has_div_flex).then_some((pos, callee))
         })
         .ok_or_else(|| "ActionRow not found after phoenix-upload-logs".to_owned())?;
 
@@ -97,6 +99,7 @@ pub(super) fn locate_button_and_action_row(
     let mut sret_regs = HashSet::new();
     sret_regs.insert(func_decode::sret_reg(img));
     let mut zero_regs = HashSet::new();
+    let mut non_ff_regs = HashSet::new();
     let mut from_ctor = None;
     let mut scale_off = None;
     let mut ffff_reg: Option<u8> = None;
@@ -136,13 +139,24 @@ pub(super) fn locate_button_and_action_row(
                 } else {
                     zero_regs.remove(&rd);
                 }
+                if non_ff_regs.contains(&rm) {
+                    non_ff_regs.insert(rd);
+                } else {
+                    non_ff_regs.remove(&rd);
+                }
             }
             StepOp::MovImm { reg, value } => {
                 sret_regs.remove(&reg);
                 if value == 0 {
                     zero_regs.insert(reg);
+                    non_ff_regs.remove(&reg);
                 } else {
                     zero_regs.remove(&reg);
+                    if (1..=8).contains(&value) {
+                        non_ff_regs.insert(reg);
+                    } else {
+                        non_ff_regs.remove(&reg);
+                    }
                 }
                 if value == 0xffff {
                     ffff_reg = Some(reg);
@@ -156,6 +170,7 @@ pub(super) fn locate_button_and_action_row(
             StepOp::Load { reg, .. } if reg != 255 => {
                 sret_regs.remove(&reg);
                 zero_regs.remove(&reg);
+                non_ff_regs.remove(&reg);
             }
             StepOp::Store {
                 reg,
@@ -165,6 +180,8 @@ pub(super) fn locate_button_and_action_row(
                 imm,
             } if sret_regs.contains(&base) => {
                 let is_zero = imm == Some(0) || reg.is_some_and(|r| zero_regs.contains(&r));
+                let is_small_enum = imm.is_some_and(|v| (1..=8).contains(&v))
+                    || reg.is_some_and(|r| non_ff_regs.contains(&r));
                 if idx < 10
                     && button_label_off.is_none()
                     && size == 8
@@ -173,17 +190,6 @@ pub(super) fn locate_button_and_action_row(
                 {
                     button_label_off = Some((offset as usize) - 0x10);
                 }
-                if idx < 40 && size == 1 {
-                    if from_ctor.is_none() && is_zero && (0x320..=0x340).contains(&offset) {
-                        from_ctor = Some(offset as usize);
-                    } else if scale_off.is_none()
-                        && !is_zero
-                        && (0x320..=0x330).contains(&offset)
-                        && Some(offset as usize) != from_ctor
-                    {
-                        scale_off = Some(offset as usize);
-                    }
-                }
                 if idx < 40
                     && icon_off.is_none()
                     && size == 2
@@ -191,6 +197,20 @@ pub(super) fn locate_button_and_action_row(
                     && (imm == Some(0xffff) || (ffff_reg.is_some() && reg == ffff_reg))
                 {
                     icon_off = Some(offset as usize);
+                }
+                // `variant` (`0`) and `scale` (`2`) sit well past `icon_off + 2` (`icon_only`,
+                // which is also stored as `0`). Gate both by `icon_off + 0x10` so `2.0.101686`'s
+                // shifted `icon_only = 0x33c` cannot collide with `variant = 0x355` / `scale = 0x34e`.
+                let min_flag_off = icon_off.map_or(0x320, |io| (io + 0x10) as i64);
+                if idx < 40 && size == 1 && (min_flag_off..=0x380).contains(&offset) {
+                    if from_ctor.is_none() && is_zero {
+                        from_ctor = Some(offset as usize);
+                    } else if scale_off.is_none()
+                        && is_small_enum
+                        && Some(offset as usize) != from_ctor
+                    {
+                        scale_off = Some(offset as usize);
+                    }
                 }
                 if size == 4 && is_zero && (0x10..=0x100).contains(&offset) {
                     zero_u32_offs.push(offset as usize);

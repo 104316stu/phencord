@@ -59,7 +59,7 @@ pub fn function_returns_loaded_u32(code: &Section<'_>, func_start: u64, func_end
         }
         for (i, insn) in insns.iter().enumerate() {
             if insn.mnemonic() == Mnemonic::Ret && i >= 1 {
-                let win_start = i.saturating_sub(6);
+                let win_start = i.saturating_sub(32);
                 for prev in &insns[win_start..i] {
                     if prev.mnemonic() == Mnemonic::Mov
                         && prev.op0_kind() == OpKind::Register

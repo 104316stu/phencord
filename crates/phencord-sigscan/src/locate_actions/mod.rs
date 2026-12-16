@@ -15,7 +15,9 @@ mod layouts;
 mod layouts_chat;
 mod notice_clip;
 mod ops;
+mod ops_vtable;
 mod rest;
+mod rest_route;
 mod shapes;
 mod shapes_abi;
 mod sigs;
@@ -257,11 +259,14 @@ impl ActionAnchors {
             &overlay_callers,
             dl.try_global_plat,
         );
+        let save_to_downloads_hint = only(funcs(&self.ops.no_downloads_folder))
+            .map(|(s, _)| img.va_to_rva(s));
         let (toast_rva, confirm_rva) = notice_clip::locate_notice(
             img,
             &funcs(&self.copied_text),
             &funcs(&self.ok_cancel),
             translate_rva,
+            save_to_downloads_hint,
         );
         let alloc_va = alloc_rva.map(|r| img.base_va.wrapping_add(r));
         let (clipboard_new_string_rva, write_to_clipboard_rva, task_detach_rva) =
@@ -318,6 +323,7 @@ impl ActionAnchors {
             parse_json_value_rva,
             trigger_typing_rva,
             alloc_rva,
+            dealloc_rva,
             store.read_lock_rva,
         );
         let ops = self.ops.locate(
@@ -343,6 +349,7 @@ impl ActionAnchors {
             deep_link_rva: dl.deep_link_va.map(|va| img.va_to_rva(va)),
             platform_state_rva: composer.platform_state_rva,
             window_workspace_rva: composer.window_workspace_rva,
+            window_workspace_takes_window_id: composer.window_workspace_takes_window_id,
             entry_window_off: composer.entry_window_off,
             composer_mention_rva: composer.composer_mention_rva,
             workspace_panes_off: composer.workspace_panes_off,

@@ -8,22 +8,25 @@ use crate::locate::find_code_refs;
 
 use super::shapes::{has_normal_return, majority_winner, only, ordered_real_calls, size};
 use super::shapes_abi::{
-    is_new_string_shape, is_platform_slot_thunk, is_task_detach_shape, is_toast_shape,
+    is_new_string_shape, is_platform_slot_thunk_in, is_task_detach_shape, is_toast_shape,
 };
 use super::{Func, Funcs};
 
 /// Locates native `toast` (by voting across `COPIED_TEXT` users + `is_toast_shape`) and
-/// `confirm` (`OKCANCEL` primary, with `"CANCEL"`/`"Cancel"` i18n descriptor fallback).
+/// `confirm` (`OKCANCEL` primary, then `"CANCEL"`/`"Cancel"` i18n descriptor fallback, then
+/// the host callback table shared with `save_to_downloads`).
 pub(super) fn locate_notice(
     img: &BinaryImage<'_>,
     copied_text_funcs: &Funcs,
     ok_cancel_funcs: &Funcs,
     translate_rva: Option<u64>,
+    save_to_downloads_rva: Option<u64>,
 ) -> (Option<u64>, Option<u64>) {
     let translate_va = translate_rva.map(|r| img.base_va.wrapping_add(r));
     let toast = locate_toast_vote(img, copied_text_funcs, translate_va);
     let confirm = locate_confirm_primary(img, ok_cancel_funcs, translate_va)
-        .or_else(|| locate_confirm_fallback(img, translate_va));
+        .or_else(|| locate_confirm_fallback(img, translate_va))
+        .or_else(|| locate_confirm_via_host_table(img, translate_va, save_to_downloads_rva));
     (
         toast.map(|va| img.va_to_rva(va)),
         confirm.map(|(s, _)| img.va_to_rva(s)),
@@ -131,6 +134,54 @@ fn locate_confirm_fallback(img: &BinaryImage<'_>, translate_va: Option<u64>) -> 
     )
 }
 
+/// Fallback via Discord's host callback table builder (the unique function referencing
+/// `save_to_downloads`): `confirm` is the unique callback registered there passing `is_confirm_shape`
+/// (size `0x200..=0x800`, normal return, calling `translate_i18n`).
+fn locate_confirm_via_host_table(
+    img: &BinaryImage<'_>,
+    translate_va: Option<u64>,
+    save_to_downloads_rva: Option<u64>,
+) -> Option<Func> {
+    let save_va = img.base_va.checked_add(save_to_downloads_rva?)?;
+    let refs = find_code_refs(img, &HashSet::from([save_va]));
+    let builder = only(
+        refs.iter()
+            .filter_map(|r| img.find_function(r.insn_va))
+            .map(|f| (f.start, f.end))
+            .collect::<Funcs>(),
+    )?;
+    let mut hits = BTreeSet::new();
+    for s in crate::func_decode::decode_func(img, builder.0, builder.1) {
+        let crate::func_decode::StepOp::Addr { target, .. } = s.op else {
+            continue;
+        };
+        if target == save_va {
+            continue;
+        }
+        let Some(r) = img.find_function(target) else {
+            continue;
+        };
+        let f = (r.start, r.end);
+        if f.0 == target && is_confirm_shape(img, f, translate_va) {
+            hits.insert(f);
+        }
+    }
+    only(hits.iter().copied()).or_else(|| {
+        // When multiple host-table callbacks pass `is_confirm_shape`, pick the unique one
+        // referencing the `"OK"` button label (e.g. `2.0.101686` Windows PE).
+        only(hits.into_iter().filter(|&f| {
+            crate::func_decode::decode_func(img, f.0, f.1)
+                .iter()
+                .any(|s| match s.op {
+                    crate::func_decode::StepOp::Addr { target, .. } => {
+                        img.read_va(target, 2) == Some(b"OK")
+                    }
+                    _ => false,
+                })
+        }))
+    })
+}
+
 /// Locates `ClipboardItem::new_string`, `App::write_to_clipboard`, and `Task::detach` across
 /// `chat/pane_message_actions.rs` functions using shape validation and strict-majority voting.
 pub(super) fn locate_clipboard(
@@ -142,7 +193,7 @@ pub(super) fn locate_clipboard(
     for &f in pane_funcs {
         let calls = ordered_real_calls(img, f);
         for (i, &c) in calls.iter().enumerate() {
-            if i == 0 || !is_platform_slot_thunk(img, c, 0x240) {
+            if i == 0 || !is_platform_slot_thunk_in(img, c, 0x200..=0x2c0) {
                 continue;
             }
             let new_str = calls[i - 1];
@@ -165,12 +216,12 @@ pub(super) fn locate_clipboard(
 }
 
 /// Locates `App::open_url` from any `mana-foundation/src/external_url.rs` function by matching
-/// platform vtable slot `+0xe0`.
+/// its `Rc<dyn Platform>` vtable-dispatch tail-jump thunk (`+0xe0` in `101081`, `+0xf0` in `101686`).
 pub(super) fn locate_open_url(img: &BinaryImage<'_>, ext_url_funcs: &Funcs) -> Option<u64> {
     let mut hits = BTreeSet::new();
     for &f in ext_url_funcs {
         for callee in ordered_real_calls(img, f) {
-            if is_platform_slot_thunk(img, callee, 0xe0) {
+            if is_platform_slot_thunk_in(img, callee, 0xd0..=0x108) {
                 hits.insert(callee);
             }
         }

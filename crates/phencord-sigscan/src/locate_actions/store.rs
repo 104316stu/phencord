@@ -36,6 +36,13 @@ pub struct StoreActionSigs {
     pub read_states_off: Option<usize>,
     pub relationships_off: Option<usize>,
     pub voice_guilds_off: Option<usize>,
+    /// Byte stride of each bucket in `State.guilds` (`0x3C0` in `101081`, `0x3D0` in `101686`).
+    #[serde(default)]
+    pub guild_bucket_stride: Option<usize>,
+    /// `true` on `2.0.101686+` where `guild_get` takes `(state: *const State, guild_id: u64)`
+    /// by value instead of `(guilds_map: *const RawTable, guild_id: *const u64)`.
+    #[serde(default)]
+    pub guild_get_takes_state_and_id: bool,
 }
 
 impl StoreActionSigs {
@@ -102,28 +109,30 @@ impl StoreAnchors {
         let relationship_add = offsets::find_gateway_handler(img, "RELATIONSHIP_ADD");
         let user_update = offsets::find_gateway_handler(img, "USER_UPDATE");
 
-        let (guild_get_rva, guilds_off) = offsets::locate_guild_get_and_off(img, guild_member_add);
+        let (guild_get_rva, guilds_off, guild_bucket_stride, guild_get_takes_state_and_id) =
+            offsets::locate_guild_get_and_off(img, guild_member_add);
         let current_user_off = offsets::locate_current_user_off(img, user_update);
+        let rs_lo = guilds_off.map_or(0xA000, |g| (g + 0x30) as i64);
         let read_states_off =
-            offsets::locate_state_offset_in_range(img, message_ack, 0xA000..=0xB800, guilds_off);
+            offsets::locate_state_offset_in_range(img, message_ack, rs_lo..=0xF000, guilds_off);
         let relationships_off = offsets::locate_state_offset_in_range(
             img,
             relationship_add,
-            0xA000..=0xB800,
+            0xA000..=0xF000,
             read_states_off,
         );
 
         let users_off = user_get_rva.and_then(|rva| {
             let va = img.base_va.wrapping_add(rva);
             relationship_add
-                .and_then(|f| offsets::state_off_before_call(img, f, va, 0x1600..=0x2200))
-                .or_else(|| offsets::lock_adjusted_off_from_callers(img, va, 0x1600..=0x2200))
+                .and_then(|f| offsets::state_off_before_call(img, f, va, 0x1600..=0x6000))
+                .or_else(|| offsets::lock_adjusted_off_from_callers(img, va, 0x1600..=0x6000))
         });
         let channels_off = channel_get_rva.and_then(|rva| {
             let va = img.base_va.wrapping_add(rva);
             guild_member_add
-                .and_then(|f| offsets::state_off_before_call(img, f, va, 0x1600..=0x2200))
-                .or_else(|| offsets::lock_adjusted_off_from_callers(img, va, 0x1600..=0x2200))
+                .and_then(|f| offsets::state_off_before_call(img, f, va, 0x1600..=0x6000))
+                .or_else(|| offsets::lock_adjusted_off_from_callers(img, va, 0x1600..=0x6000))
         });
         let voice_guilds_off = offsets::locate_voice_guilds_off(img);
 
@@ -140,6 +149,8 @@ impl StoreAnchors {
             read_states_off,
             relationships_off,
             voice_guilds_off,
+            guild_bucket_stride,
+            guild_get_takes_state_and_id,
         }
     }
 }

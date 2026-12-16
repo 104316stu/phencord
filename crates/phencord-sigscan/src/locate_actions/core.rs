@@ -119,12 +119,11 @@ pub(super) fn locate_deep_link_and_shared(
             fallback_accounts_type_id: None,
         };
     };
-    let deep_link = only(
-        callers_of_nothing
-            .iter()
-            .copied()
-            .filter(|&f| size(f) >= 0x40 && has_normal_return(img, f)),
-    );
+    let dl_candidates: Vec<Func> = callers_of_nothing
+        .iter()
+        .copied()
+        .filter(|&f| size(f) >= 0x40 && has_normal_return(img, f))
+        .collect();
     let arg0 = arg0_reg(img);
     let mut shared_client = BTreeSet::new();
     let mut account_key = BTreeSet::new();
@@ -138,13 +137,15 @@ pub(super) fn locate_deep_link_and_shared(
         }
     }
 
+    let mut deep_link: Option<Func> = (dl_candidates.len() == 1).then(|| dl_candidates[0]);
     let mut try_global_plat = None;
     let mut plat_ptr_off = None;
     let mut plat_len_off = None;
     let mut plat_entry_stride = None;
     let mut fallback_accounts_type_id = None;
 
-    if let Some(dl) = deep_link {
+    let mut helper_matches = Vec::new();
+    for &dl in &dl_candidates {
         for &callee in ordered_real_calls(img, dl).iter().take(3) {
             let Some(r) = img.find_function(callee) else {
                 continue;
@@ -165,16 +166,20 @@ pub(super) fn locate_deep_link_and_shared(
             if let Some((plat_va, tid, goff)) = only(try_plats) {
                 let (p_off, l_off, stride) = derive_platform_state_layout(img, helper, plat_va);
                 if p_off.is_some() && l_off.is_some() && stride.is_some() {
-                    try_global_plat = Some((plat_va, tid, goff));
-                    plat_ptr_off = p_off;
-                    plat_len_off = l_off;
-                    plat_entry_stride = stride;
-                    fallback_accounts_type_id =
-                        find_fallback_accounts_type_id(img, &h_calls, plat_va);
+                    let fb = find_fallback_accounts_type_id(img, &h_calls, plat_va, tid);
+                    helper_matches.push((dl, (plat_va, tid, goff), p_off, l_off, stride, fb));
                     break;
                 }
             }
         }
+    }
+    if let Some((dl, plat, p_off, l_off, stride, fb)) = only(helper_matches) {
+        deep_link = Some(dl);
+        try_global_plat = Some(plat);
+        plat_ptr_off = p_off;
+        plat_len_off = l_off;
+        plat_entry_stride = stride;
+        fallback_accounts_type_id = fb;
     }
 
     DeepLinkProbe {
@@ -193,6 +198,7 @@ fn find_fallback_accounts_type_id(
     img: &BinaryImage<'_>,
     helper_calls: &[u64],
     plat_va: u64,
+    plat_tid: [u8; 16],
 ) -> Option<([u8; 16], usize)> {
     let mut hits = BTreeSet::new();
     for &c in helper_calls {
@@ -203,12 +209,14 @@ fn find_fallback_accounts_type_id(
             continue;
         };
         let f = (r.start, r.end);
-        if !(0x28..=0x90).contains(&size(f)) || !loads_field_offset(img, f.0, f.1, 0x40, 8) {
+        if !(0x28..=0x90).contains(&size(f)) {
             continue;
         }
         for sub in ordered_real_calls(img, f) {
             if let Some((tid, goff, true)) = inspect_global_getter(img, sub) {
-                hits.insert((tid, goff));
+                if tid != plat_tid {
+                    hits.insert((tid, goff));
+                }
             }
         }
     }
@@ -262,7 +270,7 @@ pub(super) fn locate_accounts(
         }
         let range = img.find_function(va)?;
         let f = (range.start, range.end);
-        ((0x28..=0x90).contains(&size(f))
+        ((0x28..=0x180).contains(&size(f))
             && has_normal_return(img, f)
             && loads_field_offset(img, f.0, f.1, 0x40, 8))
         .then_some(va)
@@ -277,6 +285,7 @@ pub(super) fn locate_accounts(
 pub(super) struct ComposerLocs {
     pub platform_state_rva: Option<u64>,
     pub window_workspace_rva: Option<u64>,
+    pub window_workspace_takes_window_id: bool,
     pub entry_window_off: Option<usize>,
     pub composer_mention_rva: Option<u64>,
     pub workspace_panes_off: Option<usize>,
@@ -312,15 +321,20 @@ pub(super) fn locate_composer(
         let mut ws_hits = BTreeSet::new();
         for target in direct_call_or_tail_targets(img, win_ws) {
             if let Some(off) = match_window_workspace_leaf(img, target) {
-                ws_hits.insert((target, off));
+                ws_hits.insert((target, off, false));
             }
         }
-        if let Some((ws_va, off)) = only(ws_hits) {
-            ws_tuples.insert((ws_plat_va, ws_tid, ws_goff, ws_is_try, ws_va, off));
+        if ws_hits.is_empty() {
+            if let Some((ws_va, off)) = match_window_workspace_by_id(img, win_ws) {
+                ws_hits.insert((ws_va, off, true));
+            }
+        }
+        if let Some((ws_va, off, by_id)) = only(ws_hits) {
+            ws_tuples.insert((ws_plat_va, ws_tid, ws_goff, ws_is_try, ws_va, off, by_id));
         }
     }
-    let (platform_state, window_workspace, entry_window_off) = match only(ws_tuples) {
-        Some((ws_plat_va, ws_tid, ws_goff, ws_is_try, ws_va, off)) => {
+    let (platform_state, window_workspace, entry_window_off, takes_win_id) = match only(ws_tuples) {
+        Some((ws_plat_va, ws_tid, ws_goff, ws_is_try, ws_va, off, by_id)) => {
             let verified_try_plat = match try_global_plat {
                 Some((try_va, try_tid, try_goff)) if try_tid == ws_tid && try_goff == ws_goff => {
                     Some(try_va)
@@ -328,9 +342,9 @@ pub(super) fn locate_composer(
                 None if ws_is_try => Some(ws_plat_va),
                 _ => None,
             };
-            (verified_try_plat, Some(ws_va), Some(off))
+            (verified_try_plat, Some(ws_va), Some(off), by_id)
         }
-        None => (None, None, None),
+        None => (None, None, None, false),
     };
 
     let mut mention_hits = BTreeSet::new();
@@ -355,6 +369,7 @@ pub(super) fn locate_composer(
     ComposerLocs {
         platform_state_rva: platform_state.map(|va| img.va_to_rva(va)),
         window_workspace_rva: window_workspace.map(|va| img.va_to_rva(va)),
+        window_workspace_takes_window_id: takes_win_id,
         entry_window_off,
         composer_mention_rva: mention_va.map(|va| img.va_to_rva(va)),
         workspace_panes_off: panes_off,
@@ -363,6 +378,62 @@ pub(super) fn locate_composer(
         chat_pane_in_window_slot: iw_slot,
         chat_pane_insert_slot: ins_slot,
     }
+}
+
+fn match_window_workspace_by_id(img: &BinaryImage<'_>, win_ws: Func) -> Option<(u64, usize)> {
+    let steps = func_decode::decode_func(img, win_ws.0, win_ws.1);
+    for (i, s) in steps.iter().enumerate() {
+        let off = match img.arch {
+            crate::image::Arch::Arm64 => {
+                // `ldp wA, wB, [xN, #imm7*4]` (`0x2940_0000`, 32-bit unsigned-offset pair load).
+                let Some(w) = img.read_u32(s.va) else {
+                    continue;
+                };
+                if (w & 0xffc0_0000) != 0x2940_0000 {
+                    continue;
+                }
+                let rn = ((w >> 5) & 0x1f) as u8;
+                let imm7 = ((w >> 15) & 0x7f) as i32;
+                let byte_off = if imm7 >= 64 { (imm7 - 128) * 4 } else { imm7 * 4 };
+                if is_stack_reg(crate::image::Arch::Arm64, rn)
+                    || !(0x80..=0x200).contains(&byte_off)
+                {
+                    continue;
+                }
+                byte_off as usize
+            }
+            crate::image::Arch::X64 => {
+                let StepOp::Load { base, offset, size: 4, .. } = s.op else {
+                    continue;
+                };
+                if is_stack_reg(crate::image::Arch::X64, base)
+                    || !(0x80..=0x200).contains(&offset)
+                    || offset % 4 != 0
+                {
+                    continue;
+                }
+                let has_hi = steps[i + 1..steps.len().min(i + 4)].iter().any(|n| {
+                    matches!(n.op, StepOp::Load { base: b2, offset: o2, size: 4, .. }
+                        if b2 == base && o2 == offset + 4)
+                });
+                if !has_hi {
+                    continue;
+                }
+                offset as usize
+            }
+        };
+        if let Some(target) = steps[i + 1..steps.len().min(i + 8)].iter().find_map(|n| {
+            let StepOp::Call { target } = n.op else {
+                return None;
+            };
+            let dst = func_decode::through_outlined(img, target);
+            let r = img.find_function(dst)?;
+            (0x80..=0x180).contains(&size((r.start, r.end))).then_some(dst)
+        }) {
+            return Some((target, off));
+        }
+    }
+    None
 }
 
 fn match_window_workspace_leaf(img: &BinaryImage<'_>, va: u64) -> Option<usize> {
