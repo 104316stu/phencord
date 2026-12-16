@@ -7,7 +7,7 @@ use crate::image::BinaryImage;
 
 use super::{
     detect_stream_t1_off, final_tail_jump, follow_tail_jumps, looks_like_emoji_ctx_builder,
-    FakeNitroSigs,
+    looks_like_emoji_disabled_reason, FakeNitroSigs,
 };
 
 /// 1. GoLive: `build_user_caps_rva` & `can_stream_core_rva` from `canStreamWithSettings`.
@@ -120,11 +120,16 @@ pub(super) fn locate_emoji_and_premium_feature(
                     if found_ctx.is_none() && looks_like_emoji_ctx_builder(img, dst) {
                         found_ctx = Some(dst);
                     } else if found_ctx.is_some() {
-                        let resolved = final_tail_jump(img, dst).or_else(|| {
-                            img.find_function(dst)
-                                .filter(|r| r.end.saturating_sub(r.start) >= 0x40)
-                                .map(|_| dst)
-                        });
+                        let resolved = final_tail_jump(img, dst)
+                            .filter(|&tail| looks_like_emoji_disabled_reason(img, tail))
+                            .or_else(|| {
+                                img.find_function(dst)
+                                    .filter(|r| {
+                                        r.end.saturating_sub(r.start) >= 0x40
+                                            && looks_like_emoji_disabled_reason(img, dst)
+                                    })
+                                    .map(|_| dst)
+                            });
                         if let Some(tail) = resolved {
                             found_reason = Some(tail);
                             break;
