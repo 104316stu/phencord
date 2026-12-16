@@ -238,7 +238,7 @@ pub(crate) fn handle_ipc(raw: String, proxy: EventLoopProxy<UiEvent>) {
             IpcCommand::SelfUpdate => {
                 push_event(
                     &proxy,
-                    serde_json::json!({ "type": "busy", "label": "Downloading and verifying latest Phencord Installer..." }),
+                    serde_json::json!({ "type": "busy", "label": "Downloading, installing, and restarting Phencord Installer..." }),
                 );
                 match actions::self_update_installer() {
                     Ok(outcome) => {

@@ -14,8 +14,8 @@ use phencord_common::{PhencordConfig, PhencordPaths};
 use phencord_sigscan::patcher;
 use phencord_updater::{
     check_release, current_discord_arch, current_discord_platform, download_and_extract_phoenix,
-    fetch_phoenix_manifest, is_update_available, UpdateChannel, BUILD_CHANNEL, BUILD_COMMIT,
-    CURRENT_VERSION,
+    download_and_install_phoenix, fetch_phoenix_manifest, is_update_available, UpdateChannel,
+    BUILD_CHANNEL, BUILD_COMMIT, CURRENT_VERSION,
 };
 
 const SAMPLE_GLASS_THEME: &str = include_str!("../../../themes/phencord-glass.theme.css");
@@ -101,12 +101,17 @@ fn cmd_download_phoenix(out_arg: Option<PathBuf>) -> Result<()> {
         manifest.size as f64 / (1024.0 * 1024.0),
         &manifest.sha256[..12]
     );
-    let dest = out_arg.unwrap_or_else(|| paths.root.join("phoenix"));
-    println!(
-        "Downloading, verifying SHA-256, and extracting into {}...",
-        dest.display()
-    );
-    let installed = download_and_extract_phoenix(&manifest, &dest)?;
+    let installed = if let Some(dest) = out_arg {
+        println!(
+            "Downloading, verifying SHA-256, and extracting into {}...",
+            dest.display()
+        );
+        download_and_extract_phoenix(&manifest, &dest)?
+    } else {
+        let managed = paths.root.join("phoenix");
+        println!("Downloading, verifying SHA-256, and installing Discord Phoenix...");
+        download_and_install_phoenix(&manifest, &managed)?
+    };
     println!(
         "Discord Phoenix v{} ready at {}",
         manifest.version,
