@@ -357,3 +357,42 @@ fn x64_channel_map_rejects_insert_and_get_mut_decoys_even_with_shifted_lines() {
     assert_eq!(c0, Some(ec));
     assert_eq!((u0, c0), (u37, c37));
 }
+
+#[test]
+fn voice_guilds_off_picks_unique_hashmap_cluster_when_sibling_callee_has_other_offsets() {
+    let mut b = SyntheticArm64::new();
+    let s_vsu = b.add_rodata(b"VOICE_STATE_UPDATE");
+    let s_other = b.add_rodata(b"MESSAGE_ACK");
+
+    // Sibling large callee touching an unrelated pair (`0x2d38`, `0x2d48`).
+    let decoy_d1 = add_fn_sized(
+        &mut b,
+        &[arm64_ldr64(8, 19, 0x2d38), arm64_ldr64(9, 19, 0x2d48)],
+        0x440,
+    );
+    // Real `voice_guilds` HashMap callee touching 4 consecutive `u64` fields (`0x2f48..=0x2f60`).
+    let vg_d1 = add_fn_sized(
+        &mut b,
+        &[
+            arm64_ldr64(8, 19, 0x2f48),
+            arm64_ldr64(9, 19, 0x2f50),
+            arm64_ldr64(10, 19, 0x2f58),
+            arm64_ldr64(11, 19, 0x2f60),
+        ],
+        0x440,
+    );
+    let gw_voice = b.begin_fn();
+    let p = b.text_va + b.text.len() as u64;
+    push_words(&mut b.text, &[arm64_bl(p, decoy_d1), arm64_bl(p + 4, vg_d1)]);
+    finish_fn_sized(&mut b, gw_voice, 0x90);
+    let gw_other = add_fn_sized(&mut b, &[], 0x40);
+
+    b.add_data_u64s(&[s_other, 11, gw_other, s_vsu, 18, gw_voice]);
+
+    let img = b.image();
+    let anchors = ActionAnchors::collect(&img);
+    let sigs = anchors
+        .locate_all_actions(&img, &b.refs, None, None, None, None, None, None)
+        .expect("voice_guilds scan succeeds");
+    assert_eq!(sigs.store.voice_guilds_off, Some(0x2f48));
+}

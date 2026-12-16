@@ -171,3 +171,82 @@ fn anything_unexpected_yields_no_patch() {
     let other_reg = badge_code(0x90, &[0x8a, 0x4d, 0x52]);
     assert_eq!(located(&image(BinaryFormat::Pe, &other_reg, &data)).1, None);
 }
+
+#[test]
+fn tray_stack_table_entry_redirects_unread_entry_to_plain_tray_icon() {
+    // 2.0.101321 / 2.0.101686 tray icon name table builder:
+    //   lea rax, [rip -> tray.png]; mov [rbp+0x40], rax; mov qword ptr [rbp+0x48], 8
+    //   lea rax, [rip -> tray-unread.png]; mov [rbp+0x50], rax; mov qword ptr [rbp+0x58], 15
+    //   ret
+    let mut c = Code(vec![0xcc; 0x60]);
+    c.rel32(0x00, &[0x48, 0x8d, 0x05], RODATA + 0x40)
+        .at(0x07, &[0x48, 0x89, 0x45, 0x40])
+        .at(0x0b, &[0x48, 0xc7, 0x45, 0x48, 0x08, 0x00, 0x00, 0x00])
+        .rel32(0x13, &[0x48, 0x8d, 0x05], RODATA + 0x48)
+        .at(0x1a, &[0x48, 0x89, 0x45, 0x50])
+        .at(0x1e, &[0x48, 0xc7, 0x45, 0x58, 0x0f, 0x00, 0x00, 0x00])
+        .at(0x26, &[0xc3]);
+
+    let data = rodata(1);
+    let img = BinaryImage {
+        format: BinaryFormat::Pe,
+        arch: Arch::X64,
+        base_va: TEXT - 0x1000,
+        slide: 0,
+        text: Section {
+            name: ".text".to_owned(),
+            va: TEXT,
+            bytes: &c.0,
+            executable: true,
+        },
+        rodata: vec![Section {
+            name: ".rdata".to_owned(),
+            va: RODATA,
+            bytes: &data,
+            executable: false,
+        }],
+        data: Vec::new(),
+        function_starts: vec![TEXT, TEXT + 0x60],
+        pointer_mode: PointerMode::Direct,
+        relocs: Vec::new(),
+    };
+    let refs = find_references(&img.text, &anchor_vas(&img));
+    let patch = locate_tray_unread_patch(&img, &refs).expect("tray table patch");
+    assert_eq!(patch.rva, rva(0x13));
+    assert_eq!(patch.orig_bytes, &c.0[0x13..0x26]);
+
+    // Patched `lea` displacement points 8 bytes earlier (`tray.png`), and length becomes `8`.
+    let orig_disp = i32::from_le_bytes(patch.orig_bytes[3..7].try_into().unwrap());
+    let new_disp = i32::from_le_bytes(patch.patch_bytes[3..7].try_into().unwrap());
+    assert_eq!(new_disp, orig_disp - 8);
+    assert_eq!(&patch.patch_bytes[7..15], &patch.orig_bytes[7..15]);
+    assert_eq!(&patch.patch_bytes[15..19], &8i32.to_le_bytes());
+
+    // Wrong length or mismatched slot offset fails closed.
+    let mut bad = Code(c.0);
+    bad.at(0x1e, &[0x48, 0xc7, 0x45, 0x58, 0x10, 0x00, 0x00, 0x00]);
+    let img_bad = BinaryImage {
+        format: BinaryFormat::Pe,
+        arch: Arch::X64,
+        base_va: TEXT - 0x1000,
+        slide: 0,
+        text: Section {
+            name: ".text".to_owned(),
+            va: TEXT,
+            bytes: &bad.0,
+            executable: true,
+        },
+        rodata: vec![Section {
+            name: ".rdata".to_owned(),
+            va: RODATA,
+            bytes: &data,
+            executable: false,
+        }],
+        data: Vec::new(),
+        function_starts: vec![TEXT, TEXT + 0x60],
+        pointer_mode: PointerMode::Direct,
+        relocs: Vec::new(),
+    };
+    let refs_bad = find_references(&img_bad.text, &anchor_vas(&img_bad));
+    assert_eq!(locate_tray_unread_patch(&img_bad, &refs_bad), None);
+}

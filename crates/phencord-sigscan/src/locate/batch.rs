@@ -9,7 +9,7 @@ use crate::{
 
 use super::core::build_mana_theme_sigs;
 use super::{
-    find_code_refs, find_str_descriptor_slots, fn_returns_loaded_u32, AccessGateSigs, GatewaySigs,
+    find_access_gate_slots, find_code_refs, fn_returns_loaded_u32, AccessGateSigs, GatewaySigs,
     ScanReport, ACCESS_EXPERIMENTS, SCAN_SCHEMA_VERSION,
 };
 
@@ -20,13 +20,16 @@ fn rodata_set(img: &BinaryImage<'_>, needle: &[u8]) -> HashSet<u64> {
 /// Runs all Phoenix locators in a single batched pass over `__TEXT,__text` for maximum speed.
 pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     // Collect ALL target addresses up front so we only scan the 140MB text section ONCE!
-    let mut access_slots = HashSet::new();
+    let mut access_direct_slots = HashSet::new();
+    let mut access_struct_slots = HashSet::new();
     let mut matched_exps = Vec::new();
     for &exp in ACCESS_EXPERIMENTS {
         let vas = rodata_set(img, exp.as_bytes());
         if !vas.is_empty() {
             matched_exps.push(exp.to_owned());
-            access_slots.extend(find_str_descriptor_slots(img, &vas, exp.len() as u64));
+            let (direct, structs) = find_access_gate_slots(img, &vas, exp.len() as u64);
+            access_direct_slots.extend(direct);
+            access_struct_slots.extend(structs);
         }
     }
 
@@ -105,7 +108,8 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
     let pl_client_anchors = locate_plugins::ClientActionAnchors::collect(img);
 
     let mut all_targets = HashSet::new();
-    all_targets.extend(&access_slots);
+    all_targets.extend(&access_direct_slots);
+    all_targets.extend(&access_struct_slots);
     all_targets.extend(&mana_vas);
     all_targets.extend(&tok_a_vas);
     all_targets.extend(&tok_b_vas);
@@ -172,7 +176,8 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
 
     let refs = find_code_refs(img, &all_targets);
 
-    let mut gate_funcs = BTreeSet::new();
+    let mut gate_direct_funcs = BTreeSet::new();
+    let mut gate_struct_funcs = BTreeSet::new();
     let mut mana_funcs = BTreeSet::new();
     let mut tok_hits: BTreeMap<u64, (u64, u8)> = BTreeMap::new();
     let mut adopt_funcs = BTreeSet::new();
@@ -183,8 +188,10 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
             continue;
         };
         let rva = img.va_to_rva(range.start);
-        if access_slots.contains(&r.target_va) {
-            gate_funcs.insert(rva);
+        if access_direct_slots.contains(&r.target_va) {
+            gate_direct_funcs.insert(rva);
+        } else if access_struct_slots.contains(&r.target_va) {
+            gate_struct_funcs.insert(rva);
         }
         if mana_vas.contains(&r.target_va) {
             mana_funcs.insert(rva);
@@ -211,6 +218,11 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
         }
     }
 
+    let gate_funcs = if gate_direct_funcs.is_empty() {
+        gate_struct_funcs
+    } else {
+        gate_direct_funcs
+    };
     let access_gate = if matched_exps.is_empty() {
         Err("no phoenix-app-access experiment strings found".to_owned())
     } else if gate_funcs.is_empty() {

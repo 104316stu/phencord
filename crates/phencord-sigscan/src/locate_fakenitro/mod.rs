@@ -36,6 +36,9 @@ pub struct FakeNitroSigs {
     pub has_premium_feature_rva: Option<u64>,
     pub build_user_caps_rva: Option<u64>,
     pub can_stream_core_rva: Option<u64>,
+    /// Offset of `stream_t1` inside `UserCapabilities` (`0x4f` before 2.0.101686, `0x50` on 2.0.101686).
+    #[serde(default)]
+    pub stream_t1_off: Option<usize>,
     pub custom_themes_nitro_rva: Option<u64>,
     pub emoji_disabled_reason_rva: Option<u64>,
     pub sticker_pack_disabled_rva: Option<u64>,
@@ -124,9 +127,9 @@ pub(super) fn follow_tail_jumps(img: &BinaryImage<'_>, mut va: u64, max_hops: us
     va
 }
 
-/// Returns true if `va` is a function whose entry instructions inspect `UserPremiumCapabilities`
-/// stream flags at `[arg0 + 0x4f]` and `[arg0 + 0x50]`.
-pub(super) fn looks_like_can_stream_core(img: &BinaryImage<'_>, va: u64) -> bool {
+/// Detects `stream_t1_off` (`0x4f` -> `(0x4f, 0x50)` or `0x50` -> `(0x50, 0x51)`) from the
+/// entry byte loads of `can_stream_core`.
+pub(super) fn detect_stream_t1_off(img: &BinaryImage<'_>, va: u64) -> Option<usize> {
     let arg0_regs: &[u8] = match img.arch {
         Arch::Arm64 => &[0],  // x0
         Arch::X64 => &[7, 1], // rdi (SysV) or rcx (Win64)
@@ -134,6 +137,7 @@ pub(super) fn looks_like_can_stream_core(img: &BinaryImage<'_>, va: u64) -> bool
     let steps = func_decode::decode_func_at(img, va);
     let mut saw_4f = false;
     let mut saw_50 = false;
+    let mut saw_51 = false;
     for s in steps.iter().take(24) {
         if let StepOp::Load {
             base,
@@ -143,15 +147,29 @@ pub(super) fn looks_like_can_stream_core(img: &BinaryImage<'_>, va: u64) -> bool
         } = s.op
         {
             if arg0_regs.contains(&base) {
-                if offset == 0x4f {
-                    saw_4f = true;
-                } else if offset == 0x50 {
-                    saw_50 = true;
+                match offset {
+                    0x4f => saw_4f = true,
+                    0x50 => saw_50 = true,
+                    0x51 => saw_51 = true,
+                    _ => {}
                 }
             }
         }
     }
-    saw_4f && saw_50
+    if saw_4f && saw_50 {
+        Some(0x4f)
+    } else if saw_50 && saw_51 {
+        Some(0x50)
+    } else {
+        None
+    }
+}
+
+/// Returns true if `va` is a function whose entry instructions inspect `UserPremiumCapabilities`
+/// stream flags `(t1, t1 + 1)`.
+#[cfg(all(test, any(target_arch = "x86_64", feature = "all-targets")))]
+pub(super) fn looks_like_can_stream_core(img: &BinaryImage<'_>, va: u64) -> bool {
+    detect_stream_t1_off(img, va).is_some()
 }
 
 /// Returns true if `va` looks like `emoji_ctx_builder`, which stores flags at offsets

@@ -105,6 +105,7 @@ pub(super) fn locate_tray_unread_patch(
     let site = only(&sites)?;
     let func = img.find_function(site)?;
     x64::unread_flag_load_before(img, func.start, site)
+        .or_else(|| x64::unread_table_entry(img, func.start, func.end, names))
 }
 
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
@@ -214,6 +215,92 @@ mod x64 {
         new.resize(pick.len(), 0x90);
         Some(patch(img, bytes, start, pick, new))
     }
+
+    /// Rewrites the stack `&str` table's `"tray-unread.png"` entry (`lea reg, [names + 8];
+    /// mov [frame + off], reg; mov qword ptr [frame + off + 8], 15`) to point to `"tray.png"`
+    /// (`names`, length `8`) when the unread index arrives as a function parameter (`2.0.101321+`).
+    pub(super) fn unread_table_entry(
+        img: &BinaryImage<'_>,
+        start: u64,
+        end: u64,
+        names: u64,
+    ) -> Option<CodePatch> {
+        let bytes = img.text.slice_at(start, end.checked_sub(start)? as usize)?;
+        let mut dec = Decoder::with_ip(64, bytes, start, DecoderOptions::NONE);
+        let mut decoded = Vec::new();
+        while dec.can_decode() {
+            let insn = dec.decode();
+            if insn.is_invalid() {
+                break;
+            }
+            let offsets = dec.get_constant_offsets(&insn);
+            decoded.push((insn, offsets));
+        }
+
+        let unread_va = names.checked_add(8)?;
+        for win in decoded.windows(3) {
+            let ((i0, co0), (i1, _), (i2, co2)) = (win[0], win[1], win[2]);
+            if i0.next_ip() != i1.ip() || i1.next_ip() != i2.ip() {
+                continue;
+            }
+            if i0.mnemonic() != Mnemonic::Lea
+                || !i0.is_ip_rel_memory_operand()
+                || i0.ip_rel_memory_address() != unread_va
+                || i0.op0_kind() != OpKind::Register
+                || !i0.op0_register().is_gpr64()
+                || !co0.has_displacement()
+                || co0.displacement_size() != 4
+            {
+                continue;
+            }
+            let ptr_reg = i0.op0_register();
+            if i1.mnemonic() != Mnemonic::Mov
+                || i1.op0_kind() != OpKind::Memory
+                || matches!(i1.memory_base(), Register::None | Register::RIP)
+                || i1.memory_index() != Register::None
+                || i1.op1_kind() != OpKind::Register
+                || i1.op1_register() != ptr_reg
+            {
+                continue;
+            }
+            let base = i1.memory_base();
+            let slot_disp = i1.memory_displacement64();
+            if i2.mnemonic() != Mnemonic::Mov
+                || i2.op0_kind() != OpKind::Memory
+                || i2.memory_base() != base
+                || i2.memory_index() != Register::None
+                || i2.memory_displacement64() != slot_disp.wrapping_add(8)
+                || i2.op1_kind() != OpKind::Immediate32to64
+                || i2.immediate32to64() != 15
+                || !co2.has_immediate()
+                || co2.immediate_size() != 4
+            {
+                continue;
+            }
+            let off0 = (i0.ip() - start) as usize;
+            let end2 = (i2.next_ip() - start) as usize;
+            let orig = bytes.get(off0..end2)?.to_vec();
+            let mut patched = orig.clone();
+            let disp_pos = co0.displacement_offset();
+            let orig_disp =
+                i32::from_le_bytes(patched.get(disp_pos..disp_pos + 4)?.try_into().ok()?);
+            let new_disp = orig_disp.checked_sub(8)?;
+            patched[disp_pos..disp_pos + 4].copy_from_slice(&new_disp.to_le_bytes());
+
+            let imm_pos = (i2.ip() - i0.ip()) as usize + co2.immediate_offset();
+            if patched.get(imm_pos..imm_pos + 4)? != 15i32.to_le_bytes() {
+                return None;
+            }
+            patched[imm_pos..imm_pos + 4].copy_from_slice(&8i32.to_le_bytes());
+
+            return Some(CodePatch {
+                rva: img.va_to_rva(i0.ip()),
+                orig_bytes: orig,
+                patch_bytes: patched,
+            });
+        }
+        None
+    }
 }
 
 #[cfg(not(any(target_arch = "x86_64", feature = "all-targets")))]
@@ -227,6 +314,15 @@ mod x64 {
 
     pub(super) fn unread_flag_load_before(
         _: &BinaryImage<'_>,
+        _: u64,
+        _: u64,
+    ) -> Option<CodePatch> {
+        None
+    }
+
+    pub(super) fn unread_table_entry(
+        _: &BinaryImage<'_>,
+        _: u64,
         _: u64,
         _: u64,
     ) -> Option<CodePatch> {

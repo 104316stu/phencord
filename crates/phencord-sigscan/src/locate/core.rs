@@ -6,13 +6,14 @@ use crate::func_decode::{self, Step, StepOp};
 use crate::image::BinaryImage;
 
 use super::{
-    find_code_refs, find_str_descriptor_slots, fn_returns_loaded_u32, AccessGateSigs, GatewaySigs,
+    find_access_gate_slots, find_code_refs, fn_returns_loaded_u32, AccessGateSigs, GatewaySigs,
     ManaThemeSigs, ACCESS_EXPERIMENTS,
 };
 
 /// Locates Phoenix access-gate evaluator functions in the binary.
 pub fn locate_access_gate(img: &BinaryImage<'_>) -> Result<AccessGateSigs, String> {
-    let mut all_slots = HashSet::new();
+    let mut direct_slots = HashSet::new();
+    let mut struct_slots = HashSet::new();
     let mut matched = Vec::new();
 
     for &exp in ACCESS_EXPERIMENTS {
@@ -24,26 +25,40 @@ pub fn locate_access_gate(img: &BinaryImage<'_>) -> Result<AccessGateSigs, Strin
             continue;
         }
         matched.push(exp.to_owned());
-        let slots = find_str_descriptor_slots(img, &vas, exp.len() as u64);
-        all_slots.extend(slots);
+        let (direct, structs) = find_access_gate_slots(img, &vas, exp.len() as u64);
+        direct_slots.extend(direct);
+        struct_slots.extend(structs);
     }
 
     if matched.is_empty() {
         return Err("no phoenix-app-access experiment strings found".to_owned());
     }
-    if all_slots.is_empty() {
+    if direct_slots.is_empty() && struct_slots.is_empty() {
         return Err(
             "experiment strings found, but no descriptor table slots matched".to_owned(),
         );
     }
 
-    let refs = find_code_refs(img, &all_slots);
-    let mut funcs = BTreeSet::new();
+    let mut targets = direct_slots.clone();
+    targets.extend(&struct_slots);
+    let refs = find_code_refs(img, &targets);
+    let mut direct_funcs = BTreeSet::new();
+    let mut struct_funcs = BTreeSet::new();
     for r in refs {
         if let Some(range) = img.find_function(r.insn_va) {
-            funcs.insert(img.va_to_rva(range.start));
+            let rva = img.va_to_rva(range.start);
+            if direct_slots.contains(&r.target_va) {
+                direct_funcs.insert(rva);
+            } else {
+                struct_funcs.insert(rva);
+            }
         }
     }
+    let funcs = if direct_funcs.is_empty() {
+        struct_funcs
+    } else {
+        direct_funcs
+    };
 
     if funcs.is_empty() {
         return Err(

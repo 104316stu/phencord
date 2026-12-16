@@ -109,7 +109,7 @@ fn spoofed_capabilities_never_become_the_real_account() {
     let mut caps = [0u8; USER_CAPS_SIZE];
     caps[0x38..0x3c].copy_from_slice(&4000u32.to_le_bytes());
     caps[0x42..0x46].fill(1);
-    spoof_user_caps(&mut caps, ALL_ON);
+    spoof_user_caps(&mut caps, ALL_ON, 0x4f);
     assert!(!REAL_CAN_ANIMATED_EMOJIS.load(Ordering::Relaxed));
     assert!(!REAL_CAN_EXTERNAL_EMOJIS.load(Ordering::Relaxed));
     assert!(!REAL_CAN_CUSTOM_STICKERS.load(Ordering::Relaxed));
@@ -117,7 +117,7 @@ fn spoofed_capabilities_never_become_the_real_account() {
 
     let mut caps = [0u8; USER_CAPS_SIZE];
     caps[0x38..0x3c].copy_from_slice(&2000u32.to_le_bytes());
-    spoof_user_caps(&mut caps, ALL_ON);
+    spoof_user_caps(&mut caps, ALL_ON, 0x4f);
     assert_eq!(REAL_MAX_MESSAGE_LEN.load(Ordering::Relaxed), 2000);
     for off in [0x40, 0x42, 0x43, 0x44, 0x45, 0x4a, 0x4b, 0x4c, 0x4f, 0x50] {
         assert_eq!(caps[off], 1, "+{off:#x} not spoofed");
@@ -132,7 +132,7 @@ fn spoofed_capabilities_never_become_the_real_account() {
 fn each_switch_spoofs_only_its_own_capabilities() {
     let spoofed = |flags: SpoofFlags| {
         let mut caps = [0u8; USER_CAPS_SIZE];
-        spoof_user_caps(&mut caps, flags);
+        spoof_user_caps(&mut caps, flags, 0x4f);
         (0..USER_CAPS_SIZE)
             .filter(|&i| caps[i] != 0)
             .collect::<Vec<_>>()
@@ -173,6 +173,10 @@ fn each_switch_spoofs_only_its_own_capabilities() {
         }),
         [0x4f, 0x50]
     );
+
+    let mut caps_new = [0u8; USER_CAPS_SIZE];
+    spoof_user_caps(&mut caps_new, ALL_ON, 0x50);
+    assert_eq!((caps_new[0x4f], caps_new[0x50], caps_new[0x51]), (0, 1, 1));
     assert_eq!(
         spoofed(SpoofFlags {
             client_themes: true,
