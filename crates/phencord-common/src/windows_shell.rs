@@ -4,6 +4,25 @@
 
 use std::path::{Path, PathBuf};
 
+/// Display name registered in Windows Control Panel ("Programs and Features").
+pub const WINDOWS_DISPLAY_NAME: &str = "Discord Development";
+/// Start Menu `.lnk` filename matching stock Discord Development.
+pub const WINDOWS_SHORTCUT_FILENAME: &str = "Discord Development.lnk";
+/// Shortcut description matching stock Discord Development.
+pub const WINDOWS_SHORTCUT_DESCRIPTION: &str = "Discord Development";
+/// Legacy Start Menu `.lnk` filename cleaned up on reinstall or uninstall.
+pub const LEGACY_WINDOWS_SHORTCUT_FILENAME: &str = "Discord Phoenix (Phencord).lnk";
+
+/// Builds a Start Menu `.lnk` path under `%APPDATA%\Microsoft\Windows\Start Menu\Programs`.
+pub fn start_menu_shortcut_path_from(appdata: &Path, filename: &str) -> PathBuf {
+    appdata
+        .join("Microsoft")
+        .join("Windows")
+        .join("Start Menu")
+        .join("Programs")
+        .join(filename)
+}
+
 /// Strips the Windows extended-length path prefix (`\\?\` or `\\?\UNC\`) produced by
 /// `std::fs::canonicalize` so spawned executables, registry entries, and shortcuts receive
 /// standard Win32 paths.
@@ -54,8 +73,6 @@ mod imp {
     use winreg::RegKey;
 
     const UNINSTALL_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Phencord";
-    const DISPLAY_NAME: &str = "Discord Phoenix (Phencord)";
-    const SHORTCUT_FILENAME: &str = "Discord Phoenix (Phencord).lnk";
 
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const CLSCTX_INPROC_SERVER: u32 = 0x1;
@@ -143,7 +160,7 @@ mod imp {
         let (key, _) = hkcu
             .create_subkey(UNINSTALL_SUBKEY)
             .context("failed to create HKCU Uninstall registry key")?;
-        key.set_value("DisplayName", &DISPLAY_NAME)?;
+        key.set_value("DisplayName", &WINDOWS_DISPLAY_NAME)?;
         key.set_value("DisplayVersion", &version)?;
         key.set_value("Publisher", &"Phencord")?;
         key.set_value("InstallLocation", &install_dir.display().to_string())?;
@@ -159,14 +176,18 @@ mod imp {
 
     fn start_menu_shortcut_path() -> Option<PathBuf> {
         let appdata = std::env::var_os("APPDATA").filter(|v| !v.is_empty())?;
-        Some(
-            PathBuf::from(appdata)
-                .join("Microsoft")
-                .join("Windows")
-                .join("Start Menu")
-                .join("Programs")
-                .join(SHORTCUT_FILENAME),
-        )
+        Some(start_menu_shortcut_path_from(
+            Path::new(&appdata),
+            WINDOWS_SHORTCUT_FILENAME,
+        ))
+    }
+
+    fn legacy_start_menu_shortcut_path() -> Option<PathBuf> {
+        let appdata = std::env::var_os("APPDATA").filter(|v| !v.is_empty())?;
+        Some(start_menu_shortcut_path_from(
+            Path::new(&appdata),
+            LEGACY_WINDOWS_SHORTCUT_FILENAME,
+        ))
     }
 
     struct ComGuard(bool);
@@ -260,7 +281,7 @@ mod imp {
         let exe_w = to_wide(clean_exe.as_os_str());
         let dir_w = to_wide(work_dir.as_os_str());
         let icon_w = to_wide(icon_path.as_os_str());
-        let desc_w = to_wide(OsStr::new("Discord Phoenix with Phencord"));
+        let desc_w = to_wide(OsStr::new(WINDOWS_SHORTCUT_DESCRIPTION));
         let lnk_w = to_wide(lnk_path.as_os_str());
 
         // SAFETY: `shell_link.0` is an `IShellLinkW` COM object (vtable slots 0=QI, 7=SetDescription,
@@ -303,10 +324,15 @@ mod imp {
         if hr_step < 0 {
             bail!("IShellLinkW/IPersistFile failed with HRESULT {hr_step:#x}");
         }
+        if let Some(legacy) = legacy_start_menu_shortcut_path() {
+            if legacy != lnk_path {
+                let _ = fs::remove_file(legacy);
+            }
+        }
         Ok(())
     }
 
-    /// Registers Discord Phoenix (Phencord) in Windows Control Panel ("Programs and Features")
+    /// Registers Discord Development in Windows Control Panel ("Programs and Features")
     /// under `HKCU` and creates a Start Menu shortcut.
     pub fn register_windows_installation(
         phoenix_exe: &Path,
@@ -336,6 +362,9 @@ mod imp {
         let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(UNINSTALL_SUBKEY);
         if let Some(lnk) = start_menu_shortcut_path() {
             let _ = fs::remove_file(lnk);
+        }
+        if let Some(legacy) = legacy_start_menu_shortcut_path() {
+            let _ = fs::remove_file(legacy);
         }
     }
 }
@@ -382,6 +411,31 @@ mod tests {
                 r"\\?\C:\nonexistent\phoenix\DiscordDevelopment.exe"
             )),
             r"C:\nonexistent\phoenix\DiscordDevelopment.exe,0"
+        );
+    }
+
+    #[test]
+    fn windows_shell_names_match_stock_discord_development() {
+        assert_eq!(WINDOWS_DISPLAY_NAME, "Discord Development");
+        assert_eq!(WINDOWS_SHORTCUT_FILENAME, "Discord Development.lnk");
+        assert_eq!(WINDOWS_SHORTCUT_DESCRIPTION, "Discord Development");
+        for name in [
+            WINDOWS_DISPLAY_NAME,
+            WINDOWS_SHORTCUT_FILENAME,
+            WINDOWS_SHORTCUT_DESCRIPTION,
+        ] {
+            let lower = name.to_ascii_lowercase();
+            assert!(!lower.contains("phencord"), "unexpected Phencord in {name}");
+            assert!(!lower.contains("phoenix"), "unexpected Phoenix in {name}");
+        }
+        let lnk = start_menu_shortcut_path_from(Path::new("/appdata"), WINDOWS_SHORTCUT_FILENAME);
+        assert_eq!(
+            lnk,
+            PathBuf::from("/appdata/Microsoft/Windows/Start Menu/Programs/Discord Development.lnk")
+        );
+        assert_eq!(
+            LEGACY_WINDOWS_SHORTCUT_FILENAME,
+            "Discord Phoenix (Phencord).lnk"
         );
     }
 }
