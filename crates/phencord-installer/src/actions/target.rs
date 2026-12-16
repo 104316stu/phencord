@@ -197,24 +197,36 @@ pub fn validate_phoenix_target(app_path: &Path) -> Result<ValidatedPhoenixTarget
     }
 }
 
+pub(super) fn push_install_if_unique(
+    found: &mut Vec<DetectedInstall>,
+    seen: &mut std::collections::HashSet<PathBuf>,
+    label: &str,
+    path: PathBuf,
+    is_managed: bool,
+) {
+    if !path.exists() {
+        return;
+    }
+    let Ok(validated) = validate_phoenix_target(&path) else {
+        return;
+    };
+    if seen.insert(validated.canon_exe) {
+        let patched = patcher::is_patched(&path);
+        found.push(DetectedInstall {
+            label: label.to_owned(),
+            path: path.display().to_string(),
+            is_patched: patched,
+            is_managed,
+        });
+    }
+}
+
 pub fn find_all_phoenix_installs() -> Vec<DetectedInstall> {
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
     let mut push_if_valid = |label: &str, path: PathBuf, is_managed: bool| {
-        if !path.exists() || validate_phoenix_target(&path).is_err() {
-            return;
-        }
-        let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if seen.insert(canon) {
-            let patched = patcher::is_patched(&path);
-            found.push(DetectedInstall {
-                label: label.to_owned(),
-                path: path.display().to_string(),
-                is_patched: patched,
-                is_managed,
-            });
-        }
+        push_install_if_unique(&mut found, &mut seen, label, path, is_managed);
     };
 
     if let Ok(paths) = PhencordPaths::resolve() {

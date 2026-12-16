@@ -175,6 +175,36 @@ mod x64 {
             locate_listener_offsets(&img, &slots, &refs, 0x410, 0x390, Some(0x198)),
             Some(expected)
         );
+
+        // Split-register variant (Linux `2.0.101686`): drain 0 via `r12`, drains 1..9 via `r15`,
+        // then `style_off` load & 3 `mem::take` resets via `r12`.
+        let mut t2 = Text::default();
+        let split = t2.func();
+        // leaq 0x198(%r12), %rbx
+        t2.x64(&[0x49, 0x8d, 0x9c, 0x24]).x64(&0x198u32.to_le_bytes());
+        for k in 1..9u32 {
+            let off = 0x198 + k * 0x18;
+            // leaq off(%r15), %rbx
+            t2.x64(&[0x49, 0x8d, 0x9f]).x64(&off.to_le_bytes());
+        }
+        // movq 0x448(%r12), %rax
+        t2.x64(&[0x49, 0x8b, 0x84, 0x24]).x64(&0x448u32.to_le_bytes());
+        for k in 0..3u32 {
+            let y = 0x2d0 + k * 0x18;
+            for (d, val) in [(y, 0u32), (y + 8, 8u32), (y + 0x10, 0u32)] {
+                // movq $val, d(%r12)
+                t2.x64(&[0x49, 0xc7, 0x84, 0x24])
+                    .x64(&d.to_le_bytes())
+                    .x64(&val.to_le_bytes());
+            }
+        }
+        t2.x64(&[0xc3]);
+        let img2 = t2.image(Arch::X64, BinaryFormat::Elf);
+        let steps2 = func_decode::decode_func_at(&img2, split);
+        assert_eq!(
+            extract_listener_offsets(Arch::X64, &steps2, 0x448, 0x3c0, Some(0x198)),
+            Some(expected)
+        );
     }
 
     #[test]

@@ -19,9 +19,7 @@ mod tests;
 #[cfg(target_os = "windows")]
 mod windows;
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::fs;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -106,6 +104,7 @@ pub(super) fn read_header_prefix(file: &mut fs::File) -> Result<Vec<u8>> {
 /// Returns `true` when `path` is a small Linux shell wrapper script (not an ELF binary and not a
 /// Phencord `LD_PRELOAD` wrapper) that launches a sibling `bin/discord-phoenix` binary (`2.0.101686+`).
 fn resolve_linux_wrapper_target(path: &Path) -> Option<PathBuf> {
+    const MAX_WRAPPER_PEEK: u64 = 4096;
     let name = path.file_name().and_then(|n| n.to_str())?;
     if !matches!(name, "DiscordDevelopment" | "DiscordPhoenix") {
         return None;
@@ -114,13 +113,14 @@ fn resolve_linux_wrapper_target(path: &Path) -> Option<PathBuf> {
     if !candidate.is_file() {
         return None;
     }
-    let head = std::fs::read(path).ok()?;
-    if head.starts_with(b"\x7fELF") {
+    let file = fs::File::open(path).ok()?;
+    let mut head = Vec::new();
+    file.take(MAX_WRAPPER_PEEK).read_to_end(&mut head).ok()?;
+    if !head.starts_with(b"#!") {
         return None;
     }
-    let text = std::str::from_utf8(&head[..head.len().min(512)]).ok()?;
-    if text.starts_with("#!") && !text.contains("libphencord.so") && text.contains("discord-phoenix")
-    {
+    let text = std::str::from_utf8(&head).ok()?;
+    if !text.contains("libphencord.so") && text.contains("discord-phoenix") {
         return Some(candidate);
     }
     None

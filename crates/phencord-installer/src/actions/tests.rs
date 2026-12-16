@@ -271,3 +271,52 @@ fn self_update_gate_blocks_archives_and_contained_cache_rejects_traversal_and_sy
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn find_all_installs_deduplicates_by_canonical_executable() {
+    let root = temp_dir("dedup-canon-exe");
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let bin_dir = root.join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let elf = bin_dir.join("discord-phoenix");
+        let wrapper = root.join("DiscordDevelopment");
+        fs::write(&elf, b"\x7fELF\x02\x01\x01\x00").unwrap();
+        fs::write(
+            &wrapper,
+            "#!/bin/sh\nexec \"$(dirname \"$0\")/bin/discord-phoenix\" \"$@\"\n",
+        )
+        .unwrap();
+        super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", elf, false);
+        super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", wrapper, false);
+        super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", root.clone(), false);
+        assert_eq!(found.len(), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let app = root.join("Discord Development.app");
+        let exe = app.join("Contents/MacOS/Discord Development");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(app.join("Contents/Info.plist"), b"<plist/>").unwrap();
+        // Minimal Mach-O 64-bit little-endian magic header (`MH_MAGIC_64`).
+        fs::write(&exe, 0xfeed_facfu32.to_le_bytes()).unwrap();
+        super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", app, false);
+        super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", exe, false);
+        assert_eq!(found.len(), 1);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let exe = root.join("DiscordDevelopment.exe");
+        fs::write(&exe, b"MZ\x90\x00").unwrap();
+        super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", root.clone(), false);
+        super::target::push_install_if_unique(&mut found, &mut seen, "Discord Development", exe, false);
+        assert_eq!(found.len(), 1);
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -181,35 +181,41 @@ fn div_layout_from(img: &BinaryImage<'_>, into_any_va: u64) -> Option<u64> {
 }
 
 /// `<SharedString as Element>::request_layout` allocates a `TextLayout` and builds its model
-/// (2 call hops in `2.0.101081`, 3 call hops in `2.0.101686`).
+/// (2 call hops in `2.0.101081`, 3 on Mac/Win `2.0.101686`, 4 on Linux ELF `2.0.101686`).
 fn text_model_from(img: &BinaryImage<'_>, div_child_str_va: u64) -> Option<u64> {
-    let real_calls = |steps: &[Step]| -> Vec<u64> {
-        steps
-            .iter()
-            .filter_map(|s| match s.op {
-                StepOp::Call { target } => resolve_real_call(img, target),
-                _ => None,
-            })
-            .collect()
-    };
-    let into_any = *real_calls(&func_decode::decode_func_at(img, div_child_str_va)).first()?;
-    request_layouts(img, into_any).iter().find_map(|drawable| {
-        real_calls(drawable).into_iter().take(2).find_map(|layout| {
-            let l2 = real_calls(&func_decode::decode_func_at(img, layout));
-            l2.iter()
-                .take(4)
-                .copied()
-                .find(|&va| is_text_model_builder(img, va))
-                .or_else(|| {
-                    l2.into_iter().take(4).find_map(|mid| {
-                        real_calls(&func_decode::decode_func_at(img, mid))
-                            .into_iter()
-                            .take(4)
-                            .find(|&va| is_text_model_builder(img, va))
-                    })
-                })
+    let into_any = *real_calls(img, &func_decode::decode_func_at(img, div_child_str_va)).first()?;
+    let mut visited = HashSet::new();
+    for drawable in request_layouts(img, into_any) {
+        let mut frontier: Vec<u64> = real_calls(img, &drawable).into_iter().take(2).collect();
+        for _depth in 0..4 {
+            let mut next = Vec::new();
+            for va in frontier {
+                if !visited.insert(va) {
+                    continue;
+                }
+                if is_text_model_builder(img, va) {
+                    return Some(va);
+                }
+                next.extend(
+                    real_calls(img, &func_decode::decode_func_at(img, va))
+                        .into_iter()
+                        .take(4),
+                );
+            }
+            frontier = next;
+        }
+    }
+    None
+}
+
+fn real_calls(img: &BinaryImage<'_>, steps: &[Step]) -> Vec<u64> {
+    steps
+        .iter()
+        .filter_map(|s| match s.op {
+            StepOp::Call { target } => resolve_real_call(img, target),
+            _ => None,
         })
-    })
+        .collect()
 }
 
 /// Checks the parts of the model and of `TextRun` the loader touches: the default run is `0x90`
@@ -222,12 +228,25 @@ fn is_text_model_builder(img: &BinaryImage<'_>, va: u64) -> bool {
         return false;
     }
     let steps = func_decode::decode_func_at(img, va);
+    // On Linux ELF (`-fomit-frame-pointer`), `rbp` (reg 5) is a callee-saved GPR that often holds
+    // the allocated `TextRun` pointer; only exclude `rbp` when the prologue establishes it from `rsp`.
+    let uses_rbp_fp = img.arch == Arch::X64
+        && steps.iter().take(16).any(|s| {
+            matches!(
+                s.op,
+                StepOp::MovReg { rd: 5, rm: 4 } | StepOp::AddImm { rd: 5, rn: 4, .. }
+            )
+        });
+    let is_local_stack = |reg: u8| match img.arch {
+        Arch::Arm64 => func_decode::is_stack_reg(Arch::Arm64, reg),
+        Arch::X64 => reg == 4 || (uses_rbp_fp && reg == 5),
+    };
     let stores = |offset: i64, size: u8| {
         steps.iter().any(|s| {
             matches!(s.op, StepOp::Store { base, offset: o, size: z, .. }
                 if o == offset
                     && (z == size || (size == 8 && z == 16))
-                    && !func_decode::is_stack_reg(img.arch, base))
+                    && !is_local_stack(base))
         })
     };
     // arm64 writes these words in pairs, a pair is reported by its first word.

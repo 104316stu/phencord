@@ -74,7 +74,7 @@ pub(super) fn extract_listener_offsets(
     element_id_off: usize,
     known_mouse_down_off: Option<usize>,
 ) -> Option<ListenerOffsets> {
-    let (base, mouse_down) = find_nine_mouse_drains(
+    let (bases, mouse_down) = find_nine_mouse_drains(
         arch,
         steps,
         element_id_off as i64,
@@ -83,7 +83,7 @@ pub(super) fn extract_listener_offsets(
     let drop_off = find_three_take_vecs(
         arch,
         steps,
-        base,
+        &bases,
         style_off as i64,
         mouse_down + MOUSE_VEC_COUNT * VEC_STRIDE,
         element_id_off as i64,
@@ -96,14 +96,15 @@ pub(super) fn extract_listener_offsets(
     })
 }
 
-/// Finds the unique `(base_reg, first_off)` where `steps` form the addresses of 9 consecutive
+/// Finds the unique `(base_regs, first_off)` where `steps` form the addresses of 9 consecutive
 /// `Vec`s at stride `0x18` (`first_off + k * 0x18` for `k in 0..9`) in ascending order.
 fn find_nine_mouse_drains(
     arch: Arch,
     steps: &[Step],
     element_id_off: i64,
     known_mouse_down_off: Option<i64>,
-) -> Option<(u8, i64)> {
+) -> Option<(Vec<u8>, i64)> {
+    let mut all_adds: Vec<(u8, i64)> = Vec::new();
     let mut by_base: HashMap<u8, Vec<i64>> = HashMap::new();
     for s in steps {
         if let StepOp::AddImm { rn, imm, .. } = s.op {
@@ -111,6 +112,7 @@ fn find_nine_mouse_drains(
                 && (MIN_VEC_OFF..=MAX_VEC_OFF).contains(&imm)
                 && imm % 8 == 0
             {
+                all_adds.push((rn, imm));
                 by_base.entry(rn).or_default().push(imm);
             }
         }
@@ -120,13 +122,10 @@ fn find_nine_mouse_drains(
     for (base, offs) in by_base {
         let mut tried = HashSet::new();
         for (start_idx, &md) in offs.iter().enumerate() {
-            if !tried.insert(md) {
-                continue;
-            }
-            if md + MOUSE_VEC_COUNT * VEC_STRIDE > element_id_off {
-                continue;
-            }
-            if known_mouse_down_off.is_some_and(|exp| exp != md) {
+            if !tried.insert(md)
+                || md + MOUSE_VEC_COUNT * VEC_STRIDE > element_id_off
+                || known_mouse_down_off.is_some_and(|exp| exp != md)
+            {
                 continue;
             }
             if has_ordered_progression(&offs[start_idx..], md, MOUSE_VEC_COUNT, VEC_STRIDE) {
@@ -138,7 +137,43 @@ fn find_nine_mouse_drains(
             }
         }
     }
-    match_hit
+    if let Some((base, md)) = match_hit {
+        return Some((vec![base], md));
+    }
+
+    // Fallback for split base registers (e.g. Linux `2.0.101686` where drain 0 uses `r12` and
+    // drains 1..9 reload the spilled pointer into `r15`).
+    let mut split_hit: Option<(Vec<u8>, i64)> = None;
+    let mut tried = HashSet::new();
+    for (start_idx, &(_, md)) in all_adds.iter().enumerate() {
+        if !tried.insert(md)
+            || md + MOUSE_VEC_COUNT * VEC_STRIDE > element_id_off
+            || known_mouse_down_off.is_some_and(|exp| exp != md)
+        {
+            continue;
+        }
+        let mut need = 0i64;
+        let mut used_bases = Vec::new();
+        for &(rn, off) in &all_adds[start_idx..] {
+            if off == md + need * VEC_STRIDE {
+                if !used_bases.contains(&rn) {
+                    used_bases.push(rn);
+                }
+                need += 1;
+                if need == MOUSE_VEC_COUNT {
+                    break;
+                }
+            }
+        }
+        if need == MOUSE_VEC_COUNT && used_bases.len() <= 2 {
+            match &split_hit {
+                None => split_hit = Some((used_bases, md)),
+                Some((_, prev_md)) if *prev_md == md => {}
+                Some(_) => return None,
+            }
+        }
+    }
+    split_hit
 }
 
 /// Returns `true` if `offs` contains `start + k * stride` for `k in 0..count` in order.
@@ -160,7 +195,7 @@ fn has_ordered_progression(offs: &[i64], start: i64, count: i64, stride: i64) ->
 fn find_three_take_vecs(
     arch: Arch,
     steps: &[Step],
-    base: u8,
+    bases: &[u8],
     style_off: i64,
     min_off: i64,
     element_id_off: i64,
@@ -176,10 +211,10 @@ fn find_three_take_vecs(
         else {
             continue;
         };
-        if lb != base || offset != style_off {
+        if !bases.contains(&lb) || offset != style_off {
             continue;
         }
-        let Some(drop_off) = scan_take_window(arch, steps, idx, base, min_off, element_id_off)
+        let Some(drop_off) = scan_take_window(arch, steps, idx, lb, min_off, element_id_off)
         else {
             continue;
         };
