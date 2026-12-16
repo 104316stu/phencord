@@ -28,7 +28,7 @@ pub use github::{
     ReleaseInfo, UpdateChannel,
 };
 #[cfg(feature = "phoenix-download")]
-pub use phoenix::download_and_extract_phoenix;
+pub use phoenix::{download_and_extract_phoenix, download_and_install_phoenix};
 pub use phoenix::{
     current_discord_arch, current_discord_platform, fetch_phoenix_manifest,
     fetch_phoenix_manifest_for_channel, validate_discord_channel, PhoenixManifest,

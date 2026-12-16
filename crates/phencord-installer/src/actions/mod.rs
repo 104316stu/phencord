@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod macos_self_update;
 mod ops;
 mod payload;
 mod target;

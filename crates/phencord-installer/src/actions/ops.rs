@@ -11,7 +11,7 @@ use phencord_sigscan::{locate_all, BinaryImage};
 #[cfg(target_os = "windows")]
 use phencord_updater::CURRENT_VERSION;
 use phencord_updater::{
-    current_discord_arch, current_discord_platform, download_and_extract_phoenix,
+    current_discord_arch, current_discord_platform, download_and_install_phoenix,
     fetch_phoenix_manifest,
 };
 
@@ -220,22 +220,7 @@ pub fn download_official_phoenix() -> Result<(String, String)> {
     let plat = current_discord_platform();
     let arch = current_discord_arch();
     let manifest = fetch_phoenix_manifest(plat, arch)?;
-    let dest = paths.root.join("phoenix");
-    download_and_extract_phoenix(&manifest, &dest)?;
-    let target = {
-        #[cfg(target_os = "macos")]
-        {
-            let inner = dest.join("Discord Development.app");
-            if inner.exists() {
-                inner
-            } else {
-                dest
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            dest
-        }
-    };
+    let managed = paths.root.join("phoenix");
+    let target = download_and_install_phoenix(&manifest, &managed)?;
     Ok((manifest.version, target.display().to_string()))
 }

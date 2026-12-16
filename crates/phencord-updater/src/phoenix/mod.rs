@@ -1,5 +1,7 @@
 #[cfg(feature = "phoenix-download")]
 mod extract;
+#[cfg(all(feature = "phoenix-download", target_os = "macos"))]
+mod macos_install;
 #[cfg(feature = "phoenix-download")]
 mod paths;
 #[cfg(all(test, feature = "phoenix-download"))]
@@ -274,4 +276,23 @@ pub fn download_and_extract_phoenix(
         MAX_DECOMPRESSED_BYTES,
         MAX_ARCHIVE_ENTRIES,
     )
+}
+
+/// Downloads Discord's official `full.distro`, verifies exact `SHA-256`, and installs it into the
+/// platform's default location. On macOS, installs the extracted `.app` bundle into `/Applications`
+/// (falling back to `~/Applications`, then `managed_dir`); on Windows and Linux, extracts directly
+/// into `managed_dir`.
+#[cfg(feature = "phoenix-download")]
+pub fn download_and_install_phoenix(
+    manifest: &PhoenixManifest,
+    managed_dir: &Path,
+) -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_install::download_and_install_macos(manifest, managed_dir)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        download_and_extract_phoenix(manifest, managed_dir)
+    }
 }

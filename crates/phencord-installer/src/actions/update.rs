@@ -10,8 +10,8 @@ use anyhow::{bail, Context, Result};
 use phencord_common::{PhencordConfig, PhencordPaths};
 use phencord_updater::{
     check_release, download_verified_release_asset, ensure_update_target,
-    is_standalone_installer_asset, is_update_available, validate_release_asset_name, ReleaseInfo,
-    UpdateChannel, BUILD_CHANNEL, BUILD_COMMIT, CURRENT_VERSION,
+    is_standalone_installer_asset, is_update_available, ReleaseInfo, UpdateChannel, BUILD_CHANNEL,
+    BUILD_COMMIT, CURRENT_VERSION,
 };
 
 static UPDATE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -29,11 +29,12 @@ pub(super) fn can_self_update_release(rel: &ReleaseInfo) -> bool {
 
 /// Resolves `asset_name` strictly inside `paths.cache_dir` via `PhencordPaths::resolve_contained`,
 /// rejecting traversal, non-plain filenames, and symlinks (both intra-root and escaping).
+#[cfg(any(not(target_os = "macos"), test))]
 pub(super) fn resolve_contained_cache_asset(
     paths: &PhencordPaths,
     asset_name: &str,
 ) -> Result<PathBuf> {
-    validate_release_asset_name(asset_name)?;
+    phencord_updater::validate_release_asset_name(asset_name)?;
     let canon_cache = paths
         .resolve_contained("cache")
         .context("Refusing to use cache directory outside Phencord home")?;
@@ -230,9 +231,9 @@ pub struct SelfUpdateOutcome {
     pub detail: String,
 }
 
-/// Downloads and SHA-256-verifies the latest Phencord Installer for this platform.
-/// On Windows and Linux, atomically swaps and launches the updated installer binary;
-/// on macOS, saves and opens the verified `.dmg`.
+/// Downloads and SHA-256-verifies the latest Phencord Installer for this platform,
+/// then atomically replaces and relaunches the installer automatically (including mounting,
+/// swapping, unmounting, and relaunching from `.dmg` on macOS).
 pub fn self_update_installer() -> Result<SelfUpdateOutcome> {
     let paths = PhencordPaths::resolve()?;
     paths.ensure_dirs()?;
@@ -250,22 +251,7 @@ pub fn self_update_installer() -> Result<SelfUpdateOutcome> {
 
     #[cfg(target_os = "macos")]
     {
-        let dest = resolve_contained_cache_asset(&paths, &asset_name)?;
-        let tmp_dmg =
-            write_exclusive_temp(&paths.cache_dir, "phencord-dmg", ".tmp", &bytes, false)?;
-        if let Err(err) = fs::rename(&tmp_dmg, &dest) {
-            let _ = fs::remove_file(&tmp_dmg);
-            return Err(err).with_context(|| format!("Failed to save {}", dest.display()));
-        }
-        let _ = Command::new("/usr/bin/open").arg("--").arg(&dest).spawn();
-        Ok(SelfUpdateOutcome {
-            relaunched: false,
-            message: format!(
-                "Downloaded and verified Phencord v{}. Drag the new Phencord Installer to Applications.",
-                rel.version
-            ),
-            detail: dest.display().to_string(),
-        })
+        super::macos_self_update::install_and_relaunch_from_dmg(&paths, &bytes, &rel.version)
     }
 
     #[cfg(target_os = "windows")]
