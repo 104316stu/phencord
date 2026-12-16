@@ -13,6 +13,7 @@ mod client_actions;
 mod client_actions_tests;
 mod composer_decode;
 mod composer_hooks;
+mod composer_offsets;
 mod message_gates;
 #[cfg(test)]
 mod tests_message_gates;

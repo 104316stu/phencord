@@ -99,7 +99,7 @@ pub(crate) fn format_message_gates_report(mg: &MessageGateSigs) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "       msg_gates    -> jump_alert={:?}, jump_gate={:?}, jump_defer={:?}, forum_post={:?}, upload_slot=({:?}, alt={:?}, fn_off={:?}, str={:?}, val={:?}, ins={:?}, drop={:?})",
+        "       msg_gates    -> jump_alert={:?}, jump_gate={:?}, jump_defer={:?}, forum_post={:?}, upload_slot=({:?}, alt={:?}, fn_off={:?}, str={:?}, val={:?}, ins={:?}, drop={:?}, full={}, bare_drop={})",
         mg.jump_alert_rva.map(|r| format!("{r:#x}")),
         mg.jump_gate_rva.map(|r| format!("{r:#x}")),
         mg.jump_confirm_defer_rva.map(|r| format!("{r:#x}")),
@@ -111,6 +111,8 @@ pub(crate) fn format_message_gates_report(mg: &MessageGateSigs) -> String {
         mg.upload_value_from_str_rva.map(|r| format!("{r:#x}")),
         mg.upload_map_insert_rva.map(|r| format!("{r:#x}")),
         mg.upload_drop_opt_val_rva.map(|r| format!("{r:#x}")),
+        mg.upload_insert_returns_full,
+        mg.upload_drop_is_bare_value,
     );
     out
 }
@@ -121,15 +123,20 @@ pub(crate) fn format_composer_hooks_report(c: &ComposerHookSigs) -> String {
         p.map(|s| format!("{:#x}@{:#x}", s.rva, s.state_offset))
     };
     format!(
-        "       composer     -> ({}/{}) gif_send={:?}, sticker_send={:?}, masked_paste={:?}, burst_count={:?}, emoji_picker={:?}, toggle_burst={:?}, quick_react={:?}, hover_shift={:?}\n",
+        "       composer     -> ({}/{}) gif_send={:?} (url_off={:?}), sticker_send={:?}, masked_paste={:?}, burst_count={:?}, emoji_picker={:?}, toggle_burst={:?} (picker={:?}, intent={:?}, burst={:?}, takes_picker={}), quick_react={:?}, hover_shift={:?}\n",
         c.resolved_count(),
         ComposerHookSigs::TOTAL_HOOKS,
         fmt_poll(c.gif_picker_send),
+        c.gif_url_off.map(|o| format!("{o:#x}")),
         fmt_poll(c.sticker_picker_send),
         fmt_rva(c.masked_url_paste_rva),
         fmt_rva(c.burst_playing_count_rva),
         fmt_rva(c.open_emoji_picker_rva),
         fmt_rva(c.toggle_burst_rva),
+        c.chat_pane_picker_off.map(|o| format!("{o:#x}")),
+        c.chat_pane_intention_off.map(|o| format!("{o:#x}")),
+        c.chat_pane_burst_off.map(|o| format!("{o:#x}")),
+        c.toggle_burst_takes_picker,
         fmt_rva(c.quick_reactions_take_rva),
         fmt_rva(c.hover_bar_shift_rva),
     )

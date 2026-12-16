@@ -246,10 +246,12 @@ pub(super) unsafe extern "C" fn detour_json_str_to_value(
     // SAFETY: `ORIG_JSON_STR_TO_VALUE` was published by `attach_sret_into` for `json_str_to_value`.
     let orig: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> *mut c_void =
         unsafe { std::mem::transmute(tramp) };
-    // SAFETY: `ptr`/`len` is borrowed from Discord; `buf` (if any) stays alive across `orig`.
+    // SAFETY: `ptr`/`len` is borrowed from Discord for the duration of `rewrite_edit_slice`.
     if let Some(ref buf) = unsafe { rewrite_edit_slice(ptr, len) } {
+        // SAFETY: `buf` stays alive across `orig`; Discord copies into its own allocator.
         unsafe { orig(sret, buf.as_ptr(), buf.len()) };
     } else {
+        // SAFETY: Forwarding original host arguments to the trampoline unchanged.
         unsafe { orig(sret, ptr, len) };
     }
     sret
@@ -265,11 +267,12 @@ pub(super) unsafe extern "C" fn detour_json_str_to_value_indirect(
     // SAFETY: `ORIG_JSON_STR_TO_VALUE` was published by `attach_sret_into` for indirect `json_str_to_value`.
     let orig: unsafe extern "C" fn(*mut c_void, *const (*const u8, usize)) -> *mut c_void =
         unsafe { std::mem::transmute(tramp) };
-    let rewritten = if str_ref.is_null() {
+    let rewritten = if !IN_EDIT_POLL.with(Cell::get) || str_ref.is_null() {
         None
     } else {
-        // SAFETY: `str_ref` is a non-null `&&str` fat pointer borrowed from Discord.
+        // SAFETY: Inside active edit poll, `str_ref` is a non-null `&&str` fat pointer borrowed from Discord.
         let (ptr, len) = unsafe { str_ref.read_unaligned() };
+        // SAFETY: `(ptr, len)` was just read from Discord's live `&&str` argument.
         unsafe { rewrite_edit_slice(ptr, len) }
     };
     if let Some(ref buf) = rewritten {

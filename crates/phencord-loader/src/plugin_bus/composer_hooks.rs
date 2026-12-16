@@ -5,7 +5,7 @@
 //! exclusively from lock-free atomics (zero disk I/O or mutex locks on hot paths).
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use phencord_sigscan::ComposerHookSigs;
 
@@ -23,25 +23,26 @@ use super::retry::SyncOutcome;
 /// `Poll::Ready(Ok(()))` discriminant written into `sret` for `chat_send_gif_link` (`u32`) and
 /// `chat_send_sticker_now` (`u64` zero-extended `0x0000_0000_FFFF_FFFF`).
 const POLL_READY_OK: u64 = u32::MAX as u64;
-const GIF_URL_STRING_OFF: usize = 0x38;
 const MAX_GIF_URL_LEN: usize = 4096;
 const STICKER_ID_OFF: usize = 0x28;
-const CHAT_PANE_PICKER_TAG_OFF: usize = 0x878;
 const CHAT_PANE_PICKER_CLOSED: u32 = 2;
-const CHAT_PANE_INTENTION_OFF: usize = 0x8f0;
 const CHAT_PANE_INTENTION_REACTION: u64 = 1;
-const CHAT_PANE_BURST_OFF: usize = 0xe40;
 const TAKE_ITER_COUNT_OFF: usize = 0x20;
 const HOVER_BAR_SHOW_QUICK_REACTIONS_OFF: usize = 0x19;
 
 static ORIG_GIF_PICKER_SEND: AtomicUsize = AtomicUsize::new(0);
 static GIF_PICKER_STATE_OFF: AtomicUsize = AtomicUsize::new(0);
+static GIF_URL_OFF: AtomicUsize = AtomicUsize::new(0);
 static ORIG_STICKER_PICKER_SEND: AtomicUsize = AtomicUsize::new(0);
 static STICKER_PICKER_STATE_OFF: AtomicUsize = AtomicUsize::new(0);
 static ORIG_MASKED_URL_PASTE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_BURST_PLAYING_COUNT: AtomicUsize = AtomicUsize::new(0);
 static ORIG_OPEN_EMOJI_PICKER: AtomicUsize = AtomicUsize::new(0);
 static TOGGLE_BURST_FN: AtomicUsize = AtomicUsize::new(0);
+static CHAT_PANE_PICKER_OFF: AtomicUsize = AtomicUsize::new(0);
+static CHAT_PANE_INTENTION_OFF: AtomicUsize = AtomicUsize::new(0);
+static CHAT_PANE_BURST_OFF: AtomicUsize = AtomicUsize::new(0);
+static TOGGLE_BURST_TAKES_PICKER: AtomicBool = AtomicBool::new(false);
 static ORIG_QUICK_REACTIONS_TAKE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_HOVER_BAR_SHIFT: AtomicUsize = AtomicUsize::new(0);
 
@@ -70,8 +71,9 @@ pub(super) unsafe fn sync_composer_hooks(
 
     if effective_needed.contains(HookCaps::PICKER_SEND) {
         if is_gif_paste_active() {
-            if let Some(site) = sigs.gif_picker_send {
+            if let (Some(site), Some(gif_url_off)) = (sigs.gif_picker_send, sigs.gif_url_off) {
                 GIF_PICKER_STATE_OFF.store(site.state_offset as usize, Ordering::Release);
+                GIF_URL_OFF.store(gif_url_off, Ordering::Release);
                 // SAFETY: `site.rva` is the verified `chat_send_gif_link` `sret` `Future::poll`.
                 if unsafe {
                     attach_once(
@@ -137,9 +139,23 @@ pub(super) unsafe fn sync_composer_hooks(
             } {
                 attached = attached.union(HookCaps::CLIENT_GATES);
             }
-            if let (Some(open_rva), Some(toggle_rva)) =
-                (sigs.open_emoji_picker_rva, sigs.toggle_burst_rva)
-            {
+            if let (
+                Some(open_rva),
+                Some(toggle_rva),
+                Some(picker_off),
+                Some(intention_off),
+                Some(burst_off),
+            ) = (
+                sigs.open_emoji_picker_rva,
+                sigs.toggle_burst_rva,
+                sigs.chat_pane_picker_off,
+                sigs.chat_pane_intention_off,
+                sigs.chat_pane_burst_off,
+            ) {
+                CHAT_PANE_PICKER_OFF.store(picker_off, Ordering::Release);
+                CHAT_PANE_INTENTION_OFF.store(intention_off, Ordering::Release);
+                CHAT_PANE_BURST_OFF.store(burst_off, Ordering::Release);
+                TOGGLE_BURST_TAKES_PICKER.store(sigs.toggle_burst_takes_picker, Ordering::Release);
                 TOGGLE_BURST_FN
                     .store(base_live.wrapping_add(toggle_rva as usize), Ordering::Release);
                 // SAFETY: `open_rva` is the verified `ChatPaneView::open_emoji_picker` entry.
@@ -207,12 +223,15 @@ pub(crate) fn should_toggle_super_reaction_default(
 /// Reads a Rust `String` (`{ cap, ptr, len }`) embedded in a live future buffer.
 ///
 /// # Safety
-/// `fut` must point to a live `chat_send_gif_link` future at state `0`, where `fut + 0x38` holds
-/// an initialized `String`.
-unsafe fn read_future_gif_url(fut: *const u8) -> Option<String> {
-    // SAFETY: Caller guarantees `fut + 0x38..+0x50` is a live `String` (`cap`, `ptr`, `len`).
+/// `fut` must point to a live `chat_send_gif_link` future at state `0`, where `fut + url_off`
+/// holds an initialized `String`.
+unsafe fn read_future_gif_url(fut: *const u8, url_off: usize) -> Option<String> {
+    if url_off == 0 {
+        return None;
+    }
+    // SAFETY: Caller guarantees `fut + url_off..+url_off+24` is a live `String` (`cap`, `ptr`, `len`).
     let (cap, ptr, len) = unsafe {
-        let base = fut.add(GIF_URL_STRING_OFF);
+        let base = fut.add(url_off);
         let cap = base.cast::<usize>().read_unaligned();
         let ptr = base.add(8).cast::<*const u8>().read_unaligned();
         let len = base.add(16).cast::<usize>().read_unaligned();
@@ -234,11 +253,12 @@ unsafe extern "C" fn detour_gif_picker_send(
     let tramp = ORIG_GIF_PICKER_SEND.load(Ordering::Acquire);
     if is_gif_paste_active() && !fut.is_null() && !out.is_null() {
         let state_off = GIF_PICKER_STATE_OFF.load(Ordering::Acquire);
+        let url_off = GIF_URL_OFF.load(Ordering::Acquire);
         // SAFETY: `state_off` was decoded from this `Future::poll`'s own state-byte load.
         let state = unsafe { fut.add(state_off).read() };
-        if state == 0 {
-            // SAFETY: State `0` guarantees the captured GIF URL `String` at `+0x38` is intact.
-            if let Some(url) = unsafe { read_future_gif_url(fut) } {
+        if state == 0 && url_off != 0 {
+            // SAFETY: State `0` guarantees the captured GIF URL `String` at `+url_off` is intact.
+            if let Some(url) = unsafe { read_future_gif_url(fut, url_off) } {
                 let queued = crate::actions::with_plugin_scope("gifPaste", || {
                     handle_gif_picker_url(&url)
                 });
@@ -357,23 +377,39 @@ unsafe extern "C" fn detour_open_emoji_picker(
         return;
     }
     let toggle_addr = TOGGLE_BURST_FN.load(Ordering::Acquire);
-    if toggle_addr == 0 {
+    let picker_off = CHAT_PANE_PICKER_OFF.load(Ordering::Acquire);
+    let intention_off = CHAT_PANE_INTENTION_OFF.load(Ordering::Acquire);
+    let burst_off = CHAT_PANE_BURST_OFF.load(Ordering::Acquire);
+    if toggle_addr == 0 || picker_off == 0 || intention_off == 0 || burst_off == 0 {
         return;
     }
-    // SAFETY: `chat_pane` is a live `&mut ChatPaneView` whose picker tag (`+0x878`), intention
-    // (`+0x8f0`), and burst bool (`+0xe40`) were just initialized by `orig`.
+    // SAFETY: `chat_pane` is a live `&mut ChatPaneView` whose scanned picker tag (`+picker_off`),
+    // intention (`+intention_off`), and burst bool (`+burst_off`) were just initialized by `orig`.
     let (tag, intention, burst) = unsafe {
         (
-            chat_pane.add(CHAT_PANE_PICKER_TAG_OFF).cast::<u32>().read_unaligned(),
-            chat_pane.add(CHAT_PANE_INTENTION_OFF).cast::<u64>().read_unaligned(),
-            chat_pane.add(CHAT_PANE_BURST_OFF).read(),
+            chat_pane.add(picker_off).cast::<u32>().read_unaligned(),
+            chat_pane.add(intention_off).cast::<u64>().read_unaligned(),
+            chat_pane.add(burst_off).read(),
         )
     };
     if should_toggle_super_reaction_default(tag, intention, burst) {
-        // SAFETY: `toggle_addr` is Discord's verified `toggle_burst(chat_pane, window, cx)`.
+        // SAFETY: `toggle_addr` is Discord's verified `toggle_burst` or `EmojiPicker` sync helper.
         let toggle: ToggleBurstFn = unsafe { std::mem::transmute(toggle_addr) };
-        // SAFETY: Called on the UI thread with the exact live `(chat_pane, window, cx)`.
-        unsafe { toggle(chat_pane, window, cx) };
+        if TOGGLE_BURST_TAKES_PICKER.load(Ordering::Acquire) {
+            // SAFETY: `cx` is a live `&mut Context<ChatPaneView>` whose first word is `&mut App`.
+            let app = unsafe { cx.cast::<*mut c_void>().read_unaligned() };
+            if !app.is_null() {
+                // SAFETY: Exclusive UI-thread access to `chat_pane`; sets `EmojiPicker.burst = true`
+                // and syncs picker state via `toggle(&mut chat_pane.picker, window, app)`.
+                unsafe {
+                    chat_pane.add(burst_off).write(1);
+                    toggle(chat_pane.add(picker_off), window, app);
+                }
+            }
+        } else {
+            // SAFETY: Called on the UI thread with the exact live `(chat_pane, window, cx)`.
+            unsafe { toggle(chat_pane, window, cx) };
+        }
     }
 }
 
@@ -422,12 +458,17 @@ unsafe extern "C" fn detour_hover_bar_shift(
 pub(super) fn reset_for_tests() {
     ORIG_GIF_PICKER_SEND.store(0, Ordering::Release);
     GIF_PICKER_STATE_OFF.store(0, Ordering::Release);
+    GIF_URL_OFF.store(0, Ordering::Release);
     ORIG_STICKER_PICKER_SEND.store(0, Ordering::Release);
     STICKER_PICKER_STATE_OFF.store(0, Ordering::Release);
     ORIG_MASKED_URL_PASTE.store(0, Ordering::Release);
     ORIG_BURST_PLAYING_COUNT.store(0, Ordering::Release);
     ORIG_OPEN_EMOJI_PICKER.store(0, Ordering::Release);
     TOGGLE_BURST_FN.store(0, Ordering::Release);
+    CHAT_PANE_PICKER_OFF.store(0, Ordering::Release);
+    CHAT_PANE_INTENTION_OFF.store(0, Ordering::Release);
+    CHAT_PANE_BURST_OFF.store(0, Ordering::Release);
+    TOGGLE_BURST_TAKES_PICKER.store(false, Ordering::Release);
     ORIG_QUICK_REACTIONS_TAKE.store(0, Ordering::Release);
     ORIG_HOVER_BAR_SHIFT.store(0, Ordering::Release);
 }

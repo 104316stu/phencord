@@ -86,6 +86,7 @@ unsafe fn find_splice_index(
             // its localized label is a `SharedString` at `+8`.
             let disc = unsafe { e.cast::<u32>().read_unaligned() };
             if disc == 3 {
+                // SAFETY: Variant `3` stores a live `SharedString` at `e + 8` within the `stride`-byte entry.
                 let lbl = unsafe { gpui::shared_string_to_str(e.add(8).cast()) };
                 if lbl == Some(wanted) {
                     return Some(i);

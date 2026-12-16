@@ -155,6 +155,8 @@ impl Drop for MessageGatesResetGuard {
         UPLOAD_VALUE_FROM_STR_FN.store(0, Ordering::Release);
         UPLOAD_MAP_INSERT_FN.store(0, Ordering::Release);
         UPLOAD_DROP_OPT_VAL_FN.store(0, Ordering::Release);
+        UPLOAD_INSERT_RETURNS_FULL.store(false, Ordering::Release);
+        UPLOAD_DROP_IS_BARE_VALUE.store(false, Ordering::Release);
     }
 }
 
@@ -419,4 +421,48 @@ fn sibling_client_gates_plugin_neither_eagerly_attaches_nor_blocks_jump_gate() {
         JUMP_CONFIRM_DEFER_FN.load(Ordering::Acquire),
         defer_page.as_ptr() as usize
     );
+}
+
+#[test]
+fn drop_displaced_insert_value_handles_insert_full_and_bare_value_drop() {
+    static SEEN_TAG: AtomicUsize = AtomicUsize::new(0);
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn record_drop(ptr: *mut u8) {
+        // SAFETY: Test passes a valid pointer into the local `old_buf` array.
+        let tag = unsafe { *(ptr as *const u64) };
+        SEEN_TAG.store(tag as usize, Ordering::SeqCst);
+        CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    // 1. `2.0.101686`: `insert_full -> (usize index = 1, Some(Value::String = 0x8000..0003))`
+    //    with bare `drop_in_place::<Value>` must pass `&old_buf[1]` (never the index at `[0]`).
+    let mut full_some = [0u64; 12];
+    full_some[0] = 1; // leading usize index (would be misclassified as Value::Object!)
+    full_some[1] = 0x8000_0000_0000_0003;
+    SEEN_TAG.store(0, Ordering::SeqCst);
+    CALLS.store(0, Ordering::SeqCst);
+    // SAFETY: `full_some` is initialized for `(usize, Option<Value>)` and `record_drop` only reads word 0.
+    unsafe { drop_displaced_insert_value(&mut full_some, true, true, record_drop) };
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(SEEN_TAG.load(Ordering::SeqCst), 0x8000_0000_0000_0003);
+
+    // 2. `2.0.101686`: `insert_full -> (usize index = 2, None = u64::MAX)` with bare
+    //    `drop_in_place::<Value>` must skip dropping entirely.
+    let mut full_none = [0u64; 12];
+    full_none[0] = 2;
+    full_none[1] = u64::MAX;
+    CALLS.store(0, Ordering::SeqCst);
+    // SAFETY: `full_none` is initialized for `(usize, Option<Value>)`.
+    unsafe { drop_displaced_insert_value(&mut full_none, true, true, record_drop) };
+    assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+
+    // 3. `2.0.101081`: `Map::insert -> Option<Value>` at `+0` with `drop_in_place::<Option<Value>>`
+    //    passes `&old_buf[0]` directly (even for `None`).
+    let mut opt_buf = [0u64; 12];
+    opt_buf[0] = u64::MAX;
+    CALLS.store(0, Ordering::SeqCst);
+    // SAFETY: `opt_buf` holds `Option<Value>` at `+0`.
+    unsafe { drop_displaced_insert_value(&mut opt_buf, false, false, record_drop) };
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(SEEN_TAG.load(Ordering::SeqCst), u64::MAX as usize);
 }

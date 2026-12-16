@@ -221,8 +221,12 @@ pub unsafe fn init(base_live: usize, sigs: &GpuiSigs, icons: Option<&SettingsIco
     let hitbox_is_hovered = sigs.hitbox_is_hovered_rva.map(|rva| unsafe {
         std::mem::transmute::<usize, HitboxIsHoveredFn>(base_live.wrapping_add(rva as usize))
     });
-    let discord_alloc = sigs.ui_tap.map(|t| unsafe {
-        std::mem::transmute::<usize, DiscordAllocFn>(base_live.wrapping_add(t.alloc_rva as usize))
+    let discord_alloc = sigs.ui_tap.map(|t| {
+        // SAFETY: `t.alloc_rva` is the scanner-verified `__rust_alloc(size, align) -> *mut u8` entry
+        // inside the live Discord image mapped at `base_live`.
+        unsafe {
+            std::mem::transmute::<usize, DiscordAllocFn>(base_live.wrapping_add(t.alloc_rva as usize))
+        }
     });
 
     let syms = unsafe {

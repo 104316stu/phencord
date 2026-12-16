@@ -21,6 +21,8 @@ pub(super) struct UploadSlotResolved {
     pub(super) value_from_str_rva: Option<u64>,
     pub(super) map_insert_rva: Option<u64>,
     pub(super) drop_opt_val_rva: Option<u64>,
+    pub(super) insert_returns_full: bool,
+    pub(super) drop_is_bare_value: bool,
 }
 
 pub(super) fn locate_upload_slot_builders(
@@ -107,12 +109,13 @@ fn decode_upload_builder_inline(img: &BinaryImage<'_>, fn_va: u64) -> Option<Upl
         })
         .map(|rel| id_i + 1 + rel)?;
 
-    let id_calls: Vec<u64> = steps[id_i + 1..fn_i]
+    let id_calls: Vec<(usize, u64)> = steps[id_i + 1..fn_i]
         .iter()
-        .filter_map(|s| match s.op {
+        .enumerate()
+        .filter_map(|(rel, s)| match s.op {
             StepOp::Call { target } => {
                 let resolved = through_outlined(img, target);
-                (!is_outlined_leaf_ret(img, resolved)).then_some(resolved)
+                (!is_outlined_leaf_ret(img, resolved)).then_some((id_i + 1 + rel, resolved))
             }
             _ => None,
         })
@@ -120,8 +123,10 @@ fn decode_upload_builder_inline(img: &BinaryImage<'_>, fn_va: u64) -> Option<Upl
     if id_calls.len() < 3 {
         return None;
     }
-    // After `"id"` immediate store: `[0]=Value::from_str`, `[1]=Map::insert`, `[2]=drop_opt_val`.
-    let (val_from_str, map_insert, drop_opt_val) = (id_calls[0], id_calls[1], id_calls[2]);
+    // After `"id"` immediate store: `[0]=Value::from_str`, `[1]=Map::insert[_full]`, `[2]=drop`.
+    let val_from_str = id_calls[0].1;
+    let (ins_idx, map_insert) = id_calls[1];
+    let (drop_idx, drop_opt_val) = id_calls[2];
 
     let mut fn_calls_after = Vec::new();
     let mut filename_off = None;
@@ -152,6 +157,8 @@ fn decode_upload_builder_inline(img: &BinaryImage<'_>, fn_va: u64) -> Option<Upl
     {
         return None;
     }
+    let (insert_returns_full, drop_is_bare_value) =
+        detect_upload_return_layout(img, &steps, ins_idx, drop_idx, map_insert);
 
     Some(UploadSlotResolved {
         primary_rva: Some(img.va_to_rva(fn_va)),
@@ -161,7 +168,51 @@ fn decode_upload_builder_inline(img: &BinaryImage<'_>, fn_va: u64) -> Option<Upl
         value_from_str_rva: Some(img.va_to_rva(val_from_str)),
         map_insert_rva: Some(img.va_to_rva(map_insert)),
         drop_opt_val_rva: Some(img.va_to_rva(drop_opt_val)),
+        insert_returns_full,
+        drop_is_bare_value,
     })
+}
+
+/// Detects whether `map_insert` returns `IndexMap::insert_full`'s `(usize, Option<Value>)` tuple
+/// (with `Option<Value>` at byte offset `+8`) and whether `drop_fn` is bare
+/// `drop_in_place::<Value>` (gated by an inline `Option::None` check in the caller).
+fn detect_upload_return_layout(
+    img: &BinaryImage<'_>,
+    caller_steps: &[Step],
+    ins_idx: usize,
+    drop_idx: usize,
+    map_insert_va: u64,
+) -> (bool, bool) {
+    let drop_is_bare_value = ins_idx < drop_idx
+        && caller_steps[ins_idx + 1..drop_idx]
+            .iter()
+            .any(|s| matches!(s.op, StepOp::CondBranch));
+    let insert_steps = decode_func_at(img, map_insert_va);
+    // `IndexMap::insert_full` hashes with `self.hash_builder` at `map + 0x38` and forwards `sret`
+    // directly (`(usize, Option<Value>)`), whereas `Map::insert` wraps `insert_full` without `+0x38`.
+    let insert_hashes_builder = insert_steps.iter().take(16).any(|s| {
+        matches!(
+            s.op,
+            StepOp::AddImm { rn, imm: 0x38, .. } if !is_stack_reg(img.arch, rn)
+        )
+    });
+    let sret_reg = crate::func_decode::sret_reg(img);
+    let sret = caller_steps[ins_idx.saturating_sub(10)..ins_idx]
+        .iter()
+        .rev()
+        .find_map(|s| match s.op {
+            StepOp::AddImm { rd, rn, imm } if rd == sret_reg => Some((rn, imm)),
+            _ => None,
+        });
+    let caller_skips_index = sret.is_some_and(|(sb, so)| {
+        ins_idx < drop_idx
+            && caller_steps[ins_idx + 1..drop_idx].iter().any(|s| match s.op {
+                StepOp::AddImm { rn, imm, .. } => rn == sb && imm == so + 8,
+                StepOp::Load { base, offset, .. } => base == sb && (offset == so + 8 || offset == so + 0x48),
+                _ => false,
+            })
+    });
+    (insert_hashes_builder || caller_skips_index, drop_is_bare_value)
 }
 
 fn decode_upload_builder(img: &BinaryImage<'_>, fn_va: u64) -> Option<UploadSlotResolved> {
@@ -187,12 +238,13 @@ fn decode_upload_builder(img: &BinaryImage<'_>, fn_va: u64) -> Option<UploadSlot
     }
     let (id_i, fn_i) = (id_idx?, filename_idx?);
 
-    let id_calls: Vec<u64> = steps[id_i..fn_i]
+    let id_calls: Vec<(usize, u64)> = steps[id_i..fn_i]
         .iter()
-        .filter_map(|s| match s.op {
+        .enumerate()
+        .filter_map(|(rel, s)| match s.op {
             StepOp::Call { target } => {
                 let resolved = through_outlined(img, target);
-                (!is_outlined_leaf_ret(img, resolved)).then_some(resolved)
+                (!is_outlined_leaf_ret(img, resolved)).then_some((id_i + rel, resolved))
             }
             _ => None,
         })
@@ -200,8 +252,9 @@ fn decode_upload_builder(img: &BinaryImage<'_>, fn_va: u64) -> Option<UploadSlot
     if id_calls.len() < 4 {
         return None;
     }
-    let (str_from, val_from_str, map_insert, drop_opt_val) =
-        (id_calls[0], id_calls[1], id_calls[2], id_calls[3]);
+    let (str_from, val_from_str) = (id_calls[0].1, id_calls[1].1);
+    let (ins_idx, map_insert) = id_calls[2];
+    let (drop_idx, drop_opt_val) = id_calls[3];
 
     // Cross-check the `"filename"` insertion uses the exact same `String::from_str`, `Map::insert`,
     // and `drop_in_place::<Option<Value>>`, and decode the non-stack `filename: String` field offset.
@@ -238,6 +291,9 @@ fn decode_upload_builder(img: &BinaryImage<'_>, fn_va: u64) -> Option<UploadSlot
         return None;
     }
 
+    let (insert_returns_full, drop_is_bare_value) =
+        detect_upload_return_layout(img, &steps, ins_idx, drop_idx, map_insert);
+
     Some(UploadSlotResolved {
         primary_rva: Some(img.va_to_rva(fn_va)),
         alt_rva: None,
@@ -246,6 +302,8 @@ fn decode_upload_builder(img: &BinaryImage<'_>, fn_va: u64) -> Option<UploadSlot
         value_from_str_rva: Some(img.va_to_rva(val_from_str)),
         map_insert_rva: Some(img.va_to_rva(map_insert)),
         drop_opt_val_rva: Some(img.va_to_rva(drop_opt_val)),
+        insert_returns_full,
+        drop_is_bare_value,
     })
 }
 

@@ -25,6 +25,8 @@ pub(super) enum Op {
     FieldAddr(u16),
     /// Computes `&sp + off` (must be ignored by field-offset decoding).
     StackAddr(u16),
+    /// Conditional branch skipping over a bare `drop_in_place::<Value>` when `Option` is `None`.
+    CondBranch,
     Pad(usize),
 }
 
@@ -74,6 +76,7 @@ fn encode(arch: Arch, op: Op, pc: u64, target: u64) -> Vec<u8> {
             // add x1, sp, #off
             words(&[0x9100_03e1 | (((off as u32) & 0xfff) << 10)])
         }
+        (Arch::Arm64, Op::CondBranch) => words(&[0x5400_0040]), // b.eq +8
         (Arch::Arm64, Op::Pad(n)) => words(&vec![0xd503_201f; n / 4]),
         (Arch::X64, Op::Call(_)) => [&[0xe8][..], &rel32(5)].concat(),
         (Arch::X64, Op::Jump(_)) => [&[0xe9][..], &rel32(5)].concat(),
@@ -89,6 +92,7 @@ fn encode(arch: Arch, op: Op, pc: u64, target: u64) -> Vec<u8> {
             // leaq disp32(%rbp), %rdx
             [&[0x48, 0x8d, 0x95][..], &(off as u32).to_le_bytes()].concat()
         }
+        (Arch::X64, Op::CondBranch) => vec![0x74, 0x05], // je +5
         (Arch::X64, Op::Pad(n)) => vec![0x90; n],
     }
 }
@@ -174,7 +178,11 @@ pub(super) fn scan_fixture(
                 Op::Text(s) => texts.iter().find(|(k, _)| *k == s.as_bytes()).unwrap().1,
                 Op::RawBytes(b) => texts.iter().find(|(k, _)| *k == b).unwrap().1,
                 Op::Vtable(n) => vt_vas.iter().find(|(k, _)| *k == n).unwrap().1,
-                Op::LenImm(_) | Op::FieldAddr(_) | Op::StackAddr(_) | Op::Pad(_) => pc,
+                Op::LenImm(_)
+                | Op::FieldAddr(_)
+                | Op::StackAddr(_)
+                | Op::CondBranch
+                | Op::Pad(_) => pc,
             };
             let bytes = encode(arch, *op, pc, target);
             pc += bytes.len() as u64;

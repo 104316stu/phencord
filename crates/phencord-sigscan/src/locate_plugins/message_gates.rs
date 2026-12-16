@@ -37,8 +37,16 @@ pub struct MessageGateSigs {
     pub upload_value_from_str_rva: Option<u64>,
     /// Discord `serde_json::Map::insert(out_opt, map, key, val)` decoded from `upload_slot_req_rva`.
     pub upload_map_insert_rva: Option<u64>,
-    /// Discord `drop_in_place::<Option<Value>>(&mut out_opt)` decoded from `upload_slot_req_rva`.
+    /// Discord `drop_in_place::<Option<Value>>` (or bare `drop_in_place::<Value>` when
+    /// `upload_drop_is_bare_value` is `true`) decoded from `upload_slot_req_rva`.
     pub upload_drop_opt_val_rva: Option<u64>,
+    /// `true` when `upload_map_insert_rva` is `IndexMap::insert_full` returning
+    /// `(usize, Option<Value>)` (`0x50` bytes, `Option<Value>` at `+8`), `false` for
+    /// `Map::insert` returning `Option<Value>` (`0x48` bytes at `+0`).
+    pub upload_insert_returns_full: bool,
+    /// `true` when `upload_drop_opt_val_rva` is bare `drop_in_place::<Value>` (caller must
+    /// skip dropping when the `Option<Value>` niche word equals `u64::MAX`).
+    pub upload_drop_is_bare_value: bool,
 }
 
 impl MessageGateSigs {
@@ -219,6 +227,8 @@ pub(crate) fn locate_message_gates(
         upload_value_from_str_rva: upload.value_from_str_rva,
         upload_map_insert_rva: upload.map_insert_rva,
         upload_drop_opt_val_rva: upload.drop_opt_val_rva,
+        upload_insert_returns_full: upload.insert_returns_full,
+        upload_drop_is_bare_value: upload.drop_is_bare_value,
     }
 }
 

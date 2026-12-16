@@ -202,6 +202,21 @@ pub(super) fn decode_weak_workspace(data: &[u8], tagged_option: bool) -> Option<
     }
 }
 
+/// Extracts `(id_lo, id_hi)` from `window_workspace`'s sret buffer, releasing the strong/weak ref
+/// strictly ONLY when the inner `Option<WeakEntity>` is `Some` (`id_lo != 0`).
+fn consume_weak_workspace(
+    data: &[u8],
+    takes_window_id: bool,
+    release: impl FnOnce(usize),
+) -> Option<(u32, u32)> {
+    let (id_lo, id_hi, weak_ptr) = decode_weak_workspace(data, takes_window_id)?;
+    if id_lo == 0 {
+        return None;
+    }
+    release(weak_ptr);
+    Some((id_lo, id_hi))
+}
+
 /// Resolves the active `Workspace` entity pointer and its owning `Window` pointer.
 ///
 /// # Safety
@@ -233,12 +248,11 @@ pub(super) unsafe fn resolve_workspace(
         if !weak_ws.check_canary("window_workspace") {
             return None;
         }
-        let (id_lo, id_hi, weak_ptr) =
-            decode_weak_workspace(&weak_ws.data, a.window_workspace_takes_window_id)?;
-        release_weak_entity_ref(weak_ptr);
-        if id_lo == 0 {
-            return None;
-        }
+        let (id_lo, id_hi) = consume_weak_workspace(
+            &weak_ws.data,
+            a.window_workspace_takes_window_id,
+            |weak_ptr| release_weak_entity_ref(weak_ptr),
+        )?;
         let (ws_ptr, ws_vt) = abi::call_ret2_3(
             entity_read_fn,
             app_ptr + entity_map_off,
@@ -346,5 +360,36 @@ pub(super) unsafe fn with_visible_pane<R>(
             "actions: no visible chat pane confirmed active window; failing closed",
         );
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consume_weak_workspace_skips_release_when_id_lo_is_zero() {
+        let sentinel = 0xDEAD_BEEF_CAFE_0008usize;
+
+        // `2.0.101686`: outer `Some` (`data[0]=1`), inner `None` (`id_lo=0`), stale non-null `weak_ptr`.
+        let mut buf16 = [0u8; 0x20];
+        buf16[0] = 1;
+        buf16[16..24].copy_from_slice(&sentinel.to_le_bytes());
+        let mut released = None;
+        assert_eq!(consume_weak_workspace(&buf16, true, |p| released = Some(p)), None);
+        assert_eq!(released, None, "must not release stale weak_ptr when id_lo == 0");
+
+        // `2.0.101686` valid inner `Some`: releases `weak_ptr` and returns `(id_lo, id_hi)`.
+        buf16[8..12].copy_from_slice(&42u32.to_le_bytes());
+        buf16[12..16].copy_from_slice(&7u32.to_le_bytes());
+        assert_eq!(consume_weak_workspace(&buf16, true, |p| released = Some(p)), Some((42, 7)));
+        assert_eq!(released, Some(sentinel));
+
+        // `2.0.101081`: `id_lo == 0` with non-null `weak_ptr` must also skip release.
+        let mut buf10 = [0u8; 0x10];
+        buf10[8..16].copy_from_slice(&sentinel.to_le_bytes());
+        released = None;
+        assert_eq!(consume_weak_workspace(&buf10, false, |p| released = Some(p)), None);
+        assert_eq!(released, None);
     }
 }

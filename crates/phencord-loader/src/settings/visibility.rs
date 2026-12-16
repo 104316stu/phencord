@@ -3,12 +3,14 @@
 //! (`Experiments` staff-page unlock) with zero double-hooking.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use phencord_hook::{HookError, InlineHook};
 use phencord_sigscan::SettingsSigs;
 
 static PHOENIX_PAGE_VAL: AtomicU8 = AtomicU8::new(24);
 static ORIG_IS_PAGE_VISIBLE: AtomicUsize = AtomicUsize::new(0);
+static IS_PAGE_VISIBLE_HOOK_LOCK: Mutex<()> = Mutex::new(());
 static SETTINGS_OWNS_PAGE_VIS: AtomicBool = AtomicBool::new(false);
 
 /// Active `SettingsPage::Phoenix` discriminant (`24` in `2.0.101081`, `25` in `2.0.101686`).
@@ -119,6 +121,12 @@ pub(crate) unsafe fn ensure_is_page_visible_hook(
     let Some(rva) = rva else {
         return Ok(false);
     };
+    let _guard = IS_PAGE_VISIBLE_HOOK_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if ORIG_IS_PAGE_VISIBLE.load(Ordering::Acquire) != 0 {
+        return Ok(true);
+    }
     let addr = base_live.wrapping_add(rva as usize);
     // SAFETY: `addr` is a verified `is_page_visible` entry; trampoline published before patching.
     let hook = unsafe {

@@ -11,6 +11,7 @@ use super::composer_decode::{
     compares_return_reg_to_4, func_refs_target, func_refs_target_or_outlined,
     future_poll_from_vtable, picker_state_byte_offset, size, Func,
 };
+use super::composer_offsets::{decode_gif_url_off, resolve_toggle_burst, ToggleBurstInfo};
 use super::find_location_slots_by_suffix;
 use super::telemetry::PollSite;
 use crate::func_decode::{self, is_stack_reg, StepOp};
@@ -32,6 +33,8 @@ const FIELD_STATE_TYPE: &[u8] = b"mana_gpui::field_state::FieldState";
 pub struct ComposerHookSigs {
     /// `chat_send_gif_link` async `Future::poll(sret, fut, cx)` (`GifPaste`).
     pub gif_picker_send: Option<PollSite>,
+    /// Byte offset of `gif_url: String` (`{ cap, ptr, len }`) inside `chat_send_gif_link` future.
+    pub gif_url_off: Option<usize>,
     /// `chat_send_sticker_now` async `Future::poll(sret, fut, cx)` (`StickerPaste`).
     pub sticker_picker_send: Option<PollSite>,
     /// Masked URL paste formatter `(sret, sel_ptr, sel_len, paste_ptr, paste_len)` (`NoMaskedUrlPaste`).
@@ -40,8 +43,18 @@ pub struct ComposerHookSigs {
     pub burst_playing_count_rva: Option<u64>,
     /// `ChatPaneView::open_emoji_picker` (`SuperReactionTweaks` default super reaction).
     pub open_emoji_picker_rva: Option<u64>,
-    /// `ChatPaneView::toggle_burst(pane, window, cx)` (`SuperReactionTweaks` default super reaction).
+    /// `ChatPaneView::toggle_burst(pane, window, cx)` (`2.0.101081`) or
+    /// `EmojiPicker` search-sync helper `(picker, window, app)` (`2.0.101686`).
     pub toggle_burst_rva: Option<u64>,
+    /// Byte offset of `ChatPaneView.picker` (`ActivePicker` tag / `EmojiPicker` start).
+    pub chat_pane_picker_off: Option<usize>,
+    /// Byte offset of `EmojiPicker.intention` relative to `ChatPaneView`.
+    pub chat_pane_intention_off: Option<usize>,
+    /// Byte offset of `EmojiPicker.burst` (`bool`) relative to `ChatPaneView`.
+    pub chat_pane_burst_off: Option<usize>,
+    /// When `true` (`2.0.101686+`), `toggle_burst_rva` takes `(&mut EmojiPicker, window, &mut App)`
+    /// rather than `(&mut ChatPaneView, window, &mut Context)`.
+    pub toggle_burst_takes_picker: bool,
     /// `Take::collect(sret, take_iter)` for quick reactions (`MoreQuickReactions`).
     pub quick_reactions_take_rva: Option<u64>,
     /// Hover-bar Shift visibility resolver `(sret, caps, shift_held, dev_mode, flag)` (`ShowAllMessageButtons`).
@@ -157,6 +170,9 @@ impl ComposerHookAnchors {
         let rva = |f: Option<Func>| f.map(|(start, _)| img.va_to_rva(start));
 
         let gif_picker_send = locate_picker_poll(img, &funcs(&self.gif_closure));
+        let gif_url_off = gif_picker_send
+            .and_then(|s| img.base_va.checked_add(s.rva))
+            .and_then(|va| decode_gif_url_off(img, va));
         let sticker_picker_send = locate_picker_poll(img, &funcs(&self.sticker_closure));
         let masked_url_paste_rva = rva(only(
             funcs(&self.masked_url_fmt)
@@ -173,13 +189,13 @@ impl ComposerHookAnchors {
                 .intersection(&funcs(&self.pane_pickers_src))
                 .copied(),
         ));
-        let toggle_burst_rva = rva(locate_toggle_burst(
+        let tb = locate_toggle_burst(
             img,
             &funcs(&self.search_super_slots),
             &funcs(&self.field_state),
             &self.search_super_slots,
             &self.field_state,
-        ));
+        );
         let quick_reactions_take_rva = rva(locate_quick_reactions_take(
             img,
             &funcs(&self.default_reactions_arrays),
@@ -191,11 +207,16 @@ impl ComposerHookAnchors {
 
         ComposerHookSigs {
             gif_picker_send,
+            gif_url_off,
             sticker_picker_send,
             masked_url_paste_rva,
             burst_playing_count_rva: rva(burst_playing_count),
             open_emoji_picker_rva,
-            toggle_burst_rva,
+            toggle_burst_rva: rva(tb.toggle_fn),
+            chat_pane_picker_off: tb.picker_off,
+            chat_pane_intention_off: tb.intention_off,
+            chat_pane_burst_off: tb.burst_off,
+            toggle_burst_takes_picker: tb.toggle_burst_takes_picker,
             quick_reactions_take_rva,
             hover_bar_shift_rva,
         }
@@ -332,18 +353,17 @@ fn find_playing_count_callee(img: &BinaryImage<'_>, start_burst: Func) -> Option
     only(hits)
 }
 
-/// Locates `toggle_burst`: the unique function referencing both a `"SEARCH_FOR_SUPER_REACTION"`
-/// descriptor (directly or via RIP-relative XMM load) and `FieldState` (directly or via an
-/// outlined address-loader stub).
+/// Locates `toggle_burst` and decodes `ChatPaneView` picker/intention/burst offsets & ABI shape
+/// from the functions referencing both `"SEARCH_FOR_SUPER_REACTION"` and `FieldState`.
 fn locate_toggle_burst(
     img: &BinaryImage<'_>,
     super_funcs: &Funcs,
     field_state_funcs: &Funcs,
     search_super_slots: &HashSet<u64>,
     field_state_vas: &HashSet<u64>,
-) -> Option<Func> {
+) -> ToggleBurstInfo {
     if search_super_slots.is_empty() || field_state_vas.is_empty() {
-        return None;
+        return ToggleBurstInfo::default();
     }
     let mut pool = BTreeSet::new();
     pool.extend(super_funcs.iter().copied());
@@ -360,22 +380,7 @@ fn locate_toggle_burst(
             }
         })
         .collect();
-    if matches.len() == 1 {
-        return Some(matches[0]);
-    }
-    // `2.0.101686`: both `toggle_burst(pane, window, cx)` (3 args) and the click closure
-    // `on_click(self, ev, window, app)` (4 args, reading `arg3` in prologue) reference both anchors.
-    let arg3 = match (img.arch, img.format) {
-        (crate::image::Arch::Arm64, _) => 3u8,
-        (crate::image::Arch::X64, BinaryFormat::Pe) => 9u8,
-        (crate::image::Arch::X64, _) => 1u8,
-    };
-    only(matches.into_iter().filter(|&f| {
-        !func_decode::decode_func(img, f.0, f.1)
-            .iter()
-            .take(16)
-            .any(|s| matches!(s.op, StepOp::MovReg { rm, .. } if rm == arg3))
-    }))
+    resolve_toggle_burst(img, matches)
 }
 
 /// Finds `DEFAULT_REACTIONS` arrays in data: contiguous `(&str)` slots `("100", 3)`,
