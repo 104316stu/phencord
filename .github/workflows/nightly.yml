@@ -115,7 +115,7 @@ jobs:
       - name: Check source file line limit (<= 500 lines)
         run: ./scripts/check-file-lines.sh
       - name: Install WebKitGTK dev libraries
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -268,7 +268,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install WebKitGTK dev libraries for GUI installer
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}

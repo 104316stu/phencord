@@ -33,7 +33,7 @@ const MAX_RELEASES_LIST_JSON_BYTES: u64 = 4 * 1024 * 1024;
 #[serde(rename_all = "lowercase")]
 pub enum UpdateChannel {
     #[default]
-    Stable,
+    #[serde(alias = "stable")]
     Beta,
     Nightly,
 }
@@ -42,14 +42,12 @@ impl UpdateChannel {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "nightly" | "canary" | "dev" => Self::Nightly,
-            "beta" | "alpha" | "prerelease" | "pre" | "rc" => Self::Beta,
-            _ => Self::Stable,
+            _ => Self::Beta,
         }
     }
 
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Stable => "stable",
             Self::Beta => "beta",
             Self::Nightly => "nightly",
         }
@@ -57,7 +55,6 @@ impl UpdateChannel {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Stable => "Stable",
             Self::Beta => "Beta",
             Self::Nightly => "Nightly",
         }
@@ -330,6 +327,9 @@ pub fn is_update_available(
 ) -> bool {
     match channel {
         UpdateChannel::Nightly => {
+            if rel.channel != UpdateChannel::Nightly && !is_nightly_tag(&rel.tag_name) {
+                return false;
+            }
             if let (Some(cur), Some(cand)) =
                 (parse_semver(current_version), parse_semver(&rel.version))
             {
@@ -349,15 +349,14 @@ pub fn is_update_available(
                 _ => true,
             }
         }
-        UpdateChannel::Stable => {
-            if current_build_channel.eq_ignore_ascii_case("nightly")
-                || current_build_channel.eq_ignore_ascii_case("beta")
-            {
-                return true;
-            }
-            is_newer_semver(current_version, &rel.version)
-        }
         UpdateChannel::Beta => {
+            // Beta channel must never notify or update to a Nightly release.
+            if rel.channel == UpdateChannel::Nightly
+                || is_nightly_tag(&rel.tag_name)
+                || is_nightly_tag(&rel.version)
+            {
+                return false;
+            }
             if current_build_channel.eq_ignore_ascii_case("nightly") {
                 return true;
             }
@@ -410,18 +409,22 @@ fn fetch_github_api_or_fallback(
     }
 }
 
-fn fetch_latest_stable_release(agent: &ureq::Agent, repo: &str) -> Result<GhRelease> {
+fn fetch_latest_non_nightly_release(agent: &ureq::Agent, repo: &str) -> Result<GhRelease> {
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let ctx = format!("GitHub stable release check failed for {repo}");
+    let ctx = format!("GitHub beta release check failed for {repo}");
     let Some(resp) = fetch_github_api_or_fallback(agent, &url, &ctx)? else {
-        return web_fallback::fetch_release_via_web(agent, repo, UpdateChannel::Stable);
+        return web_fallback::fetch_release_via_web(agent, repo, UpdateChannel::Beta);
     };
     if !(200..300).contains(&resp.status()) {
         bail!("GitHub release check returned HTTP {}", resp.status());
     }
     let limited = resp.into_reader().take(MAX_RELEASE_JSON_BYTES);
-    serde_json::from_reader(limited)
-        .context("failed to parse GitHub release JSON (or response exceeded 1 MiB)")
+    let gh: GhRelease = serde_json::from_reader(limited)
+        .context("failed to parse GitHub release JSON (or response exceeded 1 MiB)")?;
+    if gh.draft || is_nightly_tag(&gh.tag_name) {
+        bail!("no published beta release found on GitHub");
+    }
+    Ok(gh)
 }
 
 /// Fetches the latest GitHub release metadata for `owner/repo` on the requested `channel`.
@@ -431,10 +434,6 @@ pub fn check_release(repo: &str, channel: UpdateChannel) -> Result<ReleaseInfo> 
     let agent = build_http_agent();
 
     match channel {
-        UpdateChannel::Stable => {
-            let gh = fetch_latest_stable_release(&agent, repo)?;
-            gh_release_to_info(gh, UpdateChannel::Stable)
-        }
         UpdateChannel::Beta => {
             let url = format!("https://api.github.com/repos/{repo}/releases?per_page=100");
             let ctx = format!("GitHub beta release check failed for {repo}");
@@ -450,8 +449,8 @@ pub fn check_release(repo: &str, channel: UpdateChannel) -> Result<ReleaseInfo> 
                 .context("failed to parse GitHub releases list (or response exceeded 4 MiB)")?;
             let best = match select_beta_release(releases) {
                 Some(r) => r,
-                None => fetch_latest_stable_release(&agent, repo)
-                    .context("no published beta or stable SemVer release found on GitHub")?,
+                None => fetch_latest_non_nightly_release(&agent, repo)
+                    .context("no published beta SemVer release found on GitHub")?,
             };
             gh_release_to_info(best, UpdateChannel::Beta)
         }
@@ -479,7 +478,7 @@ pub fn check_release(repo: &str, channel: UpdateChannel) -> Result<ReleaseInfo> 
     }
 }
 
-/// Fetches the latest stable GitHub release metadata for `owner/repo`.
+/// Fetches the latest Beta GitHub release metadata for `owner/repo`.
 pub fn check_latest_release(repo: &str) -> Result<ReleaseInfo> {
-    check_release(repo, UpdateChannel::Stable)
+    check_release(repo, UpdateChannel::Beta)
 }

@@ -73,7 +73,7 @@ pub struct UpdateConfig {
     pub notify_on_update: bool,
     /// GitHub repository slug (`owner/repo`) used for Releases checks.
     pub github_repo: String,
-    /// Release channel (`stable`, `beta`, or `nightly`).
+    /// Release channel (`beta` or `nightly`).
     pub channel: String,
     /// Dismissed version tag so toast stays hidden until a newer release ships.
     pub dismissed_version: Option<String>,
@@ -86,12 +86,11 @@ pub struct UpdateConfig {
 }
 
 impl UpdateConfig {
-    /// Normalizes the configured release channel to one of `"stable"`, `"beta"`, or `"nightly"`.
+    /// Normalizes the configured release channel to `"beta"` or `"nightly"` (migrates legacy `"stable"` to `"beta"`).
     pub fn normalized_channel(&self) -> &'static str {
         match self.channel.trim().to_ascii_lowercase().as_str() {
             "nightly" | "canary" | "dev" => "nightly",
-            "beta" | "alpha" | "prerelease" | "pre" | "rc" => "beta",
-            _ => "stable",
+            _ => "beta",
         }
     }
 }
@@ -102,7 +101,7 @@ impl Default for UpdateConfig {
             auto_check: true,
             notify_on_update: true,
             github_repo: "aerosstube/phencord".to_owned(),
-            channel: "stable".to_owned(),
+            channel: "beta".to_owned(),
             dismissed_version: None,
             last_phoenix_sha: None,
             dismissed_phoenix_sha: None,

@@ -99,7 +99,7 @@ fn macos_click_dispatch_routes_update_later_close_and_blocks_plain_toast_clobber
                 tone: PromptTone::Update,
                 header_meta: PromptHeaderMeta::VersionTransition {
                     current: "v1.0.1".to_owned(),
-                    target: "v1.0.2 · Stable".to_owned(),
+                    target: "v0.1.0 · Beta".to_owned(),
                 },
                 secondary_label: Some("Later".to_owned()),
                 primary_dismisses: false,
@@ -252,7 +252,7 @@ fn macos_offscreen_renders_discord_update_popup_ready_and_progress_pngs() {
         title: "Phencord Update Available".to_owned(),
         header_meta: PromptHeaderMeta::VersionTransition {
             current: "v1.0.2".to_owned(),
-            target: "v1.0.3 · Stable".to_owned(),
+            target: "v0.1.0 · Beta".to_owned(),
         },
         body: "Download the verified update in place and restart Discord automatically.".to_owned(),
         primary_label: "Update & Restart".to_owned(),
@@ -280,7 +280,7 @@ fn macos_offscreen_renders_discord_update_popup_ready_and_progress_pngs() {
         title: "Updating Phencord".to_owned(),
         header_meta: PromptHeaderMeta::VersionTransition {
             current: "v1.0.2".to_owned(),
-            target: "v1.0.3 · Stable".to_owned(),
+            target: "v0.1.0 · Beta".to_owned(),
         },
         body: "Downloading verified update...".to_owned(),
         primary_label: "Updating...".to_owned(),
@@ -303,7 +303,7 @@ fn macos_offscreen_renders_discord_update_popup_ready_and_progress_pngs() {
         title: "Update Ready".to_owned(),
         header_meta: PromptHeaderMeta::VersionTransition {
             current: "v1.0.2".to_owned(),
-            target: "v1.0.3 · Stable".to_owned(),
+            target: "v0.1.0 · Beta".to_owned(),
         },
         body: "Verified. Restarting Discord...".to_owned(),
         primary_label: "Restarting Discord...".to_owned(),

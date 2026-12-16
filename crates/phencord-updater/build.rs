@@ -50,8 +50,8 @@ fn main() {
     let channel = std::env::var("PHENCORD_BUILD_CHANNEL")
         .ok()
         .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| matches!(s.as_str(), "stable" | "beta" | "nightly"))
-        .unwrap_or_else(|| "stable".to_owned());
+        .filter(|s| matches!(s.as_str(), "beta" | "nightly"))
+        .unwrap_or_else(|| "beta".to_owned());
 
     let commit = std::env::var("PHENCORD_BUILD_COMMIT")
         .ok()

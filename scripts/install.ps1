@@ -16,7 +16,7 @@ if ($Repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' -or $Repo -match '(^|/)\
 $Arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "aarch64" } else { "x86_64" }
 $Asset = "phencord-windows-$Arch.zip"
 $RequestedChannel = if ($env:PHENCORD_CHANNEL) { $env:PHENCORD_CHANNEL.ToLower() } else { "" }
-$Channel = if ($RequestedChannel) { $RequestedChannel } else { "stable" }
+$Channel = if ($RequestedChannel) { $RequestedChannel } else { "beta" }
 
 function Get-GitHubReleases {
     Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=30" -Headers @{ Accept = "application/vnd.github+json" }
@@ -41,24 +41,25 @@ function Find-NightlyTag($Releases) {
 }
 
 switch ($Channel) {
-    "stable" {
+    { $_ -in @("beta", "stable") } {
+        $Channel = "beta"
         $Base = "https://github.com/$Repo/releases/latest/download"
-        if (-not $RequestedChannel) {
-            try {
-                Invoke-WebRequest -Uri "$Base/checksums.sha256" -Method Head -UseBasicParsing | Out-Null
-            } catch {
-                $Releases = Get-GitHubReleases
-                $BetaTag = Find-BetaTag $Releases
-                if ($BetaTag) {
-                    $Channel = "beta ($BetaTag)"
-                    $Base = "https://github.com/$Repo/releases/download/$BetaTag"
-                } else {
-                    $NightlyTag = Find-NightlyTag $Releases
-                    if (-not $NightlyTag) { throw "No published release found in $Repo." }
-                    $Channel = "nightly ($NightlyTag)"
-                    $Base = "https://github.com/$Repo/releases/download/$NightlyTag"
-                }
-                Write-Host "No stable release published yet; falling back to $Channel..."
+        try {
+            Invoke-WebRequest -Uri "$Base/checksums.sha256" -Method Head -UseBasicParsing | Out-Null
+        } catch {
+            $Releases = Get-GitHubReleases
+            $BetaTag = Find-BetaTag $Releases
+            if ($BetaTag) {
+                $Channel = "beta ($BetaTag)"
+                $Base = "https://github.com/$Repo/releases/download/$BetaTag"
+            } elseif (-not $RequestedChannel) {
+                $NightlyTag = Find-NightlyTag $Releases
+                if (-not $NightlyTag) { throw "No published release found in $Repo." }
+                $Channel = "nightly ($NightlyTag)"
+                $Base = "https://github.com/$Repo/releases/download/$NightlyTag"
+                Write-Host "No beta release published yet; falling back to $Channel..."
+            } else {
+                throw "No published beta release found in $Repo."
             }
         }
     }
@@ -69,13 +70,7 @@ switch ($Channel) {
         $Channel = "nightly ($Tag)"
         $Base = "https://github.com/$Repo/releases/download/$Tag"
     }
-    "beta" {
-        $Releases = Get-GitHubReleases
-        $Tag = Find-BetaTag $Releases
-        if (-not $Tag) { throw "No published beta/stable SemVer release found in $Repo." }
-        $Base = "https://github.com/$Repo/releases/download/$Tag"
-    }
-    default { throw "Invalid PHENCORD_CHANNEL: $Channel (expected stable, beta, or nightly)" }
+    default { throw "Invalid PHENCORD_CHANNEL: $Channel (expected beta or nightly)" }
 }
 
 $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("phencord-install-" + [System.Guid]::NewGuid())

@@ -38,8 +38,8 @@ fn resolves_enclosing_macos_app_bundle() {
 
 #[test]
 fn formats_version_pill_without_double_v_prefix() {
-    assert_eq!(format_version_pill("1.0.2", UpdateChannel::Stable), "v1.0.2 · Stable");
-    assert_eq!(format_version_pill("v1.0.2", UpdateChannel::Beta), "v1.0.2 · Beta");
+    assert_eq!(format_version_pill("0.1.0", UpdateChannel::Beta), "v0.1.0 · Beta");
+    assert_eq!(format_version_pill("v0.1.0", UpdateChannel::Beta), "v0.1.0 · Beta");
     assert_eq!(
         format_version_pill("nightly-deadbee", UpdateChannel::Nightly),
         "nightly-deadbee · Nightly"
@@ -140,7 +140,7 @@ fn prompt_dismiss_handler_persists_version_only_on_later_not_close() {
     let rel = phencord_updater::ReleaseInfo {
         tag_name: "v1.0.9".to_owned(),
         version: "1.0.9".to_owned(),
-        channel: UpdateChannel::Stable,
+        channel: UpdateChannel::Beta,
         prerelease: false,
         commit: None,
         html_url: "https://github.com/aerosstube/phencord/releases/tag/v1.0.9".to_owned(),
@@ -199,4 +199,54 @@ fn resolves_linux_phencord_orig_to_wrapper_and_anchors_relative_dladdr_path() {
     }
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn beta_channel_never_prompts_at_startup_for_nightly_release_only_for_beta() {
+    let nightly_rel = phencord_updater::ReleaseInfo {
+        tag_name: "v0.1.1-nightly.20261216.29".to_owned(),
+        version: "0.1.1-nightly.20261216.29".to_owned(),
+        channel: UpdateChannel::Nightly,
+        prerelease: true,
+        commit: Some("deadbee".to_owned()),
+        html_url: "https://github.com/aerosstube/phencord/releases/tag/v0.1.1-nightly.20261216.29"
+            .to_owned(),
+        published_at: None,
+        body: String::new(),
+        platform_asset_name: None,
+        platform_asset_url: None,
+        archive_asset_name: None,
+        archive_asset_url: None,
+        checksums_url: None,
+        supported_phoenix_version: None,
+    };
+    let nightly_banner = phencord_updater::compute_banner_for_channel(
+        "0.1.0",
+        "1111111",
+        "beta",
+        UpdateChannel::Beta,
+        Some(&nightly_rel),
+        Vec::new(),
+        None,
+        None,
+    );
+    assert!(!should_prompt_at_startup(&nightly_banner, true));
+
+    let mut beta_rel = nightly_rel;
+    beta_rel.tag_name = "v0.1.1".to_owned();
+    beta_rel.version = "0.1.1".to_owned();
+    beta_rel.channel = UpdateChannel::Beta;
+    beta_rel.prerelease = false;
+    beta_rel.commit = None;
+    let beta_banner = phencord_updater::compute_banner_for_channel(
+        "0.1.0",
+        "1111111",
+        "beta",
+        UpdateChannel::Beta,
+        Some(&beta_rel),
+        Vec::new(),
+        None,
+        None,
+    );
+    assert!(should_prompt_at_startup(&beta_banner, true));
 }

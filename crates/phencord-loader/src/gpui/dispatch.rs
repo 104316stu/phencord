@@ -235,9 +235,8 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
         }
         Action::SetUpdateChannel(idx) => {
             let ch = match idx {
-                1 => UpdateChannel::Beta,
-                2 => UpdateChannel::Nightly,
-                _ => UpdateChannel::Stable,
+                1 => UpdateChannel::Nightly,
+                _ => UpdateChannel::Beta,
             };
             mutate_config_and_reload(|cfg| {
                 cfg.updates.channel = ch.as_str().to_owned();

@@ -8,17 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release version or tag (e.g. 0.1.0, v0.1.0, or 0.1.0-beta.1; leave empty to use Cargo.toml version)"
+        description: "Beta release version or tag (e.g. 0.1.0 or v0.1.0; leave empty to use Cargo.toml version)"
         required: false
         type: string
-      channel:
-        description: "Build channel label (stable or beta)"
-        required: false
-        default: "stable"
-        type: choice
-        options:
-          - stable
-          - beta
 
 permissions:
   contents: read
@@ -39,26 +31,18 @@ jobs:
       - id: info
         env:
           INPUT_TAG: ${{ inputs.tag }}
-          INPUT_CHANNEL: ${{ inputs.channel }}
         run: |
           COMMIT="${GITHUB_SHA::7}"
           echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             RAW="$(printf '%s' "${INPUT_TAG}" | tr -d '[:space:]')"
-            CH="${INPUT_CHANNEL:-stable}"
             if [ -z "$RAW" ]; then
               RAW="$(awk -F'"' '/^\[workspace\.package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
-              if [ "$CH" = "beta" ] && [[ "$RAW" != *-* ]]; then
-                git fetch --tags --force >/dev/null 2>&1 || true
-                NEXT_BETA="$(git tag --list "v${RAW}-beta.*" | sed -E 's/^.*-beta\.([0-9]+)$/\1/' | sort -n | tail -n 1 || true)"
-                NEXT_BETA="$(( ${NEXT_BETA:-0} + 1 ))"
-                RAW="${RAW}-beta.${NEXT_BETA}"
-              fi
             fi
             VER="${RAW#v}"
             VER="${VER#V}"
             if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-              echo "Invalid release version/tag: '${RAW}' (expected e.g. 0.1.0, v0.1.0, or 0.1.0-beta.1)" >&2
+              echo "Invalid release version/tag: '${RAW}' (expected e.g. 0.1.0 or v0.1.0)" >&2
               exit 1
             fi
             if [[ "$VER" == *-nightly* ]]; then
@@ -66,26 +50,15 @@ jobs:
               exit 1
             fi
             TAG="v${VER}"
-            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-            if [[ "$VER" == *-* ]]; then
-              CH="beta"
-            fi
-            echo "channel=${CH}" >> "$GITHUB_OUTPUT"
-            if [ "${CH}" = "beta" ]; then
-              echo "prerelease=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "prerelease=false" >> "$GITHUB_OUTPUT"
-            fi
           else
             TAG="${GITHUB_REF_NAME}"
-            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-            if [[ "${TAG}" == *-* ]]; then
-              echo "channel=beta" >> "$GITHUB_OUTPUT"
-              echo "prerelease=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "channel=stable" >> "$GITHUB_OUTPUT"
-              echo "prerelease=false" >> "$GITHUB_OUTPUT"
-            fi
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "channel=beta" >> "$GITHUB_OUTPUT"
+          if [[ "${TAG}" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
 
   test:
@@ -96,7 +69,7 @@ jobs:
       - name: Check source file line limit (<= 500 lines)
         run: ./scripts/check-file-lines.sh
       - name: Install WebKitGTK dev libraries
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -245,7 +218,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install WebKitGTK dev libraries for GUI installer
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}

@@ -49,6 +49,18 @@ fn sanitize_replaces_nan_and_infinity_and_clamps_ranges() {
     cfg.updates.github_repo = " custom/fork ".to_owned();
     cfg.sanitize();
     assert_eq!(cfg.updates.github_repo, "custom/fork");
+
+    // Default channel is beta; legacy "stable" and unknown values normalize to "beta".
+    assert_eq!(PhencordConfig::default().updates.channel, "beta");
+    cfg.updates.channel = "stable".to_owned();
+    cfg.sanitize();
+    assert_eq!(cfg.updates.channel, "beta");
+    cfg.updates.channel = "unknown".to_owned();
+    cfg.sanitize();
+    assert_eq!(cfg.updates.channel, "beta");
+    cfg.updates.channel = "nightly".to_owned();
+    cfg.sanitize();
+    assert_eq!(cfg.updates.channel, "nightly");
 }
 
 #[test]

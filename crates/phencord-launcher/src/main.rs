@@ -31,7 +31,7 @@ fn print_usage() {
            phencord safe [--app <path>] [--dylib <path>]\n\
            phencord check [--app <path>] [--json]\n\
            phencord download-phoenix [--out <dir>]\n\
-           phencord update [--channel <stable|beta|nightly>]\n\
+           phencord update [--channel <beta|nightly>]\n\
            phencord apply-update --pid <pid> --src <lib> --dst <lib> --relaunch <target>\n\
            phencord init"
     );

@@ -20,7 +20,7 @@ fn sample_prompt_session() -> WinSession {
             tone: PromptTone::Update,
             header_meta: PromptHeaderMeta::VersionTransition {
                 current: "v1.0.1".to_owned(),
-                target: "v1.0.2 · Stable".to_owned(),
+                target: "v0.1.0 · Beta".to_owned(),
             },
             secondary_label: Some("Later".to_owned()),
             primary_dismisses: false,
