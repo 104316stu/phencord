@@ -472,18 +472,17 @@ pub(super) fn locate_voice_guilds_off(img: &BinaryImage<'_>) -> Option<usize> {
     let mut depth1 = vec![handler];
     let mut depth2 = Vec::new();
     for c in resolved_calls(img, handler) {
-        if let Some(r) = img.find_function(c) {
-            let f = (r.start, r.end);
-            if size(f) >= 0x400 {
-                depth1.push(f);
-                for c2 in resolved_calls(img, f) {
-                    if let Some(r2) = img.find_function(c2) {
-                        let f2 = (r2.start, r2.end);
-                        if size(f2) >= 0x100 {
-                            depth2.push(f2);
-                        }
-                    }
-                }
+        let Some(r) = img.find_function(c) else {
+            continue;
+        };
+        let f = (r.start, r.end);
+        if size(f) < 0x400 {
+            continue;
+        }
+        depth1.push(f);
+        for c2 in resolved_calls(img, f) {
+            if let Some(r2) = img.find_function(c2).filter(|r2| size((r2.start, r2.end)) >= 0x100) {
+                depth2.push((r2.start, r2.end));
             }
         }
     }
