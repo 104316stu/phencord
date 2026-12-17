@@ -1,107 +1,80 @@
 <p align="center">
-  <img src="assets/phencord.svg" width="112" height="112" alt="Phencord Logo" />
+  <img src="assets/phencord.svg" width="84" height="84" alt="Phencord" />
 </p>
 
 <h1 align="center">Phencord</h1>
 
 <p align="center">
-  <strong>The native Rust mod for Discord Phoenix.</strong><br />
-  A full native <strong>Vencord equivalent</strong> and <strong>BetterDiscord replacement</strong> built from scratch for Discord's new GPUI desktop client (<code>Discord Development</code> / Discord Phoenix).
+  A native Rust mod for Discord Phoenix.
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/built%20with-Rust-dea584?style=for-the-badge&logo=rust" alt="Built with Rust" />
-  <img src="https://img.shields.io/badge/plugins-180%20built--in-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="180 Built-in Plugins" />
-  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-2b2d31?style=for-the-badge" alt="Cross-platform" />
-  <img src="https://img.shields.io/badge/license-MIT-43b581?style=for-the-badge" alt="MIT License" />
+  <a href="https://github.com/aerosstube/phencord/releases"><strong>Releases</strong></a> ·
+  <a href="#install">Install</a> ·
+  <a href="#cli">CLI</a> ·
+  <a href="#release-channels">Release channels</a> ·
+  <a href="#build-from-source">Build from source</a> ·
+  <a href="LICENSE">MIT License</a>
 </p>
 
----
+Discord's native rewrite (Discord Phoenix, currently shipped on the `Discord Development` channel) drops Electron and Chromium completely in favor of Rust and GPUI. That breaks every existing client mod. Vencord, BetterDiscord, Equicord, and Vesktop all hook into Chromium and Webpack, so none of them can load into Phoenix.
 
-## Why Phencord?
+Phencord injects a native Rust library directly into the Discord Phoenix binary. It renders settings tabs inside Discord's own GPUI tree (`Phencord`, `Plugins`, `Themes`, `Updater`, `Backup & Restore`, and `Cloud`) and runs built-in plugins lazily without spinning up a browser runtime.
 
-Classic Discord client mods like **Vencord**, **BetterDiscord**, **Equicord**, and **Vesktop** rely on Electron, Chromium DevTools, Webpack module patching, and DOM CSS injection.
+Currently tested on Discord Phoenix `2.0.101686` across macOS, Windows, and Linux.
 
-**Discord Phoenix** (Discord's next-generation native desktop rewrite powered by Rust and **GPUI**) removes Electron and Chromium completely — meaning traditional Electron-based mods cannot load into it.
+## Plugins, themes, and wallpapers
 
-**Phencord** brings the complete **Vencord & BetterDiscord experience natively to Discord Phoenix** with zero Electron bloat:
+Phencord bundles the Vencord plugin catalog directly inside the loader instead of asking you to download plugins one by one. Today, 80 user-facing plugins (plus 12 internal modules) work natively in Rust, including `FakeNitro`, `ClearURLs`, `MessageLogger`, `TextReplace`, `CustomCommands`, `AnonymiseFileNames`, `SilentTyping`, `OpenInApp`, `TypingTweaks`, and `VolumeBooster`.
 
-- **100% Native Rust Injection** — dynamic signature scanning (`Mach-O`, `PE`, `ELF`) and atomic ARM64 / x86_64 inline hooks directly in memory.
-- **1-to-1 Vencord Settings UI** — native `Phencord`, `Plugins`, `Themes`, `Updater`, `Backup & Restore`, and `Cloud` tabs rendered directly inside Discord Phoenix's GPUI settings tree using Discord's own native widgets.
-- **180 Built-in Vencord Plugins, Ported Natively to Rust** — including `FakeNitro`, `ClearURLs`, `MessageLogger`, `TextReplace`, `CustomCommands`, `VoiceMessages`, `AlwaysAnimate`, `SpotifyCrack`, `AnonymiseFileNames`, and 170+ more.
-- **Strictly Lazy Zero-Overhead Runtime** — disabled plugins attach **0 hooks** and do **0 background work**; Phencord keeps Discord Phoenix's tiny native memory footprint intact.
-- **BetterDiscord & Vencord `.theme.css` Themes + QuickCSS** — parses standard `.theme.css` variables and patches Discord Phoenix's live `ManaTheme` semantic color table with automatic hot-reload.
-- **Event-Driven Metal Wallpaper Backdrop (macOS)** — custom PNG/JPEG/WebP wallpapers with blur, dim, surface opacity, and fit controls at **~0% idle CPU & GPU**.
-- **Built-in Official Discord Phoenix Downloader & Access Gate Bypass** — install official Discord Phoenix straight from the GUI installer and unlock desktop Phoenix access in memory without touching Discord's server logic.
-- **Cross-Platform Native GUI Installer** — styled Vencord-like installer for **macOS** (Universal `arm64` + Intel `x86_64` styled DMG), **Windows** (standalone single-file `.exe` for `x86_64` + `arm64`), and **Linux** (`x86_64` + `arm64`).
-- **Release Channels (`Beta` / `Nightly`)** — switch update channels directly inside Discord Settings (`Phencord > Updater`), with Vencord-style bottom-right update toast notifications.
-- **Sandboxed QuickJS User Plugins** — optional custom user scripts with execution-time interrupts, stack caps, and directory-bound enablement.
+The other 88 entries are not active yet: 75 still need GPUI hooks, 10 rely on browser or Electron internals that do not exist here, and 3 are already built into Discord Phoenix. The Plugins tab marks each of those clearly instead of leaving dead toggles behind, and disabled plugins attach zero hooks.
 
----
+For theming, drop standard Vencord or BetterDiscord `.theme.css` files into Phencord's `themes/` directory (or add HTTPS URLs under Online Themes). Phencord parses the CSS variables and patches `ManaTheme` live with hot-reload. On macOS (Metal) and Windows (Win32), you can also put a PNG, JPEG, or WebP wallpaper behind Discord's window with blur, dim, fit, and opacity controls. The backdrop redraws only when window geometry or settings change.
 
-## Comparison: Phencord vs Vencord / BetterDiscord
+If you want small custom scripts of your own, Phencord includes an optional sandboxed QuickJS runtime that loads scripts from your local `plugins/` folder with execution timeouts and stack caps.
 
-| Feature | Vencord / BetterDiscord | **Phencord** |
-|---|---|---|
-| Target Discord Client | Classic Electron / Chromium Discord | **Discord Phoenix** (Native GPUI / `Discord Development`) |
-| Works on Discord Phoenix? | No (Electron / Webpack only) | **Yes — built natively for Discord Phoenix** |
-| Runtime Language | JavaScript / TypeScript | **Native Rust** (+ optional sandboxed QuickJS) |
-| Built-in Plugins | Vencord Plugin Suite | **180 Vencord plugins ported natively to Rust** (lazy-loaded) |
-| `.theme.css` & QuickCSS | DOM CSS injection | **Native `ManaTheme` live semantic patching + hot-reload** |
-| Custom Wallpaper Background | CSS background | **Zero-idle GPU Metal backdrop** (macOS) |
-| Settings UI | React inside Discord Settings | **Native GPUI widgets inside Discord Phoenix Settings** |
-| Installer | VencordInstaller | **Phencord Installer** (macOS DMG, Windows standalone `.exe`, Linux binary) |
-| Update Channels | Stable / Dev | **`Beta` (`v0.x.y`) and rolling `Nightly`** |
+## Install
 
----
+Download a standalone installer from [Releases](https://github.com/aerosstube/phencord/releases):
 
-## Installation
+- macOS (`arm64` and `x86_64`): `PhencordInstaller-macos-universal.dmg`
+- Windows (`x86_64` and `arm64`): `PhencordInstaller-windows-x86_64.exe` or `PhencordInstaller-windows-aarch64.exe`
+- Linux (`x86_64` and `arm64`): `PhencordInstaller-linux-x86_64` or `PhencordInstaller-linux-aarch64`
 
-### macOS (Apple Silicon & Intel Universal)
-
-**Recommended (no Gatekeeper warning):** run this command in **Terminal** — it downloads the SHA-256-verified release, installs **Phencord Installer** into `/Applications` without browser quarantine, and opens it automatically:
+Or install from a terminal. On macOS, the shell script places `Phencord Installer.app` into `/Applications` without browser quarantine and opens it automatically.
 
 ```sh
+# macOS / Linux
 curl -fsSL https://raw.githubusercontent.com/aerosstube/phencord/main/scripts/install.sh | sh
 ```
 
-**Manual DMG:** download `PhencordInstaller-macos-universal.dmg` from [Releases](https://github.com/aerosstube/phencord/releases) and drag **Phencord Installer** to **Applications**.
-
-> [!NOTE]
-> **If macOS says `"Phencord Installer" Not Opened` ("Apple could not verify..."):**
-> Phencord is free and open-source without a paid Apple Developer ID certificate, so macOS Gatekeeper quarantines `.dmg` files downloaded through a browser. Use the Terminal command above, or clear quarantine once after dragging to **Applications**:
-> ```sh
-> xattr -dr com.apple.quarantine "/Applications/Phencord Installer.app"
-> ```
-> Alternatively, click **Done**, open **System Settings → Privacy & Security**, and click **Open Anyway**.
-
-### Windows (`x86_64` & `arm64`)
-
-- **GUI Installer (Recommended):** download standalone `PhencordInstaller-windows-x86_64.exe` (or `aarch64.exe`) from [Releases](https://github.com/aerosstube/phencord/releases) and double-click — no zip extraction required.
-- **PowerShell script:**
-
 ```powershell
+# Windows (PowerShell)
 irm https://raw.githubusercontent.com/aerosstube/phencord/main/scripts/install.ps1 | iex
 ```
 
-### Linux (`x86_64` & `arm64`)
+<details>
+<summary>macOS says "Phencord Installer" cannot be opened</summary>
 
-- **GUI Installer:** download `PhencordInstaller-linux-x86_64` (or `aarch64`) from [Releases](https://github.com/aerosstube/phencord/releases), run `chmod +x` and launch it.
-- **CLI script:**
+Phencord is ad-hoc signed without a paid Apple Developer ID certificate, so macOS Gatekeeper quarantines `.dmg` files downloaded through a browser. Use the `curl` command above, or drag `Phencord Installer.app` to `/Applications` and clear quarantine once:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/aerosstube/phencord/main/scripts/install.sh | sh
+xattr -dr com.apple.quarantine "/Applications/Phencord Installer.app"
 ```
 
-### Inside Phencord Installer
+You can also allow it under **System Settings > Privacy & Security > Open Anyway**.
 
-1. If you do not have Discord Phoenix installed yet, click **Download Phoenix** to fetch and SHA-256-verify the official Discord Development build.
-2. Select your Discord Phoenix installation and click **Install**.
-3. Launch Discord Phoenix — you will find the **Phencord** section right inside **User Settings**.
+</details>
 
-### Installing a Specific Release Channel
+Inside Phencord Installer, click **Download Phoenix** if you do not have `Discord Development` installed yet (it downloads the official build and verifies its SHA-256 before unpacking). Pick your Discord Phoenix installation, click **Install**, and open Discord. You will find Phencord inside **User Settings**.
 
-To pick `beta` or `nightly` explicitly with the install scripts:
+## Release channels
+
+While Discord Phoenix is still in pre-release, Phencord publishes two update channels on GitHub Releases:
+
+`beta` (`v0.x.y`) is the default channel. It tracks versioned releases and ignores Nightly builds. `nightly` (`v0.x.y-nightly.YYYYMMDD.<run>`) builds automatically at 03:00 UTC whenever `main` changes, or on manual dispatch.
+
+You can switch channels anytime under **User Settings > Phencord > Updater > Release Channel**, or pick `nightly` directly when installing from a terminal:
 
 ```sh
 # macOS / Linux
@@ -109,47 +82,28 @@ curl -fsSL https://raw.githubusercontent.com/aerosstube/phencord/main/scripts/in
 ```
 
 ```powershell
-# Windows PowerShell
+# Windows (PowerShell)
 $env:PHENCORD_CHANNEL = "nightly"; irm https://raw.githubusercontent.com/aerosstube/phencord/main/scripts/install.ps1 | iex
 ```
 
----
+## CLI
 
-## CLI Usage
-
-The `phencord` CLI lets you inspect binaries, launch in Safe Mode, or manage installs from the terminal:
+If you prefer managing installs from a terminal, `phencord` exposes the patcher, signature scanner, and Safe Mode launcher directly:
 
 ```sh
-phencord check                          # Scan Discord Phoenix signatures & offsets
-phencord install                        # Patch Discord Phoenix with Phencord
-phencord uninstall                      # Cleanly restore stock Discord Phoenix
-phencord run                            # Launch Discord Phoenix with Phencord
-phencord safe                           # Launch in Safe Mode (plugins & themes paused)
-phencord update --channel nightly       # Check Beta or Nightly releases
-phencord download-phoenix               # Download & verify official Discord Phoenix
+phencord check                      # Scan Discord Phoenix signatures and offsets
+phencord install                    # Patch Discord Phoenix with Phencord
+phencord uninstall                  # Restore stock Discord Phoenix
+phencord run                        # Launch Discord Phoenix with Phencord
+phencord safe                       # Launch with plugins and themes paused
+phencord update --channel nightly   # Check Beta or Nightly releases
+phencord download-phoenix           # Download and verify official Discord Phoenix
+phencord init                       # Create default config and directories
 ```
 
----
+## Build from source
 
-## Release Channels
-
-Phencord ships two channels via GitHub Actions while Discord Phoenix is still in pre-release:
-
-- **Beta** (`v0.x.y`) — tested versioned releases marked as `Latest` (default channel; does not notify or update to Nightly builds).
-- **Nightly** (`v0.x.y-nightly.YYYYMMDD.<run>`) — automated prereleases built daily at `03:00 UTC` when `main` has new changes (or manually via `workflow_dispatch`).
-
-You can switch channels anytime in Discord under **User Settings → Phencord → Updater → Release Channel**.
-
----
-
-## Building From Source
-
-### Prerequisites
-
-- **Rust** (`stable` toolchain via [rustup](https://rustup.rs/))
-- **Linux GUI Installer only:** `libwebkit2gtk-4.1-dev` and `libgtk-3-dev`
-
-### Compile & Test
+You need the `stable` Rust toolchain from [rustup](https://rustup.rs/). Building the GUI installer on Linux also requires `libwebkit2gtk-4.1-dev` and `libgtk-3-dev`.
 
 ```sh
 git clone https://github.com/aerosstube/phencord.git
@@ -160,68 +114,37 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release --workspace
 ```
 
-### Package Local Installers
+Local packaging scripts write standalone installers into `dist/`:
 
-```sh
-# macOS — builds dist/Phencord Installer.app + styled dist/PhencordInstaller-macos-universal.dmg
-./scripts/package-macos.sh
+- macOS: `./scripts/package-macos.sh`
+- Linux: `./scripts/package-linux.sh`
+- Windows: `./scripts/package-windows.ps1`
 
-# Linux — builds standalone dist/PhencordInstaller-linux-<arch> + tar.gz
-./scripts/package-linux.sh
-```
+<details>
+<summary>Repository layout</summary>
 
-```powershell
-# Windows — builds standalone dist/PhencordInstaller-windows-<arch>.exe + zip
-./scripts/package-windows.ps1
-```
-
----
-
-## Workspace Architecture
-
-| Path | Description |
+| Path | What lives here |
 |---|---|
-| `crates/phencord-loader` | Injected native `cdylib` (`libphencord`) — GPUI Settings UI, `plugin_bus`, `theme_hook`, `native_input`, hot-reload |
-| `crates/phencord-hook` | Atomic cross-platform ARM64 / x86_64 inline detour & `sret` hooking engine |
-| `crates/phencord-sigscan` | `Mach-O` / `ELF` / `PE` binary parser, dynamic signature scanner, and install patcher |
-| `crates/phencord-themes` | Vencord / BetterDiscord `.theme.css` parser & `ManaTheme` color applicator |
-| `crates/phencord-backdrop` | Event-driven macOS Metal wallpaper backdrop & update toast renderer |
-| `crates/phencord-runtime` | Sandboxed QuickJS runtime for custom user plugins |
-| `crates/phencord-updater` | GitHub Releases (`stable`/`beta`/`nightly`) checker & verified Discord Phoenix downloader |
-| `crates/phencord-common` | Cross-platform paths, atomic `0600` config & rotating logger, health registry |
-| `crates/phencord-launcher` | Cross-platform CLI (`phencord`) |
-| `crates/phencord-installer` | Native Vencord-style WebView GUI installer (`tao` + `wry`) with embedded standalone payload support |
-| `plugins/` | All **180 built-in native Rust plugins** (`FakeNitro`, message pipeline, chat input, themes, voice, RPC, UI, etc.) |
+| `crates/phencord-loader` | Injected `cdylib` (`libphencord`), GPUI UI, `plugin_bus`, hot-reload |
+| `crates/phencord-hook` | ARM64 and x86_64 inline detour and `sret` hooker |
+| `crates/phencord-sigscan` | Mach-O, ELF, and PE scanner and binary patcher |
+| `crates/phencord-themes` | `.theme.css` parser and live `ManaTheme` applicator |
+| `crates/phencord-backdrop` | macOS Metal / Win32 wallpaper backdrop and update toast |
+| `crates/phencord-runtime` | Sandboxed QuickJS runtime for user scripts |
+| `crates/phencord-updater` | GitHub Releases checker and Phoenix downloader |
+| `crates/phencord-common` | OS paths, `0600` config, rotating logs, health registry |
+| `crates/phencord-launcher` | `phencord` CLI |
+| `crates/phencord-installer` | Cross-platform WebView GUI installer (`tao` + `wry`) |
+| `plugins/` | Built-in native Rust plugins (`FakeNitro` + 10 groups) |
 
----
-
-## Frequently Asked Questions (FAQ)
-
-### Does Vencord or BetterDiscord work on Discord Phoenix?
-No. Vencord, BetterDiscord, Equicord, and Vesktop are built for Electron/Chromium Discord and cannot inject into Discord's new native GPUI client (**Discord Phoenix**). **Phencord** is built specifically as the native Rust **Vencord equivalent** and **BetterDiscord alternative** for Discord Phoenix.
-
-### Are plugins loaded automatically or only when enabled?
-All 180 built-in plugins ship inside Phencord (just like Vencord — no external plugin downloads required), and they are **strictly lazy**: a disabled plugin installs zero hooks and allocates zero runtime overhead until you toggle it on.
-
-### Can I use existing Vencord / BetterDiscord `.theme.css` themes?
-Yes. Drop `.theme.css` files into Phencord's `themes/` folder (or add direct HTTPS links in **Themes → Online Themes**) and Phencord maps standard Vencord/BetterDiscord CSS color variables onto Discord Phoenix's `ManaTheme` live with hot-reload.
-
-### macOS says `"Phencord Installer" Not Opened` ("Apple could not verify...")
-Because Phencord is an independent open-source project without a paid Apple Developer ID notarization certificate, macOS Gatekeeper blocks `.dmg` downloads coming from a web browser. Install via Terminal (`curl -fsSL https://raw.githubusercontent.com/aerosstube/phencord/main/scripts/install.sh | sh`) to avoid Gatekeeper completely, or after dragging **Phencord Installer** from the DMG to **Applications**, run `xattr -dr com.apple.quarantine "/Applications/Phencord Installer.app"` (or allow it in **System Settings → Privacy & Security → Open Anyway**).
-
-### What security protections does Phencord implement?
-Phencord enforces SHA-256 verification strictly before archive extraction (blocking Tar-Slip symlinks and decompression bombs), disables `innerHTML` with a strict CSP in the GUI installer, restricts cloud/theme fetches to `https://` with SSRF blocking, keeps private config/logs at `0600` on Unix, and installs inline hooks atomically.
-
----
+</details>
 
 ## Disclaimer
 
-Client modifications are against Discord's Terms of Service. While Discord generally focuses enforcement on abuse, self-botting, and spam rather than harmless cosmetic mods, you use Phencord entirely at your own risk.
+Client modifications violate Discord's Terms of Service. If losing your account would be a problem for you, do not use client mods.
 
-Phencord is an independent open-source project and is **not affiliated with, endorsed by, or associated with Discord Inc., Vencord, or BetterDiscord**.
-
----
+Phencord is an independent open-source project and is not affiliated with or endorsed by Discord Inc., Vencord, or BetterDiscord.
 
 ## License
 
-Licensed under the [MIT License](LICENSE).
+MIT. See [LICENSE](LICENSE).
