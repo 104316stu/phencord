@@ -1,0 +1,58 @@
+//! Phencord host runtime (`rlib`) for Discord Phoenix (`macos`, `linux`,
+//! `windows` on `aarch64` and `x86_64`).
+//!
+//! Owns sigscan caching, inline hooks, GPUI Settings UI, live themes,
+//! hot-reload watching, native plugins, and the lazy WASM plugin bridge.
+//! Loaded by the thin `phencord-loader` `cdylib` entrypoint via [`boot`].
+
+pub(crate) mod actions;
+#[forbid(unsafe_code)] mod boot_gate;
+mod bootstrap;
+mod gpui;
+pub(crate) mod menus;
+pub(crate) mod narrator;
+mod native_input;
+pub(crate) mod open_in_app;
+pub(crate) mod plugin_bus;
+pub(crate) mod plugins;
+pub(crate) mod rest_intercept;
+#[forbid(unsafe_code)] pub(crate) mod rpc_ipc;
+pub(crate) mod self_update;
+mod settings;
+#[cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
+pub(crate) mod spotify;
+pub(crate) mod system_badge;
+pub(crate) mod theme_fonts;
+mod theme_hook;
+pub(crate) mod theme_node;
+pub(crate) mod theme_paint;
+pub(crate) mod ui_tap;
+#[forbid(unsafe_code)] pub(crate) mod wasm_bridge;
+#[forbid(unsafe_code)] pub(crate) mod wasm_v2_io;
+#[forbid(unsafe_code)] mod watcher;
+#[cfg(test)]
+#[forbid(unsafe_code)]
+mod watcher_fs_tests;
+#[cfg(test)]
+#[forbid(unsafe_code)]
+mod watcher_own_tests;
+#[cfg(test)]
+#[forbid(unsafe_code)]
+mod watcher_tests;
+#[cfg(windows)] pub(crate) mod win_pipe;
+#[cfg(all(test, windows))] pub(crate) mod win_pipe_test;
+
+pub(crate) use bootstrap::{
+   apply_all_user_config,
+   apply_all_user_config_scoped,
+};
+pub(crate) use plugins::fakenitro;
+pub(crate) use watcher::{
+   mark_self_config_write,
+   restore_self_config_write,
+};
+
+/// Boots the Phencord host runtime inside the current Discord Phoenix process.
+pub fn boot() {
+   bootstrap::bootstrap_entry();
+}

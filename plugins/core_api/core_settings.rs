@@ -1,8 +1,19 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{
+   AtomicBool,
+   Ordering,
+};
 
-use phencord_common::health::{self, SubsystemStatus};
+use phencord_common::health::{
+   self,
+   SubsystemStatus,
+};
 
-use crate::plugins::api::{HookCaps, NativePlugin, PluginContext, PluginSpec};
+use crate::plugins::api::{
+   HookCaps,
+   NativePlugin,
+   PluginContext,
+   PluginSpec,
+};
 
 // ---------------------------------------------------------------------------
 // 1. AccessGate (`_core/accessGate`) — Phencord Required Core
@@ -11,51 +22,51 @@ use crate::plugins::api::{HookCaps, NativePlugin, PluginContext, PluginSpec};
 static ACCESS_GATE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 const ACCESS_GATE_SPEC: PluginSpec = PluginSpec {
-    id: "_core/accessGate",
-    name: "AccessGate",
-    description: "Unlocks Discord Phoenix client access and disables beta locks",
-    authors: &["aerosstube"],
-    tags: &[],
-    required: true,
-    hidden: false,
-    requires_restart: true,
-    default_enabled: true,
-    dependencies: &[],
-    capabilities: HookCaps::NONE,
-    settings: &[],
+   id:               "_core/accessGate",
+   name:             "AccessGate",
+   description:      "Unlocks Discord Phoenix client access and disables beta locks",
+   authors:          &["aerosstube"],
+   tags:             &[],
+   required:         true,
+   hidden:           false,
+   requires_restart: true,
+   default_enabled:  true,
+   dependencies:     &[],
+   capabilities:     HookCaps::NONE,
+   settings:         &[],
 };
 
 pub(super) struct AccessGatePlugin;
 
 impl NativePlugin for AccessGatePlugin {
-    fn spec(&self) -> &'static PluginSpec {
-        &ACCESS_GATE_SPEC
-    }
+   fn spec(&self) -> &'static PluginSpec {
+      &ACCESS_GATE_SPEC
+   }
 
-    fn on_enable(&self, _ctx: &PluginContext<'_>) {
-        ACCESS_GATE_ACTIVE.store(true, Ordering::Release);
-        if let Some(status) = access_gate_status() {
-            log::debug!(
-                "core_api/accessGate: active (state={:?}, detail={})",
-                status.state,
-                status.detail
-            );
-        }
-    }
+   fn on_enable(&self, _ctx: &PluginContext<'_>) {
+      ACCESS_GATE_ACTIVE.store(true, Ordering::Release);
+      if let Some(status) = access_gate_status() {
+         log::debug!(
+            "core_api/accessGate: active (state={:?}, detail={})",
+            status.state,
+            status.detail
+         );
+      }
+   }
 
-    fn on_disable(&self, _ctx: &PluginContext<'_>) {
-        ACCESS_GATE_ACTIVE.store(false, Ordering::Release);
-    }
+   fn on_disable(&self, _ctx: &PluginContext<'_>) {
+      ACCESS_GATE_ACTIVE.store(false, Ordering::Release);
+   }
 }
 
 #[allow(dead_code)]
 pub fn is_access_gate_active() -> bool {
-    ACCESS_GATE_ACTIVE.load(Ordering::Acquire)
+   ACCESS_GATE_ACTIVE.load(Ordering::Acquire)
 }
 
 #[allow(dead_code)]
 pub fn access_gate_status() -> Option<SubsystemStatus> {
-    health::snapshot().subsystems.remove("access_gate")
+   health::snapshot().subsystems.remove("access_gate")
 }
 
 // ---------------------------------------------------------------------------
@@ -63,27 +74,28 @@ pub fn access_gate_status() -> Option<SubsystemStatus> {
 // ---------------------------------------------------------------------------
 
 const SETTINGS_SPEC: PluginSpec = PluginSpec {
-    id: "_core/settings",
-    name: "Settings",
-    description: "Adds Settings UI and debug info",
-    authors: &["aerosstube"],
-    tags: &[],
-    required: true,
-    hidden: false,
-    requires_restart: true,
-    default_enabled: true,
-    dependencies: &[],
-    capabilities: HookCaps::NONE,
-    settings: &[],
+   id:               "_core/settings",
+   name:             "Settings",
+   description:      "Adds Settings UI and debug info",
+   authors:          &["aerosstube"],
+   tags:             &[],
+   required:         true,
+   hidden:           false,
+   requires_restart: true,
+   default_enabled:  true,
+   dependencies:     &[],
+   capabilities:     HookCaps::NONE,
+   settings:         &[],
 };
 
-/// The Phencord section in Discord's settings is installed by the loader (`settings/`). Settings
-/// Location, Use QuickCSS and Include Vencord Info changed nothing there, so they are gone: the
-/// section always follows the Experience group and QuickCSS is switched on the Phencord page.
+/// The Phencord section in Discord's settings is installed by the loader
+/// (`settings/`). Settings Location, Use QuickCSS and Include Vencord Info
+/// changed nothing there, so they are gone: the section always follows the
+/// Experience group and QuickCSS is switched on the Phencord page.
 pub(super) struct SettingsPlugin;
 
 impl NativePlugin for SettingsPlugin {
-    fn spec(&self) -> &'static PluginSpec {
-        &SETTINGS_SPEC
-    }
+   fn spec(&self) -> &'static PluginSpec {
+      &SETTINGS_SPEC
+   }
 }

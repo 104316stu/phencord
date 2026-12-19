@@ -1,6 +1,6 @@
 # Phencord — Agent & Developer Guide
 
-Phencord is a cross-platform (`macOS arm64 + x86_64`, `Windows x86_64 + arm64`, `Linux x86_64 + arm64`) native Rust mod loader for **Discord Phoenix** (currently shipped on the `Discord Development` channel). It injects a native library (`libphencord.dylib` / `phencord.dll` / `libphencord.so`) into the GPUI-based Discord binary, renders native Vencord-style Settings tabs directly inside Discord's GPUI tree, runs 180 lazy native Rust plugins plus an optional sandboxed QuickJS runtime, applies `.theme.css` themes onto `ManaTheme`, and renders a zero-idle native wallpaper backdrop (Metal on macOS, Win32 on Windows).
+Phencord is a cross-platform (`macOS arm64 + x86_64`, `Windows x86_64 + arm64`, `Linux x86_64 + arm64`) native Rust mod loader for **Discord Phoenix** (currently shipped on the `Discord Development` channel). It injects a native library (`libphencord.dylib` / `phencord.dll` / `libphencord.so`) into the GPUI-based Discord binary, renders native Vencord-style Settings tabs directly inside Discord's GPUI tree, runs 180 lazy native Rust plugins, applies `.theme.css` themes onto `ManaTheme`, and renders a zero-idle native wallpaper backdrop (Metal on macOS, Win32 on Windows).
 
 > `CLAUDE.md` and `GEMINI.md` are symlinks to this file. Keep all repository-wide instructions here so every AI agent reads the exact same source of truth.
 
@@ -23,7 +23,6 @@ phencord-loader (injected cdylib: libphencord.dylib / phencord.dll / libphencord
   ├── phencord-hook     (ARM64 + x86_64 inline detour & sret hooker, W^X memory, thread park)
   ├── phencord-themes   (.theme.css parser, color math, live ManaTheme applicator)
   ├── phencord-backdrop (macOS Metal & Windows Win32 wallpaper backdrop, safe image decoder, update toast)
-  ├── phencord-runtime  (sandboxed QuickJS user-plugin runtime)
   ├── phencord-updater
   └── plugins/          (180 native Rust plugins compiled lazily into phencord-loader)
 ```
@@ -36,13 +35,12 @@ phencord-loader (injected cdylib: libphencord.dylib / phencord.dll / libphencord
    - Runs signature scan (or loads validated cache gated by `SCAN_SCHEMA_VERSION`) to locate GPUI widget constructors, User Settings sidebar/content/overlay hooks, `ManaTheme` color table, message/voice/capability functions, plugin hooks, and icon tables.
 2. **Native GPUI Settings UI (`settings/` + `gpui/` + `native_input/`):**
    - `settings/` hooks Discord's User Settings sidebar builder, settings page router, and outer overlay renderer. It caches live `*mut Window` / `*mut App` pointers only while Settings is open and validates window liveness (`is_window_alive()`) before every UI refresh.
-   - `gpui/` builds native GPUI `RawDiv` / `Builder` / `Action` trees matching Vencord's 1-to-1 layout (`Phencord`, `Plugins`, `Themes`, `Updater`, `Cloud`, `Backup & Restore`, plus modal plugin settings popups rendered over the dimmed Settings overlay).
+   - `gpui/` builds native GPUI `RawDiv` / `Builder` / `Action` trees matching Vencord's 1-to-1 layout (`Phencord`, `Plugins`, `Themes`, `Updater`, `Backup & Restore`, plus modal plugin settings popups rendered over the dimmed Settings overlay).
    - `native_input/` captures OS keyboard input (macOS `NSEvent` monitor / Win32 hooks) strictly while an input field inside Phencord Settings is focused, enforces UTF-8 length caps, and blurs automatically when Settings closes or tabs switch.
 3. **Lazy Native Plugin System (`plugins/api.rs` + `plugins/api/` + `crates/phencord-loader/src/plugins/` + `plugin_bus/`):**
    - All 180 native plugins declare static metadata (`PluginSpec`, settings schema, category, authors) without allocating hooks at startup.
    - `plugin_bus/` dispatches message/edit/incoming/voice/UI events only to **enabled** plugins. Disabled plugins attach zero hooks and perform zero background work.
    - `plugins/fakenitro/` (`hooks.rs` + safe `incoming.rs`/`outgoing.rs`/`state.rs`) hooks `UserCapabilities` (using `#[repr(C, align(16))]` `AlignedCaps`), emoji/sticker sending, Nitro themes, and streaming quality gates.
-   - Optional user JS plugins live under `PhencordPaths::plugins_dir` and execute inside `phencord-runtime` (QuickJS with execution timeout interrupt handler, stack cap, and strict directory containment).
 4. **Live Themes & Native Backdrop (`theme_hook/` + `phencord-themes` + `phencord-backdrop`):**
    - `phencord-themes` parses Vencord/BetterDiscord `.theme.css` files with cycle/DAG Billion-Laughs protection (`MAX_RESOLVED_LEN`), computes semantic colors, and patches Discord's `ManaTheme` table via immutable `AtomicPtr<FastEntry>` snapshots in `theme_hook/`.
    - `phencord-backdrop/src/macos/` attaches an event-driven `CAMetalLayer` child window behind Discord's transparent window with zero idle redraws (with Win32 backdrop/toast in `windows/` + `render_cpu.rs`); `picture.rs` guards image decoding against decompression bombs; `toast/` renders the bottom-right update toast.
@@ -65,7 +63,6 @@ phencord-loader (injected cdylib: libphencord.dylib / phencord.dll / libphencord
 | `crates/phencord-sigscan` | `lib.rs`, `image.rs` (`BinaryImage`), `macho.rs`, `elf.rs`, `pe.rs`, `arch_arm64.rs`, `arch_x64.rs`, `func_decode/`, `locate/` (`locate_all()`, `SCAN_SCHEMA_VERSION`), `locate_settings/`, `locate_gpui/`, `locate_fakenitro/`, `locate_plugins/`, `patcher/` (reversible OS patching) |
 | `crates/phencord-themes` | `aliases.rs`, `css.rs` (`.theme.css` parser, `@meta` headers, Billion-Laughs safe `var()` resolver), `color.rs` (hex/rgba/hsl color math), `engine/` (`ThemeEngine`, `ManaTheme` semantic table applicator) |
 | `crates/phencord-backdrop` | `lib.rs` (UNC/path guards), `macos/` (event-driven Metal `CAMetalLayer` backdrop, `AutoreleasePool`, `OwnedId`), `windows/` + `render_cpu.rs` (native Win32 backdrop & CPU renderer), `linux.rs`, `picture.rs` (dimension + allocation-bounded image decoder), `toast/` (native bottom-right update toast) |
-| `crates/phencord-runtime` | `lib.rs`, `plugin.rs`, `worker.rs`, `tests.rs` (sandboxed QuickJS `PluginRuntime`, interrupt timeout, stack limit, directory-bound script loading) |
 | `crates/phencord-updater` | `lib.rs` (`UpdateBannerState`, `compute_banner`, `BUILD_CHANNEL`, `BUILD_COMMIT`), `github/` (`UpdateChannel`, `check_release`, `select_beta_release`, `select_nightly_release`, `is_update_available`, `is_standalone_installer_asset`, `validate_release_asset_name`, SHA-256 check), `phoenix/` (Discord CDN manifest fetch, SHA-256-before-decompression, Tar-Slip safe atomic swap), `build.rs` |
 | `crates/phencord-loader` | `lib.rs` (ctor/`DllMain`), `bootstrap.rs`, `watcher.rs` (hot-reload watcher), `settings/` (User Settings hooks, window lifetime guards), `gpui/` (`Builder`, `Action`, `RawDiv`, `dispatch_action()`, Vencord 1-to-1 Settings UI & modals), `native_input/` (focused keyboard capture & editing), `theme_hook/` (lock-free `AtomicPtr<FastEntry>` color override), `plugin_bus/` (event router & lazy hook registry), `plugins/` (compiles `plugins/` registry), `rpc_ipc/`, `open_in_app.rs`, `narrator.rs`, `spotify.rs`, `system_badge.rs` |
 | `crates/phencord-launcher` | `main.rs` (CLI commands), `platform/` (macOS/Linux/Windows Phoenix discovery, shadow/APC/LD_PRELOAD launch, uninstall), `build.rs` (Windows PE icon/version resource) |
@@ -117,7 +114,7 @@ echo "SECURITY_AGENT=$(pgrep -x SecurityAgent >/dev/null && echo true || echo fa
 ### Minimal `unsafe` Policy (Avoid `unsafe` by Default)
 - **Do NOT introduce `unsafe` unless strictly unavoidable at a raw FFI / inline-hooking / ABI boundary.** Prefer safe Rust idioms, safe scoped wrappers (such as `gpui::StyleMut`), or vetted safe crates (such as `muda` on macOS and `winreg` on Windows) over hand-rolled `extern` / `objc_msgSend` / `transmute` FFI.
 - **NEVER remove or weaken `forbid(unsafe_code)` attributes.** The compiler enforces zero `unsafe` across:
-  - Whole crates: `phencord-installer`, `phencord-updater`, `phencord-runtime` (`#![forbid(unsafe_code)]`), plus `phencord-common` and `phencord-launcher` on non-Windows (`#![cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]`, with `phencord-common::{config,health,logging,paths}` forbidden on all platforms).
+  - Whole crates: `phencord-installer`, `phencord-updater` (`#![forbid(unsafe_code)]`), plus `phencord-common` and `phencord-launcher` on non-Windows (`#![cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]`, with `phencord-common::{config,health,logging,paths}` forbidden on all platforms).
   - Pure-safe modules inside FFI crates: `phencord-sigscan` (`patcher`, `locate*`, `arch_*`, `func_decode`), `phencord-themes` (`aliases`, `color`, `css`), `phencord-backdrop` (`picture`, `render_cpu`, `linux`), `phencord-loader` (`rpc_ipc`, `watcher`, all 179 native plugins + lifecycle/dispatch/registry/support, `fakenitro/{incoming,outgoing,state}`, and all GPUI pages, modals, cards, cache, state, and dispatch modules).
 - **When `unsafe` is genuinely required** (inline hooks in `phencord-hook`, live image readers in `phencord-sigscan`, low-level GPUI/ObjC/Win32 FFI in `phencord-loader`/`phencord-backdrop`, `ManaTheme` writes in `phencord-themes/src/engine/semantic.rs`, `plugins/fakenitro/hooks.rs`, or Windows COM/APC in `windows_shell`/`launch`): isolate it inside the smallest possible private helper or RAII/scoped wrapper with a safe API, and explain the upheld invariant in a `// SAFETY:` comment.
 
@@ -130,9 +127,9 @@ echo "SECURITY_AGENT=$(pgrep -x SecurityAgent >/dev/null && echo true || echo fa
 
 ### Security Boundaries
 - **Installer WebView (`crates/phencord-installer`):** Zero `innerHTML` in `installer.html` and `installer.js` (use DOM `createElement`/`textContent`/`replaceChildren`), keep strict CSP, `with_navigation_handler`, `with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)`, `InFlightGuard` (`ipc.rs`), `validate_phoenix_target` (`actions/target.rs`), and `validate_external_url` (`actions/update.rs`, `https://` only, no `cmd /C start`).
-- **Updater & Cloud/Online Themes:** Enforce `https://`, SSRF IP/localhost blocking, timeouts, `redirects(0)`, bounded response reads, plain release asset filename validation + `resolve_contained`, and SHA-256 verification strictly **before** archive decompression/extraction (`phoenix/`), blocking Tar-Slip symlinks/hardlinks.
+- **Updater & Online Themes:** Enforce `https://`, SSRF IP/localhost blocking, timeouts, `redirects(0)`, bounded response reads, plain release asset filename validation + `resolve_contained`, and SHA-256 verification strictly **before** archive decompression/extraction (`phoenix/`), blocking Tar-Slip symlinks/hardlinks.
 - **Filesystem:** Use canonical symlink-safe `PhencordPaths::resolve_contained`, enforce `0o700` directories and `0o600` private files (config, logs, plugin stores) on Unix, and reject UNC paths in `phencord-backdrop`.
-- **Untrusted imports (`apply_settings_json`):** Never allow imported JSON to overwrite `updates.github_repo`, `cloud.backend_url`, or `safe_mode`.
+- **Untrusted imports (`apply_settings_json`):** Never allow imported JSON to overwrite `updates.github_repo` or `safe_mode`.
 
 ---
 
@@ -141,7 +138,11 @@ echo "SECURITY_AGENT=$(pgrep -x SecurityAgent >/dev/null && echo true || echo fa
 Run these before finishing any change:
 
 ```sh
-# 1. File line-limit check (every source file in crates/, plugins/, scripts/ must be <= 500 lines)
+# 0. Format with nightly rustfmt (reads .rustfmt.toml); the check must come back clean
+cargo +nightly fmt --all
+cargo +nightly fmt --all -- --check
+
+# 1. Source size limits (<= 500 code and <= 2000 test lines per file; blank lines, comments and imports not counted)
 ./scripts/check-file-lines.sh
 
 # 2. Full workspace unit & integration tests
@@ -182,7 +183,8 @@ Note on Cargo output: upstream `block v0.1.6` (pulled transitively on macOS) emi
 
 ## 6. Code Style & UI Conventions
 
-- **Hard 500-line-per-file limit (non-negotiable):** Every source code file in `crates/`, `plugins/`, and `scripts/` (`*.rs`, `*.html`, `*.css`, `*.js`, `*.sh`, `*.ps1`, `*.m`) **MUST NOT exceed 500 lines**. Never let a file grow past 500 lines when adding features, plugins, hooks, or tests; split into cohesive submodules proactively. Verify before finishing any change with `./scripts/check-file-lines.sh` (also enforced in CI).
+- **Formatting:** Rust follows the nightly rustfmt settings pinned in `.rustfmt.toml` (Sunbird's style: 3-space indent, width 100, aligned struct fields and enum discriminants, `StdExternalCrate` import groups, one import per line, wrapped comments; `unstable_features = true`), and `.editorconfig` carries the same indent for editors. Format with `cargo +nightly fmt --all` until `cargo +nightly fmt --all -- --check` is clean (chained closures can take a second pass). Never run stable `rustfmt` or stable `cargo fmt`, which ignore the unstable options and reformat every file. Keep `format_strings` off: nightly rustfmt splits string literals with `\"` escapes into invalid code. Start a doc heading such as `/// # Safety` after a blank `///` line, or `wrap_comments` merges it into the paragraph above.
+- **Source size limits (non-negotiable):** Every source code file in `crates/`, `plugins/`, and `scripts/` (`*.rs`, `*.html`, `*.css`, `*.js`, `*.sh`, `*.ps1`, `*.m`, `*.py`) holds **at most 500 lines of code and at most 2000 lines of tests**. Only content lines count: blank lines, comments, and imports (`use`, `extern crate`, `mod x;` declarations with their attributes, and each language's import lines) are not counted. Test code is a test file (`tests.rs`, `tests_*.rs`, `*_tests.rs`, `*_test.rs`, `test_*.rs`, `*fixture*.rs`, files under `tests/`, or a file declared by a `#[cfg(test)] mod x;`) plus every item behind `#[test]` or a test-only `#[cfg(test)]` / `#[cfg(all(test, ...))]` in other files. Split into cohesive submodules before a file passes either limit. Verify before finishing any change with `./scripts/check-file-lines.sh` (also enforced in CI).
 - All in-Discord UI copy, settings labels, and tooltips are **English** and match Vencord's layout, spacing, and native Discord GPUI components 1-to-1. Do not alter card geometry, padding, or modal layout unless explicitly requested.
 - Keep cross-platform `#[cfg(...)]` code warning-free under `cargo clippy --workspace --all-targets -- -D warnings` on Linux, macOS, and Windows (gate macOS-only helpers/imports/tests properly).
 - When bumping signature scanner structs or offsets in `crates/phencord-sigscan`, increment `SCAN_SCHEMA_VERSION` so stale user caches invalidate cleanly.

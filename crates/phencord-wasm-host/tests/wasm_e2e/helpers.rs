@@ -1,0 +1,353 @@
+//! Shared `OnceLock` fixture compiler and binary tamper helpers for WASM E2E tests.
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use phencord_sdk::types::PluginManifest;
+use phencord_wasm_build::{
+    build_all_pilots, build_crate_to_component, embed_manifest_section, write_atomic,
+    MANIFEST_SECTION_NAME,
+};
+use phencord_wasm_host::{MockHostBackend, WasmPluginHost};
+
+pub const EXPECTED_V1_PLUGIN_IDS: &[&str] = &[
+    "betterGifAltText",
+    "biggerStreamPreview",
+    "blurNsfw",
+    "callTimer",
+    "clearURLs",
+    "clientTheme",
+    "customCommands",
+    "disableCallIdle",
+    "fixImagesQuality",
+    "iLoveSpam",
+    "messageLatency",
+    "messageLinkEmbeds",
+    "messageLogger",
+    "noReplyMention",
+    "notificationVolume",
+    "onePingPerDM",
+    "platformIndicators",
+    "relationshipNotifier",
+    "secretRingTone",
+    "showMeYourName",
+    "streamerModeOnStream",
+    "textReplace",
+    "unindent",
+    "userVoiceShow",
+    "vcDoubleClick",
+    "vcNarrator",
+    "volumeBooster",
+];
+
+pub const EXPECTED_PILOT_IDS: &[&str] = &[
+    "alwaysExpandRoles",
+    "anonymiseFileNames",
+    "autoDndWhilePlaying.discordDesktop",
+    "betterGifAltText",
+    "betterRoleContext",
+    "betterRoleDot",
+    "betterSearch",
+    "betterSessions",
+    "betterSettings",
+    "biggerStreamPreview",
+    "blurNsfw",
+    "callTimer",
+    "characterCounter",
+    "clearURLs",
+    "clientTheme",
+    "copyFileContents",
+    "customCommands",
+    "customIdle",
+    "customRPC",
+    "disableCallIdle",
+    "experiments",
+    "fixImagesQuality",
+    "fullSearchContext",
+    "gameActivityToggle",
+    "gifPaste",
+    "hideAttachments",
+    "iLoveSpam",
+    "ignoreActivities",
+    "ircColors",
+    "keepCurrentChannel",
+    "loadingQuotes",
+    "memberCount",
+    "messageLatency",
+    "messageLinkEmbeds",
+    "messageLogger",
+    "moreQuickReactions",
+    "musicRichPresence",
+    "newGuildSettings",
+    "noF1",
+    "noMaskedUrlPaste",
+    "noMosaic",
+    "noReplyMention",
+    "noSystemBadge.discordDesktop",
+    "noTypingAnimation",
+    "noUnblockToJump",
+    "notificationVolume",
+    "onePingPerDM",
+    "openInApp",
+    "plainFolderIcon",
+    "platformIndicators",
+    "quickMention",
+    "relationshipNotifier",
+    "replaceGoogleSearch",
+    "secretRingTone",
+    "sendTimestamps",
+    "serverInfo",
+    "showAllMessageButtons",
+    "showMeYourName",
+    "silentTyping",
+    "spotifyControls",
+    "spotifyShareCommands",
+    "stickerPaste",
+    "streamerModeOnStream",
+    "superReactionTweaks",
+    "textReplace",
+    "typingIndicator",
+    "typingTweaks",
+    "unindent",
+    "unsuppressEmbeds",
+    "userVoiceShow",
+    "vcDoubleClick",
+    "vcNarrator",
+    "viewRaw",
+    "volumeBooster",
+    "whoReacted",
+    "xsOverlay",
+];
+
+pub struct BuiltFixtures {
+    pub pilots_dir: PathBuf,
+    pub pilots: BTreeMap<String, Vec<u8>>,
+    pub faulty_bytes: Vec<u8>,
+    pub faulty_v2_bytes: Vec<u8>,
+    pub slim_v2_bytes: Vec<u8>,
+}
+
+impl BuiltFixtures {
+    pub fn pilot_bytes(&self, id: &str) -> Vec<u8> {
+        self.pilots
+            .get(id)
+            .unwrap_or_else(|| panic!("missing compiled pilot `{id}`"))
+            .clone()
+    }
+}
+
+pub fn fixtures() -> &'static BuiltFixtures {
+    static FIXTURES: OnceLock<BuiltFixtures> = OnceLock::new();
+    FIXTURES.get_or_init(compile_all_fixtures)
+}
+
+fn workspace_root() -> PathBuf {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest_dir
+        .parent()
+        .and_then(Path::parent)
+        .expect("crates/phencord-wasm-host sits two levels below workspace root")
+        .to_path_buf()
+}
+
+fn compile_all_fixtures() -> BuiltFixtures {
+    let root = workspace_root();
+    let pilot_target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"));
+    let out_dir = pilot_target_dir.join("wasm-plugins-test");
+    let faulty_out_dir = out_dir.join("fixtures");
+    let faulty_target_dir = out_dir.join("faulty-target");
+    let faulty_manifest = root
+        .join("crates")
+        .join("phencord-wasm-host")
+        .join("test-fixtures")
+        .join("faulty-plugin")
+        .join("Cargo.toml");
+    let faulty_v2_manifest = root
+        .join("crates")
+        .join("phencord-wasm-host")
+        .join("test-fixtures")
+        .join("faulty-plugin-v2")
+        .join("Cargo.toml");
+    let slim_v2_manifest = root
+        .join("crates")
+        .join("phencord-wasm-host")
+        .join("test-fixtures")
+        .join("slim-plugin-v2")
+        .join("Cargo.toml");
+
+    // Remove stale top-level .wasm files so scan_dir tests see only the 76 built plugins.
+    if let Ok(entries) = fs::read_dir(&out_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("wasm") {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    let built_pilots = build_all_pilots(&root, &out_dir, &pilot_target_dir, None)
+        .expect("build all 76 wasm components");
+    assert_eq!(
+        built_pilots.len(),
+        EXPECTED_PILOT_IDS.len(),
+        "expected exactly 76 compiled plugins"
+    );
+
+    println!("=== Compiled WASM Component Sizes ===");
+    let mut pilots = BTreeMap::new();
+    for (path, manifest) in built_pilots {
+        let bytes = fs::read(&path).expect("read compiled pilot wasm");
+        println!(
+            "  {:<24} {:>8} B ({:>6.2} KiB)  {}",
+            manifest.id,
+            bytes.len(),
+            bytes.len() as f64 / 1024.0,
+            path.display()
+        );
+        pilots.insert(manifest.id, bytes);
+    }
+
+    let (faulty_bytes, faulty_manifest_data) =
+        build_crate_to_component(&faulty_manifest, "faulty-plugin", &faulty_target_dir)
+            .expect("build faulty-plugin wasm component");
+    let faulty_path = faulty_out_dir.join("faulty-plugin.wasm");
+    write_atomic(&faulty_path, &faulty_bytes).expect("write faulty-plugin.wasm");
+    println!(
+        "  {:<24} {:>8} B ({:>6.2} KiB)  {}",
+        faulty_manifest_data.id,
+        faulty_bytes.len(),
+        faulty_bytes.len() as f64 / 1024.0,
+        faulty_path.display()
+    );
+
+    let (faulty_v2_bytes, faulty_v2_manifest_data) =
+        build_crate_to_component(&faulty_v2_manifest, "faulty-plugin-v2", &faulty_target_dir)
+            .expect("build faulty-plugin-v2 wasm component");
+    let faulty_v2_path = faulty_out_dir.join("faulty-plugin-v2.wasm");
+    write_atomic(&faulty_v2_path, &faulty_v2_bytes).expect("write faulty-plugin-v2.wasm");
+    println!(
+        "  {:<24} {:>8} B ({:>6.2} KiB)  {}",
+        faulty_v2_manifest_data.id,
+        faulty_v2_bytes.len(),
+        faulty_v2_bytes.len() as f64 / 1024.0,
+        faulty_v2_path.display()
+    );
+
+    let (slim_v2_bytes, slim_v2_manifest_data) =
+        build_crate_to_component(&slim_v2_manifest, "slim-plugin-v2", &faulty_target_dir)
+            .expect("build slim-plugin-v2 wasm component");
+    let slim_v2_path = faulty_out_dir.join("slim-plugin-v2.wasm");
+    write_atomic(&slim_v2_path, &slim_v2_bytes).expect("write slim-plugin-v2.wasm");
+    println!(
+        "  {:<24} {:>8} B ({:>6.2} KiB)  {}",
+        slim_v2_manifest_data.id,
+        slim_v2_bytes.len(),
+        slim_v2_bytes.len() as f64 / 1024.0,
+        slim_v2_path.display()
+    );
+
+    BuiltFixtures {
+        pilots_dir: out_dir,
+        pilots,
+        faulty_bytes,
+        faulty_v2_bytes,
+        slim_v2_bytes,
+    }
+}
+
+pub fn host_with_faulty_v2() -> (WasmPluginHost, Arc<MockHostBackend>) {
+    let backend = Arc::new(MockHostBackend::new());
+    let mut host = WasmPluginHost::new(Arc::clone(&backend) as Arc<_>);
+    host.register_wasm_bytes(fixtures().faulty_v2_bytes.clone())
+        .expect("register faulty-plugin-v2 wasm");
+    (host, backend)
+}
+
+pub fn host_with_slim_v2() -> (WasmPluginHost, Arc<MockHostBackend>) {
+    let backend = Arc::new(MockHostBackend::new());
+    let mut host = WasmPluginHost::new(Arc::clone(&backend) as Arc<_>);
+    host.register_wasm_bytes(fixtures().slim_v2_bytes.clone())
+        .expect("register slim-plugin-v2 wasm");
+    (host, backend)
+}
+
+pub fn host_with_pilot(id: &str) -> (WasmPluginHost, Arc<MockHostBackend>) {
+    let backend = Arc::new(MockHostBackend::new());
+    let mut host = WasmPluginHost::new(Arc::clone(&backend) as Arc<_>);
+    host.register_wasm_bytes(fixtures().pilot_bytes(id))
+        .expect("register pilot wasm");
+    (host, backend)
+}
+
+pub fn host_with_faulty() -> (WasmPluginHost, Arc<MockHostBackend>) {
+    let backend = Arc::new(MockHostBackend::new());
+    let mut host = WasmPluginHost::new(Arc::clone(&backend) as Arc<_>);
+    host.register_wasm_bytes(fixtures().faulty_bytes.clone())
+        .expect("register faulty-plugin wasm");
+    (host, backend)
+}
+
+/// Replaces the top-level `"phencord-manifest-v1"` custom section with `forged`.
+pub fn replace_manifest_section(component_bytes: &[u8], forged: &PluginManifest) -> Vec<u8> {
+    assert!(
+        component_bytes.len() >= 8 && &component_bytes[..4] == b"\0asm",
+        "expected valid wasm component header"
+    );
+    let mut stripped = Vec::with_capacity(component_bytes.len());
+    stripped.extend_from_slice(&component_bytes[..8]);
+
+    let mut pos = 8;
+    let mut removed = false;
+    while pos < component_bytes.len() {
+        let section_start = pos;
+        let section_id = component_bytes[pos];
+        pos += 1;
+        let section_len = read_leb_u32(component_bytes, &mut pos) as usize;
+        let payload_start = pos;
+        let payload_end = payload_start
+            .checked_add(section_len)
+            .expect("section length overflow");
+        assert!(payload_end <= component_bytes.len(), "truncated section");
+
+        let is_manifest_section = if section_id == 0 {
+            let mut cursor = payload_start;
+            let name_len = read_leb_u32(component_bytes, &mut cursor) as usize;
+            let name_end = cursor.checked_add(name_len).expect("name length overflow");
+            assert!(name_end <= payload_end, "truncated custom section name");
+            &component_bytes[cursor..name_end] == MANIFEST_SECTION_NAME.as_bytes()
+        } else {
+            false
+        };
+
+        if is_manifest_section {
+            removed = true;
+        } else {
+            stripped.extend_from_slice(&component_bytes[section_start..payload_end]);
+        }
+        pos = payload_end;
+    }
+
+    assert!(removed, "original component must contain manifest section");
+    embed_manifest_section(&stripped, forged).expect("embed forged manifest section")
+}
+
+fn read_leb_u32(bytes: &[u8], pos: &mut usize) -> u32 {
+    let mut result = 0u32;
+    let mut shift = 0u32;
+    loop {
+        let byte = *bytes.get(*pos).expect("unexpected EOF reading LEB128");
+        *pos += 1;
+        result |= u32::from(byte & 0x7f) << shift;
+        if (byte & 0x80) == 0 {
+            return result;
+        }
+        shift += 7;
+        assert!(shift < 35, "LEB128 u32 overflow");
+    }
+}

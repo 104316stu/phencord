@@ -1,0 +1,12 @@
+//! Real compiled `.wasm` end-to-end and adversarial sandbox tests under Wasmtime Pulley64.
+
+#![forbid(unsafe_code)]
+
+#[path = "wasm_e2e/helpers.rs"]
+mod helpers;
+#[path = "wasm_e2e/pilots.rs"]
+mod pilots;
+#[path = "wasm_e2e/sandbox.rs"]
+mod sandbox;
+#[path = "wasm_e2e/v2_adversarial.rs"]
+mod v2_adversarial;

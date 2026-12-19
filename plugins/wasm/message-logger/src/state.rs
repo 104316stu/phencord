@@ -1,0 +1,235 @@
+//! Settings schema, bounded RAM-only LRU state, and pure helpers for `MessageLogger`.
+
+use std::collections::{HashMap, VecDeque};
+
+use phencord_sdk::Settings;
+use serde_json::Value;
+
+/// All 6 configurable settings for `MessageLogger`, matching the native plugin keys.
+#[derive(Clone, Debug, PartialEq, Eq, Settings)]
+pub struct MessageLoggerSettings {
+    #[setting(
+        key = "logEdits",
+        label = "Log Edits",
+        description = "Whether to log edited messages",
+        default = true
+    )]
+    pub log_edits: bool,
+    #[setting(
+        key = "inlineEdits",
+        label = "Inline Edits",
+        description = "Whether to display edit history as part of message content",
+        default = true
+    )]
+    pub inline_edits: bool,
+    #[setting(
+        key = "ignoreBots",
+        label = "Ignore Bots",
+        description = "Whether to ignore messages by bots",
+        default = true
+    )]
+    pub ignore_bots: bool,
+    #[setting(
+        key = "ignoreUsers",
+        label = "Ignore Users",
+        description = "Comma-separated list of user IDs to ignore",
+        default = "",
+        placeholder = "123456789012345678, ..."
+    )]
+    pub ignore_users: String,
+    #[setting(
+        key = "ignoreChannels",
+        label = "Ignore Channels",
+        description = "Comma-separated list of channel IDs to ignore",
+        default = "",
+        placeholder = "123456789012345678, ..."
+    )]
+    pub ignore_channels: String,
+    #[setting(
+        key = "ignoreGuilds",
+        label = "Ignore Guilds",
+        description = "Comma-separated list of guild IDs to ignore",
+        default = "",
+        placeholder = "123456789012345678, ..."
+    )]
+    pub ignore_guilds: String,
+}
+
+pub(crate) fn escape_logger_markdown(s: &str) -> String {
+    s.replace("```", "\\`\\`\\`")
+        .replace("||", "\\|\\|")
+        .replace("~~", "\\~\\~")
+}
+
+pub(crate) const MAX_TOTAL_HISTORY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ID_BYTES: usize = 64;
+
+#[derive(Clone, Debug)]
+pub(crate) struct EditHistoryEntry {
+    pub(crate) content: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LoggedMessage {
+    pub(crate) id: String,
+    pub(crate) latest_content: String,
+    pub(crate) edits: Vec<EditHistoryEntry>,
+}
+
+impl LoggedMessage {
+    pub(crate) fn byte_size(&self) -> usize {
+        self.edits
+            .iter()
+            .fold(self.id.len().saturating_add(self.latest_content.len()), |acc, e| {
+                acc.saturating_add(e.content.len())
+            })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct MessageLoggerState {
+    capacity: usize,
+    max_total_bytes: usize,
+    total_bytes: usize,
+    pub(crate) entries: HashMap<String, LoggedMessage>,
+    pub(crate) order: VecDeque<String>,
+}
+
+impl MessageLoggerState {
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            max_total_bytes: MAX_TOTAL_HISTORY_BYTES,
+            total_bytes: 0,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
+
+    fn evict_excess(&mut self) {
+        while self.order.len() > self.capacity || self.total_bytes > self.max_total_bytes {
+            let Some(evicted) = self.order.pop_front() else {
+                self.total_bytes = 0;
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&evicted) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.byte_size());
+            }
+        }
+    }
+
+    pub(crate) fn touch(&mut self, id: &str) {
+        if let Some(pos) = self.order.iter().position(|x| x == id) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(id.to_owned());
+        self.evict_excess();
+    }
+
+    pub(crate) fn upsert(&mut self, entry: LoggedMessage) {
+        let id = entry.id.clone();
+        let new_bytes = entry.byte_size();
+        if let Some(old) = self.entries.insert(id.clone(), entry) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.byte_size());
+        }
+        self.total_bytes = self.total_bytes.saturating_add(new_bytes);
+        self.touch(&id);
+    }
+
+    pub(crate) fn record_content_update(
+        &mut self,
+        id: &str,
+        incoming_content: String,
+        log_edits: bool,
+        max_edits_per_msg: usize,
+    ) -> Vec<EditHistoryEntry> {
+        let Some(existing) = self.entries.get_mut(id) else {
+            return Vec::new();
+        };
+        let old_bytes = existing.byte_size();
+        if existing.latest_content != incoming_content {
+            let prev_content = std::mem::replace(&mut existing.latest_content, incoming_content);
+            if log_edits
+                && !prev_content.trim().is_empty()
+                && existing
+                    .edits
+                    .last()
+                    .is_none_or(|e| e.content != prev_content)
+            {
+                if existing.edits.len() >= max_edits_per_msg {
+                    let excess = existing.edits.len() + 1 - max_edits_per_msg;
+                    existing.edits.drain(..excess);
+                }
+                existing.edits.push(EditHistoryEntry {
+                    content: prev_content,
+                });
+            }
+        }
+        let new_bytes = existing.byte_size();
+        let edits = existing.edits.clone();
+        self.total_bytes = self
+            .total_bytes
+            .saturating_sub(old_bytes)
+            .saturating_add(new_bytes);
+        self.touch(id);
+        edits
+    }
+}
+
+pub(crate) fn json_str_id(val: &Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        if !s.is_empty() && s.len() <= MAX_ID_BYTES {
+            return Some(s.to_owned());
+        }
+    } else if let Some(n) = val.as_u64() {
+        return Some(n.to_string());
+    }
+    None
+}
+
+pub(crate) fn msg_author_id(msg: &Value) -> Option<String> {
+    msg.get("author")
+        .and_then(|a| a.get("id"))
+        .and_then(json_str_id)
+}
+
+pub(crate) fn parse_id_list(raw: &str) -> Vec<&str> {
+    raw.split(|c: char| c == ',' || c == ';' || c == '\n' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub(crate) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    s[..cut].to_owned()
+}
+
+pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_owned();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let mut out: String = s.chars().take(keep).collect();
+    if max_chars >= 3 {
+        out.push_str("...");
+    }
+    out
+}

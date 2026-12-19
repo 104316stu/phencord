@@ -1,0 +1,37 @@
+//! Minimal typed gateway payload structs for `PlatformIndicators`.
+//!
+//! Unknown fields in large Discord payloads (`READY`, `PRESENCE_UPDATE`) are skipped
+//! during streaming deserialization without building a `serde_json::Value` DOM.
+
+use phencord_sdk::deserialize_opt_id;
+use serde::Deserialize;
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct PresenceUserPayload {
+    #[serde(default, deserialize_with = "deserialize_opt_id")]
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ClientStatusPayload {
+    #[serde(default)]
+    pub desktop: Option<String>,
+    #[serde(default)]
+    pub mobile: Option<String>,
+    #[serde(default)]
+    pub web: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct PresencePayload {
+    #[serde(default)]
+    pub user: Option<PresenceUserPayload>,
+    #[serde(default)]
+    pub client_status: Option<ClientStatusPayload>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ReadyPayload {
+    #[serde(default)]
+    pub presences: Option<Vec<PresencePayload>>,
+}

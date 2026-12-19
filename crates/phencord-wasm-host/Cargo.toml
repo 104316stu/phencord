@@ -1,0 +1,23 @@
+[package]
+name = "phencord-wasm-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+phencord-common.workspace = true
+phencord-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+wasmparser.workspace = true
+wasmtime.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+phencord-wasm-build = { path = "../phencord-wasm-build" }

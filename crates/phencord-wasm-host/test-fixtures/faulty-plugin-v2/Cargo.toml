@@ -1,0 +1,19 @@
+[workspace]
+
+[package]
+name = "faulty-plugin-v2"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+phencord-sdk = { path = "../../../phencord-sdk", features = ["abi-v2"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+opt-level = "s"
+codegen-units = 1

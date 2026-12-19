@@ -1,0 +1,21 @@
+[package]
+name = "phencord-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Enables the isolated `phencord-sdk-abi-v2` bindings crate for `wasm32` ABI v2 plugins
+# so `@0.1.0` plugins never inherit `plugin-v2` component-type custom sections.
+# All pure-Rust ABI v2 types, `HostApiV2`, `PluginV2`, and `CxV2` are always enabled.
+abi-v2 = ["dep:phencord-sdk-abi-v2"]
+
+[dependencies]
+phencord-sdk-macros.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen.workspace = true
+phencord-sdk-abi-v2 = { path = "../phencord-sdk-abi-v2", optional = true }

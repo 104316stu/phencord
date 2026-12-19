@@ -1,0 +1,81 @@
+package phencord:plugin@0.2.0;
+
+/// Minimal v0.2 base world: all @0.1.0 host imports + manifest-v2 + core lifecycle.
+world plugin-v2-base {
+    import phencord:plugin/host-log@0.1.0;
+    import phencord:plugin/host-time@0.1.0;
+    import phencord:plugin/host-settings@0.1.0;
+    import phencord:plugin/host-store@0.1.0;
+    import phencord:plugin/host-gateway@0.1.0;
+    import phencord:plugin/host-messages@0.1.0;
+    import phencord:plugin/host-voice@0.1.0;
+    import phencord:plugin/host-ui@0.1.0;
+
+    use phencord:plugin/types@0.1.0.{
+        gateway-event, setting-value, ui-action-event, verdict, voice-decision, voice-event,
+    };
+    use types-v2.{plugin-manifest-v2};
+
+    export manifest-v2: func() -> plugin-manifest-v2;
+    export enable: func() -> result<_, string>;
+    export disable: func();
+    export on-setting-changed: func(key: string, value: setting-value);
+    export on-gateway-event: func(event: gateway-event);
+    export on-outgoing-message: func(payload-json: string) -> verdict;
+    export on-edit-message: func(content: string) -> verdict;
+    export on-incoming-message: func(payload-json: string) -> verdict;
+    export on-voice-event: func(event: voice-event) -> voice-decision;
+    export on-ui-action: func(action: ui-action-event);
+    export on-tick: func(now-ms: u64);
+}
+
+/// Composable slim worlds for third-party / polyglot component authors.
+world plugin-v2-urls {
+    include plugin-v2-base;
+    import host-urls;
+    export guest-urls;
+}
+
+world plugin-v2-ui {
+    include plugin-v2-base;
+    import host-ui-tap;
+    import host-system;
+    export guest-ui-tap;
+    export guest-menus;
+}
+
+world plugin-v2-rest {
+    include plugin-v2-base;
+    import host-composer;
+    import host-rest;
+    import host-system;
+    export guest-composer;
+    export guest-async;
+}
+
+world plugin-v2-system {
+    include plugin-v2-base;
+    import host-presence;
+    import host-system;
+    export guest-timers;
+}
+
+/// Unified v0.2 world bound by phencord-sdk and phencord-wasm-host.
+/// Host probes optional guest-* exports at compile time so both slim worlds
+/// above and full plugin-v2 components load seamlessly.
+world plugin-v2 {
+    include plugin-v2-base;
+    import host-urls;
+    import host-ui-tap;
+    import host-composer;
+    import host-rest;
+    import host-presence;
+    import host-system;
+
+    export guest-urls;
+    export guest-ui-tap;
+    export guest-menus;
+    export guest-composer;
+    export guest-async;
+    export guest-timers;
+}

@@ -1,0 +1,239 @@
+//! WASM `@0.2.0` port of `CopyFileContents` (`copyFileContents`).
+
+#![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
+#![deny(unsafe_code)]
+
+pub mod attachments;
+
+pub use attachments::{
+    ancestor_message_id, decode_copyable_text, is_valid_discord_cdn_url, match_attachment_for_row,
+    TextAttachmentMeta, MAX_COPY_FILE_BYTES,
+};
+use attachments::{
+    node_message_id, parse_text_attachments, truncate_utf8_bytes, AttachmentCache,
+    MAX_FILENAME_BYTES, MAX_PENDING_FETCHES,
+};
+use phencord_sdk::{
+    AttachmentPayload, Cx, CxV2, HostError, NoSettings, Plugin, PluginError, PluginManifest,
+    PluginManifestV2, PluginV2, ToastKind, UiActionEvent, UiElement, UiIconButtonSpec,
+    UiLeafElement, UiLeafTarget, UiNodeSnapshot, UiOp, UiTarget, Verdict,
+};
+
+pub const ACTION_COPY_FILE: &str = "copy_file";
+
+/// `2.0.101686`-compatible file attachment preview row target.
+pub fn copy_file_targets() -> Vec<UiTarget> {
+    vec![UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
+        "chat-row-".to_owned(),
+    ))]
+}
+
+#[phencord_sdk::plugin_v2(
+    id = "copyFileContents",
+    name = "CopyFileContents",
+    description = "Adds a button to text file attachments to copy their contents",
+    authors = ["aerosstube"],
+    tags = ["Utility"],
+    default_enabled = false,
+    requires_restart = false,
+    needs = [IncomingMessage, Notifications, UiSurface],
+    needs_v2 = [UiTapLayout, AttachmentFetch, ClipboardWrite],
+    hooks = [IncomingMessage, UiLayout, UiAction, AsyncCallbacks],
+)]
+#[derive(Debug, Default)]
+pub struct CopyFileContents {
+    enabled: bool,
+    cache: AttachmentCache,
+}
+
+impl CopyFileContents {
+    pub fn cached_attachments(&self, msg_id: u64) -> Option<&[TextAttachmentMeta]> {
+        self.cache.get(msg_id)
+    }
+
+    pub fn apply_enable(&mut self, cx: &mut CxV2<'_, NoSettings>) -> Result<(), PluginError> {
+        self.enabled = true;
+        cx.ui_tap().set_ui_targets(&copy_file_targets())?;
+        Ok(())
+    }
+
+    pub fn apply_disable(&mut self, cx: &mut CxV2<'_, NoSettings>) {
+        self.enabled = false;
+        self.cache.clear();
+        let _ = cx.ui_tap().set_ui_targets(&[]);
+    }
+
+    pub fn copy_button_for(&self, msg_id: u64, row_id: Option<&str>) -> Option<UiElement> {
+        let items = self.cache.get(msg_id)?;
+        let (idx, att) = match_attachment_for_row(items, row_id)?;
+        let tooltip = truncate_utf8_bytes(&format!("Copy contents of {}", att.filename), 512);
+        Some(UiElement::Leaf(UiLeafElement::IconButton(
+            UiIconButtonSpec {
+                action_id: ACTION_COPY_FILE.to_owned(),
+                icon_name: "Copy".to_owned(),
+                tooltip: Some(tooltip),
+                target_id: Some(msg_id.to_string()),
+                payload_json: Some(idx.to_string()),
+                color: None,
+                active: false,
+            },
+        )))
+    }
+
+    pub fn handle_ui_action(&mut self, cx: &mut CxV2<'_, NoSettings>, action: &UiActionEvent) {
+        if !self.enabled || action.action_id != ACTION_COPY_FILE {
+            return;
+        }
+        let Some(msg_id) = action
+            .target_id
+            .as_deref()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&id| id != 0)
+        else {
+            return;
+        };
+        let Some(idx) = action
+            .payload_json
+            .as_deref()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+        else {
+            return;
+        };
+        let Some(att) = self.cache.get(msg_id).and_then(|list| list.get(idx)).cloned() else {
+            return;
+        };
+        match att.size {
+            Some(sz) if sz > MAX_COPY_FILE_BYTES as u64 => {
+                let _ = cx.system().show_typed_toast(
+                    "File is too large to copy (256 KiB limit)",
+                    ToastKind::Failure,
+                );
+                return;
+            }
+            None => {
+                let _ = cx.system().show_typed_toast(
+                    "Cannot copy file with unknown size (256 KiB limit)",
+                    ToastKind::Failure,
+                );
+                return;
+            }
+            Some(_) => {}
+        }
+        if !cx.rest().is_valid_attachment_url(&att.url) || !is_valid_discord_cdn_url(&att.url) {
+            let _ = cx
+                .system()
+                .show_typed_toast("Failed to fetch attachment", ToastKind::Failure);
+            return;
+        }
+        if self.cache.pending_fetches.len() >= MAX_PENDING_FETCHES {
+            let _ = cx
+                .system()
+                .show_typed_toast("Could not fetch attachment right now", ToastKind::Failure);
+            return;
+        }
+        let display_name = truncate_utf8_bytes(&att.filename, MAX_FILENAME_BYTES);
+        match cx.rest().fetch_attachment(&att.url) {
+            Ok(req_id) => {
+                self.cache.insert_pending(req_id, display_name);
+            }
+            Err(_) => {
+                let _ = cx
+                    .system()
+                    .show_typed_toast("Could not fetch attachment right now", ToastKind::Failure);
+            }
+        }
+    }
+}
+
+impl Plugin for CopyFileContents {
+    type Settings = NoSettings;
+
+    fn manifest() -> PluginManifest {
+        CopyFileContents::manifest()
+    }
+
+    fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn on_incoming_message(
+        &mut self,
+        _cx: &mut Cx<'_, Self::Settings>,
+        payload_json: &str,
+    ) -> Verdict {
+        if self.enabled {
+            if let Some((msg_id, items)) = parse_text_attachments(payload_json) {
+                self.cache.record(msg_id, items);
+            }
+        }
+        Verdict::Pass
+    }
+}
+
+impl PluginV2 for CopyFileContents {
+    fn manifest_v2() -> PluginManifestV2 {
+        CopyFileContents::manifest_v2()
+    }
+
+    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
+        self.apply_enable(cx)
+    }
+
+    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
+        self.apply_disable(cx);
+    }
+
+    fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
+        self.handle_ui_action(cx, action);
+    }
+
+    fn on_ui(&mut self, _cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
+        if !self.enabled || node.matched_target_idx != 0 {
+            return Vec::new();
+        }
+        let Some(msg_id) = node_message_id(node) else {
+            return Vec::new();
+        };
+        let row_id = node.id_name.as_deref().or(node.automation_id.as_deref());
+        self.copy_button_for(msg_id, row_id)
+            .map(|el| vec![UiOp::PushElement(el)])
+            .unwrap_or_default()
+    }
+
+    fn on_attachment_response(
+        &mut self,
+        cx: &mut CxV2<'_, Self::Settings>,
+        req_id: u64,
+        res: Result<&AttachmentPayload, HostError>,
+    ) {
+        let Some(display_name) = self.cache.remove_pending(req_id) else {
+            return;
+        };
+        match res {
+            Ok(payload) => match decode_copyable_text(&payload.bytes) {
+                Ok(text) => {
+                    if cx.system().copy_text(&text).unwrap_or(false) {
+                        let _ = cx
+                            .system()
+                            .show_typed_toast(&format!("Copied {display_name}"), ToastKind::Success);
+                    } else {
+                        let _ = cx
+                            .system()
+                            .show_typed_toast("Failed to write to clipboard", ToastKind::Failure);
+                    }
+                }
+                Err(reason) => {
+                    let _ = cx.system().show_typed_toast(reason, ToastKind::Failure);
+                }
+            },
+            Err(_) => {
+                let _ = cx
+                    .system()
+                    .show_typed_toast("Failed to fetch attachment", ToastKind::Failure);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

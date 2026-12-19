@@ -175,6 +175,16 @@ else
   mkdir -p "$DEST"
   cp "$EXTRACT/phencord" "$EXTRACT/libphencord.so" "$DEST/"
   chmod +x "$DEST/phencord"
+  if [ -f "$EXTRACT/phencord-plugins-wasm.tar.gz" ] || [ -f "$EXTRACT/plugins-manifest.json" ]; then
+    if [ ! -f "$EXTRACT/phencord-plugins-wasm.tar.gz" ] || [ ! -f "$EXTRACT/plugins-manifest.json" ]; then
+      echo "Extracted archive must include both phencord-plugins-wasm.tar.gz and plugins-manifest.json" >&2
+      exit 1
+    fi
+    cp "$EXTRACT/phencord-plugins-wasm.tar.gz" "$EXTRACT/plugins-manifest.json" "$DEST/"
+    chmod 0644 "$DEST/phencord-plugins-wasm.tar.gz" "$DEST/plugins-manifest.json"
+  else
+    rm -f "$DEST/phencord-plugins-wasm.tar.gz" "$DEST/plugins-manifest.json"
+  fi
   "$DEST/phencord" init
   echo "Installed Phencord to $DEST"
 fi

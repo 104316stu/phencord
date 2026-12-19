@@ -1,0 +1,206 @@
+//! Lazy Pulley64 Wasmtime engine builder and idle-parked epoch watchdog.
+
+#![forbid(unsafe_code)]
+
+use std::{
+   sync::{
+      Arc,
+      Condvar,
+      Mutex,
+      atomic::{
+         AtomicU64,
+         Ordering,
+      },
+   },
+   thread::{
+      self,
+      JoinHandle,
+   },
+   time::{
+      Duration,
+      Instant,
+   },
+};
+
+use anyhow::Result;
+use wasmtime::{
+   Config,
+   Engine,
+};
+
+/// Wall-clock interval between epoch increments while at least one WASM call is
+/// in flight.
+pub const EPOCH_TICK_INTERVAL: Duration = Duration::from_millis(10);
+
+/// Builds a Wasmtime `Engine` targeting the `pulley64` optimizing bytecode
+/// interpreter.
+///
+/// Zero executable memory mappings, zero process-wide signal handlers, zero
+/// WASI/async fibers.
+pub fn build_pulley_engine() -> Result<Engine> {
+   let mut cfg = Config::new();
+   cfg.target("pulley64")?;
+   cfg.wasm_component_model(true);
+   cfg.consume_fuel(true);
+   cfg.epoch_interruption(true);
+   cfg.signals_based_traps(false);
+   cfg.memory_guard_size(0);
+   cfg.memory_reservation(0);
+   cfg.memory_reservation_for_growth(1024 * 1024);
+   cfg.memory_init_cow(false);
+   cfg.memory_guaranteed_dense_image_size(0);
+   cfg.max_wasm_stack(256 * 1024);
+   // The `threads` Wasmtime feature is intentionally omitted, disabling core
+   // wasm threads.
+   cfg.wasm_shared_everything_threads(false);
+   cfg.wasm_multi_memory(false);
+   cfg.wasm_memory64(false);
+   cfg.wasm_relaxed_simd(false);
+   cfg.wasm_tail_call(false);
+   cfg.debug_info(false);
+   Ok(Engine::new(&cfg)?)
+}
+
+#[derive(Default)]
+struct WatchdogState {
+   in_flight: usize,
+   stop:      bool,
+}
+
+struct WatchdogShared {
+   engine:     Engine,
+   state:      Mutex<WatchdogState>,
+   cv:         Condvar,
+   tick_count: AtomicU64,
+}
+
+/// Lazily spawned watchdog thread that ticks the engine epoch only while calls
+/// are active.
+///
+/// Parks unconditionally on a `Condvar` whenever `in_flight == 0` (zero idle
+/// wakeups/sec).
+pub struct EpochWatchdog {
+   shared: Arc<WatchdogShared>,
+   thread: Option<JoinHandle<()>>,
+}
+
+impl EpochWatchdog {
+   /// Spawns the `"phencord-wasm-epoch"` watchdog thread bound to `engine`.
+   pub fn new(engine: Engine) -> Result<Self> {
+      let shared = Arc::new(WatchdogShared {
+         engine,
+         state: Mutex::new(WatchdogState::default()),
+         cv: Condvar::new(),
+         tick_count: AtomicU64::new(0),
+      });
+      let worker_shared = Arc::clone(&shared);
+      let thread = thread::Builder::new()
+         .name("phencord-wasm-epoch".to_owned())
+         .spawn(move || watchdog_loop(worker_shared))?;
+      Ok(Self {
+         shared,
+         thread: Some(thread),
+      })
+   }
+
+   /// Marks one guest call as in-flight and wakes the watchdog if it was idle.
+   pub fn enter(&self) -> InFlightGuard<'_> {
+      let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+      guard.in_flight = guard.in_flight.saturating_add(1);
+      if guard.in_flight == 1 {
+         self.shared.cv.notify_one();
+      }
+      drop(guard);
+      InFlightGuard {
+         shared: &self.shared,
+      }
+   }
+
+   /// Returns the current number of active in-flight guest calls.
+   pub fn in_flight(&self) -> usize {
+      self
+         .shared
+         .state
+         .lock()
+         .unwrap_or_else(|e| e.into_inner())
+         .in_flight
+   }
+
+   /// Returns the total number of epoch increments performed by this watchdog.
+   pub fn tick_count(&self) -> u64 {
+      self.shared.tick_count.load(Ordering::Relaxed)
+   }
+}
+
+impl Drop for EpochWatchdog {
+   fn drop(&mut self) {
+      let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+      guard.stop = true;
+      self.shared.cv.notify_all();
+      drop(guard);
+
+      if let Some(handle) = self.thread.take() {
+         let _ = handle.join();
+      }
+   }
+}
+
+/// RAII guard decrementing the watchdog `in_flight` count when a guest call
+/// finishes or unwinds.
+pub struct InFlightGuard<'a> {
+   shared: &'a WatchdogShared,
+}
+
+impl Drop for InFlightGuard<'_> {
+   fn drop(&mut self) {
+      let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+      guard.in_flight = guard.in_flight.saturating_sub(1);
+      if guard.in_flight == 0 {
+         self.shared.cv.notify_one();
+      }
+   }
+}
+
+fn watchdog_loop(shared: Arc<WatchdogShared>) {
+   let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+   loop {
+      // Park indefinitely while idle so zero timer wakeups occur.
+      while guard.in_flight == 0 && !guard.stop {
+         guard = shared.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+      }
+      if guard.stop {
+         return;
+      }
+
+      let mut next_tick = Instant::now() + EPOCH_TICK_INTERVAL;
+      while guard.in_flight > 0 && !guard.stop {
+         let now = Instant::now();
+         if now >= next_tick {
+            shared.engine.increment_epoch();
+            shared.tick_count.fetch_add(1, Ordering::Relaxed);
+            next_tick = now + EPOCH_TICK_INTERVAL;
+            continue;
+         }
+         let wait_for = next_tick.saturating_duration_since(now);
+         let (next_guard, _) = shared
+            .cv
+            .wait_timeout(guard, wait_for)
+            .unwrap_or_else(|e| e.into_inner());
+         guard = next_guard;
+      }
+   }
+}
+
+/// Shared lazy Wasmtime engine paired with its idle-parked epoch watchdog.
+pub(crate) struct EngineRuntime {
+   pub engine:   Engine,
+   pub watchdog: EpochWatchdog,
+}
+
+impl EngineRuntime {
+   pub fn new() -> Result<Self> {
+      let engine = build_pulley_engine()?;
+      let watchdog = EpochWatchdog::new(engine.clone())?;
+      Ok(Self { engine, watchdog })
+   }
+}

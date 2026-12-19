@@ -1,0 +1,47 @@
+package phencord:plugin@0.2.0;
+
+/// OPEN_URL policy and rewrite controls for network URL plugins.
+interface host-urls {
+    use phencord:plugin/types@0.1.0.{host-error};
+
+    record url-confirm-policy {
+        /// Skip Discord's external-link warning only for these exact lowercase
+        /// public HTTPS domains (max 128 entries; never bypasses blocked schemes).
+        trusted-domains: list<string>,
+        /// Skip warning for all public HTTPS links when explicitly configured.
+        trust-all-public-https: bool,
+    }
+
+    /// Requires grant-v2::open-url. Enables synchronous guest-urls::evaluate-open-url.
+    set-url-intercept-enabled: func(enabled: bool) -> result<_, host-error>;
+
+    /// Requires grant-v2::open-url. Push-based confirm policy for zero-WASM fast path.
+    set-url-confirm-policy: func(policy: option<url-confirm-policy>) -> result<_, host-error>;
+}
+
+interface guest-urls {
+    record open-url-request {
+        url: string,
+        /// Lowercase ASCII scheme parsed by host (e.g. "https").
+        scheme: string,
+        /// Lowercase ASCII host parsed by host (e.g. "open.spotify.com").
+        host: option<string>,
+    }
+
+    record url-confirm-prompt {
+        title: string,
+        body: string,
+        proceed-url: string,
+    }
+
+    /// Returned by evaluate-open-url. Host re-validates every rewritten URL
+    /// against the scheme allowlist and SSRF guard before launching OS handlers.
+    variant url-verdict {
+        pass,
+        rewrite(string),
+        confirm(url-confirm-prompt),
+        block,
+    }
+
+    evaluate-open-url: func(req: open-url-request) -> url-verdict;
+}

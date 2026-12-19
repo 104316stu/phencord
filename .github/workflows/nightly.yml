@@ -112,13 +112,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Check source file line limit (<= 500 lines)
+      - name: Check source file size limits (500 code / 2000 test lines)
         run: ./scripts/check-file-lines.sh
       - name: Install WebKitGTK dev libraries
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-linux
@@ -130,7 +131,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
   build-macos:
-    needs: [meta]
+    needs: [meta, build-wasm-plugins]
     if: needs.meta.outputs.should_release == 'true'
     runs-on: macos-latest
     env:
@@ -138,6 +139,11 @@ jobs:
       PHENCORD_BUILD_COMMIT: ${{ needs.meta.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
+        with:
+          name: wasm-plugins
+          path: dist/wasm-in
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -155,6 +161,13 @@ jobs:
           mkdir -p "dist/Phencord Installer.app/Contents/MacOS" "dist/Phencord Installer.app/Contents/Resources" dist/Phencord.app/Contents/MacOS dist/Phencord.app/Contents/Resources
           cp assets/Phencord.icns dist/Phencord.app/Contents/Resources/Phencord.icns
           cp assets/Phencord.icns "dist/Phencord Installer.app/Contents/Resources/Phencord.icns"
+          if [ -d dist/wasm-in ]; then
+            test -f dist/wasm-in/phencord-plugins-wasm.tar.gz
+            test -f dist/wasm-in/plugins-manifest.json
+            cp dist/wasm-in/phencord-plugins-wasm.tar.gz dist/wasm-in/plugins-manifest.json dist/Phencord.app/Contents/Resources/
+            cp dist/wasm-in/phencord-plugins-wasm.tar.gz dist/wasm-in/plugins-manifest.json "dist/Phencord Installer.app/Contents/Resources/"
+            chmod 0644 dist/Phencord.app/Contents/Resources/phencord-plugins-wasm.tar.gz dist/Phencord.app/Contents/Resources/plugins-manifest.json "dist/Phencord Installer.app/Contents/Resources/phencord-plugins-wasm.tar.gz" "dist/Phencord Installer.app/Contents/Resources/plugins-manifest.json"
+          fi
           lipo -create \
             target/aarch64-apple-darwin/release/phencord \
             target/x86_64-apple-darwin/release/phencord \
@@ -207,7 +220,8 @@ jobs:
           codesign --verify --deep --strict "dist/Phencord Installer.app"
           chmod +x scripts/create-dmg.sh
           ./scripts/create-dmg.sh "dist/Phencord Installer.app" "dist/PhencordInstaller-macos-universal.dmg" "Phencord Installer"
-          tar -czf dist/Phencord-macos-universal.tar.gz -C dist Phencord.app "Phencord Installer.app"
+          COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -cf - -C dist Phencord.app "Phencord Installer.app" \
+            | gzip -n > dist/Phencord-macos-universal.tar.gz
       - uses: actions/upload-artifact@v7
         with:
           name: macos-universal
@@ -216,7 +230,7 @@ jobs:
             dist/PhencordInstaller-macos-universal.dmg
 
   build-windows:
-    needs: [meta]
+    needs: [meta, build-wasm-plugins]
     if: needs.meta.outputs.should_release == 'true'
     strategy:
       matrix:
@@ -233,6 +247,11 @@ jobs:
       PHENCORD_BUILD_COMMIT: ${{ needs.meta.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
+        with:
+          name: wasm-plugins
+          path: dist/wasm-in
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -241,7 +260,12 @@ jobs:
           shared-key: dist-windows-${{ matrix.arch }}
       - name: Build standalone PhencordInstaller.exe and Windows zip
         shell: pwsh
-        run: ./scripts/package-windows.ps1 -Target ${{ matrix.target }}
+        run: |
+          if (Test-Path "dist/wasm-in" -PathType Container) {
+            ./scripts/package-windows.ps1 -Target ${{ matrix.target }} -WasmDir dist/wasm-in
+          } else {
+            ./scripts/package-windows.ps1 -Target ${{ matrix.target }}
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: windows-${{ matrix.arch }}
@@ -250,7 +274,7 @@ jobs:
             dist/phencord-windows-${{ matrix.arch }}.zip
 
   build-linux:
-    needs: [meta]
+    needs: [meta, build-wasm-plugins]
     if: needs.meta.outputs.should_release == 'true'
     strategy:
       matrix:
@@ -267,6 +291,11 @@ jobs:
       PHENCORD_BUILD_COMMIT: ${{ needs.meta.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
+        with:
+          name: wasm-plugins
+          path: dist/wasm-in
       - name: Install WebKitGTK dev libraries for GUI installer
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
       - uses: dtolnay/rust-toolchain@stable
@@ -278,7 +307,11 @@ jobs:
       - name: Build standalone PhencordInstaller and Linux archive
         run: |
           chmod +x scripts/package-linux.sh
-          ./scripts/package-linux.sh "${{ matrix.target }}"
+          if [ -d dist/wasm-in ]; then
+            PHENCORD_WASM_DIR="$PWD/dist/wasm-in" ./scripts/package-linux.sh "${{ matrix.target }}"
+          else
+            ./scripts/package-linux.sh "${{ matrix.target }}"
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: linux-${{ matrix.arch }}
@@ -286,9 +319,106 @@ jobs:
             dist/PhencordInstaller-linux-${{ matrix.arch }}
             dist/phencord-linux-${{ matrix.arch }}.tar.gz
 
+  build-wasm-plugins:
+    needs: [meta]
+    if: needs.meta.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Skip when phencord-wasm-build is not present yet
+        if: hashFiles('crates/phencord-wasm-build/Cargo.toml') == ''
+        run: |
+          echo "Skipping build-wasm-plugins: crates/phencord-wasm-build not present yet." | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: dtolnay/rust-toolchain@stable
+        if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
+        with:
+          shared-key: dist-wasm-plugins
+      - name: Build and package WASM components
+        if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
+        run: |
+          set -euo pipefail
+          rm -rf target/wasm-plugins dist/wasm-release
+          cargo run --release -p phencord-wasm-build -- --out target/wasm-plugins --target-dir target
+          test -f target/wasm-plugins/plugins-manifest.json
+          python3 - <<'PY'
+          import hashlib, json, pathlib, re, sys
+          root = pathlib.Path("target/wasm-plugins")
+          manifest = json.loads((root / "plugins-manifest.json").read_text(encoding="utf-8"))
+          if manifest.get("schema_version") != 1:
+              sys.exit(f"unexpected schema_version: {manifest.get('schema_version')!r}")
+          plugins = manifest.get("plugins")
+          if not isinstance(plugins, list) or not plugins:
+              sys.exit("plugins-manifest.json contains no plugins")
+          if len(plugins) > 512:
+              sys.exit(f"too many plugins: {len(plugins)}")
+          id_re = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
+          file_re = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,249}\.wasm$")
+          reserved = {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} | {f"LPT{i}" for i in range(1, 10)}
+          hex64 = re.compile(r"^[0-9a-f]{64}$")
+          seen_ids = set()
+          seen_files_ci = set()
+          disk = sorted(p.name for p in root.iterdir() if p.is_file() and p.suffix == ".wasm")
+          listed = sorted(str(entry.get("file", "")) for entry in plugins)
+          if disk != listed:
+              sys.exit(f"manifest/disk mismatch: disk={len(disk)} listed={len(listed)}")
+          magic = b"\x00asm\x0d\x00\x01\x00"
+          for entry in plugins:
+              pid = entry.get("id")
+              fname = entry.get("file")
+              size = entry.get("size")
+              sha = entry.get("sha256")
+              if not isinstance(pid, str) or ".." in pid or pid.endswith(".") or pid.count(".") > 1 or not id_re.fullmatch(pid):
+                  sys.exit(f"invalid plugin id: {pid!r}")
+              if pid in seen_ids:
+                  sys.exit(f"duplicate plugin id: {pid!r}")
+              seen_ids.add(pid)
+              if not isinstance(fname, str) or ".." in fname or not file_re.match(fname):
+                  sys.exit(f"unsafe plugin filename: {fname!r}")
+              if fname.split(".", 1)[0].upper() in reserved:
+                  sys.exit(f"Windows reserved plugin filename: {fname!r}")
+              if fname.lower() in seen_files_ci:
+                  sys.exit(f"case-insensitive duplicate plugin filename: {fname!r}")
+              seen_files_ci.add(fname.lower())
+              if not isinstance(size, int) or isinstance(size, bool) or size < 0 or size > 4 * 1024 * 1024:
+                  sys.exit(f"invalid plugin size for {fname!r}: {size!r}")
+              if not isinstance(sha, str) or not hex64.match(sha.lower()):
+                  sys.exit(f"invalid sha256 for {fname!r}: {sha!r}")
+              data = (root / fname).read_bytes()
+              if not data.startswith(magic):
+                  sys.exit(f"{fname} missing WebAssembly Component magic")
+              if len(data) != size:
+                  sys.exit(f"{fname} size mismatch: {len(data)} != {size}")
+              if hashlib.sha256(data).hexdigest() != sha.lower():
+                  sys.exit(f"{fname} sha256 mismatch")
+          print(f"Verified {len(plugins)} WASM component plugin(s).")
+          PY
+          mkdir -p dist/wasm-release
+          cp target/wasm-plugins/plugins-manifest.json dist/wasm-release/plugins-manifest.json
+          LIST_FILE="$(mktemp)"
+          trap 'rm -f "$LIST_FILE"' EXIT
+          {
+            printf '%s\n' "plugins-manifest.json"
+            (cd target/wasm-plugins && find . -maxdepth 1 -type f -name '*.wasm' -exec basename -- {} \; | LC_ALL=C sort)
+          } > "$LIST_FILE"
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=0644 --verbatim-files-from \
+            -cf - -C target/wasm-plugins -T "$LIST_FILE" \
+            | gzip -n > dist/wasm-release/phencord-plugins-wasm.tar.gz
+          ls -lh dist/wasm-release
+      - uses: actions/upload-artifact@v7
+        if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
+        with:
+          name: wasm-plugins
+          path: |
+            dist/wasm-release/phencord-plugins-wasm.tar.gz
+            dist/wasm-release/plugins-manifest.json
+
   publish-nightly:
     if: needs.meta.outputs.should_release == 'true' && github.repository == 'aerosstube/phencord' && (github.event_name == 'schedule' || github.actor == 'aerosstube')
-    needs: [meta, test, build-macos, build-windows, build-linux]
+    needs: [meta, test, build-wasm-plugins, build-macos, build-windows, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -382,6 +512,9 @@ jobs:
             echo "| Windows (ARM64) | \`PhencordInstaller-windows-aarch64.exe\` | \`phencord-windows-aarch64.zip\` |"
             echo "| Linux (x86_64) | \`PhencordInstaller-linux-x86_64\` | \`phencord-linux-x86_64.tar.gz\` |"
             echo "| Linux (ARM64) | \`PhencordInstaller-linux-aarch64\` | \`phencord-linux-aarch64.tar.gz\` |"
+            if [ -f release-files/phencord-plugins-wasm.tar.gz ]; then
+              echo "| WASM Plugins (All Platforms) | \`-\` | \`phencord-plugins-wasm.tar.gz\` + \`plugins-manifest.json\` |"
+            fi
             echo ""
             printf '%s\n' \
               '### macOS Quick Install (No Gatekeeper Warning)' \

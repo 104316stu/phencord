@@ -1,0 +1,35 @@
+[package]
+name = "phencord-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+notify.workspace = true
+phencord-backdrop.workspace = true
+phencord-common.workspace = true
+phencord-hook.workspace = true
+phencord-sdk.workspace = true
+phencord-sigscan.workspace = true
+phencord-themes.workspace = true
+phencord-updater.workspace = true
+phencord-wasm-host.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+rustix = { version = "1.1", features = ["net", "fs", "event"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+winreg = "0.56"

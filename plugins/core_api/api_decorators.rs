@@ -1,11 +1,27 @@
-use std::collections::BTreeMap;
-use std::sync::{LazyLock, RwLock};
+use std::{
+   collections::BTreeMap,
+   sync::{
+      LazyLock,
+      RwLock,
+   },
+};
 
-use serde::{Deserialize, Serialize};
+use serde::{
+   Deserialize,
+   Serialize,
+};
 
-use crate::plugins::api::{HookCaps, NativePlugin, PluginContext, PluginSpec};
-
-use super::locks::{MAX_API_REGISTRY_ENTRIES, read_lock, write_lock};
+use super::locks::{
+   MAX_API_REGISTRY_ENTRIES,
+   read_lock,
+   write_lock,
+};
+use crate::plugins::api::{
+   HookCaps,
+   NativePlugin,
+   PluginContext,
+   PluginSpec,
+};
 
 // ---------------------------------------------------------------------------
 // 13. MemberListDecoratorsAPI (`_api/memberListDecorators`) — Lazy Hidden API
@@ -14,22 +30,22 @@ use super::locks::{MAX_API_REGISTRY_ENTRIES, read_lock, write_lock};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(dead_code)]
 pub struct MemberListDecorator {
-    pub id: String,
-    pub plugin_id: String,
-    pub label: String,
-    pub priority: i32,
-    pub show_in_guilds: bool,
-    pub show_in_dms: bool,
+   pub id:             String,
+   pub plugin_id:      String,
+   pub label:          String,
+   pub priority:       i32,
+   pub show_in_guilds: bool,
+   pub show_in_dms:    bool,
 }
 
 #[derive(Default)]
 struct MemberListDecoratorsState {
-    active: bool,
-    decorators: BTreeMap<String, MemberListDecorator>,
+   active:     bool,
+   decorators: BTreeMap<String, MemberListDecorator>,
 }
 
 static MEMBER_LIST_DECORATORS_STATE: LazyLock<RwLock<MemberListDecoratorsState>> =
-    LazyLock::new(|| RwLock::new(MemberListDecoratorsState::default()));
+   LazyLock::new(|| RwLock::new(MemberListDecoratorsState::default()));
 
 const MEMBER_LIST_DECORATORS_CSS: &str = r#"/* Phencord MemberListDecoratorsAPI layout rules */
 .pc-member-decorator {
@@ -41,83 +57,88 @@ const MEMBER_LIST_DECORATORS_CSS: &str = r#"/* Phencord MemberListDecoratorsAPI 
 "#;
 
 const MEMBER_LIST_DECORATORS_API_SPEC: PluginSpec = PluginSpec {
-    id: "_api/memberListDecorators",
-    name: "MemberListDecoratorsAPI",
-    description: "API to add decorators to member list (both in servers and DMs)",
-    authors: &["aerosstube"],
-    tags: &[],
-    required: false,
-    hidden: true,
-    requires_restart: true,
-    default_enabled: false,
-    dependencies: &[],
-    capabilities: HookCaps::DYNAMIC_THEME,
-    settings: &[],
+   id:               "_api/memberListDecorators",
+   name:             "MemberListDecoratorsAPI",
+   description:      "API to add decorators to member list (both in servers and DMs)",
+   authors:          &["aerosstube"],
+   tags:             &[],
+   required:         false,
+   hidden:           true,
+   requires_restart: true,
+   default_enabled:  false,
+   dependencies:     &[],
+   capabilities:     HookCaps::DYNAMIC_THEME,
+   settings:         &[],
 };
 
 pub(super) struct MemberListDecoratorsApiPlugin;
 
 impl NativePlugin for MemberListDecoratorsApiPlugin {
-    fn spec(&self) -> &'static PluginSpec {
-        &MEMBER_LIST_DECORATORS_API_SPEC
-    }
+   fn spec(&self) -> &'static PluginSpec {
+      &MEMBER_LIST_DECORATORS_API_SPEC
+   }
 
-    fn on_enable(&self, ctx: &PluginContext<'_>) {
-        write_lock(&MEMBER_LIST_DECORATORS_STATE).active = true;
-        self.sync_theme(ctx);
-    }
+   fn on_enable(&self, ctx: &PluginContext<'_>) {
+      write_lock(&MEMBER_LIST_DECORATORS_STATE).active = true;
+      self.sync_theme(ctx);
+   }
 
-    fn on_disable(&self, ctx: &PluginContext<'_>) {
-        let mut st = write_lock(&MEMBER_LIST_DECORATORS_STATE);
-        st.active = false;
-        st.decorators.clear();
-        drop(st);
-        ctx.clear_css();
-        ctx.clear_semantic_tokens();
-    }
+   fn on_disable(&self, ctx: &PluginContext<'_>) {
+      let mut st = write_lock(&MEMBER_LIST_DECORATORS_STATE);
+      st.active = false;
+      st.decorators.clear();
+      drop(st);
+      ctx.clear_css();
+      ctx.clear_semantic_tokens();
+   }
 
-    fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {
-        Some(MEMBER_LIST_DECORATORS_CSS.to_owned())
-    }
+   fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {
+      Some(MEMBER_LIST_DECORATORS_CSS.to_owned())
+   }
 }
 
 #[allow(dead_code)]
 pub fn register_member_list_decorator(decorator: MemberListDecorator) -> bool {
-    let mut st = write_lock(&MEMBER_LIST_DECORATORS_STATE);
-    if !st.active || decorator.id.trim().is_empty() {
-        return false;
-    }
-    if !st.decorators.contains_key(&decorator.id)
-        && st.decorators.len() >= MAX_API_REGISTRY_ENTRIES
-    {
-        return false;
-    }
-    st.decorators.insert(decorator.id.clone(), decorator);
-    true
+   let mut st = write_lock(&MEMBER_LIST_DECORATORS_STATE);
+   if !st.active || decorator.id.trim().is_empty() {
+      return false;
+   }
+   if !st.decorators.contains_key(&decorator.id) && st.decorators.len() >= MAX_API_REGISTRY_ENTRIES
+   {
+      return false;
+   }
+   st.decorators.insert(decorator.id.clone(), decorator);
+   true
 }
 
 #[allow(dead_code)]
 pub fn unregister_member_list_decorator(id: &str) -> bool {
-    write_lock(&MEMBER_LIST_DECORATORS_STATE)
-        .decorators
-        .remove(id)
-        .is_some()
+   write_lock(&MEMBER_LIST_DECORATORS_STATE)
+      .decorators
+      .remove(id)
+      .is_some()
 }
 
 #[allow(dead_code)]
 pub fn member_list_decorators(in_dm: bool) -> Vec<MemberListDecorator> {
-    let st = read_lock(&MEMBER_LIST_DECORATORS_STATE);
-    if !st.active {
-        return Vec::new();
-    }
-    let mut out: Vec<MemberListDecorator> = st
-        .decorators
-        .values()
-        .filter(|d| if in_dm { d.show_in_dms } else { d.show_in_guilds })
-        .cloned()
-        .collect();
-    out.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
-    out
+   let st = read_lock(&MEMBER_LIST_DECORATORS_STATE);
+   if !st.active {
+      return Vec::new();
+   }
+   let mut out: Vec<MemberListDecorator> = st
+      .decorators
+      .values()
+      .filter(|d| {
+         if in_dm {
+            d.show_in_dms
+         } else {
+            d.show_in_guilds
+         }
+      })
+      .cloned()
+      .collect();
+   out.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
+   out
 }
 
 // ---------------------------------------------------------------------------
@@ -127,86 +148,86 @@ pub fn member_list_decorators(in_dm: bool) -> Vec<MemberListDecorator> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(dead_code)]
 pub struct MessageAccessory {
-    pub id: String,
-    pub plugin_id: String,
-    pub position: i32,
-    pub label: String,
+   pub id:        String,
+   pub plugin_id: String,
+   pub position:  i32,
+   pub label:     String,
 }
 
 #[derive(Default)]
 struct MessageAccessoriesState {
-    active: bool,
-    accessories: BTreeMap<String, MessageAccessory>,
+   active:      bool,
+   accessories: BTreeMap<String, MessageAccessory>,
 }
 
 static MESSAGE_ACCESSORIES_STATE: LazyLock<RwLock<MessageAccessoriesState>> =
-    LazyLock::new(|| RwLock::new(MessageAccessoriesState::default()));
+   LazyLock::new(|| RwLock::new(MessageAccessoriesState::default()));
 
 const MESSAGE_ACCESSORIES_API_SPEC: PluginSpec = PluginSpec {
-    id: "_api/messageAccessories",
-    name: "MessageAccessoriesAPI",
-    description: "API to add message accessories.",
-    authors: &["aerosstube"],
-    tags: &[],
-    required: false,
-    hidden: true,
-    requires_restart: true,
-    default_enabled: false,
-    dependencies: &[],
-    capabilities: HookCaps::NONE,
-    settings: &[],
+   id:               "_api/messageAccessories",
+   name:             "MessageAccessoriesAPI",
+   description:      "API to add message accessories.",
+   authors:          &["aerosstube"],
+   tags:             &[],
+   required:         false,
+   hidden:           true,
+   requires_restart: true,
+   default_enabled:  false,
+   dependencies:     &[],
+   capabilities:     HookCaps::NONE,
+   settings:         &[],
 };
 
 pub(super) struct MessageAccessoriesApiPlugin;
 
 impl NativePlugin for MessageAccessoriesApiPlugin {
-    fn spec(&self) -> &'static PluginSpec {
-        &MESSAGE_ACCESSORIES_API_SPEC
-    }
+   fn spec(&self) -> &'static PluginSpec {
+      &MESSAGE_ACCESSORIES_API_SPEC
+   }
 
-    fn on_enable(&self, _ctx: &PluginContext<'_>) {
-        write_lock(&MESSAGE_ACCESSORIES_STATE).active = true;
-    }
+   fn on_enable(&self, _ctx: &PluginContext<'_>) {
+      write_lock(&MESSAGE_ACCESSORIES_STATE).active = true;
+   }
 
-    fn on_disable(&self, _ctx: &PluginContext<'_>) {
-        let mut st = write_lock(&MESSAGE_ACCESSORIES_STATE);
-        st.active = false;
-        st.accessories.clear();
-    }
+   fn on_disable(&self, _ctx: &PluginContext<'_>) {
+      let mut st = write_lock(&MESSAGE_ACCESSORIES_STATE);
+      st.active = false;
+      st.accessories.clear();
+   }
 }
 
 #[allow(dead_code)]
 pub fn register_message_accessory(accessory: MessageAccessory) -> bool {
-    let mut st = write_lock(&MESSAGE_ACCESSORIES_STATE);
-    if !st.active || accessory.id.trim().is_empty() {
-        return false;
-    }
-    if !st.accessories.contains_key(&accessory.id)
-        && st.accessories.len() >= MAX_API_REGISTRY_ENTRIES
-    {
-        return false;
-    }
-    st.accessories.insert(accessory.id.clone(), accessory);
-    true
+   let mut st = write_lock(&MESSAGE_ACCESSORIES_STATE);
+   if !st.active || accessory.id.trim().is_empty() {
+      return false;
+   }
+   if !st.accessories.contains_key(&accessory.id)
+      && st.accessories.len() >= MAX_API_REGISTRY_ENTRIES
+   {
+      return false;
+   }
+   st.accessories.insert(accessory.id.clone(), accessory);
+   true
 }
 
 #[allow(dead_code)]
 pub fn unregister_message_accessory(id: &str) -> bool {
-    write_lock(&MESSAGE_ACCESSORIES_STATE)
-        .accessories
-        .remove(id)
-        .is_some()
+   write_lock(&MESSAGE_ACCESSORIES_STATE)
+      .accessories
+      .remove(id)
+      .is_some()
 }
 
 #[allow(dead_code)]
 pub fn message_accessories() -> Vec<MessageAccessory> {
-    let st = read_lock(&MESSAGE_ACCESSORIES_STATE);
-    if !st.active {
-        return Vec::new();
-    }
-    let mut out: Vec<MessageAccessory> = st.accessories.values().cloned().collect();
-    out.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
-    out
+   let st = read_lock(&MESSAGE_ACCESSORIES_STATE);
+   if !st.active {
+      return Vec::new();
+   }
+   let mut out: Vec<MessageAccessory> = st.accessories.values().cloned().collect();
+   out.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
+   out
 }
 
 // ---------------------------------------------------------------------------
@@ -216,20 +237,20 @@ pub fn message_accessories() -> Vec<MessageAccessory> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(dead_code)]
 pub struct MessageDecoration {
-    pub id: String,
-    pub plugin_id: String,
-    pub label: String,
-    pub priority: i32,
+   pub id:        String,
+   pub plugin_id: String,
+   pub label:     String,
+   pub priority:  i32,
 }
 
 #[derive(Default)]
 struct MessageDecorationsState {
-    active: bool,
-    decorations: BTreeMap<String, MessageDecoration>,
+   active:      bool,
+   decorations: BTreeMap<String, MessageDecoration>,
 }
 
 static MESSAGE_DECORATIONS_STATE: LazyLock<RwLock<MessageDecorationsState>> =
-    LazyLock::new(|| RwLock::new(MessageDecorationsState::default()));
+   LazyLock::new(|| RwLock::new(MessageDecorationsState::default()));
 
 const MESSAGE_DECORATIONS_CSS: &str = r#"/* Phencord MessageDecorationsAPI layout rules */
 .pc-message-decoration {
@@ -241,76 +262,76 @@ const MESSAGE_DECORATIONS_CSS: &str = r#"/* Phencord MessageDecorationsAPI layou
 "#;
 
 const MESSAGE_DECORATIONS_API_SPEC: PluginSpec = PluginSpec {
-    id: "_api/messageDecorations",
-    name: "MessageDecorationsAPI",
-    description: "API to add decorations to messages",
-    authors: &["aerosstube"],
-    tags: &[],
-    required: false,
-    hidden: true,
-    requires_restart: true,
-    default_enabled: false,
-    dependencies: &[],
-    capabilities: HookCaps::DYNAMIC_THEME,
-    settings: &[],
+   id:               "_api/messageDecorations",
+   name:             "MessageDecorationsAPI",
+   description:      "API to add decorations to messages",
+   authors:          &["aerosstube"],
+   tags:             &[],
+   required:         false,
+   hidden:           true,
+   requires_restart: true,
+   default_enabled:  false,
+   dependencies:     &[],
+   capabilities:     HookCaps::DYNAMIC_THEME,
+   settings:         &[],
 };
 
 pub(super) struct MessageDecorationsApiPlugin;
 
 impl NativePlugin for MessageDecorationsApiPlugin {
-    fn spec(&self) -> &'static PluginSpec {
-        &MESSAGE_DECORATIONS_API_SPEC
-    }
+   fn spec(&self) -> &'static PluginSpec {
+      &MESSAGE_DECORATIONS_API_SPEC
+   }
 
-    fn on_enable(&self, ctx: &PluginContext<'_>) {
-        write_lock(&MESSAGE_DECORATIONS_STATE).active = true;
-        self.sync_theme(ctx);
-    }
+   fn on_enable(&self, ctx: &PluginContext<'_>) {
+      write_lock(&MESSAGE_DECORATIONS_STATE).active = true;
+      self.sync_theme(ctx);
+   }
 
-    fn on_disable(&self, ctx: &PluginContext<'_>) {
-        let mut st = write_lock(&MESSAGE_DECORATIONS_STATE);
-        st.active = false;
-        st.decorations.clear();
-        drop(st);
-        ctx.clear_css();
-        ctx.clear_semantic_tokens();
-    }
+   fn on_disable(&self, ctx: &PluginContext<'_>) {
+      let mut st = write_lock(&MESSAGE_DECORATIONS_STATE);
+      st.active = false;
+      st.decorations.clear();
+      drop(st);
+      ctx.clear_css();
+      ctx.clear_semantic_tokens();
+   }
 
-    fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {
-        Some(MESSAGE_DECORATIONS_CSS.to_owned())
-    }
+   fn dynamic_css(&self, _ctx: &PluginContext<'_>) -> Option<String> {
+      Some(MESSAGE_DECORATIONS_CSS.to_owned())
+   }
 }
 
 #[allow(dead_code)]
 pub fn register_message_decoration(decoration: MessageDecoration) -> bool {
-    let mut st = write_lock(&MESSAGE_DECORATIONS_STATE);
-    if !st.active || decoration.id.trim().is_empty() {
-        return false;
-    }
-    if !st.decorations.contains_key(&decoration.id)
-        && st.decorations.len() >= MAX_API_REGISTRY_ENTRIES
-    {
-        return false;
-    }
-    st.decorations.insert(decoration.id.clone(), decoration);
-    true
+   let mut st = write_lock(&MESSAGE_DECORATIONS_STATE);
+   if !st.active || decoration.id.trim().is_empty() {
+      return false;
+   }
+   if !st.decorations.contains_key(&decoration.id)
+      && st.decorations.len() >= MAX_API_REGISTRY_ENTRIES
+   {
+      return false;
+   }
+   st.decorations.insert(decoration.id.clone(), decoration);
+   true
 }
 
 #[allow(dead_code)]
 pub fn unregister_message_decoration(id: &str) -> bool {
-    write_lock(&MESSAGE_DECORATIONS_STATE)
-        .decorations
-        .remove(id)
-        .is_some()
+   write_lock(&MESSAGE_DECORATIONS_STATE)
+      .decorations
+      .remove(id)
+      .is_some()
 }
 
 #[allow(dead_code)]
 pub fn message_decorations() -> Vec<MessageDecoration> {
-    let st = read_lock(&MESSAGE_DECORATIONS_STATE);
-    if !st.active {
-        return Vec::new();
-    }
-    let mut out: Vec<MessageDecoration> = st.decorations.values().cloned().collect();
-    out.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
-    out
+   let st = read_lock(&MESSAGE_DECORATIONS_STATE);
+   if !st.active {
+      return Vec::new();
+   }
+   let mut out: Vec<MessageDecoration> = st.decorations.values().cloned().collect();
+   out.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
+   out
 }

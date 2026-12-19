@@ -6,15 +6,26 @@ members = [
     "crates/phencord-sigscan",
     "crates/phencord-themes",
     "crates/phencord-backdrop",
-    "crates/phencord-runtime",
     "crates/phencord-updater",
+    "crates/phencord-host",
     "crates/phencord-loader",
     "crates/phencord-launcher",
     "crates/phencord-installer",
+    "crates/phencord-sdk",
+    "crates/phencord-sdk-abi-v2",
+    "crates/phencord-sdk-macros",
+    "crates/phencord-wasm-host",
+    "crates/phencord-wasm-build",
+    "plugins/wasm/*",
+]
+exclude = [
+    "crates/phencord-wasm-host/test-fixtures/faulty-plugin",
+    "crates/phencord-wasm-host/test-fixtures/faulty-plugin-v2",
+    "crates/phencord-wasm-host/test-fixtures/slim-plugin-v2",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 
@@ -33,14 +44,33 @@ libc = "0.2"
 log = "0.4"
 memchr = "2"
 notify = "6"
-rquickjs = { version = "0.9", features = ["bindgen", "classes", "array-buffer"] }
+proc-macro2 = "1"
+quote = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+syn = { version = "2", features = ["derive", "parsing", "printing", "extra-traits"] }
 tao = "0.38"
 tar = "0.4"
 thiserror = "2"
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+wasm-encoder = { version = "0.263", default-features = false }
+wasmparser = { version = "0.263", default-features = false, features = ["std"] }
+wasmtime = { version = "51", default-features = false, features = [
+    "std",
+    "runtime",
+    "cranelift",
+    "pulley",
+    "component-model",
+    "anyhow",
+] }
+wit-bindgen = { version = "0.61", default-features = false, features = [
+    "macros",
+    "realloc",
+    "std",
+    "bitflags",
+] }
+wit-component = { version = "0.263", default-features = false }
 wry = "0.58"
 
 phencord-common = { path = "crates/phencord-common" }
@@ -48,8 +78,11 @@ phencord-hook = { path = "crates/phencord-hook" }
 phencord-sigscan = { path = "crates/phencord-sigscan" }
 phencord-themes = { path = "crates/phencord-themes" }
 phencord-backdrop = { path = "crates/phencord-backdrop" }
-phencord-runtime = { path = "crates/phencord-runtime" }
 phencord-updater = { path = "crates/phencord-updater" }
+phencord-host = { path = "crates/phencord-host" }
+phencord-sdk = { path = "crates/phencord-sdk" }
+phencord-sdk-macros = { path = "crates/phencord-sdk-macros" }
+phencord-wasm-host = { path = "crates/phencord-wasm-host" }
 
 [profile.release]
 lto = "thin"

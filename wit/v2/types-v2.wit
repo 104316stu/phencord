@@ -1,0 +1,83 @@
+package phencord:plugin@0.2.0;
+
+interface types-v2 {
+    use phencord:plugin/types@0.1.0.{plugin-manifest};
+
+    /// Fine-grained capabilities added in ABI v2 (bits 16..=44 of GrantSet).
+    enum grant-v2 {
+        open-url,
+        ui-tap-layout,
+        ui-tap-text,
+        ui-tap-mouse,
+        context-menus,
+        settings-panel-snapshot,
+        composer-read,
+        composer-write,
+        picker-send,
+        upload-filename,
+        discord-rest-read,
+        discord-rest-write,
+        discord-rest-intercept,
+        attachment-fetch,
+        discord-store-read,
+        client-ui-policy,
+        client-experiments,
+        input-policy,
+        typing-policy,
+        message-alert-policy,
+        presence-control,
+        system-badge,
+        clipboard-write,
+        navigation,
+        local-timezone,
+        timers,
+        media-control,
+        rpc-ipc,
+        local-notifier,
+    }
+
+    /// Declares which optional guest callbacks a plugin actively implements so
+    /// the host skips unused trampoline crossings on hot paths.
+    flags implemented-hooks {
+        gateway-event,
+        outgoing-message,
+        edit-message,
+        incoming-message,
+        voice-event,
+        ui-action,
+        tick,
+        url-eval,
+        ui-layout,
+        ui-text,
+        ui-mouse,
+        picker-send,
+        upload-filename,
+        async-callbacks,
+        menu-contributor,
+        timer-callback,
+    }
+
+    /// ABI v2 manifest. Embeds the full @0.1.0 manifest and adds v0.2 grants,
+    /// explicit Gateway event subscriptions, and implemented hook hints.
+    record plugin-manifest-v2 {
+        base: plugin-manifest,
+        needs-v2: list<grant-v2>,
+        /// Explicit high-volume Gateway dispatch names subscribed by this plugin.
+        /// Max 32 unique allowlisted names.
+        gateway-events: list<string>,
+        hooks: implemented-hooks,
+    }
+
+    /// Semantic or explicit RGBA color (0xRRGGBBAA).
+    variant ui-color {
+        rgba(u32),
+        semantic-token(string),
+    }
+
+    enum toast-kind {
+        info,
+        success,
+        warning,
+        failure,
+    }
+}

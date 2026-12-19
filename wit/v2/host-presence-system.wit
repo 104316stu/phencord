@@ -1,0 +1,258 @@
+package phencord:plugin@0.2.0;
+
+/// Typing, message-alert, and presence policies.
+/// Push-based policies avoid WASM calls on hot detours.
+interface host-presence {
+    use phencord:plugin/types@0.1.0.{host-error};
+
+    enum user-status {
+        online,
+        idle,
+        dnd,
+        invisible,
+    }
+
+    record message-alert-policy {
+        enabled: bool,
+        channel-to-affect: string,
+        allow-mentions: bool,
+        allow-everyone: bool,
+    }
+
+    record presence-filter-policy {
+        hide-all-games: bool,
+        ignore-playing: bool,
+        ignore-streaming: bool,
+        ignore-listening: bool,
+        ignore-watching: bool,
+        ignore-competing: bool,
+        ignored-app-ids: list<string>,
+        ignored-names: list<string>,
+        whitelist-mode: bool,
+    }
+
+    record auto-dnd-policy {
+        enabled: bool,
+        exclude-invisible: bool,
+        target-status: user-status,
+    }
+
+    record custom-idle-policy {
+        disable-auto-idle: bool,
+        timeout-ms: u64,
+    }
+
+    /// Requires grant-v2::typing-policy. Max 256 excluded channel IDs.
+    set-typing-suppression: func(enabled: bool, excluded-channel-ids: list<string>) -> result<_, host-error>;
+
+    /// Requires grant-v2::message-alert-policy (arch-gated to one-shot sound layout).
+    set-message-alert-mute: func(policy: option<message-alert-policy>) -> result<_, host-error>;
+
+    /// Requires grant-v2::presence-control. When disable-auto-idle is true, timeout-ms is ignored
+    /// and may be 0; otherwise timeout-ms is clamped to 60_000..=86_400_000 ms. Passing none restores
+    /// stock Discord 10-min auto-idle.
+    set-custom-idle-policy: func(policy: option<custom-idle-policy>) -> result<_, host-error>;
+
+    /// Requires grant-v2::presence-control.
+    set-presence-filter: func(policy: option<presence-filter-policy>) -> result<_, host-error>;
+
+    /// Requires grant-v2::presence-control.
+    set-auto-dnd-policy: func(policy: option<auto-dnd-policy>) -> result<_, host-error>;
+
+    /// Requires grant-v2::presence-control.
+    set-status: func(status: user-status, duration-ms: option<u64>) -> result<_, host-error>;
+
+    /// Requires grant-v2::presence-control. Automatically executed by host on disable or trap.
+    restore-status-on-disable: func(status: option<user-status>) -> result<_, host-error>;
+
+    /// Requires grant-v2::presence-control (rate-limited).
+    request-presence-publish: func() -> result<_, host-error>;
+
+    /// Requires grant-v2::presence-control. Returns own active RPC application IDs.
+    own-rpc-app-ids: func() -> result<list<string>, host-error>;
+}
+
+/// Client policies, system badge, clipboard write, typed navigation, local
+/// timezone UTC offset at a given instant, host timers, media snapshot, RPC IPC,
+/// and loopback-only notifier.
+interface host-system {
+    use phencord:plugin/types@0.1.0.{host-error};
+    use types-v2.{toast-kind};
+
+    record show-all-buttons-config {
+        no-delete-safety: bool,
+        hide-reactions: bool,
+    }
+
+    record search-query-policy {
+        strip-default-filters: bool,
+        preserve-user-filters: bool,
+        include-nsfw: option<bool>,
+        /// 0 = newest, 1 = oldest, 2 = relevant.
+        default-sort: option<u8>,
+    }
+
+    record super-reaction-config {
+        disable-super-reaction-by-default: bool,
+        unlimited-super-reaction-playing: bool,
+        super-reaction-playing-limit: u32,
+    }
+
+    /// Tagged per-key update so multiple plugins never overwrite unrelated flags.
+    /// Host aggregates active values across all plugins and revokes on disable/trap.
+    variant client-ui-policy-patch {
+        no-mosaic(bool),
+        show-all-message-buttons(option<show-all-buttons-config>),
+        loading-quote(option<string>),
+        motion-fade-disabled(bool),
+        search-query-policy(option<search-query-policy>),
+        no-unblock-to-jump(bool),
+        no-masked-url-paste(bool),
+        /// Clamped 0..=42 by host.
+        quick-reaction-count(option<u32>),
+        super-reaction-policy(option<super-reaction-config>),
+        typing-animation-disabled(bool),
+        always-expand-roles(bool),
+    }
+
+    variant nav-route {
+        guild-channel(tuple<string, string>),
+        dm-channel(string),
+        guild-message(tuple<string, string, string>),
+        dm-message(tuple<string, string>),
+        settings-section(string),
+    }
+
+    enum navigate-status {
+        navigated,
+        already-there,
+        unavailable,
+    }
+
+    enum media-command {
+        previous,
+        play-pause,
+        next,
+    }
+
+    record media-track-snapshot {
+        is-playing: bool,
+        title: string,
+        artist: string,
+        album: option<string>,
+        duration-ms: option<u64>,
+        position-ms: option<u64>,
+        track-url: option<string>,
+    }
+
+    record rpc-button {
+        label: string,
+        url: string,
+    }
+
+    record custom-rpc-snapshot {
+        app-id: string,
+        app-name: string,
+        activity-type: u8,
+        details: option<string>,
+        state: option<string>,
+        large-image-key: option<string>,
+        large-image-text: option<string>,
+        small-image-key: option<string>,
+        small-image-text: option<string>,
+        start-timestamp-ms: option<u64>,
+        end-timestamp-ms: option<u64>,
+        buttons: list<rpc-button>,
+    }
+
+    record music-rpc-snapshot {
+        provider: string,
+        username: string,
+        api-base: option<string>,
+        api-key: option<string>,
+        share-username: bool,
+        clickable-links: bool,
+        status-display-type: u8,
+        name-format: u8,
+        missing-art: u8,
+        show-logo: bool,
+        show-album-cover: bool,
+        app-name: string,
+        activity-type: u8,
+        hide-when-paused: bool,
+        show-timestamps: bool,
+        use-listening-status: bool,
+    }
+
+    enum local-overlay-transport {
+        udp-loopback,
+        ws-loopback,
+    }
+
+    record local-overlay-request {
+        transport: local-overlay-transport,
+        /// Strictly clamped to 1024..=65535 on 127.0.0.1 / ::1 only.
+        port: u16,
+        /// Validated JSON payload <= 16 KiB.
+        payload-json: string,
+    }
+
+    /// Requires grant-v2::client-ui-policy.
+    set-client-ui-policy: func(patch: client-ui-policy-patch) -> result<_, host-error>;
+
+    /// Requires grant-v2::client-experiments.
+    set-experiments-enabled: func(enabled: bool) -> result<_, host-error>;
+
+    /// Requires grant-v2::input-policy.
+    set-input-policy: func(no-f1: option<bool>, no-middle-click-paste: option<bool>) -> result<_, host-error>;
+
+    /// Requires grant-v2::system-badge.
+    set-system-badge-suppressed: func(suppressed: bool) -> result<_, host-error>;
+
+    /// Requires grant::notifications (typed toast variant matching actions::toast).
+    show-typed-toast: func(body: string, kind: toast-kind) -> result<_, host-error>;
+
+    /// Requires grant-v2::clipboard-write. Write-only, max 256 KiB.
+    copy-text: func(text: string) -> result<bool, host-error>;
+
+    /// Requires grant-v2::navigation.
+    navigate: func(route: nav-route) -> result<navigate-status, host-error>;
+
+    /// Requires grant-v2::navigation. Delivers via guest-async::on-visible-channel.
+    request-visible-channel: func() -> result<u64, host-error>;
+
+    /// Requires grant-v2::local-timezone. Returns local UTC offset in seconds at
+    /// `unix-secs` (handles DST transitions for sendTimestamps).
+    local-utc-offset-at: func(unix-secs: s64) -> result<option<s32>, host-error>;
+
+    /// Requires grant-v2::timers. interval-ms >= 1000, max 4 active timers/plugin.
+    set-timer: func(interval-ms: u64, repeating: bool) -> result<u64, host-error>;
+
+    /// Requires grant-v2::timers.
+    cancel-timer: func(timer-id: u64) -> result<_, host-error>;
+
+    /// Requires grant-v2::media-control.
+    get-media-snapshot: func() -> result<option<media-track-snapshot>, host-error>;
+
+    /// Requires grant-v2::media-control (rate-limited).
+    request-media-refresh: func() -> result<_, host-error>;
+
+    /// Requires grant-v2::media-control (rate-limited 4/s, burst 8).
+    send-media-command: func(cmd: media-command) -> result<_, host-error>;
+
+    /// Requires grant-v2::rpc-ipc.
+    update-custom-rpc: func(snapshot: option<custom-rpc-snapshot>) -> result<_, host-error>;
+
+    /// Requires grant-v2::rpc-ipc (explicit typed fields; zero config cloning).
+    update-music-rpc: func(snapshot: option<music-rpc-snapshot>) -> result<_, host-error>;
+
+    /// Requires grant-v2::rpc-ipc. Validates public https:// ListenBrainz base URL.
+    validate-listenbrainz-base: func(url: string) -> result<option<string>, host-error>;
+
+    /// Requires grant-v2::local-notifier. Loopback-only notifier bridge (zero raw sockets).
+    send-local-overlay-notification: func(req: local-overlay-request) -> result<_, host-error>;
+}
+
+interface guest-timers {
+    on-timer: func(timer-id: u64, now-ms: u64);
+}

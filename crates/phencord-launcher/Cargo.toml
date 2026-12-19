@@ -14,3 +14,7 @@ phencord-common.workspace = true
 phencord-sigscan = { workspace = true, features = ["all-targets"] }
 phencord-updater = { workspace = true, features = ["phoenix-download"] }
 serde_json.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+tar.workspace = true

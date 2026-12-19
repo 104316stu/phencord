@@ -1,0 +1,268 @@
+package phencord:plugin@0.2.0;
+
+/// Declarative element-ID / text-scope UI tapping, handle-based context menus,
+/// and Settings panel snapshots. Never exposes raw GPUI pointers.
+interface host-ui-tap {
+    use phencord:plugin/types@0.1.0.{host-error};
+
+    /// Non-recursive leaf selector (keeps WIT statically non-recursive).
+    variant ui-leaf-target {
+        id(string),
+        id-prefix(string),
+        automation(string),
+        automation-prefix(string),
+        id-or-automation(string),
+        id-or-automation-prefix(string),
+        label(string),
+    }
+
+    record parent-target {
+        child: ui-leaf-target,
+        /// Clamped by host to 1..=4.
+        depth: u8,
+    }
+
+    variant ui-target {
+        leaf(ui-leaf-target),
+        parent-of(parent-target),
+        within(ui-leaf-target),
+    }
+
+    enum menu-kind {
+        role,
+        search-result,
+        guild,
+        message,
+        user,
+        channel,
+    }
+
+    /// Requires grant-v2::ui-tap-layout. Max 32 targets; auto-cleared on disable/trap.
+    set-ui-targets: func(targets: list<ui-target>) -> result<_, host-error>;
+
+    /// Requires grant-v2::ui-tap-text. Max 16 text scopes; auto-cleared on disable/trap.
+    set-ui-text-scopes: func(scopes: list<ui-target>) -> result<_, host-error>;
+
+    /// Requires grant-v2::ui-tap-layout. Requests repaint of a live GPUI view ID
+    /// observed in ui-node-snapshot.view-id (validated against live view table).
+    notify-view: func(view-id: u64) -> result<_, host-error>;
+
+    /// Requires grant-v2::context-menus. Max 4 kinds; auto-cleared on disable/trap.
+    register-menu-contributor: func(kinds: list<menu-kind>) -> result<_, host-error>;
+
+    /// Requires grant-v2::context-menus.
+    unregister-menu-contributors: func() -> result<_, host-error>;
+
+    /// Requires grant-v2::settings-panel-snapshot. Pushes typed JSON data (<= 32 KiB)
+    /// rendered by Phencord's own Settings cards. Max 4 panels per plugin.
+    publish-panel-snapshot: func(panel-id: string, snapshot-json: string) -> result<_, host-error>;
+
+    /// Requires grant-v2::settings-panel-snapshot.
+    clear-panel-snapshot: func(panel-id: string) -> result<_, host-error>;
+}
+
+interface guest-ui-tap {
+    use types-v2.{ui-color};
+
+    record ui-ancestor-info {
+        id-name: option<string>,
+        id-number: option<u64>,
+        automation-id: option<string>,
+        label: option<string>,
+    }
+
+    /// Immutable per-frame node snapshot materialized by host (zero pointers).
+    record ui-node-snapshot {
+        /// Ephemeral per-frame slot index (invalid after on-ui returns).
+        node-handle: u32,
+        /// Index into the plugin's registered set-ui-targets list.
+        matched-target-idx: u16,
+        id-name: option<string>,
+        id-number: option<u64>,
+        automation-id: option<string>,
+        label: option<string>,
+        child-count: u32,
+        background-rgba: option<u32>,
+        view-id: option<u64>,
+        nearest-id: option<string>,
+        /// Bounded chain of up to 16 ancestors (nearest first).
+        ancestors: list<ui-ancestor-info>,
+    }
+
+    record ui-text-spec {
+        text: string,
+        color: option<ui-color>,
+        font-size-px: option<f32>,
+        bold: bool,
+        tooltip: option<string>,
+    }
+
+    record ui-icon-spec {
+        /// Validated against host's static icon allowlist.
+        icon-name: string,
+        size-px: option<f32>,
+        color: option<ui-color>,
+        tooltip: option<string>,
+    }
+
+    record ui-icon-button-spec {
+        action-id: string,
+        icon-name: string,
+        tooltip: option<string>,
+        target-id: option<string>,
+        payload-json: option<string>,
+        color: option<ui-color>,
+        active: bool,
+    }
+
+    record ui-button-spec {
+        action-id: string,
+        label: string,
+        tooltip: option<string>,
+        target-id: option<string>,
+        payload-json: option<string>,
+    }
+
+    /// Leaf widgets (non-recursive).
+    variant ui-leaf-element {
+        text(ui-text-spec),
+        icon(ui-icon-spec),
+        icon-button(ui-icon-button-spec),
+        button(ui-button-spec),
+    }
+
+    record ui-box-spec {
+        gap-px: option<f32>,
+        padding-px: option<f32>,
+        /// Max 16 leaf children.
+        children: list<ui-leaf-element>,
+    }
+
+    /// Bounded 2-level declarative widget tree.
+    variant ui-element {
+        leaf(ui-leaf-element),
+        row(ui-box-spec),
+        column(ui-box-spec),
+    }
+
+    record ui-insert {
+        index: u32,
+        element: ui-element,
+    }
+
+    enum mouse-button {
+        left,
+        right,
+        middle,
+    }
+
+    enum dispatch-phase {
+        capture,
+        bubble,
+    }
+
+    record ui-mouse-binding {
+        action-id: string,
+        button: mouse-button,
+        phase: dispatch-phase,
+        target-id: option<string>,
+        payload-json: option<string>,
+    }
+
+    /// Batched layout mutation command buffer returned by on-ui (max 16 ops/node).
+    variant ui-op {
+        hide,
+        remove-child(u32),
+        push-element(ui-element),
+        insert-element(ui-insert),
+        /// Requires grant-v2::ui-tap-mouse.
+        attach-click(ui-mouse-binding),
+        /// Requires grant-v2::ui-tap-mouse.
+        attach-mouse-down(ui-mouse-binding),
+    }
+
+    enum text-context {
+        unknown,
+        message-author,
+        member-list,
+        typing-bar,
+        role-pill,
+        reply-author,
+        profile-header,
+        channel-name,
+    }
+
+    record text-run-span {
+        run-index: u32,
+        start-byte: u32,
+        end-byte: u32,
+        color-rgba: option<u32>,
+    }
+
+    record ui-text-snapshot {
+        matched-scope-idx: u16,
+        text: string,
+        context: text-context,
+        has-plain-color: bool,
+        id-path: list<string>,
+        ancestor-divs: u32,
+        runs: list<text-run-span>,
+    }
+
+    record text-run-color {
+        run-index: u32,
+        color: ui-color,
+    }
+
+    /// Batched text style mutation command buffer returned by on-ui-text (max 64 ops).
+    variant ui-text-op {
+        set-color(ui-color),
+        set-run-color(text-run-color),
+    }
+
+    record ui-mouse-event {
+        action-id: string,
+        target-id: option<string>,
+        button: mouse-button,
+        phase: dispatch-phase,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+        meta: bool,
+        payload-json: option<string>,
+    }
+
+    record ui-mouse-verdict {
+        stop-propagation: bool,
+    }
+
+    on-ui: func(node: ui-node-snapshot) -> list<ui-op>;
+    on-ui-text: func(snap: ui-text-snapshot) -> list<ui-text-op>;
+    on-ui-mouse-action: func(ev: ui-mouse-event) -> ui-mouse-verdict;
+}
+
+interface guest-menus {
+    use host-ui-tap.{menu-kind};
+
+    record menu-target {
+        kind: menu-kind,
+        guild-id: option<string>,
+        channel-id: option<string>,
+        message-id: option<string>,
+        user-id: option<string>,
+        role-id: option<string>,
+        query-text: option<string>,
+    }
+
+    record dynamic-menu-item {
+        item-id: string,
+        label: string,
+        sublabel: option<string>,
+        danger: bool,
+        disabled: bool,
+    }
+
+    /// Returns up to 16 context menu entries for the given target.
+    build-menu-items: func(target: menu-target) -> list<dynamic-menu-item>;
+    on-menu-click: func(item-id: string, target: menu-target);
+}

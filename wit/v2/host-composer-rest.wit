@@ -1,0 +1,199 @@
+package phencord:plugin@0.2.0;
+
+/// Composer reads/inserts, picker interception, and upload filename policies.
+interface host-composer {
+    use phencord:plugin/types@0.1.0.{host-error};
+
+    enum filename-anonymise-mode {
+        random-alnum,
+        consistent,
+        timestamp,
+    }
+
+    record upload-filename-policy {
+        mode: filename-anonymise-mode,
+        name-length: u8,
+        consistent-name: string,
+        anonymise-by-default: bool,
+    }
+
+    /// Requires grant-v2::composer-read. Returns host-allocated handle; result
+    /// delivered via guest-async::on-composer-text.
+    request-composer-text: func() -> result<u64, host-error>;
+
+    /// Requires grant-v2::composer-write. Inserts UTF-8 text (<= 4 KiB).
+    composer-insert: func(text: string, focus: bool) -> result<_, host-error>;
+
+    /// Requires grant-v2::composer-write. Inserts a safe <@user_id> mention.
+    composer-mention: func(channel-id: string, user-id: string) -> result<_, host-error>;
+
+    /// Requires grant-v2::picker-send. Activates guest-composer::on-picker-send.
+    set-picker-send-policy: func(intercept-gif: bool, intercept-sticker: bool) -> result<_, host-error>;
+
+    /// Requires grant-v2::upload-filename. Push fast-path for anonymiseFileNames.
+    set-upload-filename-policy: func(policy: option<upload-filename-policy>) -> result<_, host-error>;
+
+    /// Requires grant-v2::upload-filename. Enables custom guest filename callback.
+    set-upload-filename-callback: func(enabled: bool) -> result<_, host-error>;
+}
+
+interface guest-composer {
+    variant picker-send-event {
+        gif-url(string),
+        sticker-id(string),
+    }
+
+    variant picker-verdict {
+        pass,
+        insert-into-composer(string),
+        block,
+    }
+
+    on-picker-send: func(ev: picker-send-event) -> picker-verdict;
+    /// Returned filename is strictly sanitized by host (no separators, "..",
+    /// NUL, bidi/control chars, max 128 bytes).
+    rewrite-upload-filename: func(original-name: string) -> option<string>;
+}
+
+/// Handle-based, strictly allowlisted Discord REST calls, REST response
+/// interception, Discord CDN attachment fetch, and declarative Discord Store
+/// snapshot reads. Auth headers and raw sockets are never exposed to guests.
+interface host-rest {
+    use phencord:plugin/types@0.1.0.{host-error};
+
+    enum reaction-kind {
+        normal,
+        burst,
+    }
+
+    record get-reactions-route {
+        channel-id: string,
+        message-id: string,
+        /// Unicode emoji or "name:id"; strictly validated and URL-encoded by host.
+        emoji: string,
+        /// Clamped to 1..=100 by host.
+        limit: u8,
+        kind: reaction-kind,
+    }
+
+    record patch-message-embeds-route {
+        channel-id: string,
+        message-id: string,
+        suppress-embeds: bool,
+    }
+
+    record guild-notification-patch {
+        suppress-everyone: option<bool>,
+        suppress-roles: option<bool>,
+        muted: option<bool>,
+        message-notifications: option<u8>,
+        mobile-push: option<bool>,
+        mute-scheduled-events: option<bool>,
+        notify-highlights: option<u8>,
+        %flags: option<u32>,
+    }
+
+    record patch-guild-settings-route {
+        guild-id: string,
+        patch: guild-notification-patch,
+    }
+
+    record get-message-route {
+        channel-id: string,
+        message-id: string,
+    }
+
+    /// Typed route enum eliminates raw path traversal and arbitrary endpoints.
+    variant rest-route {
+        /// Requires grant-v2::discord-rest-read.
+        get-reactions(get-reactions-route),
+        /// Requires grant-v2::discord-rest-read.
+        get-auth-sessions,
+        /// Requires grant-v2::discord-rest-read.
+        get-message(get-message-route),
+        /// Requires grant-v2::discord-rest-write.
+        patch-message-embeds(patch-message-embeds-route),
+        /// Requires grant-v2::discord-rest-write.
+        patch-guild-settings(patch-guild-settings-route),
+    }
+
+    /// Allowlisted route classes eligible for REST response interception.
+    /// Sensitive auth/billing/mfa/oauth2/connections routes are never listed.
+    enum rest-intercept-class {
+        channel-messages,
+        message-reactions,
+        guild-profile,
+        user-profile,
+    }
+
+    /// Declarative snapshot queries executed under host's State read lock.
+    variant store-query {
+        user(string),
+        member(tuple<string, string>),
+        role(tuple<string, string>),
+        guild(string),
+        guild-roles(string),
+        channel(string),
+        relationship(string),
+        read-state(string),
+        voice-state(tuple<string, string>),
+        guild-list,
+    }
+
+    /// Executes an allowlisted Discord REST request. Returns opaque req-id handle.
+    /// Result arrives via guest-async::on-rest-response.
+    rest-send: func(route: rest-route) -> result<u64, host-error>;
+
+    /// Cancels an in-flight REST, attachment, or store-read handle owned by this plugin.
+    cancel-request: func(req-id: u64) -> result<_, host-error>;
+
+    /// Requires grant-v2::discord-rest-intercept.
+    subscribe-rest-responses: func(classes: list<rest-intercept-class>) -> result<_, host-error>;
+
+    /// Pure host check (https:// + Discord CDN host allowlist + SSRF check).
+    is-valid-attachment-url: func(url: string) -> bool;
+
+    /// Requires grant-v2::attachment-fetch. Returns opaque req-id handle.
+    /// Body capped at 512 KiB; result arrives via guest-async::on-attachment-response.
+    fetch-attachment: func(url: string) -> result<u64, host-error>;
+
+    /// Requires grant-v2::discord-store-read. Max 16 queries per batch.
+    /// Returns opaque req-id handle; result arrives via guest-async::on-store-response.
+    store-read: func(queries: list<store-query>) -> result<u64, host-error>;
+}
+
+interface guest-async {
+    use phencord:plugin/types@0.1.0.{host-error, verdict};
+    use host-rest.{rest-intercept-class};
+
+    record rest-response {
+        status-code: u16,
+        body-json: string,
+    }
+
+    record rest-intercept-event {
+        class: rest-intercept-class,
+        status-code: u16,
+        channel-id: option<string>,
+        guild-id: option<string>,
+        body-json: string,
+    }
+
+    record attachment-payload {
+        content-type: option<string>,
+        bytes: list<u8>,
+    }
+
+    record store-snapshot-entry {
+        query-index: u16,
+        found: bool,
+        snapshot-json: option<string>,
+    }
+
+    on-rest-response: func(req-id: u64, res: result<rest-response, host-error>);
+    on-rest-intercept: func(ev: rest-intercept-event) -> verdict;
+    on-attachment-response: func(req-id: u64, res: result<attachment-payload, host-error>);
+    on-store-response: func(req-id: u64, res: result<list<store-snapshot-entry>, host-error>);
+    on-composer-text: func(req-id: u64, text: option<string>);
+    on-visible-channel: func(req-id: u64, channel-id: option<string>);
+}

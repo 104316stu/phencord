@@ -22,13 +22,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Check source file line limit (<= 500 lines)
+      - name: Check source file size limits (500 code / 2000 test lines)
         run: ./scripts/check-file-lines.sh
       - name: Install WebKitGTK dev libraries
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-linux
@@ -38,6 +39,20 @@ jobs:
         run: cargo test -p phencord-sigscan --features all-targets
       - name: Run strict clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Verify embedded installer cfg clippy
+        run: |
+          set -euo pipefail
+          EMBED_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/phencord-embed-check.XXXXXX")"
+          trap 'rm -rf "$EMBED_DIR"' EXIT
+          printf 'loader' > "$EMBED_DIR/libphencord.so"
+          printf 'launcher' > "$EMBED_DIR/phencord"
+          printf '{}' | gzip -n > "$EMBED_DIR/phencord-plugins-wasm.tar.gz"
+          printf '{"schema_version":1,"plugins":[]}\n' > "$EMBED_DIR/plugins-manifest.json"
+          PHENCORD_EMBED_LOADER_PATH="$EMBED_DIR/libphencord.so" \
+          PHENCORD_EMBED_LAUNCHER_PATH="$EMBED_DIR/phencord" \
+          PHENCORD_EMBED_WASM_BUNDLE_PATH="$EMBED_DIR/phencord-plugins-wasm.tar.gz" \
+          PHENCORD_EMBED_WASM_MANIFEST_PATH="$EMBED_DIR/plugins-manifest.json" \
+            cargo clippy -p phencord-installer --all-targets -- -D warnings
 
   test-macos:
     if: github.event_name != 'push'
@@ -47,7 +62,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-          targets: x86_64-apple-darwin
+          targets: x86_64-apple-darwin,wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-macos
@@ -55,6 +70,20 @@ jobs:
         run: cargo test --workspace
       - name: Run strict clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Verify embedded installer cfg clippy
+        run: |
+          set -euo pipefail
+          EMBED_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/phencord-embed-check.XXXXXX")"
+          trap 'rm -rf "$EMBED_DIR"' EXIT
+          printf 'loader' > "$EMBED_DIR/libphencord.so"
+          printf 'launcher' > "$EMBED_DIR/phencord"
+          printf '{}' | gzip -n > "$EMBED_DIR/phencord-plugins-wasm.tar.gz"
+          printf '{"schema_version":1,"plugins":[]}\n' > "$EMBED_DIR/plugins-manifest.json"
+          PHENCORD_EMBED_LOADER_PATH="$EMBED_DIR/libphencord.so" \
+          PHENCORD_EMBED_LAUNCHER_PATH="$EMBED_DIR/phencord" \
+          PHENCORD_EMBED_WASM_BUNDLE_PATH="$EMBED_DIR/phencord-plugins-wasm.tar.gz" \
+          PHENCORD_EMBED_WASM_MANIFEST_PATH="$EMBED_DIR/plugins-manifest.json" \
+            cargo clippy -p phencord-installer --all-targets -- -D warnings
       - name: Cross-check Intel macOS x86_64
         run: cargo check --target x86_64-apple-darwin --workspace
 
@@ -65,6 +94,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-windows
@@ -72,3 +102,356 @@ jobs:
         run: cargo test --workspace
       - name: Run strict clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Verify embedded installer cfg clippy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $EmbedDir = Join-Path ([System.IO.Path]::GetTempPath()) ("phencord-embed-check-" + [System.Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force -Path $EmbedDir | Out-Null
+          try {
+            $LoaderPath = Join-Path $EmbedDir "phencord.dll"
+            $LauncherPath = Join-Path $EmbedDir "phencord.exe"
+            $BundlePath = Join-Path $EmbedDir "phencord-plugins-wasm.tar.gz"
+            $ManifestPath = Join-Path $EmbedDir "plugins-manifest.json"
+            [System.IO.File]::WriteAllBytes($LoaderPath, [System.Text.Encoding]::ASCII.GetBytes("loader"))
+            [System.IO.File]::WriteAllBytes($LauncherPath, [System.Text.Encoding]::ASCII.GetBytes("launcher"))
+            [System.IO.File]::WriteAllBytes($BundlePath, [byte[]](0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00))
+            [System.IO.File]::WriteAllText($ManifestPath, '{"schema_version":1,"plugins":[]}' + "`n", [System.Text.UTF8Encoding]::new($false))
+            $env:PHENCORD_EMBED_LOADER_PATH = $LoaderPath
+            $env:PHENCORD_EMBED_LAUNCHER_PATH = $LauncherPath
+            $env:PHENCORD_EMBED_WASM_BUNDLE_PATH = $BundlePath
+            $env:PHENCORD_EMBED_WASM_MANIFEST_PATH = $ManifestPath
+            cargo clippy -p phencord-installer --all-targets -- -D warnings
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item Env:PHENCORD_EMBED_LOADER_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:PHENCORD_EMBED_LAUNCHER_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:PHENCORD_EMBED_WASM_BUNDLE_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:PHENCORD_EMBED_WASM_MANIFEST_PATH -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $EmbedDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+  phoenix-sigscan-check:
+    name: phoenix-sigscan-check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate phoenix-pins.json and report checker
+        id: pins
+        run: |
+          python3 -B -c "import ast, pathlib; ast.parse(pathlib.Path('scripts/check-phoenix-report.py').read_text(encoding='utf-8'))"
+          python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
+          python3 -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          from pathlib import Path, PurePosixPath
+
+          HEX64 = re.compile(r"^[0-9a-f]{64}$")
+          LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+          def is_distro_url(url: str) -> bool:
+              if not url or any(not (0x21 <= ord(c) <= 0x7e) for c in url):
+                  return False
+              if not url.startswith("https://") or "?" in url or "#" in url or not url.endswith("/full.distro"):
+                  return False
+              rest = url[len("https://"):]
+              idx = rest.find("/")
+              if idx <= 0:
+                  return False
+              authority = rest[:idx]
+              if "@" in authority or ":" in authority:
+                  return False
+              host = authority.lower()
+              if len(host) > 253 or not all(LABEL.match(p) for p in host.split(".")):
+                  return False
+              if host == "dl.discordapp.net":
+                  return True
+              if host.endswith(".discordapp.net"):
+                  sub = host[:-len(".discordapp.net")]
+                  if sub.startswith("dl-") and LABEL.match(sub[3:]):
+                      return True
+                  if sub.endswith(".dl2") and LABEL.match(sub[:-4]):
+                      return True
+              return False
+
+          data = json.loads(Path(".github/phoenix-pins.json").read_text(encoding="utf-8"))
+          targets = data.get("targets")
+          if not isinstance(targets, list) or not targets:
+              raise SystemExit("phoenix-pins.json: targets must be a non-empty list")
+
+          seen = set()
+          enabled = []
+          skipped = []
+          for t in targets:
+              tid = t["id"]
+              if tid in seen:
+                  raise SystemExit(f"phoenix-pins.json: duplicate target id {tid!r}")
+              seen.add(tid)
+              if t["platform"] not in ("osx", "win", "linux"):
+                  raise SystemExit(f"phoenix-pins.json: invalid platform for {tid}: {t['platform']!r}")
+              if t["arch"] not in ("arm64", "x64"):
+                  raise SystemExit(f"phoenix-pins.json: invalid arch for {tid}: {t['arch']!r}")
+              expected_tid = f"{t['platform']}-{t['arch']}"
+              if tid != expected_tid:
+                  raise SystemExit(f"phoenix-pins.json: target id {tid!r} must equal {expected_tid!r}")
+              if t["channel"] not in ("development", "canary", "ptb", "stable"):
+                  raise SystemExit(f"phoenix-pins.json: invalid channel for {tid}: {t['channel']!r}")
+              raw_rel = t.get("binary_relpath", "")
+              if not isinstance(raw_rel, str) or "\\" in raw_rel or "\x00" in raw_rel:
+                  raise SystemExit(f"phoenix-pins.json: unsafe binary_relpath for {tid}: {raw_rel!r}")
+              rel = PurePosixPath(raw_rel)
+              if rel.is_absolute() or ".." in rel.parts or not rel.parts or any(p in ("", ".") for p in rel.parts):
+                  raise SystemExit(f"phoenix-pins.json: unsafe binary_relpath for {tid}: {raw_rel!r}")
+              is_enabled = t.get("enabled", False)
+              if not isinstance(is_enabled, bool):
+                  raise SystemExit(f"phoenix-pins.json: enabled must be boolean for {tid}")
+              raw_size = t.get("size", 0)
+              if not isinstance(raw_size, int) or isinstance(raw_size, bool):
+                  raise SystemExit(f"phoenix-pins.json: size must be a non-bool integer for {tid}: {raw_size!r}")
+              sha = str(t.get("sha256", "")).strip().lower()
+              url = str(t.get("url", "")).strip()
+              bin_sha = str(t.get("binary_sha256", "")).strip().lower()
+
+              if not is_enabled:
+                  skipped.append(f"SKIP {tid}: disabled in .github/phoenix-pins.json")
+                  continue
+              if not sha or not url or raw_size <= 0 or not bin_sha:
+                  raise SystemExit(f"phoenix-pins.json: enabled target {tid} must populate url, sha256, size > 0, and binary_sha256")
+              if not HEX64.match(sha):
+                  raise SystemExit(f"phoenix-pins.json: malformed sha256 for {tid}")
+              if not HEX64.match(bin_sha):
+                  raise SystemExit(f"phoenix-pins.json: malformed binary_sha256 for {tid}")
+              if not is_distro_url(url):
+                  raise SystemExit(f"phoenix-pins.json: invalid Discord distro url for {tid}: {url!r}")
+              enabled.append((tid, t["version"], url, sha, raw_size, raw_rel, bin_sha))
+
+          enabled.sort()
+          digest = hashlib.sha256(json.dumps(enabled, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"has_enabled={'true' if enabled else 'false'}\n")
+              out.write(f"cache_key={digest}\n")
+
+          summary = Path(os.environ["GITHUB_STEP_SUMMARY"]) if os.environ.get("GITHUB_STEP_SUMMARY") else None
+          lines = ["### Phoenix Sigscan Check"]
+          lines.extend(f"- {s}" for s in skipped)
+          if not enabled:
+              lines.append("- No enabled pins with populated SHA-256 yet; skipping download and scan.")
+          else:
+              lines.append(f"- Enabled pins to verify: {', '.join(e[0] for e in enabled)}")
+          text = "\n".join(lines) + "\n"
+          print(text)
+          if summary is not None:
+              with summary.open("a", encoding="utf-8") as fh:
+                  fh.write(text)
+          PY
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.pins.outputs.has_enabled == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.pins.outputs.has_enabled == 'true'
+        with:
+          shared-key: ci-phoenix-checker
+      - name: Cache pinned Phoenix binaries by SHA-256
+        if: steps.pins.outputs.has_enabled == 'true'
+        uses: actions/cache@v4
+        with:
+          path: phoenix-bin
+          key: phoenix-bin-${{ steps.pins.outputs.cache_key }}
+      - name: Build phencord CLI (all-targets sigscan + phoenix-download)
+        if: steps.pins.outputs.has_enabled == 'true'
+        run: cargo build --release -p phencord-launcher
+      - name: Download, verify, scan, and check enabled Phoenix pins
+        if: steps.pins.outputs.has_enabled == 'true'
+        run: |
+          python3 -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import shutil
+          import subprocess
+          from pathlib import Path, PurePosixPath
+
+          HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+          def sha256_file(path: Path) -> str:
+              h = hashlib.sha256()
+              with path.open("rb") as fh:
+                  for chunk in iter(lambda: fh.read(65536), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def verify_no_symlinks(root: Path, rel: PurePosixPath) -> Path:
+              cur = root
+              for part in rel.parts:
+                  cur = cur / part
+                  if cur.is_symlink():
+                      raise RuntimeError(f"refusing symlink component in binary_relpath: {cur}")
+              if not cur.is_file() or not cur.resolve().is_relative_to(root.resolve()):
+                  raise RuntimeError(f"binary_relpath missing or escaped extract dir: {rel}")
+              return cur
+
+          data = json.loads(Path(".github/phoenix-pins.json").read_text(encoding="utf-8"))
+          reports_dir = Path("phoenix-reports")
+          reports_dir.mkdir(parents=True, exist_ok=True)
+          runner_temp = Path(os.environ.get("RUNNER_TEMP", "/tmp"))
+          phencord_bin = Path("target/release/phencord")
+          summary = Path(os.environ["GITHUB_STEP_SUMMARY"]) if os.environ.get("GITHUB_STEP_SUMMARY") else None
+          failed = False
+
+          for t in data["targets"]:
+              if not t.get("enabled", False):
+                  continue
+              tid = t["id"]
+              expected_tid = f"{t['platform']}-{t['arch']}"
+              if tid != expected_tid:
+                  raise SystemExit(f"phoenix-pins.json: target id {tid!r} must equal {expected_tid!r}")
+              raw_size = t.get("size", 0)
+              sha = str(t.get("sha256", "")).strip().lower()
+              url = str(t.get("url", "")).strip()
+              expected_bin_sha = str(t.get("binary_sha256", "")).strip().lower()
+              if not isinstance(raw_size, int) or isinstance(raw_size, bool) or raw_size <= 0:
+                  raise SystemExit(f"{tid}: size must be a positive non-bool integer")
+              if not HEX64.match(sha) or not HEX64.match(expected_bin_sha) or not url:
+                  raise SystemExit(f"{tid}: missing or malformed url/sha256/binary_sha256")
+              try:
+                  rel = PurePosixPath(t["binary_relpath"])
+                  bin_dir = Path("phoenix-bin") / tid
+                  bin_dir.mkdir(parents=True, exist_ok=True)
+                  cached_bin = bin_dir / rel.name
+                  if cached_bin.is_symlink():
+                      raise RuntimeError(f"{tid}: cached binary must not be a symlink")
+                  if not cached_bin.is_file():
+                      dl_dir = runner_temp / f"phoenix-dl-{tid}"
+                      if dl_dir.exists():
+                          shutil.rmtree(dl_dir)
+                      subprocess.run(
+                          [
+                              str(phencord_bin), "download-phoenix",
+                              "--platform", t["platform"], "--arch", t["arch"],
+                              "--url", url, "--sha256", sha, "--size", str(raw_size),
+                              "--out", str(dl_dir),
+                          ],
+                          check=True,
+                      )
+                      src_bin = verify_no_symlinks(dl_dir, rel)
+                      shutil.move(str(src_bin.resolve()), str(cached_bin))
+                      shutil.rmtree(dl_dir)
+                  actual_bin_sha = sha256_file(cached_bin)
+                  if actual_bin_sha != expected_bin_sha:
+                      raise RuntimeError(f"{tid}: binary SHA-256 mismatch: expected {expected_bin_sha}, got {actual_bin_sha}")
+                  report_path = reports_dir / f"report-{tid}.json"
+                  with report_path.open("w", encoding="utf-8") as fh:
+                      subprocess.run([str(phencord_bin), "check", "--app", str(cached_bin), "--json"], stdout=fh, check=True)
+                  res = subprocess.run(
+                      ["python3", "-B", "scripts/check-phoenix-report.py", "--pins", ".github/phoenix-pins.json", "--target", tid, "--report", str(report_path)],
+                      capture_output=True, text=True, check=False,
+                  )
+                  output = (res.stdout + res.stderr).strip()
+                  if res.returncode != 0:
+                      failed = True
+              except (subprocess.CalledProcessError, RuntimeError, OSError) as exc:
+                  output = f"FAIL {tid}: {exc}"
+                  failed = True
+              print(output)
+              if summary is not None:
+                  with summary.open("a", encoding="utf-8") as fh:
+                      fh.write(f"- {output}\n")
+
+          if failed:
+              raise SystemExit(1)
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.pins.outputs.has_enabled == 'true'
+        with:
+          name: phoenix-sigscan-reports
+          path: phoenix-reports/*.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  wasm-components:
+    name: wasm-components
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Skip when WIT interface is not present yet
+        if: hashFiles('wit/phencord-plugin.wit') == ''
+        run: |
+          echo "Skipping wasm-components: wit/phencord-plugin.wit not present yet." | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: dtolnay/rust-toolchain@stable
+        if: hashFiles('wit/phencord-plugin.wit') != ''
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        if: hashFiles('wit/phencord-plugin.wit') != ''
+        with:
+          shared-key: ci-wasm-components
+      - name: Clippy phencord-sdk for wasm32-unknown-unknown
+        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-sdk/Cargo.toml') != ''
+        run: cargo clippy -p phencord-sdk --target wasm32-unknown-unknown -- -D warnings
+      - name: Build WASM components via phencord-wasm-build
+        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
+        run: |
+          set -euo pipefail
+          rm -rf target/wasm-plugins
+          cargo run --release -p phencord-wasm-build -- --out target/wasm-plugins --target-dir target
+          test -n "$(find target/wasm-plugins -maxdepth 1 -type f -name '*.wasm' -print -quit)"
+          test -f target/wasm-plugins/plugins-manifest.json
+          python3 -B - <<'PY'
+          import hashlib, json, pathlib, re, sys
+          root = pathlib.Path("target/wasm-plugins")
+          manifest = json.loads((root / "plugins-manifest.json").read_text(encoding="utf-8"))
+          if manifest.get("schema_version") != 1:
+              sys.exit(f"unexpected schema_version: {manifest.get('schema_version')!r}")
+          plugins = manifest.get("plugins")
+          if not isinstance(plugins, list) or not plugins:
+              sys.exit("plugins-manifest.json contains no plugins")
+          if len(plugins) > 512:
+              sys.exit(f"too many plugins: {len(plugins)}")
+          id_re = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
+          file_re = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,249}\.wasm$")
+          reserved = {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} | {f"LPT{i}" for i in range(1, 10)}
+          hex64 = re.compile(r"^[0-9a-f]{64}$")
+          seen_ids = set()
+          seen_files_ci = set()
+          disk = sorted(p.name for p in root.iterdir() if p.is_file() and p.suffix == ".wasm")
+          listed = sorted(str(entry.get("file", "")) for entry in plugins)
+          if disk != listed:
+              sys.exit(f"manifest/disk mismatch: disk={len(disk)} listed={len(listed)}")
+          magic = b"\x00asm\x0d\x00\x01\x00"
+          for entry in plugins:
+              pid = entry.get("id")
+              fname = entry.get("file")
+              size = entry.get("size")
+              sha = entry.get("sha256")
+              if not isinstance(pid, str) or ".." in pid or pid.endswith(".") or pid.count(".") > 1 or not id_re.fullmatch(pid):
+                  sys.exit(f"invalid plugin id: {pid!r}")
+              if pid in seen_ids:
+                  sys.exit(f"duplicate plugin id: {pid!r}")
+              seen_ids.add(pid)
+              if not isinstance(fname, str) or ".." in fname or not file_re.match(fname):
+                  sys.exit(f"unsafe plugin filename: {fname!r}")
+              if fname.split(".", 1)[0].upper() in reserved:
+                  sys.exit(f"Windows reserved plugin filename: {fname!r}")
+              if fname.lower() in seen_files_ci:
+                  sys.exit(f"case-insensitive duplicate plugin filename: {fname!r}")
+              seen_files_ci.add(fname.lower())
+              if not isinstance(size, int) or isinstance(size, bool) or size < 0 or size > 4 * 1024 * 1024:
+                  sys.exit(f"invalid plugin size for {fname!r}: {size!r}")
+              if not isinstance(sha, str) or not hex64.match(sha.lower()):
+                  sys.exit(f"invalid sha256 for {fname!r}: {sha!r}")
+              data = (root / fname).read_bytes()
+              if not data.startswith(magic):
+                  sys.exit(f"{fname} missing WebAssembly Component magic")
+              if len(data) != size:
+                  sys.exit(f"{fname} size mismatch: {len(data)} != {size}")
+              if hashlib.sha256(data).hexdigest() != sha.lower():
+                  sys.exit(f"{fname} sha256 mismatch")
+          print(f"Verified {len(plugins)} WASM component plugin(s).")
+          PY
+          ls -lh target/wasm-plugins
+      - name: Run phencord-wasm-host end-to-end tests
+        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
+        run: cargo test -p phencord-wasm-host --test wasm_e2e

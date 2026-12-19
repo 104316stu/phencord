@@ -1,0 +1,245 @@
+//! Host-side dispatch entrypoints for `wasm_v2_io` (`ui_tap`, menus, picker
+//! send, and upload filename rewriting).
+
+#![forbid(unsafe_code)]
+// Glue entrypoints consumed by `wasm_bridge` after Stage 0C-1 merges.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use phencord_sdk::{
+   types::UiActionEvent,
+   types_v2_rest::{
+      PickerSendEvent,
+      PickerVerdict,
+   },
+   types_v2_ui::{
+      DynamicMenuItem,
+      UiMouseEvent,
+      UiNodeSnapshot,
+      UiOp,
+      UiTextOp,
+      UiTextSnapshot,
+   },
+};
+use phencord_wasm_host::{
+   security_v2::MAX_COMPOSER_INSERT_BYTES,
+   security_v2_ops::{
+      validate_and_bound_ui_ops,
+      validate_and_bound_ui_text_ops,
+   },
+   security_v2_validate::is_valid_dynamic_menu_item,
+};
+
+use super::{
+   state,
+   ui_bridge,
+};
+use crate::plugins::api::{
+   MOD_ALT,
+   MOD_CTRL,
+   MOD_PLATFORM,
+   MOD_SHIFT,
+   UiAction,
+   menus::{
+      MenuItemSpec,
+      MenuTarget as HostMenuTarget,
+   },
+};
+
+const MAX_DYNAMIC_MENU_ITEMS_PER_PLUGIN: usize = 16;
+
+/// Returns matching `(plugin_id, target_index)` pairs for a laid-out `Div`.
+pub(crate) fn match_ui_targets(
+   id_name: Option<&str>,
+   automation: Option<&str>,
+   label: Option<&str>,
+   ancestors: &[(Option<&str>, Option<&str>, Option<&str>)],
+) -> Vec<(String, u16)> {
+   let mut matches = Vec::new();
+   let st = state::lock_state();
+   for (plugin_id, targets) in &st.ui_targets {
+      for (idx, target) in targets.iter().enumerate() {
+         if ui_bridge::matches_ui_target(target, id_name, automation, label, ancestors) {
+            matches.push((plugin_id.clone(), u16::try_from(idx).unwrap_or(u16::MAX)));
+         }
+      }
+   }
+   matches
+}
+
+/// Invokes the registered `on_ui` callback and validates/bounds returned ops.
+pub(crate) fn dispatch_on_ui(
+   plugin_id: &str,
+   snap: &UiNodeSnapshot,
+   frame_ops_used: &mut usize,
+) -> Vec<UiOp> {
+   let Some(cb) = state::callbacks().on_ui else {
+      return Vec::new();
+   };
+   let allow_mouse = state::plugin_allows_ui_mouse(plugin_id);
+   let ops = cb(plugin_id, snap);
+   validate_and_bound_ui_ops(ops, allow_mouse, frame_ops_used).unwrap_or_default()
+}
+
+/// Invokes the registered `on_ui_text` callback and validates/bounds returned
+/// text ops.
+pub(crate) fn dispatch_on_ui_text(plugin_id: &str, snap: &UiTextSnapshot) -> Vec<UiTextOp> {
+   let Some(cb) = state::callbacks().on_ui_text else {
+      return Vec::new();
+   };
+   let ops = cb(plugin_id, snap);
+   validate_and_bound_ui_text_ops(ops).unwrap_or_default()
+}
+
+/// Dispatches a button or mouse listener attached by a WASM plugin.
+/// `ActionKind::UiAction` slots (`Button`/`IconButton`) route directly to
+/// `on_ui_action` without requiring `GrantV2::UiTapMouse`; `ActionKind::UiMouse`
+/// slots (`AttachClick`/`AttachMouseDown`) enforce mouse grant and return
+/// `UiMouseVerdict::stop_propagation`.
+pub(crate) fn dispatch_ui_action(action: UiAction) -> bool {
+   let Some(slot) = state::lookup_mouse_action(action.arg) else {
+      return false;
+   };
+   match slot.kind {
+      state::ActionKind::UiAction => {
+         if let Some(cb) = state::callbacks().on_ui_action {
+            let ev = UiActionEvent {
+               action_id:    slot.action_id,
+               target_id:    slot.target_id,
+               payload_json: slot.payload_json,
+            };
+            cb(&slot.plugin_id, &ev);
+         }
+         false
+      },
+      state::ActionKind::UiMouse => {
+         if !state::plugin_allows_ui_mouse(&slot.plugin_id) {
+            return false;
+         }
+         let Some(cb) = state::callbacks().on_ui_mouse_action else {
+            return false;
+         };
+         let ev = UiMouseEvent {
+            action_id:    slot.action_id,
+            target_id:    slot.target_id,
+            button:       slot.button,
+            phase:        slot.phase,
+            shift:        (action.modifiers & MOD_SHIFT) != 0,
+            ctrl:         (action.modifiers & MOD_CTRL) != 0,
+            alt:          (action.modifiers & MOD_ALT) != 0,
+            meta:         (action.modifiers & MOD_PLATFORM) != 0,
+            payload_json: slot.payload_json,
+         };
+         cb(&slot.plugin_id, &ev).stop_propagation
+      },
+   }
+}
+
+/// Collects validated `MenuItemSpec` entries contributed by active WASM plugins
+/// for `host_target`.
+pub(crate) fn collect_menu_items(host_target: &HostMenuTarget) -> Vec<MenuItemSpec> {
+   let Some(wit_target) = ui_bridge::host_menu_target_to_wit(host_target) else {
+      return Vec::new();
+   };
+   let Some(build_cb) = state::callbacks().build_menu_items else {
+      return Vec::new();
+   };
+   let plugin_ids: Vec<String> = {
+      let st = state::lock_state();
+      st.menu_contributors
+         .iter()
+         .filter(|(_, kinds)| kinds.contains(&wit_target.kind))
+         .map(|(id, _)| id.clone())
+         .collect()
+   };
+   let mut out = Vec::new();
+   for pid in plugin_ids {
+      let items: Vec<DynamicMenuItem> = build_cb(&pid, &wit_target);
+      for item in items.into_iter().take(MAX_DYNAMIC_MENU_ITEMS_PER_PLUGIN) {
+         if !is_valid_dynamic_menu_item(&item) || item.disabled {
+            continue;
+         }
+         let click_pid = pid.clone();
+         let click_item_id = item.item_id.clone();
+         let click_kind = wit_target.kind;
+         let mut spec = MenuItemSpec::new(item.item_id, item.label, None, move |target| {
+            if !state::is_menu_contributor_active(&click_pid, click_kind) {
+               return;
+            }
+            if let (Some(click_cb), Some(wt)) = (
+               state::callbacks().on_menu_click,
+               ui_bridge::host_menu_target_to_wit(&target),
+            ) {
+               click_cb(&click_pid, &click_item_id, &wt);
+            }
+         });
+         if item.danger {
+            spec = spec.danger();
+         }
+         out.push(spec);
+      }
+   }
+   out
+}
+
+/// Evaluates picker send interception across registered WASM plugins.
+pub(crate) fn eval_picker_send(ev: &PickerSendEvent) -> PickerVerdict {
+   let want_gif = matches!(ev, PickerSendEvent::GifUrl(_));
+   let plugin_ids: Vec<String> = {
+      let st = state::lock_state();
+      st.picker_policies
+         .iter()
+         .filter(|&(_, &(g, s))| if want_gif { g } else { s })
+         .map(|(id, _)| id.clone())
+         .collect()
+   };
+   if plugin_ids.is_empty() {
+      return PickerVerdict::Pass;
+   }
+   let Some(cb) = state::callbacks().on_picker_send else {
+      return PickerVerdict::Pass;
+   };
+   for pid in plugin_ids {
+      match cb(&pid, ev) {
+         PickerVerdict::Pass => {},
+         PickerVerdict::InsertIntoComposer(text) if text.len() <= MAX_COMPOSER_INSERT_BYTES => {
+            return PickerVerdict::InsertIntoComposer(text);
+         },
+         PickerVerdict::InsertIntoComposer(_) => {
+            log::warn!(
+               "wasm_v2_io: plugin `{pid}` returned oversized InsertIntoComposer, failing open to Pass"
+            );
+         },
+         PickerVerdict::Block => {
+            return PickerVerdict::Block;
+         },
+      }
+   }
+   PickerVerdict::Pass
+}
+
+/// Rewrites an upload filename using enabled WASM guest callback or push
+/// policy, always sanitizing output through `sanitize_upload_filename_strict`.
+pub(crate) fn rewrite_upload_filename(original: &str) -> Option<String> {
+   let (callback_ids, push_policy) = {
+      let st = state::lock_state();
+      let cbs: Vec<String> = st.upload_callbacks.iter().cloned().collect();
+      let policy = st
+         .upload_policies
+         .values()
+         .find(|p| p.anonymise_by_default)
+         .cloned();
+      (cbs, policy)
+   };
+   if !callback_ids.is_empty() {
+      if let Some(cb) = state::callbacks().rewrite_upload_name {
+         for pid in callback_ids {
+            if let Some(next) = cb(&pid, original) {
+               if let Some(sanitized) = ui_bridge::sanitize_upload_filename_strict(&next) {
+                  return Some(sanitized);
+               }
+            }
+         }
+      }
+   }
+   push_policy.and_then(|p| ui_bridge::apply_upload_filename_policy(&p, original))
+}

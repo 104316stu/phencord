@@ -19,7 +19,7 @@
 
 Discord's native rewrite (Discord Phoenix, currently shipped on the `Discord Development` channel) drops Electron and Chromium completely in favor of Rust and GPUI. That breaks every existing client mod. Vencord, BetterDiscord, Equicord, and Vesktop all hook into Chromium and Webpack, so none of them can load into Phoenix.
 
-Phencord injects a native Rust library directly into the Discord Phoenix binary. It renders settings tabs inside Discord's own GPUI tree (`Phencord`, `Plugins`, `Themes`, `Updater`, `Backup & Restore`, and `Cloud`) and runs built-in plugins lazily without spinning up a browser runtime.
+Phencord injects a native Rust library directly into the Discord Phoenix binary. It renders settings tabs inside Discord's own GPUI tree (`Phencord`, `Plugins`, `Themes`, `Updater`, and `Backup & Restore`) and runs built-in plugins lazily without spinning up a browser runtime.
 
 Currently tested on Discord Phoenix `2.0.101686` across macOS, Windows, and Linux.
 
@@ -30,8 +30,6 @@ Phencord bundles the Vencord plugin catalog directly inside the loader instead o
 The other 88 entries are not active yet: 75 still need GPUI hooks, 10 rely on browser or Electron internals that do not exist here, and 3 are already built into Discord Phoenix. The Plugins tab marks each of those clearly instead of leaving dead toggles behind, and disabled plugins attach zero hooks.
 
 For theming, drop standard Vencord or BetterDiscord `.theme.css` files into Phencord's `themes/` directory (or add HTTPS URLs under Online Themes). Phencord parses the CSS variables and patches `ManaTheme` live with hot-reload. On macOS (Metal) and Windows (Win32), you can also put a PNG, JPEG, or WebP wallpaper behind Discord's window with blur, dim, fit, and opacity controls. The backdrop redraws only when window geometry or settings change.
-
-If you want small custom scripts of your own, Phencord includes an optional sandboxed QuickJS runtime that loads scripts from your local `plugins/` folder with execution timeouts and stack caps.
 
 ## Install
 
@@ -130,7 +128,6 @@ Local packaging scripts write standalone installers into `dist/`:
 | `crates/phencord-sigscan` | Mach-O, ELF, and PE scanner and binary patcher |
 | `crates/phencord-themes` | `.theme.css` parser and live `ManaTheme` applicator |
 | `crates/phencord-backdrop` | macOS Metal / Win32 wallpaper backdrop and update toast |
-| `crates/phencord-runtime` | Sandboxed QuickJS runtime for user scripts |
 | `crates/phencord-updater` | GitHub Releases checker and Phoenix downloader |
 | `crates/phencord-common` | OS paths, `0600` config, rotating logs, health registry |
 | `crates/phencord-launcher` | `phencord` CLI |

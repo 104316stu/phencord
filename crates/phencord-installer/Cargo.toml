@@ -22,3 +22,6 @@ wry.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22", default-features = false }
+
+[build-dependencies]
+sha2.workspace = true

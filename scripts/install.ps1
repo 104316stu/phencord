@@ -99,12 +99,22 @@ try {
             throw "Extracted archive is missing $Required."
         }
     }
+    $HasWasmBundle = Test-Path (Join-Path $Stage "phencord-plugins-wasm.tar.gz") -PathType Leaf
+    $HasWasmManifest = Test-Path (Join-Path $Stage "plugins-manifest.json") -PathType Leaf
+    if ($HasWasmBundle -ne $HasWasmManifest) {
+        throw "Extracted archive must include both phencord-plugins-wasm.tar.gz and plugins-manifest.json."
+    }
 
     $Dest = Join-Path $env:LOCALAPPDATA "Phencord\bin"
     New-Item -ItemType Directory -Force -Path $Dest | Out-Null
     Copy-Item -Path (Join-Path $Stage "*") -Destination $Dest -Recurse -Force
+    if (-not $HasWasmBundle) {
+        Remove-Item -LiteralPath (Join-Path $Dest "phencord-plugins-wasm.tar.gz") -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $Dest "plugins-manifest.json") -Force -ErrorAction SilentlyContinue
+    }
 
     & (Join-Path $Dest "phencord.exe") init
+    if ($LASTEXITCODE -ne 0) { throw "phencord.exe init failed ($LASTEXITCODE)" }
 
     $Shell = New-Object -ComObject WScript.Shell
     $StartMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"

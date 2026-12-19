@@ -1,0 +1,291 @@
+//! WASM port of `MessageLogger` (`messageLogger`).
+
+#![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
+#![deny(unsafe_code)]
+
+mod state;
+
+use phencord_sdk::{Cx, Plugin, PluginError, PluginManifest, SettingValue, Verdict};
+use serde_json::{json, Value};
+pub use state::MessageLoggerSettings;
+use state::{
+    escape_logger_markdown, json_str_id, msg_author_id, parse_id_list, truncate_chars,
+    truncate_utf8_bytes, EditHistoryEntry, LoggedMessage, MessageLoggerState,
+};
+
+const MESSAGE_LOGGER_CAPACITY: usize = 1024;
+pub(crate) const MESSAGE_LOGGER_MAX_EDITS_PER_MSG: usize = 32;
+const MESSAGE_LOGGER_MAX_ENTRY_BYTES: usize = 4096;
+const MESSAGE_LOGGER_MAX_HISTORY_CHARS: usize = 2000;
+const HISTORY_LINE_SUFFIX: &str = "~~ *(edited)*";
+const HISTORY_EMBED_TITLE: &str = "Edit History";
+const HISTORY_EMBED_COLOR: u64 = 0xFAA61A;
+
+#[phencord_sdk::plugin(
+    id = "messageLogger",
+    name = "MessageLogger",
+    description = "Temporarily logs edited messages of other users.",
+    authors = ["aerosstube"],
+    tags = ["Chat", "Utility"],
+    default_enabled = false,
+    requires_restart = false,
+    deps = ["_api/messageUpdater"],
+    needs = [Gateway, IncomingMessage, DynamicTheme],
+)]
+#[derive(Debug)]
+pub struct MessageLogger {
+    enabled: bool,
+    state: MessageLoggerState,
+}
+
+impl Default for MessageLogger {
+    fn default() -> Self {
+        Self::with_capacity(MESSAGE_LOGGER_CAPACITY)
+    }
+}
+
+impl MessageLogger {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            enabled: false,
+            state: MessageLoggerState::with_capacity(capacity),
+        }
+    }
+
+    fn should_ignore(msg: &Value, settings: &MessageLoggerSettings) -> bool {
+        if settings.ignore_bots
+            && msg
+                .get("author")
+                .and_then(|a| a.get("bot"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            return true;
+        }
+        if let Some(uid) = msg_author_id(msg) {
+            if parse_id_list(&settings.ignore_users).contains(&uid.as_str()) {
+                return true;
+            }
+        }
+        if let Some(cid) = msg.get("channel_id").and_then(json_str_id) {
+            if parse_id_list(&settings.ignore_channels).contains(&cid.as_str()) {
+                return true;
+            }
+        }
+        if let Some(gid) = msg.get("guild_id").and_then(json_str_id) {
+            if parse_id_list(&settings.ignore_guilds).contains(&gid.as_str()) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn is_msg_self(msg: &Value, cx: &mut Cx<'_, MessageLoggerSettings>) -> bool {
+        if msg.get("is_self").and_then(Value::as_bool) == Some(true) {
+            return true;
+        }
+        let author_id = msg_author_id(msg);
+        if let Some(cur) = msg.get("current_user_id").and_then(json_str_id) {
+            if !cur.is_empty() && author_id.as_deref() == Some(cur.as_str()) {
+                return true;
+            }
+        }
+        author_id
+            .as_deref()
+            .is_some_and(|id| cx.gateway().is_own_account(id).unwrap_or(false))
+    }
+
+    fn is_foreign_author(msg: &Value, cx: &mut Cx<'_, MessageLoggerSettings>) -> bool {
+        msg_author_id(msg)
+            .as_deref()
+            .is_some_and(|id| cx.gateway().is_foreign_user(id).unwrap_or(false))
+    }
+
+    fn build_css(settings: &MessageLoggerSettings) -> &'static str {
+        if settings.inline_edits {
+            ".messagelogger-edited, [data-ml-edited=\"true\"] { opacity: 0.75; text-decoration: line-through; }"
+        } else {
+            ".messagelogger-edited, [data-ml-edited=\"true\"] { border-left: 2px solid #faa61a; padding-left: 6px; }"
+        }
+    }
+}
+
+impl Plugin for MessageLogger {
+    type Settings = MessageLoggerSettings;
+
+    fn manifest() -> PluginManifest {
+        MessageLogger::manifest()
+    }
+
+    fn enable(&mut self, cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
+        // Strictly RAM-only cache: never persists private messages/DMs via `LocalStore`.
+        self.enabled = true;
+        let css = Self::build_css(cx.settings());
+        cx.ui().set_css(css)?;
+        Ok(())
+    }
+
+    fn disable(&mut self, cx: &mut Cx<'_, Self::Settings>) {
+        // Wipe RAM cache completely on disable — never dump private DMs/messages to disk.
+        self.enabled = false;
+        self.state.clear();
+        let _ = cx.ui().clear_css();
+        let _ = cx.ui().clear_semantic_tokens();
+    }
+
+    fn on_setting_changed(
+        &mut self,
+        cx: &mut Cx<'_, Self::Settings>,
+        _key: &str,
+        _value: &SettingValue,
+    ) {
+        if !self.enabled {
+            return;
+        }
+        let css = Self::build_css(cx.settings());
+        let _ = cx.ui().set_css(css);
+    }
+
+    fn on_incoming_message(
+        &mut self,
+        cx: &mut Cx<'_, Self::Settings>,
+        payload_json: &str,
+    ) -> Verdict {
+        if !self.enabled {
+            return Verdict::Pass;
+        }
+        let Ok(mut msg) = serde_json::from_str::<Value>(payload_json) else {
+            return Verdict::Pass;
+        };
+        let settings = cx.settings().clone();
+        if Self::should_ignore(&msg, &settings) {
+            return Verdict::Pass;
+        }
+        // Own messages stay untouched: their stored text fills the edit box and would be sent.
+        if Self::is_msg_self(&msg, cx) {
+            return Verdict::Pass;
+        }
+        let Some(id) = msg.get("id").and_then(json_str_id) else {
+            return Verdict::Pass;
+        };
+
+        // Text as the server sent it: a copy from Discord's disk cache may carry
+        // our earlier rendering.
+        let raw_content_opt = msg
+            .get("content")
+            .and_then(Value::as_str)
+            .map(|s| strip_rendered_history(s).to_owned());
+        let incoming_content = raw_content_opt
+            .as_deref()
+            .map(|s| truncate_utf8_bytes(s, MESSAGE_LOGGER_MAX_ENTRY_BYTES))
+            .unwrap_or_default();
+
+        // Skip edit recording when `"content"` field is absent (e.g. embed-only `MESSAGE_UPDATE`).
+        let Some(raw_content) = raw_content_opt else {
+            if self.state.entries.contains_key(&id) {
+                self.state.touch(&id);
+            }
+            return Verdict::Pass;
+        };
+
+        if !self.state.entries.contains_key(&id) {
+            // First sighting: store in bounded RAM-only LRU cache without modifying payload.
+            self.state.upsert(LoggedMessage {
+                id,
+                latest_content: incoming_content,
+                edits: Vec::new(),
+            });
+            return Verdict::Pass;
+        }
+
+        let edits = self.state.record_content_update(
+            &id,
+            incoming_content,
+            settings.log_edits,
+            MESSAGE_LOGGER_MAX_EDITS_PER_MSG,
+        );
+
+        // Shown only where we know the author is someone else, and again on every
+        // parse (channel reload, disk cache) so the history does not vanish.
+        if edits.is_empty() || !settings.log_edits || !Self::is_foreign_author(&msg, cx) {
+            return Verdict::Pass;
+        }
+        let Some(obj) = msg.as_object_mut() else {
+            return Verdict::Pass;
+        };
+        if settings.inline_edits {
+            let rendered = format!("{}{raw_content}", render_history_lines(&edits));
+            obj.insert("content".to_owned(), Value::String(rendered));
+        } else {
+            let history = render_history_embed(&edits);
+            let embeds = obj
+                .entry("embeds".to_owned())
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Some(arr) = embeds.as_array_mut() {
+                arr.retain(|e| !is_history_embed(e));
+                arr.push(history);
+            }
+        }
+        serde_json::to_string(&msg).map_or(Verdict::Pass, Verdict::Modified)
+    }
+}
+
+/// Old versions as single strikethrough lines, newest last, at most
+/// `MESSAGE_LOGGER_MAX_HISTORY_CHARS`. Only old versions are shortened or dropped,
+/// never the current text.
+fn render_history_lines(edits: &[EditHistoryEntry]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut used = 0;
+    for edit in edits.iter().rev() {
+        let one_line = escape_logger_markdown(&edit.content).replace(['\r', '\n'], " ");
+        let line = format!(
+            "~~{}{HISTORY_LINE_SUFFIX}\n",
+            truncate_chars(one_line.trim(), 300)
+        );
+        used += line.chars().count();
+        if used > MESSAGE_LOGGER_MAX_HISTORY_CHARS {
+            break;
+        }
+        lines.push(line);
+    }
+    lines.reverse();
+    lines.concat()
+}
+
+/// Removes the history lines `render_history_lines` put in front of a message text.
+pub fn strip_rendered_history(content: &str) -> &str {
+    let mut rest = content;
+    while let Some((line, tail)) = rest.split_once('\n') {
+        if line.len() > HISTORY_LINE_SUFFIX.len() + 2
+            && line.starts_with("~~")
+            && line.ends_with(HISTORY_LINE_SUFFIX)
+        {
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    rest
+}
+
+fn render_history_embed(edits: &[EditHistoryEntry]) -> Value {
+    let history_raw = edits
+        .iter()
+        .map(|e| format!("• {}", escape_logger_markdown(&e.content)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    json!({
+        "type": "rich",
+        "title": HISTORY_EMBED_TITLE,
+        "description": truncate_chars(&history_raw, MESSAGE_LOGGER_MAX_HISTORY_CHARS),
+        "color": HISTORY_EMBED_COLOR,
+    })
+}
+
+fn is_history_embed(embed: &Value) -> bool {
+    embed.get("title").and_then(Value::as_str) == Some(HISTORY_EMBED_TITLE)
+        && embed.get("color").and_then(Value::as_u64) == Some(HISTORY_EMBED_COLOR)
+}
+
+#[cfg(test)]
+mod tests;
