@@ -1,18 +1,25 @@
-## Summary
+Closes #
 
-<!-- Briefly describe what this PR changes and why. -->
+## Problem
 
-## Type of Change
+<!-- What is broken, slow, or missing? Include exact symptoms, root cause, or baseline measurements. -->
 
-- [ ] `feat`: New feature
-- [ ] `fix`: Bug fix
-- [ ] `refactor` / `perf`: Refactor or performance improvement
-- [ ] `docs` / `test` / `build` / `ci` / `chore`: Maintenance
+## Change
 
-## Checklist
+<!-- Concrete per-crate/per-module summary of what changed and which invariants are preserved. -->
 
-- [ ] PR title follows Conventional Commits (`<type>(<scope>): <description>`)
-- [ ] Branch name follows `<type>/<short-kebab-description>`
-- [ ] All commits follow Conventional Commits
-- [ ] `cargo test --workspace` passes
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes with 0 warnings
+## Three bug questions
+
+<!-- Required for bug fixes and regressions; remove this section for pure features or docs. -->
+
+1. **Why it happened:**
+2. **Why tests, checks, and review missed it:**
+3. **Where else it occurs:**
+
+## Prevention
+
+<!-- Optional: invariant, regression test, or safeguard that prevents this bug class from returning and how it fails on revert. -->
+
+## Verification
+
+<!-- Concrete proof that the change works: test/check results (`./scripts/check-file-lines.sh`, `cargo +nightly fmt --all -- --check`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`), live benchmarks or Discord Phoenix logs, and screenshots or video for UI changes. "Tests pass" alone is not evidence. -->
