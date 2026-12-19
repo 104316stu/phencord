@@ -19,8 +19,9 @@ fi
 WASM_BUNDLE=""
 WASM_MANIFEST=""
 if [ -n "$WASM_DIR" ] && [ -f "$WASM_DIR/phencord-plugins-wasm.tar.gz" ] && [ -f "$WASM_DIR/plugins-manifest.json" ]; then
-  WASM_BUNDLE="$WASM_DIR/phencord-plugins-wasm.tar.gz"
-  WASM_MANIFEST="$WASM_DIR/plugins-manifest.json"
+  WASM_DIR_ABS="$(cd "$WASM_DIR" && pwd)"
+  WASM_BUNDLE="$WASM_DIR_ABS/phencord-plugins-wasm.tar.gz"
+  WASM_MANIFEST="$WASM_DIR_ABS/plugins-manifest.json"
 elif [ -n "$EXPLICIT_WASM_DIR" ]; then
   echo "WASM dir '$EXPLICIT_WASM_DIR' is missing phencord-plugins-wasm.tar.gz and plugins-manifest.json" >&2
   exit 1

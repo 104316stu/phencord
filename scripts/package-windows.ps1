@@ -29,8 +29,8 @@ if ($ResolvedWasmDir) {
     $CandBundle = Join-Path $ResolvedWasmDir "phencord-plugins-wasm.tar.gz"
     $CandManifest = Join-Path $ResolvedWasmDir "plugins-manifest.json"
     if ((Test-Path $CandBundle -PathType Leaf) -and (Test-Path $CandManifest -PathType Leaf)) {
-        $WasmBundle = $CandBundle
-        $WasmManifest = $CandManifest
+        $WasmBundle = (Resolve-Path -LiteralPath $CandBundle).Path
+        $WasmManifest = (Resolve-Path -LiteralPath $CandManifest).Path
     } elseif ($ExplicitWasmDir) {
         throw "WasmDir '$ExplicitWasmDir' is missing phencord-plugins-wasm.tar.gz and plugins-manifest.json"
     }

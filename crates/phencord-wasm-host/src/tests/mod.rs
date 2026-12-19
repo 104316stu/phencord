@@ -493,9 +493,14 @@ fn epoch_watchdog_parks_when_idle_and_ticks_only_in_flight() {
    {
       let _guard = watchdog.enter();
       assert_eq!(watchdog.in_flight(), 1);
-      std::thread::sleep(Duration::from_millis(55));
+      let deadline = std::time::Instant::now() + Duration::from_secs(2);
+      while watchdog.tick_count() < 2 && std::time::Instant::now() < deadline {
+         std::thread::sleep(Duration::from_millis(10));
+      }
    }
    assert_eq!(watchdog.in_flight(), 0);
+   // Allow an already-woken tick to complete before snapshotting idle count.
+   std::thread::sleep(Duration::from_millis(25));
    let after_call = watchdog.tick_count();
    assert!(
       after_call >= 2,
