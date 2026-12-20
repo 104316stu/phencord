@@ -114,6 +114,20 @@ fn custom_theme_parser_enforces_size_limit_and_inherits_defaults() {
 }
 
 #[test]
+fn custom_theme_maps_support_type_property_name_without_clobbering_type_name() {
+   let json = r##"{
+      "name": "Property Test",
+      "tokenColors": [
+         { "scope": "support.type", "settings": { "foreground": "#11aa22" } },
+         { "scope": "support.type.property-name.json", "settings": { "foreground": "#cc3344" } }
+      ]
+   }"##;
+   let parsed = parse_custom_theme_json(json).expect("valid custom theme");
+   assert_eq!(parsed.type_name, [0x11, 0xAA, 0x22]);
+   assert_eq!(parsed.property, [0xCC, 0x33, 0x44]);
+}
+
+#[test]
 fn lifecycle_syncs_builtin_and_custom_snapshots_and_clears_on_disable() {
    let mut host = MockHostV2::for_plugin::<ShikiCodeblocks>();
    host

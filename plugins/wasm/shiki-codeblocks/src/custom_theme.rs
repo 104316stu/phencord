@@ -300,6 +300,10 @@ fn apply_scope_color(palette: &mut ThemePalette, scope: &str, color: [u8; 3]) {
          palette.operator = color;
       } else if s.starts_with("keyword") || s.starts_with("storage") {
          palette.keyword = color;
+      } else if s.starts_with("variable.other.property")
+         || s.starts_with("support.type.property-name")
+      {
+         palette.property = color;
       } else if s.starts_with("entity.name.type") || s.starts_with("support.type") {
          palette.type_name = color;
       } else if s.starts_with("entity.name.function") || s.starts_with("support.function") {
@@ -312,10 +316,6 @@ fn apply_scope_color(palette: &mut ThemePalette, scope: &str, color: [u8; 3]) {
          palette.constant = color;
       } else if s.starts_with("comment") {
          palette.comment = color;
-      } else if s.starts_with("variable.other.property")
-         || s.starts_with("support.type.property-name")
-      {
-         palette.property = color;
       } else if s.starts_with("entity.name.tag") {
          palette.tag = color;
       } else if s.starts_with("markup.inserted") {
