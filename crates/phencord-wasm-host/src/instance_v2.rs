@@ -1,5 +1,5 @@
-//! Component Model ABI v2 instantiation (slim & full worlds), verification, and
-//! core calls.
+//! Component Model ABI v2 (`@0.2.0` frozen and `@0.3.0`) instantiation,
+//! verification, and core calls.
 
 #![forbid(unsafe_code)]
 
@@ -33,9 +33,13 @@ use wasmtime::{
 use crate::{
    backend::HostBackend,
    bindings_v2::{
-      PluginV2,
-      base::PluginV2Base,
-      exports::phencord::plugin0_2_0::{
+      PluginV2 as PluginV2Frozen,
+      base::PluginV2Base as PluginV2FrozenBase,
+   },
+   bindings_v3::{
+      PluginV2 as PluginV3,
+      base::PluginV2Base as PluginV3Base,
+      exports::phencord::plugin0_3_0::{
          guest_async,
          guest_composer,
          guest_keybinds,
@@ -54,6 +58,7 @@ use crate::{
       voice_event_to_wit,
    },
    convert_v2::manifest_v2_from_wit,
+   convert_v2_frozen::manifest_v2_to_v3,
    engine::{
       EngineRuntime,
       EpochWatchdog,
@@ -64,6 +69,10 @@ use crate::{
       new_verification_store,
       promote_verified_grants,
    },
+   instance_v2_frozen::{
+      FrozenV2Exports,
+      load_frozen_v2_exports,
+   },
    limits::{
       BUDGET_EVENT,
       BUDGET_HOT_VOICE,
@@ -73,15 +82,18 @@ use crate::{
    manifest::{
       GrantSet,
       HostInitError,
+      WitPackageVersion,
       cross_check_manifests_v2,
    },
+   manifest_v2::detect_v2_wit_version,
    security_v2::BUDGET_GATEWAY_READY,
    store_state::PluginStoreState,
 };
 
-/// Optional `guest-*` interface handles bound strictly for exported interfaces.
+/// Optional `guest-*@0.3.0` interface handles bound strictly for exported
+/// interfaces.
 #[derive(Default)]
-pub(crate) struct V2OptionalExports {
+pub(crate) struct V3OptionalExports {
    pub urls:     Option<guest_urls::Guest>,
    pub ui_tap:   Option<guest_ui_tap::Guest>,
    pub menus:    Option<guest_menus::Guest>,
@@ -91,14 +103,33 @@ pub(crate) struct V2OptionalExports {
    pub keybinds: Option<guest_keybinds::Guest>,
 }
 
-fn load_optional_exports(
+pub(crate) enum V2OptionalExports {
+   FrozenV2(FrozenV2Exports),
+   V3(V3OptionalExports),
+}
+
+pub(crate) enum V2Base {
+   FrozenV2(PluginV2FrozenBase),
+   V3(PluginV3Base),
+}
+
+macro_rules! dispatch_base {
+   ($base:expr, $method:ident ( $($arg:expr),* $(,)? )) => {
+      match $base {
+         V2Base::FrozenV2(b) => b.$method($($arg),*),
+         V2Base::V3(b) => b.$method($($arg),*),
+      }
+   };
+}
+
+fn load_v3_optional_exports(
    pre: &InstancePre<PluginStoreState>,
    store: &mut Store<PluginStoreState>,
    instance: &Instance,
-) -> wasmtime::Result<V2OptionalExports> {
+) -> wasmtime::Result<V3OptionalExports> {
    let comp = pre.component();
    let urls = if comp
-      .get_export_index(None, "phencord:plugin/guest-urls@0.2.0")
+      .get_export_index(None, "phencord:plugin/guest-urls@0.3.0")
       .is_some()
    {
       Some(guest_urls::GuestIndices::new(pre)?.load(&mut *store, instance)?)
@@ -106,7 +137,7 @@ fn load_optional_exports(
       None
    };
    let ui_tap = if comp
-      .get_export_index(None, "phencord:plugin/guest-ui-tap@0.2.0")
+      .get_export_index(None, "phencord:plugin/guest-ui-tap@0.3.0")
       .is_some()
    {
       Some(guest_ui_tap::GuestIndices::new(pre)?.load(&mut *store, instance)?)
@@ -114,7 +145,7 @@ fn load_optional_exports(
       None
    };
    let menus = if comp
-      .get_export_index(None, "phencord:plugin/guest-menus@0.2.0")
+      .get_export_index(None, "phencord:plugin/guest-menus@0.3.0")
       .is_some()
    {
       Some(guest_menus::GuestIndices::new(pre)?.load(&mut *store, instance)?)
@@ -122,7 +153,7 @@ fn load_optional_exports(
       None
    };
    let composer = if comp
-      .get_export_index(None, "phencord:plugin/guest-composer@0.2.0")
+      .get_export_index(None, "phencord:plugin/guest-composer@0.3.0")
       .is_some()
    {
       Some(guest_composer::GuestIndices::new(pre)?.load(&mut *store, instance)?)
@@ -130,7 +161,7 @@ fn load_optional_exports(
       None
    };
    let async_cb = if comp
-      .get_export_index(None, "phencord:plugin/guest-async@0.2.0")
+      .get_export_index(None, "phencord:plugin/guest-async@0.3.0")
       .is_some()
    {
       Some(guest_async::GuestIndices::new(pre)?.load(&mut *store, instance)?)
@@ -138,7 +169,7 @@ fn load_optional_exports(
       None
    };
    let timers = if comp
-      .get_export_index(None, "phencord:plugin/guest-timers@0.2.0")
+      .get_export_index(None, "phencord:plugin/guest-timers@0.3.0")
       .is_some()
    {
       Some(guest_timers::GuestIndices::new(pre)?.load(&mut *store, instance)?)
@@ -146,14 +177,14 @@ fn load_optional_exports(
       None
    };
    let keybinds = if comp
-      .get_export_index(None, "phencord:plugin/guest-keybinds@0.2.0")
+      .get_export_index(None, "phencord:plugin/guest-keybinds@0.3.0")
       .is_some()
    {
       Some(guest_keybinds::GuestIndices::new(pre)?.load(&mut *store, instance)?)
    } else {
       None
    };
-   Ok(V2OptionalExports {
+   Ok(V3OptionalExports {
       urls,
       ui_tap,
       menus,
@@ -166,7 +197,7 @@ fn load_optional_exports(
 
 pub(crate) struct ActiveInstanceV2 {
    pub(super) store:   Store<PluginStoreState>,
-   pub(super) base:    PluginV2Base,
+   pub(super) base:    V2Base,
    pub(super) exports: V2OptionalExports,
 }
 
@@ -187,9 +218,20 @@ pub(crate) fn instantiate_and_verify_v2(
       state_revision,
    );
 
+   let ctype = component.component_type();
+   let wit_ver = detect_v2_wit_version(
+      ctype.imports(&runtime.engine).map(|(n, _)| n),
+      ctype.exports(&runtime.engine).map(|(n, _)| n),
+   );
+
    let mut linker: Linker<PluginStoreState> = Linker::new(&runtime.engine);
-   PluginV2::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)
-      .map_err(|e| (HostInitError::Instantiate(fmt_wt_err(e)), false))?;
+   match wit_ver {
+      WitPackageVersion::V0_2 => PluginV2Frozen::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s),
+      WitPackageVersion::V0_3 | WitPackageVersion::V0_1 => {
+         PluginV3::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)
+      },
+   }
+   .map_err(|e| (HostInitError::Instantiate(fmt_wt_err(e)), false))?;
 
    let instance_pre = linker
       .instantiate_pre(component)
@@ -209,17 +251,32 @@ pub(crate) fn instantiate_and_verify_v2(
       )
    })?;
 
-   let base = PluginV2Base::new(&mut store, &instance)
-      .map_err(|e| (HostInitError::Instantiate(fmt_wt_err(e)), false))?;
-   let exports = load_optional_exports(&instance_pre, &mut store, &instance)
-      .map_err(|e| (HostInitError::Instantiate(fmt_wt_err(e)), false))?;
+   let (base, exports) = match wit_ver {
+      WitPackageVersion::V0_2 => {
+         let b = PluginV2FrozenBase::new(&mut store, &instance)
+            .map_err(|e| (HostInitError::Instantiate(fmt_wt_err(e)), false))?;
+         let ex = load_frozen_v2_exports(&instance_pre, &mut store, &instance)
+            .map_err(|e| (HostInitError::Instantiate(fmt_wt_err(e)), false))?;
+         (V2Base::FrozenV2(b), V2OptionalExports::FrozenV2(ex))
+      },
+      WitPackageVersion::V0_3 | WitPackageVersion::V0_1 => {
+         let b = PluginV3Base::new(&mut store, &instance)
+            .map_err(|e| (HostInitError::Instantiate(fmt_wt_err(e)), false))?;
+         let ex = load_v3_optional_exports(&instance_pre, &mut store, &instance)
+            .map_err(|e| (HostInitError::Instantiate(fmt_wt_err(e)), false))?;
+         (V2Base::V3(b), V2OptionalExports::V3(ex))
+      },
+   };
 
    if let Err(e) = arm_call(&mut store, BUDGET_MANIFEST) {
       return Err((HostInitError::Instantiate(fmt_wt_err(e)), false));
    }
    let wit_manifest = {
       let _in_flight = runtime.watchdog.enter();
-      base.call_manifest_v2(&mut store)
+      match &base {
+         V2Base::FrozenV2(b) => b.call_manifest_v2(&mut store).map(manifest_v2_to_v3),
+         V2Base::V3(b) => b.call_manifest_v2(&mut store),
+      }
    }
    .map_err(|e| {
       (
@@ -240,7 +297,7 @@ pub(crate) fn instantiate_and_verify_v2(
    }
    let enable_result = {
       let _in_flight = runtime.watchdog.enter();
-      base.call_enable(&mut store)
+      dispatch_base!(&base, call_enable(&mut store))
    };
    match enable_result {
       Ok(Ok(())) => {
@@ -268,7 +325,7 @@ impl ActiveInstanceV2 {
    pub fn shutdown(mut self, watchdog: &EpochWatchdog) {
       if arm_call(&mut self.store, BUDGET_LIFECYCLE).is_ok() {
          let _in_flight = watchdog.enter();
-         if let Err(err) = self.base.call_disable(&mut self.store) {
+         if let Err(err) = dispatch_base!(&self.base, call_disable(&mut self.store)) {
             log::warn!(
                "wasm v2 plugin `{}` disable() trapped: {err:#}",
                self.store.data().plugin_id
@@ -291,10 +348,11 @@ impl ActiveInstanceV2 {
       arm_call(&mut self.store, BUDGET_LIFECYCLE).map_err(fmt_wt_err)?;
       let wit_val = setting_value_to_wit(value);
       let _g = wd.enter();
-      self
-         .base
-         .call_on_setting_changed(&mut self.store, key, &wit_val)
-         .map_err(fmt_wt_err)
+      dispatch_base!(
+         &self.base,
+         call_on_setting_changed(&mut self.store, key, &wit_val)
+      )
+      .map_err(fmt_wt_err)
    }
 
    pub fn call_on_gateway_event(
@@ -310,9 +368,7 @@ impl ActiveInstanceV2 {
       arm_call(&mut self.store, budget).map_err(fmt_wt_err)?;
       let wit_ev = gateway_event_to_wit(event);
       let _g = wd.enter();
-      self
-         .base
-         .call_on_gateway_event(&mut self.store, &wit_ev)
+      dispatch_base!(&self.base, call_on_gateway_event(&mut self.store, &wit_ev))
          .map_err(fmt_wt_err)
    }
 
@@ -323,9 +379,7 @@ impl ActiveInstanceV2 {
    ) -> Result<Verdict, String> {
       arm_call(&mut self.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
       let _g = wd.enter();
-      self
-         .base
-         .call_on_outgoing_message(&mut self.store, s)
+      dispatch_base!(&self.base, call_on_outgoing_message(&mut self.store, s))
          .map(verdict_from_wit)
          .map_err(fmt_wt_err)
    }
@@ -333,9 +387,7 @@ impl ActiveInstanceV2 {
    pub fn call_on_edit_message(&mut self, wd: &EpochWatchdog, s: &str) -> Result<Verdict, String> {
       arm_call(&mut self.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
       let _g = wd.enter();
-      self
-         .base
-         .call_on_edit_message(&mut self.store, s)
+      dispatch_base!(&self.base, call_on_edit_message(&mut self.store, s))
          .map(verdict_from_wit)
          .map_err(fmt_wt_err)
    }
@@ -347,9 +399,7 @@ impl ActiveInstanceV2 {
    ) -> Result<Verdict, String> {
       arm_call(&mut self.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
       let _g = wd.enter();
-      self
-         .base
-         .call_on_incoming_message(&mut self.store, s)
+      dispatch_base!(&self.base, call_on_incoming_message(&mut self.store, s))
          .map(verdict_from_wit)
          .map_err(fmt_wt_err)
    }
@@ -362,9 +412,7 @@ impl ActiveInstanceV2 {
       arm_call(&mut self.store, BUDGET_HOT_VOICE).map_err(fmt_wt_err)?;
       let wit_ev = voice_event_to_wit(event);
       let _g = wd.enter();
-      self
-         .base
-         .call_on_voice_event(&mut self.store, &wit_ev)
+      dispatch_base!(&self.base, call_on_voice_event(&mut self.store, &wit_ev))
          .map(voice_decision_from_wit)
          .map_err(fmt_wt_err)
    }
@@ -377,18 +425,12 @@ impl ActiveInstanceV2 {
       arm_call(&mut self.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
       let wit_a = ui_action_to_wit(action);
       let _g = wd.enter();
-      self
-         .base
-         .call_on_ui_action(&mut self.store, &wit_a)
-         .map_err(fmt_wt_err)
+      dispatch_base!(&self.base, call_on_ui_action(&mut self.store, &wit_a)).map_err(fmt_wt_err)
    }
 
    pub fn call_on_tick(&mut self, wd: &EpochWatchdog, now_ms: u64) -> Result<(), String> {
       arm_call(&mut self.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
       let _g = wd.enter();
-      self
-         .base
-         .call_on_tick(&mut self.store, now_ms)
-         .map_err(fmt_wt_err)
+      dispatch_base!(&self.base, call_on_tick(&mut self.store, now_ms)).map_err(fmt_wt_err)
    }
 }

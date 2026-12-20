@@ -5,7 +5,7 @@
 
 use phencord_sdk::types_v2_system as st;
 
-use crate::bindings_v2::phencord::plugin0_2_0::{
+use crate::bindings_v3::phencord::plugin0_3_0::{
    host_presence as wh_pres,
    host_system as wh_sys,
 };

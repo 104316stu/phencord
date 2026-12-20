@@ -4,8 +4,8 @@
 #![forbid(unsafe_code)]
 
 use super::bindings_v2::{
-   exports::phencord::plugin0_2_0::guest_keybinds as wg_kb,
-   phencord::plugin0_2_0::{
+   exports::phencord::plugin0_3_0::guest_keybinds as wg_kb,
+   phencord::plugin0_3_0::{
       host_http as wh_http,
       host_keybinds as wh_kb,
    },

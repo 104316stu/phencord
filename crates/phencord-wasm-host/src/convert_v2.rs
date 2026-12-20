@@ -5,9 +5,9 @@
 use phencord_sdk::types_v2 as st2;
 
 use crate::{
-   bindings_v2::{
-      exports::phencord::plugin0_2_0::guest_urls as wg_urls,
-      phencord::plugin0_2_0::{
+   bindings_v3::{
+      exports::phencord::plugin0_3_0::guest_urls as wg_urls,
+      phencord::plugin0_3_0::{
          host_urls as wh_urls,
          types_v2 as wt2,
       },

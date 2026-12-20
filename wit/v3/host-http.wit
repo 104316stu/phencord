@@ -1,4 +1,4 @@
-package phencord:plugin@0.2.0;
+package phencord:plugin@0.3.0;
 
 /// Public, unauthenticated-by-Discord HTTPS client for Wave 3 external API
 /// plugins (Translate, DeArrow, PronounDB, ReviewDB, USRBG, Decor, Tenor/Giphy).

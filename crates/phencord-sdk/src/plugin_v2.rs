@@ -372,7 +372,7 @@ pub trait HostApiV2: HostApi {
 }
 
 /// Optional ABI v2 callbacks implemented by plugins targeting
-/// `phencord:plugin@0.2.0`.
+/// `phencord:plugin@0.3.0` (host also supports frozen `@0.2.0`).
 ///
 /// The 10 `*_v2` lifecycle and core callbacks default to forwarding to
 /// [`Plugin`] via [`CxV2::with_v1`], keeping existing `impl Plugin` + `impl

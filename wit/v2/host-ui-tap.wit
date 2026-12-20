@@ -35,9 +35,6 @@ interface host-ui-tap {
         message,
         user,
         channel,
-        chat-image,
-        media-viewer,
-        expression-picker,
     }
 
     /// Requires grant-v2::ui-tap-layout. Max 32 targets; auto-cleared on disable/trap.
@@ -182,8 +179,6 @@ interface guest-ui-tap {
         attach-click(ui-mouse-binding),
         /// Requires grant-v2::ui-tap-mouse.
         attach-mouse-down(ui-mouse-binding),
-        /// Requires grant-v2::ui-tap-mouse.
-        attach-right-click(ui-mouse-binding),
     }
 
     enum text-context {
@@ -223,8 +218,6 @@ interface guest-ui-tap {
     variant ui-text-op {
         set-color(ui-color),
         set-run-color(text-run-color),
-        /// Replaces text contents (clamped to <= 512 UTF-8 bytes by host).
-        set-text(string),
     }
 
     record ui-mouse-event {
@@ -237,7 +230,6 @@ interface guest-ui-tap {
         alt: bool,
         meta: bool,
         payload-json: option<string>,
-        clicks: u8,
     }
 
     record ui-mouse-verdict {
@@ -260,7 +252,6 @@ interface guest-menus {
         user-id: option<string>,
         role-id: option<string>,
         query-text: option<string>,
-        url: option<string>,
     }
 
     record dynamic-menu-item {

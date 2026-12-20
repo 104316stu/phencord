@@ -4,11 +4,11 @@
 #![forbid(unsafe_code)]
 
 use super::bindings_v2::{
-   exports::phencord::plugin0_2_0::{
+   exports::phencord::plugin0_3_0::{
       guest_async as wg_async,
       guest_composer as wg_comp,
    },
-   phencord::plugin0_2_0::{
+   phencord::plugin0_3_0::{
       host_composer as wh_comp,
       host_rest as wh_rest,
    },

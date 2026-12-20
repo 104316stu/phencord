@@ -7,6 +7,8 @@
 
 #[allow(unsafe_code)] mod bindings_v2;
 
+#[allow(unsafe_code)] mod bindings_v3;
+
 #[forbid(unsafe_code)] mod manifest_extract;
 
 #[forbid(unsafe_code)] mod manifest_extract_v2;
@@ -37,6 +39,7 @@ pub use manifest_json::{
    PLUGINS_MANIFEST_FILENAME,
    WIT_PACKAGE_VERSION,
    WIT_V2_PACKAGE_VERSION,
+   WIT_V3_PACKAGE_VERSION,
    build_bundle_manifest,
    build_bundle_manifest_any,
    encode_bundle_manifest_json,

@@ -6,9 +6,12 @@
 mod backend;
 mod bindings;
 mod bindings_v2;
+mod bindings_v3;
 mod breaker;
 mod convert;
 mod convert_v2;
+mod convert_v2_frozen;
+mod convert_v2_frozen_io;
 mod convert_v2_rest;
 mod convert_v2_system;
 mod convert_v2_ui;
@@ -19,12 +22,14 @@ mod imports_core;
 mod imports_discord;
 mod imports_v2_actions;
 mod imports_v2_composer_rest;
+mod imports_v2_frozen;
 mod imports_v2_http;
 mod imports_v2_presence_system;
 mod imports_v2_urls_ui;
 mod instance;
 mod instance_v2;
 mod instance_v2_calls;
+mod instance_v2_frozen;
 mod limits;
 mod manifest;
 mod manifest_v2;
@@ -118,6 +123,7 @@ pub use limits::{
 };
 pub use manifest::{
    ALLOWED_IMPORTS_V2,
+   ALLOWED_IMPORTS_V3,
    AtomicGrantSet,
    DiscoveredManifest,
    GrantSet,
@@ -128,12 +134,14 @@ pub use manifest::{
    MAX_PLUGIN_ID_LEN,
    MAX_SETTING_KEY_LEN,
    MAX_WASM_BYTES,
+   WitPackageVersion,
    cross_check_manifests,
    cross_check_manifests_v2,
    extract_discovered_manifest_from_wasm,
    extract_manifest_from_wasm,
    is_allowed_import,
    is_allowed_import_v2,
+   is_allowed_import_v3,
    is_valid_plugin_id,
    validate_manifest,
    validate_manifest_v2,

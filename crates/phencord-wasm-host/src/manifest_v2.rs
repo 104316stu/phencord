@@ -39,25 +39,110 @@ use crate::{
 /// Top-level custom section name storing ABI v2 JSON manifest metadata.
 pub const MANIFEST_V2_SECTION_NAME: &str = "phencord-manifest-v2";
 
-/// Allowed `@0.2.0` component imports in addition to `@0.1.0`.
+/// WIT package version imported/exported by a plugin component.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WitPackageVersion {
+   V0_1,
+   V0_2,
+   V0_3,
+}
+
+/// Allowed frozen `@0.2.0` component imports in addition to `@0.1.0`.
 pub const ALLOWED_IMPORTS_V2: &[&str] = &[
    "phencord:plugin/types-v2@0.2.0",
    "phencord:plugin/host-urls@0.2.0",
    "phencord:plugin/host-ui-tap@0.2.0",
    "phencord:plugin/host-composer@0.2.0",
    "phencord:plugin/host-rest@0.2.0",
-   "phencord:plugin/host-http@0.2.0",
-   "phencord:plugin/host-actions@0.2.0",
-   "phencord:plugin/host-keybinds@0.2.0",
-   "phencord:plugin/host-policy@0.2.0",
    "phencord:plugin/host-presence@0.2.0",
    "phencord:plugin/host-system@0.2.0",
 ];
 
-/// Returns `true` for allowed `phencord:plugin/*@0.1.0` and
+/// Allowed Wave 3 `@0.3.0` component imports in addition to `@0.1.0`.
+pub const ALLOWED_IMPORTS_V3: &[&str] = &[
+   "phencord:plugin/types-v2@0.3.0",
+   "phencord:plugin/host-urls@0.3.0",
+   "phencord:plugin/host-ui-tap@0.3.0",
+   "phencord:plugin/host-composer@0.3.0",
+   "phencord:plugin/host-rest@0.3.0",
+   "phencord:plugin/host-http@0.3.0",
+   "phencord:plugin/host-actions@0.3.0",
+   "phencord:plugin/host-keybinds@0.3.0",
+   "phencord:plugin/host-policy@0.3.0",
+   "phencord:plugin/host-presence@0.3.0",
+   "phencord:plugin/host-system@0.3.0",
+];
+
+/// Returns `true` for allowed `phencord:plugin/*@0.1.0` and frozen
 /// `phencord:plugin/*@0.2.0` imports.
 pub fn is_allowed_import_v2(name: &str) -> bool {
    crate::manifest::is_allowed_import(name) || ALLOWED_IMPORTS_V2.contains(&name)
+}
+
+/// Returns `true` for allowed `phencord:plugin/*@0.1.0` and Wave 3
+/// `phencord:plugin/*@0.3.0` imports.
+pub fn is_allowed_import_v3(name: &str) -> bool {
+   crate::manifest::is_allowed_import(name) || ALLOWED_IMPORTS_V3.contains(&name)
+}
+
+/// Detects whether an ABI v2 manifest component targets frozen `@0.2.0` or
+/// `@0.3.0` from its top-level import and export interface names.
+///
+/// Mixed components mentioning both `@0.2.0` and `@0.3.0` resolve to `V0_3` so
+/// the `@0.3.0` import audit immediately rejects the `@0.2.0` imports.
+pub(crate) fn detect_v2_wit_version<'a>(
+   imports: impl IntoIterator<Item = &'a str>,
+   exports: impl IntoIterator<Item = &'a str>,
+) -> WitPackageVersion {
+   let mut has_v2 = false;
+   let mut has_v3 = false;
+   for name in imports.into_iter().chain(exports) {
+      if name.starts_with("phencord:plugin/") {
+         if name.ends_with("@0.3.0") {
+            has_v3 = true;
+         } else if name.ends_with("@0.2.0") {
+            has_v2 = true;
+         }
+      }
+   }
+   if has_v3 {
+      WitPackageVersion::V0_3
+   } else if has_v2 {
+      WitPackageVersion::V0_2
+   } else {
+      WitPackageVersion::V0_3
+   }
+}
+
+/// Rejects `@0.3.0`-only grants and hooks in frozen `@0.2.0` components.
+pub(crate) fn validate_frozen_v2_manifest_caps(
+   manifest: &PluginManifestV2,
+) -> Result<(), HostInitError> {
+   for &grant in &manifest.needs_v2 {
+      if matches!(
+         grant,
+         GrantV2::TelemetryPolicy
+            | GrantV2::HttpFetch
+            | GrantV2::MessageActions
+            | GrantV2::ReadStateActions
+            | GrantV2::Keybind
+            | GrantV2::DownloadsWrite
+            | GrantV2::ClientPolicy
+      ) {
+         return Err(HostInitError::InvalidManifest(format!(
+            "frozen @0.2.0 component cannot declare @0.3.0 grant `{}`",
+            grant.as_str()
+         )));
+      }
+   }
+   let v3_hooks = phencord_sdk::types_v2::ImplementedHooks::HTTP_RESPONSE
+      | phencord_sdk::types_v2::ImplementedHooks::KEYBIND;
+   if (manifest.hooks.bits() & v3_hooks.bits()) != 0 {
+      return Err(HostInitError::InvalidManifest(
+         "frozen @0.2.0 component cannot declare @0.3.0 hooks".to_owned(),
+      ));
+   }
+   Ok(())
 }
 
 /// Discovered plugin manifest supporting both frozen `@0.1.0` and additive

@@ -1,5 +1,5 @@
 //! Isolated `wasm32` `wit-bindgen` bindings crate for
-//! `phencord:plugin/plugin-v2@0.2.0`.
+//! `phencord:plugin/plugin-v2@0.3.0`.
 //!
 //! Kept in a dedicated crate so `@0.1.0` plugins never inherit `plugin-v2`
 //! component-type custom sections under Cargo feature unification.

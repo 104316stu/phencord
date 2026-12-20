@@ -9,9 +9,9 @@ use phencord_sdk::{
 };
 
 use crate::{
-   bindings_v2::{
-      exports::phencord::plugin0_2_0::guest_keybinds as wg_kb,
-      phencord::plugin0_2_0::{
+   bindings_v3::{
+      exports::phencord::plugin0_3_0::guest_keybinds as wg_kb,
+      phencord::plugin0_3_0::{
          host_http as wh_http,
          host_keybinds as wh_kb,
       },
@@ -76,8 +76,8 @@ pub(crate) fn http_request_from_wit(r: wh_http::HttpRequest) -> st::HttpRequest 
 
 pub(crate) fn http_response_event_to_wit(
    ev: &st::HttpResponseEvent,
-) -> crate::bindings_v2::exports::phencord::plugin0_2_0::guest_async::HttpResponseEvent {
-   crate::bindings_v2::exports::phencord::plugin0_2_0::guest_async::HttpResponseEvent {
+) -> crate::bindings_v3::exports::phencord::plugin0_3_0::guest_async::HttpResponseEvent {
+   crate::bindings_v3::exports::phencord::plugin0_3_0::guest_async::HttpResponseEvent {
       req_id:  ev.req_id,
       status:  ev.status,
       headers: ev

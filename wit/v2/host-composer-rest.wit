@@ -27,9 +27,6 @@ interface host-composer {
     /// Requires grant-v2::composer-write. Inserts a safe <@user_id> mention.
     composer-mention: func(channel-id: string, user-id: string) -> result<_, host-error>;
 
-    /// Requires grant-v2::composer-write. Replaces composer UTF-8 text (<= 4 KiB).
-    composer-replace: func(text: string) -> result<_, host-error>;
-
     /// Requires grant-v2::picker-send. Activates guest-composer::on-picker-send.
     set-picker-send-policy: func(intercept-gif: bool, intercept-sticker: bool) -> result<_, host-error>;
 
@@ -118,20 +115,6 @@ interface host-rest {
         patch-message-embeds(patch-message-embeds-route),
         /// Requires grant-v2::discord-rest-write.
         patch-guild-settings(patch-guild-settings-route),
-        /// Requires grant-v2::discord-rest-read. `(user-id)` snowflake.
-        get-user(string),
-        /// Requires grant-v2::discord-rest-read. `(user-id, optional guild-id)` snowflakes.
-        get-user-profile(tuple<string, option<string>>),
-        /// Requires grant-v2::discord-rest-read.
-        list-friend-invites,
-        /// Requires grant-v2::discord-rest-write.
-        create-friend-invite,
-        /// Requires grant-v2::discord-rest-write. Strict ASCII `[A-Za-z0-9_-]{1,32}` code.
-        revoke-friend-invite(string),
-        /// Requires grant-v2::discord-rest-write. `(guild-id, invites-disabled-until, dms-disabled-until)`.
-        put-guild-incidents(tuple<string, option<string>, option<string>>),
-        /// Requires grant-v2::discord-rest-write. `(channel-id, sticker-id, optional reply-to-message-id)`.
-        greet-channel(tuple<string, string, option<string>>),
     }
 
     /// Allowlisted route classes eligible for REST response interception.
@@ -181,7 +164,6 @@ interface host-rest {
 
 interface guest-async {
     use phencord:plugin/types@0.1.0.{host-error, verdict};
-    use host-http.{http-response-event};
     use host-rest.{rest-intercept-class};
 
     record rest-response {
@@ -214,5 +196,4 @@ interface guest-async {
     on-store-response: func(req-id: u64, res: result<list<store-snapshot-entry>, host-error>);
     on-composer-text: func(req-id: u64, text: option<string>);
     on-visible-channel: func(req-id: u64, channel-id: option<string>);
-    on-http-response: func(ev: http-response-event);
 }

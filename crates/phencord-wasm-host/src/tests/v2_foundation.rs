@@ -56,7 +56,7 @@ use super::{
 };
 use crate::{
    bindings::phencord::plugin::types as wt,
-   bindings_v2::phencord::plugin0_2_0::{
+   bindings_v3::phencord::plugin0_3_0::{
       host_composer,
       host_presence,
       host_rest,
@@ -76,6 +76,7 @@ use crate::{
       extract_discovered_manifest_from_wasm,
       is_allowed_import,
       is_allowed_import_v2,
+      is_allowed_import_v3,
       validate_manifest_v2,
    },
    mock_backend::MockHostBackend,
@@ -182,7 +183,38 @@ fn manifest_v2_discovery_allowlist_and_dual_section_check() {
    assert!(!is_allowed_import("phencord:plugin/host-urls@0.2.0"));
    assert!(is_allowed_import_v2("phencord:plugin/host-urls@0.2.0"));
    assert!(is_allowed_import_v2("phencord:plugin/host-log@0.1.0"));
+   assert!(!is_allowed_import_v2("phencord:plugin/host-http@0.2.0"));
+   assert!(!is_allowed_import_v2("phencord:plugin/host-urls@0.3.0"));
+   assert!(is_allowed_import_v3("phencord:plugin/host-urls@0.3.0"));
+   assert!(is_allowed_import_v3("phencord:plugin/host-http@0.3.0"));
+   assert!(is_allowed_import_v3("phencord:plugin/host-log@0.1.0"));
+   assert!(!is_allowed_import_v3("phencord:plugin/host-urls@0.2.0"));
    assert!(!is_allowed_import_v2("wasi:http/outgoing-handler@0.2.0"));
+   assert!(!is_allowed_import_v3("wasi:http/outgoing-handler@0.2.0"));
+
+   // Frozen @0.2.0 component declaring a @0.3.0 grant must be rejected.
+   let mut m2_with_v3_grant = m2.clone();
+   m2_with_v3_grant.needs_v2.push(GrantV2::HttpFetch);
+   let bad_v2_grant_comp = encode_component_with_import_and_section(
+      "phencord:plugin/host-urls@0.2.0",
+      MANIFEST_V2_SECTION_NAME,
+      &serde_json::to_vec(&m2_with_v3_grant).unwrap(),
+   );
+   assert!(matches!(
+      extract_discovered_manifest_from_wasm(&bad_v2_grant_comp),
+      Err(HostInitError::InvalidManifest(_))
+   ));
+
+   // v0.3 component importing a @0.3.0 interface discovers cleanly.
+   let v3_comp = encode_component_with_import_and_section(
+      "phencord:plugin/host-http@0.3.0",
+      MANIFEST_V2_SECTION_NAME,
+      &serde_json::to_vec(&m2_with_v3_grant).unwrap(),
+   );
+   assert_eq!(
+      extract_discovered_manifest_from_wasm(&v3_comp).expect("v3 component valid"),
+      DiscoveredManifest::V2(m2_with_v3_grant)
+   );
 
    // v1 component importing a v0.2 host interface must be rejected.
    let v1_json = serde_json::to_vec(&sample_manifest("spoofV1")).unwrap();

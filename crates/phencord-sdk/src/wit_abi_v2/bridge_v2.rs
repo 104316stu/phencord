@@ -7,7 +7,7 @@ use std::cell::RefCell;
 
 use super::{
    bindings_v2::{
-      exports::phencord::plugin0_2_0::{
+      exports::phencord::plugin0_3_0::{
          guest_async as wg_async,
          guest_composer as wg_comp,
          guest_keybinds as wg_kb,
@@ -17,7 +17,7 @@ use super::{
       },
       phencord::{
          plugin0_1_0::types as wt1,
-         plugin0_2_0::types_v2 as wt2,
+         plugin0_3_0::types_v2 as wt2,
       },
    },
    host_api_v2::WasmHostApiV2,

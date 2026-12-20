@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-use super::bindings_v2::phencord::plugin0_2_0::{
+use super::bindings_v2::phencord::plugin0_3_0::{
    host_presence as wh_pres,
    host_system as wh_sys,
 };

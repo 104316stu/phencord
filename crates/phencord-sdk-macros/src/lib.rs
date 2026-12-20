@@ -24,7 +24,7 @@ pub fn plugin(attr: TokenStream, item: TokenStream) -> TokenStream {
    }
 }
 
-/// Declares an ABI v2 (`phencord:plugin@0.2.0`) plugin manifest and `wasm32`
+/// Declares an ABI v2 (`phencord:plugin@0.3.0`) plugin manifest and `wasm32`
 /// export module.
 #[proc_macro_attribute]
 pub fn plugin_v2(attr: TokenStream, item: TokenStream) -> TokenStream {

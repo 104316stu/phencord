@@ -1,4 +1,4 @@
-package phencord:plugin@0.2.0;
+package phencord:plugin@0.3.0;
 
 /// Typed Discord message actions, read-state acknowledgements, and bounded
 /// Downloads saves. Reuses existing `actions::rest`, `actions::ops`, and
@@ -129,7 +129,7 @@ interface guest-keybinds {
         gesture-token: u64,
     }
 
-    /// Fired when a subscribed allowlisted chord matches outside sensitive/Settings focus.
+    /// Fired when a subscribed allowlisted chord matches outside Settings focus.
     on-keybind: func(ev: keybind-event);
 }
 

@@ -44,10 +44,13 @@ use crate::{
       DiscoveredManifest,
       GrantSet,
       HostInitError,
+      WitPackageVersion,
       cross_check_manifests,
       is_allowed_import,
       is_allowed_import_v2,
+      is_allowed_import_v3,
    },
+   manifest_v2::detect_v2_wit_version,
    store_state::PluginStoreState,
 };
 
@@ -77,12 +80,19 @@ pub(crate) fn compile_and_audit_for_abi(
    let component = Component::from_binary(engine, wasm_bytes)
       .map_err(|e| HostInitError::Compile(fmt_wt_err(e)))?;
 
+   let ctype = component.component_type();
    let allow: fn(&str) -> bool = if abi_version >= 2 {
-      is_allowed_import_v2
+      match detect_v2_wit_version(
+         ctype.imports(engine).map(|(n, _)| n),
+         ctype.exports(engine).map(|(n, _)| n),
+      ) {
+         WitPackageVersion::V0_2 => is_allowed_import_v2,
+         WitPackageVersion::V0_3 | WitPackageVersion::V0_1 => is_allowed_import_v3,
+      }
    } else {
       is_allowed_import
    };
-   for (import_name, _) in component.component_type().imports(engine) {
+   for (import_name, _) in ctype.imports(engine) {
       if !allow(import_name) {
          return Err(HostInitError::DisallowedImport(import_name.to_owned()));
       }

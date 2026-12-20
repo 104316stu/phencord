@@ -197,11 +197,6 @@ interface host-system {
         payload-json: string,
     }
 
-    record telemetry-policy {
-        block-uploads: bool,
-        block-crash-reports: bool,
-    }
-
     /// Requires grant-v2::client-ui-policy.
     set-client-ui-policy: func(patch: client-ui-policy-patch) -> result<_, host-error>;
 
@@ -256,13 +251,6 @@ interface host-system {
 
     /// Requires grant-v2::local-notifier. Loopback-only notifier bridge (zero raw sockets).
     send-local-overlay-notification: func(req: local-overlay-request) -> result<_, host-error>;
-
-    /// Requires grant-v2::telemetry-policy. Controls Discord analytics/science/beaker/metrics
-    /// upload blocking and boot-time crash report suppression. Auto-revoked on disable/trap.
-    set-telemetry-policy: func(policy: option<telemetry-policy>) -> result<_, host-error>;
-
-    /// Requires grant-v2::open-url. Opens a strictly validated public `https://` URL.
-    open-url: func(url: string) -> result<_, host-error>;
 }
 
 interface guest-timers {

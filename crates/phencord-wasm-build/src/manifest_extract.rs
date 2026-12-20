@@ -335,8 +335,8 @@ pub(crate) fn build_manifest_engine() -> Result<Engine> {
 /// Instantiates `component_wasm` inside a zero-grant Pulley64 sandbox and
 /// returns its base manifest.
 ///
-/// Auto-detects both `@0.1.0` (`manifest`) and `@0.2.0` (`manifest-v2`)
-/// components.
+/// Auto-detects `@0.1.0` (`manifest`), frozen `@0.2.0`, and `@0.3.0`
+/// (`manifest-v2`) components.
 pub fn extract_manifest(component_wasm: &[u8]) -> Result<PluginManifest> {
    crate::manifest_extract_v2::extract_any_manifest(component_wasm).map(|m| m.into_base())
 }

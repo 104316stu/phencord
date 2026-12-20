@@ -5,12 +5,12 @@
 
 use phencord_sdk::types_v2_rest as st;
 
-use crate::bindings_v2::{
-   exports::phencord::plugin0_2_0::{
+use crate::bindings_v3::{
+   exports::phencord::plugin0_3_0::{
       guest_async as wg_async,
       guest_composer as wg_comp,
    },
-   phencord::plugin0_2_0::{
+   phencord::plugin0_3_0::{
       host_composer as wh_comp,
       host_rest as wh_rest,
    },

@@ -30,11 +30,14 @@ use wasmparser::{
 pub use crate::{
    manifest_v2::{
       ALLOWED_IMPORTS_V2,
+      ALLOWED_IMPORTS_V3,
       AtomicGrantSet,
       DiscoveredManifest,
       MANIFEST_V2_SECTION_NAME,
+      WitPackageVersion,
       cross_check_manifests_v2,
       is_allowed_import_v2,
+      is_allowed_import_v3,
       validate_manifest_v2,
    },
    manifest_validate::{
@@ -133,6 +136,7 @@ pub fn extract_discovered_manifest_from_wasm(
    let mut found_v1: Option<PluginManifest> = None;
    let mut found_v2: Option<PluginManifestV2> = None;
    let mut import_names: Vec<String> = Vec::new();
+   let mut export_names: Vec<String> = Vec::new();
 
    for payload in Parser::new(0).parse_all(bytes) {
       let payload = payload.map_err(|e| HostInitError::InvalidWasm(e.to_string()))?;
@@ -161,6 +165,15 @@ pub fn extract_discovered_manifest_from_wasm(
                import_names.push(name.into_owned());
                if let Some(implements) = import.name.full_implements() {
                   import_names.push(implements.into_owned());
+               }
+            }
+         },
+         Payload::ComponentExportSection(reader) if depth == 0 => {
+            for export in reader {
+               let export = export.map_err(|e| HostInitError::InvalidWasm(e.to_string()))?;
+               export_names.push(export.name.full_name().into_owned());
+               if let Some(implements) = export.name.full_implements() {
+                  export_names.push(implements.into_owned());
                }
             }
          },
@@ -221,9 +234,20 @@ pub fn extract_discovered_manifest_from_wasm(
       (None, None) => return Err(HostInitError::MissingManifest),
    };
 
-   let allow: fn(&str) -> bool = match discovered {
+   let allow: fn(&str) -> bool = match &discovered {
       DiscoveredManifest::V1(_) => is_allowed_import,
-      DiscoveredManifest::V2(_) => is_allowed_import_v2,
+      DiscoveredManifest::V2(m2) => {
+         let wit_ver = crate::manifest_v2::detect_v2_wit_version(
+            import_names.iter().map(String::as_str),
+            export_names.iter().map(String::as_str),
+         );
+         if wit_ver == WitPackageVersion::V0_2 {
+            crate::manifest_v2::validate_frozen_v2_manifest_caps(m2)?;
+            is_allowed_import_v2
+         } else {
+            is_allowed_import_v3
+         }
+      },
    };
    for name in import_names {
       if !allow(&name) {

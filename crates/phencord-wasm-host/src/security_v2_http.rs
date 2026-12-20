@@ -181,7 +181,7 @@ pub const DEFAULT_PUBLIC_HTTP_HOSTS: &[HttpHostRule] = &[
 ];
 
 /// HTTP method supported by Wave 3 `host-http` (1-to-1 with
-/// `wit/v2/host-http.wit`).
+/// `wit/v3/host-http.wit`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HttpFetchMethod {
    Get,

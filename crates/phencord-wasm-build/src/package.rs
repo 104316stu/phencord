@@ -156,7 +156,9 @@ pub fn package_core_wasm_any(core_wasm: &[u8]) -> Result<(Vec<u8>, ExtractedMani
    let manifest = extract_any_manifest(&component)?;
    let packaged = match &manifest {
       ExtractedManifest::V1(m) => embed_manifest_section(&component, m)?,
-      ExtractedManifest::V2(m) => embed_manifest_v2_section(&component, m)?,
+      ExtractedManifest::V2(m) | ExtractedManifest::V3(m) => {
+         embed_manifest_v2_section(&component, m)?
+      },
    };
    Ok((packaged, manifest))
 }

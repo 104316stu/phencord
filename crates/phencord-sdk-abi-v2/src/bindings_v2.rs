@@ -1,9 +1,9 @@
-//! Generated `wit-bindgen` bindings for `phencord:plugin/plugin-v2@0.2.0`.
+//! Generated `wit-bindgen` bindings for `phencord:plugin/plugin-v2@0.3.0`.
 
 #![allow(unsafe_code, clippy::too_many_arguments)]
 
 wit_bindgen::generate!({
-    path: "../../wit/v2",
+    path: "../../wit/v3",
     world: "plugin-v2",
     generate_all,
     pub_export_macro: true,

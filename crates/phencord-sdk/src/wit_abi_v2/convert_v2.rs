@@ -3,8 +3,8 @@
 #![forbid(unsafe_code)]
 
 use super::bindings_v2::{
-   exports::phencord::plugin0_2_0::guest_urls as wg_urls,
-   phencord::plugin0_2_0::{
+   exports::phencord::plugin0_3_0::guest_urls as wg_urls,
+   phencord::plugin0_3_0::{
       host_urls as wh_urls,
       types_v2 as wt2,
    },

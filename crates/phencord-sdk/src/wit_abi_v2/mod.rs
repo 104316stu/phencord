@@ -17,7 +17,7 @@ mod host_api_v2;
 pub use bindings_v2::{
    __export_phencord_plugin_v2,
    Guest,
-   exports::phencord::plugin0_2_0::{
+   exports::phencord::plugin0_3_0::{
       guest_async,
       guest_composer,
       guest_keybinds,
@@ -35,7 +35,7 @@ pub use bindings_v2::{
          VoiceDecision,
          VoiceEvent,
       },
-      plugin0_2_0::types_v2::PluginManifestV2,
+      plugin0_3_0::types_v2::PluginManifestV2,
    },
 };
 pub use bridge_v2::{

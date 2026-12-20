@@ -6,12 +6,12 @@
 use phencord_sdk::types_v2_ui as st;
 
 use crate::{
-   bindings_v2::{
-      exports::phencord::plugin0_2_0::{
+   bindings_v3::{
+      exports::phencord::plugin0_3_0::{
          guest_menus as wg_menus,
          guest_ui_tap as wg_ui,
       },
-      phencord::plugin0_2_0::host_ui_tap as wh_ui,
+      phencord::plugin0_3_0::host_ui_tap as wh_ui,
    },
    convert_v2::ui_color_from_wit,
 };

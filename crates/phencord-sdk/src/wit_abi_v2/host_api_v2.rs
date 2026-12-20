@@ -7,7 +7,7 @@ use super::{
    bindings_v2::phencord::{
       plugin0_1_0 as wh_v1,
       plugin0_1_0::types as wt1,
-      plugin0_2_0::{
+      plugin0_3_0::{
          host_actions as wh_act,
          host_composer as wh_comp,
          host_http as wh_http,

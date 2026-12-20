@@ -1,0 +1,321 @@
+package phencord:plugin@0.1.0;
+
+interface types {
+    /// Fine-grained capabilities a plugin declares in `manifest.needs`.
+    /// Every host import checks its required grant at runtime and returns
+    /// `err(host-error::permission-denied)` if missing.
+    enum grant {
+        gateway,
+        outgoing-message,
+        edit-message,
+        incoming-message,
+        dynamic-theme,
+        notifications,
+        local-store,
+        sound,
+        voice-volume,
+        voice-call-idle,
+        voice-join,
+        streamer-mode,
+        narrator,
+        ui-surface,
+        time,
+    }
+
+    enum log-level {
+        trace,
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    enum host-error {
+        permission-denied,
+        invalid-argument,
+        limit-exceeded,
+        unavailable,
+        internal,
+    }
+
+    record select-choice {
+        label: string,
+        value: string,
+    }
+
+    record number-range {
+        default-val: f64,
+        min: f64,
+        max: f64,
+        step: f64,
+        unit: string,
+    }
+
+    record string-spec {
+        default-val: string,
+        placeholder: string,
+    }
+
+    record select-spec {
+        default-val: string,
+        options: list<select-choice>,
+    }
+
+    variant setting-kind {
+        bool-val(bool),
+        select-val(select-spec),
+        string-val(string-spec),
+        number-val(number-range),
+    }
+
+    record setting-def {
+        key: string,
+        label: string,
+        description: string,
+        kind: setting-kind,
+        requires-restart: bool,
+    }
+
+    variant setting-value {
+        bool-val(bool),
+        string-val(string),
+        number-val(f64),
+    }
+
+    record plugin-manifest {
+        abi-version: u32,
+        id: string,
+        name: string,
+        version: string,
+        description: string,
+        authors: list<string>,
+        tags: list<string>,
+        default-enabled: bool,
+        requires-restart: bool,
+        dependencies: list<string>,
+        needs: list<grant>,
+        settings: list<setting-def>,
+    }
+
+    /// Decision returned by message interception callbacks.
+    variant verdict {
+        /// Leave the payload untouched.
+        pass,
+        /// Replace the message JSON / edited text with the returned UTF-8 string.
+        modified(string),
+        /// Cancel/suppress the action (honored on outgoing/edit hooks).
+        block,
+    }
+
+    record gateway-event {
+        name: string,
+        payload-json: string,
+        current-user-id: option<string>,
+    }
+
+    record sound-play-event {
+        name: string,
+        volume: f32,
+        is-ringtone: bool,
+        channel-id: option<string>,
+        message-id: option<string>,
+    }
+
+    record sound-decision {
+        rename-to: option<string>,
+        volume: f32,
+        mute: bool,
+    }
+
+    record voice-join-check {
+        channel-id: string,
+        now-ms: u64,
+    }
+
+    variant voice-event {
+        sound-play(sound-play-event),
+        voice-join(voice-join-check),
+        voice-volume(f32),
+    }
+
+    variant voice-decision {
+        pass,
+        sound(sound-decision),
+        allow-join(bool),
+        volume(f32),
+    }
+
+    record narrator-utterance {
+        text: string,
+        voice: option<string>,
+        volume: f64,
+        rate: f64,
+    }
+
+    enum ui-surface-kind {
+        user-panel,
+        member-list,
+        message-header,
+        user-profile,
+        context-menu,
+    }
+
+    record ui-badge {
+        id: string,
+        target-id: string,
+        surface: ui-surface-kind,
+        text: string,
+        tooltip: option<string>,
+        color-hex: option<string>,
+    }
+
+    record ui-panel-item {
+        id: string,
+        title: string,
+        subtitle: option<string>,
+        action-id: option<string>,
+    }
+
+    record ui-menu-item {
+        id: string,
+        menu-kind: string,
+        label: string,
+        action-id: string,
+    }
+
+    record ui-action-event {
+        action-id: string,
+        target-id: option<string>,
+        payload-json: option<string>,
+    }
+
+    record theme-token {
+        name: string,
+        rgba-hex: string,
+    }
+}
+
+/// Always available (rate-limited, message truncated to 2 KiB).
+interface host-log {
+    use types.{log-level};
+    log: func(level: log-level, message: string);
+}
+
+/// Requires grant::time.
+interface host-time {
+    use types.{host-error};
+    now-ms: func() -> result<u64, host-error>;
+    unix-ms: func() -> result<u64, host-error>;
+}
+
+/// Always available, strictly scoped to the calling plugin's own settings namespace.
+interface host-settings {
+    get-bool: func(key: string) -> option<bool>;
+    get-string: func(key: string) -> option<string>;
+    get-number: func(key: string) -> option<f64>;
+}
+
+/// Requires grant::local-store.
+/// Enforces max 128 keys, 128 B key, 64 KiB value, 512 KiB total store per plugin.
+/// Writes are coalesced asynchronously via background writer (zero sync disk I/O on hot paths).
+interface host-store {
+    use types.{host-error};
+    get: func(key: string) -> result<option<string>, host-error>;
+    set: func(key: string, value: string) -> result<_, host-error>;
+    remove: func(key: string) -> result<_, host-error>;
+    clear: func() -> result<_, host-error>;
+}
+
+/// Requires grant::gateway.
+interface host-gateway {
+    use types.{host-error};
+    current-user-id: func() -> result<option<string>, host-error>;
+    is-own-account: func(user-id: string) -> result<bool, host-error>;
+    is-foreign-user: func(user-id: string) -> result<bool, host-error>;
+}
+
+/// Requires grant::outgoing-message, grant::edit-message, or grant::incoming-message.
+interface host-messages {
+    use types.{host-error};
+    active-channel-id: func() -> result<option<string>, host-error>;
+    active-guild-id: func() -> result<option<string>, host-error>;
+    emit-local-notice: func(channel-id: string, body: string) -> result<_, host-error>;
+}
+
+/// Each method enforces its specific voice/audio grant. All registered policies auto-clear on disable/trap.
+interface host-voice {
+    use types.{host-error, narrator-utterance};
+
+    /// Requires grant::voice-call-idle.
+    set-call-idle-policy: func(suppress-dm-disconnect: bool, suppress-afk-move: bool) -> result<_, host-error>;
+    /// Requires grant::sound. Scale clamped to 0.0..=1.0; `none` clears override.
+    set-notification-volume-scale: func(scale: option<f32>) -> result<_, host-error>;
+    /// Requires grant::voice-volume. Multiplier clamped to 1.0..=5.0; `none` clears override.
+    set-volume-boost: func(multiplier: option<f64>) -> result<_, host-error>;
+    /// Requires grant::voice-join. Returns OS double-click interval in ms when available.
+    os-double-click-ms: func() -> result<option<u64>, host-error>;
+    /// Requires grant::streamer-mode. Queues UI-thread streamer mode switch.
+    request-streamer-mode: func(enable: bool) -> result<_, host-error>;
+    /// Requires grant::narrator. Enqueues non-blocking OS TTS utterance.
+    narrator-speak: func(utterance: narrator-utterance) -> result<_, host-error>;
+    /// Requires grant::narrator. Cancels queued/active OS TTS immediately.
+    narrator-stop: func() -> result<_, host-error>;
+}
+
+/// Pure-data UI & theme descriptors (never raw GPUI pointers). All registrations auto-clear on disable/trap.
+interface host-ui {
+    use types.{host-error, theme-token, ui-badge, ui-menu-item, ui-panel-item};
+
+    /// Requires grant::notifications (rate-limited: max 5 toasts / 10 s).
+    show-toast: func(title: string, body: string) -> result<_, host-error>;
+    /// Requires grant::ui-surface (max 256 badges per plugin).
+    upsert-badge: func(badge: ui-badge) -> result<_, host-error>;
+    /// Requires grant::ui-surface.
+    remove-badge: func(id: string) -> result<_, host-error>;
+    /// Requires grant::ui-surface (max 16 panel items per plugin).
+    upsert-panel-item: func(item: ui-panel-item) -> result<_, host-error>;
+    /// Requires grant::ui-surface.
+    remove-panel-item: func(id: string) -> result<_, host-error>;
+    /// Requires grant::ui-surface (max 32 menu items per plugin).
+    register-menu-item: func(item: ui-menu-item) -> result<_, host-error>;
+    /// Requires grant::ui-surface.
+    unregister-menu-item: func(id: string) -> result<_, host-error>;
+    /// Requires grant::dynamic-theme (CSS <= 64 KiB).
+    set-css: func(css: string) -> result<_, host-error>;
+    /// Requires grant::dynamic-theme.
+    clear-css: func() -> result<_, host-error>;
+    /// Requires grant::dynamic-theme (max 64 tokens).
+    set-semantic-tokens: func(tokens: list<theme-token>) -> result<_, host-error>;
+    /// Requires grant::dynamic-theme.
+    clear-semantic-tokens: func() -> result<_, host-error>;
+    /// Requires grant::ui-surface or grant::dynamic-theme.
+    request-refresh: func() -> result<_, host-error>;
+}
+
+world plugin {
+    import host-log;
+    import host-time;
+    import host-settings;
+    import host-store;
+    import host-gateway;
+    import host-messages;
+    import host-voice;
+    import host-ui;
+
+    use types.{
+        gateway-event, plugin-manifest, setting-value,
+        ui-action-event, verdict, voice-decision, voice-event,
+    };
+
+    export manifest: func() -> plugin-manifest;
+    export enable: func() -> result<_, string>;
+    export disable: func();
+    export on-setting-changed: func(key: string, value: setting-value);
+    export on-gateway-event: func(event: gateway-event);
+    export on-outgoing-message: func(payload-json: string) -> verdict;
+    export on-edit-message: func(content: string) -> verdict;
+    export on-incoming-message: func(payload-json: string) -> verdict;
+    export on-voice-event: func(event: voice-event) -> voice-decision;
+    export on-ui-action: func(action: ui-action-event);
+    export on-tick: func(now-ms: u64);
+}

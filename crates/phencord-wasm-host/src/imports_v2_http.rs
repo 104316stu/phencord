@@ -6,7 +6,7 @@ use phencord_sdk::types_v2::GrantV2;
 
 use crate::{
    bindings::phencord::plugin::types as wt,
-   bindings_v2::phencord::plugin0_2_0::host_http,
+   bindings_v3::phencord::plugin0_3_0::host_http,
    convert::host_error_to_wit,
    convert_v2_wave3::{
       http_request_from_wit,

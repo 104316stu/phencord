@@ -6,7 +6,7 @@ use phencord_sdk::types_v2::GrantV2;
 
 use crate::{
    bindings::phencord::plugin::types as wt,
-   bindings_v2::phencord::plugin0_2_0::{
+   bindings_v3::phencord::plugin0_3_0::{
       host_actions,
       host_keybinds,
       host_policy,

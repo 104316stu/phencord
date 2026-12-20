@@ -85,7 +85,7 @@ fn report_built(path: &Path, byte_len: usize, manifest: &ExtractedManifest) {
    let kib = byte_len as f64 / 1024.0;
    let base = manifest.base();
    let mut all_grants: Vec<&str> = base.needs.iter().map(|g| g.as_str()).collect();
-   if let ExtractedManifest::V2(m2) = manifest {
+   if let ExtractedManifest::V2(m2) | ExtractedManifest::V3(m2) = manifest {
       all_grants.extend(m2.needs_v2.iter().map(|g| g.as_str()));
    }
    let grants = if all_grants.is_empty() {

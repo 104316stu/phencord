@@ -4,11 +4,11 @@
 #![forbid(unsafe_code)]
 
 use super::bindings_v2::{
-   exports::phencord::plugin0_2_0::{
+   exports::phencord::plugin0_3_0::{
       guest_menus as wg_menus,
       guest_ui_tap as wg_ui,
    },
-   phencord::plugin0_2_0::host_ui_tap as wh_ui,
+   phencord::plugin0_3_0::host_ui_tap as wh_ui,
 };
 use crate::types_v2_ui as st;
 

@@ -32,7 +32,7 @@ use phencord_sdk::{
 
 use crate::{
    bindings::phencord::plugin::types as wt,
-   bindings_v2::phencord::plugin0_2_0::{
+   bindings_v3::phencord::plugin0_3_0::{
       host_actions,
       host_composer,
       host_http,
