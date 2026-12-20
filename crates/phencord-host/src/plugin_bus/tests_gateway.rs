@@ -17,9 +17,9 @@ use super::{
    ACTIVE_GATEWAY,
    ORIG_GATEWAY_DISPATCH,
    install::{
+      attach_caps_for,
       ensure_caps,
       hooks_for,
-      spoiler_tracking_hooks,
    },
    presence::{
       detour_gateway_dispatch,
@@ -144,8 +144,11 @@ fn incoming_plugins_get_the_gateway_observer_but_fakenitro_alone_does_not() {
 #[test]
 fn reveal_all_spoilers_requests_gateway_and_incoming_without_account_scraping() {
    let _env = Env::acquire();
-   assert_eq!(spoiler_tracking_hooks(false), HookCaps::NONE);
-   let spoiler_caps = spoiler_tracking_hooks(true);
+   assert_eq!(
+      attach_caps_for(HookCaps::NONE, false, false),
+      HookCaps::NONE
+   );
+   let spoiler_caps = attach_caps_for(HookCaps::NONE, false, true);
    assert!(spoiler_caps.contains(HookCaps::GATEWAY));
    assert!(spoiler_caps.contains(HookCaps::INCOMING_MESSAGE));
 

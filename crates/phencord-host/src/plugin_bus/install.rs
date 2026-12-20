@@ -142,13 +142,21 @@ pub(super) fn hooks_for(needed: HookCaps, incoming_plugins: bool) -> HookCaps {
    }
 }
 
-/// Hooks required while `POLICY_REVEAL_ALL_SPOILERS` is enabled so both live
-/// Gateway messages and REST-fetched history populate `spoiler_reveal`.
-pub(super) fn spoiler_tracking_hooks(enabled: bool) -> HookCaps {
-   if enabled {
-      HookCaps::GATEWAY.union(HookCaps::INCOMING_MESSAGE)
+/// Attach-only capability mask for `sync_caps_locked`. When
+/// `POLICY_REVEAL_ALL_SPOILERS` is enabled, both `GATEWAY` and
+/// `INCOMING_MESSAGE` are attached so Gateway events and REST-fetched history
+/// populate `spoiler_reveal`'s `msg_id -> channel_id` map without enabling
+/// `ACTIVE_INCOMING` or `ACTIVE_ACCOUNTS`.
+pub(super) fn attach_caps_for(
+   needed: HookCaps,
+   incoming_plugins: bool,
+   want_spoiler_tracking: bool,
+) -> HookCaps {
+   let desired = hooks_for(needed, incoming_plugins || want_spoiler_tracking);
+   if want_spoiler_tracking {
+      desired.union(HookCaps::INCOMING_MESSAGE)
    } else {
-      HookCaps::NONE
+      desired
    }
 }
 
@@ -324,13 +332,10 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
    }
 
    let already = HookCaps(ATTACHED_CAPS.load(Ordering::Acquire));
-   let want_spoiler_gw =
+   let want_spoiler_tracking =
       super::wave3_policy::is_policy_enabled(super::wave3_policy::POLICY_REVEAL_ALL_SPOILERS);
    let missing = HookCaps(
-      hooks_for(effective_needed, incoming_plugins)
-         .union(spoiler_tracking_hooks(want_spoiler_gw))
-         .0
-         & !already.0,
+      attach_caps_for(effective_needed, incoming_plugins, want_spoiler_tracking).0 & !already.0,
    );
    let want_jump_gate = effective_needed.contains(HookCaps::CLIENT_GATES)
       && (crate::wasm_bridge::is_no_unblock_to_jump_active()

@@ -497,6 +497,7 @@ fn resolves_direct_gif_picker_new_and_rejects_ambiguous_or_incomplete() {
          at("gif_picker_new_direct"),
          "{format:?}/{arch:?}"
       );
+      assert!(sigs.has_better_gif_picker(), "{format:?}/{arch:?}");
 
       // 2. Ambiguous indirect callers fail closed to `None`.
       let (mut dup_prog, vtables) = full_program(0);
@@ -507,6 +508,7 @@ fn resolves_direct_gif_picker_new_and_rejects_ambiguous_or_incomplete() {
       ]));
       let (sigs_dup, _) = scan_fixture(format, arch, &dup_prog, &vtables);
       assert_eq!(sigs_dup.gif_picker_new_rva, None, "{format:?}/{arch:?}");
+      assert!(!sigs_dup.has_better_gif_picker(), "{format:?}/{arch:?}");
 
       // 3. Missing `gif_fav_dispatch` call fails closed even when front caller
       //    exists.
@@ -519,5 +521,6 @@ fn resolves_direct_gif_picker_new_and_rejects_ambiguous_or_incomplete() {
       }
       let (sigs_missing, _) = scan_fixture(format, arch, &missing_prog, &vtables);
       assert_eq!(sigs_missing.gif_picker_new_rva, None, "{format:?}/{arch:?}");
+      assert!(!sigs_missing.has_better_gif_picker(), "{format:?}/{arch:?}");
    }
 }
