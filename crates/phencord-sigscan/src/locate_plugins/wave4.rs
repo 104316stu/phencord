@@ -248,9 +248,10 @@ fn is_pure_leaf_bounded(
 /// Locates `(forum_default_sort, forum_default_layout,
 /// forum_default_tag_setting)` as the last three distinct medium-sized callees
 /// before the earliest `"match_some"` / `"match_all"` reference inside a
-/// shared owner where all three getters share at least two common callees
-/// (the guild/channel store lookup helpers), rejecting unrelated owners that
-/// merely reference `"match_some"` / `"match_all"`.
+/// shared owner where all three getters share at least one common callee
+/// (the guild/channel store lookup helper) representing >50% of the largest
+/// callee set, rejecting unrelated owners that merely reference `"match_some"`
+/// / `"match_all"`.
 fn locate_forum_defaults(
    img: &BinaryImage<'_>,
    anchors: &Wave4Anchors,
@@ -322,7 +323,7 @@ fn locate_forum_defaults(
          .iter()
          .filter(|dst| sets[1].contains(*dst) && sets[2].contains(*dst))
          .count();
-      if shared >= 2 && shared * 2 > max_len {
+      if shared >= 1 && shared * 2 > max_len {
          candidates.insert((picked[0].0, picked[1].0, picked[2].0));
       }
    }

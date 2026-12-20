@@ -777,6 +777,60 @@ fn pe_x64_rejects_early_ret_before_slow_call_and_accepts_multi_return_leaf() {
 }
 
 #[test]
+fn forum_defaults_accept_single_shared_store_callee_and_reject_weak_overlap() {
+   for (format, arch) in targets() {
+      let mut program = full_wave4_program(false, false);
+      // Real x64 Windows/Linux forum getters call 1 shared store helper
+      // (`max_len == 1, shared == 1`).
+      for name in ["forum_sort", "forum_layout", "forum_tag"] {
+         if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == name) {
+            ops.retain(|op| !matches!(op, Op::Call("store_lookup_b")));
+         }
+      }
+      // Competing owner with `shared == 1, max_len == 2` (`1 * 2 > 2` false)
+      // and another with `shared == 0` must both remain rejected.
+      program.push(("half_a", vec![
+         Op::Pad(0x140),
+         Op::Call("store_lookup_a"),
+         Op::Call("decoy_extra_1"),
+      ]));
+      program.push(("half_b", vec![Op::Pad(0x150), Op::Call("store_lookup_a")]));
+      program.push(("half_c", vec![Op::Pad(0x160), Op::Call("store_lookup_a")]));
+      program.push(("half_owner", vec![
+         Op::Call("half_a"),
+         Op::Call("half_b"),
+         Op::Call("half_c"),
+         Op::Text(S_MATCH_SOME),
+         Op::Text(S_MATCH_ALL),
+      ]));
+      program.push(("disjoint_a", vec![
+         Op::Pad(0x140),
+         Op::Call("decoy_extra_1"),
+      ]));
+      program.push(("disjoint_b", vec![
+         Op::Pad(0x150),
+         Op::Call("decoy_extra_2"),
+      ]));
+      program.push(("disjoint_c", vec![
+         Op::Pad(0x160),
+         Op::Call("decoy_extra_3"),
+      ]));
+      program.push(("disjoint_owner", vec![
+         Op::Call("disjoint_a"),
+         Op::Call("disjoint_b"),
+         Op::Call("disjoint_c"),
+         Op::Text(S_MATCH_SOME),
+         Op::Text(S_MATCH_ALL),
+      ]));
+      let (sigs, at) = scan_fixture(format, arch, &program);
+      let ctx = format!("{format:?}/{arch:?}");
+      assert_eq!(sigs.forum_default_sort_rva, at("forum_sort"), "{ctx}");
+      assert_eq!(sigs.forum_default_layout_rva, at("forum_layout"), "{ctx}");
+      assert_eq!(sigs.forum_default_tag_setting_rva, at("forum_tag"), "{ctx}");
+   }
+}
+
+#[test]
 fn wave4_field_count_matches_default_array() {
    let d = Wave3HookSigs::default();
    assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 42);
