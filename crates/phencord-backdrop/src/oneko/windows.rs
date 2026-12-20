@@ -40,6 +40,7 @@ use super::{
    z_order::{
       ZOrderInsert,
       choose_z_order_action,
+      fallback_on_above_failure,
    },
 };
 use crate::windows::win32::{
@@ -244,7 +245,15 @@ unsafe fn sync_z_order_above_host(hwnd: *mut c_void, host: *mut c_void) {
          ZOrderInsert::Topmost => HWND_TOPMOST,
          ZOrderInsert::AboveHost => above,
       };
-      let _ = SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, flags);
+      if SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, flags) == 0
+         && action.insert == ZOrderInsert::AboveHost
+      {
+         let fallback = match fallback_on_above_failure(host_topmost) {
+            ZOrderInsert::Topmost => HWND_TOPMOST,
+            ZOrderInsert::Top | ZOrderInsert::AboveHost => HWND_TOP,
+         };
+         let _ = SetWindowPos(hwnd, fallback, 0, 0, 0, 0, flags);
+      }
    }
 }
 

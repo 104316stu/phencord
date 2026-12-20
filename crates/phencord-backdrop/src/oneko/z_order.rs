@@ -58,3 +58,15 @@ pub(crate) const fn choose_z_order_action(
       insert,
    }
 }
+
+/// Returns the fallback Z-order target when `SetWindowPos(hwnd, above, ..)`
+/// fails (e.g., due to UIPI / cross-ZBID rejection or a concurrently closed
+/// neighbor window).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) const fn fallback_on_above_failure(host_is_topmost: bool) -> ZOrderInsert {
+   if host_is_topmost {
+      ZOrderInsert::Topmost
+   } else {
+      ZOrderInsert::Top
+   }
+}

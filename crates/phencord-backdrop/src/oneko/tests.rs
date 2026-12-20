@@ -318,6 +318,7 @@ fn z_order_action_never_passes_topmost_above_normal_host_and_demotes_self() {
       ZOrderAction,
       ZOrderInsert,
       choose_z_order_action,
+      fallback_on_above_failure,
    };
 
    // Normal host at top of normal band: `GW_HWNDPREV` returns a topmost window
@@ -391,4 +392,6 @@ fn z_order_action_never_passes_topmost_above_normal_host_and_demotes_self() {
          insert:           ZOrderInsert::Topmost,
       }
    );
+   assert_eq!(fallback_on_above_failure(true), ZOrderInsert::Topmost);
+   assert_eq!(fallback_on_above_failure(false), ZOrderInsert::Top);
 }
