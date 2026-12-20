@@ -494,6 +494,65 @@ fn elf64_resolves_with_rela_vtables_and_got_calls() {
    assert_eq!(sigs.nav_upload_file_handler_rva, at("upload_handler"));
 }
 
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn elf64_rip_refs_x64_resolves_got_mov_loads_without_dereferencing_lea() {
+   let tid_va = RODATA_VA;
+   let got_slot_va = DATA_VA;
+   let lea_target_va = RODATA_VA + 0x40;
+   let fn_va = TEXT_VA;
+   // mov rdx, qword ptr [rip + got_slot] ; lea rsi, [rip + lea_target] ; ret
+   let mut text = Vec::new();
+   text.extend_from_slice(&[0x48, 0x8B, 0x15]);
+   text.extend_from_slice(&rel32(fn_va, 7, got_slot_va));
+   text.extend_from_slice(&[0x48, 0x8D, 0x35]);
+   text.extend_from_slice(&rel32(fn_va + 7, 7, lea_target_va));
+   text.push(0xC3);
+   let rodata = vec![0u8; 0x80];
+   let data = vec![0u8; 0x10];
+   let img = BinaryImage {
+      format:          BinaryFormat::Elf,
+      arch:            Arch::X64,
+      base_va:         0,
+      slide:           0,
+      pointer_mode:    PointerMode::Direct,
+      text:            Section {
+         name:       ".text".to_owned(),
+         va:         TEXT_VA,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata:          vec![Section {
+         name:       ".rodata".to_owned(),
+         va:         RODATA_VA,
+         bytes:      &rodata,
+         executable: false,
+      }],
+      data:            vec![Section {
+         name:       ".data".to_owned(),
+         va:         DATA_VA,
+         bytes:      &data,
+         executable: false,
+      }],
+      function_starts: vec![fn_va],
+      relocs:          vec![
+         RelativeReloc {
+            va:        lea_target_va,
+            target_va: RODATA_VA + 0x60,
+         },
+         RelativeReloc {
+            va:        got_slot_va,
+            target_va: tid_va,
+         },
+      ],
+   };
+   let refs = super::wave4_actions::rip_or_addr_refs(&img, (fn_va, fn_va + text.len() as u64));
+   assert!(refs.contains(&tid_va), "mov [rip+got] must resolve reloc");
+   assert!(!refs.contains(&got_slot_va));
+   assert!(refs.contains(&lea_target_va), "lea must remain raw address");
+   assert!(!refs.contains(&(RODATA_VA + 0x60)));
+}
+
 #[test]
 fn wave4_actions_defaults_and_field_count_match() {
    let d = Wave3HookSigs::default();

@@ -238,3 +238,59 @@ fn locate_img_helpers_skips_decoy_without_image_element_marker() {
       (Some(fx.img_from_url), Some(fx.img_into), Some(second_real))
    );
 }
+
+#[test]
+fn locate_img_helpers_accepts_inlined_0x320_in_div_child_img() {
+   let mut fx = build_fixture(true, false);
+   let real_child_va = TEXT_VA + 0x300;
+   let real_inner_va = TEXT_VA + 0x400;
+   let decoy_inner_va = TEXT_VA + 0x600;
+   let put = |buf: &mut [u8], va: u64, insns: &[u32]| {
+      let off = (va - TEXT_VA) as usize;
+      let bytes = words(insns);
+      buf[off..off + bytes.len()].copy_from_slice(&bytes);
+   };
+   // Place `movz x2, #0x320` inside `div_child_img` (`csteps`) while
+   // `first_callee` (`real_inner_va`) only has an `adrp+add` (no `0x320` and
+   // no `"ImageElement"` marker), simulating inlined `AnyElement::new`.
+   let mut rc = vec![NOP; 12];
+   rc[0] = arm64_bl(real_child_va, decoy_inner_va);
+   rc[2] = arm64_movz(2, 0x320);
+   rc[4] = arm64_bl(real_child_va + 16, fx.div_new_va);
+   rc.push(RET);
+   put(&mut fx.text, real_child_va, &rc);
+   put(&mut fx.text, real_inner_va, &[RET]);
+
+   let img = BinaryImage {
+      format:          BinaryFormat::MachO,
+      arch:            Arch::Arm64,
+      base_va:         0,
+      slide:           0,
+      pointer_mode:    PointerMode::Direct,
+      text:            Section {
+         name:       "__text".to_owned(),
+         va:         TEXT_VA,
+         bytes:      &fx.text,
+         executable: true,
+      },
+      rodata:          vec![Section {
+         name:       "__cstring".to_owned(),
+         va:         RODATA_VA,
+         bytes:      &fx.rodata,
+         executable: false,
+      }],
+      data:            Vec::new(),
+      function_starts: fx.starts,
+      relocs:          Vec::new(),
+   };
+   let banners = HashSet::from([fx.banner_va]);
+   let refs = find_code_refs(&img, &banners);
+   assert_eq!(
+      locate_img_helpers(&img, &banners, fx.div_new_va, &refs),
+      (
+         Some(fx.img_from_url),
+         Some(fx.img_into),
+         Some(fx.real_child_va)
+      )
+   );
+}

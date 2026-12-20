@@ -364,6 +364,8 @@ fn rip_refs_x64(img: &BinaryImage<'_>, f: Func) -> BTreeSet<u64> {
    use iced_x86::{
       Decoder,
       DecoderOptions,
+      Mnemonic,
+      OpKind,
       Register,
    };
    let Some(bytes) = img.text.slice_at(f.0, size(f) as usize) else {
@@ -372,7 +374,19 @@ fn rip_refs_x64(img: &BinaryImage<'_>, f: Func) -> BTreeSet<u64> {
    Decoder::with_ip(64, bytes, f.0, DecoderOptions::NONE)
       .into_iter()
       .filter(|insn| insn.is_ip_rel_memory_operand() && insn.memory_base() == Register::RIP)
-      .map(|insn| insn.ip_rel_memory_address())
+      .map(|insn| {
+         let addr = insn.ip_rel_memory_address();
+         if insn.mnemonic() == Mnemonic::Mov
+            && insn.op0_kind() == OpKind::Register
+            && insn.op1_kind() == OpKind::Memory
+            && !img.relocs.is_empty()
+         {
+            if let Ok(idx) = img.relocs.binary_search_by_key(&addr, |r| r.va) {
+               return img.relocs[idx].target_va;
+            }
+         }
+         addr
+      })
       .collect()
 }
 

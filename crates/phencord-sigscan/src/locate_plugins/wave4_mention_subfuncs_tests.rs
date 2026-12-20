@@ -576,6 +576,177 @@ fn single_binder_resolves_without_message_content_root() {
 }
 
 #[test]
+fn single_unreachable_binder_fails_closed_when_root_resolves() {
+   for (format, arch) in targets() {
+      let program: Prog = vec![
+         ("um_only", vec![
+            Op::Bytes(S_USER_MENTION_FMT),
+            Op::Pad(0x20),
+         ]),
+         ("bind_decoy", vec![Op::Vt("vt_only"), Op::Pad(0x120)]),
+         ("message_content_root", vec![
+            Op::Bytes(S_MESSAGE_CONTENT),
+            Op::Bytes(S_MESSAGE_TEXT),
+            Op::Pad(0x40),
+         ]),
+      ];
+      let vtables = vec![ClosureVt {
+         name:      "vt_only",
+         size:      8,
+         align:     8,
+         drop_fn:   None,
+         call_once: "um_only",
+         call_mut:  "um_only",
+         call:      Some("um_only"),
+      }];
+      let (sigs, ..) = scan_fixture(format, arch, &program, &vtables);
+      assert_eq!(sigs.bind_user_mention_rva, None);
+      assert_eq!(sigs.user_mention_vtable_rva, None);
+   }
+}
+
+#[test]
+fn find_nearest_callee_follows_tail_jump_intermediate_hop() {
+   for (format, arch) in targets() {
+      let (mut program, vtables) = full_fixture(S_USER_MENTION_FMT, S_ROLE_MENTION_FMT);
+      // Replace direct `Call("chat_hop1")` with a tail-jump hop so BFS must
+      // follow external `StepOp::Jump` edges to reach `bind_chat` at depth 2.
+      program
+         .iter_mut()
+         .find(|(n, _)| *n == "message_content_root")
+         .unwrap()
+         .1 = vec![
+         Op::Bytes(S_MESSAGE_CONTENT),
+         Op::Bytes(S_MESSAGE_TEXT),
+         Op::Call("tree_hop1"),
+         Op::Jump("chat_hop1"),
+      ];
+      let (sigs, at, vt_at) = scan_fixture(format, arch, &program, &vtables);
+      assert_eq!(sigs.bind_user_mention_rva, at("bind_chat"));
+      assert_eq!(sigs.user_mention_vtable_rva, vt_at("vt_chat"));
+      assert_eq!(sigs.role_mention_vtable_rva, vt_at("vt_role_chat"));
+   }
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn pe_x64_resolves_overlay_with_pdata_less_style_helpers_and_tail_jump() {
+   let (mut program, vtables) = full_fixture(S_USER_MENTION_FMT, S_ROLE_MENTION_FMT);
+   // Replace final call to `style_right` with an external tail-jump.
+   program
+      .iter_mut()
+      .find(|(n, _)| *n == "bounds_overlay")
+      .unwrap()
+      .1 = vec![
+      Op::Call("style_pos"),
+      Op::Call("style_top"),
+      Op::Call("style_left"),
+      Op::Pad(0x100),
+      Op::Jump("style_right"),
+   ];
+   // Build a PE x64 image whose `function_starts` omits the tiny leaf style
+   // helpers (`style_pos`, `style_top`, `style_left`, `style_right`), modeling
+   // `.pdata`-less gaps.
+   let mut starts = Vec::new();
+   let mut va = TEXT_VA;
+   for (_, ops) in &program {
+      starts.push(va);
+      for op in ops {
+         va += encode_op(Arch::X64, *op, va, va).len() as u64;
+      }
+      va += encode_op(Arch::X64, Op::Ret, va, va).len() as u64;
+   }
+   let names: Vec<&'static str> = program.iter().map(|(n, _)| *n).collect();
+   let fn_va = |name: &str| starts[names.iter().position(|n| *n == name).unwrap()];
+   let mut rodata = Vec::new();
+   let mut byte_vas: Vec<(&'static [u8], u64)> = Vec::new();
+   for (_, ops) in &program {
+      for op in ops {
+         if let Op::Bytes(b) = *op {
+            if !byte_vas.iter().any(|(k, _)| *k == b) {
+               let tva = RODATA_VA + rodata.len() as u64;
+               rodata.extend_from_slice(b);
+               rodata.push(0);
+               byte_vas.push((b, tva));
+            }
+         }
+      }
+   }
+   let mut data = Vec::new();
+   let mut vt_vas = Vec::new();
+   for vt in &vtables {
+      let vt_va = DATA_VA + data.len() as u64;
+      data.extend_from_slice(&vt.drop_fn.map_or(0, fn_va).to_le_bytes());
+      data.extend_from_slice(&vt.size.to_le_bytes());
+      data.extend_from_slice(&vt.align.to_le_bytes());
+      data.extend_from_slice(&fn_va(vt.call_once).to_le_bytes());
+      data.extend_from_slice(&fn_va(vt.call_mut).to_le_bytes());
+      data.extend_from_slice(&vt.call.map_or(0, fn_va).to_le_bytes());
+      vt_vas.push((vt.name, vt_va));
+   }
+   let mut text = Vec::new();
+   for (idx, (_, ops)) in program.iter().enumerate() {
+      let mut pc = starts[idx];
+      for op in ops {
+         let target = match *op {
+            Op::Bytes(b) => byte_vas.iter().find(|(k, _)| *k == b).unwrap().1,
+            Op::Vt(n) => vt_vas.iter().find(|(k, _)| *k == n).unwrap().1,
+            Op::Call(n) | Op::Jump(n) => fn_va(n),
+            Op::MovImm(_) | Op::Pad(_) | Op::Ret => pc,
+         };
+         let b = encode_op(Arch::X64, *op, pc, target);
+         pc += b.len() as u64;
+         text.extend_from_slice(&b);
+      }
+      text.extend_from_slice(&encode_op(Arch::X64, Op::Ret, pc, pc));
+   }
+   let omitted = ["style_pos", "style_top", "style_left", "style_right"];
+   let pdata_starts: Vec<u64> = names
+      .iter()
+      .zip(starts.iter())
+      .filter(|(n, _)| !omitted.contains(n))
+      .map(|(_, &s)| s)
+      .collect();
+   let img = BinaryImage {
+      format:          BinaryFormat::Pe,
+      arch:            Arch::X64,
+      base_va:         0,
+      slide:           0,
+      pointer_mode:    PointerMode::Direct,
+      text:            Section {
+         name:       ".text".to_owned(),
+         va:         TEXT_VA,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata:          vec![Section {
+         name:       ".rodata".to_owned(),
+         va:         RODATA_VA,
+         bytes:      &rodata,
+         executable: false,
+      }],
+      data:            vec![Section {
+         name:       ".data".to_owned(),
+         va:         DATA_VA,
+         bytes:      &data,
+         executable: false,
+      }],
+      function_starts: pdata_starts,
+      relocs:          Vec::new(),
+   };
+   let anchors = Wave3Anchors::collect(&img);
+   let mut target_vas = HashSet::new();
+   anchors.extend_targets(&mut target_vas);
+   let refs = find_code_refs(&img, &target_vas);
+   let sigs = locate_wave3(&img, &anchors, &refs);
+   assert_eq!(
+      sigs.mention_bounds_overlay_rva,
+      Some(fn_va("bounds_overlay"))
+   );
+   assert_eq!(sigs.mention_div_children_rva, Some(fn_va("div_children")));
+}
+
+#[test]
 fn mention_subfunc_defaults_and_field_count_match() {
    let d = Wave3HookSigs::default();
    assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 59);

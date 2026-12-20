@@ -442,6 +442,144 @@ fn elf64_resolves_chat_pane_ops_with_rela_and_got_calls() {
    assert_eq!(sigs.chat_pane_edit_rva, at("edit_body"));
 }
 
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn elf64_chat_ops_set_with_got_mov_vtable_load_is_not_mistaken_for_get() {
+   let (mut prog, vts, tables) = chat_ops_program(false, None);
+   // Replace `chat_ops_set`'s `VtableRef` with a raw `mov rbx, [rip+got]` in
+   // a custom ELF64 image where the GOT slot relocates to `vt_chat_ops`.
+   let mut starts = Vec::new();
+   let mut va = TEXT_VA;
+   for (name, ops) in &prog {
+      starts.push(va);
+      if *name == "chat_ops_set" {
+         va += (7 + 7 + 5 + 0x30 + 1) as u64;
+      } else {
+         for op in ops {
+            va += encode_op(BinaryFormat::Elf, Arch::X64, *op, va, va, false).len() as u64;
+         }
+         va += 1;
+      }
+   }
+   let names: Vec<&'static str> = prog.iter().map(|(n, _)| *n).collect();
+   let fn_va = |n: &str| starts[names.iter().position(|x| *x == n).unwrap()];
+   let rodata = CHAT_OPS_TYPEID.to_vec();
+   let tid_va = RODATA_VA;
+   let mut data = Vec::new();
+   let mut relocs = Vec::new();
+   let mut vt_vas = Vec::new();
+   let mut table_vas = Vec::new();
+   let mut push_ptr = |data: &mut Vec<u8>, target: Option<u64>| {
+      let slot_va = DATA_VA + data.len() as u64;
+      data.extend_from_slice(&0u64.to_le_bytes());
+      if let Some(tva) = target {
+         relocs.push(RelativeReloc {
+            va:        slot_va,
+            target_va: tva,
+         });
+      }
+   };
+   for vt in &vts {
+      let vt_va = DATA_VA + data.len() as u64;
+      push_ptr(&mut data, vt.drop_fn.map(fn_va));
+      data.extend_from_slice(&vt.size.to_le_bytes());
+      data.extend_from_slice(&vt.align.to_le_bytes());
+      push_ptr(&mut data, Some(fn_va(vt.type_id_fn)));
+      data.extend_from_slice(&0u64.to_le_bytes());
+      vt_vas.push((vt.name, vt_va));
+   }
+   for tbl in &tables {
+      let tbl_va = DATA_VA + data.len() as u64;
+      for (idx, name) in tbl.slots.iter().enumerate() {
+         if tbl.bad_slot == Some(idx) {
+            push_ptr(&mut data, Some(RODATA_VA));
+         } else {
+            push_ptr(&mut data, Some(fn_va(name)));
+         }
+      }
+      table_vas.push((tbl.name, tbl_va));
+   }
+   let vt_good_va = vt_vas.iter().find(|(k, _)| *k == "vt_chat_ops").unwrap().1;
+   let got_vt_va = DATA_VA + data.len() as u64;
+   push_ptr(&mut data, Some(vt_good_va));
+
+   // Make `chat_ops_set` look like a `get_fn` candidate if its GOT vtable load
+   // were missed (drop `VtableRef` from `prog` loop and emit `mov rbx,
+   // [rip+got]`).
+   prog
+      .iter_mut()
+      .find(|(n, _)| *n == "chat_ops_set")
+      .unwrap()
+      .1
+      .clear();
+   let mut text = Vec::new();
+   for (idx, (name, ops)) in prog.iter().enumerate() {
+      let mut pc = starts[idx];
+      if *name == "chat_ops_set" {
+         text.extend_from_slice(&[0x0F, 0x10, 0x05]);
+         text.extend_from_slice(&rel32(pc, 7, tid_va));
+         pc += 7;
+         text.extend_from_slice(&[0x48, 0x8B, 0x1D]);
+         text.extend_from_slice(&rel32(pc, 7, got_vt_va));
+         pc += 7;
+         text.push(0xE8);
+         text.extend_from_slice(&rel32(pc, 5, fn_va("helper_map_get")));
+         text.extend_from_slice(&[0x90; 0x30]);
+         text.push(0xC3);
+         continue;
+      }
+      for op in ops {
+         let target = match *op {
+            Op::Call(n) | Op::TailJump(n) => fn_va(n),
+            Op::TypeIdRef => tid_va,
+            Op::VtableRef(n) => vt_vas.iter().find(|(k, _)| *k == n).unwrap().1,
+            Op::TableArg1(n) => table_vas.iter().find(|(k, _)| *k == n).unwrap().1,
+            _ => pc,
+         };
+         let b = encode_op(BinaryFormat::Elf, Arch::X64, *op, pc, target, false);
+         pc += b.len() as u64;
+         text.extend_from_slice(&b);
+      }
+      text.push(0xC3);
+   }
+   relocs.sort_by_key(|r| r.va);
+   let img = BinaryImage {
+      format: BinaryFormat::Elf,
+      arch: Arch::X64,
+      base_va: 0,
+      slide: 0,
+      pointer_mode: PointerMode::Direct,
+      text: Section {
+         name:       ".text".to_owned(),
+         va:         TEXT_VA,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata: vec![Section {
+         name:       ".rodata".to_owned(),
+         va:         RODATA_VA,
+         bytes:      &rodata,
+         executable: false,
+      }],
+      data: vec![Section {
+         name:       ".data".to_owned(),
+         va:         DATA_VA,
+         bytes:      &data,
+         executable: false,
+      }],
+      function_starts: starts.clone(),
+      relocs,
+   };
+   let anchors = Wave3Anchors::collect(&img);
+   let mut target_vas = HashSet::new();
+   anchors.extend_targets(&mut target_vas);
+   let refs = find_code_refs(&img, &target_vas);
+   let sigs = locate_wave3(&img, &anchors, &refs);
+   assert_eq!(sigs.chat_pane_ops_get_rva, Some(fn_va("chat_ops_get")));
+   assert_eq!(sigs.chat_pane_reply_rva, Some(fn_va("reply_body")));
+   assert_eq!(sigs.chat_pane_edit_rva, Some(fn_va("edit_body")));
+}
+
 #[test]
 fn chat_pane_ops_defaults_and_field_count_match() {
    let d = Wave3HookSigs::default();

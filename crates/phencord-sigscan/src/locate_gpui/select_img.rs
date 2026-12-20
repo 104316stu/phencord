@@ -45,7 +45,7 @@ fn is_image_element_helper(img: &BinaryImage<'_>, csteps: &[func_decode::Step]) 
       return false;
    };
    let fsteps = func_decode::decode_func_at(img, first_callee);
-   let copies_img_size = fsteps.iter().any(|fs| {
+   let copies_img_size = fsteps.iter().chain(csteps.iter()).any(|fs| {
       matches!(fs.op, StepOp::MovImm {
          value: IMAGE_ELEMENT_SIZE,
          ..

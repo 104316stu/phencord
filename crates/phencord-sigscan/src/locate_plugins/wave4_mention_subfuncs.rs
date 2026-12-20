@@ -24,7 +24,6 @@ use std::collections::{
 use super::{
    composer_decode::{
       Func,
-      read_u64,
       size,
    },
    wave3::{
@@ -44,6 +43,7 @@ use crate::{
       through_outlined,
    },
    image::{
+      BinaryFormat,
       BinaryImage,
       CodeRef,
    },
@@ -210,25 +210,53 @@ fn is_bounds_overlay_fn(img: &BinaryImage<'_>, fn_va: u64) -> bool {
    }
    let mut style_helpers = BTreeSet::new();
    for step in func_decode::decode_func(img, fr.start, fr.end) {
-      let StepOp::Call { target } = step.op else {
-         continue;
+      let target = match step.op {
+         StepOp::Call { target } => target,
+         StepOp::Jump { target } if target < fr.start || target >= fr.end => target,
+         _ => continue,
       };
       // Inspect the direct callee first: `through_outlined` would unwrap tiny
       // style helpers (`<= 0x20` B) that tail-call `memcpy(sret, x1, 0x2a0)`.
       for cand in [target, through_outlined(img, target)] {
-         let Some(sfr) = img.find_function(cand) else {
-            continue;
-         };
-         if cand == sfr.start
-            && size((sfr.start, sfr.end)) <= STYLE_HELPER_MAX_SIZE
-            && func_has_mov_imm(img, (sfr.start, sfr.end), STYLE_COPY_BYTES)
-         {
+         if is_style_copy_helper(img, cand) {
             style_helpers.insert(cand);
             break;
          }
       }
    }
    style_helpers.len() >= MIN_STYLE_COPY_HELPERS
+}
+
+fn is_style_copy_helper(img: &BinaryImage<'_>, cand: u64) -> bool {
+   if let Some(sfr) = img.find_function(cand) {
+      if cand == sfr.start && size((sfr.start, sfr.end)) <= STYLE_HELPER_MAX_SIZE {
+         return func_has_mov_imm(img, (sfr.start, sfr.end), STYLE_COPY_BYTES);
+      }
+      if img.format != BinaryFormat::Pe {
+         return false;
+      }
+   }
+   if img.format != BinaryFormat::Pe || !img.text.contains_va(cand) {
+      return false;
+   }
+   let avail = img.text.end_va().saturating_sub(cand);
+   let limit = avail.min(STYLE_HELPER_MAX_SIZE);
+   if limit == 0 || img.read_va(cand, limit as usize).is_none() {
+      return false;
+   }
+   let end = cand.saturating_add(limit);
+   let mut found_copy = false;
+   for step in func_decode::decode_func(img, cand, end) {
+      match step.op {
+         StepOp::MovImm { value, .. } if value == STYLE_COPY_BYTES => {
+            found_copy = true;
+         },
+         StepOp::Ret => return found_copy,
+         StepOp::Jump { target } if target < cand || target >= end => return found_copy,
+         _ => {},
+      }
+   }
+   false
 }
 
 fn func_has_mov_imm(img: &BinaryImage<'_>, f: Func, value: u64) -> bool {
@@ -281,14 +309,16 @@ fn locate_mention_binder_and_vtable(
    if candidates.is_empty() {
       return (None, None);
    }
-   let binder_va = if candidates.len() == 1 {
-      candidates.keys().next().copied()
-   } else {
-      let Some(root_va) = root else {
-         return (None, None);
-      };
-      let cand_keys: BTreeSet<u64> = candidates.keys().copied().collect();
-      find_nearest_callee(img, root_va, &cand_keys)
+   let binder_va = match root {
+      Some(root_va) => {
+         let cand_keys: BTreeSet<u64> = candidates.keys().copied().collect();
+         find_nearest_callee(img, root_va, &cand_keys)
+      },
+      None => {
+         (candidates.len() == 1)
+            .then(|| candidates.keys().next().copied())
+            .flatten()
+      },
    };
    let Some(binder_va) = binder_va else {
       return (None, None);
@@ -298,15 +328,6 @@ fn locate_mention_binder_and_vtable(
       .then(|| vtbls.iter().next().copied())
       .flatten();
    (Some(binder_va), vtbl_va)
-}
-
-fn read_ptr_fast(img: &BinaryImage<'_>, va: u64) -> Option<u64> {
-   if !img.relocs.is_empty() {
-      if let Ok(idx) = img.relocs.binary_search_by_key(&va, |r| r.va) {
-         return Some(img.relocs[idx].target_va);
-      }
-   }
-   img.decode_pointer(read_u64(img, va)?)
 }
 
 fn find_closure_vtables(img: &BinaryImage<'_>, owner_starts: &HashSet<u64>) -> HashSet<u64> {
@@ -348,31 +369,23 @@ fn is_closure_vtable(img: &BinaryImage<'_>, base: u64, owner_starts: &HashSet<u6
    if !base.is_multiple_of(8) {
       return false;
    }
-   let (
-      Some(raw_drop),
-      Some(drop_fn),
-      Some(obj_size),
-      Some(align),
-      Some(call_once),
-      Some(call_mut),
-   ) = (
-      read_u64(img, base),
-      read_ptr_fast(img, base),
-      base.checked_add(8).and_then(|v| read_u64(img, v)),
-      base.checked_add(16).and_then(|v| read_u64(img, v)),
-      base.checked_add(24).and_then(|v| read_ptr_fast(img, v)),
-      base.checked_add(32).and_then(|v| read_ptr_fast(img, v)),
-   )
-   else {
+   let (Some(obj_size), Some(align), Some(call_once), Some(call_mut)) = (
+      base.checked_add(8).and_then(|v| img.read_u64(v)),
+      base.checked_add(16).and_then(|v| img.read_u64(v)),
+      base.checked_add(24).and_then(|v| img.read_ptr(v)),
+      base.checked_add(32).and_then(|v| img.read_ptr(v)),
+   ) else {
       return false;
    };
    let text_lo = img.text.va;
    let text_hi = text_lo.saturating_add(img.text.bytes.len() as u64);
    let in_text = |va: u64| va >= text_lo && va < text_hi;
-   let call_fn = base.checked_add(40).and_then(|v| read_ptr_fast(img, v));
-   // On Mach-O `DYLD_CHAINED_PTR_64_OFFSET`, a raw 0 slot decodes to
-   // `text_base`, so test the raw word for a null `drop_in_place` entry.
-   (raw_drop == 0 || drop_fn == 0 || in_text(drop_fn))
+   let drop_ok = match img.read_ptr(base) {
+      Some(va) => in_text(va),
+      None => img.read_u64(base) == Some(0),
+   };
+   let call_fn = base.checked_add(40).and_then(|v| img.read_ptr(v));
+   drop_ok
       && obj_size == CLOSURE_CAPTURE_SIZE
       && align == 8
       && in_text(call_once)
@@ -407,11 +420,12 @@ fn find_nearest_callee(
          let Some(fr) = img.find_function(fn_va) else {
             continue;
          };
-         for (_, dst) in func_calls(img, fr.start, fr.end) {
-            if visited.len() >= MAX_BFS_VISITED {
-               break;
-            }
-            if img.find_function(dst).is_some() && visited.insert(dst) {
+         for dst in super::wave4_muted_badge::outgoing_calls_and_tails(img, (fr.start, fr.end)) {
+            if img.find_function(dst).is_some() && !visited.contains(&dst) {
+               if visited.len() >= MAX_BFS_VISITED {
+                  return None;
+               }
+               visited.insert(dst);
                next_frontier.push(dst);
             }
          }
