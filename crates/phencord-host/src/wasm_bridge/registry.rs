@@ -42,6 +42,8 @@ static ACTIVE_IDS: LazyLock<RwLock<HashSet<String>>> =
    LazyLock::new(|| RwLock::new(HashSet::new()));
 static UI_MOUSE_GRANT_IDS: LazyLock<RwLock<HashSet<String>>> =
    LazyLock::new(|| RwLock::new(HashSet::new()));
+static DISCORD_REST_WRITE_IDS: LazyLock<RwLock<HashSet<String>>> =
+   LazyLock::new(|| RwLock::new(HashSet::new()));
 
 pub(super) fn set_shadowed_snapshot(next: HashSet<String>) -> bool {
    let mut guard = SHADOWED_IDS.write().unwrap_or_else(PoisonError::into_inner);
@@ -55,6 +57,7 @@ pub(super) fn set_shadowed_snapshot(next: HashSet<String>) -> bool {
 pub(super) fn publish_active_snapshot(
    active_set: HashSet<String>,
    ui_mouse_ids: HashSet<String>,
+   rest_write_ids: HashSet<String>,
    grants: GrantSet,
 ) {
    #[cfg(test)]
@@ -66,6 +69,9 @@ pub(super) fn publish_active_snapshot(
    *UI_MOUSE_GRANT_IDS
       .write()
       .unwrap_or_else(PoisonError::into_inner) = ui_mouse_ids;
+   *DISCORD_REST_WRITE_IDS
+      .write()
+      .unwrap_or_else(PoisonError::into_inner) = rest_write_ids;
    WASM_ACTIVE_COUNT.store(active_len, Ordering::Release);
    WASM_ACTIVE_GRANTS.store(grants.bits(), Ordering::Release);
    WASM_ACTIVE_GRANTS_U64.store(grants.bits_u64(), Ordering::Release);
@@ -234,6 +240,38 @@ pub(super) fn plugin_has_ui_mouse_grant(id: &str) -> bool {
       .unwrap_or(false)
 }
 
+/// Lock-free-when-empty check whether `id` is an active (or restarting) WASM
+/// plugin holding `GrantV2::DiscordRestWrite`.
+#[inline]
+pub(super) fn plugin_has_discord_rest_write_grant(id: &str) -> bool {
+   if !has_active_grant_v2(GrantV2::DiscordRestWrite) {
+      return false;
+   }
+   DISCORD_REST_WRITE_IDS
+      .read()
+      .map(|s| s.contains(id))
+      .unwrap_or(false)
+}
+
+#[cfg(test)]
+pub(super) fn set_discord_rest_write_for_tests(id: &str, granted: bool) {
+   let bit = GrantSet::bit_v2(GrantV2::DiscordRestWrite);
+   let mut ids = DISCORD_REST_WRITE_IDS
+      .write()
+      .unwrap_or_else(PoisonError::into_inner);
+   if granted {
+      ids.insert(id.to_owned());
+      TEST_EXTRA_GRANTS_U64.fetch_or(bit, Ordering::Release);
+      WASM_ACTIVE_GRANTS_U64.fetch_or(bit, Ordering::Release);
+   } else {
+      ids.remove(id);
+      if ids.is_empty() {
+         TEST_EXTRA_GRANTS_U64.fetch_and(!bit, Ordering::Release);
+         WASM_ACTIVE_GRANTS_U64.fetch_and(!bit, Ordering::Release);
+      }
+   }
+}
+
 #[cfg(test)]
 pub(crate) fn set_active_grants_for_tests(grants: GrantSet) {
    TEST_EXTRA_GRANTS_U64.store(grants.bits_u64(), Ordering::Release);
@@ -255,6 +293,10 @@ pub(super) fn reset_snapshots_for_tests() {
       .unwrap_or_else(PoisonError::into_inner)
       .clear();
    UI_MOUSE_GRANT_IDS
+      .write()
+      .unwrap_or_else(PoisonError::into_inner)
+      .clear();
+   DISCORD_REST_WRITE_IDS
       .write()
       .unwrap_or_else(PoisonError::into_inner)
       .clear();
