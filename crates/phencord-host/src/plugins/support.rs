@@ -162,7 +162,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
    "betterUploadButton",
    "dontRoundMyTimestamps",
    "expressionManager",
-   "favEmojiFirst",
    "gifProviderSwitcher",
    "imageZoom",
    "mentionAvatars",
