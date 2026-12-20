@@ -314,7 +314,10 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
    }
 
    let already = HookCaps(ATTACHED_CAPS.load(Ordering::Acquire));
-   let missing = HookCaps(hooks_for(effective_needed, incoming_plugins).0 & !already.0);
+   let want_spoiler_gw =
+      super::wave3_policy::is_policy_enabled(super::wave3_policy::POLICY_REVEAL_ALL_SPOILERS);
+   let missing =
+      HookCaps(hooks_for(effective_needed, incoming_plugins || want_spoiler_gw).0 & !already.0);
    let want_jump_gate = effective_needed.contains(HookCaps::CLIENT_GATES)
       && (crate::wasm_bridge::is_no_unblock_to_jump_active()
          || crate::plugins::message_pipeline::is_no_unblock_to_jump_active());
