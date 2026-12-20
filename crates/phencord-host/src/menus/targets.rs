@@ -5,8 +5,6 @@ use std::{
    collections::HashSet,
    sync::{
       LazyLock,
-      Mutex,
-      PoisonError,
       atomic::{
          AtomicU64,
          Ordering,
@@ -31,13 +29,11 @@ pub(super) const TARGET_FRESHNESS_MS: u64 = 2_000;
 
 static MONO_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 static CAPTURE_SEQ: AtomicU64 = AtomicU64::new(0);
-static ACTIVE_GUILD_ID: AtomicU64 = AtomicU64::new(0);
 
 static LAST_MSG_SEQ: AtomicU64 = AtomicU64::new(0);
 static LAST_MSG_TS_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_MSG_ID: AtomicU64 = AtomicU64::new(0);
 static LAST_MSG_CHANNEL: AtomicU64 = AtomicU64::new(0);
-static LAST_MSG_GUILD: AtomicU64 = AtomicU64::new(0);
 static LAST_MSG_AUTHOR: AtomicU64 = AtomicU64::new(0);
 
 static LAST_GUILD_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -47,12 +43,10 @@ static LAST_GUILD_ID: AtomicU64 = AtomicU64::new(0);
 static LAST_CHANNEL_SEQ: AtomicU64 = AtomicU64::new(0);
 static LAST_CHANNEL_TS_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_CHANNEL_ID: AtomicU64 = AtomicU64::new(0);
-static LAST_CHANNEL_GUILD: AtomicU64 = AtomicU64::new(0);
 
 static LAST_ROLE_SEQ: AtomicU64 = AtomicU64::new(0);
 static LAST_ROLE_TS_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_ROLE_ID: AtomicU64 = AtomicU64::new(0);
-static LAST_ROLE_GUILD: AtomicU64 = AtomicU64::new(0);
 
 static LAST_SEARCH_SEQ: AtomicU64 = AtomicU64::new(0);
 static LAST_SEARCH_TS_MS: AtomicU64 = AtomicU64::new(0);
@@ -60,25 +54,6 @@ static LAST_SEARCH_MSG: AtomicU64 = AtomicU64::new(0);
 static LAST_SEARCH_CHANNEL: AtomicU64 = AtomicU64::new(0);
 static LAST_SEARCH_GUILD: AtomicU64 = AtomicU64::new(0);
 static LAST_SEARCH_AUTHOR: AtomicU64 = AtomicU64::new(0);
-
-static LAST_MEDIA_URL: LazyLock<Mutex<Option<(String, u64)>>> = LazyLock::new(|| Mutex::new(None));
-
-fn resolve_target_guild(captured_gid: u64) -> Option<u64> {
-   if captured_gid != 0 {
-      return Some(captured_gid);
-   }
-   let active = ACTIVE_GUILD_ID.load(Ordering::Acquire);
-   (active != 0).then_some(active)
-}
-
-pub(super) fn fresh_media_url() -> Option<String> {
-   let now = now_ms();
-   let guard = LAST_MEDIA_URL
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner);
-   let (url, ts_ms) = guard.as_ref()?;
-   (ts_ms != &0 && now.saturating_sub(*ts_ms) <= TARGET_FRESHNESS_MS).then(|| url.clone())
-}
 
 fn now_ms() -> u64 {
    // Bias past `TARGET_FRESHNESS_MS` so valid timestamps are always non-zero
@@ -117,34 +92,24 @@ pub(super) fn classify_app_menu(summary: &AppMenuSummary, item_count: usize) -> 
          LAST_MSG_TS_MS.load(Ordering::Acquire),
          now,
       );
-      let (mid, ch, gid, author) = if fresh {
+      let (mid, ch, author) = if fresh {
          (
             LAST_MSG_ID.load(Ordering::Acquire),
             LAST_MSG_CHANNEL.load(Ordering::Acquire),
-            resolve_target_guild(LAST_MSG_GUILD.load(Ordering::Acquire)),
             LAST_MSG_AUTHOR.load(Ordering::Acquire),
          )
       } else {
-         (0, 0, None, 0)
-      };
-      let media_url = if summary.has_chat_image_action {
-         fresh_media_url()
-      } else {
-         None
+         (0, 0, 0)
       };
       let make = |kind: MenuKind| {
          MenuTarget {
             kind,
             message_id: (mid != 0).then_some(mid),
             channel_id: (ch != 0).then_some(ch),
-            guild_id: gid,
+            guild_id: None,
             user_id: (author != 0).then_some(author),
             role_id: None,
-            url: if kind == MenuKind::ChatImage {
-               media_url.clone()
-            } else {
-               None
-            },
+            url: None,
             menu_id: None,
          }
       };
@@ -187,7 +152,6 @@ pub(super) fn classify_app_menu(summary: &AppMenuSummary, item_count: usize) -> 
          if rid != 0 {
             let mut t = MenuTarget::new(MenuKind::Role);
             t.role_id = Some(rid);
-            t.guild_id = resolve_target_guild(LAST_ROLE_GUILD.load(Ordering::Acquire));
             return vec![t];
          }
       }
@@ -224,7 +188,6 @@ pub(super) fn classify_app_menu(summary: &AppMenuSummary, item_count: usize) -> 
          if ch != 0 {
             let mut t = MenuTarget::new(MenuKind::Channel);
             t.channel_id = Some(ch);
-            t.guild_id = resolve_target_guild(LAST_CHANNEL_GUILD.load(Ordering::Acquire));
             return vec![t];
          }
       }
@@ -293,33 +256,15 @@ pub(super) unsafe fn inspect_app_items(items_ptr: *const u8, items_len: usize) -
    sum
 }
 
-pub(super) fn record_active_guild(guild_id: u64) {
-   ACTIVE_GUILD_ID.store(guild_id, Ordering::Release);
-}
-
-pub(super) fn record_media_url(url: &str) {
-   if !crate::actions::validate_open_url(url) {
-      return;
-   }
-   *LAST_MEDIA_URL
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner) = Some((url.to_owned(), now_ms()));
-}
-
-pub(super) fn record_msg_target_in_guild(mid: u64, ch: u64, gid: u64, author: u64) {
+pub(super) fn record_msg_target(mid: u64, ch: u64, author: u64) {
    LAST_MSG_ID.store(mid, Ordering::Release);
    LAST_MSG_CHANNEL.store(ch, Ordering::Release);
-   LAST_MSG_GUILD.store(gid, Ordering::Release);
    LAST_MSG_AUTHOR.store(author, Ordering::Release);
    LAST_MSG_TS_MS.store(now_ms(), Ordering::Release);
    LAST_MSG_SEQ.store(
       CAPTURE_SEQ.fetch_add(1, Ordering::Relaxed) + 1,
       Ordering::Release,
    );
-}
-
-pub(super) fn record_msg_target(mid: u64, ch: u64, author: u64) {
-   record_msg_target_in_guild(mid, ch, 0, author);
 }
 
 pub(super) fn record_guild_target(guild_id: u64) {
@@ -331,9 +276,8 @@ pub(super) fn record_guild_target(guild_id: u64) {
    );
 }
 
-pub(super) fn record_channel_target_in_guild(channel_id: u64, guild_id: u64) {
+pub(super) fn record_channel_target(channel_id: u64) {
    LAST_CHANNEL_ID.store(channel_id, Ordering::Release);
-   LAST_CHANNEL_GUILD.store(guild_id, Ordering::Release);
    LAST_CHANNEL_TS_MS.store(now_ms(), Ordering::Release);
    LAST_CHANNEL_SEQ.store(
       CAPTURE_SEQ.fetch_add(1, Ordering::Relaxed) + 1,
@@ -341,22 +285,13 @@ pub(super) fn record_channel_target_in_guild(channel_id: u64, guild_id: u64) {
    );
 }
 
-pub(super) fn record_channel_target(channel_id: u64) {
-   record_channel_target_in_guild(channel_id, 0);
-}
-
-pub(super) fn record_role_target_in_guild(role_id: u64, guild_id: u64) {
+pub(super) fn record_role_target(role_id: u64) {
    LAST_ROLE_ID.store(role_id, Ordering::Release);
-   LAST_ROLE_GUILD.store(guild_id, Ordering::Release);
    LAST_ROLE_TS_MS.store(now_ms(), Ordering::Release);
    LAST_ROLE_SEQ.store(
       CAPTURE_SEQ.fetch_add(1, Ordering::Relaxed) + 1,
       Ordering::Release,
    );
-}
-
-pub(super) fn record_role_target(role_id: u64) {
-   record_role_target_in_guild(role_id, 0);
 }
 
 pub(super) fn record_search_target(mid: u64, ch: u64, gid: u64, author: u64) {
@@ -377,24 +312,12 @@ pub(super) fn expire_guild_target_for_tests() {
 }
 
 #[cfg(test)]
-pub(super) fn expire_media_url_for_tests() {
-   let mut guard = LAST_MEDIA_URL
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner);
-   if let Some((_, ts)) = guard.as_mut() {
-      *ts = 1;
-   }
-}
-
-#[cfg(test)]
 pub(super) fn reset_targets_for_tests() {
    CAPTURE_SEQ.store(0, Ordering::Release);
-   ACTIVE_GUILD_ID.store(0, Ordering::Release);
    LAST_MSG_SEQ.store(0, Ordering::Release);
    LAST_MSG_TS_MS.store(0, Ordering::Release);
    LAST_MSG_ID.store(0, Ordering::Release);
    LAST_MSG_CHANNEL.store(0, Ordering::Release);
-   LAST_MSG_GUILD.store(0, Ordering::Release);
    LAST_MSG_AUTHOR.store(0, Ordering::Release);
    LAST_GUILD_SEQ.store(0, Ordering::Release);
    LAST_GUILD_TS_MS.store(0, Ordering::Release);
@@ -402,18 +325,13 @@ pub(super) fn reset_targets_for_tests() {
    LAST_CHANNEL_SEQ.store(0, Ordering::Release);
    LAST_CHANNEL_TS_MS.store(0, Ordering::Release);
    LAST_CHANNEL_ID.store(0, Ordering::Release);
-   LAST_CHANNEL_GUILD.store(0, Ordering::Release);
    LAST_ROLE_SEQ.store(0, Ordering::Release);
    LAST_ROLE_TS_MS.store(0, Ordering::Release);
    LAST_ROLE_ID.store(0, Ordering::Release);
-   LAST_ROLE_GUILD.store(0, Ordering::Release);
    LAST_SEARCH_SEQ.store(0, Ordering::Release);
    LAST_SEARCH_TS_MS.store(0, Ordering::Release);
    LAST_SEARCH_MSG.store(0, Ordering::Release);
    LAST_SEARCH_CHANNEL.store(0, Ordering::Release);
    LAST_SEARCH_GUILD.store(0, Ordering::Release);
    LAST_SEARCH_AUTHOR.store(0, Ordering::Release);
-   *LAST_MEDIA_URL
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner) = None;
 }

@@ -41,17 +41,11 @@ use super::{
       AppMenuSummary,
       classify_app_menu,
       expire_guild_target_for_tests,
-      expire_media_url_for_tests,
       inspect_app_items,
-      record_active_guild,
       record_channel_target,
-      record_channel_target_in_guild,
       record_guild_target,
-      record_media_url,
       record_msg_target,
-      record_msg_target_in_guild,
       record_role_target,
-      record_role_target_in_guild,
       record_search_target,
    },
    tests::{
@@ -324,47 +318,35 @@ fn targets_enforce_freshness_superseded_sequence_and_locale_independence() {
 }
 
 #[test]
-fn targets_populate_guild_id_on_role_channel_and_media_url_with_freshness_guards() {
+fn targets_leave_unverified_guild_and_media_url_none() {
    let _g = MenuTestGuard::new();
 
-   // Active guild fallback fills Role, Channel, and Message when no explicit
-   // per-target guild was captured.
-   record_active_guild(500);
+   // A guild menu capture must NOT leak into subsequent Role, Channel, or
+   // Message targets because right-clicking a guild icon does not change the
+   // active guild.
+   record_guild_target(500);
+   let guild = classify_app_menu(
+      &AppMenuSummary {
+         has_guild_action: true,
+         has_named_item_ids: true,
+         ..AppMenuSummary::default()
+      },
+      4,
+   );
+   assert_eq!(guild[0].kind, MenuKind::Guild);
+   assert_eq!(guild[0].guild_id, Some(500));
+
    record_role_target(8888);
    let role = classify_app_menu(&AppMenuSummary::default(), 1);
    assert_eq!(role[0].kind, MenuKind::Role);
-   assert_eq!(role[0].guild_id, Some(500));
-
-   record_role_target_in_guild(8888, 600);
-   let role_explicit = classify_app_menu(&AppMenuSummary::default(), 1);
-   assert_eq!(role_explicit[0].guild_id, Some(600));
-
-   // 1-arg capture clears previous explicit guild and falls back to active.
-   record_role_target(8888);
-   let role_reset = classify_app_menu(&AppMenuSummary::default(), 1);
-   assert_eq!(role_reset[0].guild_id, Some(500));
+   assert_eq!(role[0].guild_id, None);
 
    record_channel_target(7070);
    let chan = classify_app_menu(&AppMenuSummary::default(), 6);
    assert_eq!(chan[0].kind, MenuKind::Channel);
-   assert_eq!(chan[0].guild_id, Some(500));
+   assert_eq!(chan[0].guild_id, None);
 
-   record_channel_target_in_guild(7070, 700);
-   let chan_explicit = classify_app_menu(&AppMenuSummary::default(), 6);
-   assert_eq!(chan_explicit[0].guild_id, Some(700));
-
-   // Non-https URLs are rejected; valid https URL populates ChatImage and
-   // MediaViewer menus until expired.
-   record_media_url("javascript:alert(1)");
-   let mv_none = classify_hosted_menu("media-viewer-more", &HashSet::new()).unwrap();
-   assert_eq!(mv_none.url, None);
-
-   let url = "https://cdn.discordapp.com/attachments/1/2/pic.png";
-   record_media_url(url);
-   let mv = classify_hosted_menu("media-viewer-more", &HashSet::new()).unwrap();
-   assert_eq!(mv.url.as_deref(), Some(url));
-
-   record_msg_target_in_guild(11, 22, 800, 33);
+   record_msg_target(11, 22, 33);
    let img_sum = AppMenuSummary {
       has_msg_action: true,
       has_chat_image_action: true,
@@ -373,15 +355,23 @@ fn targets_populate_guild_id_on_role_channel_and_media_url_with_freshness_guards
    };
    let targets = classify_app_menu(&img_sum, 2);
    assert_eq!(targets[0].kind, MenuKind::Message);
-   assert_eq!(targets[0].guild_id, Some(800));
+   assert_eq!(targets[0].guild_id, None);
    assert_eq!(targets[0].url, None);
    assert_eq!(targets[1].kind, MenuKind::ChatImage);
-   assert_eq!(targets[1].guild_id, Some(800));
-   assert_eq!(targets[1].url.as_deref(), Some(url));
+   assert_eq!(targets[1].guild_id, None);
+   assert_eq!(targets[1].url, None);
 
-   expire_media_url_for_tests();
-   let mv_expired = classify_hosted_menu("image-context", &HashSet::new()).unwrap();
-   assert_eq!(mv_expired.url, None);
+   let mv = classify_hosted_menu("media-viewer-more", &HashSet::new()).unwrap();
+   assert_eq!(mv.kind, MenuKind::MediaViewer);
+   assert_eq!(mv.url, None);
+   let mv_img = classify_hosted_menu("image-context", &HashSet::new()).unwrap();
+   assert_eq!(mv_img.kind, MenuKind::MediaViewer);
+   assert_eq!(mv_img.url, None);
+
+   record_search_target(101, 202, 303, 404);
+   let search = classify_app_menu(&AppMenuSummary::default(), 3);
+   assert_eq!(search[0].kind, MenuKind::SearchResult);
+   assert_eq!(search[0].guild_id, Some(303));
 }
 
 #[test]
