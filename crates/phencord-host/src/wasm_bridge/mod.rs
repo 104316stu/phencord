@@ -18,6 +18,7 @@ mod toolbox;
 mod v2_backend_policy;
 mod v2_backend_wave3;
 mod v2_dispatch;
+mod v2_open_profile;
 mod v2_overlay;
 mod v2_policy_state;
 mod v2_policy_wave3;

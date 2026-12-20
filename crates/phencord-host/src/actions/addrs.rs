@@ -46,6 +46,11 @@ pub(super) const WARN_MARK_GUILDS_READ: u64 = 1 << 19;
 pub(super) const WARN_SET_STATUS: u64 = 1 << 20;
 pub(super) const WARN_FETCH_ATTACHMENT: u64 = 1 << 21;
 pub(super) const WARN_SAVE_TO_DOWNLOADS: u64 = 1 << 22;
+#[cfg_attr(
+   not(all(target_os = "macos", target_arch = "aarch64")),
+   allow(dead_code)
+)]
+pub(super) const WARN_OPEN_PROFILE: u64 = 1 << 23;
 
 /// Validated `ChatPane` and `Workspace` vtable slots derived from the running
 /// Discord binary.

@@ -181,6 +181,7 @@ pub(crate) fn flush_deferred_policy_side_effects() {
       }
    }
    crate::wasm_v2_io::flush_deferred_io_side_effects();
+   super::v2_open_profile::flush_pending();
    super::v2_policy_wave3::flush_deferred_oneko_side_effects();
    super::expressions_bridge::flush_deferred_ops();
 }
@@ -210,6 +211,11 @@ pub(super) fn publish_panel_snapshot(
 ) -> Result<(), HostError> {
    if panel_id == super::expressions_bridge::EXPRESSION_CMD_PANEL_ID {
       return super::expressions_bridge::enqueue_command(plugin_id, snapshot_json);
+   }
+   if let Some(res) =
+      super::v2_open_profile::maybe_handle_publish(plugin_id, panel_id, snapshot_json)
+   {
+      return res;
    }
    v2_policy_state::publish_panel_snapshot(plugin_id, panel_id, snapshot_json)
 }

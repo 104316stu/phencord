@@ -24,12 +24,12 @@ use super::{
 };
 
 #[derive(Clone, Copy)]
-struct LiveEntry {
-   entry_addr:     usize,
-   win_handle_ptr: *const u8,
-   window_ptr:     usize,
-   win_ver:        u32,
-   win_idx:        u32,
+pub(super) struct LiveEntry {
+   pub entry_addr:     usize,
+   pub win_handle_ptr: *const u8,
+   pub window_ptr:     usize,
+   pub win_ver:        u32,
+   pub win_idx:        u32,
 }
 
 #[derive(Clone, Copy)]
@@ -172,7 +172,10 @@ pub(crate) fn refresh_all_live_windows() -> bool {
 /// Must be called on Discord's UI thread inside an `App` update wrapper with
 /// scanner-verified `platform_state`, `platform_state_layout`, and
 /// `windows_slot_layout`.
-unsafe fn resolve_active_entry(app_ptr: usize, a: &ResolvedActions) -> Option<LiveEntry> {
+pub(super) unsafe fn resolve_active_entry(
+   app_ptr: usize,
+   a: &ResolvedActions,
+) -> Option<LiveEntry> {
    // SAFETY: forwarded preconditions.
    unsafe {
       let live = collect_live_entries(app_ptr, a);

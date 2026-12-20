@@ -187,6 +187,7 @@ pub(super) fn classify_hosted_menu(
    {
       let mut t = MenuTarget::new(MenuKind::User);
       t.user_id = uid_str.parse::<u64>().ok();
+      t.guild_id = crate::actions::active_guild_id();
       t.menu_id = Some(menu_id.to_owned());
       return Some(t);
    }
