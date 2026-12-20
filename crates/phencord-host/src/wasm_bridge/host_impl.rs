@@ -389,6 +389,9 @@ impl HostBackend for LoaderHostBackend {
       self.theme_owners.revoke(plugin_id);
       voice_hooks::clear_voice_policies_for(plugin_id);
       super::v2_spoiler_bridge::revoke_plugin(plugin_id);
+      if super::toolbox::is_toolbox_plugin(plugin_id) {
+         crate::settings::clear_pending_open();
+      }
 
       let used_narrator = self
          .narrator_users

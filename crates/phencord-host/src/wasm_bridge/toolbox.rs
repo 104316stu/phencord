@@ -331,9 +331,34 @@ mod tests {
       settings::set_open_for_tests(true);
       assert!(settings::request_open_settings_tab(Tab::General));
       assert_eq!(gpui::selected_tab(), Tab::General);
-      assert!(settings::take_pending_for_tests());
+      assert!(!settings::take_pending_for_tests());
 
       settings::set_open_for_tests(false);
+      gpui::select_tab(prev_tab);
+   }
+
+   #[test]
+   fn revoke_toolbox_clears_pending_settings_open_only_for_owner() {
+      use phencord_wasm_host::HostBackend;
+
+      let _guard = crate::plugins::api::THEME_TEST_LOCK
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+      let prev_tab = gpui::selected_tab();
+      settings::set_open_for_tests(false);
+      settings::clear_pending_open();
+
+      let backend = crate::wasm_bridge::LoaderHostBackend::new(Arc::new(std::sync::RwLock::new(
+         Arc::new(PhencordConfig::default()),
+      )));
+      assert!(!settings::request_open_settings_tab(Tab::Plugins));
+      backend.revoke_plugin_resources("otherPlugin");
+      assert!(settings::take_pending_for_tests());
+
+      assert!(!settings::request_open_settings_tab(Tab::Plugins));
+      backend.revoke_plugin_resources(TOOLBOX_PLUGIN_ID);
+      assert!(!settings::take_pending_for_tests());
+
       gpui::select_tab(prev_tab);
    }
 

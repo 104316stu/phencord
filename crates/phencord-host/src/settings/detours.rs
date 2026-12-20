@@ -38,7 +38,6 @@ use super::{
    OVERLAY_WITH_LAYER_PRIORITY,
    OverlayRenderFn,
    PAGE_OFFSET,
-   PENDING,
    PageChangedFn,
    PageNameFn,
    PushFn,
@@ -62,10 +61,13 @@ use super::{
    UNTITLED,
    Untranslated,
    lifecycle::{
+      arm_pending_open,
       capture_entity,
       capture_window,
+      clear_pending_open,
       notify_app,
       refresh_window,
+      take_pending_open,
    },
    splice::push_overlay_elem,
    visibility::phoenix_page,
@@ -111,8 +113,7 @@ pub(super) unsafe extern "C" fn overlay_detour(
    // `orig` above.
    let len = unsafe { (*sret).len };
    if len == 0 {
-      OPEN.store(false, Ordering::Release);
-      SETTINGS_WINDOW_PTR.store(0, Ordering::Release);
+      clear_settings_state_on_overlay_close();
       let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
          crate::native_input::blur();
          if gpui::has_active_modal() {
@@ -248,7 +249,7 @@ pub(super) unsafe extern "C" fn sidebar_detour(
    NEXT_CATEGORY_LABEL.with(|c| c.borrow_mut().clear());
    IN_SIDEBAR.set(true);
 
-   if PENDING.swap(false, Ordering::AcqRel) && !host_state.is_null() && !cx.is_null() {
+   if take_pending_open() && !host_state.is_null() && !cx.is_null() {
       if let Some(setter) = SETTER.get().copied() {
          let offset = PAGE_OFFSET.load(Ordering::Acquire);
          // SAFETY: `host_state` is non-null and `offset` is the verified
@@ -315,7 +316,7 @@ pub(super) unsafe extern "C" fn select_detour(
    cx: *mut c_void,
    spare: usize,
 ) -> usize {
-   PENDING.store(false, Ordering::Release);
+   clear_pending_open();
    if OPEN.swap(false, Ordering::AcqRel) {
       let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
          crate::native_input::blur();
@@ -473,7 +474,7 @@ pub(super) unsafe extern "C" fn page_clicked<const PAGE: usize>(
 ) {
    let _ = std::panic::catch_unwind(|| {
       gpui::select_tab(Tab::ALL[PAGE]);
-      PENDING.store(true, Ordering::Release);
+      arm_pending_open();
       OPEN.store(true, Ordering::Release);
       notify_app(app);
       refresh_window(window);
@@ -487,7 +488,7 @@ pub(super) unsafe extern "C" fn entry_clicked(
 ) {
    let _ = std::panic::catch_unwind(|| {
       crate::native_input::blur();
-      PENDING.store(true, Ordering::Release);
+      arm_pending_open();
       OPEN.store(true, Ordering::Release);
       notify_app(app);
       refresh_window(window);
@@ -553,4 +554,49 @@ pub(super) unsafe extern "C" fn page_name_detour(sret: *mut c_void, page: u8) ->
    let orig: PageNameFn = unsafe { std::mem::transmute(tramp) };
    // SAFETY: Forwarding original host arguments to the trampoline.
    unsafe { orig(sret, page) }
+}
+
+fn clear_settings_state_on_overlay_close() {
+   let was_open = OPEN.swap(false, Ordering::AcqRel);
+   let had_window = SETTINGS_WINDOW_PTR.swap(0, Ordering::AcqRel) != 0;
+   if was_open || had_window {
+      clear_pending_open();
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use std::sync::PoisonError;
+
+   use super::*;
+
+   #[test]
+   fn overlay_close_clears_pending_only_when_settings_was_active() {
+      let _guard = crate::plugins::api::THEME_TEST_LOCK
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      OPEN.store(false, Ordering::Release);
+      SETTINGS_WINDOW_PTR.store(0, Ordering::Release);
+      clear_pending_open();
+
+      // Already-closed idle overlay frames must preserve a freshly armed open.
+      arm_pending_open();
+      clear_settings_state_on_overlay_close();
+      assert!(take_pending_open());
+
+      // Closing while Phencord Settings was open clears pending.
+      OPEN.store(true, Ordering::Release);
+      arm_pending_open();
+      clear_settings_state_on_overlay_close();
+      assert!(!OPEN.load(Ordering::Acquire));
+      assert!(!take_pending_open());
+
+      // Closing from a Discord Settings tab (OPEN=false, window captured) clears
+      // pending too.
+      SETTINGS_WINDOW_PTR.store(0x1234, Ordering::Release);
+      arm_pending_open();
+      clear_settings_state_on_overlay_close();
+      assert_eq!(SETTINGS_WINDOW_PTR.load(Ordering::Acquire), 0);
+      assert!(!take_pending_open());
+   }
 }
