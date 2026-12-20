@@ -372,13 +372,9 @@ impl Drop for PanesVecGuard {
    }
 }
 
-/// Calls `f` with the visible `ChatPane` confirmed by `in_window`, releasing
-/// the panes `Vec` on exit. Fails closed (logs once, returns `None`) if no pane
-/// confirms `in_window`.
-///
-/// # Safety
 /// Iterates every visible `in_window` chat pane on Discord's UI thread until
-/// `f(pane)` returns `true`. Returns `true` iff a pane returned `true`.
+/// `f(pane)` returns `true`, releasing the panes `Vec` on exit. Returns `true`
+/// iff a pane returned `true`.
 ///
 /// # Safety
 /// Must be called on Discord's UI thread inside an `App` update wrapper with
@@ -466,6 +462,10 @@ pub(super) unsafe fn any_visible_pane(
    }
 }
 
+/// Calls `f` with the first visible `ChatPane` confirmed by `in_window`.
+/// Fails closed (logs once, returns `None`) if no pane confirms `in_window`.
+///
+/// # Safety
 /// Must be called on Discord's UI thread inside an `App` update wrapper with
 /// validated `layout`.
 pub(super) unsafe fn with_visible_pane<R>(

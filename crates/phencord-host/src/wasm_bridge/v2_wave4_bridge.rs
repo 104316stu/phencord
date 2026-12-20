@@ -107,7 +107,10 @@ pub(super) fn after_ui_mouse_action(
    {
       return None;
    }
-   Some(crate::actions::upload_file::trigger_upload_file())
+   Some(crate::actions::with_plugin_scope(
+      BETTER_UPLOAD_BUTTON_ID,
+      crate::actions::upload_file::trigger_upload_file,
+   ))
 }
 
 /// Intercepts click-scoped `ChatPaneOps` edit/reply requests sent by
@@ -199,46 +202,52 @@ pub(super) fn flush_deferred_chat_ops() {
    let Some(op) = op else {
       return;
    };
-   match op {
-      PendingChatOp::Edit {
-         channel_id,
-         message_id,
-      } => {
-         let _ = crate::actions::chat_ops::start_edit(channel_id, message_id);
-      },
-      PendingChatOp::Reply {
-         channel_id,
-         message_id,
-         author_id,
-         mention,
-      } => {
-         if !crate::actions::chat_ops::start_reply(channel_id, message_id, author_id, mention) {
-            if let Some(aid) = author_id {
-               #[cfg(test)]
-               {
-                  let mut guard = TEST_FALLBACK_MENTIONS
-                     .lock()
-                     .unwrap_or_else(PoisonError::into_inner);
-                  if let Some(log) = guard.as_mut() {
-                     log.push((channel_id, aid));
-                     return;
+   crate::actions::with_plugin_scope(MESSAGE_CLICK_ACTIONS_ID, || {
+      match op {
+         PendingChatOp::Edit {
+            channel_id,
+            message_id,
+         } => {
+            let _ = crate::actions::chat_ops::start_edit(channel_id, message_id);
+         },
+         PendingChatOp::Reply {
+            channel_id,
+            message_id,
+            author_id,
+            mention,
+         } => {
+            if !crate::actions::chat_ops::start_reply(channel_id, message_id, author_id, mention) {
+               if let Some(aid) = author_id {
+                  #[cfg(test)]
+                  {
+                     let mut guard = TEST_FALLBACK_MENTIONS
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                     if let Some(log) = guard.as_mut() {
+                        log.push((channel_id, aid));
+                        return;
+                     }
                   }
+                  let _ = crate::actions::composer_mention(channel_id, aid);
                }
-               let _ = crate::actions::composer_mention(channel_id, aid);
             }
-         }
-      },
-   }
+         },
+      }
+   });
 }
 
-/// Drops any queued `messageClickActions` chat op when that plugin is revoked
-/// (e.g. after trapping inside `on_ui_mouse_action`) so deferred side effects
-/// never execute for a revoked plugin.
+/// Drops any queued chat op and UI-thread action jobs owned by
+/// `messageClickActions` or `betterUploadButton` when revoked (e.g. after
+/// trapping inside `on_ui_mouse_action`) so deferred side effects never execute
+/// for a revoked plugin.
 pub(super) fn revoke_plugin(plugin_id: &str) {
    if plugin_id == MESSAGE_CLICK_ACTIONS_ID {
       *PENDING_CHAT_OP
          .lock()
          .unwrap_or_else(PoisonError::into_inner) = None;
+      crate::actions::drop_plugin_jobs(MESSAGE_CLICK_ACTIONS_ID);
+   } else if plugin_id == BETTER_UPLOAD_BUTTON_ID {
+      crate::actions::drop_plugin_jobs(BETTER_UPLOAD_BUTTON_ID);
    }
 }
 

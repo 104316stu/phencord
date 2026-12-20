@@ -308,27 +308,38 @@ pub(crate) mod test_hook {
    struct State {
       override_result: Option<bool>,
       calls:           usize,
+      last_owner:      Option<&'static str>,
    }
 
    static STATE: Mutex<State> = Mutex::new(State {
       override_result: None,
       calls:           0,
+      last_owner:      None,
    });
 
    pub(crate) fn set_override(result: Option<bool>) {
       let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       st.override_result = result;
       st.calls = 0;
+      st.last_owner = None;
    }
 
    pub(crate) fn calls() -> usize {
       STATE.lock().unwrap_or_else(PoisonError::into_inner).calls
    }
 
+   pub(crate) fn last_owner() -> Option<&'static str> {
+      STATE
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .last_owner
+   }
+
    pub(super) fn try_trigger() -> Option<bool> {
       let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       let res = st.override_result?;
       st.calls += 1;
+      st.last_owner = super::super::jobs::current_plugin_id();
       Some(res)
    }
 }

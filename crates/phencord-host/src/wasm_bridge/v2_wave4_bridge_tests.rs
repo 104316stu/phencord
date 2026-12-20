@@ -182,6 +182,7 @@ fn better_upload_button_bridge_enforces_owner_grant_target_and_verdict() {
       Some(true)
    );
    assert_eq!(upload_hook::calls(), 1);
+   assert_eq!(upload_hook::last_owner(), Some(BETTER_UPLOAD_BUTTON_ID));
 
    // Fail-closed host return propagates `Some(false)` so click isn't swallowed.
    upload_hook::set_override(Some(false));
@@ -190,6 +191,7 @@ fn better_upload_button_bridge_enforces_owner_grant_target_and_verdict() {
       Some(false)
    );
    assert_eq!(upload_hook::calls(), 1);
+   assert_eq!(upload_hook::last_owner(), Some(BETTER_UPLOAD_BUTTON_ID));
 
    upload_hook::set_override(None);
    registry::reset_snapshots_for_tests();
@@ -496,6 +498,83 @@ fn chat_op_bridge_gates_owner_scope_validation_and_reply_fallback() {
    flush_deferred_chat_ops();
    assert!(chat_hook::take_edits().is_empty());
    assert!(chat_hook::take_replies().is_empty());
+
+   v2_wave4_bridge::reset_for_tests();
+   chat_hook::set_overrides(None, None);
+   v2_backend_wave3::reset_for_tests();
+   registry::reset_snapshots_for_tests();
+}
+
+#[test]
+fn revoke_drops_queued_action_jobs_for_wave4_owners() {
+   let _in = crate::native_input::INPUT_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let _g = crate::plugins::api::THEME_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let _ag = crate::actions::tests::ACTIONS_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let env = crate::actions::tests::EnvGuard::full();
+   registry::reset_snapshots_for_tests();
+   v2_backend_wave3::reset_for_tests();
+   v2_wave4_bridge::reset_for_tests();
+   chat_hook::set_overrides(Some(false), Some(false));
+   v2_wave4_bridge::enable_fallback_capture_for_tests(false);
+   set_mouse_grants(
+      &[MESSAGE_CLICK_ACTIONS_ID],
+      GrantSet::from_grants_v2(&[GrantV2::UiTapMouse, GrantV2::MessageActions]),
+   );
+   registry::publish_message_actions_grant_ids([MESSAGE_CLICK_ACTIONS_ID.to_owned()].into());
+   env.set_plugin_active(MESSAGE_CLICK_ACTIONS_ID, true);
+   env.set_plugin_active(BETTER_UPLOAD_BUTTON_ID, true);
+   env.set_plugin_active("otherPlugin", true);
+
+   let reply_json = json!({
+      "op": "reply",
+      "channel_id": "130000000000000001",
+      "message_id": "200000000000000002",
+      "author_id": "110000000000000003",
+      "mention": true,
+   })
+   .to_string();
+   {
+      let _scope = v2_backend_wave3::enter_mouse_action_scope();
+      assert_eq!(
+         intercept_chat_op(MESSAGE_CLICK_ACTIONS_ID, CHAT_OP_PANEL_ID, &reply_json),
+         Some(Ok(()))
+      );
+   }
+   // Native reply fails closed with fallback capture disabled, so
+   // `flush_deferred_chat_ops` queues a real `composer_mention` job inside
+   // `with_plugin_scope(MESSAGE_CLICK_ACTIONS_ID, ...)`.
+   flush_deferred_chat_ops();
+
+   assert!(crate::actions::with_plugin_scope(
+      BETTER_UPLOAD_BUTTON_ID,
+      || crate::actions::composer_mention(130_000_000_000_000_002, 110_000_000_000_000_004),
+   ));
+   assert!(crate::actions::with_plugin_scope("otherPlugin", || {
+      crate::actions::composer_mention(130_000_000_000_000_099, 110_000_000_000_000_099)
+   }));
+   assert_eq!(crate::actions::tests::pending_jobs_for_tests(), 3);
+
+   // Unrelated plugin revocation keeps all three jobs.
+   v2_wave4_bridge::revoke_plugin("unrelatedPlugin");
+   assert_eq!(crate::actions::tests::pending_jobs_for_tests(), 3);
+
+   // Revoking each Wave 4 owner drops only its own queued jobs.
+   v2_wave4_bridge::revoke_plugin(MESSAGE_CLICK_ACTIONS_ID);
+   assert_eq!(crate::actions::tests::pending_jobs_for_tests(), 2);
+   v2_wave4_bridge::revoke_plugin(BETTER_UPLOAD_BUTTON_ID);
+   assert_eq!(crate::actions::tests::pending_jobs_for_tests(), 1);
+
+   env.drain();
+   assert_eq!(env.take_calls(), vec![(
+      "composer_mention".to_owned(),
+      "130000000000000099:<@110000000000000099>".to_owned(),
+   )]);
 
    v2_wave4_bridge::reset_for_tests();
    chat_hook::set_overrides(None, None);
