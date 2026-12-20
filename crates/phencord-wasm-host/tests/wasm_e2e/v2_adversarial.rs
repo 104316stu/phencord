@@ -416,8 +416,8 @@ fn v2_manifest_mismatch_rejected_and_v1_pilot_has_zero_v2_imports() {
             }
             let name = imp.name.full_name();
             assert!(
-               !name.contains("@0.2.0"),
-               "v0.1 pilot must not import @0.2.0 interface `{name}`"
+               !name.contains("@0.2.0") && !name.contains("@0.3.0"),
+               "v0.1 pilot must not import @0.2.0/@0.3.0 interface `{name}`"
             );
          }
       }

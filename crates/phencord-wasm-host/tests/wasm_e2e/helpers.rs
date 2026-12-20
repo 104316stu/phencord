@@ -191,6 +191,7 @@ pub struct BuiltFixtures {
    pub pilots:                   BTreeMap<String, Vec<u8>>,
    pub faulty_bytes:             Vec<u8>,
    pub faulty_v2_bytes:          Vec<u8>,
+   pub frozen_v2_bytes:          Vec<u8>,
    pub slim_v2_bytes:            Vec<u8>,
    pub wave3a_v2_bytes:          Vec<u8>,
    pub wave3a_msg_only_v2_bytes: Vec<u8>,
@@ -240,6 +241,12 @@ fn compile_all_fixtures() -> BuiltFixtures {
       .join("phencord-wasm-host")
       .join("test-fixtures")
       .join("faulty-plugin-v2")
+      .join("Cargo.toml");
+   let frozen_v2_manifest = root
+      .join("crates")
+      .join("phencord-wasm-host")
+      .join("test-fixtures")
+      .join("frozen-v2-compat")
       .join("Cargo.toml");
    let slim_v2_manifest = root
       .join("crates")
@@ -325,6 +332,19 @@ fn compile_all_fixtures() -> BuiltFixtures {
       faulty_v2_path.display()
    );
 
+   let (frozen_v2_bytes, frozen_v2_manifest_data) =
+      build_crate_to_component(&frozen_v2_manifest, "frozen-v2-compat", &faulty_target_dir)
+         .expect("build frozen-v2-compat wasm component");
+   let frozen_v2_path = faulty_out_dir.join("frozen-v2-compat.wasm");
+   write_atomic(&frozen_v2_path, &frozen_v2_bytes).expect("write frozen-v2-compat.wasm");
+   println!(
+      "  {:<24} {:>8} B ({:>6.2} KiB)  {}",
+      frozen_v2_manifest_data.id,
+      frozen_v2_bytes.len(),
+      frozen_v2_bytes.len() as f64 / 1024.0,
+      frozen_v2_path.display()
+   );
+
    let (slim_v2_bytes, slim_v2_manifest_data) =
       build_crate_to_component(&slim_v2_manifest, "slim-plugin-v2", &faulty_target_dir)
          .expect("build slim-plugin-v2 wasm component");
@@ -390,6 +410,7 @@ fn compile_all_fixtures() -> BuiltFixtures {
       pilots,
       faulty_bytes,
       faulty_v2_bytes,
+      frozen_v2_bytes,
       slim_v2_bytes,
       wave3a_v2_bytes,
       wave3a_msg_only_v2_bytes,

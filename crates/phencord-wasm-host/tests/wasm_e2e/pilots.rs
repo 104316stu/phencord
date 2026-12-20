@@ -1,5 +1,5 @@
 //! End-to-end tests running all 124 compiled `.wasm` plugins inside Wasmtime
-//! Pulley64 (27 `@0.1.0` + 97 `@0.2.0`).
+//! Pulley64 (27 `@0.1.0` + 97 `@0.3.0`).
 
 #![forbid(unsafe_code)]
 
@@ -61,10 +61,11 @@ fn component_has_v2_imports(bytes: &[u8]) -> bool {
                return true;
             };
             if imp.name.full_name().contains("@0.2.0")
+               || imp.name.full_name().contains("@0.3.0")
                || imp
                   .name
                   .full_implements()
-                  .is_some_and(|s| s.contains("@0.2.0"))
+                  .is_some_and(|s| s.contains("@0.2.0") || s.contains("@0.3.0"))
             {
                return true;
             }
@@ -108,7 +109,7 @@ fn zero_wasmtime_discovery_loads_all_124_plugins_and_schemas() {
          assert_eq!(manifest.abi_version, 1, "expected ABI v1 for {id}");
          assert!(
             !component_has_v2_imports(&bytes),
-            "v0.1 plugin `{id}` must not import any @0.2.0 interface"
+            "v0.1 plugin `{id}` must not import any @0.2.0/@0.3.0 interface"
          );
          v1_count += 1;
       } else {
