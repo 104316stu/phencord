@@ -2283,6 +2283,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-always-animate"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+]
+
+[[package]]
 name = "phencord-plugin-always-expand-roles"
 version = "0.2.0"
 dependencies = [
@@ -2845,6 +2852,13 @@ dependencies = [
 
 [[package]]
 name = "phencord-plugin-open-in-app"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+]
+
+[[package]]
+name = "phencord-plugin-override-forum-defaults"
 version = "0.2.0"
 dependencies = [
  "phencord-sdk",
