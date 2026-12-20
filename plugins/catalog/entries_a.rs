@@ -1,4 +1,4 @@
-//! Declarative catalog entries (10 specs: `addAttachments` ..
+//! Declarative catalog entries (9 specs: `addAttachments` ..
 //! `f8break`).
 
 use crate::plugins::api::{

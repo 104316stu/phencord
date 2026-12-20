@@ -37,9 +37,6 @@ struct ExpectedEntry {
 }
 
 const EXPECTED_CATALOG_24: &[ExpectedEntry] = &[
-=======
-const EXPECTED_CATALOG_27: &[ExpectedEntry] = &[
->>>>>>> b720ed5b (feat(wasm): wire accountPanelServerProfile to account panel and host profile trigger)
    ExpectedEntry {
       id:               "addAttachments",
       status:           PluginSupport::UnsupportedOnPhoenix,
