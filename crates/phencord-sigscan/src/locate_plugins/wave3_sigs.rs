@@ -151,10 +151,19 @@ pub struct Wave3HookSigs {
    pub nav_upload_file_typeid_rva:         Option<u64>,
    /// `on_action::<nav::UploadFile>` handler RVA (`betterUploadButton`).
    pub nav_upload_file_handler_rva:        Option<u64>,
+   /// `TypeId::of::<ChatPaneOps>()` rodata constant RVA
+   /// (`messageClickActions`).
+   pub chat_pane_ops_typeid_rva:           Option<u64>,
+   /// `App::try_global::<ChatPaneOps>` (`0xB0`-byte singleton getter).
+   pub chat_pane_ops_get_rva:              Option<u64>,
+   /// `ChatPaneOps` slot `+0x00` Reply handler RVA.
+   pub chat_pane_reply_rva:                Option<u64>,
+   /// `ChatPaneOps` slot `+0x10` Edit handler RVA.
+   pub chat_pane_edit_rva:                 Option<u64>,
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 50;
+   pub const TOTAL_FIELDS: usize = 54;
    pub const TOTAL_OFFSET_FIELDS: usize = 5;
 
    /// Returns every scalar Wave 3/4 RVA field paired with its optional RVA.
@@ -255,6 +264,10 @@ impl Wave3HookSigs {
             "nav_upload_file_handler_rva",
             self.nav_upload_file_handler_rva,
          ),
+         ("chat_pane_ops_typeid_rva", self.chat_pane_ops_typeid_rva),
+         ("chat_pane_ops_get_rva", self.chat_pane_ops_get_rva),
+         ("chat_pane_reply_rva", self.chat_pane_reply_rva),
+         ("chat_pane_edit_rva", self.chat_pane_edit_rva),
       ]
    }
 

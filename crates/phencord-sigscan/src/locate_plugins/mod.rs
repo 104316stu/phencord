@@ -41,6 +41,8 @@ mod wave3c;
 mod wave4;
 mod wave4_actions;
 #[cfg(test)] mod wave4_actions_tests;
+mod wave4_chat_ops;
+#[cfg(test)] mod wave4_chat_ops_tests;
 mod wave4_emoji;
 #[cfg(test)] mod wave4_emoji_tests;
 mod wave4_muted_badge;
