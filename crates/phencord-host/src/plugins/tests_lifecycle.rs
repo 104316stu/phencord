@@ -193,7 +193,8 @@ fn requires_restart_plugins_set_banner_and_defer_activation_until_relaunch() {
    init_at_boot(&cfg);
    assert!(!needs_restart(&cfg));
 
-   for restart_id in ["mentionAvatars", "accountPanelServerProfile"] {
+   {
+      let restart_id = "mentionAvatars";
       let spec = find_spec(restart_id).expect("spec must exist");
       assert!(
          spec.requires_restart,

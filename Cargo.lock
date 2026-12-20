@@ -2283,6 +2283,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-account-panel-server-profile"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "phencord-plugin-always-animate"
 version = "0.2.0"
 dependencies = [

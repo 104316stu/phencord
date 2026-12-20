@@ -1,4 +1,4 @@
-//! Declarative catalog entries (11 specs: `accountPanelServerProfile` ..
+//! Declarative catalog entries (10 specs: `addAttachments` ..
 //! `f8break`).
 
 use crate::plugins::api::{
@@ -7,23 +7,6 @@ use crate::plugins::api::{
 };
 
 pub(super) static SPECS: &[PluginSpec] = &[
-   spec!(
-      "accountPanelServerProfile",
-      "AccountPanelServerProfile",
-      "Right click your account panel in the bottom left to view your profile in the current server",
-      ["aerosstube"],
-      ["Appearance", "Servers"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
-      [s_bool!(
-         "prioritizeServerProfile",
-         "Prioritize Server Profile",
-         "Prioritize Server Profile when left clicking your account panel",
-         false,
-         false
-      ),],
-   ),
    spec!(
       "addAttachments",
       "AddAttachments",
