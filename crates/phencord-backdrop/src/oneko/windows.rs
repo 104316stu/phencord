@@ -55,8 +55,10 @@ use crate::windows::win32::{
    PostQuitMessage,
    RegisterClassExW,
    SW_HIDE,
+   SWP_NOACTIVATE,
    SelectObject,
    SetTimer,
+   SetWindowPos,
    ShowWindow,
    WM_DESTROY,
    WM_TIMER,
@@ -70,8 +72,11 @@ use crate::windows::win32::{
    visible_window_rect,
 };
 
-const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_EX_LAYERED: u32 = 0x0008_0000;
+const GW_HWNDPREV: u32 = 3;
+const HWND_TOP: *mut c_void = ptr::null_mut();
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
 const SW_SHOWNA: i32 = 8;
 const ULW_ALPHA: u32 = 0x0000_0002;
 const AC_SRC_OVER: u8 = 0;
@@ -107,6 +112,7 @@ struct BlendFunction {
 #[link(name = "user32")]
 unsafe extern "system" {
    fn GetCursorPos(point: *mut Point) -> i32;
+   fn GetWindow(hwnd: *mut c_void, cmd: u32) -> *mut c_void;
    fn DestroyWindow(hwnd: *mut c_void) -> i32;
    fn GetDC(hwnd: *mut c_void) -> *mut c_void;
    fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
@@ -187,6 +193,29 @@ unsafe fn present_sprite(hwnd: *mut c_void, x: i32, y: i32, bgra: &[u8; FRAME_BY
    }
 }
 
+unsafe fn sync_z_order_above_host(hwnd: *mut c_void, host: *mut c_void) {
+   // SAFETY: Both `hwnd` and `host` are live top-level windows verified by the
+   // caller. `GW_HWNDPREV` returns the window immediately above `host` (or null
+   // when `host` is at the top of its z-order band), keeping `hwnd` above
+   // Discord and below any window covering Discord without activating it.
+   unsafe {
+      let above = GetWindow(host, GW_HWNDPREV);
+      if above == hwnd {
+         return;
+      }
+      let insert_after = if above.is_null() { HWND_TOP } else { above };
+      let _ = SetWindowPos(
+         hwnd,
+         insert_after,
+         0,
+         0,
+         0,
+         0,
+         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+      );
+   }
+}
+
 unsafe fn step_on_worker(hwnd: *mut c_void, local_gen: u64) -> bool {
    // SAFETY: Runs strictly on the worker thread owning `hwnd`.
    unsafe {
@@ -238,9 +267,13 @@ unsafe fn step_on_worker(hwnd: *mut c_void, local_gen: u64) -> bool {
          rc.left + x.round() as i32,
          rc.top + y.round() as i32,
          &bgra,
-      ) && IsWindowVisible(hwnd) == 0
-      {
-         ShowWindow(hwnd, SW_SHOWNA);
+      ) {
+         sync_z_order_above_host(hwnd, host);
+         if IsWindowVisible(hwnd) == 0 {
+            ShowWindow(hwnd, SW_SHOWNA);
+         }
+      } else if IsWindowVisible(hwnd) != 0 {
+         sync_z_order_above_host(hwnd, host);
       }
       true
    }
@@ -309,12 +342,13 @@ fn worker_main(local_gen: u64) {
       lpsz_class_name: class_name.as_ptr(),
       h_icon_sm:       ptr::null_mut(),
    };
-   // SAFETY: Creates a click-through, non-activating, layered topmost 32x32
-   // popup window.
+   // SAFETY: Creates a click-through, non-activating, layered 32x32 popup
+   // window ordered relative to Discord's host window rather than globally
+   // topmost.
    let hwnd = unsafe {
       RegisterClassExW(&wc);
       CreateWindowExW(
-         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
          class_name.as_ptr(),
          ptr::null(),
          WS_POPUP,
