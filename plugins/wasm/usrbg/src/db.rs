@@ -5,8 +5,9 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use phencord_sdk::deserialize_opt_id;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+use crate::lenient::{ignore_non_target, LenientOptId, LenientOptStr};
 
 pub const USRBG_DB_URL: &str = "https://usrbg.is-hardly.online/users";
 pub const MAX_USRBG_ENTRIES: usize = 2_048;
@@ -120,13 +121,14 @@ fn parse_endpoint_object(json: &str) -> Option<UsrbgDatabase> {
             impl<'de> Visitor<'de> for V {
                 type Value = Vec<(String, String)>;
                 fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    f.write_str("a USRBG users object")
+                    f.write_str("a USRBG users object or any ignored value")
                 }
+                ignore_non_target!(map => Vec::new());
                 fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                     let mut out = Vec::new();
                     while let Some(uid) = map.next_key::<String>()? {
                         if is_snowflake(&uid) && out.len() < MAX_USRBG_ENTRIES {
-                            if let Ok(etag) = map.next_value::<String>() {
+                            if let Some(etag) = map.next_value::<LenientOptStr>()?.0 {
                                 if is_valid_etag(&etag) {
                                     out.push((uid, etag));
                                 }
@@ -138,7 +140,7 @@ fn parse_endpoint_object(json: &str) -> Option<UsrbgDatabase> {
                     Ok(out)
                 }
             }
-            d.deserialize_map(V).map(Self)
+            d.deserialize_any(V).map(Self)
         }
     }
     struct RootVisitor;
@@ -153,13 +155,9 @@ fn parse_endpoint_object(json: &str) -> Option<UsrbgDatabase> {
             let mut pairs: Vec<(String, String)> = Vec::new();
             while let Some(k) = map.next_key::<&str>()? {
                 match k {
-                    "endpoint" => endpoint = map.next_value::<Option<String>>().ok().flatten(),
-                    "prefix" => prefix = map.next_value::<Option<String>>().ok().flatten(),
-                    "users" => {
-                        if let Ok(UsersMap(list)) = map.next_value::<UsersMap>() {
-                            pairs = list;
-                        }
-                    }
+                    "endpoint" => endpoint = map.next_value::<LenientOptStr>()?.0,
+                    "prefix" => prefix = map.next_value::<LenientOptStr>()?.0,
+                    "users" => pairs = map.next_value::<UsersMap>()?.0,
                     _ => {
                         let _ = map.next_value::<IgnoredAny>()?;
                     }
@@ -197,15 +195,16 @@ fn parse_legacy_array(json: &str) -> Option<UsrbgDatabase> {
     impl<'de> Visitor<'de> for EntryVisitor {
         type Value = Option<(String, String)>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a legacy USRBG entry object")
+            f.write_str("a legacy USRBG entry object or any ignored value")
         }
+        ignore_non_target!(map => None);
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut uid = None;
             let mut img = None;
             while let Some(k) = map.next_key::<&str>()? {
                 match k {
-                    "uid" => uid = map.next_value::<Option<String>>().ok().flatten(),
-                    "img" => img = map.next_value::<Option<String>>().ok().flatten(),
+                    "uid" => uid = map.next_value::<LenientOptStr>()?.0,
+                    "img" => img = map.next_value::<LenientOptStr>()?.0,
                     _ => {
                         let _ = map.next_value::<IgnoredAny>()?;
                     }
@@ -223,7 +222,7 @@ fn parse_legacy_array(json: &str) -> Option<UsrbgDatabase> {
     struct EntryWrap(Option<(String, String)>);
     impl<'de> serde::Deserialize<'de> for EntryWrap {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_map(EntryVisitor).map(Self)
+            d.deserialize_any(EntryVisitor).map(Self)
         }
     }
     struct RootVisitor;
@@ -234,12 +233,12 @@ fn parse_legacy_array(json: &str) -> Option<UsrbgDatabase> {
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let mut banners = HashMap::new();
-            while let Some(EntryWrap(item)) = seq.next_element::<EntryWrap>()? {
+            while let Some(elem) = seq.next_element::<Option<EntryWrap>>()? {
                 if banners.len() >= MAX_USRBG_ENTRIES {
                     while seq.next_element::<IgnoredAny>()?.is_some() {}
                     break;
                 }
-                if let Some((uid, url)) = item {
+                if let Some(EntryWrap(Some((uid, url)))) = elem {
                     banners.insert(uid, url);
                 }
             }
@@ -250,32 +249,25 @@ fn parse_legacy_array(json: &str) -> Option<UsrbgDatabase> {
     de.deserialize_seq(RootVisitor).ok()
 }
 
-#[derive(serde::Deserialize)]
-struct IdHelper(#[serde(deserialize_with = "deserialize_opt_id")] Option<String>);
-
 /// Detects `(user_id, has_nitro_banner)` from Discord's UserProfile REST response.
 pub fn parse_profile_banner(body_json: &str) -> Option<(String, bool)> {
     struct UserVisitor;
     impl<'de> Visitor<'de> for UserVisitor {
-        type Value = (Option<String>, bool);
+        type Value = Option<(Option<String>, bool)>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a Discord user object")
+            f.write_str("a Discord user object or any ignored value")
         }
+        ignore_non_target!(map => None);
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut uid = None;
             let mut has_banner = false;
             while let Some(k) = map.next_key::<&str>()? {
                 match k {
-                    "id" => {
-                        if let Ok(IdHelper(v)) = map.next_value::<IdHelper>() {
-                            uid = v;
-                        }
-                    }
+                    "id" => uid = map.next_value::<LenientOptId>()?.0,
                     "banner" => {
                         has_banner = map
-                            .next_value::<Option<String>>()
-                            .ok()
-                            .flatten()
+                            .next_value::<LenientOptStr>()?
+                            .0
                             .is_some_and(|b| !b.trim().is_empty());
                     }
                     _ => {
@@ -283,29 +275,29 @@ pub fn parse_profile_banner(body_json: &str) -> Option<(String, bool)> {
                     }
                 }
             }
-            Ok((uid, has_banner))
+            Ok(Some((uid, has_banner)))
         }
     }
-    struct UserWrap(Option<String>, bool);
+    struct UserWrap(Option<(Option<String>, bool)>);
     impl<'de> serde::Deserialize<'de> for UserWrap {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_map(UserVisitor).map(|(a, b)| Self(a, b))
+            d.deserialize_any(UserVisitor).map(Self)
         }
     }
     struct ProfileVisitor;
     impl<'de> Visitor<'de> for ProfileVisitor {
         type Value = bool;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a Discord user_profile object")
+            f.write_str("a Discord user_profile object or any ignored value")
         }
+        ignore_non_target!(map => false);
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut has_banner = false;
             while let Some(k) = map.next_key::<&str>()? {
                 if k == "banner" {
                     has_banner = map
-                        .next_value::<Option<String>>()
-                        .ok()
-                        .flatten()
+                        .next_value::<LenientOptStr>()?
+                        .0
                         .is_some_and(|b| !b.trim().is_empty());
                 } else {
                     let _ = map.next_value::<IgnoredAny>()?;
@@ -317,7 +309,7 @@ pub fn parse_profile_banner(body_json: &str) -> Option<(String, bool)> {
     struct ProfileWrap(bool);
     impl<'de> serde::Deserialize<'de> for ProfileWrap {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_map(ProfileVisitor).map(Self)
+            d.deserialize_any(ProfileVisitor).map(Self)
         }
     }
     struct RootVisitor;
@@ -331,20 +323,15 @@ pub fn parse_profile_banner(body_json: &str) -> Option<(String, bool)> {
             let mut banner = false;
             while let Some(k) = map.next_key::<&str>()? {
                 match k {
-                    "id" => {
-                        if let Ok(IdHelper(v)) = map.next_value::<IdHelper>() {
-                            uid = v;
-                        }
-                    }
+                    "id" => uid = map.next_value::<LenientOptId>()?.0,
                     "banner" => {
                         banner |= map
-                            .next_value::<Option<String>>()
-                            .ok()
-                            .flatten()
+                            .next_value::<LenientOptStr>()?
+                            .0
                             .is_some_and(|b| !b.trim().is_empty());
                     }
                     "user" => {
-                        if let Ok(UserWrap(u, b)) = map.next_value::<UserWrap>() {
+                        if let Some((u, b)) = map.next_value::<UserWrap>()?.0 {
                             if uid.is_none() {
                                 uid = u;
                             }
@@ -352,9 +339,7 @@ pub fn parse_profile_banner(body_json: &str) -> Option<(String, bool)> {
                         }
                     }
                     "user_profile" => {
-                        if let Ok(ProfileWrap(b)) = map.next_value::<ProfileWrap>() {
-                            banner |= b;
-                        }
+                        banner |= map.next_value::<ProfileWrap>()?.0;
                     }
                     _ => {
                         let _ = map.next_value::<IgnoredAny>()?;

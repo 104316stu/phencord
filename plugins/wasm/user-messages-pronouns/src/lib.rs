@@ -3,6 +3,7 @@
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
+mod lenient;
 pub mod parse;
 
 use std::collections::{BTreeMap, VecDeque};

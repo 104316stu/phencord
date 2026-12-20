@@ -10,9 +10,10 @@ use phencord_sdk::{
 };
 use serde_json::{json, Value};
 
+use crate::json_rewrite::{rewrite_youtube_embeds, scan_youtube_embeds};
 use crate::youtube::{
-    clamp_tooltip, extract_youtube_video_id, parse_branding_response, MAX_CACHE_ENTRIES,
-    MAX_TOOLTIP_BYTES,
+    clamp_tooltip, extract_youtube_video_id, parse_branding_response, DearrowEntry,
+    MAX_CACHE_ENTRIES, MAX_TOOLTIP_BYTES,
 };
 use crate::Dearrow;
 
@@ -265,4 +266,64 @@ fn branding_parser_handles_null_fields_null_elements_and_drains() {
         parse_branding_response("dQw4w9WgXcQ", json!({"titles": titles}).to_string().as_bytes())
             .unwrap();
     assert_eq!(parsed_c.title.as_deref(), Some("T15"));
+}
+
+#[test]
+fn streaming_parsers_stay_aligned_on_wrong_types_and_cap_depth() {
+    let weird_msg = json!({
+        "embeds": [
+            null,
+            42,
+            ["bad"],
+            {"url": {"nested": [1]}, "title": ["x"]},
+            {"url": "https://youtu.be/dQw4w9WgXcQ", "title": {"bad": true}},
+            {"title": "Kept Title", "url": "https://youtu.be/abcDEF12345"}
+        ]
+    });
+    let found = scan_youtube_embeds(&weird_msg.to_string());
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].video_id, "dQw4w9WgXcQ");
+    assert_eq!(found[0].original_title, None);
+    assert_eq!(found[1].video_id, "abcDEF12345");
+    assert_eq!(found[1].original_title.as_deref(), Some("Kept Title"));
+
+    let weird_branding = json!({
+        "titles": [
+            null,
+            "nope",
+            {"original": [1, 2], "locked": {"a": 1}, "votes": "bad", "title": "Aligned Title"},
+            {"title": [], "original": false, "votes": 99}
+        ],
+        "thumbnails": [
+            "bad",
+            {"original": {}, "locked": [], "votes": [5], "timestamp": 7.5}
+        ]
+    });
+    let parsed =
+        parse_branding_response("dQw4w9WgXcQ", weird_branding.to_string().as_bytes()).unwrap();
+    assert_eq!(parsed.title.as_deref(), Some("Aligned Title"));
+    assert_eq!(
+        parsed.thumbnail_url.as_deref(),
+        Some("https://dearrow-thumb.ajay.app/api/v2/getThumbnail?videoID=dQw4w9WgXcQ&time=7.50")
+    );
+
+    let map_titles = json!({"titles": {"bad": 1}, "thumbnails": [{"timestamp": 2.0}]});
+    let parsed_map =
+        parse_branding_response("dQw4w9WgXcQ", map_titles.to_string().as_bytes()).unwrap();
+    assert_eq!(parsed_map.title, None);
+    assert!(parsed_map.thumbnail_url.is_some());
+
+    // Deeply nested JSON past MAX_JSON_DEPTH returns None without recursing or rewriting.
+    let mut entries = std::collections::HashMap::new();
+    let entry = DearrowEntry {
+        title: Some("Clean".to_owned()),
+        thumbnail_url: None,
+    };
+    entries.insert("dQw4w9WgXcQ", &entry);
+    let deep = format!(
+        r#"{{"embeds":[{{"url":"https://youtu.be/dQw4w9WgXcQ","title":"Raw"}}],"pad":{}{}}}"#,
+        "[".repeat(70),
+        "]".repeat(70)
+    );
+    assert_eq!(rewrite_youtube_embeds(&deep, &entries, true, false), None);
 }

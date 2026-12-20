@@ -37,6 +37,10 @@ pub use themes::{
    hex_rgb,
    resolve_builtin_theme,
 };
+use themes::{
+   normalize_try_discord_highlighter,
+   normalize_use_dev_icon,
+};
 
 /// Wave 3 client UI policy bit for `ShikiCodeblocks` (`1 << 13`).
 pub const POLICY_SHIKI_CODEBLOCKS: u32 = 1 << 13;
@@ -84,9 +88,9 @@ impl ShikiCodeblocks {
       custom_url: &str,
    ) {
       let opacity = clamp_bg_opacity(cx.settings().bg_opacity);
-      let try_discord = cx.settings().try_discord_highlighter.clone();
-      let use_dev_icon = cx.settings().use_dev_icon.clone();
-      let css = build_css(palette, opacity, &try_discord, &use_dev_icon);
+      let try_discord = normalize_try_discord_highlighter(&cx.settings().try_discord_highlighter);
+      let use_dev_icon = normalize_use_dev_icon(&cx.settings().use_dev_icon);
+      let css = build_css(palette, opacity, try_discord, use_dev_icon);
       let _ = cx.ui().set_css(&css);
       let snap = ShikiPanelSnapshot {
          active:                  self.enabled,
@@ -101,8 +105,8 @@ impl ShikiCodeblocks {
          bg_hex:                  hex_rgb(palette.bg),
          fg_hex:                  hex_rgb(palette.fg),
          bg_opacity:              opacity,
-         try_discord_highlighter: &try_discord,
-         use_dev_icon:            &use_dev_icon,
+         try_discord_highlighter: try_discord,
+         use_dev_icon,
       };
       if let Ok(json) = serde_json::to_string(&snap) {
          let _ = cx.ui_tap().publish_panel_snapshot(PANEL_ID, &json);

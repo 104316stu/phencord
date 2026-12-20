@@ -101,6 +101,109 @@ pub struct PresetDecoration {
     pub animated: bool,
 }
 
+macro_rules! ignore_non_target {
+    (map => $val:expr) => {
+        fn visit_none<E>(self) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> { d.deserialize_any(self) }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok($val)
+        }
+    };
+    (seq => $val:expr) => {
+        fn visit_none<E>(self) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> { d.deserialize_any(self) }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok($val)
+        }
+    };
+    (scalar => $val:expr) => {
+        ignore_non_target!(map => $val);
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok($val)
+        }
+    };
+}
+
+struct LenientOptStr(Option<String>);
+impl<'de> serde::Deserialize<'de> for LenientOptStr {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<String>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string or any ignored value")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Some(v.to_owned()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(Some(v))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> { Ok(None) }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok(None) }
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> { d.deserialize_any(self) }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> { Ok(None) }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> { Ok(None) }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> { Ok(None) }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> { Ok(None) }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+        d.deserialize_any(V).map(Self)
+    }
+}
+
+struct LenientBool(bool);
+impl<'de> serde::Deserialize<'de> for LenientBool {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = bool;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a boolean or any ignored value")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> { Ok(v) }
+            fn visit_none<E>(self) -> Result<Self::Value, E> { Ok(false) }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok(false) }
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> { d.deserialize_any(self) }
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> { Ok(false) }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> { Ok(false) }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> { Ok(false) }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> { Ok(false) }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(false)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(false)
+            }
+        }
+        d.deserialize_any(V).map(Self)
+    }
+}
+
 /// Parses Decor `/api/decorations/presets` via bounded streaming serde (zero `Value` DOM).
 pub fn parse_presets_response(body: &[u8]) -> Vec<PresetDecoration> {
     let Ok(json) = std::str::from_utf8(body) else {
@@ -110,15 +213,16 @@ pub fn parse_presets_response(body: &[u8]) -> Vec<PresetDecoration> {
     impl<'de> Visitor<'de> for DecVisitor {
         type Value = Option<(String, bool)>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a Decor decoration object")
+            f.write_str("a Decor decoration object or any ignored value")
         }
+        ignore_non_target!(map => None);
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut hash = None;
             let mut animated = false;
             while let Some(k) = map.next_key::<&str>()? {
                 match k {
-                    "hash" => hash = map.next_value::<Option<String>>().ok().flatten(),
-                    "animated" => animated = map.next_value::<bool>().unwrap_or(false),
+                    "hash" => hash = map.next_value::<LenientOptStr>()?.0,
+                    "animated" => animated = map.next_value::<LenientBool>()?.0,
                     _ => {
                         let _ = map.next_value::<IgnoredAny>()?;
                     }
@@ -132,7 +236,7 @@ pub fn parse_presets_response(body: &[u8]) -> Vec<PresetDecoration> {
     struct DecWrap(Option<(String, bool)>);
     impl<'de> serde::Deserialize<'de> for DecWrap {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_map(DecVisitor).map(Self)
+            d.deserialize_any(DecVisitor).map(Self)
         }
     }
     struct DecList(Vec<(String, bool)>);
@@ -142,8 +246,9 @@ pub fn parse_presets_response(body: &[u8]) -> Vec<PresetDecoration> {
             impl<'de> Visitor<'de> for V {
                 type Value = Vec<(String, bool)>;
                 fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    f.write_str("a Decor decorations array")
+                    f.write_str("a Decor decorations array or any ignored value")
                 }
+                ignore_non_target!(seq => Vec::new());
                 fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                     let mut out = Vec::new();
                     while let Some(elem) = seq.next_element::<Option<DecWrap>>()? {
@@ -158,41 +263,40 @@ pub fn parse_presets_response(body: &[u8]) -> Vec<PresetDecoration> {
                     Ok(out)
                 }
             }
-            d.deserialize_seq(V).map(Self)
+            d.deserialize_any(V).map(Self)
         }
     }
     struct PresetVisitor;
     impl<'de> Visitor<'de> for PresetVisitor {
-        type Value = (String, Vec<(String, bool)>);
+        type Value = Option<(String, Vec<(String, bool)>)>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a Decor preset object")
+            f.write_str("a Decor preset object or any ignored value")
         }
+        ignore_non_target!(map => None);
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut name = String::new();
             let mut items = Vec::new();
             while let Some(k) = map.next_key::<&str>()? {
                 match k {
                     "name" => {
-                        let raw = map.next_value::<String>().unwrap_or_default();
+                        let raw = map.next_value::<LenientOptStr>()?.0.unwrap_or_default();
                         name = truncate_utf8_bytes(sanitize_text(&raw).trim(), 48);
                     }
                     "decorations" => {
-                        if let Some(DecList(list)) = map.next_value::<Option<DecList>>()? {
-                            items = list;
-                        }
+                        items = map.next_value::<DecList>()?.0;
                     }
                     _ => {
                         let _ = map.next_value::<IgnoredAny>()?;
                     }
                 }
             }
-            Ok((name, items))
+            Ok(Some((name, items)))
         }
     }
-    struct PresetWrap(String, Vec<(String, bool)>);
+    struct PresetWrap(Option<(String, Vec<(String, bool)>)>);
     impl<'de> serde::Deserialize<'de> for PresetWrap {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_map(PresetVisitor).map(|(n, i)| Self(n, i))
+            d.deserialize_any(PresetVisitor).map(Self)
         }
     }
     struct RootVisitor;
@@ -205,7 +309,7 @@ pub fn parse_presets_response(body: &[u8]) -> Vec<PresetDecoration> {
             let mut out = Vec::new();
             let mut preset_count = 0usize;
             while let Some(elem) = seq.next_element::<Option<PresetWrap>>()? {
-                let Some(PresetWrap(name, items)) = elem else {
+                let Some(PresetWrap(Some((name, items)))) = elem else {
                     continue;
                 };
                 preset_count += 1;
@@ -247,9 +351,8 @@ pub fn parse_user_decorations_map(body: &[u8]) -> Vec<(String, Option<String>)> 
             while let Some(uid) = map.next_key::<String>()? {
                 if is_snowflake(&uid) && out.len() < MAX_USER_DECORS {
                     let hash = map
-                        .next_value::<Option<String>>()
-                        .ok()
-                        .flatten()
+                        .next_value::<LenientOptStr>()?
+                        .0
                         .filter(|h| is_valid_decoration_hash(h));
                     out.push((uid, hash));
                 } else {

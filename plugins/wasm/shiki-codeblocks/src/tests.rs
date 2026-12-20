@@ -178,6 +178,17 @@ fn custom_theme_parser_tolerates_nulls_and_caps_rules_and_scopes() {
    assert_eq!(parsed_nulls.keyword, [0x11, 0x22, 0x33]);
    assert_eq!(parsed_nulls.comment, [0x11, 0x22, 0x33]);
 
+   // Unexpected map scope drains cleanly without aborting the theme.
+   let with_map_scope = r##"{
+        "name": "Map Scope",
+        "tokenColors": [
+            { "scope": {"nested": [1, 2, {"k": "v"}]}, "settings": { "foreground": "#00ff00" } },
+            { "scope": "keyword", "settings": { "foreground": "#224466" } }
+        ]
+    }"##;
+   let parsed_map_scope = parse_custom_theme_json(with_map_scope).expect("map scope drained");
+   assert_eq!(parsed_map_scope.keyword, [0x22, 0x44, 0x66]);
+
    // Wrong container types still fail.
    assert!(parse_custom_theme_json(r#"{"tokenColors":"nope"}"#).is_err());
    assert!(parse_custom_theme_json(r#"{"tokenColors":[{"scope":42}]}"#).is_err());
@@ -290,7 +301,17 @@ fn lifecycle_policy_custom_fetch_and_opacity_snapshot() {
 #[test]
 fn custom_theme_parser_rejects_non_ascii_hex_without_panicking() {
    let default_palette = resolve_builtin_theme("dark-plus");
-   for bad_hex in ["#aébcd", "#aébcdef", "#aéb", "#éa"] {
+   for bad_hex in [
+      "#aébcd",
+      "#aébcdef",
+      "#aéb",
+      "#éa",
+      "#+1+2+3",
+      "#+12345",
+      "#+1234567",
+      "#12+456",
+      "#a+b",
+   ] {
       let json = format!(
          r#"{{"name":"NonAscii","colors":{{"editor.background":"{bad_hex}","editor.foreground":"{bad_hex}"}},"tokenColors":[{{"scope":"keyword","settings":{{"foreground":"{bad_hex}"}}}}]}}"#
       );
@@ -340,4 +361,9 @@ fn build_css_allowlists_css_enum_settings_against_injection() {
    assert!(live_css.contains("--shiki-dev-icon: GREYSCALE;"));
    assert!(!live_css.contains("evil.example"));
    assert!(!live_css.contains("display: none"));
+   let snap: SnapView =
+      serde_json::from_str(h.host().panel_snapshots.get(PANEL_ID).expect("snapshot"))
+         .expect("valid json");
+   assert_eq!(snap.try_discord_highlighter, "SECONDARY");
+   assert_eq!(snap.use_dev_icon, "GREYSCALE");
 }

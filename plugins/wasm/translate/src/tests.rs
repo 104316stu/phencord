@@ -342,3 +342,45 @@ fn streaming_parsers_skip_null_elements_and_drain_after_limits() {
     assert_eq!(d_res.text, "Hallo");
     assert_eq!(d_res.detected_source.as_deref(), Some("EN"));
 }
+
+#[test]
+fn streaming_parsers_stay_aligned_on_wrong_types() {
+    let g_weird = json!([[42, {"bad": 1}, [{"nested": 1}, "orig"], ["Bonjour", "Hello"]], null, {"bad": [1]}]);
+    let g_res =
+        parse_translate_response(TranslateService::Google, g_weird.to_string().as_bytes()).unwrap();
+    assert_eq!(g_res.text, "Bonjour");
+    assert_eq!(g_res.detected_source, None);
+
+    let d_weird = json!({
+        "translations": [
+            "bad",
+            {"detected_source_language": [1, 2], "text": {"bad": true}},
+            {"detected_source_language": "DE", "text": "Hallo"}
+        ]
+    });
+    assert!(parse_translate_response(TranslateService::DeepLFree, d_weird.to_string().as_bytes()).is_none());
+
+    let d_aligned = json!({
+        "translations": [
+            {"detected_source_language": [1, 2], "text": "Hallo"}
+        ]
+    });
+    let d_res =
+        parse_translate_response(TranslateService::DeepLFree, d_aligned.to_string().as_bytes())
+            .unwrap();
+    assert_eq!(d_res.text, "Hallo");
+    assert_eq!(d_res.detected_source, None);
+
+    let k_weird = json!({"detected_language": {"x": [1]}, "output": "Ciao"});
+    let k_res =
+        parse_translate_response(TranslateService::Kagi, k_weird.to_string().as_bytes()).unwrap();
+    assert_eq!(k_res.text, "Ciao");
+    assert_eq!(k_res.detected_source, None);
+
+    let msg_weird = parse_message_payload(r#"{"id":[1,2],"content":"hi"}"#).unwrap();
+    assert_eq!(msg_weird.id, None);
+    assert_eq!(msg_weird.content, "hi");
+    let msg_weird2 = parse_message_payload(r#"{"content":{"a":1},"id":"140000000000000042"}"#).unwrap();
+    assert_eq!(msg_weird2.id.as_deref(), Some("140000000000000042"));
+    assert_eq!(msg_weird2.content, "");
+}

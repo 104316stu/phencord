@@ -4,8 +4,8 @@
 
 use std::fmt;
 
-use phencord_sdk::{deserialize_opt_id, UiAncestorInfo};
-use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
+use phencord_sdk::UiAncestorInfo;
+use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 pub const MAX_MSG_CACHE: usize = 512;
 pub const MAX_TRANSLATION_CACHE: usize = 256;
@@ -115,8 +115,111 @@ pub struct ParsedMessage {
     pub content: String,
 }
 
-#[derive(serde::Deserialize)]
-struct IdHelper(#[serde(deserialize_with = "deserialize_opt_id")] Option<String>);
+pub(crate) struct LenientOptId(pub Option<String>);
+impl<'de> serde::Deserialize<'de> for LenientOptId {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<String>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a snowflake string, unsigned integer, or any ignored value")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                let t = v.trim();
+                Ok((!t.is_empty()).then(|| t.to_owned()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                let t = v.trim();
+                if t.is_empty() {
+                    Ok(None)
+                } else if t.len() == v.len() {
+                    Ok(Some(v))
+                } else {
+                    Ok(Some(t.to_owned()))
+                }
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(Some(v.to_string()))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(u64::try_from(v).ok().map(|n| n.to_string()))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+        d.deserialize_any(V).map(Self)
+    }
+}
+
+pub(crate) struct LenientOptStr(pub Option<String>);
+impl<'de> serde::Deserialize<'de> for LenientOptStr {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<String>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string or any ignored value")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Some(v.to_owned()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(Some(v))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+        d.deserialize_any(V).map(Self)
+    }
+}
 
 /// Parses `{ "id": ..., "content": ... }` strictly draining unknown fields with `IgnoredAny`.
 pub fn parse_message_payload(payload_json: &str) -> Option<ParsedMessage> {
@@ -136,14 +239,9 @@ pub fn parse_message_payload(payload_json: &str) -> Option<ParsedMessage> {
             let mut out = ParsedMessage::default();
             while let Some(key) = map.next_key::<&str>()? {
                 match key {
-                    "id" => {
-                        if let Ok(IdHelper(opt)) = map.next_value::<IdHelper>() {
-                            out.id = opt;
-                        }
-                    }
+                    "id" => out.id = map.next_value::<LenientOptId>()?.0,
                     "content" => {
-                        let raw: Option<String> = map.next_value().ok().flatten();
-                        if let Some(text) = raw {
+                        if let Some(text) = map.next_value::<LenientOptStr>()?.0 {
                             out.content =
                                 truncate_utf8_bytes(&sanitize_text(&text, true), MAX_MSG_TEXT_BYTES);
                         }

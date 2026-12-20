@@ -6,6 +6,8 @@ use std::fmt;
 
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
+use crate::lenient::{LenientBool, LenientI64, LenientOptF64, LenientOptStr};
+
 pub const DEARROW_BRANDING_BASE: &str = "https://sponsor.ajay.app/api/branding";
 pub const DEARROW_THUMB_BASE: &str = "https://dearrow-thumb.ajay.app/api/v2/getThumbnail";
 pub const MAX_CACHE_ENTRIES: usize = 512;
@@ -158,59 +160,115 @@ pub fn parse_branding_response(video_id: &str, body: &[u8]) -> Option<DearrowEnt
 
     struct TitleVisitor;
     impl<'de> Visitor<'de> for TitleVisitor {
-        type Value = TitleCand;
+        type Value = Option<TitleCand>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a Dearrow title object")
+            f.write_str("a Dearrow title object or any ignored value")
+        }
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            d.deserialize_any(self)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(None)
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut c = TitleCand::default();
             while let Some(k) = map.next_key::<&str>()? {
                 match k {
-                    "title" => c.title = map.next_value::<String>().unwrap_or_default(),
-                    "original" => c.original = map.next_value::<bool>().unwrap_or(false),
-                    "locked" => c.locked = map.next_value::<bool>().unwrap_or(false),
-                    "votes" => c.votes = map.next_value::<i64>().unwrap_or(0),
+                    "title" => c.title = map.next_value::<LenientOptStr>()?.0.unwrap_or_default(),
+                    "original" => c.original = map.next_value::<LenientBool>()?.0,
+                    "locked" => c.locked = map.next_value::<LenientBool>()?.0,
+                    "votes" => c.votes = map.next_value::<LenientI64>()?.0,
                     _ => {
                         let _ = map.next_value::<IgnoredAny>()?;
                     }
                 }
             }
-            Ok(c)
+            Ok(Some(c))
         }
     }
-    struct TitleWrap(TitleCand);
+    struct TitleWrap(Option<TitleCand>);
     impl<'de> serde::Deserialize<'de> for TitleWrap {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_map(TitleVisitor).map(Self)
+            d.deserialize_any(TitleVisitor).map(Self)
         }
     }
 
     struct ThumbVisitor;
     impl<'de> Visitor<'de> for ThumbVisitor {
-        type Value = ThumbCand;
+        type Value = Option<ThumbCand>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a Dearrow thumbnail object")
+            f.write_str("a Dearrow thumbnail object or any ignored value")
+        }
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            d.deserialize_any(self)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(None)
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut c = ThumbCand::default();
             while let Some(k) = map.next_key::<&str>()? {
                 match k {
-                    "timestamp" => c.timestamp = map.next_value::<Option<f64>>().ok().flatten(),
-                    "original" => c.original = map.next_value::<bool>().unwrap_or(false),
-                    "locked" => c.locked = map.next_value::<bool>().unwrap_or(false),
-                    "votes" => c.votes = map.next_value::<i64>().unwrap_or(0),
+                    "timestamp" => c.timestamp = map.next_value::<LenientOptF64>()?.0,
+                    "original" => c.original = map.next_value::<LenientBool>()?.0,
+                    "locked" => c.locked = map.next_value::<LenientBool>()?.0,
+                    "votes" => c.votes = map.next_value::<LenientI64>()?.0,
                     _ => {
                         let _ = map.next_value::<IgnoredAny>()?;
                     }
                 }
             }
-            Ok(c)
+            Ok(Some(c))
         }
     }
-    struct ThumbWrap(ThumbCand);
+    struct ThumbWrap(Option<ThumbCand>);
     impl<'de> serde::Deserialize<'de> for ThumbWrap {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_map(ThumbVisitor).map(Self)
+            d.deserialize_any(ThumbVisitor).map(Self)
         }
     }
 
@@ -221,14 +279,45 @@ pub fn parse_branding_response(video_id: &str, body: &[u8]) -> Option<DearrowEnt
             impl<'de> Visitor<'de> for V {
                 type Value = Option<TitleCand>;
                 fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    f.write_str("Dearrow titles array")
+                    f.write_str("Dearrow titles array or any ignored value")
+                }
+                fn visit_none<E>(self) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+                fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+                fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                    d.deserialize_any(self)
+                }
+                fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+                fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+                fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+                fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+                fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+                fn visit_map<A: MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> Result<Self::Value, A::Error> {
+                    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                    Ok(None)
                 }
                 fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                     let mut best: Option<TitleCand> = None;
                     let mut seen = 0usize;
                     while let Some(elem) = seq.next_element::<Option<TitleWrap>>()? {
                         seen += 1;
-                        if let Some(TitleWrap(cand)) = elem {
+                        if let Some(TitleWrap(Some(cand))) = elem {
                             let better = !cand.original
                                 && !cand.title.trim().is_empty()
                                 && match &best {
@@ -250,7 +339,7 @@ pub fn parse_branding_response(video_id: &str, body: &[u8]) -> Option<DearrowEnt
                     Ok(best)
                 }
             }
-            d.deserialize_seq(V).map(Self)
+            d.deserialize_any(V).map(Self)
         }
     }
 
@@ -261,14 +350,45 @@ pub fn parse_branding_response(video_id: &str, body: &[u8]) -> Option<DearrowEnt
             impl<'de> Visitor<'de> for V {
                 type Value = Option<ThumbCand>;
                 fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    f.write_str("Dearrow thumbnails array")
+                    f.write_str("Dearrow thumbnails array or any ignored value")
+                }
+                fn visit_none<E>(self) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+                fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+                fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                    d.deserialize_any(self)
+                }
+                fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+                fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+                fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+                fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+                fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+                fn visit_map<A: MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> Result<Self::Value, A::Error> {
+                    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                    Ok(None)
                 }
                 fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                     let mut best: Option<ThumbCand> = None;
                     let mut seen = 0usize;
                     while let Some(elem) = seq.next_element::<Option<ThumbWrap>>()? {
                         seen += 1;
-                        if let Some(ThumbWrap(cand)) = elem {
+                        if let Some(ThumbWrap(Some(cand))) = elem {
                             let better = !cand.original
                                 && match &best {
                                     None => true,
@@ -289,7 +409,7 @@ pub fn parse_branding_response(video_id: &str, body: &[u8]) -> Option<DearrowEnt
                     Ok(best)
                 }
             }
-            d.deserialize_seq(V).map(Self)
+            d.deserialize_any(V).map(Self)
         }
     }
 
@@ -305,10 +425,10 @@ pub fn parse_branding_response(video_id: &str, body: &[u8]) -> Option<DearrowEnt
             while let Some(k) = map.next_key::<&str>()? {
                 match k {
                     "titles" => {
-                        title = map.next_value::<Option<TitleList>>()?.and_then(|l| l.0);
+                        title = map.next_value::<TitleList>()?.0;
                     }
                     "thumbnails" => {
-                        thumb = map.next_value::<Option<ThumbList>>()?.and_then(|l| l.0);
+                        thumb = map.next_value::<ThumbList>()?.0;
                     }
                     _ => {
                         let _ = map.next_value::<IgnoredAny>()?;

@@ -196,6 +196,8 @@ fn ready_handles_null_field_null_elements_and_numeric_or_invalid_ids() {
             {{"id":123,"type":3,"since":"2026-05-14T10:00:00Z"}},
             {{"id":-5,"type":3,"since":"2026-05-14T10:00:00Z"}},
             {{"id":true,"type":3,"since":"2026-05-14T10:00:00Z"}},
+            {{"id":[1,2],"type":3,"since":"2026-05-14T10:00:00Z"}},
+            {{"id":{{"nested":[1]}},"type":3,"since":"2026-05-14T10:00:00Z"}},
             {{"id":"not-a-snowflake","type":3,"since":"2026-05-14T10:00:00Z"}},
             {{"id":" {BOB} ","type":3,"since":"2026-06-01T00:00:00Z"}}
         ]}}"#

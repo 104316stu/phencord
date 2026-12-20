@@ -231,3 +231,39 @@ fn reviews_parser_handles_nulls_and_drains_after_limit() {
     assert_eq!(parsed_cap.review_count, 99);
     assert_eq!(parsed_cap.reviews.len(), MAX_REVIEWS_STORED);
 }
+
+#[test]
+fn reviews_parser_stays_aligned_on_wrong_types() {
+    let weird = json!({
+        "reviewCount": {"bad": [1]},
+        "reviews": [
+            "bad",
+            [1, 2],
+            {
+                "sender": {"discordID": [1, 2], "username": {"bad": true}},
+                "comment": [9],
+                "timestamp": {"x": 1},
+                "isBlocked": "nope",
+                "type": []
+            },
+            {
+                "sender": {"id": "110000000000000005", "username": "Alice"},
+                "type": 3,
+                "isBlocked": true,
+                "timestamp": 1700000010u64,
+                "comment": "Aligned"
+            }
+        ]
+    });
+    let parsed = parse_reviews_response(weird.to_string().as_bytes()).unwrap();
+    assert_eq!(parsed.review_count, 2);
+    assert_eq!(parsed.reviews.len(), 2);
+    assert_eq!(parsed.reviews[0].sender_id, None);
+    assert_eq!(parsed.reviews[0].comment, "");
+    assert_eq!(parsed.reviews[1].sender_id.as_deref(), Some("110000000000000005"));
+    assert_eq!(parsed.reviews[1].sender_name, "Alice");
+    assert_eq!(parsed.reviews[1].comment, "Aligned");
+    assert!(parsed.reviews[1].is_blocked);
+    assert!(parsed.reviews[1].is_system);
+    assert_eq!(parsed.reviews[1].timestamp, Some(1700000010));
+}

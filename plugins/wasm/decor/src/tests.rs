@@ -259,3 +259,35 @@ fn rejects_css_injection_urls_and_drains_null_or_oversized_presets() {
     );
     assert_eq!(parsed_decs.len(), MAX_DECORATIONS);
 }
+
+#[test]
+fn presets_and_user_maps_stay_aligned_on_wrong_types() {
+    let weird_presets = json!([
+        "bad",
+        {"name": [1, 2], "decorations": {"not": "seq"}},
+        {
+            "name": {"bad": true},
+            "decorations": [
+                42,
+                {"hash": ["bad"], "animated": {"a": 1}},
+                {"animated": "yes", "hash": "aligned01"}
+            ]
+        }
+    ]);
+    let parsed = parse_presets_response(weird_presets.to_string().as_bytes());
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].hash, "aligned01");
+    assert_eq!(parsed[0].preset_name, "");
+    assert!(!parsed[0].animated);
+
+    let weird_users = json!({
+        "110000000000000001": {"nested": [1, 2]},
+        "110000000000000002": ["bad"],
+        "110000000000000003": "goodhash99"
+    });
+    let users = parse_user_decorations_map(weird_users.to_string().as_bytes());
+    assert_eq!(users.len(), 3);
+    assert_eq!(users[0].1, None);
+    assert_eq!(users[1].1, None);
+    assert_eq!(users[2].1.as_deref(), Some("goodhash99"));
+}

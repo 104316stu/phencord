@@ -7,9 +7,11 @@ use std::fmt;
 
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
+use crate::lenient::LenientOptStr;
 use crate::youtube::{extract_youtube_video_id, DearrowEntry};
 
 const MAX_EMBEDS_SCAN: usize = 16;
+const MAX_JSON_DEPTH: usize = 64;
 
 /// Extracted YouTube embed URL + optional original title from an incoming message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,15 +26,43 @@ pub fn scan_youtube_embeds(payload_json: &str) -> Vec<FoundEmbed> {
     impl<'de> Visitor<'de> for EmbedVisitor {
         type Value = Option<FoundEmbed>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a Discord embed object")
+            f.write_str("a Discord embed object or any ignored value")
+        }
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            d.deserialize_any(self)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(None)
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut url = None;
             let mut title = None;
             while let Some(k) = map.next_key::<&str>()? {
                 match k {
-                    "url" => url = map.next_value::<Option<String>>().ok().flatten(),
-                    "title" => title = map.next_value::<Option<String>>().ok().flatten(),
+                    "url" => url = map.next_value::<LenientOptStr>()?.0,
+                    "title" => title = map.next_value::<LenientOptStr>()?.0,
                     _ => {
                         let _ = map.next_value::<IgnoredAny>()?;
                     }
@@ -50,7 +80,7 @@ pub fn scan_youtube_embeds(payload_json: &str) -> Vec<FoundEmbed> {
     struct EmbedWrap(Option<FoundEmbed>);
     impl<'de> serde::Deserialize<'de> for EmbedWrap {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_map(EmbedVisitor).map(Self)
+            d.deserialize_any(EmbedVisitor).map(Self)
         }
     }
     struct EmbedsList(Vec<FoundEmbed>);
@@ -60,14 +90,45 @@ pub fn scan_youtube_embeds(payload_json: &str) -> Vec<FoundEmbed> {
             impl<'de> Visitor<'de> for V {
                 type Value = Vec<FoundEmbed>;
                 fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    f.write_str("a Discord embeds array")
+                    f.write_str("a Discord embeds array or any ignored value")
+                }
+                fn visit_none<E>(self) -> Result<Self::Value, E> {
+                    Ok(Vec::new())
+                }
+                fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                    Ok(Vec::new())
+                }
+                fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                    d.deserialize_any(self)
+                }
+                fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                    Ok(Vec::new())
+                }
+                fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                    Ok(Vec::new())
+                }
+                fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                    Ok(Vec::new())
+                }
+                fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                    Ok(Vec::new())
+                }
+                fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                    Ok(Vec::new())
+                }
+                fn visit_map<A: MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> Result<Self::Value, A::Error> {
+                    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                    Ok(Vec::new())
                 }
                 fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                     let mut out = Vec::new();
                     let mut seen = 0usize;
-                    while let Some(EmbedWrap(item)) = seq.next_element::<EmbedWrap>()? {
+                    while let Some(elem) = seq.next_element::<Option<EmbedWrap>>()? {
                         seen += 1;
-                        if let Some(found) = item {
+                        if let Some(EmbedWrap(Some(found))) = elem {
                             out.push(found);
                         }
                         if seen >= MAX_EMBEDS_SCAN {
@@ -78,7 +139,7 @@ pub fn scan_youtube_embeds(payload_json: &str) -> Vec<FoundEmbed> {
                     Ok(out)
                 }
             }
-            d.deserialize_seq(V).map(Self)
+            d.deserialize_any(V).map(Self)
         }
     }
     struct RootVisitor;
@@ -91,9 +152,8 @@ pub fn scan_youtube_embeds(payload_json: &str) -> Vec<FoundEmbed> {
             let mut found = Vec::new();
             while let Some(k) = map.next_key::<&str>()? {
                 if k == "embeds" {
-                    if let Ok(EmbedsList(list)) = map.next_value::<EmbedsList>() {
-                        found = list;
-                    }
+                    let EmbedsList(list) = map.next_value::<EmbedsList>()?;
+                    found = list;
                 } else {
                     let _ = map.next_value::<IgnoredAny>()?;
                 }
@@ -141,6 +201,9 @@ fn skip_json_value(b: &[u8], start: usize) -> Option<usize> {
                 match ch {
                     b'"' => pos = scan_json_string(b, pos)?,
                     b'{' | b'[' => {
+                        if stack.len() >= MAX_JSON_DEPTH {
+                            return None;
+                        }
                         stack.push(ch);
                         pos += 1;
                     }

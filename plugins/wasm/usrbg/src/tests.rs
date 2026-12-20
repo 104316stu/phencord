@@ -11,7 +11,8 @@ use phencord_sdk::{
 use serde_json::json;
 
 use crate::db::{
-    clamp_tooltip, parse_usrbg_database, sanitize_https_url, MAX_TOOLTIP_BYTES, MAX_USRBG_ENTRIES,
+    clamp_tooltip, parse_profile_banner, parse_usrbg_database, sanitize_https_url,
+    MAX_TOOLTIP_BYTES, MAX_USRBG_ENTRIES,
 };
 use crate::{Usrbg, UsrbgSettings};
 
@@ -222,5 +223,51 @@ fn rejects_unsafe_prefix_and_endpoint_values() {
     assert_eq!(
         parsed.banners.get("110000000000000001").map(String::as_str),
         Some("https://usrbg.is-hardly.online/110000000000000001?abc123")
+    );
+}
+
+#[test]
+fn parsers_drain_non_map_elements_and_wrong_typed_fields() {
+    let legacy = json!([
+        null,
+        42,
+        ["bad"],
+        {"uid": [1, 2], "img": {"bad": 1}},
+        {"uid": "110000000000000003", "img": "https://cdn.example.org/bg.gif"}
+    ]);
+    let parsed_legacy = parse_usrbg_database(legacy.to_string().as_bytes()).unwrap();
+    assert_eq!(parsed_legacy.banners.len(), 1);
+    assert!(parsed_legacy.banners.contains_key("110000000000000003"));
+
+    let obj = json!({
+        "endpoint": "https://usrbg.is-hardly.online",
+        "prefix": "/user/",
+        "users": {
+            "110000000000000001": {"nested": [1]},
+            "110000000000000002": "etag_ok"
+        }
+    });
+    let parsed_obj = parse_usrbg_database(obj.to_string().as_bytes()).unwrap();
+    assert_eq!(parsed_obj.banners.len(), 1);
+    assert!(parsed_obj.banners.contains_key("110000000000000002"));
+
+    let non_map_users = json!({
+        "endpoint": "https://usrbg.is-hardly.online",
+        "prefix": "/user/",
+        "users": [1, 2]
+    });
+    let parsed_empty = parse_usrbg_database(non_map_users.to_string().as_bytes()).unwrap();
+    assert!(parsed_empty.banners.is_empty());
+
+    let profile = json!({
+        "id": [1, 2],
+        "banner": {"bad": 1},
+        "user": {"id": "110000000000000009", "banner": "hash99"},
+        "user_profile": ["bad"]
+    })
+    .to_string();
+    assert_eq!(
+        parse_profile_banner(&profile),
+        Some(("110000000000000009".to_owned(), true))
     );
 }

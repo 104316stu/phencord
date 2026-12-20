@@ -149,8 +149,8 @@ fn handles_null_bounded_theme_colors_and_numeric_or_invalid_user_ids() {
     );
     assert_eq!(h.plugin().tracked_foreign_count(), 0);
 
-    // Invalid user IDs are rejected without tracking.
-    for bad_id in ["123", "-1", "true", r#""bad""#] {
+    // Invalid user IDs (including arrays/objects) are rejected and drained cleanly.
+    for bad_id in ["123", "-1", "true", r#""bad""#, "[1,2]", r#"{"k":"v"}"#] {
         let ev = RestInterceptEvent {
             class: RestInterceptClass::UserProfile,
             status_code: 200,

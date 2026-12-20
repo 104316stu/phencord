@@ -11,7 +11,7 @@ use phencord_sdk::{
 use serde_json::json;
 
 use crate::parse::{
-    build_pronoundb_url, clamp_tooltip, format_pronouns, parse_pronoundb_v2,
+    build_pronoundb_url, clamp_tooltip, format_pronouns, parse_incoming_meta, parse_pronoundb_v2,
     parse_user_profile_pronouns, MAX_MSG_AUTHORS, MAX_TOOLTIP_BYTES,
 };
 use crate::{parse_message_id_from_badge_anchor, UserMessagesPronouns};
@@ -232,4 +232,39 @@ fn pronoundb_parser_skips_nulls_and_drains_after_limit() {
     assert_eq!(rows[0].1.as_deref(), Some("he/they/it"));
     assert_eq!(rows[1].1, None);
     assert_eq!(rows[2].1, None);
+}
+
+#[test]
+fn parsers_stay_aligned_on_wrong_types() {
+    let meta = parse_incoming_meta(
+        r#"{"id":[1,2],"author":{"pronouns":{"x":1},"id":"110000000000000001"}}"#,
+    )
+    .unwrap();
+    assert_eq!(meta.msg_id, None);
+    assert_eq!(meta.author_id.as_deref(), Some("110000000000000001"));
+    assert_eq!(meta.pronouns, None);
+
+    let profile = json!({
+        "id": {"bad": 1},
+        "user": {"pronouns": [1], "id": "110000000000000002"},
+        "user_profile": ["bad"]
+    })
+    .to_string();
+    assert_eq!(
+        parse_user_profile_pronouns(&profile),
+        Some(("110000000000000002".to_owned(), None))
+    );
+
+    let pdb = json!({
+        "110000000000000010": "not-an-object",
+        "110000000000000011": {"sets": [1, 2]},
+        "110000000000000012": {"sets": {"en": {"bad": 1}}},
+        "110000000000000013": {"sets": {"en": [{"x": 1}, 42, "she"]}}
+    });
+    let rows = parse_pronoundb_v2(pdb.to_string().as_bytes());
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].1, None);
+    assert_eq!(rows[1].1, None);
+    assert_eq!(rows[2].1, None);
+    assert_eq!(rows[3].1.as_deref(), Some("she/her"));
 }

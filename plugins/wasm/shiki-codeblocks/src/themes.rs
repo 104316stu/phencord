@@ -362,7 +362,7 @@ pub fn clamp_bg_opacity(raw: f64) -> f64 {
    }
 }
 
-fn normalize_try_discord_highlighter(raw: &str) -> &'static str {
+pub(crate) fn normalize_try_discord_highlighter(raw: &str) -> &'static str {
    match raw {
       "NEVER" => "NEVER",
       "SECONDARY" => "SECONDARY",
@@ -372,7 +372,7 @@ fn normalize_try_discord_highlighter(raw: &str) -> &'static str {
    }
 }
 
-fn normalize_use_dev_icon(raw: &str) -> &'static str {
+pub(crate) fn normalize_use_dev_icon(raw: &str) -> &'static str {
    match raw {
       "DISABLED" => "DISABLED",
       "GREYSCALE" => "GREYSCALE",

@@ -12,6 +12,7 @@ use serde::{
       self,
       Deserializer,
       IgnoredAny,
+      MapAccess,
       SeqAccess,
       Visitor,
    },
@@ -201,7 +202,21 @@ impl<'de> Visitor<'de> for BoundedScopesVisitor {
    type Value = BoundedScopes;
 
    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-      f.write_str("a scope string or an array of scope strings")
+      f.write_str("a scope string, an array of scope strings, null, or an object")
+   }
+
+   fn visit_none<E>(self) -> Result<Self::Value, E>
+   where
+      E: de::Error,
+   {
+      Ok(BoundedScopes::default())
+   }
+
+   fn visit_unit<E>(self) -> Result<Self::Value, E>
+   where
+      E: de::Error,
+   {
+      Ok(BoundedScopes::default())
    }
 
    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
@@ -234,6 +249,14 @@ impl<'de> Visitor<'de> for BoundedScopesVisitor {
       while seq.next_element::<IgnoredAny>()?.is_some() {}
       Ok(BoundedScopes(scopes))
    }
+
+   fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+   where
+      A: MapAccess<'de>,
+   {
+      while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+      Ok(BoundedScopes::default())
+   }
 }
 
 #[derive(Default, Deserialize)]
@@ -246,7 +269,7 @@ struct RawTokenSettings {
 
 fn parse_hex_rgb(raw: &str) -> Option<[u8; 3]> {
    let hex = raw.trim().strip_prefix('#')?;
-   if !hex.is_ascii() {
+   if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
       return None;
    }
    match hex.len() {

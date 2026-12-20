@@ -3,6 +3,8 @@
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
+mod json_rewrite;
+
 use phencord_sdk::{
    Cx,
    CxV2,
@@ -235,47 +237,21 @@ impl PluginV2 for NoTrackPlugin {
       cx: &mut CxV2<'_, Self::Settings>,
       payload_json: &str,
    ) -> Verdict {
-      if !self.active {
+      if !self.active || payload_json.len() > json_rewrite::MAX_PAYLOAD_BYTES {
          return Verdict::Pass;
       }
       let s = *cx.settings();
       if !s.disable_analytics && s.enable_sentry {
          return Verdict::Pass;
       }
-      let Ok(mut msg) = serde_json::from_str::<serde_json::Value>(payload_json) else {
-         return Verdict::Pass;
+      let should_drop = |key: &str| {
+         (s.disable_analytics && ANALYTICS_PAYLOAD_KEYS.contains(&key))
+            || (!s.enable_sentry && SENTRY_PAYLOAD_KEYS.contains(&key))
       };
-      let mut modified = false;
-
-      if let Some(obj) = msg.as_object_mut() {
-         if s.disable_analytics {
-            for &key in ANALYTICS_PAYLOAD_KEYS {
-               if obj.remove(key).is_some() {
-                  modified = true;
-               }
-            }
-         }
-         if !s.enable_sentry {
-            for &key in SENTRY_PAYLOAD_KEYS {
-               if obj.remove(key).is_some() {
-                  modified = true;
-               }
-            }
-         }
-         if s.disable_analytics {
-            if let Some(content) = obj.get("content").and_then(|v| v.as_str()) {
-               if let Some(updated) = rewrite_discord_urls_in_text(content) {
-                  obj.insert("content".to_owned(), serde_json::Value::String(updated));
-                  modified = true;
-               }
-            }
-         }
-      }
-
-      if modified {
-         serde_json::to_string(&msg).map_or(Verdict::Pass, Verdict::Modified)
-      } else {
-         Verdict::Pass
+      let rewrite = s.disable_analytics.then_some(rewrite_discord_urls_in_text);
+      match json_rewrite::sanitize_outgoing_payload(payload_json, should_drop, rewrite) {
+         Some(updated) => Verdict::Modified(updated),
+         None => Verdict::Pass,
       }
    }
 }

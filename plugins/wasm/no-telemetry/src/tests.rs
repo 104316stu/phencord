@@ -202,3 +202,74 @@ fn scheme_scan_handles_multibyte_utf8_without_panicking() {
    let out: Value = serde_json::from_str(&raw).expect("valid json");
    assert_eq!(out.get("content").and_then(Value::as_str), Some(expected));
 }
+
+#[test]
+fn outgoing_message_enforces_payload_cap_and_raw_rewrite_edge_cases() {
+   let mut host = MockHostV2::for_plugin::<NoTrackPlugin>();
+   let mut plugin = CachedPluginV2::enable(NoTrackPlugin::default(), &mut host).expect("enable");
+
+   // Oversized payload is rejected before parsing.
+   let pad = "a".repeat(json_rewrite::MAX_PAYLOAD_BYTES);
+   let oversized = format!(r#"{{"telemetry":true,"pad":"{pad}"}}"#);
+   assert!(oversized.len() > json_rewrite::MAX_PAYLOAD_BYTES);
+   assert_eq!(
+      plugin.with_cx(&mut host, |p, cx| p.on_outgoing_message_v2(cx, &oversized)),
+      Verdict::Pass
+   );
+
+   // Single-field removal yields {}.
+   let Verdict::Modified(empty) =
+      plugin.with_cx(&mut host, |p, cx| {
+         p.on_outgoing_message_v2(cx, r#"{"telemetry":true}"#)
+      })
+   else {
+      panic!("expected Modified for single telemetry field");
+   };
+   assert_eq!(empty, "{}");
+
+   // Duplicate keys, escaped keys, nested keys preserved, non-string content kept.
+   let tricky = r#"{"\u0074elemetry":1,"telemetry":2,"meta":{"telemetry":3},"content":123,"ok":"y"}"#;
+   let Verdict::Modified(raw_tricky) =
+      plugin.with_cx(&mut host, |p, cx| p.on_outgoing_message_v2(cx, tricky))
+   else {
+      panic!("expected Modified for tricky payload");
+   };
+   let parsed: Value = serde_json::from_str(&raw_tricky).expect("valid json");
+   assert_eq!(
+      parsed,
+      json!({"meta": {"telemetry": 3}, "content": 123, "ok": "y"})
+   );
+
+   // Escaped slash Discord URL in content is still sanitized.
+   let escaped_url = r#"{"content":"https:\/\/discord.com\/channels\/1\/2?utm_source=ads&k=1"}"#;
+   let Verdict::Modified(raw_url) =
+      plugin.with_cx(&mut host, |p, cx| p.on_outgoing_message_v2(cx, escaped_url))
+   else {
+      panic!("expected Modified for escaped URL");
+   };
+   let parsed_url: Value = serde_json::from_str(&raw_url).expect("valid json");
+   assert_eq!(
+      parsed_url.get("content").and_then(Value::as_str),
+      Some("https://discord.com/channels/1/2?k=1")
+   );
+
+   // Malformed, non-object, lone surrogate, and over-nested payloads pass untouched.
+   let deep = format!(
+      r#"{{"telemetry":true,"x":{}{}}}"#,
+      "[".repeat(130),
+      "]".repeat(130)
+   );
+   for bad in [
+      "[1,2,3]",
+      r#"{"telemetry":true,bad}"#,
+      r#"{"telemetry":true,}"#,
+      r#"{"telemetry":true,"bad":"\ud800"}"#,
+      deep.as_str(),
+   ] {
+      assert_eq!(
+         plugin.with_cx(&mut host, |p, cx| p.on_outgoing_message_v2(cx, bad)),
+         Verdict::Pass,
+         "expected Pass for {bad}"
+      );
+   }
+}

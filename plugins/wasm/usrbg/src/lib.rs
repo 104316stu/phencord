@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 
 pub mod db;
+mod lenient;
 
 use std::collections::BTreeMap;
 

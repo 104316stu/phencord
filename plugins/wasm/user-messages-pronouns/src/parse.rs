@@ -4,8 +4,9 @@
 
 use std::fmt;
 
-use phencord_sdk::deserialize_opt_id;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+use crate::lenient::{ignore_non_target, LenientOptId, LenientOptStr};
 
 pub const PRONOUNDB_LOOKUP_BASE: &str = "https://pronoundb.org/api/v2/lookup";
 pub const MAX_MSG_AUTHORS: usize = 1_024;
@@ -106,39 +107,33 @@ pub struct IncomingMeta {
     pub pronouns: Option<String>,
 }
 
-#[derive(serde::Deserialize)]
-struct IdHelper(#[serde(deserialize_with = "deserialize_opt_id")] Option<String>);
-
 pub fn parse_incoming_meta(payload_json: &str) -> Option<IncomingMeta> {
     struct AuthorVisitor;
     impl<'de> Visitor<'de> for AuthorVisitor {
-        type Value = (Option<String>, Option<String>);
+        type Value = Option<(Option<String>, Option<String>)>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a message author object")
+            f.write_str("a message author object or any ignored value")
         }
+        ignore_non_target!(map => None);
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut id = None;
             let mut pronouns = None;
             while let Some(k) = map.next_key::<&str>()? {
                 match k {
-                    "id" => {
-                        if let Ok(IdHelper(v)) = map.next_value::<IdHelper>() {
-                            id = v;
-                        }
-                    }
-                    "pronouns" => pronouns = map.next_value::<Option<String>>().ok().flatten(),
+                    "id" => id = map.next_value::<LenientOptId>()?.0,
+                    "pronouns" => pronouns = map.next_value::<LenientOptStr>()?.0,
                     _ => {
                         let _ = map.next_value::<IgnoredAny>()?;
                     }
                 }
             }
-            Ok((id, pronouns))
+            Ok(Some((id, pronouns)))
         }
     }
-    struct AuthorWrap(Option<String>, Option<String>);
+    struct AuthorWrap(Option<(Option<String>, Option<String>)>);
     impl<'de> serde::Deserialize<'de> for AuthorWrap {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_map(AuthorVisitor).map(|(a, b)| Self(a, b))
+            d.deserialize_any(AuthorVisitor).map(Self)
         }
     }
     struct MsgVisitor;
@@ -151,13 +146,9 @@ pub fn parse_incoming_meta(payload_json: &str) -> Option<IncomingMeta> {
             let mut out = IncomingMeta::default();
             while let Some(k) = map.next_key::<&str>()? {
                 match k {
-                    "id" => {
-                        if let Ok(IdHelper(v)) = map.next_value::<IdHelper>() {
-                            out.msg_id = v;
-                        }
-                    }
+                    "id" => out.msg_id = map.next_value::<LenientOptId>()?.0,
                     "author" => {
-                        if let Ok(AuthorWrap(uid, pr)) = map.next_value::<AuthorWrap>() {
+                        if let Some((uid, pr)) = map.next_value::<AuthorWrap>()?.0 {
                             out.author_id = uid;
                             out.pronouns = pr;
                         }
@@ -178,46 +169,44 @@ pub fn parse_incoming_meta(payload_json: &str) -> Option<IncomingMeta> {
 pub fn parse_user_profile_pronouns(body_json: &str) -> Option<(String, Option<String>)> {
     struct UserObjVisitor;
     impl<'de> Visitor<'de> for UserObjVisitor {
-        type Value = (Option<String>, Option<String>);
+        type Value = Option<(Option<String>, Option<String>)>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a Discord user object")
+            f.write_str("a Discord user object or any ignored value")
         }
+        ignore_non_target!(map => None);
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut id = None;
             let mut pronouns = None;
             while let Some(k) = map.next_key::<&str>()? {
                 match k {
-                    "id" => {
-                        if let Ok(IdHelper(v)) = map.next_value::<IdHelper>() {
-                            id = v;
-                        }
-                    }
-                    "pronouns" => pronouns = map.next_value::<Option<String>>().ok().flatten(),
+                    "id" => id = map.next_value::<LenientOptId>()?.0,
+                    "pronouns" => pronouns = map.next_value::<LenientOptStr>()?.0,
                     _ => {
                         let _ = map.next_value::<IgnoredAny>()?;
                     }
                 }
             }
-            Ok((id, pronouns))
+            Ok(Some((id, pronouns)))
         }
     }
-    struct UserWrap(Option<String>, Option<String>);
+    struct UserWrap(Option<(Option<String>, Option<String>)>);
     impl<'de> serde::Deserialize<'de> for UserWrap {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_map(UserObjVisitor).map(|(a, b)| Self(a, b))
+            d.deserialize_any(UserObjVisitor).map(Self)
         }
     }
     struct ProfileObjVisitor;
     impl<'de> Visitor<'de> for ProfileObjVisitor {
         type Value = Option<String>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a Discord user_profile object")
+            f.write_str("a Discord user_profile object or any ignored value")
         }
+        ignore_non_target!(map => None);
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut pronouns = None;
             while let Some(k) = map.next_key::<&str>()? {
                 if k == "pronouns" {
-                    pronouns = map.next_value::<Option<String>>().ok().flatten();
+                    pronouns = map.next_value::<LenientOptStr>()?.0;
                 } else {
                     let _ = map.next_value::<IgnoredAny>()?;
                 }
@@ -228,7 +217,7 @@ pub fn parse_user_profile_pronouns(body_json: &str) -> Option<(String, Option<St
     struct ProfileWrap(Option<String>);
     impl<'de> serde::Deserialize<'de> for ProfileWrap {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_map(ProfileObjVisitor).map(Self)
+            d.deserialize_any(ProfileObjVisitor).map(Self)
         }
     }
     struct RootVisitor;
@@ -243,14 +232,10 @@ pub fn parse_user_profile_pronouns(body_json: &str) -> Option<(String, Option<St
             let mut profile_pr = None;
             while let Some(k) = map.next_key::<&str>()? {
                 match k {
-                    "id" => {
-                        if let Ok(IdHelper(v)) = map.next_value::<IdHelper>() {
-                            uid = v;
-                        }
-                    }
-                    "pronouns" => user_pr = map.next_value::<Option<String>>().ok().flatten(),
+                    "id" => uid = map.next_value::<LenientOptId>()?.0,
+                    "pronouns" => user_pr = map.next_value::<LenientOptStr>()?.0,
                     "user" => {
-                        if let Ok(UserWrap(u, pr)) = map.next_value::<UserWrap>() {
+                        if let Some((u, pr)) = map.next_value::<UserWrap>()?.0 {
                             if uid.is_none() {
                                 uid = u;
                             }
@@ -260,9 +245,7 @@ pub fn parse_user_profile_pronouns(body_json: &str) -> Option<(String, Option<St
                         }
                     }
                     "user_profile" => {
-                        if let Ok(ProfileWrap(pr)) = map.next_value::<ProfileWrap>() {
-                            profile_pr = pr;
-                        }
+                        profile_pr = map.next_value::<ProfileWrap>()?.0;
                     }
                     _ => {
                         let _ = map.next_value::<IgnoredAny>()?;
@@ -323,12 +306,13 @@ pub fn parse_pronoundb_v2(body: &[u8]) -> Vec<(String, Option<String>)> {
             impl<'de> Visitor<'de> for V {
                 type Value = Vec<String>;
                 fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    f.write_str("a PronounDB pronoun code array")
+                    f.write_str("a PronounDB pronoun code array or any ignored value")
                 }
+                ignore_non_target!(seq => Vec::new());
                 fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                     let mut out = Vec::new();
-                    while let Some(elem) = seq.next_element::<Option<String>>()? {
-                        if let Some(item) = elem {
+                    while let Some(elem) = seq.next_element::<LenientOptStr>()? {
+                        if let Some(item) = elem.0 {
                             if item.len() <= 16 {
                                 out.push(item.to_ascii_lowercase());
                                 if out.len() >= MAX_PRONOUN_SETS {
@@ -341,7 +325,7 @@ pub fn parse_pronoundb_v2(body: &[u8]) -> Vec<(String, Option<String>)> {
                     Ok(out)
                 }
             }
-            d.deserialize_seq(V).map(Self)
+            d.deserialize_any(V).map(Self)
         }
     }
     struct SetsObj(Vec<String>);
@@ -351,15 +335,14 @@ pub fn parse_pronoundb_v2(body: &[u8]) -> Vec<(String, Option<String>)> {
             impl<'de> Visitor<'de> for V {
                 type Value = Vec<String>;
                 fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    f.write_str("a PronounDB sets object")
+                    f.write_str("a PronounDB sets object or any ignored value")
                 }
+                ignore_non_target!(map => Vec::new());
                 fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                     let mut en = Vec::new();
                     while let Some(k) = map.next_key::<&str>()? {
                         if k == "en" {
-                            if let Some(CodeList(list)) = map.next_value::<Option<CodeList>>()? {
-                                en = list;
-                            }
+                            en = map.next_value::<CodeList>()?.0;
                         } else {
                             let _ = map.next_value::<IgnoredAny>()?;
                         }
@@ -367,7 +350,7 @@ pub fn parse_pronoundb_v2(body: &[u8]) -> Vec<(String, Option<String>)> {
                     Ok(en)
                 }
             }
-            d.deserialize_map(V).map(Self)
+            d.deserialize_any(V).map(Self)
         }
     }
     struct EntryObj(Option<String>);
@@ -377,15 +360,14 @@ pub fn parse_pronoundb_v2(body: &[u8]) -> Vec<(String, Option<String>)> {
             impl<'de> Visitor<'de> for V {
                 type Value = Option<String>;
                 fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    f.write_str("a PronounDB user entry object")
+                    f.write_str("a PronounDB user entry object or any ignored value")
                 }
+                ignore_non_target!(map => None);
                 fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                     let mut codes = Vec::new();
                     while let Some(k) = map.next_key::<&str>()? {
                         if k == "sets" {
-                            if let Some(SetsObj(list)) = map.next_value::<Option<SetsObj>>()? {
-                                codes = list;
-                            }
+                            codes = map.next_value::<SetsObj>()?.0;
                         } else {
                             let _ = map.next_value::<IgnoredAny>()?;
                         }
@@ -393,7 +375,7 @@ pub fn parse_pronoundb_v2(body: &[u8]) -> Vec<(String, Option<String>)> {
                     Ok(expand_pronoundb_codes(&codes))
                 }
             }
-            d.deserialize_map(V).map(Self)
+            d.deserialize_any(V).map(Self)
         }
     }
     struct RootVisitor;
@@ -406,11 +388,7 @@ pub fn parse_pronoundb_v2(body: &[u8]) -> Vec<(String, Option<String>)> {
             let mut out = Vec::new();
             while let Some(uid) = map.next_key::<String>()? {
                 if is_snowflake(&uid) && out.len() < MAX_BATCH_IDS {
-                    let entry = map
-                        .next_value::<Option<EntryObj>>()
-                        .ok()
-                        .flatten()
-                        .and_then(|e| e.0);
+                    let entry = map.next_value::<EntryObj>()?.0;
                     out.push((uid, entry));
                 } else {
                     let _ = map.next_value::<IgnoredAny>()?;

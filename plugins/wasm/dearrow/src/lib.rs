@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 
 pub mod json_rewrite;
+mod lenient;
 pub mod youtube;
 
 use std::collections::{BTreeMap, HashMap};

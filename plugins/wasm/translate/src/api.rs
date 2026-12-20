@@ -8,7 +8,10 @@ use phencord_sdk::{HttpHeader, HttpMethod, HttpRequest};
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::Serialize;
 
-use crate::parse::{encode_query_component, sanitize_text, truncate_utf8_bytes, MAX_MSG_TEXT_BYTES, MAX_URL_BYTES};
+use crate::parse::{
+    encode_query_component, sanitize_text, truncate_utf8_bytes, LenientOptStr, MAX_MSG_TEXT_BYTES,
+    MAX_URL_BYTES,
+};
 use crate::settings::{normalize_lang, TranslateSettings};
 
 pub const GOOGLE_TRANSLATE_BASE: &str = "https://translate.googleapis.com/translate_a/single";
@@ -228,15 +231,50 @@ pub fn parse_translate_response(
     })
 }
 
+macro_rules! ignore_non_target {
+    (map => $val:expr) => {
+        fn visit_none<E>(self) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> { d.deserialize_any(self) }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok($val)
+        }
+    };
+    (seq => $val:expr) => {
+        fn visit_none<E>(self) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> { d.deserialize_any(self) }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> { Ok($val) }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok($val)
+        }
+    };
+}
+
 fn parse_google_response(json: &str) -> Option<TranslationResult> {
     struct SegmentVisitor;
     impl<'de> Visitor<'de> for SegmentVisitor {
         type Value = String;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a Google Translate segment array")
+            f.write_str("a Google Translate segment array or any ignored value")
         }
+        ignore_non_target!(seq => String::new());
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let first = seq.next_element::<Option<String>>()?.flatten().unwrap_or_default();
+            let first = seq
+                .next_element::<LenientOptStr>()?
+                .and_then(|s| s.0)
+                .unwrap_or_default();
             while seq.next_element::<IgnoredAny>()?.is_some() {}
             Ok(first)
         }
@@ -244,15 +282,16 @@ fn parse_google_response(json: &str) -> Option<TranslationResult> {
     struct Segment(String);
     impl<'de> serde::Deserialize<'de> for Segment {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_seq(SegmentVisitor).map(Self)
+            d.deserialize_any(SegmentVisitor).map(Self)
         }
     }
     struct SegmentsVisitor;
     impl<'de> Visitor<'de> for SegmentsVisitor {
         type Value = String;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a list of Google Translate segments")
+            f.write_str("a list of Google Translate segments or any ignored value")
         }
+        ignore_non_target!(seq => String::new());
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let mut joined = String::new();
             let mut count = 0usize;
@@ -272,7 +311,7 @@ fn parse_google_response(json: &str) -> Option<TranslationResult> {
     struct Segments(String);
     impl<'de> serde::Deserialize<'de> for Segments {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_seq(SegmentsVisitor).map(Self)
+            d.deserialize_any(SegmentsVisitor).map(Self)
         }
     }
     struct RootVisitor;
@@ -288,7 +327,7 @@ fn parse_google_response(json: &str) -> Option<TranslationResult> {
                 .map(|s| s.0)
                 .unwrap_or_default();
             let _ = seq.next_element::<IgnoredAny>()?;
-            let detected = seq.next_element::<Option<String>>().ok().flatten().flatten();
+            let detected = seq.next_element::<LenientOptStr>()?.and_then(|s| s.0);
             while seq.next_element::<IgnoredAny>()?.is_some() {}
             Ok(TranslationResult {
                 text: segs,
@@ -303,10 +342,11 @@ fn parse_google_response(json: &str) -> Option<TranslationResult> {
 fn parse_deepl_response(json: &str) -> Option<TranslationResult> {
     struct ItemVisitor;
     impl<'de> Visitor<'de> for ItemVisitor {
-        type Value = TranslationResult;
+        type Value = Option<TranslationResult>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a DeepL translation item")
+            f.write_str("a DeepL translation item or any ignored value")
         }
+        ignore_non_target!(map => None);
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut text = String::new();
             let mut detected = None;
@@ -314,42 +354,43 @@ fn parse_deepl_response(json: &str) -> Option<TranslationResult> {
                 match key {
                     "text" => {
                         if text.is_empty() {
-                            text = map.next_value::<String>().unwrap_or_default();
+                            text = map.next_value::<LenientOptStr>()?.0.unwrap_or_default();
                         } else {
                             let _ = map.next_value::<IgnoredAny>()?;
                         }
                     }
                     "detected_source_language" => {
-                        detected = map.next_value::<Option<String>>().ok().flatten();
+                        detected = map.next_value::<LenientOptStr>()?.0;
                     }
                     _ => {
                         let _ = map.next_value::<IgnoredAny>()?;
                     }
                 }
             }
-            Ok(TranslationResult {
+            Ok(Some(TranslationResult {
                 text,
                 detected_source: detected,
-            })
+            }))
         }
     }
-    struct Item(TranslationResult);
+    struct Item(Option<TranslationResult>);
     impl<'de> serde::Deserialize<'de> for Item {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_map(ItemVisitor).map(Self)
+            d.deserialize_any(ItemVisitor).map(Self)
         }
     }
     struct ItemsVisitor;
     impl<'de> Visitor<'de> for ItemsVisitor {
         type Value = Option<TranslationResult>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("DeepL translations array")
+            f.write_str("DeepL translations array or any ignored value")
         }
+        ignore_non_target!(seq => None);
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let mut first = None;
             while let Some(elem) = seq.next_element::<Option<Item>>()? {
-                if let Some(item) = elem {
-                    first = Some(item.0);
+                if let Some(Item(Some(item))) = elem {
+                    first = Some(item);
                     while seq.next_element::<IgnoredAny>()?.is_some() {}
                     break;
                 }
@@ -360,7 +401,7 @@ fn parse_deepl_response(json: &str) -> Option<TranslationResult> {
     struct Items(Option<TranslationResult>);
     impl<'de> serde::Deserialize<'de> for Items {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            d.deserialize_seq(ItemsVisitor).map(Self)
+            d.deserialize_any(ItemsVisitor).map(Self)
         }
     }
     struct RootVisitor;
@@ -373,7 +414,7 @@ fn parse_deepl_response(json: &str) -> Option<TranslationResult> {
             let mut out = None;
             while let Some(key) = map.next_key::<&str>()? {
                 if key == "translations" && out.is_none() {
-                    out = map.next_value::<Option<Items>>()?.and_then(|i| i.0);
+                    out = map.next_value::<Items>()?.0;
                 } else {
                     let _ = map.next_value::<IgnoredAny>()?;
                 }
@@ -399,13 +440,13 @@ fn parse_kagi_response(json: &str) -> Option<TranslationResult> {
                 match key {
                     "output" | "translation" => {
                         if text.is_empty() {
-                            text = map.next_value::<String>().unwrap_or_default();
+                            text = map.next_value::<LenientOptStr>()?.0.unwrap_or_default();
                         } else {
                             let _ = map.next_value::<IgnoredAny>()?;
                         }
                     }
                     "detected_language" | "source_language" => {
-                        detected = map.next_value::<Option<String>>().ok().flatten();
+                        detected = map.next_value::<LenientOptStr>()?.0;
                     }
                     _ => {
                         let _ = map.next_value::<IgnoredAny>()?;
