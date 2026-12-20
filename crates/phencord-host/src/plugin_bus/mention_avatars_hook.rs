@@ -2,12 +2,15 @@
 //!
 //! Verified `2.0.101686` macOS `arm64` target design (see
 //! `wave4-mention-avatars-details.md`):
-//! - `bounds_overlay_rva` (`0x9332ed8`, `sret`, 1 caller `0x9609c7c`): captures
-//!   mention `(kind, id)` into TLS without breaking Discord's bounds overlay.
+//! - `bounds_overlay_rva` (`0x9332ed8`, `sret`, 1 caller `0x9609c7c`): reads
+//!   `(kind, id)` directly from `id_fn_pair` (`&Rc<dyn Fn() -> SharedString>`)
+//!   only when its vtable strictly matches `user_mention_vtable_rva`
+//!   (`0x198ffe48`) or `role_mention_vtable_rva` (`0x198ffe78`), with zero
+//!   closure calls and zero allocations.
 //! - `div_children_rva` (`0x9dcabcc`, `sret`, called immediately at
-//!   `0x9609ca0`): looks up the cached CDN URL with zero blocking I/O and
-//!   appends an `ImageElement` via `gpui::build_img_element` +
-//!   `gpui::push_child`.
+//!   `0x9609ca0`): looks up the cached CDN URL with zero blocking I/O, prepends
+//!   an `ImageElement` via `gpui::push_child` + `SmallVec` `rotate_right(1)`,
+//!   and sets `Flex` + `Row` + `AlignCenter` + `4px` gap via `div_style_mut`.
 //! - `bind_user_mention_rva` (`0x66ee764` chat `message-content` binder,
 //!   `sret`, 1 caller `0x65e208c`): strips a single leading `'@'` on rendered
 //!   user-mention `SharedString` (`[node + 0x48]`) when `showAtSymbol == false`
@@ -38,6 +41,16 @@ const ROLE_MENTION_PREFIX: &str = "role-mention:";
 const SHARED_STR_MAX_INLINE: u8 = 23;
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 const SHARED_STR_STATIC: u8 = 0x18;
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+const RC_CAPTURE_ID_OFF: usize = 0x10;
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+const SMALLVEC_INLINE_CAP: usize = 2;
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+const SMALLVEC_TAG_OFF: usize = 0x40;
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+const ANY_ELEMENT_BYTES: usize = 32;
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+const MAX_SMALLVEC_CHILDREN: usize = 1024;
 
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,30 +59,44 @@ pub(super) enum MentionKind {
    Role(u64),
 }
 
-/// Optional sub-function RVAs for `mentionAvatars` detours.
+/// Optional sub-function RVAs and closure vtables for `mentionAvatars`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct MentionAvatarsTargets {
-   pub bounds_overlay_rva:    Option<u64>,
-   pub div_children_rva:      Option<u64>,
-   pub bind_user_mention_rva: Option<u64>,
+   pub bounds_overlay_rva:      Option<u64>,
+   pub div_children_rva:        Option<u64>,
+   pub bind_user_mention_rva:   Option<u64>,
+   pub user_mention_vtable_rva: Option<u64>,
+   pub role_mention_vtable_rva: Option<u64>,
 }
 
 impl MentionAvatarsTargets {
-   /// Builds targets from `sigs`. Pairs `mention_bounds_overlay_rva` and
-   /// `mention_div_children_rva` fail-closed because the TLS handoff requires
-   /// both hooks together; `bind_user_mention_rva` operates independently.
+   /// Builds targets from `sigs`. Gates `bounds_overlay_rva` and
+   /// `div_children_rva` together on `user_mention_vtable_rva` so hooks only
+   /// attach when strict vtable matching is available; `bind_user_mention_rva`
+   /// operates independently.
    pub(super) const fn from_sigs(sigs: &Wave3HookSigs) -> Self {
-      let (bounds_overlay_rva, div_children_rva) = match (
-         sigs.mention_bounds_overlay_rva,
-         sigs.mention_div_children_rva,
-      ) {
-         (Some(overlay), Some(children)) => (Some(overlay), Some(children)),
-         _ => (None, None),
-      };
+      let (bounds_overlay_rva, div_children_rva, user_mention_vtable_rva, role_mention_vtable_rva) =
+         match (
+            sigs.mention_bounds_overlay_rva,
+            sigs.mention_div_children_rva,
+            sigs.user_mention_vtable_rva,
+         ) {
+            (Some(overlay), Some(children), Some(user_vtbl)) => {
+               (
+                  Some(overlay),
+                  Some(children),
+                  Some(user_vtbl),
+                  sigs.role_mention_vtable_rva,
+               )
+            },
+            _ => (None, None, None, None),
+         };
       Self {
          bounds_overlay_rva,
          div_children_rva,
          bind_user_mention_rva: sigs.bind_user_mention_rva,
+         user_mention_vtable_rva,
+         role_mention_vtable_rva,
       }
    }
 
@@ -77,7 +104,109 @@ impl MentionAvatarsTargets {
       self.bounds_overlay_rva.is_none()
          && self.div_children_rva.is_none()
          && self.bind_user_mention_rva.is_none()
+         && self.user_mention_vtable_rva.is_none()
+         && self.role_mention_vtable_rva.is_none()
    }
+}
+
+/// Reads `(kind, id)` directly from `&Rc<dyn Fn() -> SharedString>`
+/// (`[rc_inner, vtable]`) when `vtable` strictly equals a verified
+/// `size == 8, align == 8` mention closure vtable. Returns `None` without
+/// touching `rc_inner + 0x10` for unknown vtables (`@everyone`, channel, etc.).
+///
+/// # Safety
+/// When non-null and aligned, `id_fn_pair` must be readable for `[usize; 2]`;
+/// when `vtable` matches non-zero `user_vtbl`/`role_vtbl`, `rc_inner` must be a
+/// valid `RcInner<u64>` readable at `+0x10`.
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+pub(super) unsafe fn extract_mention_from_rc_pair(
+   id_fn_pair: *const [usize; 2],
+   user_vtbl: usize,
+   role_vtbl: usize,
+) -> Option<MentionKind> {
+   if id_fn_pair.is_null() || !id_fn_pair.is_aligned() || (user_vtbl == 0 && role_vtbl == 0) {
+      return None;
+   }
+   // SAFETY: Caller guarantees non-null aligned `id_fn_pair` holds `[usize;
+   // 2]`.
+   let [rc_inner, vtbl] = unsafe { id_fn_pair.read() };
+   if rc_inner == 0 || !rc_inner.is_multiple_of(8) || vtbl == 0 {
+      return None;
+   }
+   let is_user = user_vtbl != 0 && vtbl == user_vtbl;
+   let is_role = !is_user && role_vtbl != 0 && vtbl == role_vtbl;
+   if !is_user && !is_role {
+      return None;
+   }
+   // SAFETY: `vtbl` matched a verified `size == 8, align == 8` closure vtable,
+   // so `rc_inner + 0x10` holds the captured `u64` snowflake ID.
+   let id = unsafe {
+      (rc_inner as *const u8)
+         .add(RC_CAPTURE_ID_OFF)
+         .cast::<u64>()
+         .read()
+   };
+   if id == 0 {
+      return None;
+   }
+   Some(if is_user {
+      MentionKind::User(id)
+   } else {
+      MentionKind::Role(id)
+   })
+}
+
+/// Rotates the last pushed element of a `SmallVec<[AnyElement; 2]>` to index
+/// `0` (`[Child #0, ..., New] -> [New, Child #0, ...]`).
+///
+/// # Safety
+/// `smallvec_ptr` must point to a live `SmallVec<[AnyElement; 2]>` with
+/// `0x20`-byte elements and tag/cap at `+0x40`.
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+pub(super) unsafe fn rotate_smallvec_last_to_front(smallvec_ptr: *mut u8) -> bool {
+   if smallvec_ptr.is_null() {
+      return false;
+   }
+   // SAFETY: Caller guarantees `smallvec_ptr` holds `cap_or_len` at `+0x40`.
+   let tag = unsafe {
+      smallvec_ptr
+         .add(SMALLVEC_TAG_OFF)
+         .cast::<usize>()
+         .read_unaligned()
+   };
+   if tag <= SMALLVEC_INLINE_CAP {
+      if tag < 2 {
+         return tag == 1;
+      }
+      // SAFETY: `tag == 2` means both inline `[u8; 32]` slots are initialized.
+      let slice = unsafe {
+         std::slice::from_raw_parts_mut(smallvec_ptr.cast::<[u8; ANY_ELEMENT_BYTES]>(), tag)
+      };
+      slice.rotate_right(1);
+      return true;
+   }
+   // SAFETY: `tag > 2` means spilled `(data, len)` at `+0x00`/`+0x08`,
+   // `cap = tag` at `+0x40`.
+   let (data, len) = unsafe {
+      (
+         smallvec_ptr.cast::<*mut u8>().read_unaligned(),
+         smallvec_ptr.add(8).cast::<usize>().read_unaligned(),
+      )
+   };
+   if data.is_null()
+      || !(data as usize).is_multiple_of(8)
+      || len < 2
+      || len > tag
+      || len > MAX_SMALLVEC_CHILDREN
+   {
+      return false;
+   }
+   // SAFETY: `data` is non-null, aligned, and holds `len` initialized `[u8;
+   // 32]` elements bounded by `cap = tag` and `MAX_SMALLVEC_CHILDREN`.
+   let slice =
+      unsafe { std::slice::from_raw_parts_mut(data.cast::<[u8; ANY_ELEMENT_BYTES]>(), len) };
+   slice.rotate_right(1);
+   true
 }
 
 /// Parses `"user-mention:<snowflake>"` or `"role-mention:<snowflake>"`,
@@ -234,7 +363,9 @@ mod arm64 {
    use super::{
       MentionAvatarsTargets,
       MentionKind,
+      extract_mention_from_rc_pair,
       lookup_mention_icon_url,
+      rotate_smallvec_last_to_front,
       strip_leading_at_shared_ptr,
    };
    use crate::plugin_bus::{
@@ -255,7 +386,10 @@ mod arm64 {
    const DIV_CHILDREN_OFF: usize = 0x40;
    const MENTION_AVATAR_PX: f32 = 16.0;
    const MENTION_AVATAR_RADIUS: f32 = 8.0;
+   const MENTION_AVATAR_GAP_PX: f32 = 4.0;
 
+   static USER_MENTION_VTABLE: AtomicUsize = AtomicUsize::new(0);
+   static ROLE_MENTION_VTABLE: AtomicUsize = AtomicUsize::new(0);
    static ORIG_BOUNDS_OVERLAY: AtomicUsize = AtomicUsize::new(0);
    static ORIG_DIV_CHILDREN: AtomicUsize = AtomicUsize::new(0);
    static ORIG_BIND_USER_MENTION: AtomicUsize = AtomicUsize::new(0);
@@ -279,31 +413,49 @@ mod arm64 {
       outcome: &mut SyncOutcome,
       summary: &mut Wave3InstallSummary,
    ) {
-      // SAFETY: Verified `sret` ABIs on macOS `arm64` `2.0.101686`;
-      // `attach_if_needed` publishes each trampoline via
+      let user_vtbl = targets
+         .user_mention_vtable_rva
+         .and_then(|rva| usize::try_from(rva).ok())
+         .and_then(|rva| base_live.checked_add(rva))
+         .unwrap_or(0);
+      let role_vtbl = targets
+         .role_mention_vtable_rva
+         .and_then(|rva| usize::try_from(rva).ok())
+         .and_then(|rva| base_live.checked_add(rva))
+         .unwrap_or(0);
+      // SAFETY: Verified `sret` ABIs on macOS `arm64` `2.0.101686`; vtable
+      // addresses are published with `Release` strictly before attaching
+      // `bounds_overlay`, and `attach_if_needed` publishes each trampoline via
       // `InlineHook::attach_sret_into` strictly before patching.
       unsafe {
-         attach_if_needed(
-            summary,
-            true,
-            base_live,
-            targets.bounds_overlay_rva,
-            detour_bounds_overlay as *const () as usize,
-            &ORIG_BOUNDS_OVERLAY,
-            true,
-            outcome,
-         );
-         if ORIG_BOUNDS_OVERLAY.load(Ordering::Acquire) != 0 {
+         if user_vtbl != 0
+            && targets.bounds_overlay_rva.is_some()
+            && targets.div_children_rva.is_some()
+         {
+            USER_MENTION_VTABLE.store(user_vtbl, Ordering::Release);
+            ROLE_MENTION_VTABLE.store(role_vtbl, Ordering::Release);
             attach_if_needed(
                summary,
                true,
                base_live,
-               targets.div_children_rva,
-               detour_div_children as *const () as usize,
-               &ORIG_DIV_CHILDREN,
+               targets.bounds_overlay_rva,
+               detour_bounds_overlay as *const () as usize,
+               &ORIG_BOUNDS_OVERLAY,
                true,
                outcome,
             );
+            if ORIG_BOUNDS_OVERLAY.load(Ordering::Acquire) != 0 {
+               attach_if_needed(
+                  summary,
+                  true,
+                  base_live,
+                  targets.div_children_rva,
+                  detour_div_children as *const () as usize,
+                  &ORIG_DIV_CHILDREN,
+                  true,
+                  outcome,
+               );
+            }
          }
          attach_if_needed(
             summary,
@@ -318,16 +470,36 @@ mod arm64 {
       }
    }
 
+   unsafe fn prepend_any_element(smallvec_ptr: *mut u8, elem: crate::gpui::RawAnyElement) -> bool {
+      if smallvec_ptr.is_null() {
+         return false;
+      }
+      // SAFETY: `smallvec_ptr` is `Div::children` (`SmallVec<[AnyElement;
+      // 2]>`); Discord's `push_child` handles any `2 -> 3` inline-to-heap
+      // spill.
+      if !unsafe { crate::gpui::push_child(smallvec_ptr.cast(), elem) } {
+         return false;
+      }
+      // SAFETY: `push_child` left `smallvec_ptr` initialized with >= 1 element.
+      unsafe { rotate_smallvec_last_to_front(smallvec_ptr) }
+   }
+
    unsafe extern "C" fn detour_bounds_overlay(
       sret: *mut c_void,
       id_fn_pair: *const [usize; 2],
       inset: *const [f32; 4],
       app: *mut c_void,
    ) -> *mut c_void {
-      // Do not invoke Discord's unverified `id_fn_pair` closure vtable until
-      // its exact drop/return ABI is verified live on `2.0.101686`. Clear any
-      // stale TLS entry before forwarding untouched.
-      PENDING_MENTION.with(|c| c.set(None));
+      let mention = if is_policy_enabled(POLICY_MENTION_AVATARS) {
+         let user_vtbl = USER_MENTION_VTABLE.load(Ordering::Acquire);
+         let role_vtbl = ROLE_MENTION_VTABLE.load(Ordering::Acquire);
+         // SAFETY: `x0` is `&Rc<dyn Fn() -> SharedString>`; vtable pointers
+         // were published with `Release` before attaching this detour.
+         unsafe { extract_mention_from_rc_pair(id_fn_pair, user_vtbl, role_vtbl) }
+      } else {
+         None
+      };
+      PENDING_MENTION.with(|c| c.set(mention));
       let tramp = ORIG_BOUNDS_OVERLAY.load(Ordering::Acquire);
       if tramp == 0 {
          return sret;
@@ -359,14 +531,15 @@ mod arm64 {
                   if let Some(elem) =
                      crate::gpui::build_img_element(&url, MENTION_AVATAR_PX, MENTION_AVATAR_RADIUS)
                   {
-                     // SAFETY: `sret` holds a live `Div` with `children`
-                     // (`SmallVec<[AnyElement; 2]>`) at `+0x40`.
-                     let _ = unsafe {
-                        crate::gpui::push_child(
-                           sret.cast::<u8>().add(DIV_CHILDREN_OFF).cast(),
-                           elem,
-                        )
-                     };
+                     // SAFETY: `sret` holds a live `Div` with `children` at
+                     // `+0x40` and initialized `Interactivity` (`div_style_mut`
+                     // verified at `0xa8a945c` on `2.0.101686`).
+                     unsafe {
+                        if prepend_any_element(sret.cast::<u8>().add(DIV_CHILDREN_OFF), elem) {
+                           let _ =
+                              crate::gpui::style_div_inline_row(sret.cast(), MENTION_AVATAR_GAP_PX);
+                        }
+                     }
                   }
                }
             }));
@@ -430,6 +603,25 @@ pub(super) fn strip_static_at_for_tests(s: &'static str) -> Option<(usize, usize
    let ptr = usize::from_ne_bytes(raw[8..16].try_into().unwrap_or([0; 8]));
    let len = usize::from_ne_bytes(raw[16..24].try_into().unwrap_or([0; 8]));
    Some((ptr, len))
+}
+
+#[cfg(test)]
+pub(super) fn extract_mention_for_tests(
+   pair: Option<&[usize; 2]>,
+   user_vtbl: usize,
+   role_vtbl: usize,
+) -> Option<MentionKind> {
+   let ptr = pair.map_or(std::ptr::null(), |p| p as *const [usize; 2]);
+   // SAFETY: Callers supply either `None` (null) or a valid aligned stack pair
+   // matching the selected vtable (`RcInner<u64>` when matching).
+   unsafe { extract_mention_from_rc_pair(ptr, user_vtbl, role_vtbl) }
+}
+
+#[cfg(test)]
+pub(super) fn rotate_smallvec_for_tests(sv: &mut [usize; 9]) -> bool {
+   // SAFETY: `[usize; 9]` is 72 bytes (`0x48`), 8-byte aligned, matching
+   // `SmallVec<[AnyElement; 2]>` layout.
+   unsafe { rotate_smallvec_last_to_front(sv.as_mut_ptr().cast()) }
 }
 
 #[cfg(test)]

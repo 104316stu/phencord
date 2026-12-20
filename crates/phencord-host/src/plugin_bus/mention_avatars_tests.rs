@@ -10,8 +10,10 @@ use phencord_sigscan::Wave3HookSigs;
 use super::{
    MentionAvatarsTargets,
    MentionKind,
+   extract_mention_for_tests,
    lookup_mention_icon_url,
    parse_mention_id,
+   rotate_smallvec_for_tests,
    strip_leading_at,
    strip_leading_at_in_shared_string,
    strip_static_at_for_tests,
@@ -262,9 +264,11 @@ fn sync_mention_avatars_hooks_is_lazy_and_skips_missing_targets() {
    reset_policy_state();
 
    let targets = MentionAvatarsTargets {
-      bounds_overlay_rva:    Some(0x1000),
-      div_children_rva:      Some(0x2000),
-      bind_user_mention_rva: Some(0x3000),
+      bounds_overlay_rva:      Some(0x1000),
+      div_children_rva:        Some(0x2000),
+      bind_user_mention_rva:   Some(0x3000),
+      user_mention_vtable_rva: Some(0x4000),
+      role_mention_vtable_rva: Some(0x5000),
    };
    assert_eq!(
       sync_mention_avatars_for_tests(targets, false),
@@ -288,24 +292,63 @@ fn from_sigs_resolves_all_targets_and_fails_closed_on_partial_pair() {
       mention_bounds_overlay_rva: Some(0x933_2ED8),
       mention_div_children_rva: Some(0x9DC_ABCC),
       bind_user_mention_rva: Some(0x66E_E764),
+      user_mention_vtable_rva: Some(0x198F_FE48),
+      role_mention_vtable_rva: Some(0x198F_FE78),
       ..Wave3HookSigs::default()
    };
    let resolved = MentionAvatarsTargets::from_sigs(&full);
    assert!(!resolved.is_empty());
    assert_eq!(resolved, MentionAvatarsTargets {
-      bounds_overlay_rva:    Some(0x933_2ED8),
-      div_children_rva:      Some(0x9DC_ABCC),
-      bind_user_mention_rva: Some(0x66E_E764),
+      bounds_overlay_rva:      Some(0x933_2ED8),
+      div_children_rva:        Some(0x9DC_ABCC),
+      bind_user_mention_rva:   Some(0x66E_E764),
+      user_mention_vtable_rva: Some(0x198F_FE48),
+      role_mention_vtable_rva: Some(0x198F_FE78),
    });
+
+   // Role vtable is optional as long as user vtable is present.
+   let user_only_vt = Wave3HookSigs {
+      role_mention_vtable_rva: None,
+      ..full.clone()
+   };
+   assert_eq!(
+      MentionAvatarsTargets::from_sigs(&user_only_vt),
+      MentionAvatarsTargets {
+         bounds_overlay_rva:      Some(0x933_2ED8),
+         div_children_rva:        Some(0x9DC_ABCC),
+         bind_user_mention_rva:   Some(0x66E_E764),
+         user_mention_vtable_rva: Some(0x198F_FE48),
+         role_mention_vtable_rva: None,
+      }
+   );
+
+   // Missing user vtable disables overlay/children even when both hook RVAs are
+   // present.
+   let no_user_vt = Wave3HookSigs {
+      user_mention_vtable_rva: None,
+      ..full
+   };
+   assert_eq!(
+      MentionAvatarsTargets::from_sigs(&no_user_vt),
+      MentionAvatarsTargets {
+         bounds_overlay_rva:      None,
+         div_children_rva:        None,
+         bind_user_mention_rva:   Some(0x66E_E764),
+         user_mention_vtable_rva: None,
+         role_mention_vtable_rva: None,
+      }
+   );
 
    let only_overlay = Wave3HookSigs {
       mention_bounds_overlay_rva: Some(0x933_2ED8),
+      user_mention_vtable_rva: Some(0x198F_FE48),
       ..Wave3HookSigs::default()
    };
    assert!(MentionAvatarsTargets::from_sigs(&only_overlay).is_empty());
 
    let only_children = Wave3HookSigs {
       mention_div_children_rva: Some(0x9DC_ABCC),
+      user_mention_vtable_rva: Some(0x198F_FE48),
       ..Wave3HookSigs::default()
    };
    assert!(MentionAvatarsTargets::from_sigs(&only_children).is_empty());
@@ -313,14 +356,17 @@ fn from_sigs_resolves_all_targets_and_fails_closed_on_partial_pair() {
    let overlay_and_bind = Wave3HookSigs {
       mention_bounds_overlay_rva: Some(0x933_2ED8),
       bind_user_mention_rva: Some(0x66E_E764),
+      user_mention_vtable_rva: Some(0x198F_FE48),
       ..Wave3HookSigs::default()
    };
    assert_eq!(
       MentionAvatarsTargets::from_sigs(&overlay_and_bind),
       MentionAvatarsTargets {
-         bounds_overlay_rva:    None,
-         div_children_rva:      None,
-         bind_user_mention_rva: Some(0x66E_E764),
+         bounds_overlay_rva:      None,
+         div_children_rva:        None,
+         bind_user_mention_rva:   Some(0x66E_E764),
+         user_mention_vtable_rva: None,
+         role_mention_vtable_rva: None,
       }
    );
 
@@ -331,9 +377,165 @@ fn from_sigs_resolves_all_targets_and_fails_closed_on_partial_pair() {
    assert_eq!(
       MentionAvatarsTargets::from_sigs(&only_bind),
       MentionAvatarsTargets {
-         bounds_overlay_rva:    None,
-         div_children_rva:      None,
-         bind_user_mention_rva: Some(0x66E_E764),
+         bounds_overlay_rva:      None,
+         div_children_rva:        None,
+         bind_user_mention_rva:   Some(0x66E_E764),
+         user_mention_vtable_rva: None,
+         role_mention_vtable_rva: None,
       }
    );
+}
+
+#[test]
+fn extract_mention_from_rc_pair_matches_only_known_vtables() {
+   const USER_VTBL: usize = 0x1198_FFE48;
+   const ROLE_VTBL: usize = 0x1198_FFE78;
+   const EVERYONE_VTBL: usize = 0x1198_FFEA8;
+
+   #[repr(C)]
+   struct RcCapture {
+      strong: usize,
+      weak:   usize,
+      id:     u64,
+   }
+
+   let user_rc = RcCapture {
+      strong: 1,
+      weak:   1,
+      id:     123_456_789_012_345_678,
+   };
+   let role_rc = RcCapture {
+      strong: 1,
+      weak:   1,
+      id:     987_654_321_098_765_432,
+   };
+   let zero_rc = RcCapture {
+      strong: 1,
+      weak:   1,
+      id:     0,
+   };
+   // ZST allocation with no `+0x10` payload field (mirrors `@everyone`).
+   let everyone_zst: [usize; 2] = [1, 1];
+
+   let user_pair = [(&user_rc as *const RcCapture) as usize, USER_VTBL];
+   let role_pair = [(&role_rc as *const RcCapture) as usize, ROLE_VTBL];
+   let zero_user_pair = [(&zero_rc as *const RcCapture) as usize, USER_VTBL];
+   let zero_role_pair = [(&zero_rc as *const RcCapture) as usize, ROLE_VTBL];
+   let everyone_pair = [(&everyone_zst as *const [usize; 2]) as usize, EVERYONE_VTBL];
+   let null_rc_pair = [0, USER_VTBL];
+   let unaligned_rc_pair = [user_pair[0] + 1, USER_VTBL];
+
+   assert_eq!(
+      extract_mention_for_tests(Some(&user_pair), USER_VTBL, ROLE_VTBL),
+      Some(MentionKind::User(123_456_789_012_345_678))
+   );
+   assert_eq!(
+      extract_mention_for_tests(Some(&role_pair), USER_VTBL, ROLE_VTBL),
+      Some(MentionKind::Role(987_654_321_098_765_432))
+   );
+   assert_eq!(
+      extract_mention_for_tests(Some(&role_pair), USER_VTBL, 0),
+      None
+   );
+   assert_eq!(
+      extract_mention_for_tests(Some(&zero_user_pair), USER_VTBL, ROLE_VTBL),
+      None
+   );
+   assert_eq!(
+      extract_mention_for_tests(Some(&zero_role_pair), USER_VTBL, ROLE_VTBL),
+      None
+   );
+   assert_eq!(
+      extract_mention_for_tests(Some(&everyone_pair), USER_VTBL, ROLE_VTBL),
+      None
+   );
+   assert_eq!(
+      extract_mention_for_tests(Some(&null_rc_pair), USER_VTBL, ROLE_VTBL),
+      None
+   );
+   assert_eq!(
+      extract_mention_for_tests(Some(&unaligned_rc_pair), USER_VTBL, ROLE_VTBL),
+      None
+   );
+   assert_eq!(extract_mention_for_tests(None, USER_VTBL, ROLE_VTBL), None);
+   assert_eq!(extract_mention_for_tests(Some(&user_pair), 0, 0), None);
+}
+
+#[test]
+fn rotate_smallvec_last_to_front_handles_inline_and_spilled_buffers() {
+   let mk = |tag: u8| -> [u8; 32] {
+      let mut e = [tag; 32];
+      e[0] = tag;
+      e[31] = tag.wrapping_add(1);
+      e
+   };
+   let read_elem = |sv: &[usize; 9], idx: usize| -> [u8; 32] {
+      let mut out = [0u8; 32];
+      for w in 0..4 {
+         out[w * 8..(w + 1) * 8].copy_from_slice(&sv[idx * 4 + w].to_ne_bytes());
+      }
+      out
+   };
+   let write_elem = |sv: &mut [usize; 9], idx: usize, e: [u8; 32]| {
+      for w in 0..4 {
+         sv[idx * 4 + w] = usize::from_ne_bytes(e[w * 8..(w + 1) * 8].try_into().unwrap());
+      }
+   };
+
+   // Inline len = 2, tag = 2: [Child0, Avatar] -> [Avatar, Child0].
+   let mut inline = [0usize; 9];
+   write_elem(&mut inline, 0, mk(0x11));
+   write_elem(&mut inline, 1, mk(0x22));
+   inline[8] = 2;
+   assert!(rotate_smallvec_for_tests(&mut inline));
+   assert_eq!(inline[8], 2);
+   assert_eq!(read_elem(&inline, 0), mk(0x22));
+   assert_eq!(read_elem(&inline, 1), mk(0x11));
+
+   // Inline len = 1 stays intact; len = 0 returns false.
+   let mut one = [0usize; 9];
+   write_elem(&mut one, 0, mk(0x33));
+   one[8] = 1;
+   assert!(rotate_smallvec_for_tests(&mut one));
+   assert_eq!(read_elem(&one, 0), mk(0x33));
+   let mut empty = [0usize; 9];
+   assert!(!rotate_smallvec_for_tests(&mut empty));
+
+   // Spilled heap len = 3, cap = 4: [Child0, Overlay, Avatar] ->
+   // [Avatar, Child0, Overlay] while leaving spare slot [3] untouched.
+   let mut heap: Vec<[u64; 4]> = vec![[0u64; 4]; 4];
+   for (idx, tag) in [0xA1u8, 0xB2u8, 0xC3u8, 0xFFu8].into_iter().enumerate() {
+      let bytes = mk(tag);
+      for w in 0..4 {
+         heap[idx][w] = u64::from_ne_bytes(bytes[w * 8..(w + 1) * 8].try_into().unwrap());
+      }
+   }
+   let mut spilled = [0usize; 9];
+   spilled[0] = heap.as_mut_ptr() as usize;
+   spilled[1] = 3;
+   spilled[8] = 4;
+   assert!(rotate_smallvec_for_tests(&mut spilled));
+   assert_eq!(spilled[1], 3);
+   assert_eq!(spilled[8], 4);
+   let heap_tag = |slot: [u64; 4]| -> [u8; 32] {
+      let mut out = [0u8; 32];
+      for w in 0..4 {
+         out[w * 8..(w + 1) * 8].copy_from_slice(&slot[w].to_ne_bytes());
+      }
+      out
+   };
+   assert_eq!(heap_tag(heap[0]), mk(0xC3));
+   assert_eq!(heap_tag(heap[1]), mk(0xA1));
+   assert_eq!(heap_tag(heap[2]), mk(0xB2));
+   assert_eq!(heap_tag(heap[3]), mk(0xFF));
+
+   // Malformed spilled metadata fails closed.
+   let mut bad_null = [0, 3, 0, 0, 0, 0, 0, 0, 4];
+   assert!(!rotate_smallvec_for_tests(&mut bad_null));
+   let mut bad_len = [heap.as_mut_ptr() as usize, 5, 0, 0, 0, 0, 0, 0, 4];
+   assert!(!rotate_smallvec_for_tests(&mut bad_len));
+   let mut bad_one = [heap.as_mut_ptr() as usize, 1, 0, 0, 0, 0, 0, 0, 4];
+   assert!(!rotate_smallvec_for_tests(&mut bad_one));
+   let mut bad_huge = [heap.as_mut_ptr() as usize, 1025, 0, 0, 0, 0, 0, 0, 2048];
+   assert!(!rotate_smallvec_for_tests(&mut bad_huge));
 }
