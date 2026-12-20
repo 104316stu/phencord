@@ -60,13 +60,16 @@ pub(crate) const fn choose_z_order_action(
 }
 
 /// Returns the fallback Z-order target when `SetWindowPos(hwnd, above, ..)`
-/// fails (e.g., due to UIPI / cross-ZBID rejection or a concurrently closed
-/// neighbor window).
+/// fails (e.g., due to UIPI / cross-ZBID rejection).
+///
+/// Only falls back to `HWND_TOPMOST` when `host` itself is topmost; for a
+/// normal host window covered by an elevated neighbor, returning `None` avoids
+/// promoting `oneko` to `HWND_TOP` above unrelated active apps on every tick.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) const fn fallback_on_above_failure(host_is_topmost: bool) -> ZOrderInsert {
+pub(crate) const fn fallback_on_above_failure(host_is_topmost: bool) -> Option<ZOrderInsert> {
    if host_is_topmost {
-      ZOrderInsert::Topmost
+      Some(ZOrderInsert::Topmost)
    } else {
-      ZOrderInsert::Top
+      None
    }
 }

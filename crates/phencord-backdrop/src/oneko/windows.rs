@@ -247,12 +247,9 @@ unsafe fn sync_z_order_above_host(hwnd: *mut c_void, host: *mut c_void) {
       };
       if SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, flags) == 0
          && action.insert == ZOrderInsert::AboveHost
+         && fallback_on_above_failure(host_topmost) == Some(ZOrderInsert::Topmost)
       {
-         let fallback = match fallback_on_above_failure(host_topmost) {
-            ZOrderInsert::Topmost => HWND_TOPMOST,
-            ZOrderInsert::Top | ZOrderInsert::AboveHost => HWND_TOP,
-         };
-         let _ = SetWindowPos(hwnd, fallback, 0, 0, 0, 0, flags);
+         let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
       }
    }
 }

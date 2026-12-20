@@ -392,6 +392,6 @@ fn z_order_action_never_passes_topmost_above_normal_host_and_demotes_self() {
          insert:           ZOrderInsert::Topmost,
       }
    );
-   assert_eq!(fallback_on_above_failure(true), ZOrderInsert::Topmost);
-   assert_eq!(fallback_on_above_failure(false), ZOrderInsert::Top);
+   assert_eq!(fallback_on_above_failure(true), Some(ZOrderInsert::Topmost));
+   assert_eq!(fallback_on_above_failure(false), None);
 }
