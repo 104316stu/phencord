@@ -38,6 +38,7 @@ use crate::watcher::{
    DEBOUNCE_MAX_DELAY,
    DEBOUNCE_QUIET,
    OwnWriteTracker,
+   PLUGIN_DEBOUNCE_QUIET,
    run_watcher_loop,
 };
 
@@ -84,6 +85,22 @@ fn wait_for<F: Fn() -> bool>(timeout: Duration, pred: F) -> bool {
    pred()
 }
 
+fn drain_initial_events(rx: &std::sync::mpsc::Receiver<notify::Result<notify::Event>>) {
+   // macOS FSEvents can deliver pre-start events from creating the temp tree
+   // even with `kFSEventStreamEventIdSinceNow`. Drain until a full quiet
+   // window elapses so they never enter `run_watcher_loop` (where `plugins/`
+   // extends the debounce to `PLUGIN_DEBOUNCE_QUIET`).
+   let deadline = Instant::now() + Duration::from_secs(2);
+   let quiet = PLUGIN_DEBOUNCE_QUIET.max(Duration::from_millis(400));
+   while Instant::now() < deadline {
+      match rx.recv_timeout(quiet) {
+         Ok(_) => continue,
+         Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+         | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+      }
+   }
+}
+
 fn start_fs_watcher(
    root: &std::path::Path,
 ) -> (
@@ -128,9 +145,7 @@ fn real_filesystem_watcher_loads_rapid_edits_and_temp_rename() {
       .expect("write initial config");
 
    let (watcher, rx) = start_fs_watcher(&tmp.paths.root);
-   // Let macOS FSEvents flush historical events from creating the temp
-   // directory.
-   std::thread::sleep(Duration::from_millis(400));
+   drain_initial_events(&rx);
 
    let own = Arc::new(OwnWriteTracker::new());
    let reload_count = Arc::new(AtomicUsize::new(0));
@@ -156,7 +171,7 @@ fn real_filesystem_watcher_loads_rapid_edits_and_temp_rename() {
       );
    });
 
-   std::thread::sleep(Duration::from_millis(250));
+   std::thread::sleep(PLUGIN_DEBOUNCE_QUIET + Duration::from_millis(150));
    let base = reload_count.load(Ordering::Acquire);
 
    // 1. `plugin-data/` writes must never trigger a hot-reload.
@@ -232,7 +247,7 @@ fn real_filesystem_own_save_suppressed_and_rapid_external_edit_loaded() {
       .expect("write initial config");
 
    let (watcher, rx) = start_fs_watcher(&tmp.paths.root);
-   std::thread::sleep(Duration::from_millis(400));
+   drain_initial_events(&rx);
 
    let own = Arc::new(OwnWriteTracker::new());
    let reload_count = Arc::new(AtomicUsize::new(0));
@@ -258,7 +273,7 @@ fn real_filesystem_own_save_suppressed_and_rapid_external_edit_loaded() {
       );
    });
 
-   std::thread::sleep(Duration::from_millis(250));
+   std::thread::sleep(PLUGIN_DEBOUNCE_QUIET + Duration::from_millis(150));
    let base = reload_count.load(Ordering::Acquire);
 
    // 1. Phencord's own `PhencordConfig::save` must produce zero hot-reloads.
@@ -315,7 +330,7 @@ fn real_filesystem_deleted_config_then_restored_same_bytes_reloads() {
       .expect("write initial config");
 
    let (watcher, rx) = start_fs_watcher(&tmp.paths.root);
-   std::thread::sleep(Duration::from_millis(400));
+   drain_initial_events(&rx);
 
    let own = Arc::new(OwnWriteTracker::new());
    let reload_count = Arc::new(AtomicUsize::new(0));
@@ -341,7 +356,7 @@ fn real_filesystem_deleted_config_then_restored_same_bytes_reloads() {
       );
    });
 
-   std::thread::sleep(Duration::from_millis(250));
+   std::thread::sleep(PLUGIN_DEBOUNCE_QUIET + Duration::from_millis(150));
    let base = reload_count.load(Ordering::Acquire);
 
    // 1. Own save is suppressed.
