@@ -31,12 +31,11 @@ use phencord_sdk::{
    PluginV2,
    SettingValue,
    Settings,
+   UiActionEvent,
    UiButtonSpec,
    UiElement,
    UiLeafElement,
    UiLeafTarget,
-   UiMouseEvent,
-   UiMouseVerdict,
    UiNodeSnapshot,
    UiOp,
    UiTarget,
@@ -115,9 +114,9 @@ pub fn dearrow_text_scopes() -> Vec<UiTarget> {
     tags = ["Media", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [IncomingMessage, DynamicTheme, Time],
-    needs_v2 = [HttpFetch, UiTapLayout, UiTapText, UiTapMouse],
-    hooks = [IncomingMessage, UiLayout, UiText, UiMouse, HttpResponse],
+    needs = [IncomingMessage, UiSurface, DynamicTheme, Time],
+    needs_v2 = [HttpFetch, UiTapLayout, UiTapText],
+    hooks = [IncomingMessage, UiLayout, UiText, UiAction, HttpResponse],
 )]
 #[derive(Debug)]
 pub struct Dearrow {
@@ -376,15 +375,11 @@ impl PluginV2 for Dearrow {
       )))]
    }
 
-   fn on_ui_mouse_action(
-      &mut self,
-      cx: &mut CxV2<'_, Self::Settings>,
-      ev: &UiMouseEvent,
-   ) -> UiMouseVerdict {
-      if !self.enabled || ev.action_id != TOGGLE_ACTION {
-         return UiMouseVerdict::default();
+   fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
+      if !self.enabled || action.action_id != TOGGLE_ACTION {
+         return;
       }
-      if let Some(vid) = ev.target_id.as_deref().filter(|s| is_valid_video_id(s)) {
+      if let Some(vid) = action.target_id.as_deref().filter(|s| is_valid_video_id(s)) {
          let currently_dearrow = self.is_showing_dearrow(vid, cx.settings());
          self
             .toggled_original
@@ -393,9 +388,6 @@ impl PluginV2 for Dearrow {
             self.maybe_fetch_video(cx, vid);
          }
          let _ = cx.ui().request_refresh();
-      }
-      UiMouseVerdict {
-         stop_propagation: true,
       }
    }
 

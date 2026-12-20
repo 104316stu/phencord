@@ -3,18 +3,17 @@
 #![forbid(unsafe_code)]
 
 use phencord_sdk::{
-   DispatchPhase,
+   Grant,
    GrantV2,
    HttpResponseEvent,
    ImplementedHooks,
-   MouseButton,
    PluginV2,
    SettingKind,
    SettingValue,
    TextContext,
+   UiActionEvent,
    UiElement,
    UiLeafElement,
-   UiMouseEvent,
    UiNodeSnapshot,
    UiOp,
    UiTextOp,
@@ -52,7 +51,11 @@ fn manifest_matches_catalog() {
    assert_eq!(m.base.name, "Dearrow");
    assert_eq!(m.base.tags, vec!["Media", "Utility"]);
    assert!(m.base.dependencies.is_empty());
+   assert!(m.base.needs.contains(&Grant::UiSurface));
    assert!(m.needs_v2.contains(&GrantV2::HttpFetch));
+   assert!(!m.needs_v2.contains(&GrantV2::UiTapMouse));
+   assert!(m.hooks.contains(ImplementedHooks::UI_ACTION));
+   assert!(!m.hooks.contains(ImplementedHooks::UI_MOUSE));
    assert!(m.hooks.contains(ImplementedHooks::HTTP_RESPONSE));
 
    let keys: Vec<&str> = m.base.settings.iter().map(|s| s.key.as_str()).collect();
@@ -225,32 +228,18 @@ fn fetches_rewrites_embeds_sets_ui_text_toggles_and_cleans_up() {
        &ui_ops[0],
        UiOp::PushElement(UiElement::Leaf(UiLeafElement::Button(b))) if b.label == "Original"
    ));
-   h.dispatch_ui_mouse_action(&UiMouseEvent {
+   h.dispatch_ui_action(&UiActionEvent {
       action_id:    "dearrow.toggle".to_owned(),
       target_id:    Some("dQw4w9WgXcQ".to_owned()),
-      button:       MouseButton::Left,
-      phase:        DispatchPhase::Bubble,
-      shift:        false,
-      ctrl:         false,
-      alt:          false,
-      meta:         false,
       payload_json: None,
-      clicks:       1,
    });
    assert_eq!(h.dispatch_incoming(&msg), Verdict::Pass);
 
    // replaceElements = "2" rewrites thumbnail only, leaving title untouched.
-   h.dispatch_ui_mouse_action(&UiMouseEvent {
+   h.dispatch_ui_action(&UiActionEvent {
       action_id:    "dearrow.toggle".to_owned(),
       target_id:    Some("dQw4w9WgXcQ".to_owned()),
-      button:       MouseButton::Left,
-      phase:        DispatchPhase::Bubble,
-      shift:        false,
-      ctrl:         false,
-      alt:          false,
-      meta:         false,
       payload_json: None,
-      clicks:       1,
    });
    h.set_setting("replaceElements", SettingValue::String("2".to_owned()));
    match h.dispatch_incoming(&msg) {
@@ -401,17 +390,10 @@ fn toggle_fetches_on_first_click_when_dearrow_by_default_is_false() {
    assert!(h.host().http_requests.is_empty());
 
    // First toggle click switches to Dearrow and fetches immediately.
-   h.dispatch_ui_mouse_action(&UiMouseEvent {
+   h.dispatch_ui_action(&UiActionEvent {
       action_id:    "dearrow.toggle".to_owned(),
       target_id:    Some("dQw4w9WgXcQ".to_owned()),
-      button:       MouseButton::Left,
-      phase:        DispatchPhase::Bubble,
-      shift:        false,
-      ctrl:         false,
-      alt:          false,
-      meta:         false,
       payload_json: None,
-      clicks:       1,
    });
    assert_eq!(h.host().http_requests.len(), 1);
    let (req_id, req) = h.host().http_requests[0].clone();
@@ -442,17 +424,10 @@ fn toggle_fetches_on_first_click_when_dearrow_by_default_is_false() {
    }
 
    // Clicking again switches back to original without issuing another fetch.
-   h.dispatch_ui_mouse_action(&UiMouseEvent {
+   h.dispatch_ui_action(&UiActionEvent {
       action_id:    "dearrow.toggle".to_owned(),
       target_id:    Some("dQw4w9WgXcQ".to_owned()),
-      button:       MouseButton::Left,
-      phase:        DispatchPhase::Bubble,
-      shift:        false,
-      ctrl:         false,
-      alt:          false,
-      meta:         false,
       payload_json: None,
-      clicks:       1,
    });
    assert_eq!(h.host().http_requests.len(), 1);
    assert_eq!(h.dispatch_incoming(&msg), Verdict::Pass);
