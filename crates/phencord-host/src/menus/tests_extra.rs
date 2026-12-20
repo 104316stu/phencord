@@ -40,9 +40,12 @@ use super::{
    targets::{
       AppMenuSummary,
       classify_app_menu,
+      expire_expr_picker_for_tests,
       expire_guild_target_for_tests,
       inspect_app_items,
+      parse_expression_snowflake_from_url,
       record_channel_target,
+      record_expr_picker_meta,
       record_guild_target,
       record_msg_target,
       record_role_target,
@@ -589,4 +592,142 @@ fn arm64_motion_detour_abi_matches_explicit_x0_out_and_s0_progress() {
       SEEN_EXIT_PROGRESS_BITS.load(Ordering::SeqCst),
       (prog.to_bits() as usize) ^ 0x33 ^ 0x44 ^ 0x05 ^ 0x06
    );
+}
+
+#[test]
+fn parse_expression_snowflake_accepts_only_strict_discord_cdn_urls() {
+   assert_eq!(
+      parse_expression_snowflake_from_url(
+         "https://cdn.discordapp.com/emojis/123456789012345678.webp?size=96&quality=lossless"
+      ),
+      Some(123_456_789_012_345_678)
+   );
+   assert_eq!(
+      parse_expression_snowflake_from_url(
+         "https://MEDIA.DISCORDAPP.NET:443/stickers/987654321098765432.png?size=160"
+      ),
+      Some(987_654_321_098_765_432)
+   );
+   assert_eq!(
+      parse_expression_snowflake_from_url(
+         "https://cdn.discordapp.com/stickers/987654321098765432.json"
+      ),
+      Some(987_654_321_098_765_432)
+   );
+
+   for bad in [
+      "http://cdn.discordapp.com/emojis/123456789012345678.png",
+      "https://evil.example/emojis/123456789012345678.png",
+      "https://cdn.discordapp.com.evil.example/emojis/123456789012345678.png",
+      "https://user@cdn.discordapp.com/emojis/123456789012345678.png",
+      "https://cdn.discordapp.com:8443/emojis/123456789012345678.png",
+      "https://cdn.discordapp.com/attachments/123456789012345678/987654321098765432/a.png",
+      "https://cdn.discordapp.com/emojis/../123456789012345678.png",
+      "https://cdn.discordapp.com/emojis/123456789012345678.svg",
+      "https://cdn.discordapp.com/emojis/123456789012345678.png#frag",
+      "https://cdn.discordapp.com/emojis/12345.png",
+      "https://cdn.discordapp.com/emojis/000000000000000000.png",
+      "https://cdn.discordapp.com/emojis/sub/123456789012345678.png",
+      "https://cdn.discordapp.com/emojis/123456789012345678.json",
+   ] {
+      assert_eq!(
+         parse_expression_snowflake_from_url(bad),
+         None,
+         "expected None for {bad}"
+      );
+   }
+}
+
+#[test]
+fn expr_picker_metadata_populates_url_and_id_without_dev_mode_and_guards_staleness() {
+   let _g = MenuTestGuard::new();
+   let no_dev_ids = HashSet::new();
+   let emoji_url = "https://cdn.discordapp.com/emojis/123456789012345678.webp?size=96";
+
+   // No metadata captured yet -> empty target.
+   let empty = classify_hosted_menu("expression-picker", &no_dev_ids).expect("expr menu");
+   assert_eq!(empty.kind, MenuKind::ExpressionPicker);
+   assert_eq!(empty.message_id, None);
+   assert_eq!(empty.url, None);
+
+   // Dev Mode OFF: URL populates both `url` and parsed snowflake `message_id`.
+   record_expr_picker_meta(false, 0, None, Some(emoji_url.to_owned()));
+   let off = classify_hosted_menu("expression-picker", &no_dev_ids).expect("expr menu");
+   assert_eq!(off.message_id, Some(123_456_789_012_345_678));
+   assert_eq!(off.url.as_deref(), Some(emoji_url));
+
+   // Dev Mode ON with matching ID attaches URL; conflicting ID drops stale URL.
+   let matching: HashSet<String> = ["devmode-copy-id-123456789012345678".to_owned()]
+      .into_iter()
+      .collect();
+   let matched = classify_hosted_menu("expression-picker", &matching).expect("expr menu");
+   assert_eq!(matched.message_id, Some(123_456_789_012_345_678));
+   assert_eq!(matched.url.as_deref(), Some(emoji_url));
+
+   let conflicting: HashSet<String> = ["devmode-copy-id-999999999999999999".to_owned()]
+      .into_iter()
+      .collect();
+   let mismatch = classify_hosted_menu("expression-picker", &conflicting).expect("expr menu");
+   assert_eq!(mismatch.message_id, Some(999_999_999_999_999_999));
+   assert_eq!(mismatch.url, None);
+
+   // Expired metadata is ignored completely.
+   expire_expr_picker_for_tests();
+   let stale = classify_hosted_menu("expression-picker", &no_dev_ids).expect("expr menu");
+   assert_eq!(stale.message_id, None);
+   assert_eq!(stale.url, None);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn read_opt_rust_string_respects_option_string_niches_and_bounds() {
+   use super::pipeline2::read_opt_rust_string;
+
+   #[repr(C)]
+   struct RawOptString {
+      cap: usize,
+      ptr: *const u8,
+      len: usize,
+   }
+
+   let sample = b"https://cdn.discordapp.com/emojis/123456789012345678.gif";
+   let some_val = RawOptString {
+      cap: sample.len(),
+      ptr: sample.as_ptr(),
+      len: sample.len(),
+   };
+   let none_max = RawOptString {
+      cap: usize::MAX,
+      ptr: sample.as_ptr(),
+      len: sample.len(),
+   };
+   let none_niche2 = RawOptString {
+      cap: usize::MAX - 1,
+      ptr: sample.as_ptr(),
+      len: sample.len(),
+   };
+   let bad_len = RawOptString {
+      cap: 4,
+      ptr: sample.as_ptr(),
+      len: 8,
+   };
+   let empty = RawOptString {
+      cap: 0,
+      ptr: sample.as_ptr(),
+      len: 0,
+   };
+
+   // SAFETY: all `RawOptString` values live on stack with valid UTF-8 backing
+   // buffer `sample`.
+   unsafe {
+      assert_eq!(
+         read_opt_rust_string((&raw const some_val).cast()),
+         Some("https://cdn.discordapp.com/emojis/123456789012345678.gif")
+      );
+      assert_eq!(read_opt_rust_string((&raw const none_max).cast()), None);
+      assert_eq!(read_opt_rust_string((&raw const none_niche2).cast()), None);
+      assert_eq!(read_opt_rust_string((&raw const bad_len).cast()), None);
+      assert_eq!(read_opt_rust_string((&raw const empty).cast()), None);
+      assert_eq!(read_opt_rust_string(std::ptr::null()), None);
+   }
 }
