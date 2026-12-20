@@ -496,11 +496,7 @@ impl PluginV2 for ShowHiddenThings {
          return;
       };
       let now_ms = cx.time().unix_ms().unwrap_or(0);
-      let summary = match target
-         .guild_id
-         .as_deref()
-         .and_then(|gid| self.store.member(gid, uid))
-      {
+      let summary = match self.store.member_for_ui(target.guild_id.as_deref(), uid) {
          Some(m) => m.format_mod_summary(now_ms),
          None => {
             format!(

@@ -249,6 +249,23 @@ fn parses_iso8601_and_tracks_hidden_metadata() {
          .contains("Timeout until: 2026-12-20T00:00:00Z")
    );
 
+   // With only one tracked guild, Mod View resolves cached member data even
+   // when target.guild_id is None.
+   let no_guild_target = MenuTarget {
+      guild_id: None,
+      ..user_target.clone()
+   };
+   assert_eq!(h.dispatch_build_menu_items(&no_guild_target).len(), 1);
+   h.dispatch_menu_click(&items[0].item_id, &no_guild_target);
+   assert!(
+      h.host()
+         .typed_toasts
+         .last()
+         .unwrap()
+         .0
+         .contains("Timeout until: 2026-12-20T00:00:00Z")
+   );
+
    // Turning off settings hides each surface immediately.
    h.set_setting("showTimeouts", SettingValue::Bool(false));
    h.set_setting("showInvitesPaused", SettingValue::Bool(false));
@@ -605,6 +622,21 @@ fn extracts_last_snowflake_for_channel_row_and_isolates_members_per_guild() {
          .contains("Timeout until:")
    );
    h.dispatch_menu_click("phencord-show-mod-view", &g2_target);
+   assert!(
+      !h.host()
+         .typed_toasts
+         .last()
+         .unwrap()
+         .0
+         .contains("Timeout until:")
+   );
+   // Missing guild_id must not leak guild 1's timeout once multiple guilds are
+   // tracked.
+   let amb_target = MenuTarget {
+      guild_id: None,
+      ..g1_target.clone()
+   };
+   h.dispatch_menu_click("phencord-show-mod-view", &amb_target);
    assert!(
       !h.host()
          .typed_toasts
