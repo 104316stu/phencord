@@ -353,7 +353,7 @@ fn extract_picker_deltas(img: &BinaryImage<'_>, picker_fn: Func) -> Option<(usiz
             let branches_soon = steps[idx + 1..]
                .iter()
                .take(4)
-               .any(|s| matches!(s.op, StepOp::CondBranch));
+               .any(|s| matches!(s.op, StepOp::CondBranch { .. }));
             if (0x20..0x200).contains(&offset) && offset % 8 == 0 && branches_soon {
                intention_hits.insert(offset as usize);
             }
@@ -370,7 +370,7 @@ fn extract_picker_deltas(img: &BinaryImage<'_>, picker_fn: Func) -> Option<(usiz
             let branches_soon = steps[idx + 1..]
                .iter()
                .take(2)
-               .any(|s| matches!(s.op, StepOp::CondBranch));
+               .any(|s| matches!(s.op, StepOp::CondBranch { .. }));
             if (0x200..0x1000).contains(&offset) && branches_soon {
                burst_hits.insert(offset as usize);
             }

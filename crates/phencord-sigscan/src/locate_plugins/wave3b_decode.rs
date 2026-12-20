@@ -364,12 +364,14 @@ pub(super) fn spoiler_inline_prologue_matches(
             if steps[idx + 1..]
                .iter()
                .take(2)
-               .any(|next| matches!(next.op, StepOp::CondBranch))
+               .any(|next| matches!(next.op, StepOp::CondBranch { .. }))
             {
                return true;
             }
          },
-         StepOp::Call { .. } | StepOp::Jump { .. } | StepOp::CondBranch | StepOp::Ret => break,
+         StepOp::Call { .. } | StepOp::Jump { .. } | StepOp::CondBranch { .. } | StepOp::Ret => {
+            break;
+         },
          _ => {},
       }
    }

@@ -238,7 +238,7 @@ fn is_copy_call_step(img: &BinaryImage<'_>, step: &Step) -> bool {
       StepOp::Call { .. } => true,
       // Unresolved Linux ELF GOT `call [rip + disp32]` (e.g.
       // `R_X86_64_GLOB_DAT` `memcpy`).
-      StepOp::Other if img.arch == Arch::X64 && step.len == 6 => {
+      StepOp::IndirectBranch if img.arch == Arch::X64 && step.len == 6 => {
          img.text.slice_at(step.va, 2) == Some(&[0xFF, 0x15])
       },
       _ => false,

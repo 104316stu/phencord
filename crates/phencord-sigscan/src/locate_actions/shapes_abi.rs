@@ -164,7 +164,7 @@ fn classify_is_try_global(img: &BinaryImage<'_>, f: Func, steps: &[Step]) -> boo
    // panic strings).
    let cond_branches = steps
       .iter()
-      .filter(|s| matches!(s.op, StepOp::CondBranch))
+      .filter(|s| matches!(s.op, StepOp::CondBranch { .. }))
       .count();
    let loads_panic_msg = steps.iter().any(|s| {
       matches!(s.op, StepOp::Addr { target, .. }

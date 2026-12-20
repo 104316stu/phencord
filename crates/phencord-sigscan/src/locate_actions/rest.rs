@@ -239,7 +239,7 @@ pub(super) fn follow_stubs(img: &BinaryImage<'_>, mut va: u64) -> u64 {
                next = Some(target);
                break;
             },
-            StepOp::Call { .. } | StepOp::Ret | StepOp::CondBranch => {
+            StepOp::Call { .. } | StepOp::Ret | StepOp::CondBranch { .. } => {
                next = None;
                break;
             },
@@ -267,7 +267,7 @@ pub(super) fn is_arm64_ret_snippet(img: &BinaryImage<'_>, va: u64) -> bool {
    for s in func_decode::decode_func(img, va, end) {
       match s.op {
          StepOp::Ret => return true,
-         StepOp::Call { .. } | StepOp::Jump { .. } | StepOp::CondBranch => return false,
+         StepOp::Call { .. } | StepOp::Jump { .. } | StepOp::CondBranch { .. } => return false,
          _ => {},
       }
    }

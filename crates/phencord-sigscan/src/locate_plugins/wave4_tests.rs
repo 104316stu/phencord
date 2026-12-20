@@ -41,6 +41,9 @@ enum Op {
    JneFwd(u8),
    #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
    JmpFwd(u8),
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   JsFwd(u8),
+   IndirectCall,
    Pad(usize),
    Ret,
 }
@@ -102,7 +105,13 @@ fn encode_op(arch: Arch, op: Op, pc: u64, target: u64, indirect_got_calls: bool)
       #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
       (Arch::X64, Op::JmpFwd(off)) => vec![0xEB, off],
       #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
-      (Arch::Arm64, Op::JneFwd(_) | Op::JmpFwd(_)) => unreachable!("x64-only branch op"),
+      (Arch::X64, Op::JsFwd(off)) => vec![0x78, off],
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      (Arch::Arm64, Op::JneFwd(_) | Op::JmpFwd(_) | Op::JsFwd(_)) => {
+         unreachable!("x64-only branch op")
+      },
+      (Arch::Arm64, Op::IndirectCall) => words(&[0xD63F_0100]), // blr x8
+      (Arch::X64, Op::IndirectCall) => vec![0xFF, 0xD0],        // call rax
       (Arch::X64, Op::Pad(n)) => vec![0x90; n],
       (Arch::X64, Op::Ret) => vec![0xC3],
    }
@@ -587,6 +596,124 @@ fn elf64_resolves_wave4_targets_with_indirect_got_calls() {
    assert_eq!(sigs.forum_default_layout_rva, at("forum_layout"));
    assert_eq!(sigs.forum_default_tag_setting_rva, at("forum_tag"));
    assert_eq!(sigs.resolved_count(), 6);
+}
+
+#[test]
+fn rejects_bare_ret_short_getter_big_tail_jump_and_indirect_call_in_function_starts() {
+   for (format, arch) in targets() {
+      let mut program = full_wave4_program(false, false);
+      program.push(("bare_ret", vec![]));
+      program.push(("short_getter", vec![Op::Pad(8)]));
+      program.push(("big_tail_jump", vec![
+         Op::Pad(0x24),
+         Op::TailJump("helper_inner"),
+      ]));
+      program.push(("indirect_leaf", vec![Op::Pad(0x20), Op::IndirectCall]));
+      if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == "motion_owner") {
+         // Replace the valid triple with triples containing each invalid
+         // function (all present directly in `function_starts`, not omitted).
+         ops.clear();
+         ops.extend_from_slice(&[
+            Op::LocSlot(S_MOTION_UNIX, 42, 9),
+            Op::Call("animate_gifs"),
+            Op::Call("animate_emojis"),
+            Op::Call("bare_ret"),
+            Op::Call("animate_gifs"),
+            Op::Call("animate_emojis"),
+            Op::Call("short_getter"),
+            Op::Call("animate_gifs"),
+            Op::Call("animate_emojis"),
+            Op::Call("big_tail_jump"),
+            Op::Call("animate_gifs"),
+            Op::Call("animate_emojis"),
+            Op::Call("indirect_leaf"),
+         ]);
+      }
+      let (sigs, _) = scan_fixture(format, arch, &program);
+      let ctx = format!("{format:?}/{arch:?}");
+      assert_eq!(sigs.animate_gifs_rva, None, "{ctx}");
+      assert_eq!(sigs.animate_emojis_rva, None, "{ctx}");
+      assert_eq!(sigs.animate_stickers_rva, None, "{ctx}");
+   }
+}
+
+#[test]
+fn forum_defaults_fail_closed_on_interleaved_repeat_calls() {
+   for (format, arch) in targets() {
+      let mut program = full_wave4_program(false, false);
+      if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == "forum_owner") {
+         ops.clear();
+         ops.extend_from_slice(&[
+            Op::Call("forum_sort"),
+            Op::Call("forum_layout"),
+            Op::Call("forum_sort"),
+            Op::Call("forum_tag"),
+            Op::Text(S_MATCH_SOME),
+            Op::Text(S_MATCH_ALL),
+         ]);
+      }
+      let (sigs, _) = scan_fixture(format, arch, &program);
+      let ctx = format!("{format:?}/{arch:?}");
+      assert_eq!(sigs.forum_default_sort_rva, None, "{ctx}");
+      assert_eq!(sigs.forum_default_layout_rva, None, "{ctx}");
+      assert_eq!(sigs.forum_default_tag_setting_rva, None, "{ctx}");
+   }
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn pe_x64_rejects_early_ret_before_slow_call_and_accepts_multi_return_leaf() {
+   // 1) > 0x120-byte PE `.pdata` function with an early `ret` and a forward
+   //    conditional branch (`js`) to a slow-path `call` (both past `ret_end`
+   //    and right at `ret_end`).
+   for (label, gap_after_ret) in [("gap", 0x10u8), ("adjacent", 0u8)] {
+      let mut program = full_wave4_program(true, false);
+      // 0x12 (18 bytes) of pad + 1 byte ret = 0x13, then gap, then call +
+      // >0x120 pad. `js` skips 0x12 + 1 + gap bytes.
+      let skip = 0x12u8 + 1 + gap_after_ret;
+      let mut early_ops = vec![Op::JsFwd(skip), Op::Pad(0x12), Op::Ret];
+      if gap_after_ret > 0 {
+         early_ops.push(Op::Pad(gap_after_ret as usize));
+      }
+      early_ops.extend_from_slice(&[Op::Call("helper_inner"), Op::Pad(0x130)]);
+      program.push(("early_ret_slow_call", early_ops));
+      if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == "motion_owner") {
+         ops.clear();
+         ops.extend_from_slice(&[
+            Op::LocSlot(S_MOTION_WIN, 42, 9),
+            Op::Call("animate_gifs"),
+            Op::Call("animate_emojis"),
+            Op::Call("early_ret_slow_call"),
+         ]);
+      }
+      let (sigs, _) = scan_fixture_opts(BinaryFormat::Pe, Arch::X64, &program, &[], false);
+      assert_eq!(sigs.animate_gifs_rva, None, "{label}");
+      assert_eq!(sigs.animate_emojis_rva, None, "{label}");
+      assert_eq!(sigs.animate_stickers_rva, None, "{label}");
+   }
+
+   // 2) Multi-return `.pdata`-less PE leaf jumping forward (`jne`) past an
+   //    early `ret` to a shared epilogue must be accepted.
+   let mut program = full_wave4_program(true, false);
+   program.retain(|(n, _)| *n != "animate_stickers");
+   // `jne +0x15` skips `Pad(0x14)` + `Ret(1)` to land on shared epilogue
+   // `Pad(0x10) + Ret`.
+   program.push(("animate_stickers", vec![
+      Op::JneFwd(0x15),
+      Op::Pad(0x14),
+      Op::Ret,
+      Op::Pad(0x10),
+   ]));
+   let (sigs, at) = scan_fixture_opts(
+      BinaryFormat::Pe,
+      Arch::X64,
+      &program,
+      &["animate_stickers"],
+      false,
+   );
+   assert_eq!(sigs.animate_gifs_rva, at("animate_gifs"));
+   assert_eq!(sigs.animate_emojis_rva, at("animate_emojis"));
+   assert_eq!(sigs.animate_stickers_rva, at("animate_stickers"));
 }
 
 #[test]
