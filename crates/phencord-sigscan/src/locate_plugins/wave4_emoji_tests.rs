@@ -44,6 +44,7 @@ enum Op {
    CmpStateOff(u32, i8),
    CmpStateOffSplit(u32, u32, i8),
    Arm64LdpSplit(u32, i32, i8),
+   Arm64HeapLdpClobbersLoadedAndBase(u32, u32),
    #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
    CmpStateOffArg0(u32, i8),
    #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
@@ -56,6 +57,10 @@ enum Op {
    Shl4LeaMul5,
    #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
    LeaDisp50,
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   LeaRspDisp50,
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   LeaRbpDisp50,
    #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
    LeaMul5Shl4Mismatch,
    Pad(usize),
@@ -146,6 +151,26 @@ fn encode_op(
          ])
       },
       (Arch::X64, Op::Arm64LdpSplit(..)) => unreachable!("arm64-only op"),
+      (Arch::Arm64, Op::Arm64HeapLdpClobbersLoadedAndBase(hi, lo)) => {
+         assert!(hi.is_multiple_of(0x1000) && (lo & 7) == 0);
+         let hi_imm12 = (hi >> 12) & 0xFFF;
+         let lo_imm12 = (lo / 8) & 0xFFF;
+         words(&[
+            // Load field into x19, clobber loaded_off[x19] via heap ldp x19,
+            // x20, [x1]
+            0x9140_0009 | (hi_imm12 << 10),
+            0xF940_0133 | (lo_imm12 << 10),
+            0xA940_5033,
+            0xB100_067F, // cmn x19, #1
+            // Track base in x19, clobber base_offs[x19] via heap ldp x20, x19,
+            // [x1]
+            0x9140_0013 | (hi_imm12 << 10),
+            0xA940_4C34,
+            0xF940_0269 | (lo_imm12 << 10),
+            0xB100_053F, // cmn x9, #1
+         ])
+      },
+      (Arch::X64, Op::Arm64HeapLdpClobbersLoadedAndBase(..)) => unreachable!("arm64-only op"),
       (Arch::Arm64, Op::Pad(n)) => words(&vec![0xD503_201F; n / 4]),
       (Arch::Arm64, Op::Ret) => words(&[0xD65F_03C0]),
 
@@ -221,6 +246,16 @@ fn encode_op(
          vec![0x4C, 0x8D, 0x77, 0x50]
       },
       #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      (Arch::X64, Op::LeaRspDisp50) => {
+         // lea rax, [rsp + 0x50]
+         vec![0x48, 0x8D, 0x44, 0x24, 0x50]
+      },
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      (Arch::X64, Op::LeaRbpDisp50) => {
+         // lea rax, [rbp + 0x50]
+         vec![0x48, 0x8D, 0x45, 0x50]
+      },
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
       (Arch::X64, Op::LeaMul5Shl4Mismatch) => {
          // lea rax, [rsi + rsi*4]; shl rcx, 4 (mismatched regs)
          vec![0x48, 0x8D, 0x04, 0xB6, 0x48, 0xC1, 0xE1, 0x04]
@@ -234,6 +269,8 @@ fn encode_op(
          | Op::LeaMul5Shl4
          | Op::Shl4LeaMul5
          | Op::LeaDisp50
+         | Op::LeaRspDisp50
+         | Op::LeaRbpDisp50
          | Op::LeaMul5Shl4Mismatch,
       ) => {
          unreachable!("x64-only op")
@@ -668,6 +705,30 @@ fn x64_resolves_llvm_lea_shl_and_lea_disp_50_stride() {
          assert_eq!(sigs.emoji_drop_slice_rva, at("drop_scored_emoji_slice"));
       }
 
+      // `lea rax, [rbp + 0x50]` remains accepted, while stack-pointer
+      // `lea rax, [rsp + 0x50]` must not satisfy the stride check.
+      for (op, should_match) in [(Op::LeaRbpDisp50, true), (Op::LeaRspDisp50, false)] {
+         let mut program = emoji_program(format == BinaryFormat::Pe);
+         if let Some((_, ops)) = program
+            .iter_mut()
+            .find(|(n, _)| *n == "drop_scored_emoji_slice")
+         {
+            for cur in ops.iter_mut() {
+               if matches!(cur, Op::Imm50) {
+                  *cur = op;
+               }
+            }
+         }
+         let (sigs, at) = scan_fixture(format, Arch::X64, &program, &[]);
+         if should_match {
+            assert_eq!(sigs.emoji_sort_truncate_rva, at("sort_and_truncate_emojis"));
+            assert_eq!(sigs.emoji_drop_slice_rva, at("drop_scored_emoji_slice"));
+         } else {
+            assert_eq!(sigs.emoji_sort_truncate_rva, None);
+            assert_eq!(sigs.emoji_drop_slice_rva, None);
+         }
+      }
+
       // Mismatched `lea rax, [rsi + rsi*4]; shl rcx, 4` must not satisfy
       // stride.
       let mut bad = emoji_program(format == BinaryFormat::Pe);
@@ -712,6 +773,27 @@ fn arm64_state_off_decodes_signed_ldp_split_and_preserves_sp_epilogue() {
          Some(hi.wrapping_add_signed(fav_lo))
       );
    }
+}
+
+#[test]
+fn arm64_state_off_heap_ldp_clears_stale_loaded_and_base_offsets() {
+   let mut program = emoji_program(false);
+   if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == "favorite_emojis") {
+      ops.clear();
+      ops.extend_from_slice(&[
+         Op::CmpStateOffSplit(0x8000, 0x00, -2),
+         Op::Ret,
+         Op::Arm64HeapLdpClobbersLoadedAndBase(0x8000, 0x68),
+      ]);
+   }
+   if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == "frecency_lookup") {
+      ops.clear();
+      ops.extend_from_slice(&[Op::CmpStateOffSplit(0x8000, 0x00, -2), Op::Pad(0x20)]);
+   }
+   let (sigs, _) = scan_fixture(BinaryFormat::MachO, Arch::Arm64, &program, &[]);
+   assert_eq!(sigs.emoji_frecency_lookup_rva, None);
+   assert_eq!(sigs.state_frecency_off, None);
+   assert_eq!(sigs.state_favorite_emojis_off, None);
 }
 
 #[test]
