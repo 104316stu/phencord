@@ -57,6 +57,7 @@ const SUSPICIOUS_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x100..=0x2000;
 const LINK_CHECK_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x200..=0x4000;
 const GIF_WRAPPER_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x40..=0x300;
 const GIF_LAUNCHER_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x40..=0x600;
+const GIF_NEW_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x100..=0x8000;
 
 /// Dynamically located RVAs for Wave 3 plugin hook targets.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +92,11 @@ pub struct Wave3HookSigs {
    /// `GifPicker::load_favorites::{{closure}}` `Future::poll` entry point
    /// decoded from the boxing helper's `Future` vtable.
    pub gif_picker_load_favorites_poll_rva: Option<u64>,
+   /// `GifPicker::new` (`sret`, `0x4f0` B on macOS `arm64` `2.0.101686`),
+   /// located as the unique function calling `fetch_front_page` directly and
+   /// `load_favorites` (directly or via its 1-hop launcher). Powers
+   /// `BetterGifPicker`.
+   pub gif_picker_new_rva:                 Option<u64>,
    /// `animate_gifs` runtime setting gate (`AlwaysAnimate`).
    /// `None` when inlined without a standalone gate function.
    pub animate_gifs_rva:                   Option<u64>,
@@ -180,7 +186,7 @@ pub struct Wave3HookSigs {
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 42;
+   pub const TOTAL_FIELDS: usize = 43;
    pub const TOTAL_OFFSET_FIELDS: usize = 5;
 
    /// Returns every scalar Wave 3/3b RVA field paired with its optional RVA.
@@ -204,6 +210,7 @@ impl Wave3HookSigs {
             "gif_picker_load_favorites_poll_rva",
             self.gif_picker_load_favorites_poll_rva,
          ),
+         ("gif_picker_new_rva", self.gif_picker_new_rva),
          ("animate_gifs_rva", self.animate_gifs_rva),
          ("animate_emojis_rva", self.animate_emojis_rva),
          ("animate_stickers_rva", self.animate_stickers_rva),
@@ -458,12 +465,14 @@ pub(crate) fn locate_wave3_with_gpui(
       wrap_targets.insert(s);
    }
    let caller_hits = find_callers(img, &wrap_targets);
-   let gif_picker_front_page_rva = gif_front_wrap
-      .and_then(|(s, _)| unique_caller(img, &caller_hits, s, GIF_LAUNCHER_SIZE_RANGE))
-      .map(|va| img.va_to_rva(va));
-   let gif_picker_load_favorites_rva = gif_fav_wrap
-      .and_then(|(s, _)| unique_caller(img, &caller_hits, s, GIF_LAUNCHER_SIZE_RANGE))
-      .map(|va| img.va_to_rva(va));
+   let gif_front_va = gif_front_wrap
+      .and_then(|(s, _)| unique_caller(img, &caller_hits, s, GIF_LAUNCHER_SIZE_RANGE));
+   let gif_fav_va =
+      gif_fav_wrap.and_then(|(s, _)| unique_caller(img, &caller_hits, s, GIF_LAUNCHER_SIZE_RANGE));
+   let gif_picker_front_page_rva = gif_front_va.map(|va| img.va_to_rva(va));
+   let gif_picker_load_favorites_rva = gif_fav_va.map(|va| img.va_to_rva(va));
+   let gif_picker_new_rva =
+      locate_gif_picker_new(img, gif_front_va, gif_fav_va).map(|va| img.va_to_rva(va));
 
    let mut sigs = Wave3HookSigs {
       link_open_checked_rva: link_open_checked_va.map(|va| img.va_to_rva(va)),
@@ -472,6 +481,7 @@ pub(crate) fn locate_wave3_with_gpui(
       gif_picker_front_page_poll_rva,
       gif_picker_load_favorites_rva,
       gif_picker_load_favorites_poll_rva,
+      gif_picker_new_rva,
       ..Wave3HookSigs::default()
    };
    super::wave3b::populate_wave3b(
@@ -576,5 +586,82 @@ fn unique_caller(
    }
    (callers.len() == 1)
       .then(|| callers.into_iter().next())
+      .flatten()
+}
+
+fn caller_funcs_excluding(
+   img: &BinaryImage<'_>,
+   caller_hits: &[(u64, u64)],
+   target_va: u64,
+) -> BTreeSet<Func> {
+   let mut out = BTreeSet::new();
+   for &(site_va, dst_va) in caller_hits {
+      if dst_va != target_va {
+         continue;
+      }
+      let Some(fr) = img.find_function(site_va) else {
+         continue;
+      };
+      if fr.start != target_va {
+         out.insert((fr.start, fr.end));
+      }
+   }
+   out
+}
+
+/// Locates `GifPicker::new` as the unique function calling
+/// `fetch_front_page` directly and `load_favorites` either directly or through
+/// a single intermediate launcher helper (`0x26025dc` on macOS `arm64`).
+fn locate_gif_picker_new(
+   img: &BinaryImage<'_>,
+   front_va: Option<u64>,
+   fav_va: Option<u64>,
+) -> Option<u64> {
+   let (Some(front_va), Some(fav_va)) = (front_va, fav_va) else {
+      return None;
+   };
+   let targets = HashSet::from([front_va, fav_va]);
+   let hits = find_callers(img, &targets);
+   let front_callers = caller_funcs_excluding(img, &hits, front_va);
+   let fav_callers = caller_funcs_excluding(img, &hits, fav_va);
+
+   let direct: Vec<u64> = front_callers
+      .intersection(&fav_callers)
+      .copied()
+      .filter(|f| GIF_NEW_SIZE_RANGE.contains(&size(*f)))
+      .map(|f| f.0)
+      .collect();
+   if !direct.is_empty() {
+      return (direct.len() == 1).then(|| direct[0]);
+   }
+
+   let front_starts: HashSet<u64> = front_callers.iter().map(|f| f.0).collect();
+   let fav_launchers: HashSet<u64> = fav_callers
+      .iter()
+      .map(|f| f.0)
+      .filter(|va| *va != front_va && !front_starts.contains(va))
+      .collect();
+   if fav_launchers.is_empty() {
+      return None;
+   }
+   let indirect_hits = find_callers(img, &fav_launchers);
+   let mut matches = BTreeSet::new();
+   for &(site_va, dst_va) in &indirect_hits {
+      if !fav_launchers.contains(&dst_va) {
+         continue;
+      }
+      let Some(fr) = img.find_function(site_va) else {
+         continue;
+      };
+      let func = (fr.start, fr.end);
+      if fr.start != dst_va
+         && front_callers.contains(&func)
+         && GIF_NEW_SIZE_RANGE.contains(&size(func))
+      {
+         matches.insert(fr.start);
+      }
+   }
+   (matches.len() == 1)
+      .then(|| matches.into_iter().next())
       .flatten()
 }

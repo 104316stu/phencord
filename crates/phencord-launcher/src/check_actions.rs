@@ -205,7 +205,7 @@ pub(crate) fn format_wave3_report(w3: &Wave3HookSigs) -> String {
       .map(|r| format!("{r:#x}"))
       .collect();
    format!(
-      "       wave3        -> ({}/{total}) link_open={:?}, suspicious_dl={:?}, gif_front=({:?}, poll={:?}), gif_fav=({:?}, poll={:?})\n       wave3b       -> pip=({:?}, {:?}, {:?}), voice=({:?}, {:?}), spoilers=(in={:?}, app={:?}, state={:?}), avatar_zoom=({:?}, set={:?}), status_geom={:?}, profile_theme={:?}, shiki={:?}, blocked={blocked:?}, tooltip=(b={:?}, h={:?}), mv_zoom=({:?}, off={:?}), upload=({:?}, attach={:?})\n       wave3c       -> friend_req_sort={:?}, folders=(toggle={:?}, collapse_all={:?}), hidden_things=(timeout={:?}, mod_view={:?})\n       wave4        -> animate=(gifs={:?}, emojis={:?}, stickers={:?}), forum_defaults=(sort={:?}, layout={:?}, tag={:?}), muted_badge=(activity={:?}, muted={:?}), emoji=(sort={:?}, drop={:?}, frecency={:?}, frecency_off={:?}, fav_off={:?})\n",
+      "       wave3        -> ({}/{total}) link_open={:?}, suspicious_dl={:?}, gif_front=({:?}, poll={:?}), gif_fav=({:?}, poll={:?}), gif_new={:?}\n       wave3b       -> pip=({:?}, {:?}, {:?}), voice=({:?}, {:?}), spoilers=(in={:?}, app={:?}, state={:?}), avatar_zoom=({:?}, set={:?}), status_geom={:?}, profile_theme={:?}, shiki={:?}, blocked={blocked:?}, tooltip=(b={:?}, h={:?}), mv_zoom=({:?}, off={:?}), upload=({:?}, attach={:?})\n       wave3c       -> friend_req_sort={:?}, folders=(toggle={:?}, collapse_all={:?}), hidden_things=(timeout={:?}, mod_view={:?})\n       wave4        -> animate=(gifs={:?}, emojis={:?}, stickers={:?}), forum_defaults=(sort={:?}, layout={:?}, tag={:?}), muted_badge=(activity={:?}, muted={:?}), emoji=(sort={:?}, drop={:?}, frecency={:?}, frecency_off={:?}, fav_off={:?})\n",
       w3.resolved_count(),
       fmt_rva(w3.link_open_checked_rva),
       fmt_rva(w3.suspicious_download_rva),
@@ -213,6 +213,7 @@ pub(crate) fn format_wave3_report(w3: &Wave3HookSigs) -> String {
       fmt_rva(w3.gif_picker_front_page_poll_rva),
       fmt_rva(w3.gif_picker_load_favorites_rva),
       fmt_rva(w3.gif_picker_load_favorites_poll_rva),
+      fmt_rva(w3.gif_picker_new_rva),
       fmt_rva(w3.media_pip_gate_1_rva),
       fmt_rva(w3.media_pip_gate_2_rva),
       fmt_rva(w3.media_pip_gate_3_rva),
