@@ -1,4 +1,4 @@
-//! Declarative catalog entries (12 specs: `fixCodeblockGap` .. `pinDms`).
+//! Declarative catalog entries (10 specs: `fixCodeblockGap` .. `pinDms`).
 
 use crate::plugins::api::{
    HookCaps,
@@ -183,17 +183,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       ],
    ),
    spec!(
-      "mutedServersActivityBadge",
-      "MutedServersActivityBadge",
-      "Keeps the servers activity badge visible even when server is muted.",
-      ["aerosstube"],
-      ["Servers", "Appearance", "Activity", "Voice"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
-      [],
-   ),
-   spec!(
       "noDevtoolsWarning",
       "NoDevtoolsWarning",
       "Disables the 'HOLD UP' banner in the console. As a side effect, also prevents Discord from hiding your token, which prevents random logouts.",
@@ -214,34 +203,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       [],
       HookCaps::NONE,
       [],
-   ),
-   spec!(
-      "noServerEmojis",
-      "NoServerEmojis",
-      "Do not show server emojis in the autocomplete menu.",
-      ["aerosstube"],
-      ["Emotes", "Servers"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
-      [s_sel!(
-         "shownEmojis",
-         "Shown Emojis",
-         "The types of emojis to show in the autocomplete menu.",
-         "onlyUnicode",
-         [
-            ("Only unicode emojis", "onlyUnicode"),
-            (
-               "Unicode emojis and server emojis from current server",
-               "currentServer"
-            ),
-            (
-               "Unicode emojis and all server emojis (Discord default)",
-               "all"
-            )
-         ],
-         false
-      ),],
    ),
    spec!(
       "permissionFreeWill",

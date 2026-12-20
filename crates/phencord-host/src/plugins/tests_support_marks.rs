@@ -18,20 +18,17 @@ use super::{
    *,
 };
 
-const REMAINING_NOT_YET_WORKING_16: &[&str] = &[
+const REMAINING_NOT_YET_WORKING_13: &[&str] = &[
    "accountPanelServerProfile",
    "addAttachments",
    "betterGifPicker",
    "betterUploadButton",
    "dontRoundMyTimestamps",
    "expressionManager",
-   "favEmojiFirst",
    "gifProviderSwitcher",
    "imageZoom",
    "mentionAvatars",
    "messageClickActions",
-   "mutedServersActivityBadge",
-   "noServerEmojis",
    "revealAllSpoilers",
    "shikiCodeblocks.desktop",
    "vencordToolbox",
@@ -40,8 +37,8 @@ const REMAINING_NOT_YET_WORKING_16: &[&str] = &[
 #[test]
 fn remaining_unmigrated_plugins_are_marked_not_yet_working() {
    let _env = TestEnvGuard::acquire();
-   assert_eq!(REMAINING_NOT_YET_WORKING_16.len(), 16);
-   for &id in REMAINING_NOT_YET_WORKING_16 {
+   assert_eq!(REMAINING_NOT_YET_WORKING_13.len(), 13);
+   for &id in REMAINING_NOT_YET_WORKING_13 {
       assert!(
          NOT_YET_WORKING_IDS.contains(&id),
          "{id} must be listed in NOT_YET_WORKING_IDS"

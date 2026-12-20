@@ -1,5 +1,5 @@
-//! Declarative catalog entries (13 specs: `accountPanelServerProfile` ..
-//! `favEmojiFirst`).
+//! Declarative catalog entries (12 specs: `accountPanelServerProfile` ..
+//! `f8break`).
 
 use crate::plugins::api::{
    HookCaps,
@@ -226,17 +226,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       (false, false, false, false),
       [],
       HookCaps::NONE,
-      [],
-   ),
-   spec!(
-      "favEmojiFirst",
-      "FavoriteEmojiFirst",
-      "Puts your favorite emoji first in the emoji autocomplete.",
-      ["aerosstube"],
-      ["Emotes", "Customisation"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
       [],
    ),
 ];

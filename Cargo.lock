@@ -2532,6 +2532,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-fav-emoji-first"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+]
+
+[[package]]
 name = "phencord-plugin-fix-images-quality"
 version = "0.2.0"
 dependencies = [
@@ -2725,6 +2732,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-muted-servers-activity-badge"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+]
+
+[[package]]
 name = "phencord-plugin-mutual-group-dms"
 version = "0.2.0"
 dependencies = [
@@ -2795,6 +2809,13 @@ dependencies = [
  "phencord-sdk",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "phencord-plugin-no-server-emojis"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
 ]
 
 [[package]]

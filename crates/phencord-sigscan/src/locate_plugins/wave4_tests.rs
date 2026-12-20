@@ -43,6 +43,8 @@ enum Op {
    JmpFwd(u8),
    #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
    JsFwd(u8),
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   JmpBack(i8),
    IndirectCall,
    Pad(usize),
    Ret,
@@ -107,7 +109,9 @@ fn encode_op(arch: Arch, op: Op, pc: u64, target: u64, indirect_got_calls: bool)
       #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
       (Arch::X64, Op::JsFwd(off)) => vec![0x78, off],
       #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
-      (Arch::Arm64, Op::JneFwd(_) | Op::JmpFwd(_) | Op::JsFwd(_)) => {
+      (Arch::X64, Op::JmpBack(off)) => vec![0xEB, off as u8],
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      (Arch::Arm64, Op::JneFwd(_) | Op::JmpFwd(_) | Op::JsFwd(_) | Op::JmpBack(_)) => {
          unreachable!("x64-only branch op")
       },
       (Arch::Arm64, Op::IndirectCall) => words(&[0xD63F_0100]), // blr x8
@@ -602,7 +606,12 @@ fn elf64_resolves_wave4_targets_with_indirect_got_calls() {
 fn rejects_bare_ret_short_getter_big_tail_jump_and_indirect_call_in_function_starts() {
    for (format, arch) in targets() {
       let mut program = full_wave4_program(false, false);
+      let pad_after_ret = match arch {
+         Arch::Arm64 => 12,
+         Arch::X64 => 15,
+      };
       program.push(("bare_ret", vec![]));
+      program.push(("padded_bare_ret", vec![Op::Ret, Op::Pad(pad_after_ret)]));
       program.push(("short_getter", vec![Op::Pad(8)]));
       program.push(("big_tail_jump", vec![
          Op::Pad(0x24),
@@ -618,6 +627,9 @@ fn rejects_bare_ret_short_getter_big_tail_jump_and_indirect_call_in_function_sta
             Op::Call("animate_gifs"),
             Op::Call("animate_emojis"),
             Op::Call("bare_ret"),
+            Op::Call("animate_gifs"),
+            Op::Call("animate_emojis"),
+            Op::Call("padded_bare_ret"),
             Op::Call("animate_gifs"),
             Op::Call("animate_emojis"),
             Op::Call("short_getter"),
@@ -714,12 +726,114 @@ fn pe_x64_rejects_early_ret_before_slow_call_and_accepts_multi_return_leaf() {
    assert_eq!(sigs.animate_gifs_rva, at("animate_gifs"));
    assert_eq!(sigs.animate_emojis_rva, at("animate_emojis"));
    assert_eq!(sigs.animate_stickers_rva, at("animate_stickers"));
+   // 3) Trailing cold block jumping backward to a shared `ret` must be accepted
+   //    (both in `function_starts` and `.pdata`-less). Layout: `jne +0x11` (2)
+   //    + `Pad(0x10)` (16) + `ret` (1, at +0x12) + `Pad(0x0E)` (14, starts at
+   //    +0x13) + `jmp -0x11` (2, at +0x21..+0x23 -> +0x12).
+   let cold_back_ops = vec![
+      Op::JneFwd(0x11),
+      Op::Pad(0x10),
+      Op::Ret,
+      Op::Pad(0x0E),
+      Op::JmpBack(-0x11),
+   ];
+   for omit in [&[][..], &["animate_stickers"][..]] {
+      let mut p_back = full_wave4_program(true, false);
+      p_back.retain(|(n, _)| *n != "animate_stickers");
+      p_back.push(("animate_stickers", cold_back_ops.clone()));
+      let (sigs, at) = scan_fixture_opts(BinaryFormat::Pe, Arch::X64, &p_back, omit, false);
+      assert_eq!(sigs.animate_gifs_rva, at("animate_gifs"));
+      assert_eq!(sigs.animate_emojis_rva, at("animate_emojis"));
+      assert_eq!(sigs.animate_stickers_rva, at("animate_stickers"));
+   }
+
+   // 4) A `.pdata`-less non-returning infinite loop (`jmp self`) immediately
+   //    preceding a small leaf must be rejected instead of bleeding into it.
+   let mut p_loop = full_wave4_program(true, false);
+   let pos = p_loop
+      .iter()
+      .position(|(n, _)| *n == "animate_stickers")
+      .unwrap();
+   p_loop.insert(pos, ("inf_loop", vec![Op::JmpBack(-2)]));
+   if let Some((_, ops)) = p_loop.iter_mut().find(|(n, _)| *n == "motion_owner") {
+      ops.clear();
+      ops.extend_from_slice(&[
+         Op::LocSlot(S_MOTION_WIN, 42, 9),
+         Op::Call("animate_gifs"),
+         Op::Call("animate_emojis"),
+         Op::Call("inf_loop"),
+      ]);
+   }
+   let (sigs_loop, _) = scan_fixture_opts(
+      BinaryFormat::Pe,
+      Arch::X64,
+      &p_loop,
+      &["inf_loop", "animate_stickers"],
+      false,
+   );
+   assert_eq!(sigs_loop.animate_gifs_rva, None);
+   assert_eq!(sigs_loop.animate_emojis_rva, None);
+   assert_eq!(sigs_loop.animate_stickers_rva, None);
+}
+
+#[test]
+fn forum_defaults_accept_single_shared_store_callee_and_reject_weak_overlap() {
+   for (format, arch) in targets() {
+      let mut program = full_wave4_program(false, false);
+      // Real x64 Windows/Linux forum getters call 1 shared store helper
+      // (`max_len == 1, shared == 1`).
+      for name in ["forum_sort", "forum_layout", "forum_tag"] {
+         if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == name) {
+            ops.retain(|op| !matches!(op, Op::Call("store_lookup_b")));
+         }
+      }
+      // Competing owner with `shared == 1, max_len == 2` (`1 * 2 > 2` false)
+      // and another with `shared == 0` must both remain rejected.
+      program.push(("half_a", vec![
+         Op::Pad(0x140),
+         Op::Call("store_lookup_a"),
+         Op::Call("decoy_extra_1"),
+      ]));
+      program.push(("half_b", vec![Op::Pad(0x150), Op::Call("store_lookup_a")]));
+      program.push(("half_c", vec![Op::Pad(0x160), Op::Call("store_lookup_a")]));
+      program.push(("half_owner", vec![
+         Op::Call("half_a"),
+         Op::Call("half_b"),
+         Op::Call("half_c"),
+         Op::Text(S_MATCH_SOME),
+         Op::Text(S_MATCH_ALL),
+      ]));
+      program.push(("disjoint_a", vec![
+         Op::Pad(0x140),
+         Op::Call("decoy_extra_1"),
+      ]));
+      program.push(("disjoint_b", vec![
+         Op::Pad(0x150),
+         Op::Call("decoy_extra_2"),
+      ]));
+      program.push(("disjoint_c", vec![
+         Op::Pad(0x160),
+         Op::Call("decoy_extra_3"),
+      ]));
+      program.push(("disjoint_owner", vec![
+         Op::Call("disjoint_a"),
+         Op::Call("disjoint_b"),
+         Op::Call("disjoint_c"),
+         Op::Text(S_MATCH_SOME),
+         Op::Text(S_MATCH_ALL),
+      ]));
+      let (sigs, at) = scan_fixture(format, arch, &program);
+      let ctx = format!("{format:?}/{arch:?}");
+      assert_eq!(sigs.forum_default_sort_rva, at("forum_sort"), "{ctx}");
+      assert_eq!(sigs.forum_default_layout_rva, at("forum_layout"), "{ctx}");
+      assert_eq!(sigs.forum_default_tag_setting_rva, at("forum_tag"), "{ctx}");
+   }
 }
 
 #[test]
 fn wave4_field_count_matches_default_array() {
    let d = Wave3HookSigs::default();
-   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 38);
+   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 42);
    assert_eq!(d.all_fields().len(), Wave3HookSigs::TOTAL_FIELDS);
    assert_eq!(d.forum_default_layout_rva, None);
    assert_eq!(d.forum_default_tag_setting_rva, None);

@@ -129,15 +129,28 @@ fn locate_always_animate(
 }
 
 fn is_small_pure_leaf(img: &BinaryImage<'_>, target_va: u64) -> bool {
+   is_small_pure_leaf_bounds(img, target_va, ANIMATE_LEAF_MIN_SIZE, ANIMATE_LEAF_MAX_SIZE)
+}
+
+pub(super) fn is_small_pure_leaf_max(img: &BinaryImage<'_>, target_va: u64, max_size: u64) -> bool {
+   is_small_pure_leaf_bounds(img, target_va, 4, max_size)
+}
+
+fn is_small_pure_leaf_bounds(
+   img: &BinaryImage<'_>,
+   target_va: u64,
+   min_size: u64,
+   max_size: u64,
+) -> bool {
    if let Some(fr) = img.find_function(target_va) {
       let f: Func = (fr.start, fr.end);
       if fr.start == target_va {
          let len = size(f);
-         if len < ANIMATE_LEAF_MIN_SIZE {
+         if len < min_size {
             return false;
          }
-         if len <= ANIMATE_LEAF_MAX_SIZE {
-            return is_pure_leaf_range(img, f.0, f.1);
+         if len <= max_size {
+            return is_pure_leaf_range(img, f.0, f.1, min_size, max_size);
          }
          if img.format != BinaryFormat::Pe {
             return false;
@@ -146,57 +159,68 @@ fn is_small_pure_leaf(img: &BinaryImage<'_>, target_va: u64) -> bool {
          return false;
       }
    }
-   is_small_pure_leaf_prefix(img, target_va)
+   is_small_pure_leaf_prefix(img, target_va, min_size, max_size)
 }
 
-fn is_pure_leaf_range(img: &BinaryImage<'_>, start: u64, end: u64) -> bool {
+fn is_pure_leaf_range(
+   img: &BinaryImage<'_>,
+   start: u64,
+   end: u64,
+   min_size: u64,
+   max_size: u64,
+) -> bool {
    let len = end.saturating_sub(start);
-   if !(ANIMATE_LEAF_MIN_SIZE..=ANIMATE_LEAF_MAX_SIZE).contains(&len) {
+   if !(min_size..=max_size).contains(&len) {
       return false;
    }
-   let steps = decode_func(img, start, end);
-   if steps.is_empty() {
+   is_pure_leaf_bounded(img, start, end, min_size, max_size)
+}
+
+fn is_small_pure_leaf_prefix(
+   img: &BinaryImage<'_>,
+   target_va: u64,
+   min_size: u64,
+   max_size: u64,
+) -> bool {
+   if !img.text.contains_va(target_va) {
       return false;
    }
+   let avail = img.text.end_va().saturating_sub(target_va);
+   let limit = avail.min(max_size);
+   if limit < min_size || img.read_va(target_va, limit as usize).is_none() {
+      return false;
+   }
+   let end = target_va.saturating_add(limit);
+   is_pure_leaf_bounded(img, target_va, end, min_size, max_size)
+}
+
+fn is_pure_leaf_bounded(
+   img: &BinaryImage<'_>,
+   target_va: u64,
+   end: u64,
+   min_size: u64,
+   max_size: u64,
+) -> bool {
+   let steps = decode_func(img, target_va, end);
+   let mut max_target = target_va;
    let mut seen_non_ret = false;
    let mut seen_ret = false;
    for s in steps {
       match s.op {
          StepOp::Call { .. } | StepOp::IndirectBranch => return false,
-         StepOp::Jump { target } | StepOp::CondBranch { target } => {
-            if target < start || target >= end {
+         StepOp::Jump { target } => {
+            if target < target_va || target >= end {
                return false;
             }
             seen_non_ret = true;
+            max_target = max_target.max(target);
+            let jump_end = s.va.saturating_add(u64::from(s.len));
+            if jump_end > max_target {
+               let span = jump_end.saturating_sub(target_va);
+               return seen_ret && (min_size..=max_size).contains(&span);
+            }
          },
-         StepOp::Ret => {
-            seen_ret = true;
-         },
-         _ => {
-            seen_non_ret = true;
-         },
-      }
-   }
-   seen_non_ret && seen_ret
-}
-
-fn is_small_pure_leaf_prefix(img: &BinaryImage<'_>, target_va: u64) -> bool {
-   if !img.text.contains_va(target_va) {
-      return false;
-   }
-   let avail = img.text.end_va().saturating_sub(target_va);
-   let limit = avail.min(ANIMATE_LEAF_MAX_SIZE);
-   if limit < ANIMATE_LEAF_MIN_SIZE || img.read_va(target_va, limit as usize).is_none() {
-      return false;
-   }
-   let end = target_va.saturating_add(limit);
-   let steps = decode_func(img, target_va, end);
-   let mut max_target = target_va;
-   let mut seen_non_ret = false;
-   for s in steps {
-      match s.op {
-         StepOp::Call { .. } | StepOp::IndirectBranch => return false,
-         StepOp::Jump { target } | StepOp::CondBranch { target } => {
+         StepOp::CondBranch { target } => {
             if target < target_va || target >= end {
                return false;
             }
@@ -204,13 +228,13 @@ fn is_small_pure_leaf_prefix(img: &BinaryImage<'_>, target_va: u64) -> bool {
             max_target = max_target.max(target);
          },
          StepOp::Ret => {
+            seen_ret = true;
             let ret_end = s.va.saturating_add(u64::from(s.len));
             // Strict `>` keeps scanning if a branch targets the instruction
             // immediately following this early `ret` (`target == ret_end`).
             if ret_end > max_target {
                let span = ret_end.saturating_sub(target_va);
-               return seen_non_ret
-                  && (ANIMATE_LEAF_MIN_SIZE..=ANIMATE_LEAF_MAX_SIZE).contains(&span);
+               return seen_non_ret && (min_size..=max_size).contains(&span);
             }
          },
          _ => {
@@ -224,9 +248,10 @@ fn is_small_pure_leaf_prefix(img: &BinaryImage<'_>, target_va: u64) -> bool {
 /// Locates `(forum_default_sort, forum_default_layout,
 /// forum_default_tag_setting)` as the last three distinct medium-sized callees
 /// before the earliest `"match_some"` / `"match_all"` reference inside a
-/// shared owner where all three getters share at least two common callees
-/// (the guild/channel store lookup helpers), rejecting unrelated owners that
-/// merely reference `"match_some"` / `"match_all"`.
+/// shared owner where all three getters share at least one common callee
+/// (the guild/channel store lookup helper) representing >50% of the largest
+/// callee set, rejecting unrelated owners that merely reference `"match_some"`
+/// / `"match_all"`.
 fn locate_forum_defaults(
    img: &BinaryImage<'_>,
    anchors: &Wave4Anchors,
@@ -298,7 +323,7 @@ fn locate_forum_defaults(
          .iter()
          .filter(|dst| sets[1].contains(*dst) && sets[2].contains(*dst))
          .count();
-      if shared >= 2 && shared * 2 > max_len {
+      if shared >= 1 && shared * 2 > max_len {
          candidates.insert((picked[0].0, picked[1].0, picked[2].0));
       }
    }

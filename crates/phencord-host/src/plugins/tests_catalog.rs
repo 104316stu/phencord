@@ -1,5 +1,5 @@
 //! Parity tests verifying `FakeNitro` is the sole host-resident `Native`
-//! plugin alongside the compact 32-entry user declarative catalog (37
+//! plugin alongside the compact 29-entry user declarative catalog (36
 //! `SettingDef` keys + zero core/api pseudo-plugins).
 
 use std::collections::HashSet;
@@ -36,7 +36,7 @@ struct ExpectedEntry {
    settings:         &'static [(&'static str, &'static str, &'static str, bool, ExpectedKind)],
 }
 
-const EXPECTED_CATALOG_32: &[ExpectedEntry] = &[
+const EXPECTED_CATALOG_29: &[ExpectedEntry] = &[
    ExpectedEntry {
       id:               "accountPanelServerProfile",
       status:           PluginSupport::NotYetWorking,
@@ -296,20 +296,6 @@ const EXPECTED_CATALOG_32: &[ExpectedEntry] = &[
       settings:         &[],
    },
    ExpectedEntry {
-      id:               "favEmojiFirst",
-      status:           PluginSupport::NotYetWorking,
-      name:             "FavoriteEmojiFirst",
-      description:      "Puts your favorite emoji first in the emoji autocomplete.",
-      authors:          &["aerosstube"],
-      tags:             &["Emotes", "Customisation"],
-      required:         false,
-      hidden:           false,
-      requires_restart: true,
-      default_enabled:  false,
-      dependencies:     &[],
-      settings:         &[],
-   },
-   ExpectedEntry {
       id:               "fixCodeblockGap",
       status:           PluginSupport::UnsupportedOnPhoenix,
       name:             "FixCodeblockGap",
@@ -495,20 +481,6 @@ const EXPECTED_CATALOG_32: &[ExpectedEntry] = &[
       ],
    },
    ExpectedEntry {
-      id:               "mutedServersActivityBadge",
-      status:           PluginSupport::NotYetWorking,
-      name:             "MutedServersActivityBadge",
-      description:      "Keeps the servers activity badge visible even when server is muted.",
-      authors:          &["aerosstube"],
-      tags:             &["Servers", "Appearance", "Activity", "Voice"],
-      required:         false,
-      hidden:           false,
-      requires_restart: true,
-      default_enabled:  false,
-      dependencies:     &[],
-      settings:         &[],
-   },
-   ExpectedEntry {
       id:               "noDevtoolsWarning",
       status:           PluginSupport::UnsupportedOnPhoenix,
       name:             "NoDevtoolsWarning",
@@ -535,36 +507,6 @@ const EXPECTED_CATALOG_32: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[],
-   },
-   ExpectedEntry {
-      id:               "noServerEmojis",
-      status:           PluginSupport::NotYetWorking,
-      name:             "NoServerEmojis",
-      description:      "Do not show server emojis in the autocomplete menu.",
-      authors:          &["aerosstube"],
-      tags:             &["Emotes", "Servers"],
-      required:         false,
-      hidden:           false,
-      requires_restart: true,
-      default_enabled:  false,
-      dependencies:     &[],
-      settings:         &[(
-         "shownEmojis",
-         "Shown Emojis",
-         "The types of emojis to show in the autocomplete menu.",
-         false,
-         ExpectedKind::Select("onlyUnicode", &[
-            ("Only unicode emojis", "onlyUnicode"),
-            (
-               "Unicode emojis and server emojis from current server",
-               "currentServer",
-            ),
-            (
-               "Unicode emojis and all server emojis (Discord default)",
-               "all",
-            ),
-         ]),
-      )],
    },
    ExpectedEntry {
       id:               "permissionFreeWill",
@@ -1024,14 +966,14 @@ const EXPECTED_CATALOG_32: &[ExpectedEntry] = &[
 ];
 
 #[test]
-fn cutover_keeps_only_fakenitro_and_32_user_catalog_entries() {
+fn cutover_keeps_only_fakenitro_and_29_user_catalog_entries() {
    let all = all_specs_including_fakenitro();
    assert_eq!(
       all.len(),
-      34,
-      "1 FakeNitro + 32 catalog + 1 hidden unavailable"
+      31,
+      "1 FakeNitro + 29 catalog + 1 hidden unavailable"
    );
-   assert_eq!(all_native_specs().len(), 33, "32 catalog + 1 hidden");
+   assert_eq!(all_native_specs().len(), 30, "29 catalog + 1 hidden");
 
    let mut host_native: Vec<&str> = all
       .iter()
@@ -1043,7 +985,7 @@ fn cutover_keeps_only_fakenitro_and_32_user_catalog_entries() {
    expected.sort_unstable();
    assert_eq!(host_native, expected);
 
-   let catalog_ids: HashSet<&str> = EXPECTED_CATALOG_32.iter().map(|e| e.id).collect();
+   let catalog_ids: HashSet<&str> = EXPECTED_CATALOG_29.iter().map(|e| e.id).collect();
    for spec in &all {
       if spec.id == "noMiddleClickPaste" {
          assert!(spec.hidden);
@@ -1060,14 +1002,14 @@ fn cutover_keeps_only_fakenitro_and_32_user_catalog_entries() {
 }
 
 #[test]
-fn declarative_catalog_preserves_all_32_entries_and_37_setting_keys_verbatim() {
+fn declarative_catalog_preserves_all_29_entries_and_36_setting_keys_verbatim() {
    let actual = catalog::non_native_specs();
-   assert_eq!(actual.len(), 32);
-   assert_eq!(EXPECTED_CATALOG_32.len(), 32);
+   assert_eq!(actual.len(), 29);
+   assert_eq!(EXPECTED_CATALOG_29.len(), 29);
 
    let mut total_settings = 0usize;
    let mut seen_ids = HashSet::new();
-   for exp in EXPECTED_CATALOG_32 {
+   for exp in EXPECTED_CATALOG_29 {
       assert!(seen_ids.insert(exp.id), "duplicate expected id {}", exp.id);
       let spec = find_spec(exp.id).unwrap_or_else(|| panic!("missing catalog spec {}", exp.id));
       assert_eq!(static_plugin_support(spec.id), exp.status, "{}", exp.id);
@@ -1121,7 +1063,7 @@ fn declarative_catalog_preserves_all_32_entries_and_37_setting_keys_verbatim() {
          assert_eq!(akind, *ekind, "{}.{ek} kind", exp.id);
       }
    }
-   assert_eq!(total_settings, 37, "must preserve all 37 SettingDef keys");
+   assert_eq!(total_settings, 36, "must preserve all 36 SettingDef keys");
 }
 
 #[test]
