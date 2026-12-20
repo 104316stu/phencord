@@ -32,6 +32,7 @@ pub(crate) use attachment_fetch::{
    ALLOWED_CDN_HOSTS,
    FETCH_TIMEOUT,
    fetch_attachment,
+   fetch_bounded_cdn_bytes,
    is_valid_attachment_url,
 };
 #[allow(unused_imports)]

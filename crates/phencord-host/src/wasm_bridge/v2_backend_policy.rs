@@ -541,6 +541,7 @@ pub(crate) fn revoke_plugin_v2_resources(plugin_id: &str) {
    v2_timers::cancel_all_for_plugin(plugin_id);
    super::v2_backend_wave3::clear_plugin_keybinds(plugin_id);
    super::expressions_bridge::revoke_plugin(plugin_id);
+   super::v2_open_profile::revoke_plugin(plugin_id);
    super::v2_policy_wave3::revoke_plugin(plugin_id);
    crate::wasm_v2_io::revoke_plugin(plugin_id);
    let effects = v2_policy_state::revoke_plugin(plugin_id);
