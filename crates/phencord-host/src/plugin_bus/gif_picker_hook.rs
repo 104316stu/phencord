@@ -89,9 +89,9 @@ type GifPickerNewFn = unsafe extern "C" fn(
 /// Switches a freshly constructed `GifPicker` buffer (`0x4f0` bytes) from Home
 /// (`+0x4e7 == 0`, `+0x4e8 == 0xff`) to Favorites (`+0x4e7 = 4`, `+0x4e8 = 1`)
 /// when the optional embedded Expression Picker context pointer is unset
-/// (`+0x4d8 == 0`). Initial search queries leave `+0x4d8 == 0` and are preserved
-/// because `GifPicker::new` sets `+0x4e7 = 1, +0x4e8 = 3`. Returns `true` when
-/// mutated.
+/// (`+0x4d8 == 0`). Initial search queries leave `+0x4d8 == 0` and are
+/// preserved because `GifPicker::new` sets `+0x4e7 = 1, +0x4e8 = 3`. Returns
+/// `true` when mutated.
 pub(super) fn apply_favorites_default(out: &mut [u8]) -> bool {
    if out.len() < GIF_PICKER_STRUCT_LEN {
       return false;
@@ -261,8 +261,7 @@ mod tests {
          GIF_PICKER_FAVORITES_FLAG_UNSET
       );
 
-      // Initial search query leaves `+0x4d8 == 0` and sets `+0x4e7 = 1, +0x4e8 =
-      // 3`.
+      // Initial search query: +0x4d8 == 0, +0x4e7 = 1, +0x4e8 = 3.
       let mut search = vec![0u8; GIF_PICKER_STRUCT_LEN];
       search[GIF_PICKER_ACTIVE_VIEW_OFF] = 1;
       search[GIF_PICKER_FAVORITES_FLAG_OFF] = 3;
