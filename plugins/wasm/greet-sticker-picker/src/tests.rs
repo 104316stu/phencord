@@ -93,6 +93,7 @@ fn manifest_matches_catalog_metadata_and_greet_mode_setting() {
       GrantV2::UiTapMouse,
       GrantV2::DiscordRestWrite,
       GrantV2::MessageActions,
+      GrantV2::Navigation,
    ]);
    assert_eq!(
       m.hooks,
@@ -275,4 +276,93 @@ fn slash_greet_handles_json_escaped_slash_and_disable_cancels_pending_requests()
    h.disable();
    assert_eq!(h.host().cancelled_requests, req_ids);
    assert!(h.host().ui_targets.is_empty());
+}
+
+#[test]
+fn slash_greet_resolves_visible_channel_when_payload_and_active_channel_are_none() {
+   let mut h = TestHarnessV2::<GreetStickerPicker>::new();
+   assert!(h.host().v1.active_channel_id.is_none());
+   h.enable().expect("enable should succeed");
+
+   // Live POST /channels/{id}/messages body omits `channel_id`.
+   let cmd = format!(
+      r#"{{"content":"/greet {STICKER_ID}","message_reference":{{"message_id":"{REPLY_ID}"}}}}"#
+   );
+   assert_eq!(h.dispatch_outgoing(&cmd), Verdict::Block);
+   assert!(h.host().rest_requests.is_empty());
+   let req_id = h.host().next_req_id;
+   assert!(req_id > 0);
+
+   // Wrong req_id is ignored; matching req_id dispatches the queued /greet.
+   h.dispatch_visible_channel(req_id + 50, Some("999999999999999999"));
+   assert!(h.host().rest_requests.is_empty());
+   h.dispatch_visible_channel(req_id, Some(CH_ID));
+   assert_eq!(h.host().rest_requests.len(), 1);
+   assert_eq!(
+      h.host().rest_requests[0].1,
+      RestRoute::GreetChannel(
+         CH_ID.to_owned(),
+         STICKER_ID.to_owned(),
+         Some(REPLY_ID.to_owned())
+      )
+   );
+   assert_eq!(h.plugin().selected_sticker_id(), STICKER_ID);
+
+   // `None` visible channel fails cleanly without enqueuing REST.
+   assert_eq!(
+      h.dispatch_outgoing(r#"{"content":"/greet"}"#),
+      Verdict::Block
+   );
+   let none_req = h.host().next_req_id;
+   assert_eq!(none_req, req_id + 2);
+   h.dispatch_visible_channel(none_req, None);
+   assert_eq!(h.host().rest_requests.len(), 1);
+   assert_eq!(
+      h.host().typed_toasts.last().map(|t| t.1),
+      Some(ToastKind::Failure)
+   );
+
+   // Back-to-back /greet reuses the single in-flight visible channel request,
+   // and disable cancels it cleanly.
+   assert_eq!(
+      h.dispatch_outgoing(r#"{"content":"/greet"}"#),
+      Verdict::Block
+   );
+   let pending_req = h.host().next_req_id;
+   assert_eq!(
+      h.dispatch_outgoing(r#"{"content":"/greet"}"#),
+      Verdict::Block
+   );
+   assert_eq!(h.host().next_req_id, pending_req);
+   h.disable();
+   assert!(h.host().cancelled_requests.contains(&pending_req));
+}
+
+#[test]
+fn right_click_resolves_visible_channel_when_target_and_active_channel_are_none() {
+   let mut h = TestHarnessV2::<GreetStickerPicker>::new();
+   assert!(h.host().v1.active_channel_id.is_none());
+   h.enable().expect("enable should succeed");
+
+   let verdict = h.dispatch_ui_mouse_action(&right_click_ev(None));
+   assert!(verdict.stop_propagation);
+   assert!(h.host().rest_requests.is_empty());
+   let req_id = h.host().next_req_id;
+   assert!(req_id > 0);
+   h.dispatch_visible_channel(req_id, Some(CH_ID));
+   assert_eq!(h.host().rest_requests.len(), 1);
+   assert_eq!(
+      h.host().rest_requests[0].1,
+      RestRoute::GreetChannel(CH_ID.to_owned(), DEFAULT_WAVE_STICKER_ID.to_owned(), None)
+   );
+
+   let verdict = h.dispatch_ui_mouse_action(&right_click_ev(None));
+   assert!(verdict.stop_propagation);
+   let bad_req = h.host().next_req_id;
+   h.dispatch_visible_channel(bad_req, Some("not-a-snowflake"));
+   assert_eq!(h.host().rest_requests.len(), 1);
+   assert_eq!(
+      h.host().typed_toasts.last().map(|t| t.1),
+      Some(ToastKind::Failure)
+   );
 }

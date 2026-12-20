@@ -176,7 +176,7 @@ fn extract_node_channel_id(node: &UiNodeSnapshot) -> Option<String> {
     default_enabled = false,
     requires_restart = false,
     needs = [OutgoingMessage, Notifications],
-    needs_v2 = [UiTapLayout, UiTapMouse, DiscordRestWrite, MessageActions],
+    needs_v2 = [UiTapLayout, UiTapMouse, DiscordRestWrite, MessageActions, Navigation],
     hooks = [OutgoingMessage, UiLayout, UiMouse, AsyncCallbacks],
 )]
 #[derive(Debug, Default)]
@@ -184,6 +184,15 @@ pub struct GreetStickerPicker {
    enabled:             bool,
    selected_sticker_id: String,
    pending_reqs:        BTreeSet<u64>,
+   pending_visible_req: Option<u64>,
+   pending_greet:       Option<PendingGreet>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingGreet {
+   sticker_id:           String,
+   message_reference_id: Option<String>,
+   from_slash:           bool,
 }
 
 impl GreetStickerPicker {
@@ -192,6 +201,47 @@ impl GreetStickerPicker {
          &self.selected_sticker_id
       } else {
          DEFAULT_WAVE_STICKER_ID
+      }
+   }
+
+   fn host_active_channel(cx: &mut CxV2<'_, GreetStickerPickerSettings>) -> Option<String> {
+      cx.messages()
+         .active_channel_id()
+         .ok()
+         .flatten()
+         .filter(|id| is_valid_snowflake(id))
+   }
+
+   fn queue_greet_via_visible_channel(
+      &mut self,
+      cx: &mut CxV2<'_, GreetStickerPickerSettings>,
+      sticker_id: String,
+      message_reference_id: Option<String>,
+      from_slash: bool,
+   ) {
+      let failure_msg = if from_slash {
+         "No active channel for /greet"
+      } else {
+         "No active channel for greet sticker"
+      };
+      self.pending_greet = Some(PendingGreet {
+         sticker_id,
+         message_reference_id,
+         from_slash,
+      });
+      if self.pending_visible_req.is_some() {
+         return;
+      }
+      match cx.system().request_visible_channel() {
+         Ok(req_id) => {
+            self.pending_visible_req = Some(req_id);
+         },
+         Err(_) => {
+            self.pending_greet = None;
+            let _ = cx
+               .system()
+               .show_typed_toast(failure_msg, ToastKind::Failure);
+         },
       }
    }
 
@@ -270,6 +320,10 @@ impl PluginV2 for GreetStickerPicker {
 
    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
       self.enabled = false;
+      self.pending_greet = None;
+      if let Some(req_id) = self.pending_visible_req.take() {
+         let _ = cx.rest().cancel_request(req_id);
+      }
       let pending = std::mem::take(&mut self.pending_reqs);
       for req_id in pending {
          let _ = cx.rest().cancel_request(req_id);
@@ -303,23 +357,16 @@ impl PluginV2 for GreetStickerPicker {
          .as_deref()
          .filter(|id| is_valid_snowflake(id))
          .map(str::to_owned)
-         .or_else(|| {
-            cx.messages()
-               .active_channel_id()
-               .ok()
-               .flatten()
-               .filter(|id| is_valid_snowflake(id))
-         });
-      let Some(channel_id) = channel_id else {
-         let _ = cx
-            .system()
-            .show_typed_toast("No active channel for greet sticker", ToastKind::Failure);
-         return UiMouseVerdict {
-            stop_propagation: true,
-         };
-      };
+         .or_else(|| Self::host_active_channel(cx));
       let sticker_id = self.selected_sticker_id().to_owned();
-      self.dispatch_greet(cx, channel_id, sticker_id, None);
+      match channel_id {
+         Some(channel_id) => {
+            self.dispatch_greet(cx, channel_id, sticker_id, None);
+         },
+         None => {
+            self.queue_greet_via_visible_channel(cx, sticker_id, None, false);
+         },
+      }
       UiMouseVerdict {
          stop_propagation: true,
       }
@@ -354,30 +401,62 @@ impl PluginV2 for GreetStickerPicker {
          );
          return Verdict::Block;
       };
-      let channel_id = payload
-         .channel_id
-         .filter(|id| is_valid_snowflake(id))
-         .or_else(|| {
-            cx.messages()
-               .active_channel_id()
-               .ok()
-               .flatten()
-               .filter(|id| is_valid_snowflake(id))
-         });
-      let Some(channel_id) = channel_id else {
-         let _ = cx
-            .system()
-            .show_typed_toast("No active channel for /greet", ToastKind::Failure);
-         return Verdict::Block;
-      };
       let reply_id = cmd_ref_id.or_else(|| {
          payload
             .message_reference
             .and_then(|r| r.message_id)
             .filter(|id| is_valid_snowflake(id))
       });
-      self.dispatch_greet(cx, channel_id, sticker_id, reply_id);
+      let channel_id = match payload.channel_id {
+         Some(id) if is_valid_snowflake(&id) => Some(id),
+         Some(_) => {
+            let _ = cx
+               .system()
+               .show_typed_toast("No active channel for /greet", ToastKind::Failure);
+            return Verdict::Block;
+         },
+         None => Self::host_active_channel(cx),
+      };
+      match channel_id {
+         Some(channel_id) => {
+            self.dispatch_greet(cx, channel_id, sticker_id, reply_id);
+         },
+         None => {
+            self.queue_greet_via_visible_channel(cx, sticker_id, reply_id, true);
+         },
+      }
       Verdict::Block
+   }
+
+   fn on_visible_channel(
+      &mut self,
+      cx: &mut CxV2<'_, Self::Settings>,
+      req_id: u64,
+      channel_id: Option<&str>,
+   ) {
+      if self.pending_visible_req != Some(req_id) {
+         return;
+      }
+      self.pending_visible_req = None;
+      let Some(pending) = self.pending_greet.take() else {
+         return;
+      };
+      if !self.enabled {
+         return;
+      }
+      let Some(ch) = channel_id
+         .filter(|id| is_valid_snowflake(id))
+         .map(str::to_owned)
+      else {
+         let msg = if pending.from_slash {
+            "No active channel for /greet"
+         } else {
+            "No active channel for greet sticker"
+         };
+         let _ = cx.system().show_typed_toast(msg, ToastKind::Failure);
+         return;
+      };
+      self.dispatch_greet(cx, ch, pending.sticker_id, pending.message_reference_id);
    }
 
    fn on_rest_response(
