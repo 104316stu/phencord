@@ -377,16 +377,22 @@ impl Drop for PanesVecGuard {
 /// confirms `in_window`.
 ///
 /// # Safety
+/// Iterates every visible `in_window` chat pane on Discord's UI thread until
+/// `f(pane)` returns `true`. Returns `true` iff a pane returned `true`.
+///
+/// # Safety
 /// Must be called on Discord's UI thread inside an `App` update wrapper with
 /// validated `layout`.
-pub(super) unsafe fn with_visible_pane<R>(
+pub(super) unsafe fn any_visible_pane(
    app_ptr: usize,
    a: &ResolvedActions,
    layout: PaneLayout,
-   f: impl FnOnce(LivePane) -> R,
-) -> Option<R> {
+   mut f: impl FnMut(LivePane) -> bool,
+) -> bool {
    // SAFETY: Caller holds the App update wrapper on the UI thread.
-   let ws = unsafe { resolve_workspace(app_ptr, a, layout.entity_map_off)? };
+   let Some(ws) = (unsafe { resolve_workspace(app_ptr, a, layout.entity_map_off) }) else {
+      return false;
+   };
 
    // SAFETY: `[ws + workspace_panes_off]` is a trait-object pair `{ host_data,
    // host_vt }` whose `host_data` is passed directly as `self` (verified Win
@@ -396,16 +402,16 @@ pub(super) unsafe fn with_visible_pane<R>(
       let host_data = *((ws.ws_ptr + layout.workspace_panes_off) as *const usize);
       let host_vt = *((ws.ws_ptr + layout.workspace_panes_off + 8) as *const usize);
       if host_data == 0 || host_vt == 0 {
-         return None;
+         return false;
       }
       let list_fn = *((host_vt + layout.panes_host_list_slot) as *const usize);
       if list_fn == 0 {
-         return None;
+         return false;
       }
       let mut panes_buf = OutBuf::<0x30>::new();
       abi::call_sret_1(list_fn, panes_buf.as_mut_ptr(), host_data);
       if !panes_buf.check_canary("panes_host_list") {
-         return None;
+         return false;
       }
       let cap = read_usize_le(&panes_buf.data, 0);
       let ptr = read_usize_le(&panes_buf.data, 8) as *mut u8;
@@ -416,10 +422,11 @@ pub(super) unsafe fn with_visible_pane<R>(
          ptr,
       };
       if len == 0 || ptr.is_null() {
-         return None;
+         return false;
       }
 
       let elem_ptrs = std::slice::from_raw_parts(ptr.cast::<usize>(), len.min(64));
+      let mut saw_visible = false;
       for &pp in elem_ptrs {
          if pp == 0 {
             continue;
@@ -439,19 +446,46 @@ pub(super) unsafe fn with_visible_pane<R>(
          let in_win: unsafe extern "C" fn(usize, usize, usize) -> u8 =
             std::mem::transmute(in_win_fn);
          if (in_win(pane_obj, ws.window_ptr, app_ptr) & 1) != 0 {
-            return Some(f(LivePane {
+            saw_visible = true;
+            if f(LivePane {
                pane_obj,
                pane_vt,
                window_ptr: ws.window_ptr,
-            }));
+            }) {
+               return true;
+            }
          }
       }
-      app::warn_once(
-         app::WARN_NO_VISIBLE_PANE,
-         "actions: no visible chat pane confirmed active window; failing closed",
-      );
-      None
+      if !saw_visible {
+         app::warn_once(
+            app::WARN_NO_VISIBLE_PANE,
+            "actions: no visible chat pane confirmed active window; failing closed",
+         );
+      }
+      false
    }
+}
+
+/// Must be called on Discord's UI thread inside an `App` update wrapper with
+/// validated `layout`.
+pub(super) unsafe fn with_visible_pane<R>(
+   app_ptr: usize,
+   a: &ResolvedActions,
+   layout: PaneLayout,
+   f: impl FnOnce(LivePane) -> R,
+) -> Option<R> {
+   let mut f = Some(f);
+   let mut out = None;
+   // SAFETY: Caller holds the App update wrapper on the UI thread.
+   unsafe {
+      any_visible_pane(app_ptr, a, layout, |pane| {
+         if let Some(cb) = f.take() {
+            out = Some(cb(pane));
+         }
+         true
+      });
+   }
+   out
 }
 
 #[cfg(test)]

@@ -212,7 +212,7 @@ pub(super) fn flush_deferred_chat_ops() {
          author_id,
          mention,
       } => {
-         if !crate::actions::chat_ops::start_reply(channel_id, message_id, mention) {
+         if !crate::actions::chat_ops::start_reply(channel_id, message_id, author_id, mention) {
             if let Some(aid) = author_id {
                #[cfg(test)]
                {
@@ -228,6 +228,17 @@ pub(super) fn flush_deferred_chat_ops() {
             }
          }
       },
+   }
+}
+
+/// Drops any queued `messageClickActions` chat op when that plugin is revoked
+/// (e.g. after trapping inside `on_ui_mouse_action`) so deferred side effects
+/// never execute for a revoked plugin.
+pub(super) fn revoke_plugin(plugin_id: &str) {
+   if plugin_id == MESSAGE_CLICK_ACTIONS_ID {
+      *PENDING_CHAT_OP
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner) = None;
    }
 }
 

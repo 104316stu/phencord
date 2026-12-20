@@ -122,13 +122,14 @@ unsafe extern "C" fn upload_partial_eq(
    other_data: *const u8,
    other_vtbl: *const ActionVtbl,
 ) -> u8 {
-   if other_vtbl.is_null() {
+   let vt_addr = other_vtbl as usize;
+   if vt_addr < 0x10000 || !vt_addr.is_multiple_of(8) {
       return 0;
    }
-   // SAFETY: Caller passes a valid GPUI boxed-action vtable whose `+0x18` slot
-   // is `fn(&self) -> TypeId` using AAPCS64 indirect return register `x8`.
-   let type_id_fn = unsafe { (*other_vtbl).type_id as *const () as usize };
-   if type_id_fn == 0 {
+   // SAFETY: Validated aligned vtable; read raw `+0x18` word as `usize` so a
+   // zero slot never constructs an invalid non-null `fn()` value.
+   let type_id_fn = unsafe { *((vt_addr + 0x18) as *const usize) };
+   if type_id_fn < 0x10000 || !type_id_fn.is_multiple_of(4) {
       return 0;
    }
    let mut out = [0u64; 2];
@@ -416,6 +417,23 @@ mod tests {
          );
          assert_eq!(
             (NAV_UPLOAD_FILE_VTBL.partial_eq)(std::ptr::null(), std::ptr::null(), std::ptr::null()),
+            0
+         );
+         let zeroed_vtbl = [0usize; 8];
+         assert_eq!(
+            (NAV_UPLOAD_FILE_VTBL.partial_eq)(
+               std::ptr::null(),
+               std::ptr::null(),
+               zeroed_vtbl.as_ptr().cast()
+            ),
+            0
+         );
+         assert_eq!(
+            (NAV_UPLOAD_FILE_VTBL.partial_eq)(
+               std::ptr::null(),
+               std::ptr::null(),
+               (zeroed_vtbl.as_ptr() as usize + 1) as *const ActionVtbl
+            ),
             0
          );
       }

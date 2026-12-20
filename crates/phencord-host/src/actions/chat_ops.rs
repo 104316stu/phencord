@@ -4,7 +4,7 @@
 //!
 //! On `macos/aarch64`, dispatches Reply and Edit asynchronously on Discord's
 //! UI thread through `actions::jobs::enqueue` -> `app::with_app_update` ->
-//! `workspace::with_visible_pane` -> [`arm64::dispatch_pane_op`], failing
+//! `workspace::any_visible_pane` -> [`arm64::dispatch_pane_op`], failing
 //! closed unless `LivePane`, `channel_id`, `EntityMap::read`,
 //! `EntityMap::update`, and `ChatPaneOps` all agree.
 //!
@@ -49,8 +49,14 @@ pub(super) struct ChatPaneOpsAddrs {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PaneOp {
-   Reply { message_id: u64, mention: bool },
-   Edit { message_id: u64 },
+   Reply {
+      message_id: u64,
+      author_id:  Option<u64>,
+      mention:    bool,
+   },
+   Edit {
+      message_id: u64,
+   },
 }
 
 static CHAT_OPS_ADDRS: RwLock<Option<ChatPaneOpsAddrs>> = RwLock::new(None);
@@ -159,19 +165,32 @@ fn enqueue_op(channel_id: u64, op: PaneOp, label: &'static str) -> bool {
       return false;
    }
    jobs::enqueue(Box::new(move || {
-      let _ = app::with_app_update(|app_ptr, a| {
+      let ok = app::with_app_update(|app_ptr, a| {
          let layout = a.pane_layout()?;
          // SAFETY: UI thread inside App update wrapper; every pointer is
          // verified before calling `EntityMap::update` and `ChatPaneOps`.
-         unsafe {
-            workspace::with_visible_pane(app_ptr, a, layout, |pane| {
+         Some(unsafe {
+            workspace::any_visible_pane(app_ptr, a, layout, |pane| {
                let Some(update_fn) = arm64::resolve_entity_map_update(pane.pane_vt, layout) else {
                   return false;
                };
                arm64::dispatch_pane_op(app_ptr, a, ops, pane, update_fn, channel_id, op)
             })
+         })
+      })
+      .flatten()
+      .unwrap_or(false);
+      // Run `composer_mention` strictly after `with_app_update` returns so
+      // runtime reply failures still fall back without re-entering App borrow.
+      if !ok {
+         if let PaneOp::Reply {
+            author_id: Some(aid),
+            ..
+         } = op
+         {
+            let _ = crate::actions::composer_mention(channel_id, aid);
          }
-      });
+      }
    }))
 }
 
@@ -180,8 +199,15 @@ fn enqueue_op(channel_id: u64, op: PaneOp, label: &'static str) -> bool {
 ///
 /// Fails closed (`false`) synchronously when target ABI, sigscan, or pane
 /// layout are unavailable so callers can execute safe fallbacks (such as
-/// `actions::composer_mention`).
-pub(crate) fn start_reply(channel_id: u64, message_id: u64, mention: bool) -> bool {
+/// `actions::composer_mention`). When queued on macOS `arm64`, falls back to
+/// `actions::composer_mention(channel_id, author_id)` if runtime pane dispatch
+/// returns `false`.
+pub(crate) fn start_reply(
+   channel_id: u64,
+   message_id: u64,
+   author_id: Option<u64>,
+   mention: bool,
+) -> bool {
    #[cfg(test)]
    if let Some(res) = test_hook::try_reply(channel_id, message_id, mention) {
       return res;
@@ -195,6 +221,7 @@ pub(crate) fn start_reply(channel_id: u64, message_id: u64, mention: bool) -> bo
          channel_id,
          PaneOp::Reply {
             message_id,
+            author_id,
             mention,
          },
          "start_reply",
@@ -202,7 +229,7 @@ pub(crate) fn start_reply(channel_id: u64, message_id: u64, mention: bool) -> bo
    }
    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
    {
-      let _ = mention;
+      let _ = (author_id, mention);
       warn_unavailable_once("actions::chat_ops::start_reply unavailable on this target");
       false
    }

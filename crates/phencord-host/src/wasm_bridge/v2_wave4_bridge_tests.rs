@@ -208,8 +208,23 @@ fn ui_mouse_mints_gesture_token_only_for_trusted_pointer_with_message_actions_gr
 
    let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
    let seen_cb = Arc::clone(&seen);
+   let consumed_in_cb: Arc<Mutex<Vec<(bool, bool, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+   let consumed_cb = Arc::clone(&consumed_in_cb);
    wasm_v2_io::set_callbacks(IoCallbacks {
-      on_ui_mouse_action: Some(Arc::new(move |_pid, ev| {
+      on_ui_mouse_action: Some(Arc::new(move |pid, ev| {
+         if let Some(raw) = ev.payload_json.as_deref() {
+            if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+               if let Some(tok) = parsed.get("gesture_token").and_then(Value::as_u64) {
+                  let wrong_owner = keybinds::consume_gesture_token("otherPlugin", tok);
+                  let first = keybinds::consume_gesture_token(pid, tok);
+                  let replay = keybinds::consume_gesture_token(pid, tok);
+                  consumed_cb
+                     .lock()
+                     .unwrap_or_else(PoisonError::into_inner)
+                     .push((wrong_owner, first, replay));
+               }
+            }
+         }
          seen_cb
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -277,7 +292,8 @@ fn ui_mouse_mints_gesture_token_only_for_trusted_pointer_with_message_actions_gr
    });
 
    // 4. Trusted pointer WITH MessageActions grant -> single-use plugin-bound
-   //    token injected alongside existing fields.
+   //    token injected alongside existing fields; consumable inside callback
+   //    and revoked on return when unused.
    wasm_v2_io::dispatch_ui_action(UiAction {
       key:             WASM_UI_ACTION_KEY_TAG,
       arg:             slot_existing,
@@ -296,14 +312,48 @@ fn ui_mouse_mints_gesture_token_only_for_trusted_pointer_with_message_actions_gr
    assert_eq!(parsed["custom"], "keep");
    let token = parsed["gesture_token"].as_u64().expect("gesture_token");
    assert_ne!(token, 0);
-   assert!(!keybinds::consume_gesture_token("otherPlugin", token));
-   assert!(keybinds::consume_gesture_token(
-      MESSAGE_CLICK_ACTIONS_ID,
-      token
-   ));
+   assert_eq!(
+      *consumed_in_cb
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner),
+      vec![(false, true, false)]
+   );
+
+   // 5. Unused token minted for a callback that ignores it is immediately
+   //    revoked once `dispatch_ui_action` returns.
+   let leaked_tok: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+   let leaked_cb = Arc::clone(&leaked_tok);
+   wasm_v2_io::set_callbacks(IoCallbacks {
+      on_ui_mouse_action: Some(Arc::new(move |_pid, ev| {
+         if let Some(tok) = ev
+            .payload_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .and_then(|v| v.get("gesture_token").and_then(Value::as_u64))
+         {
+            *leaked_cb.lock().unwrap_or_else(PoisonError::into_inner) = Some(tok);
+         }
+         UiMouseVerdict::default()
+      })),
+      has_ui_mouse_grant: Some(Arc::new(registry::plugin_has_ui_mouse_grant)),
+      has_message_actions_grant: Some(Arc::new(registry::plugin_has_message_actions_grant)),
+      ..Default::default()
+   });
+   wasm_v2_io::dispatch_ui_action(UiAction {
+      key:             WASM_UI_ACTION_KEY_TAG,
+      arg:             slot_existing,
+      clicks:          1,
+      modifiers:       0,
+      trusted_pointer: true,
+   });
+   let unused_tok = leaked_tok
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .expect("minted unused token");
+   assert_ne!(unused_tok, 0);
    assert!(!keybinds::consume_gesture_token(
       MESSAGE_CLICK_ACTIONS_ID,
-      token
+      unused_tok
    ));
 
    wasm_v2_io::reset_for_tests();
@@ -430,6 +480,22 @@ fn chat_op_bridge_gates_owner_scope_validation_and_reply_fallback() {
       130_000_000_000_000_001,
       110_000_000_000_000_003
    )]);
+
+   // Revoking `messageClickActions` drops a queued op before flush; revoking
+   // another plugin preserves it.
+   chat_hook::set_overrides(Some(true), Some(true));
+   {
+      let _scope = v2_backend_wave3::enter_mouse_action_scope();
+      assert_eq!(
+         intercept_chat_op(MESSAGE_CLICK_ACTIONS_ID, CHAT_OP_PANEL_ID, &edit_json),
+         Some(Ok(()))
+      );
+   }
+   v2_wave4_bridge::revoke_plugin("otherPlugin");
+   super::v2_backend_policy::revoke_plugin_v2_resources(MESSAGE_CLICK_ACTIONS_ID);
+   flush_deferred_chat_ops();
+   assert!(chat_hook::take_edits().is_empty());
+   assert!(chat_hook::take_replies().is_empty());
 
    v2_wave4_bridge::reset_for_tests();
    chat_hook::set_overrides(None, None);

@@ -557,6 +557,7 @@ pub(crate) fn revoke_plugin_v2_resources(plugin_id: &str) {
    super::v2_backend_wave3::clear_plugin_keybinds(plugin_id);
    super::expressions_bridge::revoke_plugin(plugin_id);
    super::mention_avatars_bridge::clear_for_owner(plugin_id);
+   super::v2_wave4_bridge::revoke_plugin(plugin_id);
    super::v2_open_profile::revoke_plugin(plugin_id);
    super::v2_policy_wave3::revoke_plugin(plugin_id);
    crate::wasm_v2_io::revoke_plugin(plugin_id);

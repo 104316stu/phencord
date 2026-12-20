@@ -98,27 +98,30 @@ fn inject_gesture_token(
    existing: Option<&str>,
    plugin_id: &str,
    trusted_pointer: bool,
-) -> Option<String> {
+) -> (Option<String>, Option<u64>) {
    if !trusted_pointer || !state::plugin_allows_message_actions(plugin_id) {
-      return existing.map(str::to_owned);
+      return (existing.map(str::to_owned), None);
    }
    let mut obj = match existing {
       None => serde_json::Map::new(),
       Some(raw) => {
          match serde_json::from_str::<serde_json::Value>(raw) {
             Ok(serde_json::Value::Object(map)) => map,
-            _ => return Some(raw.to_owned()),
+            _ => return (Some(raw.to_owned()), None),
          }
       },
    };
    let Some(token) = crate::native_input::keybinds::mint_gesture_token(plugin_id) else {
-      return existing.map(str::to_owned);
+      return (existing.map(str::to_owned), None);
    };
    if token.0 == 0 {
-      return existing.map(str::to_owned);
+      return (existing.map(str::to_owned), None);
    }
    obj.insert("gesture_token".to_owned(), serde_json::Value::from(token.0));
-   Some(serde_json::Value::Object(obj).to_string())
+   (
+      Some(serde_json::Value::Object(obj).to_string()),
+      Some(token.0),
+   )
 }
 
 /// Dispatches a button or mouse listener attached by a WASM plugin.
@@ -149,11 +152,26 @@ pub(crate) fn dispatch_ui_action(action: UiAction) -> bool {
          let Some(cb) = state::callbacks().on_ui_mouse_action else {
             return false;
          };
-         let payload_json = inject_gesture_token(
+         let (payload_json, minted_token) = inject_gesture_token(
             slot.payload_json.as_deref(),
             &slot.plugin_id,
             action.trusted_pointer,
          );
+         struct TokenScopeGuard<'a> {
+            plugin_id: &'a str,
+            token:     Option<u64>,
+         }
+         impl Drop for TokenScopeGuard<'_> {
+            fn drop(&mut self) {
+               if let Some(tok) = self.token {
+                  let _ = crate::native_input::keybinds::consume_gesture_token(self.plugin_id, tok);
+               }
+            }
+         }
+         let _tok_guard = TokenScopeGuard {
+            plugin_id: &slot.plugin_id,
+            token:     minted_token,
+         };
          let ev = UiMouseEvent {
             action_id: slot.action_id,
             target_id: slot.target_id,

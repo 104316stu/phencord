@@ -366,13 +366,25 @@ unsafe extern "C" fn invoke_chat_pane_op(
    let _weak_guard = WeakRefGuard(env.weak.weak_ptr);
 
    // Build `&mut Context<ChatPaneView>`: `{ app_ptr (+0x00), WeakEntity
-   // (+0x08..+0x28) }`.
-   let mut cx = [0u8; 0x28];
-   cx[0x00..0x08].copy_from_slice(&app_ptr.to_le_bytes());
-   cx[0x08..0x0C].copy_from_slice(&env.weak.id_lo.to_le_bytes());
-   cx[0x0C..0x10].copy_from_slice(&env.weak.id_hi.to_le_bytes());
-   cx[0x10..0x18].copy_from_slice(&env.weak.weak_ptr.to_le_bytes());
-   cx[0x18..0x28].copy_from_slice(&env.weak.type_id);
+   // (+0x08..+0x28) }` with 8-byte alignment matching GPUI's ABI.
+   #[repr(C, align(8))]
+   struct RawChatPaneContext {
+      app_ptr:  usize,
+      id_lo:    u32,
+      id_hi:    u32,
+      weak_ptr: usize,
+      type_id:  [u8; 16],
+   }
+   const _: () = assert!(std::mem::size_of::<RawChatPaneContext>() == 0x28);
+   const _: () = assert!(std::mem::align_of::<RawChatPaneContext>() >= 8);
+   let mut cx = RawChatPaneContext {
+      app_ptr,
+      id_lo: env.weak.id_lo,
+      id_hi: env.weak.id_hi,
+      weak_ptr: env.weak.weak_ptr,
+      type_id: env.weak.type_id,
+   };
+   let cx_ptr = (&raw mut cx).cast::<u8>();
 
    // SAFETY: Verified `ChatPaneOps` handlers from `read_verified_ops`:
    // - Reply (`+0x00`, `0x3f03710`): `(view, msg_id, should_mention,
@@ -384,6 +396,7 @@ unsafe extern "C" fn invoke_chat_pane_op(
          PaneOp::Reply {
             message_id,
             mention,
+            ..
          } => {
             let reply: unsafe extern "C" fn(usize, u64, u8, u8, usize, *mut u8) =
                std::mem::transmute(env.reply_fn);
@@ -393,13 +406,13 @@ unsafe extern "C" fn invoke_chat_pane_op(
                u8::from(mention),
                1,
                env.window_ptr,
-               cx.as_mut_ptr(),
+               cx_ptr,
             );
          },
          PaneOp::Edit { message_id } => {
             let edit: unsafe extern "C" fn(usize, u64, usize, *mut u8) =
                std::mem::transmute(env.edit_fn);
-            edit(view_ptr, message_id, env.window_ptr, cx.as_mut_ptr());
+            edit(view_ptr, message_id, env.window_ptr, cx_ptr);
          },
       }
    }

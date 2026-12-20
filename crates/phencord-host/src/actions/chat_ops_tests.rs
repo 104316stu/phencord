@@ -16,6 +16,7 @@ fn chat_ops_fails_closed_without_sigs_or_ids() {
    assert!(!start_reply(
       130_000_000_000_000_001,
       200_000_000_000_000_001,
+      None,
       true
    ));
    assert!(!start_edit(
@@ -58,11 +59,12 @@ fn chat_ops_fails_closed_without_sigs_or_ids() {
    // SAFETY: Stored pointers are never dereferenced without pane addrs.
    unsafe { init(0, &full) };
    assert!(!is_available());
-   assert!(!start_reply(0, 200_000_000_000_000_001, true));
-   assert!(!start_reply(130_000_000_000_000_001, 0, true));
+   assert!(!start_reply(0, 200_000_000_000_000_001, None, true));
+   assert!(!start_reply(130_000_000_000_000_001, 0, None, true));
    assert!(!start_reply(
       130_000_000_000_000_001,
       200_000_000_000_000_001,
+      None,
       true
    ));
    assert!(!start_edit(
@@ -174,8 +176,12 @@ mod mac_arm64 {
          MOCK_WEAK_COUNTS[1].load(Ordering::Acquire),
          Ordering::Release,
       );
+      assert!(
+         (cx as usize).is_multiple_of(8),
+         "Context<ChatPaneView> must be 8-byte aligned"
+      );
       let mut cx_bytes = [0u8; 0x28];
-      // SAFETY: `invoke_chat_pane_op` passes a valid 0x28-byte stack array.
+      // SAFETY: `invoke_chat_pane_op` passes a valid 0x28-byte aligned struct.
       unsafe { std::ptr::copy_nonoverlapping(cx, cx_bytes.as_mut_ptr(), 0x28) };
       CAPTURED_REPLIES
          .lock()
@@ -188,8 +194,12 @@ mod mac_arm64 {
          MOCK_WEAK_COUNTS[1].load(Ordering::Acquire),
          Ordering::Release,
       );
+      assert!(
+         (cx as usize).is_multiple_of(8),
+         "Context<ChatPaneView> must be 8-byte aligned"
+      );
       let mut cx_bytes = [0u8; 0x28];
-      // SAFETY: `invoke_chat_pane_op` passes a valid 0x28-byte stack array.
+      // SAFETY: `invoke_chat_pane_op` passes a valid 0x28-byte aligned struct.
       unsafe { std::ptr::copy_nonoverlapping(cx, cx_bytes.as_mut_ptr(), 0x28) };
       CAPTURED_EDITS
          .lock()
@@ -535,6 +545,7 @@ mod mac_arm64 {
       assert!(unsafe {
          dispatch_pane_op(TEST_APP, &a, ops, pane, upd, TEST_CHANNEL, PaneOp::Reply {
             message_id: TEST_MESSAGE,
+            author_id:  None,
             mention:    true,
          })
       });
@@ -544,6 +555,7 @@ mod mac_arm64 {
       assert!(unsafe {
          dispatch_pane_op(TEST_APP, &a, ops, pane, upd, TEST_CHANNEL, PaneOp::Reply {
             message_id: TEST_MESSAGE + 1,
+            author_id:  None,
             mention:    false,
          })
       });
