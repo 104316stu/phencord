@@ -84,11 +84,8 @@ pub(super) struct GpuiSymbols {
    pub(super) div_child_div:             DivChildDivFn,
    pub(super) div_child_button:          Option<DivChildButtonFn>,
    pub(super) div_child_str:             Option<DivChildStrFn>,
-   #[allow(dead_code)]
    pub(super) img_from_url:              Option<ImgFromUrlFn>,
-   #[allow(dead_code)]
    pub(super) img_into_element:          Option<ImgIntoElementFn>,
-   #[allow(dead_code)]
    pub(super) div_child_img:             Option<DivChildImgFn>,
    pub(super) select_new:                Option<SelectNewFn>,
    pub(super) select_options:            Option<SelectOptionsFn>,

@@ -41,6 +41,27 @@ pub(super) struct Builder {
    pub(super) pal: LivePalette,
 }
 
+/// Static element ID literal passed to `img_into_element` (writes
+/// `SharedString::Static`, so it must never reference a transient buffer).
+pub(super) const UI_IMG_ELEMENT_ID: &str = "phencord-ui-img";
+
+/// Clamps image dimensions into `4.0..=256.0` (non-finite -> `16.0`) and corner
+/// radius into `0.0..=size * 0.5` (non-finite -> `0.0`).
+#[inline]
+pub(super) fn clamp_img_metrics(size_px: f32, radius_px: f32) -> (f32, f32) {
+   let size = if size_px.is_finite() {
+      size_px.clamp(4.0, 256.0)
+   } else {
+      16.0
+   };
+   let radius = if radius_px.is_finite() {
+      radius_px.clamp(0.0, size * 0.5)
+   } else {
+      0.0
+   };
+   (size, radius)
+}
+
 impl Builder {
    pub(super) fn new(sym: &'static GpuiSymbols) -> Self {
       Self {
@@ -167,16 +188,23 @@ impl Builder {
       self.on_mouse_down_vtable(d, &RESTART_MD_VTBL)
    }
 
-   /// Renders a native GPUI `Img` from an `https://` URL directly into `parent`.
-   #[allow(dead_code)]
+   /// Renders a native GPUI `Img` from an `https://` URL directly into `parent`
+   /// without interning `url` or `id`.
+   ///
+   /// `img_from_url` copies/refcounts `url` via `SharedString::from`, while
+   /// `img_into_element` stores `id` as `SharedString::Static` (requiring a
+   /// `'static` literal).
    pub(super) fn push_img_url(
       &self,
       mut parent: RawDiv,
-      id: &str,
+      id: &'static str,
       url: &str,
       size_px: f32,
       radius_px: f32,
    ) -> Option<RawDiv> {
+      if url.is_empty() {
+         return None;
+      }
       let (Some(from_url), Some(into_elem), Some(child_img), Some(st)) = (
          self.sym.img_from_url,
          self.sym.img_into_element,
@@ -185,19 +213,18 @@ impl Builder {
       ) else {
          return None;
       };
-      let url_s = intern(url);
-      let id_s = intern(id);
-      let handle = unsafe { from_url(url_s.as_ptr(), url_s.len()) };
+      let (size, radius) = clamp_img_metrics(size_px, radius_px);
+      let handle = unsafe { from_url(url.as_ptr(), url.len()) };
       if handle.is_null() {
          return None;
       }
       let mut raw_img = RawImg::zeroed();
       unsafe {
-         into_elem(&raw mut raw_img, handle, id_s.as_ptr(), id_s.len());
+         into_elem(&raw mut raw_img, handle, id.as_ptr(), id.len());
          // `StyleRefinement` is embedded inline at offset 0 of `gpui::Img`.
          let mut style = StyleMut::new(raw_img.as_mut_ptr(), st);
-         style.size(gpui_px(size_px), gpui_px(size_px));
-         style.corner_radii(radius_px, radius_px, radius_px, radius_px);
+         style.size(gpui_px(size), gpui_px(size));
+         style.corner_radii(radius, radius, radius, radius);
          style.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
       }
       let mut out = RawDiv::zeroed();

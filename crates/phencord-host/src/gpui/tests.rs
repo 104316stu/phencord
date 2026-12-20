@@ -747,3 +747,239 @@ fn settings_io_and_load_local_themes_reject_symlinks_and_oversized_reads() {
 
    let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn clamp_img_metrics_clamps_bounds_and_non_finite_values() {
+   use super::builder::clamp_img_metrics;
+
+   assert_eq!(clamp_img_metrics(16.0, 8.0), (16.0, 8.0));
+   assert_eq!(clamp_img_metrics(1.0, 10.0), (4.0, 2.0));
+   assert_eq!(clamp_img_metrics(999.0, 500.0), (256.0, 128.0));
+   assert_eq!(clamp_img_metrics(20.0, -5.0), (20.0, 0.0));
+   assert_eq!(clamp_img_metrics(f32::NAN, f32::INFINITY), (16.0, 0.0));
+   assert_eq!(clamp_img_metrics(f32::INFINITY, 5.0), (16.0, 5.0));
+}
+
+#[test]
+fn push_img_url_does_not_intern_url_or_id_and_clamps_style() {
+   use std::{
+      ffi::c_void,
+      sync::Mutex,
+   };
+
+   use phencord_sigscan::StyleOffsets;
+
+   use super::{
+      builder::{
+         Builder,
+         UI_IMG_ELEMENT_ID,
+      },
+      raw_div::{
+         RawDiv,
+         RawImg,
+      },
+      symbols::GpuiSymbols,
+   };
+
+   static SEEN: Mutex<(Option<String>, Option<usize>, Option<String>)> =
+      Mutex::new((None, None, None));
+
+   unsafe extern "C" fn mock_from_url(ptr: *const u8, len: usize) -> *mut c_void {
+      let s = std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len) })
+         .unwrap()
+         .to_owned();
+      SEEN.lock().unwrap().0 = Some(s);
+      SEEN.lock().unwrap().1 = Some(ptr as usize);
+      0x1234usize as *mut c_void
+   }
+
+   unsafe extern "C" fn mock_into_elem(
+      _out: *mut RawImg,
+      _handle: *mut c_void,
+      id_ptr: *const u8,
+      id_len: usize,
+   ) -> *mut RawImg {
+      let id = std::str::from_utf8(unsafe { std::slice::from_raw_parts(id_ptr, id_len) })
+         .unwrap()
+         .to_owned();
+      SEEN.lock().unwrap().2 = Some(id);
+      _out
+   }
+
+   unsafe extern "C" fn mock_child_img(
+      out: *mut RawDiv,
+      _parent: *mut RawDiv,
+      _img: *mut RawImg,
+   ) -> *mut RawDiv {
+      out
+   }
+
+   unsafe extern "C" fn mock_div_new(out: *mut RawDiv, _loc: *const c_void) -> *mut RawDiv {
+      out
+   }
+   unsafe extern "C" fn mock_div_mut(out: *mut RawDiv, _d: *mut RawDiv) -> *mut RawDiv {
+      out
+   }
+   unsafe extern "C" fn mock_div_child(
+      out: *mut RawDiv,
+      _p: *mut RawDiv,
+      _c: *mut RawDiv,
+   ) -> *mut RawDiv {
+      out
+   }
+   unsafe extern "C" fn mock_div_any(
+      out: *mut super::raw_div::RawAnyElement,
+      _d: *mut RawDiv,
+   ) -> *mut super::raw_div::RawAnyElement {
+      out
+   }
+   unsafe extern "C" fn mock_text(
+      out: *mut RawDiv,
+      _t: *const SharedString,
+      _s: *const SharedString,
+   ) -> *mut RawDiv {
+      out
+   }
+   unsafe extern "C" fn mock_switch_new(
+      out: *mut super::raw_div::RawSwitch,
+      _p: *const u8,
+      _l: usize,
+      _v: u8,
+   ) -> *mut super::raw_div::RawSwitch {
+      out
+   }
+   unsafe extern "C" fn mock_switch_div(
+      out: *mut RawDiv,
+      _s: *mut super::raw_div::RawSwitch,
+   ) -> *mut RawDiv {
+      out
+   }
+   unsafe extern "C" fn mock_btn_new(
+      out: *mut super::raw_div::RawButton,
+      _p: *const u8,
+      _l: usize,
+      _lbl: *const SharedString,
+   ) -> *mut super::raw_div::RawButton {
+      out
+   }
+   unsafe extern "C" fn mock_action_row(
+      out: *mut RawDiv,
+      _t: *const SharedString,
+      _s: *const SharedString,
+      _b: *mut super::raw_div::RawButton,
+   ) -> *mut RawDiv {
+      out
+   }
+
+   static SYM: GpuiSymbols = GpuiSymbols {
+      caller_loc:                std::ptr::null(),
+      div_new:                   mock_div_new,
+      div_flex:                  mock_div_mut,
+      div_flex_col:              mock_div_mut,
+      div_style_mut:             None,
+      div_id:                    None,
+      div_interactivity:         None,
+      div_child_div:             mock_div_child,
+      div_child_button:          None,
+      div_child_str:             None,
+      img_from_url:              Some(mock_from_url),
+      img_into_element:          Some(mock_into_elem),
+      div_child_img:             Some(mock_child_img),
+      select_new:                None,
+      select_options:            None,
+      select_options_takes_vec:  false,
+      select_options_vec_off:    None,
+      discord_alloc:             None,
+      div_child_select:          None,
+      select_selected_off:       None,
+      select_placeholder_off:    None,
+      select_on_change_off:      None,
+      div_into_any:              mock_div_any,
+      stateful_into_any:         None,
+      div_push_any:              None,
+      interactivity_occlude_off: None,
+      mouse_down_vec_off:        None,
+      raw_vec_grow:              None,
+      hitbox_is_hovered:         None,
+      text_block:                mock_text,
+      switch_new:                mock_switch_new,
+      switch_into_div:           mock_switch_div,
+      switch_label_off:          0,
+      switch_desc_off:           0,
+      switch_on_change_off:      0,
+      button_new:                mock_btn_new,
+      button_on_click_off:       0,
+      button_variant_off:        None,
+      button_scale_off:          None,
+      button_icon_off:           None,
+      button_icon_only_off:      None,
+      button_icon_size_off:      None,
+      button_label_off:          None,
+      button_min_width_off:      None,
+      button_bg_off:             None,
+      button_border_off:         None,
+      button_fg_off:             None,
+      button_hover_fg_off:       None,
+      button_height_off:         None,
+      button_pad_x_off:          None,
+      icons:                     None,
+      action_row:                mock_action_row,
+      style:                     Some(StyleOffsets {
+         bytes:           0x280,
+         font_weight:     0,
+         font_size:       0,
+         line_height:     0,
+         text_color:      0,
+         flex_grow:       0,
+         flex_shrink:     0,
+         opacity:         0,
+         border_widths:   0,
+         corner_radii:    0x140,
+         background:      0,
+         padding:         0,
+         gap:             0,
+         size:            0x1E8,
+         min_size:        0,
+         max_size:        0,
+         margin:          0,
+         inset:           0,
+         border_color:    0,
+         overflow:        0x260,
+         position:        0,
+         flex_wrap:       0,
+         align_items:     0,
+         justify_content: 0,
+         mouse_cursor:    0,
+         display:         None,
+         flex_direction:  None,
+         align_self:      None,
+      }),
+      style_font_family_off:     None,
+   };
+
+   let before = INTERNED
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .len();
+   let url =
+      String::from("https://cdn.discordapp.com/avatars/123456789012345678/deadbeef.png?size=32");
+   let b = Builder::new(&SYM);
+   assert!(
+      b.push_img_url(RawDiv::zeroed(), UI_IMG_ELEMENT_ID, &url, 16.0, 8.0)
+         .is_some()
+   );
+   assert!(
+      b.push_img_url(RawDiv::zeroed(), UI_IMG_ELEMENT_ID, "", 16.0, 8.0)
+         .is_none()
+   );
+   let after = INTERNED
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .len();
+   assert_eq!(after, before, "push_img_url must not intern url or id");
+
+   let seen = SEEN.lock().unwrap().clone();
+   assert_eq!(seen.0.as_deref(), Some(url.as_str()));
+   assert_eq!(seen.1, Some(url.as_ptr() as usize));
+   assert_eq!(seen.2.as_deref(), Some(UI_IMG_ELEMENT_ID));
+}

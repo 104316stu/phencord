@@ -454,6 +454,8 @@ pub(super) unsafe fn read_roles(
                id,
                name: copy_arc_str(rb + 0x18).unwrap_or_default(),
                permissions: *((rb + 0x30) as *const u64),
+               icon: copy_arc_str(rb + 0x38).filter(|s| !s.is_empty()),
+               unicode_emoji: copy_arc_str(rb + 0x48).filter(|s| !s.is_empty()),
                color: *((rb + 0x88) as *const u32),
                primary_color: *((rb + 0x8C) as *const u32),
                position: *((rb + 0x90) as *const u32),

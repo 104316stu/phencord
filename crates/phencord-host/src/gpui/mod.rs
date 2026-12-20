@@ -152,3 +152,17 @@ pub fn render_phencord_page(sret: *mut RawAnyElement) -> bool {
    b.write_any(root, sret);
    true
 }
+
+/// Appends a native GPUI `Img` for `url` into `parent` without interning
+/// `url` or the static element ID literal.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn push_img_url(
+   parent: RawDiv,
+   url: &str,
+   size_px: f32,
+   radius_px: f32,
+) -> Option<RawDiv> {
+   let sym = SYMBOLS.get()?;
+   let b = Builder::new(sym);
+   b.push_img_url(parent, builder::UI_IMG_ELEMENT_ID, url, size_px, radius_px)
+}

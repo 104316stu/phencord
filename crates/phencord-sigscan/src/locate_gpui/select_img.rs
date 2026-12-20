@@ -18,6 +18,45 @@ use crate::{
    locate_settings::resolve_real_call,
 };
 
+const IMAGE_ELEMENT_SIZE: u64 = 0x320;
+const IMAGE_ELEMENT_MARKER: &[u8] = b"ImageElement";
+
+fn refs_image_element_marker(img: &BinaryImage<'_>, target: u64) -> bool {
+   let has_marker = |va: u64| -> bool {
+      for len in [96usize, 64, 48, 24, IMAGE_ELEMENT_MARKER.len()] {
+         if let Some(bytes) = img.read_va(va, len) {
+            return bytes
+               .windows(IMAGE_ELEMENT_MARKER.len())
+               .any(|w| w == IMAGE_ELEMENT_MARKER);
+         }
+      }
+      false
+   };
+   has_marker(target) || img.read_ptr(target).is_some_and(has_marker)
+}
+
+fn is_image_element_helper(img: &BinaryImage<'_>, csteps: &[func_decode::Step]) -> bool {
+   let Some(first_callee) = csteps.iter().find_map(|cs| {
+      match cs.op {
+         StepOp::Call { target } => resolve_real_call(img, target),
+         _ => None,
+      }
+   }) else {
+      return false;
+   };
+   let fsteps = func_decode::decode_func_at(img, first_callee);
+   let copies_img_size = fsteps.iter().any(|fs| {
+      matches!(fs.op, StepOp::MovImm {
+         value: IMAGE_ELEMENT_SIZE,
+         ..
+      })
+   });
+   let refs_marker = fsteps.iter().chain(csteps.iter()).any(
+      |s| matches!(s.op, StepOp::Addr { target, .. } if refs_image_element_marker(img, target)),
+   );
+   copies_img_size || refs_marker
+}
+
 /// Decodes `(img_from_url_rva, img_into_element_rva, div_child_img_rva)`
 /// anchored on `"custom-themes-banner-art"`.
 pub(super) fn locate_img_helpers(
@@ -101,8 +140,9 @@ pub(super) fn locate_img_helpers(
                         .iter()
                         .filter(|cs| matches!(cs.op, StepOp::Call { .. }))
                         .count();
-                     if has_vt && call_cnt >= 2 {
+                     if has_vt && call_cnt >= 2 && is_image_element_helper(img, &csteps) {
                         div_child_img = Some(real);
+                        break;
                      }
                   }
                }
@@ -408,3 +448,7 @@ fn locate_select_options_vec_near(img: &BinaryImage<'_>, ph_va: u64) -> Option<u
    }
    None
 }
+
+#[cfg(test)]
+#[path = "select_img_tests.rs"]
+mod tests;
