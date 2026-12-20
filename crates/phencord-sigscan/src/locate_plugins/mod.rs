@@ -45,6 +45,8 @@ mod wave4_chat_ops;
 #[cfg(test)] mod wave4_chat_ops_tests;
 mod wave4_emoji;
 #[cfg(test)] mod wave4_emoji_tests;
+mod wave4_mention_subfuncs;
+#[cfg(test)] mod wave4_mention_subfuncs_tests;
 mod wave4_muted_badge;
 #[cfg(test)] mod wave4_muted_badge_tests;
 mod wave4_profile_mentions;

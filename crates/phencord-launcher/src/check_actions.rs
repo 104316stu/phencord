@@ -210,7 +210,7 @@ pub(crate) fn format_wave3_report(w3: &Wave3HookSigs) -> String {
       .map(|r| format!("{r:#x}"))
       .collect();
    format!(
-      "       wave3        -> ({}/{total}) link_open={:?}, suspicious_dl={:?}, gif_front=({:?}, poll={:?}), gif_fav=({:?}, poll={:?}), gif_new={:?}\n       wave3b       -> pip=({:?}, {:?}, {:?}), voice=({:?}, {:?}), spoilers=(in={:?}, app={:?}, state={:?}), avatar_zoom=({:?}, set={:?}), status_geom={:?}, profile_theme={:?}, shiki={:?}, blocked={blocked:?}, tooltip=(b={:?}, h={:?}), mv_zoom=({:?}, off={:?}), upload=({:?}, attach={:?})\n       wave3c       -> friend_req_sort={:?}, folders=(toggle={:?}, collapse_all={:?}), hidden_things=(timeout={:?}, mod_view={:?})\n       wave4        -> animate=(gifs={:?}, emojis={:?}, stickers={:?}), forum_defaults=(sort={:?}, layout={:?}, tag={:?}), muted_badge=(activity={:?}, muted={:?}), emoji=(sort={:?}, drop={:?}, frecency={:?}, frecency_off={:?}, fav_off={:?}), profile=(view={:?}, open={:?}, drop={:?}, acct_trigger={:?}), mention_builders={mentions:?}\n       wave4e       -> dispatch_action={:?}, upload_file=(typeid={:?}, handler={:?}), chat_pane_ops=(typeid={:?}, get={:?}, reply={:?}, edit={:?})\n",
+      "       wave3        -> ({}/{total}) link_open={:?}, suspicious_dl={:?}, gif_front=({:?}, poll={:?}), gif_fav=({:?}, poll={:?}), gif_new={:?}\n       wave3b       -> pip=({:?}, {:?}, {:?}), voice=({:?}, {:?}), spoilers=(in={:?}, app={:?}, state={:?}), avatar_zoom=({:?}, set={:?}), status_geom={:?}, profile_theme={:?}, shiki={:?}, blocked={blocked:?}, tooltip=(b={:?}, h={:?}), mv_zoom=({:?}, off={:?}), upload=({:?}, attach={:?})\n       wave3c       -> friend_req_sort={:?}, folders=(toggle={:?}, collapse_all={:?}), hidden_things=(timeout={:?}, mod_view={:?})\n       wave4        -> animate=(gifs={:?}, emojis={:?}, stickers={:?}), forum_defaults=(sort={:?}, layout={:?}, tag={:?}), muted_badge=(activity={:?}, muted={:?}), emoji=(sort={:?}, drop={:?}, frecency={:?}, frecency_off={:?}, fav_off={:?}), profile=(view={:?}, open={:?}, drop={:?}, acct_trigger={:?}), mention_builders={mentions:?}, mention_subfuncs=(overlay={:?}, div_children={:?}, bind_user={:?})\n       wave4e       -> dispatch_action={:?}, upload_file=(typeid={:?}, handler={:?}), chat_pane_ops=(typeid={:?}, get={:?}, reply={:?}, edit={:?})\n",
       w3.resolved_count(),
       fmt_rva(w3.link_open_checked_rva),
       fmt_rva(w3.suspicious_download_rva),
@@ -260,6 +260,9 @@ pub(crate) fn format_wave3_report(w3: &Wave3HookSigs) -> String {
       fmt_rva(w3.open_user_profile_rva),
       fmt_rva(w3.open_user_profile_drop_rva),
       fmt_rva(w3.user_panel_account_trigger_rva),
+      fmt_rva(w3.mention_bounds_overlay_rva),
+      fmt_rva(w3.mention_div_children_rva),
+      fmt_rva(w3.bind_user_mention_rva),
       fmt_rva(w3.window_dispatch_action_rva),
       fmt_rva(w3.nav_upload_file_typeid_rva),
       fmt_rva(w3.nav_upload_file_handler_rva),

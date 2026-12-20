@@ -163,10 +163,19 @@ pub struct Wave3HookSigs {
    /// Monomorphized mention-pill icon builders referencing `"mention-icon"`,
    /// `"mention-guild-icon"`, and `"game-mention-icon"` (`mentionAvatars`).
    pub mention_pill_builder_rvas:          Vec<u64>,
+   /// Bounds-reporter overlay builder invoked inside the `leyline`
+   /// `{}/word-splits` + `{}/link-target` pill renderer (`mentionAvatars`).
+   pub mention_bounds_overlay_rva:         Option<u64>,
+   /// `Div::children` push helper immediately following
+   /// `mention_bounds_overlay_rva` (`mentionAvatars`).
+   pub mention_div_children_rva:           Option<u64>,
+   /// `user-mention:` binder reachable at minimum call depth from the
+   /// `message-content` renderer (`mentionAvatars`).
+   pub bind_user_mention_rva:              Option<u64>,
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 54;
+   pub const TOTAL_FIELDS: usize = 57;
    pub const TOTAL_OFFSET_FIELDS: usize = 5;
 
    /// Returns every scalar Wave 3/4 RVA field paired with its optional RVA.
@@ -271,6 +280,12 @@ impl Wave3HookSigs {
          ("chat_pane_ops_get_rva", self.chat_pane_ops_get_rva),
          ("chat_pane_reply_rva", self.chat_pane_reply_rva),
          ("chat_pane_edit_rva", self.chat_pane_edit_rva),
+         (
+            "mention_bounds_overlay_rva",
+            self.mention_bounds_overlay_rva,
+         ),
+         ("mention_div_children_rva", self.mention_div_children_rva),
+         ("bind_user_mention_rva", self.bind_user_mention_rva),
       ]
    }
 
