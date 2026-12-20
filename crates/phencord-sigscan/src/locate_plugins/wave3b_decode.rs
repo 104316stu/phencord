@@ -246,6 +246,32 @@ fn has_u32_imm_x64(_start: u64, _bytes: &[u8], _needle: u32) -> bool {
 }
 
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+pub(super) fn uses_rbp_frame_pointer_x64(start: u64, bytes: &[u8]) -> bool {
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      Mnemonic,
+      OpKind,
+      Register,
+   };
+   Decoder::with_ip(64, bytes, start, DecoderOptions::NONE)
+      .into_iter()
+      .take(16)
+      .any(|insn| {
+         insn.mnemonic() == Mnemonic::Enter
+            || (insn.mnemonic() == Mnemonic::Mov
+               && insn.op0_kind() == OpKind::Register
+               && insn.op0_register() == Register::RBP
+               && insn.op1_kind() == OpKind::Register
+               && insn.op1_register() == Register::RSP)
+            || (insn.mnemonic() == Mnemonic::Lea
+               && insn.op0_kind() == OpKind::Register
+               && insn.op0_register() == Register::RBP
+               && insn.memory_base() == Register::RSP)
+      })
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
 fn has_f32_clamp_1_2_x64(img: &BinaryImage<'_>, start: u64, bytes: &[u8]) -> bool {
    use iced_x86::{
       Decoder,
@@ -254,6 +280,7 @@ fn has_f32_clamp_1_2_x64(img: &BinaryImage<'_>, start: u64, bytes: &[u8]) -> boo
       OpKind,
       Register,
    };
+   let rbp_is_fp = uses_rbp_frame_pointer_x64(start, bytes);
    let (mut has_1, mut has_2, mut has_cmp, mut has_store) = (false, false, false, false);
    for insn in Decoder::with_ip(64, bytes, start, DecoderOptions::NONE) {
       let mn = insn.mnemonic();
@@ -275,11 +302,13 @@ fn has_f32_clamp_1_2_x64(img: &BinaryImage<'_>, start: u64, bytes: &[u8]) -> boo
       }
       if mn == Mnemonic::Movss
          && insn.op0_kind() == OpKind::Memory
+         && insn.memory_index() == Register::None
          && !matches!(
             insn.memory_base(),
             Register::RSP | Register::RIP | Register::None
          )
-         && (insn.memory_base() != Register::RBP || (insn.memory_displacement64() as i64) >= 0)
+         && (insn.memory_base() != Register::RBP
+            || (!rbp_is_fp && (insn.memory_displacement64() as i64) >= 0))
       {
          has_store = true;
       }
@@ -301,6 +330,7 @@ fn decode_zoom_off_x64(img: &BinaryImage<'_>, start: u64, bytes: &[u8]) -> Optio
       OpKind,
       Register,
    };
+   let rbp_is_fp = uses_rbp_frame_pointer_x64(start, bytes);
    let mut recent_loads: Vec<(usize, usize)> = Vec::new();
    let mut found = BTreeSet::new();
    for (idx, insn) in Decoder::with_ip(64, bytes, start, DecoderOptions::NONE)
@@ -325,10 +355,12 @@ fn decode_zoom_off_x64(img: &BinaryImage<'_>, start: u64, bytes: &[u8]) -> Optio
       }
       if mn == Mnemonic::Movss
          && insn.op1_kind() == OpKind::Memory
+         && insn.memory_index() == Register::None
          && !matches!(
             insn.memory_base(),
             Register::RSP | Register::RIP | Register::None
          )
+         && (insn.memory_base() != Register::RBP || !rbp_is_fp)
       {
          let disp = insn.memory_displacement64();
          if (0x100..=0x1000).contains(&disp) && disp.is_multiple_of(4) {

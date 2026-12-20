@@ -370,15 +370,18 @@ fn stores_f32_at_offset_x64(start: u64, bytes: &[u8], offset: usize) -> bool {
       OpKind,
       Register,
    };
+   let rbp_is_fp = super::wave3b_decode::uses_rbp_frame_pointer_x64(start, bytes);
    Decoder::with_ip(64, bytes, start, DecoderOptions::NONE)
       .into_iter()
       .any(|insn| {
          matches!(insn.mnemonic(), Mnemonic::Movss | Mnemonic::Vmovss)
             && insn.op0_kind() == OpKind::Memory
+            && insn.memory_index() == Register::None
             && !matches!(
                insn.memory_base(),
                Register::RSP | Register::RIP | Register::None
             )
+            && (insn.memory_base() != Register::RBP || !rbp_is_fp)
             && insn.memory_displacement64() == offset as u64
       })
 }

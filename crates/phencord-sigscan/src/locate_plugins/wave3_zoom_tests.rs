@@ -888,3 +888,139 @@ fn non_pe_bfs_rejects_mid_function_target() {
    populate_image_zoom(&img, &mut sigs);
    assert_eq!(sigs.max_zoom_formula_rva, None);
 }
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn rejects_rbp_when_win64_frame_pointer_and_rejects_indexed_addressing() {
+   use super::wave3b_decode::{
+      decode_media_viewer_zoom_off,
+      has_f32_clamp_1_2,
+      uses_rbp_frame_pointer_x64,
+   };
+
+   let mut rodata = Vec::new();
+   let mut push_f32 = |bits: u32| -> u64 {
+      let va = RODATA_VA + rodata.len() as u64;
+      rodata.extend_from_slice(&bits.to_le_bytes());
+      va
+   };
+   let c_1_0 = push_f32(F32_1_0);
+   let c_1_001 = push_f32(F32_1_001);
+   let c_2_0 = push_f32(2.0_f32.to_bits());
+   let c_2_5 = push_f32(F32_2_5);
+   let c_4096 = push_f32(F32_4096);
+
+   let mut text = Vec::new();
+   let pc = |buf: &[u8]| TEXT_VA + buf.len() as u64;
+   let emit_rip = |buf: &mut Vec<u8>, op: &[u8], target: u64| {
+      let p = pc(buf);
+      buf.extend_from_slice(op);
+      buf.extend_from_slice(&rel32(p, (op.len() + 4) as u64, target));
+   };
+
+   // 1. `lea rbp, [rsp + 0x80]` frame pointer with positive `[rbp + 0x548]`
+   //    spill.
+   let fp_va = pc(&text);
+   text.extend_from_slice(&[0x48, 0x8D, 0xAC, 0x24, 0x80, 0x00, 0x00, 0x00]); // lea rbp, [rsp+0x80]
+   text.extend_from_slice(&[0xF3, 0x0F, 0x10, 0x85]); // movss xmm0, [rbp + 0x548]
+   text.extend_from_slice(&ZOOM_OFF.to_le_bytes());
+   emit_rip(&mut text, &[0x0F, 0x2F, 0x05], c_1_001); // comiss xmm0, [rip+1.001]
+   emit_rip(&mut text, &[0xF3, 0x0F, 0x10, 0x0D], c_1_0); // movss xmm1, [rip+1.0]
+   emit_rip(&mut text, &[0xF3, 0x0F, 0x10, 0x15], c_2_0); // movss xmm2, [rip+2.0]
+   text.extend_from_slice(&[0xF3, 0x0F, 0x11, 0x85]); // movss [rbp + 0x548], xmm0
+   text.extend_from_slice(&ZOOM_OFF.to_le_bytes());
+   text.push(0xC3);
+   let fp_end = pc(&text);
+
+   // 2. Indexed addressing `[rbx + rcx*4 + 0x548]` must be rejected.
+   let idx_va = pc(&text);
+   text.extend_from_slice(&[0xF3, 0x0F, 0x10, 0x84, 0x8B]); // movss xmm0, [rbx + rcx*4 + 0x548]
+   text.extend_from_slice(&ZOOM_OFF.to_le_bytes());
+   emit_rip(&mut text, &[0x0F, 0x2F, 0x05], c_1_001);
+   emit_rip(&mut text, &[0xF3, 0x0F, 0x10, 0x0D], c_1_0);
+   emit_rip(&mut text, &[0xF3, 0x0F, 0x10, 0x15], c_2_0);
+   text.extend_from_slice(&[0xF3, 0x0F, 0x11, 0x84, 0x8B]); // movss [rbx + rcx*4 + 0x548], xmm0
+   text.extend_from_slice(&ZOOM_OFF.to_le_bytes());
+   text.push(0xC3);
+   let idx_end = pc(&text);
+
+   // 3. `mov rbp, rsp` also flags frame pointer.
+   let mov_fp_va = pc(&text);
+   text.extend_from_slice(&[0x48, 0x89, 0xE5, 0xC3]);
+   let mov_fp_end = pc(&text);
+
+   // 4. Full `populate_image_zoom` rejects `set_zoom` using `lea rbp,
+   //    [rsp+0x80]` + `[rbp+0x548]`.
+   let max_va = pc(&text);
+   emit_rip(&mut text, &[0xF3, 0x0F, 0x10, 0x05], c_4096);
+   emit_rip(&mut text, &[0xF3, 0x0F, 0x10, 0x05], c_1_0);
+   emit_rip(&mut text, &[0xF3, 0x0F, 0x10, 0x05], c_2_5);
+   text.resize(text.len() + 0x40, 0x90);
+   text.push(0xC3);
+
+   let set_zoom_fp_va = pc(&text);
+   text.extend_from_slice(&[0x48, 0x8D, 0xAC, 0x24, 0x80, 0x00, 0x00, 0x00]); // lea rbp, [rsp+0x80]
+   text.resize(text.len() + 0x80, 0x90);
+   let call_p = pc(&text);
+   text.push(0xE8);
+   text.extend_from_slice(&rel32(call_p, 5, max_va));
+   text.extend_from_slice(&[0xF3, 0x0F, 0x11, 0x85]); // movss [rbp + 0x548], xmm0
+   text.extend_from_slice(&ZOOM_OFF.to_le_bytes());
+   text.push(0xC3);
+
+   let render_va = pc(&text);
+   text.resize(text.len() + 0x20, 0x90);
+   text.push(0xC3);
+
+   let img = BinaryImage {
+      format:          BinaryFormat::Pe,
+      arch:            Arch::X64,
+      base_va:         0,
+      slide:           0,
+      pointer_mode:    PointerMode::Direct,
+      text:            Section {
+         name:       ".text".to_owned(),
+         va:         TEXT_VA,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata:          vec![Section {
+         name:       ".rdata".to_owned(),
+         va:         RODATA_VA,
+         bytes:      &rodata,
+         executable: false,
+      }],
+      data:            vec![],
+      function_starts: vec![fp_va, idx_va, mov_fp_va, max_va, set_zoom_fp_va, render_va],
+      relocs:          vec![],
+   };
+
+   assert!(uses_rbp_frame_pointer_x64(
+      fp_va,
+      img.text.slice_at(fp_va, (fp_end - fp_va) as usize).unwrap()
+   ));
+   assert!(uses_rbp_frame_pointer_x64(
+      mov_fp_va,
+      img.text
+         .slice_at(mov_fp_va, (mov_fp_end - mov_fp_va) as usize)
+         .unwrap()
+   ));
+   assert!(!uses_rbp_frame_pointer_x64(
+      idx_va,
+      img.text
+         .slice_at(idx_va, (idx_end - idx_va) as usize)
+         .unwrap()
+   ));
+   assert_eq!(decode_media_viewer_zoom_off(&img, (fp_va, fp_end)), None);
+   assert!(!has_f32_clamp_1_2(&img, (fp_va, fp_end)));
+   assert_eq!(decode_media_viewer_zoom_off(&img, (idx_va, idx_end)), None);
+   assert!(!has_f32_clamp_1_2(&img, (idx_va, idx_end)));
+
+   let mut sigs = Wave3HookSigs {
+      media_viewer_zoom_rva: Some(render_va),
+      media_viewer_zoom_off: Some(ZOOM_OFF as usize),
+      ..Wave3HookSigs::default()
+   };
+   populate_image_zoom(&img, &mut sigs);
+   assert_eq!(sigs.max_zoom_formula_rva, None);
+}
