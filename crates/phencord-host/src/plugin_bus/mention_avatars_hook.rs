@@ -8,13 +8,14 @@
 //!   `0x9609ca0`): looks up the cached CDN URL with zero blocking I/O and
 //!   appends an `ImageElement` via `gpui::build_img_element` +
 //!   `gpui::push_child`.
-//! - `bind_user_mention_rva` (`0x6166aac`, `sret`, 1 caller `0x6175388`):
-//!   strips a single leading `'@'` on rendered user-mention `SharedString`
-//!   (`[node + 0x48]`) when `showAtSymbol == false` without touching `<@id>`.
+//! - `bind_user_mention_rva` (`0x66ee764` chat `message-content` binder,
+//!   `sret`, 1 caller `0x65e208c`): strips a single leading `'@'` on rendered
+//!   user-mention `SharedString` (`[node + 0x48]`) when `showAtSymbol == false`
+//!   without touching `<@id>`.
 //!
-//! No hardcoded RVAs are embedded; targets stay `None` until cross-OS sigscan
-//! populates those three sub-function RVAs. Non-macOS-arm64 builds skip cleanly
-//! with zero ABI assumptions and zero warnings.
+//! No hardcoded RVAs are embedded; targets are populated from cross-OS sigscan
+//! (`Wave3HookSigs`). Non-macOS-arm64 builds skip cleanly with zero ABI
+//! assumptions and zero warnings.
 
 use phencord_sigscan::Wave3HookSigs;
 
@@ -54,15 +55,21 @@ pub(super) struct MentionAvatarsTargets {
 }
 
 impl MentionAvatarsTargets {
-   /// Builds targets from `sigs`. Currently returns all `None` because
-   /// `Wave3HookSigs` only carries outer `mention_pill_builder_rvas` rather
-   /// than the three clean sub-function entry RVAs (`bounds_overlay`,
-   /// `div_children`, `bind_user_mention`).
-   pub(super) const fn from_sigs(_sigs: &Wave3HookSigs) -> Self {
+   /// Builds targets from `sigs`. Pairs `mention_bounds_overlay_rva` and
+   /// `mention_div_children_rva` fail-closed because the TLS handoff requires
+   /// both hooks together; `bind_user_mention_rva` operates independently.
+   pub(super) const fn from_sigs(sigs: &Wave3HookSigs) -> Self {
+      let (bounds_overlay_rva, div_children_rva) = match (
+         sigs.mention_bounds_overlay_rva,
+         sigs.mention_div_children_rva,
+      ) {
+         (Some(overlay), Some(children)) => (Some(overlay), Some(children)),
+         _ => (None, None),
+      };
       Self {
-         bounds_overlay_rva:    None,
-         div_children_rva:      None,
-         bind_user_mention_rva: None,
+         bounds_overlay_rva,
+         div_children_rva,
+         bind_user_mention_rva: sigs.bind_user_mention_rva,
       }
    }
 

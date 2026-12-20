@@ -5,6 +5,8 @@
 
 use std::sync::PoisonError;
 
+use phencord_sigscan::Wave3HookSigs;
+
 use super::{
    MentionAvatarsTargets,
    MentionKind,
@@ -274,6 +276,64 @@ fn sync_mention_avatars_hooks_is_lazy_and_skips_missing_targets() {
          installed: 0,
          skipped:   1,
          failed:    0,
+      }
+   );
+}
+
+#[test]
+fn from_sigs_resolves_all_targets_and_fails_closed_on_partial_pair() {
+   assert!(MentionAvatarsTargets::from_sigs(&Wave3HookSigs::default()).is_empty());
+
+   let full = Wave3HookSigs {
+      mention_bounds_overlay_rva: Some(0x933_2ED8),
+      mention_div_children_rva: Some(0x9DC_ABCC),
+      bind_user_mention_rva: Some(0x66E_E764),
+      ..Wave3HookSigs::default()
+   };
+   let resolved = MentionAvatarsTargets::from_sigs(&full);
+   assert!(!resolved.is_empty());
+   assert_eq!(resolved, MentionAvatarsTargets {
+      bounds_overlay_rva:    Some(0x933_2ED8),
+      div_children_rva:      Some(0x9DC_ABCC),
+      bind_user_mention_rva: Some(0x66E_E764),
+   });
+
+   let only_overlay = Wave3HookSigs {
+      mention_bounds_overlay_rva: Some(0x933_2ED8),
+      ..Wave3HookSigs::default()
+   };
+   assert!(MentionAvatarsTargets::from_sigs(&only_overlay).is_empty());
+
+   let only_children = Wave3HookSigs {
+      mention_div_children_rva: Some(0x9DC_ABCC),
+      ..Wave3HookSigs::default()
+   };
+   assert!(MentionAvatarsTargets::from_sigs(&only_children).is_empty());
+
+   let overlay_and_bind = Wave3HookSigs {
+      mention_bounds_overlay_rva: Some(0x933_2ED8),
+      bind_user_mention_rva: Some(0x66E_E764),
+      ..Wave3HookSigs::default()
+   };
+   assert_eq!(
+      MentionAvatarsTargets::from_sigs(&overlay_and_bind),
+      MentionAvatarsTargets {
+         bounds_overlay_rva:    None,
+         div_children_rva:      None,
+         bind_user_mention_rva: Some(0x66E_E764),
+      }
+   );
+
+   let only_bind = Wave3HookSigs {
+      bind_user_mention_rva: Some(0x66E_E764),
+      ..Wave3HookSigs::default()
+   };
+   assert_eq!(
+      MentionAvatarsTargets::from_sigs(&only_bind),
+      MentionAvatarsTargets {
+         bounds_overlay_rva:    None,
+         div_children_rva:      None,
+         bind_user_mention_rva: Some(0x66E_E764),
       }
    );
 }
