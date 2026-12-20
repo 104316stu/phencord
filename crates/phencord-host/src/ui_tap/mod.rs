@@ -29,9 +29,10 @@ mod text;
 #[cfg(test)] mod text_fixture;
 mod theme_rules;
 
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+pub(crate) use alloc::drop_shared_string;
 pub(crate) use alloc::{
    alloc_bytes as alloc_raw,
-   drop_shared_string,
    owned_shared_string,
    rc_box,
 };

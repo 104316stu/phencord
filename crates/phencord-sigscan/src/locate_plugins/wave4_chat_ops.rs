@@ -294,7 +294,9 @@ fn find_table_arg1_at_calls(img: &BinaryImage<'_>, caller: Func, set_va: u64) ->
             StepOp::MovReg { rd, rm } if rd == tracked => {
                tracked = rm;
             },
-            StepOp::Call { .. } | StepOp::Jump { .. } | StepOp::CondBranch | StepOp::Ret => break,
+            StepOp::Call { .. } | StepOp::Jump { .. } | StepOp::CondBranch { .. } | StepOp::Ret => {
+               break;
+            },
             _ => {},
          }
       }
