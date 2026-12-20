@@ -219,7 +219,7 @@ fn command_builders_and_validators_enforce_strict_bounds() {
       derive_clone_emoji_name(Some("!"), EMOJI_ID),
       "emoji_22222222"
    );
-   assert_eq!(derive_clone_emoji_name(None, "éééééé"), "emoji_clone");
+   assert_eq!(derive_clone_emoji_name(None, "éééééa"), "emoji_clone");
 
    assert_eq!(validate_sticker_name("Wave Hello"), Some("Wave Hello"));
    assert_eq!(validate_sticker_name("x"), None);
@@ -580,4 +580,114 @@ fn enable_denied_without_context_menus_grant() {
    let mut plugin = ExpressionManager::default();
    assert!(plugin.enable_v2(&mut CxV2::new(&mut host)).is_err());
    assert!(!plugin.is_enabled());
+}
+
+#[test]
+fn superseded_clone_and_edit_disable_cancel_pending_requests() {
+   let mut host = MockHostV2::for_plugin::<ExpressionManager>();
+   let mut plugin = ExpressionManager::default();
+   plugin.enable_v2(&mut CxV2::new(&mut host)).expect("enable");
+
+   let url1 = format!("https://cdn.discordapp.com/emojis/{EMOJI_ID}.webp?size=96");
+   let url2 = format!("https://cdn.discordapp.com/emojis/{STICKER_ID}.webp?size=96");
+   let p1 = target(MenuKind::ExpressionPicker, None, Some(&url1), None);
+   let p2 = target(MenuKind::ExpressionPicker, None, Some(&url2), None);
+
+   // Emoji 1 resolves visible channel and queues store read `s1` for Guild A.
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_CLONE_EMOJI, &p1);
+   let vis1 = plugin.pending_visible_req.expect("vis1");
+   plugin.on_visible_channel(&mut CxV2::new(&mut host), vis1, Some(CHANNEL_ID));
+   let s1 = plugin.pending_store_req.expect("s1");
+
+   // Clicking Clone on Emoji 2 before `s1` resolves cancels `s1`.
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_CLONE_EMOJI, &p2);
+   assert!(host.cancelled_requests.contains(&s1));
+   assert_eq!(plugin.pending_store_req, None);
+   let vis2 = plugin.pending_visible_req.expect("vis2");
+   assert_ne!(vis2, vis1);
+
+   // Stale `s1` response from Guild A is ignored.
+   plugin.on_store_response(
+      &mut CxV2::new(&mut host),
+      s1,
+      Ok(&[StoreSnapshotEntry {
+         query_index:   0,
+         found:         true,
+         snapshot_json: Some(format!(
+            r#"{{"id":"{CHANNEL_ID}","guild_id":"{GUILD_ID}"}}"#
+         )),
+      }]),
+   );
+   assert!(!host.panel_snapshots.contains_key(EXPR_CMD_PANEL_ID));
+
+   // `vis2` -> `s2` clones Emoji 2 into Guild B.
+   plugin.on_visible_channel(&mut CxV2::new(&mut host), vis2, Some(CHANNEL_ID));
+   let s2 = plugin.pending_store_req.expect("s2");
+   plugin.on_store_response(
+      &mut CxV2::new(&mut host),
+      s2,
+      Ok(&[StoreSnapshotEntry {
+         query_index:   0,
+         found:         true,
+         snapshot_json: Some(format!(
+            r#"{{"id":"{CHANNEL_ID}","guild_id":"{OTHER_GUILD_ID}"}}"#
+         )),
+      }]),
+   );
+   let clone2: serde_json::Value =
+      serde_json::from_str(host.panel_snapshots.get(EXPR_CMD_PANEL_ID).unwrap()).unwrap();
+   assert_eq!(clone2["guild_id"], OTHER_GUILD_ID);
+   assert_eq!(clone2["image_url"], url2);
+
+   // Repeated click while `pending_visible_req` is live cancels it.
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_CLONE_EMOJI, &p1);
+   let vis3 = plugin.pending_visible_req.expect("vis3");
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_CLONE_EMOJI, &p2);
+   assert!(host.cancelled_requests.contains(&vis3));
+   let vis4 = plugin.pending_visible_req.expect("vis4");
+   assert_ne!(vis4, vis3);
+
+   // Disabling `editAndDelete` cancels pending visible request and clears
+   // clone.
+   plugin.on_setting_changed_v2(
+      &mut CxV2::new(&mut host),
+      "editAndDelete",
+      &SettingValue::Bool(false),
+   );
+   assert!(host.cancelled_requests.contains(&vis4));
+   assert_eq!(plugin.pending_visible_req, None);
+   assert_eq!(plugin.pending_clone, None);
+
+   // Re-enabling `editAndDelete` and disabling the plugin cancels
+   // `pending_store_req`.
+   plugin.on_setting_changed_v2(
+      &mut CxV2::new(&mut host),
+      "editAndDelete",
+      &SettingValue::Bool(true),
+   );
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_CLONE_EMOJI, &p1);
+   let vis5 = plugin.pending_visible_req.expect("vis5");
+   plugin.on_visible_channel(&mut CxV2::new(&mut host), vis5, Some(CHANNEL_ID));
+   let s3 = plugin.pending_store_req.expect("s3");
+   plugin.on_setting_changed_v2(
+      &mut CxV2::new(&mut host),
+      "editAndDelete",
+      &SettingValue::Bool(false),
+   );
+   assert!(host.cancelled_requests.contains(&s3));
+   assert_eq!(plugin.pending_store_req, None);
+
+   plugin.on_setting_changed_v2(
+      &mut CxV2::new(&mut host),
+      "editAndDelete",
+      &SettingValue::Bool(true),
+   );
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_CLONE_EMOJI, &p1);
+   let vis6 = plugin.pending_visible_req.expect("vis6");
+   plugin.on_visible_channel(&mut CxV2::new(&mut host), vis6, Some(CHANNEL_ID));
+   let s4 = plugin.pending_store_req.expect("s4");
+   plugin.disable_v2(&mut CxV2::new(&mut host));
+   assert!(host.cancelled_requests.contains(&s4));
+   assert_eq!(plugin.pending_store_req, None);
+   assert_eq!(plugin.pending_clone, None);
 }

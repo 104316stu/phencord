@@ -248,9 +248,7 @@ impl PluginV2 for ExpressionManager {
    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
       self.enabled = false;
       self.active_guild_id = None;
-      self.pending_visible_req = None;
-      self.pending_store_req = None;
-      self.pending_clone = None;
+      self.clear_pending_clone(cx);
       self.pending_delete = None;
       self.cache.clear();
       let _ = cx.keybinds().set_keybinds(&[]);
@@ -272,7 +270,7 @@ impl PluginV2 for ExpressionManager {
             self.edit_and_delete = *v;
             if !*v {
                self.pending_delete = None;
-               self.pending_clone = None;
+               self.clear_pending_clone(cx);
                let _ = cx.keybinds().set_keybinds(&[]);
             }
          },
