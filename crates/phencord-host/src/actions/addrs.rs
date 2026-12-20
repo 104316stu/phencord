@@ -47,7 +47,11 @@ pub(super) const WARN_SET_STATUS: u64 = 1 << 20;
 pub(super) const WARN_FETCH_ATTACHMENT: u64 = 1 << 21;
 pub(super) const WARN_SAVE_TO_DOWNLOADS: u64 = 1 << 22;
 #[cfg_attr(
-   not(all(target_os = "macos", target_arch = "aarch64")),
+   not(any(
+      all(target_os = "macos", target_arch = "aarch64"),
+      all(target_os = "windows", target_arch = "x86_64"),
+      all(target_os = "linux", target_arch = "x86_64"),
+   )),
    allow(dead_code)
 )]
 pub(super) const WARN_OPEN_PROFILE: u64 = 1 << 23;
