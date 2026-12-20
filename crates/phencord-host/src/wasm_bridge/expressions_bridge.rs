@@ -24,6 +24,12 @@ use std::{
 use phencord_sdk::types::HostError;
 #[cfg(not(test))] use serde_json::json;
 
+#[cfg(not(test))]
+use super::expressions_bridge_codec::{
+   MAX_RAW_EMOJI_BYTES,
+   encode_emoji_data_uri,
+   summarize_expression_list,
+};
 #[cfg(test)]
 pub(super) use super::expressions_bridge_codec::{
    encode_base64,
@@ -39,12 +45,6 @@ use super::{
       prepare_command,
    },
    registry,
-};
-#[cfg(not(test))]
-use super::expressions_bridge_codec::{
-   MAX_RAW_EMOJI_BYTES,
-   encode_emoji_data_uri,
-   summarize_expression_list,
 };
 #[cfg(not(test))]
 use crate::actions::{

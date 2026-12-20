@@ -225,7 +225,8 @@ mod tests {
          ),
          Some(Ok(()))
       );
-      // Revoking another plugin keeps the request; revoking the owner clears it.
+      // Revoking another plugin keeps the request; revoking the owner clears
+      // it.
       revoke_plugin("otherPlugin");
       revoke_plugin(OWNER_PLUGIN_ID);
       flush_pending();

@@ -231,7 +231,7 @@ fn live_setting_toggle_dm_menu_fail_closed_and_rest_profile_self_filter() {
 
    // Toggle prioritizeServerProfile live without restarting.
    assert_eq!(h.dispatch_ui(&snap_for(ANCHOR_ACCOUNT_ROW)).len(), 1);
-   h.dispatch_setting_changed("prioritizeServerProfile", &SettingValue::Bool(true));
+   h.set_setting("prioritizeServerProfile", SettingValue::Bool(true));
    assert_eq!(h.plugin().last_mode(), ProfileMode::Server);
    assert_eq!(h.dispatch_ui(&snap_for(ANCHOR_ACCOUNT_ROW)).len(), 2);
    assert_eq!(
@@ -239,7 +239,7 @@ fn live_setting_toggle_dm_menu_fail_closed_and_rest_profile_self_filter() {
          .len(),
       2
    );
-   h.dispatch_setting_changed("prioritizeServerProfile", &SettingValue::Bool(false));
+   h.set_setting("prioritizeServerProfile", SettingValue::Bool(false));
    assert_eq!(h.plugin().last_mode(), ProfileMode::Main);
    assert_eq!(h.dispatch_ui(&snap_for(ANCHOR_ACCOUNT_ROW)).len(), 1);
    assert_eq!(
@@ -252,8 +252,6 @@ fn live_setting_toggle_dm_menu_fail_closed_and_rest_profile_self_filter() {
    // setting active_guild_id).
    let other_ev = RestInterceptEvent {
       class:       RestInterceptClass::UserProfile,
-      method:      "GET".to_owned(),
-      path:        format!("/users/{OTHER_UID}/profile"),
       status_code: 200,
       guild_id:    Some(GUILD_ID.to_owned()),
       channel_id:  None,
@@ -267,7 +265,6 @@ fn live_setting_toggle_dm_menu_fail_closed_and_rest_profile_self_filter() {
 
    // Self UserProfile REST response is accepted and sets active_guild_id.
    let self_ev = RestInterceptEvent {
-      path: format!("/users/{SELF_UID}/profile"),
       body_json: format!(
          r#"{{"user":{{"id":"{SELF_UID}"}},"guild_member":{{"nick":"Me"}},"guild_member_profile":{{"guild_id":"{GUILD_ID}"}}}}"#
       ),

@@ -209,6 +209,7 @@ fn execute_fetch(
 /// Validates `url`, allocates a cancellable handle, and downloads up to
 /// `max_bytes` (`<= MAX_ATTACHMENT_BYTES`) on a bounded SSRF-safe worker
 /// thread, invoking `on_done` only if the plugin request was not revoked.
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) fn fetch_bounded_cdn_bytes(
    plugin_id: &str,
    url: &str,

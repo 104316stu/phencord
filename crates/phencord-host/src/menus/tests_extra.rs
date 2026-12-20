@@ -912,7 +912,8 @@ fn expr_picker_menu_detour_forwards_args_and_captures_metadata() {
    assert_eq!(out0.0[0], 0xA5);
    assert!(fresh_expr_picker_meta().is_none());
 
-   // Register an active `ExpressionPicker` contributor so metadata capture runs.
+   // Register an active `ExpressionPicker` contributor so metadata capture
+   // runs.
    registry::set_active_override_for_tests("expr_detour_test", Some(true));
    register_contributor(
       "expr_detour_test",

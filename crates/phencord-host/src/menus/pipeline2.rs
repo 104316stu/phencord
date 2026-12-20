@@ -385,8 +385,8 @@ pub(super) unsafe extern "C-unwind" fn expr_picker_menu_detour(
       // - `target + 0x60`: `u8` `is_sticker` (0 = emoji, 1 = sticker)
       // - `target + 0x61`: `u8` `fav_state` (0 = favorite, 1 = unfavorite, 2 =
       //   omit)
-      // Always read `image_url` from arg 3 (`*const Option<String>`), never from
-      // `target + 0x48` (which is a 2-niche enum).
+      // Always read `image_url` from arg 3 (`*const Option<String>`), never
+      // from `target + 0x48` (which is a 2-niche enum).
       if (target as usize) > 0x10000 {
          // SAFETY: `target` and `image_url` are live borrowed arguments for the
          // duration of `expr_picker_menu_rva`.

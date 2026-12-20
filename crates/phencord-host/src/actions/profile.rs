@@ -368,8 +368,9 @@ mod tests {
       }
       // Valid non-zero distinct RVAs still fail closed when core actions
       // addresses are uninitialized.
-      // SAFETY: sentinel addresses are never dereferenced because `open_profile`
-      // gates on `app::addrs_if_ready()` and `has_profile_core_addrs`.
+      // SAFETY: sentinel addresses are never dereferenced because
+      // `open_profile` gates on `app::addrs_if_ready()` and
+      // `has_profile_core_addrs`.
       unsafe { init(0, Some(0x8D1_03AC), Some(0x0CE_65EC)) };
       assert!(!has_open_profile_sigs());
       assert!(!open_profile(123_456_789_012_345_678, None));
