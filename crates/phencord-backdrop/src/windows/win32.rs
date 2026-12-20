@@ -221,7 +221,7 @@ unsafe extern "system" {
    pub(crate) fn IsIconic(hwnd: *mut c_void) -> i32;
    pub(super) fn GetWindowRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
    pub(super) fn GetWindow(hwnd: *mut c_void, cmd: u32) -> *mut c_void;
-   pub(super) fn GetWindowLongW(hwnd: *mut c_void, index: i32) -> i32;
+   pub(crate) fn GetWindowLongW(hwnd: *mut c_void, index: i32) -> i32;
    pub(super) fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
    pub(super) fn EnumWindows(cb: EnumWndProc, lparam: isize) -> i32;
    pub(super) fn SetWinEventHook(

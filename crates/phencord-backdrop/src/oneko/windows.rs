@@ -37,6 +37,10 @@ use super::{
       SPRITE_DIM,
       render_frame,
    },
+   z_order::{
+      ZOrderInsert,
+      choose_z_order_action,
+   },
 };
 use crate::windows::win32::{
    CreateCompatibleDC,
@@ -47,6 +51,7 @@ use crate::windows::win32::{
    DispatchMessageW,
    GetMessageW,
    GetModuleHandleW,
+   GetWindowLongW,
    IsIconic,
    IsWindowVisible,
    KillTimer,
@@ -72,9 +77,13 @@ use crate::windows::win32::{
    visible_window_rect,
 };
 
+const GWL_EXSTYLE: i32 = -20;
+const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_EX_LAYERED: u32 = 0x0008_0000;
 const GW_HWNDPREV: u32 = 3;
 const HWND_TOP: *mut c_void = ptr::null_mut();
+const HWND_TOPMOST: *mut c_void = -1isize as *mut c_void;
+const HWND_NOTOPMOST: *mut c_void = -2isize as *mut c_void;
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
 const SW_SHOWNA: i32 = 8;
@@ -193,26 +202,49 @@ unsafe fn present_sprite(hwnd: *mut c_void, x: i32, y: i32, bgra: &[u8; FRAME_BY
    }
 }
 
+unsafe fn is_topmost(hwnd: *mut c_void) -> bool {
+   // SAFETY: Caller guarantees `hwnd` is null or a live window handle.
+   !hwnd.is_null() && ((unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32) & WS_EX_TOPMOST) != 0
+}
+
 unsafe fn sync_z_order_above_host(hwnd: *mut c_void, host: *mut c_void) {
    // SAFETY: Both `hwnd` and `host` are live top-level windows verified by the
-   // caller. `GW_HWNDPREV` returns the window immediately above `host` (or null
-   // when `host` is at the top of its z-order band), keeping `hwnd` above
-   // Discord and below any window covering Discord without activating it.
+   // caller. In Win32, `GW_HWNDPREV` crosses from the top of the non-topmost
+   // band into the lowest `WS_EX_TOPMOST` window (which may belong to a higher
+   // UIPI level or promote `hwnd` to topmost). Never pass a topmost `above`
+   // when `host` is normal, and demote `hwnd` via `HWND_NOTOPMOST` if it ever
+   // acquired `WS_EX_TOPMOST`.
    unsafe {
+      let host_topmost = is_topmost(host);
+      let self_topmost = is_topmost(hwnd);
       let above = GetWindow(host, GW_HWNDPREV);
-      if above == hwnd {
+      let above_is_topmost = if above == hwnd {
+         self_topmost
+      } else {
+         is_topmost(above)
+      };
+      let action = choose_z_order_action(
+         host_topmost,
+         !above.is_null(),
+         above_is_topmost,
+         self_topmost,
+      );
+      if above == hwnd && !action.demote_notopmost {
          return;
       }
-      let insert_after = if above.is_null() { HWND_TOP } else { above };
-      let _ = SetWindowPos(
-         hwnd,
-         insert_after,
-         0,
-         0,
-         0,
-         0,
-         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-      );
+      let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+      if action.demote_notopmost {
+         let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+         if action.insert == ZOrderInsert::Top {
+            return;
+         }
+      }
+      let insert_after = match action.insert {
+         ZOrderInsert::Top => HWND_TOP,
+         ZOrderInsert::Topmost => HWND_TOPMOST,
+         ZOrderInsert::AboveHost => above,
+      };
+      let _ = SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, flags);
    }
 }
 

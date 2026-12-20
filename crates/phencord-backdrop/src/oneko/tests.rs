@@ -311,3 +311,84 @@ fn public_lifecycle_is_idempotent_and_tracks_active_state() {
    shutdown();
    assert!(!is_active());
 }
+
+#[test]
+fn z_order_action_never_passes_topmost_above_normal_host_and_demotes_self() {
+   use super::z_order::{
+      ZOrderAction,
+      ZOrderInsert,
+      choose_z_order_action,
+   };
+
+   // Normal host at top of normal band: `GW_HWNDPREV` returns a topmost window
+   // or null -> always use `HWND_TOP` instead of crossing Z-bands.
+   assert_eq!(
+      choose_z_order_action(false, true, true, false),
+      ZOrderAction {
+         demote_notopmost: false,
+         insert:           ZOrderInsert::Top,
+      }
+   );
+   assert_eq!(
+      choose_z_order_action(false, false, false, false),
+      ZOrderAction {
+         demote_notopmost: false,
+         insert:           ZOrderInsert::Top,
+      }
+   );
+
+   // Normal host covered by another normal window -> insert directly below it.
+   assert_eq!(
+      choose_z_order_action(false, true, false, false),
+      ZOrderAction {
+         demote_notopmost: false,
+         insert:           ZOrderInsert::AboveHost,
+      }
+   );
+
+   // Normal host where `oneko` acquired `WS_EX_TOPMOST` -> demote first.
+   assert_eq!(
+      choose_z_order_action(false, true, false, true),
+      ZOrderAction {
+         demote_notopmost: true,
+         insert:           ZOrderInsert::AboveHost,
+      }
+   );
+   assert_eq!(
+      choose_z_order_action(false, true, true, true),
+      ZOrderAction {
+         demote_notopmost: true,
+         insert:           ZOrderInsert::Top,
+      }
+   );
+   assert_eq!(
+      choose_z_order_action(false, false, false, true),
+      ZOrderAction {
+         demote_notopmost: true,
+         insert:           ZOrderInsert::Top,
+      }
+   );
+
+   // Topmost host -> stay inside the topmost band without demoting.
+   assert_eq!(
+      choose_z_order_action(true, true, true, false),
+      ZOrderAction {
+         demote_notopmost: false,
+         insert:           ZOrderInsert::AboveHost,
+      }
+   );
+   assert_eq!(
+      choose_z_order_action(true, false, false, false),
+      ZOrderAction {
+         demote_notopmost: false,
+         insert:           ZOrderInsert::Topmost,
+      }
+   );
+   assert_eq!(
+      choose_z_order_action(true, true, false, true),
+      ZOrderAction {
+         demote_notopmost: false,
+         insert:           ZOrderInsert::Topmost,
+      }
+   );
+}
