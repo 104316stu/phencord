@@ -315,6 +315,9 @@ impl HostBackend for LoaderHostBackend {
    }
 
    fn upsert_panel_item(&self, plugin_id: &str, item: &UiPanelItem) -> Result<(), HostError> {
+      if let Some(res) = super::v2_spoiler_bridge::handle_upsert_panel_item(plugin_id, item) {
+         return res;
+      }
       self
          .ui_descriptors
          .lock()
@@ -323,6 +326,9 @@ impl HostBackend for LoaderHostBackend {
    }
 
    fn remove_panel_item(&self, plugin_id: &str, id: &str) -> Result<(), HostError> {
+      if super::v2_spoiler_bridge::handle_remove_panel_item(plugin_id, id) {
+         return Ok(());
+      }
       self
          .ui_descriptors
          .lock()
@@ -382,6 +388,7 @@ impl HostBackend for LoaderHostBackend {
    fn revoke_plugin_resources(&self, plugin_id: &str) {
       self.theme_owners.revoke(plugin_id);
       voice_hooks::clear_voice_policies_for(plugin_id);
+      super::v2_spoiler_bridge::revoke_plugin(plugin_id);
 
       let used_narrator = self
          .narrator_users

@@ -18,6 +18,7 @@ mod v2_dispatch;
 mod v2_overlay;
 mod v2_policy_state;
 mod v2_policy_wave3;
+mod v2_spoiler_bridge;
 mod v2_timers;
 pub(crate) mod voice_hooks;
 mod worker;
