@@ -204,10 +204,23 @@ fn is_pure_leaf_bounded(
    let steps = decode_func(img, target_va, end);
    let mut max_target = target_va;
    let mut seen_non_ret = false;
+   let mut seen_ret = false;
    for s in steps {
       match s.op {
          StepOp::Call { .. } | StepOp::IndirectBranch => return false,
-         StepOp::Jump { target } | StepOp::CondBranch { target } => {
+         StepOp::Jump { target } => {
+            if target < target_va || target >= end {
+               return false;
+            }
+            seen_non_ret = true;
+            max_target = max_target.max(target);
+            let jump_end = s.va.saturating_add(u64::from(s.len));
+            if jump_end > max_target {
+               let span = jump_end.saturating_sub(target_va);
+               return seen_ret && (min_size..=max_size).contains(&span);
+            }
+         },
+         StepOp::CondBranch { target } => {
             if target < target_va || target >= end {
                return false;
             }
@@ -215,6 +228,7 @@ fn is_pure_leaf_bounded(
             max_target = max_target.max(target);
          },
          StepOp::Ret => {
+            seen_ret = true;
             let ret_end = s.va.saturating_add(u64::from(s.len));
             // Strict `>` keeps scanning if a branch targets the instruction
             // immediately following this early `ret` (`target == ret_end`).
