@@ -13,7 +13,6 @@ use std::collections::{
 };
 
 use super::{
-   composer_decode::read_ptr,
    wave3::{
       Wave3HookSigs,
       direct_and_slots,
@@ -30,6 +29,7 @@ use crate::{
       through_outlined,
    },
    image::{
+      Arch,
       BinaryImage,
       CodeRef,
    },
@@ -40,6 +40,8 @@ const VIEW_MAIN_PROFILE: &[u8] = b"view-main-profile";
 const USER_PANEL_ACCOUNT_TRIGGER: &[u8] = b"user-panel-account-trigger";
 const ACCOUNT_TARGET: &[u8] = b"account-target";
 const OPEN_PROFILE_VTABLE_SLOT: i64 = 0x190;
+const CLICK_VTABLE_SLOTS: [u64; 3] = [0x20, 0x28, 0x30];
+const UPDATE_WINDOW_VTABLE_SLOTS: [u64; 4] = [0x18, 0x20, 0x28, 0x30];
 
 /// Rodata string VAs and `(&str)` descriptor slots for
 /// `accountPanelServerProfile` locators collected before the shared code-ref
@@ -69,8 +71,51 @@ impl Wave4ProfileMentionsAnchors {
    }
 }
 
+/// Returns `true` when `bytes` at `va` decode to an indirect x86-64
+/// `jmp/call qword ptr [base + slot]` with a non-stack, non-RIP base register
+/// and no index register.
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+fn is_x64_indirect_slot_branch(bytes: &[u8], va: u64, slot: i64) -> bool {
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      Mnemonic,
+      OpKind,
+      Register,
+   };
+   let mut dec = Decoder::with_ip(64, bytes, va, DecoderOptions::NONE);
+   if !dec.can_decode() {
+      return false;
+   }
+   let insn = dec.decode();
+   if insn.is_invalid() || !matches!(insn.mnemonic(), Mnemonic::Jmp | Mnemonic::Call) {
+      return false;
+   }
+   if insn.op0_kind() != OpKind::Memory {
+      return false;
+   }
+   !matches!(
+      insn.memory_base(),
+      Register::None
+         | Register::RIP
+         | Register::EIP
+         | Register::RSP
+         | Register::ESP
+         | Register::RBP
+         | Register::EBP
+   ) && insn.memory_index() == Register::None
+      && insn.memory_size().size() == 8
+      && insn.memory_displacement64() as i64 == slot
+}
+
+#[cfg(not(any(target_arch = "x86_64", feature = "all-targets")))]
+fn is_x64_indirect_slot_branch(_bytes: &[u8], _va: u64, _slot: i64) -> bool {
+   false
+}
+
 /// Returns `true` when `va` (after following outlined tail thunks) calls a
-/// lookup helper and loads a function pointer from `[non_stack_reg + 0x190]`.
+/// lookup helper and loads or indirectly branches through
+/// `[non_stack_reg + 0x190]`.
 fn is_open_user_profile_thunk(img: &BinaryImage<'_>, va: u64) -> bool {
    let target = through_outlined(img, va);
    let Some(fr) = img.find_function(target) else {
@@ -89,59 +134,41 @@ fn is_open_user_profile_thunk(img: &BinaryImage<'_>, va: u64) -> bool {
             size: 8,
             ..
          } if saw_call && !is_stack_reg(img.arch, base) => return true,
+         StepOp::Other
+            if saw_call
+               && img.arch == Arch::X64
+               && img
+                  .text
+                  .slice_at(step.va, step.len as usize)
+                  .is_some_and(|b| {
+                     is_x64_indirect_slot_branch(b, step.va, OPEN_PROFILE_VTABLE_SLOT)
+                  }) =>
+         {
+            return true;
+         },
          _ => {},
       }
    }
    false
 }
 
-/// Derives `(open_user_profile_va, open_user_profile_drop_va)` uniquely from
-/// `view_server_profile_menu` by walking:
-/// 1. `menu_fn` -> unique callee referencing closure vtable (`size` in
-///    `0x100..=0x180`, `call_mut` at `+0x20`).
-/// 2. `call_mut` -> unique callee referencing closure vtable (`size` in
-///    `0x10..=0x40`, `call_once` at `+0x18`).
-/// 3. `handler` (`through_outlined(call_once)`) -> unique adjacent call pair
-///    `(open_va, drop_va)` where `open_va` matches
-///    [`is_open_user_profile_thunk`] and `drop_va` is a compact drop helper.
-pub(crate) fn locate_open_user_profile(
-   img: &BinaryImage<'_>,
-   menu_fn: (u64, u64),
-) -> (Option<u64>, Option<u64>) {
-   let mut call_muts = BTreeSet::new();
-   for (_, callee) in func_calls(img, menu_fn.0, menu_fn.1) {
-      if let Some(vt) = find_closure_vtable(img, through_outlined(img, callee), 0x100..=0x180) {
-         if let Some(call_mut) = vt.checked_add(32).and_then(|v| read_ptr(img, v)) {
-            call_muts.insert(through_outlined(img, call_mut));
-         }
+fn collect_vtable_fns(img: &BinaryImage<'_>, vt: u64, slots: &[u64], out: &mut BTreeSet<u64>) {
+   for &off in slots {
+      let Some(ptr) = vt.checked_add(off).and_then(|v| img.read_ptr(v)) else {
+         continue;
+      };
+      let target = through_outlined(img, ptr);
+      if img.find_function(target).is_some() {
+         out.insert(target);
       }
    }
-   if call_muts.len() != 1 {
-      return (None, None);
-   }
-   let call_mut_va = *call_muts.iter().next().unwrap();
-   let Some(cm_fr) = img.find_function(call_mut_va) else {
-      return (None, None);
-   };
+}
 
-   let mut handlers = BTreeSet::new();
-   for (_, callee) in func_calls(img, cm_fr.start, cm_fr.end) {
-      if let Some(vt) = find_closure_vtable(img, through_outlined(img, callee), 0x10..=0x40) {
-         if let Some(call_once) = vt.checked_add(24).and_then(|v| read_ptr(img, v)) {
-            handlers.insert(through_outlined(img, call_once));
-         }
-      }
-   }
-   if handlers.len() != 1 {
-      return (None, None);
-   }
-   let handler_va = *handlers.iter().next().unwrap();
+fn collect_open_drop_pairs(img: &BinaryImage<'_>, handler_va: u64, out: &mut BTreeSet<(u64, u64)>) {
    let Some(h_fr) = img.find_function(handler_va) else {
-      return (None, None);
+      return;
    };
-
    let calls = func_calls(img, h_fr.start, h_fr.end);
-   let mut pairs = BTreeSet::new();
    for pair in calls.windows(2) {
       let open_va = pair[0].1;
       let drop_va = pair[1].1;
@@ -152,8 +179,46 @@ pub(crate) fn locate_open_user_profile(
          continue;
       };
       if (0x10..=0x80).contains(&d_fr.end.saturating_sub(d_fr.start)) {
-         pairs.insert((open_va, drop_va));
+         out.insert((open_va, drop_va));
       }
+   }
+}
+
+/// Derives `(open_user_profile_va, open_user_profile_drop_va)` uniquely from
+/// `view_server_profile_menu` by walking:
+/// 1. `menu_fn` -> callees referencing closure vtable (`size` in
+///    `0x100..=0x180`, candidate `call_mut` slots `[0x20, 0x28, 0x30]`).
+/// 2. candidate `call_mut`s -> callees referencing closure vtable (`size` in
+///    `0x10..=0x40`, candidate fn slots `[0x18, 0x20, 0x28, 0x30]`).
+/// 3. candidate handlers -> unique adjacent call pair `(open_va, drop_va)`
+///    where `open_va` matches [`is_open_user_profile_thunk`] and `drop_va` is a
+///    compact drop helper.
+pub(crate) fn locate_open_user_profile(
+   img: &BinaryImage<'_>,
+   menu_fn: (u64, u64),
+) -> (Option<u64>, Option<u64>) {
+   let mut call_muts = BTreeSet::new();
+   for (_, callee) in func_calls(img, menu_fn.0, menu_fn.1) {
+      if let Some(vt) = find_closure_vtable(img, through_outlined(img, callee), 0x100..=0x180) {
+         collect_vtable_fns(img, vt, &CLICK_VTABLE_SLOTS, &mut call_muts);
+      }
+   }
+
+   let mut handlers = BTreeSet::new();
+   for call_mut_va in call_muts {
+      let Some(cm_fr) = img.find_function(call_mut_va) else {
+         continue;
+      };
+      for (_, callee) in func_calls(img, cm_fr.start, cm_fr.end) {
+         if let Some(vt) = find_closure_vtable(img, through_outlined(img, callee), 0x10..=0x40) {
+            collect_vtable_fns(img, vt, &UPDATE_WINDOW_VTABLE_SLOTS, &mut handlers);
+         }
+      }
+   }
+
+   let mut pairs = BTreeSet::new();
+   for handler_va in handlers {
+      collect_open_drop_pairs(img, handler_va, &mut pairs);
    }
    if pairs.len() != 1 {
       return (None, None);

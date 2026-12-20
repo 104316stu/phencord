@@ -470,3 +470,360 @@ fn locates_open_user_profile_and_drop_from_menu_chain_and_rejects_wrong_slot() {
       (None, None)
    );
 }
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+struct X64OpenProfileFixture {
+   format:          BinaryFormat,
+   click_slot_off:  usize,
+   update_slot_off: usize,
+   decoy_slots:     bool,
+   thunk_call:      bool,
+   thunk_tail:      Vec<u8>,
+   extra_pair_slot: Option<usize>,
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+fn build_open_profile_x64_fixture(
+   spec: &X64OpenProfileFixture,
+) -> (
+   Vec<u8>,
+   Vec<u8>,
+   Vec<RelativeReloc>,
+   Vec<u64>,
+   u64,
+   u64,
+   u64,
+) {
+   let mut text = vec![0u8; 0x440];
+   let mut data = vec![0u8; 0x180];
+   let mut relocs: Vec<RelativeReloc> = Vec::new();
+   let mut write_bytes = |off: usize, bs: &[u8]| {
+      text[off..off + bs.len()].copy_from_slice(bs);
+   };
+   let menu_off = 0x000usize;
+   let ctor_off = 0x040usize;
+   let call_mut_off = 0x080usize;
+   let dispatch_off = 0x0C0usize;
+   let handler_off = 0x100usize;
+   let open_off = 0x140usize;
+   let lookup_off = 0x1C0usize;
+   let drop_off = 0x200usize;
+   let decoy_off = 0x240usize;
+   let alt_cm_off = 0x280usize;
+   let alt_disp_off = 0x2C0usize;
+   let alt_handler_off = 0x300usize;
+   let alt_open_off = 0x340usize;
+   let alt_drop_off = 0x3C0usize;
+
+   let va = |off: usize| TEXT_VA + off as u64;
+   let vt1_va = DATA_VA;
+   let vt2_va = DATA_VA + 0x40;
+   let vt3_va = DATA_VA + 0x80;
+
+   // vt1: size=0x108, align=8; vt2/vt3: size=0x18, align=8
+   data[0x08..0x10].copy_from_slice(&0x108u64.to_le_bytes());
+   data[0x10..0x18].copy_from_slice(&8u64.to_le_bytes());
+   data[0x48..0x50].copy_from_slice(&0x18u64.to_le_bytes());
+   data[0x50..0x58].copy_from_slice(&8u64.to_le_bytes());
+   data[0x88..0x90].copy_from_slice(&0x18u64.to_le_bytes());
+   data[0x90..0x98].copy_from_slice(&8u64.to_le_bytes());
+
+   let mut set_vt_ptr = |base_off: usize, slot_off: usize, target_fn: u64| {
+      let vt_va = DATA_VA + base_off as u64;
+      if spec.format == BinaryFormat::Elf {
+         let rva = vt_va + slot_off as u64;
+         if let Some(existing) = relocs.iter_mut().find(|r| r.va == rva) {
+            existing.target_va = target_fn;
+         } else {
+            relocs.push(RelativeReloc {
+               va:        rva,
+               target_va: target_fn,
+            });
+         }
+      } else {
+         data[base_off + slot_off..base_off + slot_off + 8]
+            .copy_from_slice(&target_fn.to_le_bytes());
+      }
+   };
+
+   if spec.decoy_slots {
+      for slot_off in [0x18usize, 0x20, 0x28, 0x30] {
+         if slot_off != spec.click_slot_off {
+            set_vt_ptr(0x00, slot_off, va(decoy_off));
+         }
+      }
+   } else {
+      set_vt_ptr(0x00, 0x18, va(call_mut_off));
+   }
+   set_vt_ptr(0x00, spec.click_slot_off, va(call_mut_off));
+   if let Some(alt_slot) = spec.extra_pair_slot {
+      set_vt_ptr(0x00, alt_slot, va(alt_cm_off));
+   }
+
+   if spec.decoy_slots {
+      for slot_off in [0x18usize, 0x20, 0x28, 0x30] {
+         if slot_off != spec.update_slot_off {
+            set_vt_ptr(0x40, slot_off, va(decoy_off));
+         }
+      }
+   } else {
+      set_vt_ptr(0x40, 0x18, va(handler_off));
+   }
+   set_vt_ptr(0x40, spec.update_slot_off, va(handler_off));
+
+   // vt3: alternate update_window vtable for ambiguity test
+   set_vt_ptr(0x80, 0x18, va(alt_handler_off));
+   set_vt_ptr(0x80, 0x20, va(alt_handler_off));
+   relocs.sort_by_key(|r| r.va);
+
+   let call_rel = |pc: u64, dst: u64| [&[0xE8][..], &rel32(pc, 5, dst)].concat();
+   let lea_rip = |pc: u64, dst: u64| [&[0x48, 0x8D, 0x15][..], &rel32(pc, 7, dst)].concat();
+
+   // menu -> call ctor; ret
+   let mut menu_b = call_rel(va(menu_off), va(ctor_off));
+   menu_b.push(0xC3);
+   write_bytes(menu_off, &menu_b);
+
+   // ctor -> lea rdx, [rip + vt1]; ret
+   let mut ctor_b = lea_rip(va(ctor_off), vt1_va);
+   ctor_b.push(0xC3);
+   write_bytes(ctor_off, &ctor_b);
+
+   // call_mut -> call dispatch; ret
+   let mut cm_b = call_rel(va(call_mut_off), va(dispatch_off));
+   cm_b.push(0xC3);
+   write_bytes(call_mut_off, &cm_b);
+
+   // dispatch -> lea rdx, [rip + vt2]; ret
+   let mut disp_b = lea_rip(va(dispatch_off), vt2_va);
+   disp_b.push(0xC3);
+   write_bytes(dispatch_off, &disp_b);
+
+   // handler -> call open; call drop; ret
+   let mut h_b = call_rel(va(handler_off), va(open_off));
+   h_b.extend_from_slice(&call_rel(va(handler_off + 5), va(drop_off)));
+   h_b.push(0xC3);
+   write_bytes(handler_off, &h_b);
+
+   // open -> [call lookup;] <thunk_tail>; nops (size >= 0x28)
+   let mut open_b = if spec.thunk_call {
+      call_rel(va(open_off), va(lookup_off))
+   } else {
+      Vec::new()
+   };
+   open_b.extend_from_slice(&spec.thunk_tail);
+   open_b.extend_from_slice(&[0x90; 0x24]);
+   write_bytes(open_off, &open_b);
+
+   write_bytes(lookup_off, &[0xC3]);
+   let mut drop_b = vec![0x90; 0x18];
+   drop_b.push(0xC3);
+   write_bytes(drop_off, &drop_b);
+   write_bytes(decoy_off, &[0xC3]);
+
+   // Alternate chain leading to a second distinct (open, drop) pair.
+   let mut alt_cm_b = call_rel(va(alt_cm_off), va(alt_disp_off));
+   alt_cm_b.push(0xC3);
+   write_bytes(alt_cm_off, &alt_cm_b);
+   let mut alt_disp_b = lea_rip(va(alt_disp_off), vt3_va);
+   alt_disp_b.push(0xC3);
+   write_bytes(alt_disp_off, &alt_disp_b);
+   let mut alt_h_b = call_rel(va(alt_handler_off), va(alt_open_off));
+   alt_h_b.extend_from_slice(&call_rel(va(alt_handler_off + 5), va(alt_drop_off)));
+   alt_h_b.push(0xC3);
+   write_bytes(alt_handler_off, &alt_h_b);
+   let mut alt_open_b = call_rel(va(alt_open_off), va(lookup_off));
+   alt_open_b.extend_from_slice(&[0xFF, 0xA0, 0x90, 0x01, 0x00, 0x00]);
+   alt_open_b.extend_from_slice(&[0x90; 0x24]);
+   write_bytes(alt_open_off, &alt_open_b);
+   write_bytes(alt_drop_off, &drop_b);
+
+   let starts = vec![
+      va(menu_off),
+      va(ctor_off),
+      va(call_mut_off),
+      va(dispatch_off),
+      va(handler_off),
+      va(open_off),
+      va(lookup_off),
+      va(drop_off),
+      va(decoy_off),
+      va(alt_cm_off),
+      va(alt_disp_off),
+      va(alt_handler_off),
+      va(alt_open_off),
+      va(alt_drop_off),
+      va(alt_drop_off + 0x20),
+   ];
+   (
+      text,
+      data,
+      relocs,
+      starts,
+      va(menu_off),
+      va(open_off),
+      va(drop_off),
+   )
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+fn run_open_profile_x64_fixture(
+   spec: &X64OpenProfileFixture,
+) -> (Option<u64>, Option<u64>, u64, u64) {
+   let (text, data, relocs, starts, menu_va, open_va, drop_va) =
+      build_open_profile_x64_fixture(spec);
+   let img = BinaryImage {
+      format: spec.format,
+      arch: Arch::X64,
+      base_va: 0,
+      slide: 0,
+      text: Section {
+         name:       ".text".to_owned(),
+         va:         TEXT_VA,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata: Vec::new(),
+      data: vec![Section {
+         name:       ".data".to_owned(),
+         va:         DATA_VA,
+         bytes:      &data,
+         executable: false,
+      }],
+      pointer_mode: PointerMode::Direct,
+      relocs,
+      function_starts: starts,
+   };
+   let menu_fr = img.find_function(menu_va).unwrap();
+   let (got_open, got_drop) =
+      super::wave4_profile_mentions::locate_open_user_profile(&img, (menu_fr.start, menu_fr.end));
+   (got_open, got_drop, open_va, drop_va)
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn locates_open_user_profile_and_drop_on_pe_and_elf_x64() {
+   for format in [BinaryFormat::Pe, BinaryFormat::Elf] {
+      let mut good_tail = vec![0x48, 0x8B, 0x80];
+      good_tail.extend_from_slice(&0x190u32.to_le_bytes());
+      good_tail.extend_from_slice(&[0xFF, 0xE0]);
+      let (got_open, got_drop, open_va, drop_va) =
+         run_open_profile_x64_fixture(&X64OpenProfileFixture {
+            format,
+            click_slot_off: 0x20,
+            update_slot_off: 0x20,
+            decoy_slots: false,
+            thunk_call: true,
+            thunk_tail: good_tail,
+            extra_pair_slot: None,
+         });
+      assert_eq!(
+         (got_open, got_drop),
+         (Some(open_va), Some(drop_va)),
+         "{format:?}"
+      );
+
+      let mut bad_tail = vec![0x48, 0x8B, 0x80];
+      bad_tail.extend_from_slice(&0x188u32.to_le_bytes());
+      bad_tail.extend_from_slice(&[0xFF, 0xE0]);
+      let (bad_open, bad_drop, ..) = run_open_profile_x64_fixture(&X64OpenProfileFixture {
+         format,
+         click_slot_off: 0x20,
+         update_slot_off: 0x20,
+         decoy_slots: false,
+         thunk_call: true,
+         thunk_tail: bad_tail,
+         extra_pair_slot: None,
+      });
+      assert_eq!((bad_open, bad_drop), (None, None), "{format:?}");
+   }
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn locates_open_user_profile_across_x64_vtable_slots_and_direct_tail_jumps() {
+   let cases: &[(BinaryFormat, usize, usize, &[u8])] = &[
+      // Win PE x64: click call_mut at +0x30, update_window fn at +0x28, jmp
+      // [rax + 0x190].
+      (BinaryFormat::Pe, 0x30, 0x28, &[
+         0xFF, 0xA0, 0x90, 0x01, 0x00, 0x00,
+      ]),
+      // Win PE x64 with REX.W prefix and update_window fn at +0x30.
+      (BinaryFormat::Pe, 0x30, 0x30, &[
+         0x48, 0xFF, 0xA0, 0x90, 0x01, 0x00, 0x00,
+      ]),
+      // Linux ELF64 x64: click call_mut at +0x28, jmp [rax + 0x190].
+      (BinaryFormat::Elf, 0x28, 0x18, &[
+         0xFF, 0xA0, 0x90, 0x01, 0x00, 0x00,
+      ]),
+      // Extended register base: jmp [r8 + 0x190].
+      (BinaryFormat::Elf, 0x28, 0x20, &[
+         0x41, 0xFF, 0xA0, 0x90, 0x01, 0x00, 0x00,
+      ]),
+      // Indirect call after lookup call: call [rax + 0x190].
+      (BinaryFormat::Pe, 0x30, 0x18, &[
+         0xFF, 0x90, 0x90, 0x01, 0x00, 0x00,
+      ]),
+   ];
+   for &(format, click_slot_off, update_slot_off, thunk_tail) in cases {
+      let (got_open, got_drop, open_va, drop_va) =
+         run_open_profile_x64_fixture(&X64OpenProfileFixture {
+            format,
+            click_slot_off,
+            update_slot_off,
+            decoy_slots: true,
+            thunk_call: true,
+            thunk_tail: thunk_tail.to_vec(),
+            extra_pair_slot: None,
+         });
+      assert_eq!(
+         (got_open, got_drop),
+         (Some(open_va), Some(drop_va)),
+         "{format:?} click=+{click_slot_off:#x} update=+{update_slot_off:#x}"
+      );
+   }
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn rejects_ambiguous_pairs_and_invalid_x64_indirect_branches() {
+   for format in [BinaryFormat::Pe, BinaryFormat::Elf] {
+      // Two distinct (open_va, drop_va) pairs across candidate slots -> fail
+      // closed.
+      let (amb_open, amb_drop, ..) = run_open_profile_x64_fixture(&X64OpenProfileFixture {
+         format,
+         click_slot_off: 0x30,
+         update_slot_off: 0x28,
+         decoy_slots: true,
+         thunk_call: true,
+         thunk_tail: vec![0xFF, 0xA0, 0x90, 0x01, 0x00, 0x00],
+         extra_pair_slot: Some(0x20),
+      });
+      assert_eq!((amb_open, amb_drop), (None, None), "{format:?} ambiguous");
+
+      // Stack bases, wrong offset, and indexed memory operand must be rejected.
+      let bad_tails: &[(&str, bool, &[u8])] = &[
+         ("rsp", true, &[0xFF, 0xA4, 0x24, 0x90, 0x01, 0x00, 0x00]),
+         ("rbp", true, &[0xFF, 0xA5, 0x90, 0x01, 0x00, 0x00]),
+         ("indexed", true, &[0xFF, 0xA4, 0xC8, 0x90, 0x01, 0x00, 0x00]),
+         ("slot-0x188", true, &[0xFF, 0xA0, 0x88, 0x01, 0x00, 0x00]),
+         ("no-call", false, &[0xFF, 0xA0, 0x90, 0x01, 0x00, 0x00]),
+      ];
+      for &(label, thunk_call, tail) in bad_tails {
+         let (got_open, got_drop, ..) = run_open_profile_x64_fixture(&X64OpenProfileFixture {
+            format,
+            click_slot_off: 0x30,
+            update_slot_off: 0x28,
+            decoy_slots: true,
+            thunk_call,
+            thunk_tail: tail.to_vec(),
+            extra_pair_slot: None,
+         });
+         assert_eq!(
+            (got_open, got_drop),
+            (None, None),
+            "{format:?} rejected {label}"
+         );
+      }
+   }
+}
