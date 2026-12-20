@@ -160,7 +160,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
    "accountPanelServerProfile",
    "betterUploadButton",
    "dontRoundMyTimestamps",
-   "expressionManager",
    "gifProviderSwitcher",
    "imageZoom",
    "mentionAvatars",

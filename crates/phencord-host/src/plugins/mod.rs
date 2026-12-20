@@ -6,8 +6,8 @@
 //!   themes)
 //!
 //! Compact declarative catalog (`plugins/catalog/`):
-//! - 34 non-Native user stub entries (`12` `UnsupportedOnPhoenix`, `18`
-//!   `NotYetWorking`, `4` `BuiltIntoDiscord`) preserving all 39 `SettingDef`
+//! - 25 non-Native user stub entries (`13` `UnsupportedOnPhoenix`, `8`
+//!   `NotYetWorking`, `4` `BuiltIntoDiscord`) preserving all 32 `SettingDef`
 //!   keys
 //! - 1 hidden platform-unavailable marker (`noMiddleClickPaste`)
 //!

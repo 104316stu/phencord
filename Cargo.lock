@@ -2530,6 +2530,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-expression-manager"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "phencord-plugin-fake-profile-themes"
 version = "0.2.0"
 dependencies = [
