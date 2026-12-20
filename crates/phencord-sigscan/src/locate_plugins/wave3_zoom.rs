@@ -34,6 +34,7 @@ use crate::{
    },
    image::{
       Arch,
+      BinaryFormat,
       BinaryImage,
    },
 };
@@ -200,7 +201,13 @@ fn bfs_zoom_targets(img: &BinaryImage<'_>, root: Func) -> (BTreeSet<u64>, bool) 
          let Some(fr) = img.find_function(dst) else {
             continue;
          };
-         let child = (fr.start, fr.end);
+         let child = if fr.start == dst {
+            (fr.start, pe_leaf_end(img, fr.start, fr.end))
+         } else if img.format == BinaryFormat::Pe && img.arch == Arch::X64 {
+            (dst, pe_leaf_end(img, dst, fr.end))
+         } else {
+            continue;
+         };
          let sz = size(child);
          let stats = scan_float_stats(img, child);
          if MAX_FORMULA_SIZE_RANGE.contains(&sz)
@@ -232,7 +239,10 @@ fn locate_zoom_module_leaves(img: &BinaryImage<'_>, anchor_va: u64) -> (Option<u
 
    let mut wheel_hits = BTreeSet::new();
    let mut out_hits = BTreeSet::new();
-   for f in funcs_in_window(img, lo, hi) {
+   for f in zoom_module_funcs_in_window(img, lo, hi) {
+      if f.0 == anchor_va {
+         continue;
+      }
       if !ZOOM_LEAF_SIZE_RANGE.contains(&size(f)) {
          continue;
       }
@@ -378,6 +388,85 @@ fn stores_f32_at_offset_x64(_start: u64, _bytes: &[u8], _offset: usize) -> bool 
    false
 }
 
+fn zoom_module_funcs_in_window(img: &BinaryImage<'_>, lo_va: u64, hi_va: u64) -> Vec<Func> {
+   let mut out = Vec::new();
+   for f in funcs_in_window(img, lo_va, hi_va) {
+      if img.format == BinaryFormat::Pe && img.arch == Arch::X64 {
+         let mut cur = f.0;
+         while cur < f.1 {
+            let end = pe_leaf_end(img, cur, f.1);
+            if end > cur {
+               out.push((cur, end));
+            }
+            let next = end.max(cur + 1);
+            let Some(rest) = img.text.slice_at(next, (f.1 - next) as usize) else {
+               break;
+            };
+            let Some(rel) = rest.iter().position(|&b| b != 0xCC && b != 0x90) else {
+               break;
+            };
+            cur = next + rel as u64;
+         }
+      } else {
+         out.push(f);
+      }
+   }
+   out
+}
+
+fn pe_leaf_end(img: &BinaryImage<'_>, start: u64, limit_end: u64) -> u64 {
+   if img.format == BinaryFormat::Pe && img.arch == Arch::X64 {
+      pe_leaf_end_x64(img, start, limit_end)
+   } else {
+      limit_end
+   }
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+fn pe_leaf_end_x64(img: &BinaryImage<'_>, start: u64, limit_end: u64) -> u64 {
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      Mnemonic,
+      OpKind,
+   };
+   if limit_end <= start {
+      return start;
+   }
+   let Some(bytes) = img.text.slice_at(start, (limit_end - start) as usize) else {
+      return limit_end;
+   };
+   let mut max_branch_target = start;
+   for insn in Decoder::with_ip(64, bytes, start, DecoderOptions::NONE) {
+      let mn = insn.mnemonic();
+      if mn == Mnemonic::Int3 {
+         return insn.ip();
+      }
+      if insn.op0_kind() == OpKind::NearBranch64 && mn != Mnemonic::Call {
+         let target = insn.near_branch_target();
+         if target >= start && target < limit_end {
+            max_branch_target = max_branch_target.max(target);
+         }
+      }
+      if matches!(mn, Mnemonic::Ret | Mnemonic::Jmp) {
+         let end = insn.next_ip();
+         if end > max_branch_target {
+            if let Some(rest) = img.text.slice_at(end, (limit_end - end) as usize) {
+               if matches!(rest.first(), Some(0xCC | 0x90)) {
+                  return end;
+               }
+            }
+         }
+      }
+   }
+   limit_end
+}
+
+#[cfg(not(any(target_arch = "x86_64", feature = "all-targets")))]
+fn pe_leaf_end_x64(_img: &BinaryImage<'_>, _start: u64, limit_end: u64) -> u64 {
+   limit_end
+}
+
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
 fn scan_float_stats_x64(img: &BinaryImage<'_>, start: u64, bytes: &[u8]) -> FloatStats {
    use iced_x86::{
@@ -390,6 +479,9 @@ fn scan_float_stats_x64(img: &BinaryImage<'_>, start: u64, bytes: &[u8]) -> Floa
    let mut stats = FloatStats::default();
    for insn in Decoder::with_ip(64, bytes, start, DecoderOptions::NONE) {
       let mn = insn.mnemonic();
+      if mn == Mnemonic::Int3 {
+         break;
+      }
       if mn == Mnemonic::Call {
          stats.calls += 1;
          continue;

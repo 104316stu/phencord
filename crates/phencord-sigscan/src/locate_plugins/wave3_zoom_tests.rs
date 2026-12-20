@@ -658,3 +658,233 @@ fn resolves_elf_x64_image_zoom_with_rbp_self_pointer() {
    assert_eq!(sigs.zoom_wheel_step_rva, Some(wheel_va));
    assert_eq!(sigs.zoom_out_step_rva, Some(out_va));
 }
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn pe_x64_splits_multi_leaf_pdata_gap_without_aliasing() {
+   let mut rodata = Vec::new();
+   let mut push_f32 = |bits: u32| -> u64 {
+      while !rodata.len().is_multiple_of(4) {
+         rodata.push(0);
+      }
+      let va = RODATA_VA + rodata.len() as u64;
+      rodata.extend_from_slice(&bits.to_le_bytes());
+      va
+   };
+   let c_1_0 = push_f32(F32_1_0);
+   let c_1_001 = push_f32(F32_1_001);
+   let c_1_25 = push_f32(F32_1_25);
+   let c_2_5 = push_f32(F32_2_5);
+   let c_2_51 = push_f32(F32_2_51);
+   let c_0_01 = push_f32(F32_0_01);
+   let c_4096 = push_f32(F32_4096);
+
+   let mut text = Vec::new();
+   let mut starts = Vec::new();
+   let pc = |buf: &[u8]| TEXT_VA + buf.len() as u64;
+   let emit_movss = |buf: &mut Vec<u8>, target: u64| {
+      let p = pc(buf);
+      buf.extend_from_slice(&[0xF3, 0x0F, 0x10, 0x05]);
+      buf.extend_from_slice(&rel32(p, 8, target));
+   };
+   let emit_mulss = |buf: &mut Vec<u8>, target: u64| {
+      let p = pc(buf);
+      buf.extend_from_slice(&[0xF3, 0x0F, 0x59, 0x05]);
+      buf.extend_from_slice(&rel32(p, 8, target));
+   };
+   let emit_call = |buf: &mut Vec<u8>, target: u64| {
+      let p = pc(buf);
+      buf.push(0xE8);
+      buf.extend_from_slice(&rel32(p, 5, target));
+   };
+
+   let expf_va = pc(&text);
+   starts.push(expf_va);
+   text.resize(text.len() + 0x20, 0x90);
+   text.push(0xC3);
+
+   let render_va = pc(&text);
+   starts.push(render_va);
+   text.resize(text.len() + 0x80, 0x90);
+   text.push(0xC3);
+
+   let clamp_va = pc(&text);
+   starts.push(clamp_va);
+   emit_movss(&mut text, c_1_0);
+   emit_movss(&mut text, c_1_001);
+   text.resize(text.len() + 0x40, 0x90);
+   text.push(0xC3);
+
+   // Placeholder for `set_zoom`, patched once `max_va` is known.
+   let set_zoom_va = pc(&text);
+   starts.push(set_zoom_va);
+   text.resize(text.len() + 0x80, 0x90);
+   let set_zoom_call_max_off = text.len();
+   text.extend_from_slice(&[0xE8, 0, 0, 0, 0]);
+   emit_call(&mut text, clamp_va);
+   text.extend_from_slice(&[0xF3, 0x0F, 0x11, 0x83]);
+   text.extend_from_slice(&ZOOM_OFF.to_le_bytes());
+   text.push(0xC3);
+
+   // Single PE `.pdata` gap: only `decoy_va` is recorded in `function_starts`,
+   // matching `pe::parse_pdata_starts`.
+   let decoy_va = pc(&text);
+   starts.push(decoy_va);
+   text.resize(text.len() + 0x20, 0x90);
+   text.push(0xC3);
+   text.extend_from_slice(&[0xCC; 11]);
+
+   let max_va = pc(&text);
+   emit_movss(&mut text, c_4096);
+   emit_movss(&mut text, c_1_0);
+   emit_movss(&mut text, c_2_5);
+   text.resize(text.len() + 0x40, 0x90);
+   text.push(0xC3);
+   text.extend_from_slice(&[0xCC; 7]);
+
+   let out_va = pc(&text);
+   emit_movss(&mut text, c_2_51);
+   emit_movss(&mut text, c_1_25);
+   emit_movss(&mut text, c_2_5);
+   emit_movss(&mut text, c_1_0);
+   text.resize(text.len() + 0x18, 0x90);
+   text.push(0xC3);
+   text.extend_from_slice(&[0xCC; 7]);
+
+   let wheel_va = pc(&text);
+   emit_mulss(&mut text, c_0_01);
+   emit_call(&mut text, expf_va);
+   text.extend_from_slice(&[0xF3, 0x0F, 0x59, 0xC1]);
+   text.resize(text.len() + 0x18, 0x90);
+   text.push(0xC3);
+   text.extend_from_slice(&[0xCC; 4]);
+
+   // Sentinel `.pdata` entry closing the gap.
+   let sentinel_va = pc(&text);
+   starts.push(sentinel_va);
+   text.push(0xC3);
+
+   let call_pc = TEXT_VA + set_zoom_call_max_off as u64;
+   text[set_zoom_call_max_off + 1..set_zoom_call_max_off + 5]
+      .copy_from_slice(&rel32(call_pc, 5, max_va));
+
+   let img = BinaryImage {
+      format:          BinaryFormat::Pe,
+      arch:            Arch::X64,
+      base_va:         0,
+      slide:           0,
+      pointer_mode:    PointerMode::Direct,
+      text:            Section {
+         name:       ".text".to_owned(),
+         va:         TEXT_VA,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata:          vec![Section {
+         name:       ".rdata".to_owned(),
+         va:         RODATA_VA,
+         bytes:      &rodata,
+         executable: false,
+      }],
+      data:            vec![],
+      function_starts: starts,
+      relocs:          vec![],
+   };
+   let mut sigs = Wave3HookSigs {
+      media_viewer_zoom_rva: Some(render_va),
+      media_viewer_zoom_off: Some(ZOOM_OFF as usize),
+      ..Wave3HookSigs::default()
+   };
+   populate_image_zoom(&img, &mut sigs);
+   assert_eq!(sigs.max_zoom_formula_rva, Some(max_va));
+   assert_eq!(sigs.zoom_out_step_rva, Some(out_va));
+   assert_eq!(sigs.zoom_wheel_step_rva, Some(wheel_va));
+   assert_ne!(sigs.max_zoom_formula_rva, Some(decoy_va));
+   assert_ne!(sigs.max_zoom_formula_rva, sigs.zoom_out_step_rva);
+   assert_ne!(sigs.max_zoom_formula_rva, sigs.zoom_wheel_step_rva);
+}
+
+#[test]
+fn non_pe_bfs_rejects_mid_function_target() {
+   let (format, arch) = if cfg!(any(target_arch = "x86_64", feature = "all-targets")) {
+      (BinaryFormat::Elf, Arch::X64)
+   } else {
+      (BinaryFormat::MachO, Arch::Arm64)
+   };
+   let mut rodata = Vec::new();
+   let mut push_f32 = |bits: u32| -> u64 {
+      while !rodata.len().is_multiple_of(4) {
+         rodata.push(0);
+      }
+      let va = RODATA_VA + rodata.len() as u64;
+      rodata.extend_from_slice(&bits.to_le_bytes());
+      va
+   };
+   let c_4096 = push_f32(F32_4096);
+   let c_1_0 = push_f32(F32_1_0);
+   let c_2_5 = push_f32(F32_2_5);
+
+   let mut text = Vec::new();
+   let mut starts = Vec::new();
+   let pc = |buf: &[u8]| TEXT_VA + buf.len() as u64;
+
+   let render_va = pc(&text);
+   starts.push(render_va);
+   text.extend_from_slice(&encode_op(arch, Op::Pad(0x80), render_va, render_va));
+   text.extend_from_slice(&encode_op(arch, Op::Ret, pc(&text), pc(&text)));
+
+   let outer_va = pc(&text);
+   starts.push(outer_va);
+   text.extend_from_slice(&encode_op(arch, Op::Pad(0x20), pc(&text), pc(&text)));
+   let mid_va = pc(&text);
+   for (op, target) in [
+      (Op::F32Pool(F32_4096), c_4096),
+      (Op::F32Pool(F32_1_0), c_1_0),
+      (Op::F32Pool(F32_2_5), c_2_5),
+      (Op::Pad(0x40), 0),
+      (Op::Ret, 0),
+   ] {
+      let cur = pc(&text);
+      text.extend_from_slice(&encode_op(arch, op, cur, target));
+   }
+
+   let set_zoom_va = pc(&text);
+   starts.push(set_zoom_va);
+   let p = pc(&text);
+   text.extend_from_slice(&encode_op(arch, Op::Pad(0x80), p, p));
+   let call_pc = pc(&text);
+   text.extend_from_slice(&encode_op(arch, Op::Call("mid"), call_pc, mid_va));
+   let st_pc = pc(&text);
+   text.extend_from_slice(&encode_op(arch, Op::StoreF32(ZOOM_OFF), st_pc, st_pc));
+   text.extend_from_slice(&encode_op(arch, Op::Ret, pc(&text), pc(&text)));
+
+   let img = BinaryImage {
+      format,
+      arch,
+      base_va: 0,
+      slide: 0,
+      pointer_mode: PointerMode::Direct,
+      text: Section {
+         name:       ".text".to_owned(),
+         va:         TEXT_VA,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata: vec![Section {
+         name:       ".rodata".to_owned(),
+         va:         RODATA_VA,
+         bytes:      &rodata,
+         executable: false,
+      }],
+      data: vec![],
+      function_starts: starts,
+      relocs: vec![],
+   };
+   let mut sigs = Wave3HookSigs {
+      media_viewer_zoom_rva: Some(render_va),
+      media_viewer_zoom_off: Some(ZOOM_OFF as usize),
+      ..Wave3HookSigs::default()
+   };
+   populate_image_zoom(&img, &mut sigs);
+   assert_eq!(sigs.max_zoom_formula_rva, None);
+}
