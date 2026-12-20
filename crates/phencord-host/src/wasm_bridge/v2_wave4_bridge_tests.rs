@@ -83,6 +83,7 @@ fn set_mouse_grants(ids: &[&str], grants: GrantSet) {
    registry::publish_active_snapshot(
       ids.iter().map(|&s| s.to_owned()).collect(),
       ids.iter().map(|&s| s.to_owned()).collect(),
+      std::collections::HashSet::new(),
       grants,
    );
 }

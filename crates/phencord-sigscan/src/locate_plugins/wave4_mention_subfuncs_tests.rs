@@ -578,7 +578,7 @@ fn single_binder_resolves_without_message_content_root() {
 #[test]
 fn mention_subfunc_defaults_and_field_count_match() {
    let d = Wave3HookSigs::default();
-   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 50);
+   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 59);
    assert_eq!(d.all_fields().len(), Wave3HookSigs::TOTAL_FIELDS);
    assert_eq!(d.mention_bounds_overlay_rva, None);
    assert_eq!(d.mention_div_children_rva, None);
