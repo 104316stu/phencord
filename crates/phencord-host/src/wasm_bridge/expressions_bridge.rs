@@ -46,9 +46,9 @@ use super::{
    },
    registry,
 };
+use crate::actions;
 #[cfg(not(test))]
 use crate::actions::{
-   self,
    create_guild_emoji,
    send_expression_request,
 };
@@ -210,6 +210,7 @@ pub(super) fn revoke_plugin(plugin_id: &str) {
       .unwrap_or_else(PoisonError::into_inner)
       .clear();
    OPS_DIRTY.store(false, Ordering::Release);
+   actions::drop_plugin_jobs(EXPRESSION_MANAGER_ID);
 }
 
 /// Executes queued `expressionManager` REST operations.
@@ -288,6 +289,24 @@ fn on_expression_response(gen: u64, op_name: &'static str, res: Result<RestRespo
    }
 }
 
+/// Sends a scoped expression request only if `gen` is still live, and purges
+/// queued plugin jobs if revocation raced with a successful enqueue.
+pub(super) fn send_if_live<E>(
+   gen: u64,
+   is_live: impl Fn(u64) -> bool,
+   send: impl FnOnce() -> Result<bool, E>,
+   drop_jobs: impl FnOnce(),
+) -> Option<Result<bool, E>> {
+   if !is_live(gen) {
+      return None;
+   }
+   let res = send();
+   if matches!(res, Ok(true)) && !is_live(gen) {
+      drop_jobs();
+   }
+   Some(res)
+}
+
 #[cfg(not(test))]
 fn dispatch_live_op(queued: QueuedExprOp) {
    let QueuedExprOp { op, gen, _permit } = queued;
@@ -296,12 +315,21 @@ fn dispatch_live_op(queued: QueuedExprOp) {
    }
    match op {
       PreparedExpressionOp::Request { op_name, req } => {
-         let res = actions::with_plugin_scope(EXPRESSION_MANAGER_ID, || {
-            send_expression_request(req, move |res| {
-               let _held = _permit;
-               on_expression_response(gen, op_name, res);
-            })
-         });
+         let Some(res) = send_if_live(
+            gen,
+            is_live_gen,
+            || {
+               actions::with_plugin_scope(EXPRESSION_MANAGER_ID, || {
+                  send_expression_request(req, move |res| {
+                     let _held = _permit;
+                     on_expression_response(gen, op_name, res);
+                  })
+               })
+            },
+            || actions::drop_plugin_jobs(EXPRESSION_MANAGER_ID),
+         ) else {
+            return;
+         };
          match res {
             Ok(true) => {},
             Ok(false) | Err(_) => {
@@ -349,12 +377,21 @@ fn dispatch_live_op(queued: QueuedExprOp) {
                   );
                   return;
                };
-               let res = actions::with_plugin_scope(EXPRESSION_MANAGER_ID, || {
-                  send_expression_request(req, move |res| {
-                     let _held = _permit;
-                     on_expression_response(gen, "create_guild_emoji", res);
-                  })
-               });
+               let Some(res) = send_if_live(
+                  gen,
+                  is_live_gen,
+                  || {
+                     actions::with_plugin_scope(EXPRESSION_MANAGER_ID, || {
+                        send_expression_request(req, move |res| {
+                           let _held = _permit;
+                           on_expression_response(gen, "create_guild_emoji", res);
+                        })
+                     })
+                  },
+                  || actions::drop_plugin_jobs(EXPRESSION_MANAGER_ID),
+               ) else {
+                  return;
+               };
                match res {
                   Ok(true) => {},
                   Ok(false) | Err(_) => {

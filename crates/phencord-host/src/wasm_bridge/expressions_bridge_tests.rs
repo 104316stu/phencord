@@ -18,6 +18,7 @@ use super::{
       is_valid_emoji_cdn_url,
       reset_for_tests,
       revoke_plugin,
+      send_if_live,
       sniff_emoji_mime,
       summarize_expression_list,
       take_dispatched_ops_for_tests,
@@ -469,4 +470,92 @@ fn summarize_expression_list_bounds_item_fields_and_total_json_bytes() {
    assert!(items.len() < 120);
    assert!(items[0]["name"].as_str().unwrap().len() <= 64);
    assert!(items[0]["tags"].as_str().unwrap().len() <= 800);
+}
+
+#[test]
+fn revoke_drops_scoped_action_jobs_and_send_if_live_rechecks_gen() {
+   use std::cell::Cell;
+
+   let _guard = ExprBridgeTestGuard::new();
+   let act = crate::actions::tests_store::StoreActionsTestGuard::new();
+   act.set_full_addrs();
+   act.enable_rest_intercept();
+
+   let req_owner = crate::actions::list_guild_emojis(GUILD_ID).unwrap();
+   let req_other = crate::actions::list_guild_emojis(GUILD_ID).unwrap();
+   assert_eq!(
+      crate::actions::with_plugin_scope(EXPRESSION_MANAGER_ID, || {
+         crate::actions::send_expression_request(req_owner, |_| {})
+      }),
+      Ok(true)
+   );
+   assert_eq!(
+      crate::actions::with_plugin_scope("otherPlugin", || {
+         crate::actions::send_expression_request(req_other, |_| {})
+      }),
+      Ok(true)
+   );
+   assert_eq!(crate::actions::tests::pending_jobs_for_tests(), 2);
+   assert_eq!(crate::actions::rest_slot_count_for_tests(), 2);
+
+   revoke_plugin("otherPlugin");
+   assert_eq!(crate::actions::tests::pending_jobs_for_tests(), 2);
+   assert_eq!(crate::actions::rest_slot_count_for_tests(), 2);
+
+   revoke_plugin(EXPRESSION_MANAGER_ID);
+   assert_eq!(crate::actions::tests::pending_jobs_for_tests(), 1);
+   assert_eq!(crate::actions::rest_slot_count_for_tests(), 1);
+
+   // Revoked before send -> skips send and drop_jobs.
+   let sent = Cell::new(false);
+   let dropped = Cell::new(0u32);
+   let out: Option<Result<bool, ()>> = send_if_live(
+      7,
+      |_| false,
+      || {
+         sent.set(true);
+         Ok(true)
+      },
+      || dropped.set(dropped.get() + 1),
+   );
+   assert_eq!(out, None);
+   assert!(!sent.get());
+   assert_eq!(dropped.get(), 0);
+
+   // Revoked concurrently during send that returned Ok(true) -> drops jobs.
+   let live = Cell::new(true);
+   dropped.set(0);
+   let out: Option<Result<bool, ()>> = send_if_live(
+      7,
+      |g| g == 7 && live.get(),
+      || {
+         live.set(false);
+         Ok(true)
+      },
+      || dropped.set(dropped.get() + 1),
+   );
+   assert_eq!(out, Some(Ok(true)));
+   assert_eq!(dropped.get(), 1);
+
+   // Revoked concurrently during send returning Ok(false) -> does not drop.
+   live.set(true);
+   dropped.set(0);
+   let out: Option<Result<bool, ()>> = send_if_live(
+      7,
+      |_| live.get(),
+      || {
+         live.set(false);
+         Ok(false)
+      },
+      || dropped.set(dropped.get() + 1),
+   );
+   assert_eq!(out, Some(Ok(false)));
+   assert_eq!(dropped.get(), 0);
+
+   // Still live after Ok(true) -> does not drop.
+   dropped.set(0);
+   let out: Option<Result<bool, ()>> =
+      send_if_live(7, |_| true, || Ok(true), || dropped.set(dropped.get() + 1));
+   assert_eq!(out, Some(Ok(true)));
+   assert_eq!(dropped.get(), 0);
 }
