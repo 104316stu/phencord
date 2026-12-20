@@ -36,6 +36,7 @@ mod store_read_ext;
 #[cfg(test)] mod tests_store_ext;
 #[cfg(test)] mod tests_store_extra;
 #[cfg(test)] mod tests_store_ffi;
+pub(crate) mod upload_file;
 mod workspace;
 
 use std::ffi::c_void;
@@ -165,6 +166,17 @@ pub(crate) unsafe fn init(base_live: usize, sigs: &ActionSigs) {
       app::init(base_live, sigs);
       store::init(base_live, sigs);
    }
+}
+
+/// Initializes Wave 4 action addresses (`nav::UploadFile`) from the verified
+/// `ScanReport` at loader bootstrap. Attaches zero inline hooks.
+///
+/// # Safety
+/// `sigs` must come from a `ScanReport` of the current process image mapped at
+/// `base_live`.
+pub(crate) unsafe fn init_wave4(base_live: usize, sigs: &phencord_sigscan::Wave3HookSigs) {
+   // SAFETY: forwarded from bootstrap.
+   unsafe { upload_file::init(base_live, sigs) };
 }
 
 /// Records the live `&App` pointer from `theme_hook::active_theme_detour`.

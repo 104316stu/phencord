@@ -127,9 +127,15 @@ fn dispatch_ui_mouse_action(plugin_id: &str, ev: &UiMouseEvent) -> UiMouseVerdic
       return UiMouseVerdict::default();
    }
    let _scope = super::v2_backend_wave3::enter_mouse_action_scope();
-   with_host(UiMouseVerdict::default(), |host| {
+   let mut verdict = with_host(UiMouseVerdict::default(), |host| {
       host.dispatch_ui_mouse_action(plugin_id, ev)
-   })
+   });
+   if let Some(override_stop) =
+      super::v2_wave4_bridge::after_ui_mouse_action(plugin_id, ev, verdict)
+   {
+      verdict.stop_propagation = override_stop;
+   }
+   verdict
 }
 
 fn dispatch_build_menu_items(plugin_id: &str, target: &MenuTarget) -> Vec<DynamicMenuItem> {
