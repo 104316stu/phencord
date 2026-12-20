@@ -37,6 +37,10 @@ enum Op {
    TailJump(&'static str),
    Text(&'static str),
    LocSlot(&'static str, u32, u32),
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   JneFwd(u8),
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   JmpFwd(u8),
    Pad(usize),
    Ret,
 }
@@ -68,7 +72,7 @@ fn arm64_adrp(rd: u32, pc: u64, target: u64) -> u32 {
    0x9000_0000 | ((pages & 3) << 29) | (((pages >> 2) & 0x7_FFFF) << 5) | rd
 }
 
-fn encode_op(arch: Arch, op: Op, pc: u64, target: u64) -> Vec<u8> {
+fn encode_op(arch: Arch, op: Op, pc: u64, target: u64, indirect_got_calls: bool) -> Vec<u8> {
    match (arch, op) {
       (Arch::Arm64, Op::Call(_)) => {
          words(&[0x9400_0000 | (((target as i64 - pc as i64) >> 2) as u32 & 0x03FF_FFFF)])
@@ -85,11 +89,20 @@ fn encode_op(arch: Arch, op: Op, pc: u64, target: u64) -> Vec<u8> {
       (Arch::Arm64, Op::Pad(n)) => words(&vec![0xD503_201F; n / 4]),
       (Arch::Arm64, Op::Ret) => words(&[0xD65F_03C0]),
 
+      (Arch::X64, Op::Call(_)) if indirect_got_calls => {
+         [&[0xFF, 0x15][..], &rel32(pc, 6, target)].concat()
+      },
       (Arch::X64, Op::Call(_)) => [&[0xE8][..], &rel32(pc, 5, target)].concat(),
       (Arch::X64, Op::TailJump(_)) => [&[0xE9][..], &rel32(pc, 5, target)].concat(),
       (Arch::X64, Op::Text(_) | Op::LocSlot(..)) => {
          [&[0x48, 0x8D, 0x15][..], &rel32(pc, 7, target)].concat()
       },
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      (Arch::X64, Op::JneFwd(off)) => vec![0x75, off],
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      (Arch::X64, Op::JmpFwd(off)) => vec![0xEB, off],
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      (Arch::Arm64, Op::JneFwd(_) | Op::JmpFwd(_)) => unreachable!("x64-only branch op"),
       (Arch::X64, Op::Pad(n)) => vec![0x90; n],
       (Arch::X64, Op::Ret) => vec![0xC3],
    }
@@ -100,14 +113,25 @@ fn scan_fixture(
    arch: Arch,
    program: &Prog,
 ) -> (Wave3HookSigs, impl Fn(&str) -> Option<u64>) {
+   scan_fixture_opts(format, arch, program, &[], false)
+}
+
+fn scan_fixture_opts(
+   format: BinaryFormat,
+   arch: Arch,
+   program: &Prog,
+   omit_fns: &[&str],
+   indirect_got_calls: bool,
+) -> (Wave3HookSigs, impl Fn(&str) -> Option<u64>) {
+   let use_got = indirect_got_calls && format == BinaryFormat::Elf && arch == Arch::X64;
    let mut starts = Vec::new();
    let mut va = TEXT_VA;
    for (_, ops) in program {
       starts.push(va);
       for op in ops {
-         va += encode_op(arch, *op, va, va).len() as u64;
+         va += encode_op(arch, *op, va, va, use_got).len() as u64;
       }
-      va += encode_op(arch, Op::Ret, va, va).len() as u64;
+      va += encode_op(arch, Op::Ret, va, va, use_got).len() as u64;
    }
    let names: Vec<&'static str> = program.iter().map(|(n, _)| *n).collect();
    let fn_va = |name: &str| -> u64 {
@@ -131,10 +155,22 @@ fn scan_fixture(
    let mut data = Vec::new();
    let mut relocs = Vec::new();
    let mut loc_vas: Vec<(&'static str, u64)> = Vec::new();
+   let mut got_vas: Vec<(&'static str, u64)> = Vec::new();
 
    for (_, ops) in program {
       for op in ops {
          match *op {
+            Op::Call(n) if use_got => {
+               if !got_vas.iter().any(|(k, _)| *k == n) {
+                  let slot_va = DATA_VA + data.len() as u64;
+                  data.extend_from_slice(&0u64.to_le_bytes());
+                  relocs.push(RelativeReloc {
+                     va:        slot_va,
+                     target_va: fn_va(n),
+                  });
+                  got_vas.push((n, slot_va));
+               }
+            },
             Op::Text(s) => {
                intern(&mut rodata, &mut str_vas, s);
             },
@@ -167,19 +203,26 @@ fn scan_fixture(
       let mut pc = starts[idx];
       for op in ops {
          let target = match *op {
+            Op::Call(n) if use_got => got_vas.iter().find(|(k, _)| *k == n).unwrap().1,
             Op::Call(n) | Op::TailJump(n) => fn_va(n),
             Op::Text(s) => str_vas.iter().find(|(k, _)| *k == s).unwrap().1,
             Op::LocSlot(s, ..) => loc_vas.iter().find(|(k, _)| *k == s).unwrap().1,
             _ => pc,
          };
-         let b = encode_op(arch, *op, pc, target);
+         let b = encode_op(arch, *op, pc, target, use_got);
          pc += b.len() as u64;
          text.extend_from_slice(&b);
       }
-      text.extend_from_slice(&encode_op(arch, Op::Ret, pc, pc));
+      text.extend_from_slice(&encode_op(arch, Op::Ret, pc, pc, use_got));
    }
 
    relocs.sort_by_key(|r| r.va);
+   let function_starts = starts
+      .iter()
+      .zip(names.iter())
+      .filter(|(_, name)| !omit_fns.contains(*name))
+      .map(|(&va, _)| va)
+      .collect();
    let img = BinaryImage {
       format,
       arch,
@@ -204,7 +247,7 @@ fn scan_fixture(
          bytes:      &data,
          executable: false,
       }],
-      function_starts: starts.clone(),
+      function_starts,
       relocs,
    };
 
@@ -247,7 +290,7 @@ fn full_wave4_program(win_sep: bool, use_thunk: bool) -> Prog {
          Op::Call("animate_gifs"),
          Op::Call("animate_gifs"),
       ]),
-      ("tiny_helper", vec![Op::Pad(0x40)]),
+      ("tiny_helper", vec![Op::Pad(0x20)]),
       ("store_lookup_a", vec![Op::Pad(0x30)]),
       ("store_lookup_b", vec![Op::Pad(0x30)]),
       ("huge_helper", vec![Op::Pad(0x1100)]),
@@ -392,6 +435,158 @@ fn fails_closed_when_wave4_anchors_are_missing_or_ambiguous() {
          "{format:?}/{arch:?}"
       );
    }
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn pe_x64_resolves_pdataless_leaves_and_compact_forum_getters() {
+   let make_program = |leaves_first: bool| -> Prog {
+      let leaves = vec![
+         ("animate_gifs", vec![Op::Pad(0x46)]),
+         ("animate_emojis", vec![Op::Pad(0x46)]),
+         ("animate_stickers", vec![
+            Op::JneFwd(4),
+            Op::JmpFwd(2),
+            Op::Pad(2),
+            Op::Pad(0x51),
+         ]),
+      ];
+      let mut program = Vec::new();
+      if leaves_first {
+         program.extend(leaves.clone());
+      }
+      program.extend([
+         ("helper_inner", vec![Op::Pad(0x20)]),
+         ("bare_ret", vec![]),
+         ("escaping_jump", vec![Op::TailJump("helper_inner")]),
+         ("non_leaf", vec![Op::Pad(0x20), Op::Call("helper_inner")]),
+         ("too_big_leaf", vec![Op::Pad(0x140)]),
+      ]);
+      if !leaves_first {
+         program.extend(leaves);
+         program.push(("gap_leaf_pad", vec![Op::Pad(0x100)]));
+      }
+      program.extend([
+         ("motion_owner", vec![
+            Op::LocSlot(S_MOTION_WIN, 42, 9),
+            Op::Call("non_leaf"),
+            Op::Call("animate_gifs"),
+            Op::Call("animate_emojis"),
+            Op::Call("animate_stickers"),
+            Op::Call("bare_ret"),
+            Op::Call("escaping_jump"),
+            Op::Call("too_big_leaf"),
+         ]),
+         ("motion_owner_dup", vec![
+            Op::LocSlot(S_MOTION_WIN, 42, 9),
+            Op::Call("animate_gifs"),
+            Op::Call("animate_emojis"),
+            Op::Call("animate_stickers"),
+         ]),
+         ("motion_owner_info", vec![
+            Op::LocSlot(S_MOTION_WIN, 42, 9),
+            Op::Call("helper_inner"),
+         ]),
+         ("tiny_helper", vec![Op::Pad(0x20)]),
+         ("store_lookup_a", vec![Op::Pad(0x30)]),
+         ("store_lookup_b", vec![Op::Pad(0x30)]),
+         ("forum_earlier", vec![Op::Pad(0x180)]),
+         // Exact live Windows PE sizes: 0x56, 0x92, 0x6b (all < 0x100).
+         ("forum_sort", vec![
+            Op::Pad(0x4B),
+            Op::Call("store_lookup_a"),
+            Op::Call("store_lookup_b"),
+         ]),
+         ("forum_layout", vec![
+            Op::Pad(0x87),
+            Op::Call("store_lookup_a"),
+            Op::Call("store_lookup_b"),
+         ]),
+         ("forum_tag", vec![
+            Op::Pad(0x60),
+            Op::Call("store_lookup_a"),
+            Op::Call("store_lookup_b"),
+         ]),
+         ("forum_owner", vec![
+            Op::Call("forum_earlier"),
+            Op::Call("forum_sort"),
+            Op::Call("tiny_helper"),
+            Op::Call("forum_layout"),
+            Op::Call("forum_tag"),
+            Op::Text(S_MATCH_SOME),
+            Op::Text(S_MATCH_ALL),
+         ]),
+      ]);
+      program
+   };
+
+   for (leaves_first, omit_fns) in [
+      (
+         false,
+         &[
+            "animate_gifs",
+            "animate_emojis",
+            "animate_stickers",
+            "gap_leaf_pad",
+            "bare_ret",
+            "escaping_jump",
+         ][..],
+      ),
+      // Simulates `pe.rs::parse_pdata_starts`: first leaf in a wide gap is
+      // recorded in `function_starts` with merged size >
+      // `ANIMATE_LEAF_MAX_SIZE`.
+      (
+         false,
+         &[
+            "animate_emojis",
+            "animate_stickers",
+            "gap_leaf_pad",
+            "bare_ret",
+            "escaping_jump",
+         ][..],
+      ),
+      (
+         true,
+         &[
+            "animate_gifs",
+            "animate_emojis",
+            "animate_stickers",
+            "bare_ret",
+            "escaping_jump",
+         ][..],
+      ),
+   ] {
+      let program = make_program(leaves_first);
+      let (sigs, at) = scan_fixture_opts(BinaryFormat::Pe, Arch::X64, &program, omit_fns, false);
+      let ctx = format!("pe_x64 leaves_first={leaves_first} omit={}", omit_fns.len());
+      assert_eq!(sigs.animate_gifs_rva, at("animate_gifs"), "{ctx}");
+      assert_eq!(sigs.animate_emojis_rva, at("animate_emojis"), "{ctx}");
+      assert_eq!(sigs.animate_stickers_rva, at("animate_stickers"), "{ctx}");
+      assert_eq!(sigs.forum_default_sort_rva, at("forum_sort"), "{ctx}");
+      assert_eq!(sigs.forum_default_layout_rva, at("forum_layout"), "{ctx}");
+      assert_eq!(sigs.forum_default_tag_setting_rva, at("forum_tag"), "{ctx}");
+      assert_eq!(sigs.resolved_count(), 6, "{ctx}");
+   }
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn elf64_resolves_wave4_targets_with_indirect_got_calls() {
+   let mut program = full_wave4_program(false, false);
+   program.push(("motion_owner_dup", vec![
+      Op::LocSlot(S_MOTION_UNIX, 42, 9),
+      Op::Call("animate_gifs"),
+      Op::Call("animate_emojis"),
+      Op::Call("animate_stickers"),
+   ]));
+   let (sigs, at) = scan_fixture_opts(BinaryFormat::Elf, Arch::X64, &program, &[], true);
+   assert_eq!(sigs.animate_gifs_rva, at("animate_gifs"));
+   assert_eq!(sigs.animate_emojis_rva, at("animate_emojis"));
+   assert_eq!(sigs.animate_stickers_rva, at("animate_stickers"));
+   assert_eq!(sigs.forum_default_sort_rva, at("forum_sort"));
+   assert_eq!(sigs.forum_default_layout_rva, at("forum_layout"));
+   assert_eq!(sigs.forum_default_tag_setting_rva, at("forum_tag"));
+   assert_eq!(sigs.resolved_count(), 6);
 }
 
 #[test]

@@ -25,8 +25,13 @@ use super::{
    wave3b_part2::owner_funcs_all,
 };
 use crate::{
-   func_decode::func_calls,
+   func_decode::{
+      StepOp,
+      decode_func,
+      func_calls,
+   },
    image::{
+      BinaryFormat,
       BinaryImage,
       CodeRef,
    },
@@ -38,7 +43,7 @@ const MATCH_SOME: &[u8] = b"match_some";
 const MATCH_ALL: &[u8] = b"match_all";
 
 const ANIMATE_LEAF_MAX_SIZE: u64 = 0x120;
-const FORUM_DEFAULT_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x100..=0x1000;
+const FORUM_DEFAULT_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x40..=0x1000;
 
 /// Rodata string VAs and `core::panic::Location` descriptor slots collected
 /// before the shared single-pass code-reference scan.
@@ -123,11 +128,51 @@ fn locate_always_animate(
 }
 
 fn is_small_pure_leaf(img: &BinaryImage<'_>, target_va: u64) -> bool {
-   let Some(fr) = img.find_function(target_va) else {
+   if let Some(fr) = img.find_function(target_va) {
+      let f: Func = (fr.start, fr.end);
+      if fr.start == target_va && size(f) <= ANIMATE_LEAF_MAX_SIZE {
+         return func_calls(img, f.0, f.1).is_empty();
+      }
+      if img.format != BinaryFormat::Pe {
+         return false;
+      }
+   }
+   is_small_pure_leaf_prefix(img, target_va)
+}
+
+fn is_small_pure_leaf_prefix(img: &BinaryImage<'_>, target_va: u64) -> bool {
+   if !img.text.contains_va(target_va) {
       return false;
-   };
-   let f: Func = (fr.start, fr.end);
-   fr.start == target_va && size(f) <= ANIMATE_LEAF_MAX_SIZE && func_calls(img, f.0, f.1).is_empty()
+   }
+   let avail = img.text.end_va().saturating_sub(target_va);
+   let limit = avail.min(ANIMATE_LEAF_MAX_SIZE);
+   if limit == 0 || img.read_va(target_va, limit as usize).is_none() {
+      return false;
+   }
+   let end = target_va.saturating_add(limit);
+   let steps = decode_func(img, target_va, end);
+   let mut jumps = Vec::new();
+   let mut seen_non_ret = false;
+   for s in steps {
+      match s.op {
+         StepOp::Call { .. } => return false,
+         StepOp::Jump { target } => {
+            seen_non_ret = true;
+            jumps.push(target);
+         },
+         StepOp::Ret => {
+            let ret_end = s.va.saturating_add(u64::from(s.len));
+            if !seen_non_ret || ret_end.saturating_sub(target_va) > ANIMATE_LEAF_MAX_SIZE {
+               return false;
+            }
+            return jumps.iter().all(|&dst| dst >= target_va && dst < ret_end);
+         },
+         _ => {
+            seen_non_ret = true;
+         },
+      }
+   }
+   false
 }
 
 /// Locates `(forum_default_sort, forum_default_layout,
