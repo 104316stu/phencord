@@ -214,8 +214,8 @@ fn resolve_reload_toast<E>(
 fn spawn_reload_and_notify(tab: Option<Tab>, opened_now: bool, fallback_cfg: Arc<PhencordConfig>) {
    let Ok(paths) = PhencordPaths::resolve() else {
       let summary = collect_status_summary(&fallback_cfg);
-      let msg = format_status_toast(tab, opened_now, ReloadToastState::Ready, &summary);
-      let _ = crate::actions::toast(&msg, ToastKind::Plain);
+      let msg = format_status_toast(tab, opened_now, ReloadToastState::Failed, &summary);
+      let _ = crate::actions::toast(&msg, ToastKind::Error);
       return;
    };
    if RELOAD_IN_FLIGHT.swap(true, Ordering::AcqRel) {
