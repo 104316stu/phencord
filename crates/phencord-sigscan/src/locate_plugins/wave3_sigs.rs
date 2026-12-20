@@ -143,10 +143,18 @@ pub struct Wave3HookSigs {
    /// Account panel builder referencing `"user-panel-account-trigger"` and
    /// `"account-target"` (`accountPanelServerProfile`).
    pub user_panel_account_trigger_rva:     Option<u64>,
+   /// `Window::dispatch_action_on_node` (`messageClickActions` /
+   /// `betterUploadButton`).
+   pub window_dispatch_action_rva:         Option<u64>,
+   /// `TypeId::of::<nav::UploadFile>()` rodata constant RVA
+   /// (`betterUploadButton`).
+   pub nav_upload_file_typeid_rva:         Option<u64>,
+   /// `on_action::<nav::UploadFile>` handler RVA (`betterUploadButton`).
+   pub nav_upload_file_handler_rva:        Option<u64>,
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 47;
+   pub const TOTAL_FIELDS: usize = 50;
    pub const TOTAL_OFFSET_FIELDS: usize = 5;
 
    /// Returns every scalar Wave 3/4 RVA field paired with its optional RVA.
@@ -234,6 +242,18 @@ impl Wave3HookSigs {
          (
             "user_panel_account_trigger_rva",
             self.user_panel_account_trigger_rva,
+         ),
+         (
+            "window_dispatch_action_rva",
+            self.window_dispatch_action_rva,
+         ),
+         (
+            "nav_upload_file_typeid_rva",
+            self.nav_upload_file_typeid_rva,
+         ),
+         (
+            "nav_upload_file_handler_rva",
+            self.nav_upload_file_handler_rva,
          ),
       ]
    }

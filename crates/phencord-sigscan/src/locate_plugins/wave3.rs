@@ -72,6 +72,7 @@ pub(crate) struct Wave3Anchors {
    wave4_muted_badge:      super::wave4_muted_badge::Wave4MutedBadgeAnchors,
    wave4_emoji:            super::wave4_emoji::Wave4EmojiAnchors,
    wave4_profile_mentions: super::wave4_profile_mentions::Wave4ProfileMentionsAnchors,
+   wave4_actions:          super::wave4_actions::Wave4ActionsAnchors,
 }
 
 pub(super) fn direct_and_slots(img: &BinaryImage<'_>, needle: &[u8]) -> HashSet<u64> {
@@ -101,6 +102,7 @@ impl Wave3Anchors {
          wave4_emoji:            super::wave4_emoji::Wave4EmojiAnchors::collect(img),
          wave4_profile_mentions:
             super::wave4_profile_mentions::Wave4ProfileMentionsAnchors::collect(img),
+         wave4_actions:          super::wave4_actions::Wave4ActionsAnchors::collect(img),
       }
    }
 
@@ -123,6 +125,7 @@ impl Wave3Anchors {
       self.wave4_muted_badge.extend_targets(out);
       self.wave4_emoji.extend_targets(out);
       self.wave4_profile_mentions.extend_targets(out);
+      self.wave4_actions.extend_targets(out);
    }
 }
 
@@ -256,6 +259,7 @@ pub(crate) fn locate_wave3_with_gpui(
       all_refs,
       &mut sigs,
    );
+   super::wave4_actions::populate_wave4_actions(img, &anchors.wave4_actions, all_refs, &mut sigs);
    sigs
 }
 
