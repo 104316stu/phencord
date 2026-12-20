@@ -179,6 +179,8 @@ PH_WAVE4_REQUIRED_FIELDS = (
 )
 PH_WAVE4B_REQUIRED_FIELDS = (
     "guild_activity_badge_rva", "guild_muted_badge_rva",
+    "emoji_sort_truncate_rva", "emoji_drop_slice_rva", "emoji_frecency_lookup_rva",
+    "state_frecency_off", "state_favorite_emojis_off",
 )
 
 DEFAULT_EXPECT_BY_OS = {"osx": ("macho", False), "win": ("pe", True), "linux": ("elf", False)}

@@ -291,14 +291,27 @@ class CheckPhoenixReportTests(unittest.TestCase):
             v44_ok["plugin_hooks"]["Ok"]["wave3"][field] = None
         self.assertEqual(self._validate(v44_ok), [])
 
-        for field in ("guild_activity_badge_rva", "guild_muted_badge_rva"):
+        for field in (
+            "guild_activity_badge_rva",
+            "guild_muted_badge_rva",
+            "emoji_sort_truncate_rva",
+            "emoji_drop_slice_rva",
+            "emoji_frecency_lookup_rva",
+            "state_frecency_off",
+            "state_favorite_emojis_off",
+        ):
             self.assertIn(field, cpr.PH_WAVE4B_REQUIRED_FIELDS)
             bad = make_report(schema=45)
             bad["plugin_hooks"]["Ok"]["wave3"][field] = None
             self.assertTrue(self._validate(bad), f"expected failure for wave4b.{field}=None")
-            bad_zero = make_report(schema=45)
-            bad_zero["plugin_hooks"]["Ok"]["wave3"][field] = 0
-            self.assertTrue(self._validate(bad_zero), f"expected failure for wave4b.{field}=0")
+            if field.endswith("_rva"):
+                bad_zero = make_report(schema=45)
+                bad_zero["plugin_hooks"]["Ok"]["wave3"][field] = 0
+                self.assertTrue(self._validate(bad_zero), f"expected failure for wave4b.{field}=0")
+            else:
+                zero_off = make_report(schema=45)
+                zero_off["plugin_hooks"]["Ok"]["wave3"][field] = 0
+                self.assertEqual(self._validate(zero_off), [], f"expected zero ok for {field}")
 
         elf_v45 = make_report("elf", "x64", schema=45)
         elf_v45["base_va"] = 0

@@ -113,6 +113,17 @@ pub struct Wave3HookSigs {
    pub guild_muted_badge_rva:              Option<u64>,
    /// Guild activity badge builder (`MutedServersActivityBadge`).
    pub guild_activity_badge_rva:           Option<u64>,
+   /// Emoji autocomplete sort+truncate helper (`favEmojiFirst` /
+   /// `noServerEmojis`).
+   pub emoji_sort_truncate_rva:            Option<u64>,
+   /// `drop_in_place::<[ScoredEmoji]>` helper (`noServerEmojis`).
+   pub emoji_drop_slice_rva:               Option<u64>,
+   /// `State::frecency_lookup` helper (`favEmojiFirst`).
+   pub emoji_frecency_lookup_rva:          Option<u64>,
+   /// `State.frecency_settings` byte offset (`0x7bb0` on `2.0.101686`).
+   pub state_frecency_off:                 Option<u32>,
+   /// `State.favorite_emojis` byte offset (`0x7c18` on `2.0.101686`).
+   pub state_favorite_emojis_off:          Option<u32>,
    /// Chat sticky media PiP gate (`track_exposure = 1`, reads
    /// `chat_media_pip`).
    pub media_pip_gate_1_rva:               Option<u64>,
@@ -169,8 +180,8 @@ pub struct Wave3HookSigs {
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 39;
-   pub const TOTAL_OFFSET_FIELDS: usize = 3;
+   pub const TOTAL_FIELDS: usize = 42;
+   pub const TOTAL_OFFSET_FIELDS: usize = 5;
 
    /// Returns every scalar Wave 3/3b RVA field paired with its optional RVA.
    pub fn all_fields(&self) -> [(&'static str, Option<u64>); Self::TOTAL_FIELDS] {
@@ -205,6 +216,9 @@ impl Wave3HookSigs {
          ("pending_count_rva", self.pending_count_rva),
          ("guild_muted_badge_rva", self.guild_muted_badge_rva),
          ("guild_activity_badge_rva", self.guild_activity_badge_rva),
+         ("emoji_sort_truncate_rva", self.emoji_sort_truncate_rva),
+         ("emoji_drop_slice_rva", self.emoji_drop_slice_rva),
+         ("emoji_frecency_lookup_rva", self.emoji_frecency_lookup_rva),
          ("media_pip_gate_1_rva", self.media_pip_gate_1_rva),
          ("media_pip_gate_2_rva", self.media_pip_gate_2_rva),
          ("media_pip_gate_3_rva", self.media_pip_gate_3_rva),
@@ -250,6 +264,14 @@ impl Wave3HookSigs {
          ("tooltip_builder_off", self.tooltip_builder_off),
          ("hoverable_tooltip_off", self.hoverable_tooltip_off),
          ("media_viewer_zoom_off", self.media_viewer_zoom_off),
+         (
+            "state_frecency_off",
+            self.state_frecency_off.map(|v| v as usize),
+         ),
+         (
+            "state_favorite_emojis_off",
+            self.state_favorite_emojis_off.map(|v| v as usize),
+         ),
       ]
    }
 
@@ -296,6 +318,7 @@ pub(crate) struct Wave3Anchors {
    wave3c:                super::wave3c::Wave3cAnchors,
    wave4:                 super::wave4::Wave4Anchors,
    wave4_muted_badge:     super::wave4_muted_badge::Wave4MutedBadgeAnchors,
+   wave4_emoji:           super::wave4_emoji::Wave4EmojiAnchors,
 }
 
 pub(super) fn direct_and_slots(img: &BinaryImage<'_>, needle: &[u8]) -> HashSet<u64> {
@@ -322,6 +345,7 @@ impl Wave3Anchors {
          wave3c:                super::wave3c::Wave3cAnchors::collect(img),
          wave4:                 super::wave4::Wave4Anchors::collect(img),
          wave4_muted_badge:     super::wave4_muted_badge::Wave4MutedBadgeAnchors::collect(img),
+         wave4_emoji:           super::wave4_emoji::Wave4EmojiAnchors::collect(img),
       }
    }
 
@@ -342,6 +366,7 @@ impl Wave3Anchors {
       self.wave3c.extend_targets(out);
       self.wave4.extend_targets(out);
       self.wave4_muted_badge.extend_targets(out);
+      self.wave4_emoji.extend_targets(out);
    }
 }
 
@@ -465,6 +490,7 @@ pub(crate) fn locate_wave3_with_gpui(
       all_refs,
       &mut sigs,
    );
+   super::wave4_emoji::populate_wave4_emoji(img, &anchors.wave4_emoji, all_refs, &mut sigs);
    sigs
 }
 

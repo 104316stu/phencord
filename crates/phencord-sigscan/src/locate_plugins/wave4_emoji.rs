@@ -1,0 +1,395 @@
+//! Line-free cross-OS (`aarch64` & `x86_64`, Mach-O / PE / ELF) signature
+//! locators for `favEmojiFirst` and `noServerEmojis`:
+//! - `emoji_sort_truncate_rva` (`sort_and_truncate_emojis`)
+//! - `emoji_drop_slice_rva` (`drop_in_place::<[ScoredEmoji]>`)
+//! - `emoji_frecency_lookup_rva` (`State::frecency_lookup`)
+//! - `state_frecency_off` (`State.frecency_settings`, `0x7bb0` on `2.0.101686`)
+//! - `state_favorite_emojis_off` (`State.favorite_emojis`, `0x7c18` on
+//!   `2.0.101686`)
+
+#![forbid(unsafe_code)]
+
+use std::collections::{
+   BTreeSet,
+   HashSet,
+};
+
+use super::{
+   composer_decode::{
+      Func,
+      size,
+   },
+   find_location_slots_by_suffix,
+   wave3::Wave3HookSigs,
+   wave3b_part2::owner_funcs_all,
+   wave4_muted_badge::{
+      caller_funcs_through_thunks,
+      has_u32_imm_wide,
+      ordered_outgoing_calls_and_tails,
+      outgoing_calls_and_tails,
+   },
+};
+use crate::{
+   func_decode,
+   image::{
+      Arch,
+      BinaryImage,
+      CodeRef,
+   },
+};
+
+const EMOJI_SEARCH_SUFFIXES: &[&[u8]] = &[
+   b"crates/markup/src/emoji/search.rs",
+   b"crates/markup/src\\emoji\\search.rs",
+   b"crates\\markup\\src\\emoji\\search.rs",
+];
+const AUTOCOMPLETE_SUFFIXES: &[&[u8]] = &[
+   b"crates/expressions/src/autocomplete.rs",
+   b"crates/expressions/src\\autocomplete.rs",
+   b"crates\\expressions\\src\\autocomplete.rs",
+];
+
+const SORT_TRUNCATE_MAX_SIZE: u64 = 0x90;
+const DROP_SLICE_MAX_SIZE: u64 = 0x90;
+const SCORED_EMOJI_STRIDE_IMM: u32 = 0x50;
+const STATE_OFF_RANGE: std::ops::RangeInclusive<u32> = 0x4000..=0xC000;
+const FAVORITE_EMOJIS_DELTA: u32 = 0x68;
+
+/// `core::panic::Location` descriptor slots for emoji autocomplete locators.
+pub(crate) struct Wave4EmojiAnchors {
+   search_slots:       HashSet<u64>,
+   autocomplete_slots: HashSet<u64>,
+}
+
+impl Wave4EmojiAnchors {
+   pub(crate) fn collect(img: &BinaryImage<'_>) -> Self {
+      Self {
+         search_slots:       collect_suffix_slots(img, EMOJI_SEARCH_SUFFIXES),
+         autocomplete_slots: collect_suffix_slots(img, AUTOCOMPLETE_SUFFIXES),
+      }
+   }
+
+   pub(crate) fn extend_targets(&self, out: &mut HashSet<u64>) {
+      out.extend(&self.search_slots);
+      out.extend(&self.autocomplete_slots);
+   }
+}
+
+fn collect_suffix_slots(img: &BinaryImage<'_>, suffixes: &[&[u8]]) -> HashSet<u64> {
+   let mut out = HashSet::new();
+   for suffix in suffixes {
+      out.extend(find_location_slots_by_suffix(img, suffix));
+   }
+   out
+}
+
+/// Populates `favEmojiFirst` / `noServerEmojis` RVAs and `State` offsets on
+/// `out`.
+pub(crate) fn populate_wave4_emoji(
+   img: &BinaryImage<'_>,
+   anchors: &Wave4EmojiAnchors,
+   all_refs: &[CodeRef],
+   out: &mut Wave3HookSigs,
+) {
+   let Some(ac_func) = locate_emoji_autocomplete(img, anchors, all_refs) else {
+      return;
+   };
+
+   if let Some((sort_va, drop_va)) = locate_sort_and_drop(img, ac_func) {
+      out.emoji_sort_truncate_rva = Some(img.va_to_rva(sort_va));
+      out.emoji_drop_slice_rva = Some(img.va_to_rva(drop_va));
+   }
+
+   if let Some((frec_va, frec_off, fav_off)) = locate_frecency_and_offsets(img, ac_func) {
+      out.emoji_frecency_lookup_rva = Some(img.va_to_rva(frec_va));
+      out.state_frecency_off = Some(frec_off);
+      out.state_favorite_emojis_off = Some(fav_off);
+   }
+}
+
+fn locate_emoji_autocomplete(
+   img: &BinaryImage<'_>,
+   anchors: &Wave4EmojiAnchors,
+   all_refs: &[CodeRef],
+) -> Option<Func> {
+   let search_owners = owner_funcs_all(img, all_refs, &[&anchors.search_slots]);
+   if search_owners.len() != 1 {
+      return None;
+   }
+   let search_match_va = search_owners[0].0;
+
+   let score_callers = caller_funcs_through_thunks(img, search_match_va);
+   if score_callers.len() != 1 {
+      return None;
+   }
+   let score_va = score_callers.iter().next().unwrap().0;
+
+   let ac_owners: BTreeSet<Func> = owner_funcs_all(img, all_refs, &[&anchors.autocomplete_slots])
+      .into_iter()
+      .collect();
+   let matches: Vec<Func> = caller_funcs_through_thunks(img, score_va)
+      .into_iter()
+      .filter(|f| ac_owners.contains(f))
+      .collect();
+   (matches.len() == 1).then(|| matches[0])
+}
+
+fn locate_sort_and_drop(img: &BinaryImage<'_>, ac_func: Func) -> Option<(u64, u64)> {
+   let mut pairs = BTreeSet::new();
+   for s_va in outgoing_calls_and_tails(img, ac_func) {
+      let Some(fr_s) = img.find_function(s_va) else {
+         continue;
+      };
+      let s = (fr_s.start, fr_s.end);
+      if fr_s.start != s_va || size(s) > SORT_TRUNCATE_MAX_SIZE {
+         continue;
+      }
+      let s_callees = ordered_outgoing_calls_and_tails(img, s);
+      if s_callees.len() < 2 || !has_u32_imm_wide(img, s, SCORED_EMOJI_STRIDE_IMM) {
+         continue;
+      }
+      let drop_va = *s_callees.last().unwrap();
+      let Some(fr_d) = img.find_function(drop_va) else {
+         continue;
+      };
+      let d = (fr_d.start, fr_d.end);
+      if fr_d.start == drop_va
+         && size(d) <= DROP_SLICE_MAX_SIZE
+         && has_u32_imm_wide(img, d, SCORED_EMOJI_STRIDE_IMM)
+      {
+         pairs.insert((s_va, drop_va));
+      }
+   }
+   (pairs.len() == 1).then(|| *pairs.iter().next().unwrap())
+}
+
+fn locate_frecency_and_offsets(img: &BinaryImage<'_>, ac_func: Func) -> Option<(u64, u32, u32)> {
+   let frec_va = ordered_outgoing_calls_and_tails(img, ac_func)
+      .into_iter()
+      .next()?;
+   let fr = img.find_function(frec_va)?;
+   if fr.start != frec_va {
+      return None;
+   }
+   let frec_func = (fr.start, fr.end);
+   let idx = img.function_starts.binary_search(&frec_va).ok()?;
+   if idx == 0 {
+      return None;
+   }
+   let prev_start = img.function_starts[idx - 1];
+   let prev_func = (prev_start, frec_va);
+
+   let (frec_neg2, _) = state_off_cmps(img, frec_func);
+   let (prev_neg2, prev_neg1) = state_off_cmps(img, prev_func);
+
+   let matches: Vec<u32> = frec_neg2
+      .into_iter()
+      .filter(|off| {
+         prev_neg2.contains(off)
+            && off
+               .checked_add(FAVORITE_EMOJIS_DELTA)
+               .is_some_and(|fav| prev_neg1.contains(&fav))
+      })
+      .collect();
+   let [frec_off] = matches.as_slice() else {
+      return None;
+   };
+   Some((frec_va, *frec_off, *frec_off + FAVORITE_EMOJIS_DELTA))
+}
+
+/// Extracts `State` field offsets in `STATE_OFF_RANGE` loaded from `arg0` (or
+/// an alias) and compared against `-2` or `-1`.
+fn state_off_cmps(img: &BinaryImage<'_>, f: Func) -> (BTreeSet<u32>, BTreeSet<u32>) {
+   let Some(bytes) = img.text.slice_at(f.0, size(f) as usize) else {
+      return (BTreeSet::new(), BTreeSet::new());
+   };
+   let arg0 = func_decode::arg0_reg(img);
+   match img.arch {
+      Arch::Arm64 => state_off_cmps_arm64(bytes, arg0),
+      Arch::X64 => state_off_cmps_x64(f.0, bytes, arg0),
+   }
+}
+
+fn state_off_cmps_arm64(bytes: &[u8], arg0: u8) -> (BTreeSet<u32>, BTreeSet<u32>) {
+   let mut neg2 = BTreeSet::new();
+   let mut neg1 = BTreeSet::new();
+   let mut base_regs = [false; 32];
+   if (arg0 as usize) < 32 {
+      base_regs[arg0 as usize] = true;
+   }
+   let mut loaded_off = [None::<u32>; 32];
+
+   for chunk in bytes.as_chunks::<4>().0 {
+      let w = u32::from_le_bytes(*chunk);
+      let rd = (w & 31) as usize;
+      if (w & 0xFFE0_FFE0) == 0xAA00_03E0 {
+         // MOV Xd, Xm
+         let rm = ((w >> 16) & 31) as usize;
+         base_regs[rd] = base_regs[rm];
+         loaded_off[rd] = loaded_off[rm];
+      } else if (w & 0xFFC0_0000) == 0xF940_0000 {
+         // LDR Xt, [Xn, #imm12 * 8]
+         let rn = ((w >> 5) & 31) as usize;
+         let off = ((w >> 10) & 0xFFF) * 8;
+         loaded_off[rd] =
+            (base_regs[rn] && STATE_OFF_RANGE.contains(&off) && off.is_multiple_of(8))
+               .then_some(off);
+         base_regs[rd] = false;
+      } else if (w & 0xFFE0_001F) == 0xB100_001F {
+         // CMN Xn, #imm12 (sh == 0, Rd == XZR)
+         let rn = ((w >> 5) & 31) as usize;
+         let imm12 = (w >> 10) & 0xFFF;
+         if let Some(off) = loaded_off[rn] {
+            if imm12 == 2 {
+               neg2.insert(off);
+            } else if imm12 == 1 {
+               neg1.insert(off);
+            }
+         }
+      } else if (w & 0xFC00_0000) == 0x9400_0000 {
+         // BL clears caller-saved state registers
+         for r in 0..19 {
+            base_regs[r] = false;
+            loaded_off[r] = None;
+         }
+      } else if w == 0xD65F_03C0 {
+         break;
+      } else if (w & 0x7F80_0000) == 0x5280_0000 || (w & 0x7F80_0000) == 0x1280_0000 {
+         base_regs[rd] = false;
+         loaded_off[rd] = None;
+      }
+   }
+   (neg2, neg1)
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+fn state_off_cmps_x64(start: u64, bytes: &[u8], arg0: u8) -> (BTreeSet<u32>, BTreeSet<u32>) {
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      Mnemonic,
+      OpKind,
+      Register,
+   };
+
+   fn reg_id(r: Register) -> Option<usize> {
+      match r {
+         Register::RAX | Register::EAX => Some(0),
+         Register::RCX | Register::ECX => Some(1),
+         Register::RDX | Register::EDX => Some(2),
+         Register::RBX | Register::EBX => Some(3),
+         Register::RSP | Register::ESP => Some(4),
+         Register::RBP | Register::EBP => Some(5),
+         Register::RSI | Register::ESI => Some(6),
+         Register::RDI | Register::EDI => Some(7),
+         Register::R8 | Register::R8D => Some(8),
+         Register::R9 | Register::R9D => Some(9),
+         Register::R10 | Register::R10D => Some(10),
+         Register::R11 | Register::R11D => Some(11),
+         Register::R12 | Register::R12D => Some(12),
+         Register::R13 | Register::R13D => Some(13),
+         Register::R14 | Register::R14D => Some(14),
+         Register::R15 | Register::R15D => Some(15),
+         _ => None,
+      }
+   }
+
+   fn imm_signed(insn: &iced_x86::Instruction, op: u32) -> Option<i64> {
+      match insn.op_kind(op) {
+         OpKind::Immediate8 => Some(insn.immediate8() as i8 as i64),
+         OpKind::Immediate8to16 => Some(insn.immediate8to16() as i64),
+         OpKind::Immediate8to32 => Some(insn.immediate8to32() as i64),
+         OpKind::Immediate8to64 => Some(insn.immediate8to64()),
+         OpKind::Immediate32 => Some(insn.immediate32() as i32 as i64),
+         OpKind::Immediate32to64 => Some(insn.immediate32to64()),
+         OpKind::Immediate64 => Some(insn.immediate64() as i64),
+         _ => None,
+      }
+   }
+
+   let mut neg2 = BTreeSet::new();
+   let mut neg1 = BTreeSet::new();
+   let mut base_regs = [false; 16];
+   if (arg0 as usize) < 16 {
+      base_regs[arg0 as usize] = true;
+   }
+   let mut loaded_off = [None::<u32>; 16];
+
+   for insn in Decoder::with_ip(64, bytes, start, DecoderOptions::NONE) {
+      let mn = insn.mnemonic();
+      match mn {
+         Mnemonic::Ret => break,
+         Mnemonic::Call => {
+            for r in [0usize, 1, 2, 6, 7, 8, 9, 10, 11] {
+               base_regs[r] = false;
+               loaded_off[r] = None;
+            }
+         },
+         Mnemonic::Mov if insn.op0_kind() == OpKind::Register => {
+            let Some(rd) = reg_id(insn.op0_register()) else {
+               continue;
+            };
+            match insn.op1_kind() {
+               OpKind::Register => {
+                  if let Some(rm) = reg_id(insn.op1_register()) {
+                     base_regs[rd] = base_regs[rm];
+                     loaded_off[rd] = loaded_off[rm];
+                  } else {
+                     base_regs[rd] = false;
+                     loaded_off[rd] = None;
+                  }
+               },
+               OpKind::Memory => {
+                  let base = reg_id(insn.memory_base());
+                  let disp = insn.memory_displacement64();
+                  let is_valid = base.is_some_and(|b| base_regs[b])
+                     && insn.memory_size().size() == 8
+                     && u32::try_from(disp)
+                        .is_ok_and(|d| STATE_OFF_RANGE.contains(&d) && d.is_multiple_of(8));
+                  loaded_off[rd] = is_valid.then_some(disp as u32);
+                  base_regs[rd] = false;
+               },
+               _ => {
+                  base_regs[rd] = false;
+                  loaded_off[rd] = None;
+               },
+            }
+         },
+         Mnemonic::Cmp if insn.op_count() == 2 => {
+            let Some(imm) = imm_signed(&insn, 1) else {
+               continue;
+            };
+            if imm != -2 && imm != -1 {
+               continue;
+            }
+            let off_opt = match insn.op0_kind() {
+               OpKind::Register => reg_id(insn.op0_register()).and_then(|r| loaded_off[r]),
+               OpKind::Memory => {
+                  let base = reg_id(insn.memory_base());
+                  let disp = insn.memory_displacement64();
+                  let ok = base.is_some_and(|b| base_regs[b])
+                     && insn.memory_size().size() == 8
+                     && u32::try_from(disp)
+                        .is_ok_and(|d| STATE_OFF_RANGE.contains(&d) && d.is_multiple_of(8));
+                  ok.then_some(disp as u32)
+               },
+               _ => None,
+            };
+            if let Some(off) = off_opt {
+               if imm == -2 {
+                  neg2.insert(off);
+               } else {
+                  neg1.insert(off);
+               }
+            }
+         },
+         _ => {},
+      }
+   }
+   (neg2, neg1)
+}
+
+#[cfg(not(any(target_arch = "x86_64", feature = "all-targets")))]
+fn state_off_cmps_x64(_start: u64, _bytes: &[u8], _arg0: u8) -> (BTreeSet<u32>, BTreeSet<u32>) {
+   (BTreeSet::new(), BTreeSet::new())
+}
