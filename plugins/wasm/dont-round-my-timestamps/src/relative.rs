@@ -9,8 +9,22 @@ const MS_PER_SECOND: u64 = 1_000;
 const SECS_PER_MINUTE: u64 = 60;
 const SECS_PER_HOUR: u64 = 3_600;
 const SECS_PER_DAY: u64 = 86_400;
-const DAYS_PER_YEAR: u64 = 365;
-const SECS_PER_YEAR: u64 = DAYS_PER_YEAR * SECS_PER_DAY;
+/// Exact Gregorian calendar cycle: 400 years = 146,097 days (365.2425
+/// days/year).
+const GREGORIAN_CYCLE_YEARS: u128 = 400;
+const GREGORIAN_CYCLE_MONTHS: u128 = 4_800;
+const GREGORIAN_CYCLE_DAYS: u128 = 146_097;
+const GREGORIAN_CYCLE_SECS: u128 = GREGORIAN_CYCLE_DAYS * (SECS_PER_DAY as u128);
+
+fn floored_years(abs_secs: u64) -> u64 {
+   (((abs_secs as u128) * GREGORIAN_CYCLE_YEARS) / GREGORIAN_CYCLE_SECS) as u64
+}
+
+fn floored_months(abs_secs: u64) -> u64 {
+   let years = floored_years(abs_secs);
+   let months = (((abs_secs as u128) * GREGORIAN_CYCLE_MONTHS) / GREGORIAN_CYCLE_SECS) as u64;
+   if years == 0 { months.min(11) } else { months }
+}
 
 const TIMESTAMP_PREFIXES: &[&str] = &[
    "message-time-",
@@ -57,17 +71,10 @@ impl RelativeUnit {
          Self::Minute => abs_secs / SECS_PER_MINUTE,
          Self::Hour => abs_secs / SECS_PER_HOUR,
          Self::Day => abs_secs / SECS_PER_DAY,
-         // Monotonic within 0..364 days: caps at 11 months before rolling to 1
-         // year.
-         Self::Month => {
-            let days = abs_secs / SECS_PER_DAY;
-            if days >= DAYS_PER_YEAR {
-               (days / DAYS_PER_YEAR) * 12 + ((days % DAYS_PER_YEAR) * 12) / DAYS_PER_YEAR
-            } else {
-               ((days * 12) / DAYS_PER_YEAR).min(11)
-            }
-         },
-         Self::Year => abs_secs / SECS_PER_YEAR,
+         // Monotonic within 0..1 Gregorian mean year: caps at 11 months before
+         // rolling to 1 year.
+         Self::Month => floored_months(abs_secs),
+         Self::Year => floored_years(abs_secs),
       }
    }
 
@@ -132,13 +139,11 @@ pub fn floor_relative_delta(target_ms: u64, now_ms: u64) -> RelativeDuration {
    let future = target_ms > now_ms;
    let abs_secs = target_ms.abs_diff(now_ms) / MS_PER_SECOND;
    let days = abs_secs / SECS_PER_DAY;
-   let (count, unit) = if abs_secs >= SECS_PER_YEAR {
-      (abs_secs / SECS_PER_YEAR, RelativeUnit::Year)
+   let years = floored_years(abs_secs);
+   let (count, unit) = if years >= 1 {
+      (years, RelativeUnit::Year)
    } else if days >= 31 {
-      (
-         ((days * 12) / DAYS_PER_YEAR).clamp(1, 11),
-         RelativeUnit::Month,
-      )
+      (floored_months(abs_secs).clamp(1, 11), RelativeUnit::Month)
    } else if abs_secs >= SECS_PER_DAY {
       (days, RelativeUnit::Day)
    } else if abs_secs >= SECS_PER_HOUR {

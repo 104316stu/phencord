@@ -228,6 +228,52 @@ fn floor_relative_text_prevents_rounding_up() {
 }
 
 #[test]
+fn floor_relative_text_accounts_for_leap_years() {
+   let day_ms = 86_400u64 * 1_000;
+   // 2018-01-01T00:00:00Z -> 2025-12-30T00:00:00Z = 2,920 days across leap
+   // years 2020 and 2024 (7 calendar years + 363 days).
+   let target_ms = 1_514_764_800_000u64;
+   let now_pre_anniv = target_ms + 2_920 * day_ms;
+   assert_eq!(
+      floor_relative_text("8 years ago", target_ms, now_pre_anniv).as_deref(),
+      Some("7 years ago")
+   );
+   assert_eq!(
+      format_relative_floored(target_ms, now_pre_anniv, false),
+      "7 years ago"
+   );
+
+   // 2018-01-01 -> 2026-01-01 = 2,922 days (8 full calendar years).
+   let now_anniv = target_ms + 2_922 * day_ms;
+   assert_eq!(
+      floor_relative_text("8 years ago", target_ms, now_anniv),
+      None
+   );
+   assert_eq!(
+      format_relative_floored(target_ms, now_anniv, false),
+      "8 years ago"
+   );
+
+   // 10-year boundary (2015-01-01 -> 2024-12-29 = 3,650 days across
+   // 2016/2020/2024).
+   let sf_2015 = DISCORD_EPOCH_MS;
+   assert_eq!(
+      floor_relative_text("10 years ago", sf_2015, sf_2015 + 3_650 * day_ms).as_deref(),
+      Some("9 years ago")
+   );
+   assert_eq!(
+      floor_relative_text("10 years ago", sf_2015, sf_2015 + 3_653 * day_ms),
+      None
+   );
+
+   // 365 days (< Gregorian mean year 365.2425) caps cleanly at 11 months.
+   assert_eq!(
+      format_relative_floored(target_ms, target_ms + 365 * day_ms, false),
+      "11 months ago"
+   );
+}
+
+#[test]
 fn lifecycle_decodes_snowflake_directly_for_ui_text_scope() {
    let mut host = MockHostV2::for_plugin::<DontRoundMyTimestamps>();
    let base_ms = DISCORD_EPOCH_MS + 10_000_000_000;
