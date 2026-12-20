@@ -159,8 +159,19 @@ pub(crate) struct MemberPayload {
    pub(crate) guild_id: Option<String>,
    #[serde(default)]
    pub(crate) user:     Option<UserIdPayload>,
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   pub(crate) user_id:  Option<String>,
    #[serde(default, deserialize_with = "deserialize_member_roles")]
    pub(crate) roles:    Vec<String>,
+}
+
+impl MemberPayload {
+   pub(crate) fn resolved_user_id(&self) -> Option<&str> {
+      self
+         .user_id
+         .as_deref()
+         .or_else(|| self.user.as_ref().and_then(|u| u.id.as_deref()))
+   }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -220,8 +231,9 @@ pub(crate) struct RoleEventPayload {
 
 #[derive(Debug, Default)]
 pub(crate) struct ReadyPayload {
-   pub(crate) user:   Option<UserIdPayload>,
-   pub(crate) guilds: Vec<GuildPayload>,
+   pub(crate) user:           Option<UserIdPayload>,
+   pub(crate) guilds:         Vec<Option<GuildPayload>>,
+   pub(crate) merged_members: Vec<Vec<MemberPayload>>,
 }
 
 pub(crate) struct BoundedSeqVisitor<T, const CAP: usize>(pub(crate) std::marker::PhantomData<T>);

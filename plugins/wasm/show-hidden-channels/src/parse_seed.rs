@@ -92,7 +92,7 @@ impl<'de> Visitor<'de> for MemberSeqSeed<'_> {
             continue;
          };
          if let Some(sid) = self.self_id {
-            if m.user.as_ref().and_then(|u| u.id.as_deref()) == Some(sid) {
+            if m.resolved_user_id() == Some(sid) {
                out.push(m);
                break;
             }
@@ -233,14 +233,14 @@ struct GuildSeqSeed<'a> {
 }
 
 impl<'de> DeserializeSeed<'de> for GuildSeqSeed<'_> {
-   type Value = Vec<GuildPayload>;
+   type Value = Vec<Option<GuildPayload>>;
    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
       d.deserialize_any(self)
    }
 }
 
 impl<'de> Visitor<'de> for GuildSeqSeed<'_> {
-   type Value = Vec<GuildPayload>;
+   type Value = Vec<Option<GuildPayload>>;
    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
       f.write_str("a JSON array of guilds or null")
    }
@@ -262,9 +262,48 @@ impl<'de> Visitor<'de> for GuildSeqSeed<'_> {
          else {
             return Ok(out);
          };
-         if let Some(g) = item {
-            out.push(g);
-         }
+         out.push(item);
+      }
+      while seq.next_element::<IgnoredAny>()?.is_some() {}
+      Ok(out)
+   }
+}
+
+struct MergedMembersSeqSeed<'a> {
+   self_id: Option<&'a str>,
+}
+
+impl<'de> DeserializeSeed<'de> for MergedMembersSeqSeed<'_> {
+   type Value = Vec<Vec<MemberPayload>>;
+   fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+      d.deserialize_any(self)
+   }
+}
+
+impl<'de> Visitor<'de> for MergedMembersSeqSeed<'_> {
+   type Value = Vec<Vec<MemberPayload>>;
+   fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+      f.write_str("a JSON array of merged guild member arrays or null")
+   }
+   fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+      Ok(Vec::new())
+   }
+   fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+      Ok(Vec::new())
+   }
+   fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+      d.deserialize_any(self)
+   }
+   fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+      let mut out = Vec::new();
+      while out.len() < MAX_GUILDS {
+         let Some(members) = seq.next_element_seed(MemberSeqSeed {
+            self_id: self.self_id,
+         })?
+         else {
+            return Ok(out);
+         };
+         out.push(members);
       }
       while seq.next_element::<IgnoredAny>()?.is_some() {}
       Ok(out)
@@ -280,6 +319,7 @@ struct ReadySeed<'a> {
 enum ReadyField {
    User,
    Guilds,
+   MergedMembers,
    #[serde(other)]
    Ignore,
 }
@@ -308,6 +348,14 @@ impl<'de> Visitor<'de> for ReadySeed<'_> {
                   .and_then(|u| u.id.as_deref())
                   .or(self.host_self_id);
                ready.guilds = map.next_value_seed(GuildSeqSeed { self_id: sid })?;
+            },
+            ReadyField::MergedMembers => {
+               let sid = ready
+                  .user
+                  .as_ref()
+                  .and_then(|u| u.id.as_deref())
+                  .or(self.host_self_id);
+               ready.merged_members = map.next_value_seed(MergedMembersSeqSeed { self_id: sid })?;
             },
             ReadyField::Ignore => {
                let _: IgnoredAny = map.next_value()?;

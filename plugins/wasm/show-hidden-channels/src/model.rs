@@ -106,8 +106,26 @@ impl HiddenChannelsStore {
          .and_then(|u| u.id.as_deref())
          .or(host_self_id);
       self.set_self_user_id(uid);
-      for g in &ready.guilds {
-         self.apply_guild_create(g);
+      for (idx, g) in ready.guilds.iter().enumerate() {
+         let Some(g) = g else {
+            continue;
+         };
+         if !self.apply_guild_create(g) {
+            continue;
+         }
+         if let (Some(self_id), Some(gid), Some(members)) = (
+            self.self_user_id.as_deref(),
+            g.id.as_deref().filter(|s| is_valid_snowflake(s)),
+            ready.merged_members.get(idx),
+         ) {
+            if let Some(state) = self.guilds.get_mut(gid) {
+               for m in members {
+                  if m.resolved_user_id() == Some(self_id) {
+                     state.self_roles = m.roles.iter().cloned().collect();
+                  }
+               }
+            }
+         }
       }
    }
 
@@ -146,7 +164,7 @@ impl HiddenChannelsStore {
       }
       if let Some(uid) = self_id.as_deref() {
          for m in &g.members {
-            if m.user.as_ref().and_then(|u| u.id.as_deref()) == Some(uid) {
+            if m.resolved_user_id() == Some(uid) {
                state.self_roles = m.roles.iter().cloned().collect();
             }
          }
@@ -206,10 +224,7 @@ impl HiddenChannelsStore {
    pub(crate) fn apply_member_update(&mut self, m: &MemberPayload) -> bool {
       let (Some(gid), Some(uid)) = (
          m.guild_id.as_deref().filter(|s| is_valid_snowflake(s)),
-         m.user
-            .as_ref()
-            .and_then(|u| u.id.as_deref())
-            .filter(|s| is_valid_snowflake(s)),
+         m.resolved_user_id().filter(|s| is_valid_snowflake(s)),
       ) else {
          return false;
       };

@@ -405,3 +405,104 @@ fn finds_self_past_64_members_guards_everyone_overwrite_and_handles_batch_and_de
    // deny must win.
    assert!(!g.can_view_channel(&ch, Some(SELF_ID)));
 }
+
+#[test]
+fn ready_merged_members_seeds_self_roles_for_hidden_channels() {
+   let mut h = TestHarnessV2::<ShowHiddenChannels>::new();
+   h.enable().expect("enable");
+   h.dispatch_gateway(&gw(
+        "READY",
+        json!({
+            "user": { "id": SELF_ID },
+            "guilds": [{
+                "id": GUILD_ID,
+                "name": "User Account Club",
+                "owner_id": OWNER_ID,
+                "roles": [
+                    { "id": GUILD_ID, "name": "@everyone", "permissions": PERM_VIEW_CHANNEL.to_string() },
+                    { "id": VIP_ROLE, "name": "VIP", "permissions": "0" }
+                ],
+                "members": [],
+                "channels": [
+                    {
+                        "id": CH_VIP_ONLY,
+                        "name": "vip",
+                        "type": 0,
+                        "permission_overwrites": [
+                            { "id": GUILD_ID, "type": 0, "allow": "0", "deny": PERM_VIEW_CHANNEL.to_string() },
+                            { "id": VIP_ROLE, "type": 0, "allow": PERM_VIEW_CHANNEL.to_string(), "deny": "0" }
+                        ]
+                    },
+                    {
+                        "id": CH_SECRET_TEXT,
+                        "name": "staff-chat",
+                        "type": 0,
+                        "permission_overwrites": [
+                            { "id": GUILD_ID, "type": 0, "allow": "0", "deny": PERM_VIEW_CHANNEL.to_string() }
+                        ]
+                    }
+                ]
+            }],
+            "merged_members": [[{ "user_id": SELF_ID, "roles": [VIP_ROLE] }]]
+        }),
+    ));
+
+   let hidden = h.plugin().store().hidden_in_guild(GUILD_ID, "0");
+   assert_eq!(hidden.len(), 1);
+   assert_eq!(hidden[0].id, CH_SECRET_TEXT);
+
+   // Also verify null-guild index alignment, user.id shape, and merged_members
+   // appearing before user in JSON with no host current_user_id override.
+   let guild_two = "200000000000000021";
+   let ready_unaligned_order = GatewayEvent {
+      name:            "READY".to_owned(),
+      payload_json:    json!({
+          "merged_members": [
+              [],
+              [
+                  { "user_id": OTHER_USER, "roles": [] },
+                  { "user": { "id": SELF_ID }, "roles": [VIP_ROLE] }
+              ]
+          ],
+          "guilds": [
+              null,
+              {
+                  "id": guild_two,
+                  "name": "Second Guild",
+                  "owner_id": OWNER_ID,
+                  "roles": [
+                      { "id": guild_two, "name": "@everyone", "permissions": PERM_VIEW_CHANNEL.to_string() },
+                      { "id": VIP_ROLE, "name": "VIP", "permissions": "0" }
+                  ],
+                  "members": [],
+                  "channels": [
+                      {
+                          "id": CH_VIP_ONLY,
+                          "name": "vip",
+                          "type": 0,
+                          "permission_overwrites": [
+                              { "id": guild_two, "type": 0, "allow": "0", "deny": PERM_VIEW_CHANNEL.to_string() },
+                              { "id": VIP_ROLE, "type": 0, "allow": PERM_VIEW_CHANNEL.to_string(), "deny": "0" }
+                          ]
+                      },
+                      {
+                          "id": CH_SECRET_TEXT,
+                          "name": "staff-chat",
+                          "type": 0,
+                          "permission_overwrites": [
+                              { "id": guild_two, "type": 0, "allow": "0", "deny": PERM_VIEW_CHANNEL.to_string() }
+                          ]
+                      }
+                  ]
+              }
+          ],
+          "user": { "id": SELF_ID }
+      })
+      .to_string(),
+      current_user_id: None,
+   };
+   h.dispatch_gateway(&ready_unaligned_order);
+   let hidden_two = h.plugin().store().hidden_in_guild(guild_two, "0");
+   assert_eq!(hidden_two.len(), 1);
+   assert_eq!(hidden_two[0].id, CH_SECRET_TEXT);
+}
