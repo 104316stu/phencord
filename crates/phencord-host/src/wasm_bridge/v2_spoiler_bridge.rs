@@ -114,13 +114,12 @@ pub(super) fn handle_upsert_panel_item(
       Ok(cmd) => cmd,
       Err(err) => return Some(Err(err)),
    };
-   match cmd {
-      RevealCommand::Message(msg_id) => {
-         let _ = crate::plugin_bus::reveal_message(msg_id);
-      },
-      RevealCommand::Channel(channel_id) => {
-         let _ = crate::plugin_bus::reveal_channel(channel_id);
-      },
+   let changed = match cmd {
+      RevealCommand::Message(msg_id) => crate::plugin_bus::reveal_message(msg_id),
+      RevealCommand::Channel(channel_id) => crate::plugin_bus::reveal_channel(channel_id),
+   };
+   if changed {
+      crate::wasm_v2_io::deferred::mark_io_dirty(crate::wasm_v2_io::deferred::IO_DIRTY_UI_REFRESH);
    }
    Some(Ok(()))
 }
@@ -133,6 +132,7 @@ pub(super) fn handle_remove_panel_item(plugin_id: &str, id: &str) -> bool {
    }
    if plugin_id == REVEAL_SPOILERS_PLUGIN_ID {
       crate::plugin_bus::clear_revealed_spoilers();
+      crate::wasm_v2_io::deferred::mark_io_dirty(crate::wasm_v2_io::deferred::IO_DIRTY_UI_REFRESH);
    }
    true
 }
@@ -141,6 +141,7 @@ pub(super) fn handle_remove_panel_item(plugin_id: &str, id: &str) -> bool {
 pub(super) fn revoke_plugin(plugin_id: &str) {
    if plugin_id == REVEAL_SPOILERS_PLUGIN_ID {
       crate::plugin_bus::clear_revealed_spoilers();
+      crate::wasm_v2_io::deferred::mark_io_dirty(crate::wasm_v2_io::deferred::IO_DIRTY_UI_REFRESH);
    }
 }
 
@@ -422,5 +423,100 @@ mod tests {
       backend.revoke_plugin_v2_resources(REVEAL_SPOILERS_PLUGIN_ID);
       v2_policy_wave3::reset_for_tests();
       v2_backend_policy::reset_for_tests();
+   }
+
+   #[test]
+   fn reveal_mutations_mark_deferred_ui_refresh_only_on_change() {
+      use crate::wasm_v2_io::deferred::{
+         IO_DIRTY_UI_REFRESH,
+         dirty_io_flags_for_tests,
+         flush_deferred_io_side_effects,
+      };
+
+      let _lock = crate::plugins::api::THEME_TEST_LOCK
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      v2_policy_wave3::reset_for_tests();
+      v2_backend_policy::reset_for_tests();
+      flush_deferred_io_side_effects();
+      let backend = new_backend();
+
+      // Disabled writes must not schedule a UI refresh.
+      backend
+         .upsert_panel_item(
+            REVEAL_SPOILERS_PLUGIN_ID,
+            &reveal_item(r#"{"msg_id":"101"}"#),
+         )
+         .unwrap();
+      assert_eq!(dirty_io_flags_for_tests() & IO_DIRTY_UI_REFRESH, 0);
+
+      backend
+         .set_wave3_client_policy(
+            REVEAL_SPOILERS_PLUGIN_ID,
+            POLICY_REVEAL_ALL_SPOILERS,
+            None,
+            None,
+         )
+         .unwrap();
+      flush_deferred_io_side_effects();
+
+      // New message reveal marks IO_DIRTY_UI_REFRESH; duplicate does not.
+      backend
+         .upsert_panel_item(
+            REVEAL_SPOILERS_PLUGIN_ID,
+            &reveal_item(r#"{"msg_id":"101"}"#),
+         )
+         .unwrap();
+      assert_ne!(dirty_io_flags_for_tests() & IO_DIRTY_UI_REFRESH, 0);
+      flush_deferred_io_side_effects();
+
+      backend
+         .upsert_panel_item(
+            REVEAL_SPOILERS_PLUGIN_ID,
+            &reveal_item(r#"{"msg_id":"101"}"#),
+         )
+         .unwrap();
+      assert_eq!(dirty_io_flags_for_tests() & IO_DIRTY_UI_REFRESH, 0);
+
+      // New channel reveal marks IO_DIRTY_UI_REFRESH; duplicate does not.
+      backend
+         .upsert_panel_item(
+            REVEAL_SPOILERS_PLUGIN_ID,
+            &reveal_item(r#"{"channel_id":"20"}"#),
+         )
+         .unwrap();
+      assert_ne!(dirty_io_flags_for_tests() & IO_DIRTY_UI_REFRESH, 0);
+      flush_deferred_io_side_effects();
+
+      backend
+         .upsert_panel_item(
+            REVEAL_SPOILERS_PLUGIN_ID,
+            &reveal_item(r#"{"channel_id":"20"}"#),
+         )
+         .unwrap();
+      assert_eq!(dirty_io_flags_for_tests() & IO_DIRTY_UI_REFRESH, 0);
+
+      // Non-owner remove/revoke must not mark IO_DIRTY_UI_REFRESH.
+      backend
+         .remove_panel_item("evilPlugin", REVEAL_SPOILERS_PANEL_ID)
+         .unwrap();
+      backend.revoke_plugin_resources("evilPlugin");
+      assert_eq!(dirty_io_flags_for_tests() & IO_DIRTY_UI_REFRESH, 0);
+
+      // Owner remove and owner revoke both mark IO_DIRTY_UI_REFRESH.
+      backend
+         .remove_panel_item(REVEAL_SPOILERS_PLUGIN_ID, REVEAL_SPOILERS_PANEL_ID)
+         .unwrap();
+      assert_ne!(dirty_io_flags_for_tests() & IO_DIRTY_UI_REFRESH, 0);
+      flush_deferred_io_side_effects();
+
+      backend.revoke_plugin_resources(REVEAL_SPOILERS_PLUGIN_ID);
+      assert_ne!(dirty_io_flags_for_tests() & IO_DIRTY_UI_REFRESH, 0);
+
+      flush_deferred_io_side_effects();
+      backend.revoke_plugin_v2_resources(REVEAL_SPOILERS_PLUGIN_ID);
+      v2_policy_wave3::reset_for_tests();
+      v2_backend_policy::reset_for_tests();
+      flush_deferred_io_side_effects();
    }
 }

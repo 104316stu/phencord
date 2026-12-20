@@ -148,7 +148,7 @@ pub(crate) fn register_menu_contributor(
          dedup.push(kind);
       }
    }
-   let (needs_p1, needs_p2) = {
+   let (needs_p1, needs_p2, needs_expr_picker) = {
       let mut st = state::lock_state();
       if dedup.is_empty() {
          st.menu_contributors.remove(plugin_id);
@@ -160,6 +160,7 @@ pub(crate) fn register_menu_contributor(
       (
          dedup.iter().any(|&k| state::menu_kind_is_pipeline1(k)),
          dedup.iter().any(|&k| state::menu_kind_is_pipeline2(k)),
+         dedup.contains(&MenuKind::ExpressionPicker),
       )
    };
    let mut dirty = 0u8;
@@ -168,6 +169,9 @@ pub(crate) fn register_menu_contributor(
    }
    if needs_p2 {
       dirty |= state::IO_DIRTY_MENUS_P2;
+   }
+   if needs_expr_picker {
+      dirty |= state::IO_DIRTY_MENUS_EXPR_PICKER;
    }
    state::mark_io_dirty(dirty);
    Ok(())

@@ -70,7 +70,6 @@ pub const ITEM_RENAME_EMOJI: &str = "phencord-em-rename-emoji";
 pub const ITEM_DELETE_EMOJI: &str = "phencord-em-delete-emoji";
 pub const ITEM_RENAME_STICKER: &str = "phencord-em-rename-sticker";
 pub const ITEM_DELETE_STICKER: &str = "phencord-em-delete-sticker";
-pub const ITEM_REFRESH_EXPRESSIONS: &str = "phencord-em-refresh-expressions";
 
 /// Honest settings backed by live host capabilities (no unimplemented `recents`
 /// or multipart sticker-clone controls).
@@ -79,7 +78,7 @@ pub struct ExpressionManagerSettings {
    #[setting(
       key = "editAndDelete",
       label = "Edit And Delete",
-      description = "Add Clone Emoji, Rename, Delete, and Refresh options to expression context menus",
+      description = "Add Clone Emoji, Rename, and Delete options to expression context menus",
       default = true
    )]
    pub edit_and_delete: bool,
@@ -178,6 +177,7 @@ pub struct ExpressionManager {
    pub(crate) active_guild_id:       Option<String>,
    pub(crate) pending_visible_req:   Option<u64>,
    pub(crate) pending_store_req:     Option<u64>,
+   pub(crate) pending_clone:         Option<(String, String)>,
    pub(crate) pending_delete:        Option<PendingDelete>,
    pub(crate) cache:                 ExpressionCache,
 }
@@ -227,7 +227,7 @@ impl PluginV2 for ExpressionManager {
 
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
       cx.ui_tap()
-         .register_menu_contributor(&[MenuKind::ExpressionPicker, MenuKind::Message])?;
+         .register_menu_contributor(&[MenuKind::ExpressionPicker])?;
       let s = cx.settings().clone();
       self.sticker_copy_and_open = s.sticker_copy_and_open;
       self.edit_and_delete = s.edit_and_delete;
@@ -238,10 +238,10 @@ impl PluginV2 for ExpressionManager {
       self.active_guild_id = None;
       self.pending_visible_req = None;
       self.pending_store_req = None;
+      self.pending_clone = None;
       self.pending_delete = None;
       self.cache.clear();
       self.enabled = true;
-      self.refresh_active_guild(cx);
       Ok(())
    }
 
@@ -250,6 +250,7 @@ impl PluginV2 for ExpressionManager {
       self.active_guild_id = None;
       self.pending_visible_req = None;
       self.pending_store_req = None;
+      self.pending_clone = None;
       self.pending_delete = None;
       self.cache.clear();
       let _ = cx.keybinds().set_keybinds(&[]);
@@ -258,7 +259,7 @@ impl PluginV2 for ExpressionManager {
 
    fn on_setting_changed_v2(
       &mut self,
-      _cx: &mut CxV2<'_, Self::Settings>,
+      cx: &mut CxV2<'_, Self::Settings>,
       key: &str,
       value: &SettingValue,
    ) {
@@ -267,7 +268,14 @@ impl PluginV2 for ExpressionManager {
       }
       match (key, value) {
          ("stickerCopyAndOpen", SettingValue::Bool(v)) => self.sticker_copy_and_open = *v,
-         ("editAndDelete", SettingValue::Bool(v)) => self.edit_and_delete = *v,
+         ("editAndDelete", SettingValue::Bool(v)) => {
+            self.edit_and_delete = *v;
+            if !*v {
+               self.pending_delete = None;
+               self.pending_clone = None;
+               let _ = cx.keybinds().set_keybinds(&[]);
+            }
+         },
          ("cloneGuildId", SettingValue::String(v)) => self.clone_guild_id = v.clone(),
          ("cloneEmojiName", SettingValue::String(v)) => self.clone_emoji_name = v.clone(),
          ("renameValue", SettingValue::String(v)) => self.rename_value = v.clone(),
@@ -307,16 +315,29 @@ impl PluginV2 for ExpressionManager {
       self.pending_visible_req = None;
       let Some(cid) = channel_id.and_then(validate_snowflake) else {
          self.active_guild_id = None;
+         if self.pending_clone.take().is_some() {
+            Self::toast(
+               cx,
+               "Open a server channel or set Clone Guild ID",
+               ToastKind::Failure,
+            );
+         }
          return;
       };
       if let Ok(store_req) = cx.rest().store_read(&[StoreQuery::Channel(cid.to_owned())]) {
          self.pending_store_req = Some(store_req);
+      } else if self.pending_clone.take().is_some() {
+         Self::toast(
+            cx,
+            "Open a server channel or set Clone Guild ID",
+            ToastKind::Failure,
+         );
       }
    }
 
    fn on_store_response(
       &mut self,
-      _cx: &mut CxV2<'_, Self::Settings>,
+      cx: &mut CxV2<'_, Self::Settings>,
       req_id: u64,
       res: Result<&[StoreSnapshotEntry], HostError>,
    ) {
@@ -324,18 +345,35 @@ impl PluginV2 for ExpressionManager {
          return;
       }
       self.pending_store_req = None;
-      let Ok(entries) = res else {
-         return;
-      };
-      self.active_guild_id = entries
-         .first()
+      self.active_guild_id = res
+         .ok()
+         .and_then(|entries| entries.first())
          .filter(|e| e.found)
          .and_then(|e| e.snapshot_json.as_deref())
          .and_then(parse_channel_guild_id);
+      if let Some((name, url)) = self.pending_clone.take() {
+         let Some(guild_id) = self.active_guild_id.as_deref().and_then(validate_snowflake) else {
+            Self::toast(
+               cx,
+               "Open a server channel or set Clone Guild ID",
+               ToastKind::Failure,
+            );
+            return;
+         };
+         let Some(cmd) = build_clone_emoji_cmd(guild_id, &name, &url) else {
+            Self::toast(cx, "Invalid emoji clone request", ToastKind::Failure);
+            return;
+         };
+         Self::send_cmd(cx, &cmd, &format!("Cloning emoji :{name}:"));
+      }
    }
 
    fn on_keybind(&mut self, cx: &mut CxV2<'_, Self::Settings>, ev: &KeybindEvent) {
-      if !self.enabled || ev.chord != CONFIRM_DELETE_CHORD || ev.gesture_token == 0 {
+      if !self.enabled
+         || !self.edit_and_delete
+         || ev.chord != CONFIRM_DELETE_CHORD
+         || ev.gesture_token == 0
+      {
          return;
       }
       let Some(pending) = self.pending_delete.take() else {

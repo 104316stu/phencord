@@ -9,17 +9,20 @@ use super::{
    expressions_bridge::{
       EXPRESSION_CMD_PANEL_ID,
       EXPRESSION_MANAGER_ID,
-      PreparedExpressionOp,
+      clear_rate_window_for_tests,
       encode_base64,
       encode_emoji_data_uri,
       enqueue_command,
       flush_deferred_ops,
+      in_flight_count_for_tests,
       is_valid_emoji_cdn_url,
       reset_for_tests,
       revoke_plugin,
       sniff_emoji_mime,
+      summarize_expression_list,
       take_dispatched_ops_for_tests,
    },
+   expressions_bridge_codec::PreparedExpressionOp,
    registry,
    v2_backend_policy,
 };
@@ -259,7 +262,7 @@ fn deletes_require_valid_single_use_plugin_bound_gesture_token() {
 fn valid_commands_enqueue_and_flush_outside_bridge_lock() {
    let _guard = ExprBridgeTestGuard::new();
 
-   for payload in [
+   let batch1 = [
       json!({ "op": "list_guild_emojis", "guild_id": GUILD_ID }),
       json!({
          "op": "create_guild_emoji",
@@ -273,6 +276,8 @@ fn valid_commands_enqueue_and_flush_outside_bridge_lock() {
          "name": "From_Cdn",
          "image_url": EMOJI_CDN_URL,
       }),
+   ];
+   let batch2 = [
       json!({
          "op": "rename_guild_emoji",
          "guild_id": GUILD_ID,
@@ -287,7 +292,8 @@ fn valid_commands_enqueue_and_flush_outside_bridge_lock() {
          "name": "Wave",
          "tags": "👋",
       }),
-   ] {
+   ];
+   for payload in batch1 {
       assert_eq!(
          v2_backend_policy::publish_panel_snapshot(
             EXPRESSION_MANAGER_ID,
@@ -297,11 +303,26 @@ fn valid_commands_enqueue_and_flush_outside_bridge_lock() {
          Ok(())
       );
    }
-
    // Nothing dispatched until deferred flush runs outside `BRIDGE`.
    assert!(take_dispatched_ops_for_tests().is_empty());
-
+   assert_eq!(in_flight_count_for_tests(), 3);
    v2_backend_policy::flush_deferred_policy_side_effects();
+   assert_eq!(in_flight_count_for_tests(), 0);
+   clear_rate_window_for_tests();
+
+   for payload in batch2 {
+      assert_eq!(
+         v2_backend_policy::publish_panel_snapshot(
+            EXPRESSION_MANAGER_ID,
+            EXPRESSION_CMD_PANEL_ID,
+            &payload.to_string(),
+         ),
+         Ok(())
+      );
+   }
+   assert_eq!(in_flight_count_for_tests(), 3);
+   v2_backend_policy::flush_deferred_policy_side_effects();
+   assert_eq!(in_flight_count_for_tests(), 0);
    let dispatched = take_dispatched_ops_for_tests();
    assert_eq!(dispatched.len(), 6);
    assert_eq!(dispatched[0], PreparedExpressionOp::Request {
@@ -365,4 +386,87 @@ fn revoke_clears_pending_ops_and_base64_mime_helpers_reject_non_images() {
    assert!(!is_valid_emoji_cdn_url(
       "https://cdn.discordapp.com/attachments/123456789012345678/234567890123456789/a.png"
    ));
+   assert!(!is_valid_emoji_cdn_url(
+      "https://cdn.discordapp.com/emojis/234567890123456789.png?a=b c"
+   ));
+   assert!(!is_valid_emoji_cdn_url(
+      "https://cdn.discordapp.com/emojis/234567890123456789.png?a=é"
+   ));
+   assert!(!is_valid_emoji_cdn_url(
+      "https://cdn.discordapp.com/emojis/234567890123456789.png?a=\x7f"
+   ));
+   let huge_q = format!(
+      "https://cdn.discordapp.com/emojis/234567890123456789.png?q={}",
+      "x".repeat(2_048)
+   );
+   assert!(!is_valid_emoji_cdn_url(&huge_q));
+}
+
+#[test]
+fn enforces_rate_limit_and_inflight_cap_without_burning_gesture_token() {
+   let _guard = ExprBridgeTestGuard::new();
+   let list_cmd = json!({ "op": "list_guild_emojis", "guild_id": GUILD_ID }).to_string();
+   for _ in 0..4 {
+      assert_eq!(enqueue_command(EXPRESSION_MANAGER_ID, &list_cmd), Ok(()));
+   }
+   assert_eq!(in_flight_count_for_tests(), 4);
+
+   // 5th command hits LimitExceeded and must not burn a valid delete token.
+   let tok = keybinds::mint_gesture_token(EXPRESSION_MANAGER_ID).expect("mint token");
+   let del_cmd = json!({
+      "op": "delete_guild_emoji",
+      "guild_id": GUILD_ID,
+      "emoji_id": EMOJI_ID,
+      "gesture_token": tok.0,
+   })
+   .to_string();
+   assert_eq!(
+      enqueue_command(EXPRESSION_MANAGER_ID, &del_cmd),
+      Err(HostError::LimitExceeded)
+   );
+
+   // Revoking drops queued permits; rate window still rejects the 5th op until
+   // the window advances/clears.
+   revoke_plugin(EXPRESSION_MANAGER_ID);
+   assert_eq!(in_flight_count_for_tests(), 0);
+   assert_eq!(
+      enqueue_command(EXPRESSION_MANAGER_ID, &del_cmd),
+      Err(HostError::LimitExceeded)
+   );
+
+   clear_rate_window_for_tests();
+   // The untouched GestureToken is still accepted once budget reopens.
+   assert_eq!(enqueue_command(EXPRESSION_MANAGER_ID, &del_cmd), Ok(()));
+   flush_deferred_ops();
+   assert_eq!(in_flight_count_for_tests(), 0);
+   assert_eq!(take_dispatched_ops_for_tests().len(), 1);
+}
+
+#[test]
+fn summarize_expression_list_bounds_item_fields_and_total_json_bytes() {
+   let big_tags = "é".repeat(500); // 1000 UTF-8 bytes
+   let big_name = "a".repeat(200);
+   let stickers: Vec<serde_json::Value> = (0..120)
+      .map(|i| {
+         json!({
+            "id": format!("{}", 800_000_000_000_000_000u64 + i),
+            "name": big_name,
+            "tags": big_tags,
+            "format_type": 1,
+         })
+      })
+      .collect();
+   let body = serde_json::to_vec(&stickers).unwrap();
+   let summary = summarize_expression_list("list_guild_stickers", &body);
+   let serialized = serde_json::to_string(&summary).unwrap();
+   assert!(
+      serialized.len() <= phencord_wasm_host::security_v2::MAX_PANEL_SNAPSHOT_BYTES,
+      "summary bytes {} exceeded cap",
+      serialized.len()
+   );
+   let items = summary["items"].as_array().unwrap();
+   assert!(!items.is_empty());
+   assert!(items.len() < 120);
+   assert!(items[0]["name"].as_str().unwrap().len() <= 64);
+   assert!(items[0]["tags"].as_str().unwrap().len() <= 800);
 }

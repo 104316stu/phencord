@@ -136,7 +136,7 @@ fn is_x64_indirect_slot_branch(_bytes: &[u8], _va: u64, _slot: i64) -> bool {
 /// `[non_stack_reg + 0x190]`.
 fn is_open_user_profile_thunk(img: &BinaryImage<'_>, va: u64) -> bool {
    let target = through_outlined(img, va);
-   let Some(fr) = img.find_function(target) else {
+   let Some(fr) = img.find_function(target).filter(|fr| fr.start == target) else {
       return false;
    };
    if !(0x28..=0x140).contains(&fr.end.saturating_sub(fr.start)) {
@@ -170,13 +170,35 @@ fn is_open_user_profile_thunk(img: &BinaryImage<'_>, va: u64) -> bool {
    false
 }
 
+/// Follows only pure single-instruction unconditional jump stubs (zero prior
+/// instructions that could adjust pointer arguments such as `sret` or `self`).
+fn unwrap_pure_jump_stub(img: &BinaryImage<'_>, mut target: u64) -> u64 {
+   for _ in 0..3 {
+      let Some(range) = img.find_function(target).filter(|fr| fr.start == target) else {
+         break;
+      };
+      let steps = func_decode::decode_func(img, range.start, range.end);
+      match steps.first().map(|s| s.op) {
+         Some(StepOp::Jump { target: dst }) if dst != target => target = dst,
+         _ => break,
+      }
+   }
+   target
+}
+
 fn collect_vtable_fns(img: &BinaryImage<'_>, vt: u64, slots: &[u64], out: &mut BTreeSet<u64>) {
    for &off in slots {
       let Some(ptr) = vt.checked_add(off).and_then(|v| img.read_ptr(v)) else {
          continue;
       };
+      if !img.find_function(ptr).is_some_and(|fr| fr.start == ptr) {
+         continue;
+      }
       let target = through_outlined(img, ptr);
-      if img.find_function(target).is_some() {
+      if img
+         .find_function(target)
+         .is_some_and(|fr| fr.start == target)
+      {
          out.insert(target);
       }
    }
@@ -186,14 +208,22 @@ fn collect_open_drop_pairs(img: &BinaryImage<'_>, handler_va: u64, out: &mut BTr
    let Some(h_fr) = img.find_function(handler_va) else {
       return;
    };
-   let calls = func_calls(img, h_fr.start, h_fr.end);
+   let calls: Vec<u64> = func_decode::decode_func(img, h_fr.start, h_fr.end)
+      .into_iter()
+      .filter_map(|s| {
+         match s.op {
+            StepOp::Call { target } => Some(unwrap_pure_jump_stub(img, target)),
+            _ => None,
+         }
+      })
+      .collect();
    for pair in calls.windows(2) {
-      let open_va = pair[0].1;
-      let drop_va = pair[1].1;
+      let open_va = pair[0];
+      let drop_va = pair[1];
       if open_va == drop_va || !is_open_user_profile_thunk(img, open_va) {
          continue;
       }
-      let Some(d_fr) = img.find_function(through_outlined(img, drop_va)) else {
+      let Some(d_fr) = img.find_function(drop_va).filter(|fr| fr.start == drop_va) else {
          continue;
       };
       if (0x10..=0x80).contains(&d_fr.end.saturating_sub(d_fr.start)) {

@@ -111,9 +111,28 @@ fn sanitize_theme_name(raw: &str) -> String {
    redact_local_paths(raw)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReloadToastState {
+   Ready,
+   Busy,
+   Reloaded,
+   Failed,
+}
+
 fn collect_status_summary(cfg: &PhencordConfig) -> StatusSummary {
-   let enabled_plugins =
-      cfg.plugins.values().filter(|&&v| v).count() + usize::from(cfg.fake_nitro.enabled);
+   let mut has_fake_nitro = cfg.fake_nitro.enabled;
+   let mut enabled_plugins = 0usize;
+   for (id, &enabled) in &cfg.plugins {
+      if !enabled {
+         continue;
+      }
+      if matches!(id.as_str(), "fakeNitro" | "fakenitro") {
+         has_fake_nitro = true;
+      } else {
+         enabled_plugins += 1;
+      }
+   }
+   enabled_plugins += usize::from(has_fake_nitro);
    let health_snap = health::snapshot();
    let active_theme = ThemeEngine::global()
       .snapshot()
@@ -139,18 +158,16 @@ fn tab_target_label(tab: Tab) -> &'static str {
 fn format_status_toast(
    tab: Option<Tab>,
    opened_now: bool,
-   reloaded: bool,
-   reload_busy: bool,
+   state: ReloadToastState,
    summary: &StatusSummary,
 ) -> String {
    let theme = summary.active_theme.as_deref().unwrap_or("none");
    let safe = if summary.safe_mode { ", safe mode" } else { "" };
-   let state_tag = if reload_busy {
-      "reload in progress"
-   } else if reloaded {
-      "reloaded"
-   } else {
-      "ready"
+   let state_tag = match state {
+      ReloadToastState::Busy => "reload in progress",
+      ReloadToastState::Reloaded => "reloaded",
+      ReloadToastState::Failed => "reload failed",
+      ReloadToastState::Ready => "ready",
    };
    let stats = format!("{} enabled, theme: {theme}{safe}", summary.enabled_plugins);
    match tab {
@@ -163,21 +180,47 @@ fn format_status_toast(
             tab_target_label(t)
          )
       },
-      None if reload_busy => "Phencord reload already in progress".to_owned(),
+      None if state == ReloadToastState::Busy => "Phencord reload already in progress".to_owned(),
       None => format!("Phencord {state_tag} ({stats})"),
    }
+}
+
+fn resolve_reload_toast<E>(
+   load_res: Result<PhencordConfig, E>,
+   fallback_cfg: &PhencordConfig,
+   tab: Option<Tab>,
+   opened_now: bool,
+) -> (String, ToastKind) {
+   let (summary, state, kind) = match load_res {
+      Ok(cfg) => {
+         (
+            collect_status_summary(&cfg),
+            ReloadToastState::Reloaded,
+            ToastKind::Success,
+         )
+      },
+      Err(_) => {
+         (
+            collect_status_summary(fallback_cfg),
+            ReloadToastState::Failed,
+            ToastKind::Error,
+         )
+      },
+   };
+   let msg = format_status_toast(tab, opened_now, state, &summary);
+   (msg, kind)
 }
 
 fn spawn_reload_and_notify(tab: Option<Tab>, opened_now: bool, fallback_cfg: Arc<PhencordConfig>) {
    let Ok(paths) = PhencordPaths::resolve() else {
       let summary = collect_status_summary(&fallback_cfg);
-      let msg = format_status_toast(tab, opened_now, false, false, &summary);
-      let _ = crate::actions::toast(&msg, ToastKind::Plain);
+      let msg = format_status_toast(tab, opened_now, ReloadToastState::Failed, &summary);
+      let _ = crate::actions::toast(&msg, ToastKind::Error);
       return;
    };
    if RELOAD_IN_FLIGHT.swap(true, Ordering::AcqRel) {
       let summary = collect_status_summary(&fallback_cfg);
-      let msg = format_status_toast(tab, opened_now, false, true, &summary);
+      let msg = format_status_toast(tab, opened_now, ReloadToastState::Busy, &summary);
       let _ = crate::actions::toast(&msg, ToastKind::Plain);
       return;
    }
@@ -187,16 +230,18 @@ fn spawn_reload_and_notify(tab: Option<Tab>, opened_now: bool, fallback_cfg: Arc
       .spawn(move || {
          let _guard = ReloadGuard;
          crate::apply_all_user_config_scoped(&paths, ReloadScope::CONFIG | ReloadScope::ASSETS);
-         let fresh_cfg = PhencordConfig::load_or_default(&paths.config_file)
-            .unwrap_or_else(|_| (*thread_cfg).clone());
-         let summary = collect_status_summary(&fresh_cfg);
-         let msg = format_status_toast(tab, opened_now, true, false, &summary);
-         let _ = crate::actions::toast(&msg, ToastKind::Success);
+         let (msg, kind) = resolve_reload_toast(
+            PhencordConfig::load_or_default(&paths.config_file),
+            &thread_cfg,
+            tab,
+            opened_now,
+         );
+         let _ = crate::actions::toast(&msg, kind);
       });
    if spawn_res.is_err() {
       RELOAD_IN_FLIGHT.store(false, Ordering::Release);
       let summary = collect_status_summary(&fallback_cfg);
-      let msg = format_status_toast(tab, opened_now, false, false, &summary);
+      let msg = format_status_toast(tab, opened_now, ReloadToastState::Failed, &summary);
       let _ = crate::actions::toast(&msg, ToastKind::Error);
    }
 }
@@ -212,7 +257,7 @@ pub(super) fn handle_ui_action(ev: &UiActionEvent, cfg: &Arc<PhencordConfig>) {
             spawn_reload_and_notify(Some(tab), opened_now, Arc::clone(cfg));
          } else {
             let summary = collect_status_summary(cfg);
-            let msg = format_status_toast(Some(tab), opened_now, false, false, &summary);
+            let msg = format_status_toast(Some(tab), opened_now, ReloadToastState::Ready, &summary);
             let _ = crate::actions::toast(&msg, ToastKind::Plain);
          }
       },
@@ -300,18 +345,89 @@ mod tests {
          active_theme:    Some(sanitize_theme_name("/Users/alice/themes/glass.theme.css")),
          safe_mode:       true,
       };
-      let opened = format_status_toast(Some(Tab::Plugins), true, true, false, &summary);
+      let opened = format_status_toast(
+         Some(Tab::Plugins),
+         true,
+         ReloadToastState::Reloaded,
+         &summary,
+      );
       assert_eq!(
          opened,
          "Phencord Plugins (reloaded; 4 enabled, theme: glass.theme.css, safe mode)"
       );
-      let queued = format_status_toast(Some(Tab::General), false, true, false, &summary);
+      let queued = format_status_toast(
+         Some(Tab::General),
+         false,
+         ReloadToastState::Reloaded,
+         &summary,
+      );
       assert_eq!(
          queued,
          "Phencord reloaded (4 enabled, theme: glass.theme.css, safe mode) - open User Settings for Phencord Settings"
       );
-      let busy = format_status_toast(None, false, false, true, &summary);
+      let failed = format_status_toast(None, false, ReloadToastState::Failed, &summary);
+      assert_eq!(
+         failed,
+         "Phencord reload failed (4 enabled, theme: glass.theme.css, safe mode)"
+      );
+      let busy = format_status_toast(None, false, ReloadToastState::Busy, &summary);
       assert_eq!(busy, "Phencord reload already in progress");
+   }
+
+   #[test]
+   fn resolve_reload_toast_reports_error_on_config_load_failure() {
+      let mut fallback = PhencordConfig::default();
+      fallback.plugins.clear();
+      fallback.fake_nitro.enabled = false;
+      fallback.plugins.insert("other".to_owned(), true);
+      let mut fresh = PhencordConfig::default();
+      fresh.plugins.clear();
+      fresh.fake_nitro.enabled = false;
+      fresh.plugins.insert("a".to_owned(), true);
+      fresh.plugins.insert("b".to_owned(), true);
+
+      let (ok_msg, ok_kind) =
+         resolve_reload_toast::<&str>(Ok(fresh), &fallback, Some(Tab::Plugins), true);
+      assert_eq!(ok_kind, ToastKind::Success);
+      assert!(ok_msg.contains("reloaded; 2 enabled"), "got: {ok_msg}");
+
+      let (err_msg, err_kind) =
+         resolve_reload_toast(Err("bad json"), &fallback, Some(Tab::Plugins), false);
+      assert_eq!(err_kind, ToastKind::Error);
+      assert!(err_msg.contains("reload failed"), "got: {err_msg}");
+      assert!(!err_msg.contains("reloaded"), "got: {err_msg}");
+      assert!(err_msg.contains("1 enabled"), "got: {err_msg}");
+
+      let (err_none_msg, err_none_kind) =
+         resolve_reload_toast(Err("bad json"), &fallback, None, false);
+      assert_eq!(err_none_kind, ToastKind::Error);
+      assert!(
+         err_none_msg.contains("reload failed (1 enabled"),
+         "got: {err_none_msg}"
+      );
+   }
+
+   #[test]
+   fn collect_status_summary_deduplicates_fake_nitro() {
+      let mut cfg = PhencordConfig::default();
+      cfg.plugins.clear();
+      cfg.fake_nitro.enabled = true;
+      assert_eq!(collect_status_summary(&cfg).enabled_plugins, 1);
+
+      cfg.plugins.insert("fakeNitro".to_owned(), true);
+      cfg.plugins.insert("fakenitro".to_owned(), true);
+      cfg.plugins.insert("other".to_owned(), true);
+      cfg.plugins.insert("disabled".to_owned(), false);
+      assert_eq!(collect_status_summary(&cfg).enabled_plugins, 2);
+
+      cfg.fake_nitro.enabled = false;
+      cfg.plugins.clear();
+      cfg.plugins.insert("fakeNitro".to_owned(), true);
+      cfg.plugins.insert("fakenitro".to_owned(), false);
+      assert_eq!(collect_status_summary(&cfg).enabled_plugins, 1);
+
+      cfg.plugins.insert("fakeNitro".to_owned(), false);
+      assert_eq!(collect_status_summary(&cfg).enabled_plugins, 0);
    }
 
    #[test]
@@ -331,9 +447,34 @@ mod tests {
       settings::set_open_for_tests(true);
       assert!(settings::request_open_settings_tab(Tab::General));
       assert_eq!(gpui::selected_tab(), Tab::General);
-      assert!(settings::take_pending_for_tests());
+      assert!(!settings::take_pending_for_tests());
 
       settings::set_open_for_tests(false);
+      gpui::select_tab(prev_tab);
+   }
+
+   #[test]
+   fn revoke_toolbox_clears_pending_settings_open_only_for_owner() {
+      use phencord_wasm_host::HostBackend;
+
+      let _guard = crate::plugins::api::THEME_TEST_LOCK
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+      let prev_tab = gpui::selected_tab();
+      settings::set_open_for_tests(false);
+      settings::clear_pending_open();
+
+      let backend = crate::wasm_bridge::LoaderHostBackend::new(Arc::new(std::sync::RwLock::new(
+         Arc::new(PhencordConfig::default()),
+      )));
+      assert!(!settings::request_open_settings_tab(Tab::Plugins));
+      backend.revoke_plugin_resources("otherPlugin");
+      assert!(settings::take_pending_for_tests());
+
+      assert!(!settings::request_open_settings_tab(Tab::Plugins));
+      backend.revoke_plugin_resources(TOOLBOX_PLUGIN_ID);
+      assert!(!settings::take_pending_for_tests());
+
       gpui::select_tab(prev_tab);
    }
 

@@ -21,7 +21,6 @@ use crate::{
    ITEM_DELETE_STICKER,
    ITEM_DOWNLOAD,
    ITEM_OPEN_IMAGE,
-   ITEM_REFRESH_EXPRESSIONS,
    ITEM_RENAME_EMOJI,
    ITEM_RENAME_STICKER,
    commands::{
@@ -29,8 +28,6 @@ use crate::{
       EXPR_CMD_PANEL_ID,
       PendingDelete,
       build_clone_emoji_cmd,
-      build_list_guild_emojis_cmd,
-      build_list_guild_stickers_cmd,
       build_rename_emoji_cmd,
       build_rename_sticker_cmd,
       derive_clone_emoji_name,
@@ -52,7 +49,6 @@ use crate::{
 impl ExpressionManager {
    pub(crate) fn resolve_target(&self, target: &MenuTarget) -> Option<ExpressionUrl> {
       match target.kind {
-         MenuKind::Message => target.url.as_deref().and_then(validate_expression_cdn_url),
          MenuKind::ExpressionPicker => {
             if let Some(expr) = target.url.as_deref().and_then(validate_expression_cdn_url) {
                return Some(expr);
@@ -71,17 +67,6 @@ impl ExpressionManager {
    pub(crate) fn target_guild_for_clone(&self, target: &MenuTarget) -> Option<String> {
       validate_snowflake(&self.clone_guild_id)
          .or_else(|| target.guild_id.as_deref().and_then(validate_snowflake))
-         .or_else(|| self.active_guild_id.as_deref().and_then(validate_snowflake))
-         .map(str::to_owned)
-   }
-
-   pub(crate) fn target_guild_for_refresh(&self, target: &MenuTarget) -> Option<String> {
-      target
-         .guild_id
-         .as_deref()
-         .and_then(validate_snowflake)
-         .or_else(|| validate_snowflake(&self.clone_guild_id))
-         .or_else(|| self.active_guild_id.as_deref().and_then(validate_snowflake))
          .map(str::to_owned)
    }
 
@@ -123,14 +108,6 @@ impl ExpressionManager {
       }
    }
 
-   pub(crate) fn refresh_active_guild(&mut self, cx: &mut CxV2<'_, ExpressionManagerSettings>) {
-      if self.pending_visible_req.is_none() {
-         if let Ok(req_id) = cx.system().request_visible_channel() {
-            self.pending_visible_req = Some(req_id);
-         }
-      }
-   }
-
    pub(crate) fn arm_delete(
       &mut self,
       cx: &mut CxV2<'_, ExpressionManagerSettings>,
@@ -166,15 +143,6 @@ impl ExpressionManager {
       target: &MenuTarget,
       expr: &ExpressionUrl,
    ) {
-      let Some(guild_id) = self.target_guild_for_clone(target) else {
-         self.refresh_active_guild(cx);
-         Self::toast(
-            cx,
-            "Open a server channel or set Clone Guild ID",
-            ToastKind::Failure,
-         );
-         return;
-      };
       let cached_name = self.cache.get(&expr.id).and_then(|e| e.name.as_deref());
       let name = if self.clone_emoji_name.trim().is_empty() {
          derive_clone_emoji_name(cached_name, &expr.id)
@@ -186,6 +154,25 @@ impl ExpressionManager {
             "Invalid Clone Emoji Name (A-Za-z0-9_, 2-32 chars)",
             ToastKind::Failure,
          );
+         return;
+      };
+      let Some(guild_id) = self.target_guild_for_clone(target) else {
+         self.pending_clone = Some((name, expr.url.clone()));
+         if self.pending_visible_req.is_none() {
+            match cx.system().request_visible_channel() {
+               Ok(req_id) => {
+                  self.pending_visible_req = Some(req_id);
+               },
+               Err(_) => {
+                  self.pending_clone = None;
+                  Self::toast(
+                     cx,
+                     "Open a server channel or set Clone Guild ID",
+                     ToastKind::Failure,
+                  );
+               },
+            }
+         }
          return;
       };
       let Some(cmd) = build_clone_emoji_cmd(&guild_id, &name, &expr.url) else {
@@ -316,13 +303,6 @@ impl ExpressionManager {
                }
             },
          }
-         if self.target_guild_for_refresh(target).is_some() {
-            items.push(Self::menu_item(
-               ITEM_REFRESH_EXPRESSIONS,
-               "Refresh Guild Expressions",
-               false,
-            ));
-         }
       }
       items
    }
@@ -394,34 +374,6 @@ impl ExpressionManager {
             if let Some((gid, cached)) = self.cache.get_with_guild(&expr.id) {
                if cached.kind == ExpressionKind::Sticker {
                   self.arm_delete(cx, ExpressionKind::Sticker, gid.to_owned(), expr.id);
-               }
-            }
-         },
-         ITEM_REFRESH_EXPRESSIONS if self.edit_and_delete => {
-            let Some(gid) = self.target_guild_for_refresh(target) else {
-               Self::toast(cx, "No target guild available", ToastKind::Failure);
-               return;
-            };
-            if let (Some(e_cmd), Some(s_cmd)) = (
-               build_list_guild_emojis_cmd(&gid),
-               build_list_guild_stickers_cmd(&gid),
-            ) {
-               let e_ok = cx
-                  .ui_tap()
-                  .publish_panel_snapshot(EXPR_CMD_PANEL_ID, &e_cmd)
-                  .is_ok();
-               let s_ok = cx
-                  .ui_tap()
-                  .publish_panel_snapshot(EXPR_CMD_PANEL_ID, &s_cmd)
-                  .is_ok();
-               if e_ok && s_ok {
-                  Self::toast(cx, "Refreshing guild expressions", ToastKind::Success);
-               } else {
-                  Self::toast(
-                     cx,
-                     "Failed to refresh guild expressions",
-                     ToastKind::Failure,
-                  );
                }
             }
          },

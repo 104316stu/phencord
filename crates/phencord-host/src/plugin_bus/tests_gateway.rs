@@ -17,6 +17,7 @@ use super::{
    ACTIVE_GATEWAY,
    ORIG_GATEWAY_DISPATCH,
    install::{
+      attach_caps_for,
       ensure_caps,
       hooks_for,
    },
@@ -138,6 +139,26 @@ fn incoming_plugins_get_the_gateway_observer_but_fakenitro_alone_does_not() {
       "no gateway plugin is on"
    );
    crate::wasm_bridge::set_active_grants_for_tests(phencord_wasm_host::GrantSet::EMPTY);
+}
+
+#[test]
+fn reveal_all_spoilers_requests_gateway_and_incoming_without_account_scraping() {
+   let _env = Env::acquire();
+   assert_eq!(
+      attach_caps_for(HookCaps::NONE, false, false),
+      HookCaps::NONE
+   );
+   let spoiler_caps = attach_caps_for(HookCaps::NONE, false, true);
+   assert!(spoiler_caps.contains(HookCaps::GATEWAY));
+   assert!(spoiler_caps.contains(HookCaps::INCOMING_MESSAGE));
+
+   // Enabling revealAllSpoilers standalone must not flip `ACTIVE_ACCOUNTS` or
+   // `ACTIVE_GATEWAY` (only `spoiler_reveal` reads Gateway/REST payloads).
+   super::set_policy_state(super::POLICY_REVEAL_ALL_SPOILERS, 200, 0);
+   ensure_caps(HookCaps::NONE);
+   assert!(!ACTIVE_ACCOUNTS.load(Ordering::Acquire));
+   assert!(!ACTIVE_GATEWAY.load(Ordering::Acquire));
+   super::set_policy_state(0, 200, 0);
 }
 
 #[test]

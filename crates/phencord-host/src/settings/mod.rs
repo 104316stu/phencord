@@ -28,6 +28,7 @@ use std::{
          AtomicBool,
          AtomicU16,
          AtomicU32,
+         AtomicU64,
          AtomicUsize,
       },
    },
@@ -47,6 +48,7 @@ pub use lifecycle::refresh_cached_ui;
 ))]
 pub(crate) use lifecycle::refresh_verified_window;
 pub use lifecycle::{
+   clear_pending_open,
    has_overlay_hook,
    is_open,
    notify_app,
@@ -216,7 +218,7 @@ pub(super) enum Mode {
 
 pub(super) static MODE: OnceLock<Mode> = OnceLock::new();
 pub(super) static OPEN: AtomicBool = AtomicBool::new(false);
-pub(super) static PENDING: AtomicBool = AtomicBool::new(false);
+pub(super) static PENDING_DEADLINE_MS: AtomicU64 = AtomicU64::new(0);
 pub(super) static UNSELECT: AtomicBool = AtomicBool::new(false);
 pub(super) static PAGE_OFFSET: AtomicUsize = AtomicUsize::new(0);
 pub(super) static TITLE_PAGE: AtomicU16 = AtomicU16::new(UNTITLED);

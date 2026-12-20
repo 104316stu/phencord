@@ -8,14 +8,11 @@ use std::sync::atomic::{
 #[cfg(any(
    all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "linux", target_arch = "x86_64"),
-   test,
 ))]
 use super::app;
 #[cfg(any(
    all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "linux", target_arch = "x86_64"),
 ))]
 use super::{
    abi::OutBuf,
@@ -37,7 +34,6 @@ static OPEN_USER_PROFILE_DROP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(any(
    all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "linux", target_arch = "x86_64"),
    test,
 ))]
 #[repr(C)]
@@ -52,7 +48,6 @@ struct RawWeakEntity {
 #[cfg(any(
    all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "linux", target_arch = "x86_64"),
    test,
 ))]
 fn encode_profile_guild_args(guild_id: Option<u64>) -> (u64, u64) {
@@ -68,27 +63,34 @@ fn encode_profile_guild_args(guild_id: Option<u64>) -> (u64, u64) {
 /// `open_rva` and `drop_rva` must come from a verified `ScanReport` of the
 /// current process image mapped at `base_live`.
 pub(crate) unsafe fn init(base_live: usize, open_rva: Option<u64>, drop_rva: Option<u64>) {
-   let live = |rva: Option<u64>| rva.map_or(0, |r| base_live.wrapping_add(r as usize));
-   OPEN_USER_PROFILE.store(live(open_rva), Ordering::Release);
-   OPEN_USER_PROFILE_DROP.store(live(drop_rva), Ordering::Release);
+   let pair = open_rva
+      .zip(drop_rva)
+      .filter(|&(open, drop)| open != 0 && drop != 0 && open != drop)
+      .and_then(|(open, drop)| {
+         let open_live = base_live.checked_add(usize::try_from(open).ok()?)?;
+         let drop_live = base_live.checked_add(usize::try_from(drop).ok()?)?;
+         Some((open_live, drop_live))
+      });
+   let (open_live, drop_live) = pair.unwrap_or((0, 0));
+   OPEN_USER_PROFILE.store(open_live, Ordering::Release);
+   OPEN_USER_PROFILE_DROP.store(drop_live, Ordering::Release);
 }
 
-/// Returns `true` when the verified profile-modal thunk and drop helper are
-/// both initialized on this target ABI.
+/// Returns `true` when the verified profile-modal thunk, drop helper, and core
+/// workspace/window actions addresses are all initialized on this target ABI.
 pub(crate) fn has_open_profile_sigs() -> bool {
    #[cfg(any(
       all(target_os = "macos", target_arch = "aarch64"),
       all(target_os = "windows", target_arch = "x86_64"),
-      all(target_os = "linux", target_arch = "x86_64"),
    ))]
    {
       OPEN_USER_PROFILE.load(Ordering::Acquire) != 0
          && OPEN_USER_PROFILE_DROP.load(Ordering::Acquire) != 0
+         && app::addrs_if_ready().is_some_and(|a| has_profile_core_addrs(&a))
    }
    #[cfg(not(any(
       all(target_os = "macos", target_arch = "aarch64"),
       all(target_os = "windows", target_arch = "x86_64"),
-      all(target_os = "linux", target_arch = "x86_64"),
    )))]
    {
       false
@@ -98,7 +100,6 @@ pub(crate) fn has_open_profile_sigs() -> bool {
 #[cfg(any(
    all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "linux", target_arch = "x86_64"),
 ))]
 fn has_profile_core_addrs(a: &ResolvedActions) -> bool {
    a.has_update_wrapper()
@@ -124,7 +125,6 @@ fn has_profile_core_addrs(a: &ResolvedActions) -> bool {
 #[cfg(any(
    all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "linux", target_arch = "x86_64"),
 ))]
 #[allow(clippy::too_many_arguments)]
 unsafe fn call_open_profile(
@@ -202,7 +202,6 @@ pub(crate) fn open_profile(user_id: u64, guild_id: Option<u64>) -> bool {
    #[cfg(not(any(
       all(target_os = "macos", target_arch = "aarch64"),
       all(target_os = "windows", target_arch = "x86_64"),
-      all(target_os = "linux", target_arch = "x86_64"),
    )))]
    {
       let _ = (user_id, guild_id);
@@ -211,7 +210,6 @@ pub(crate) fn open_profile(user_id: u64, guild_id: Option<u64>) -> bool {
    #[cfg(any(
       all(target_os = "macos", target_arch = "aarch64"),
       all(target_os = "windows", target_arch = "x86_64"),
-      all(target_os = "linux", target_arch = "x86_64"),
    ))]
    {
       let open_fn_addr = OPEN_USER_PROFILE.load(Ordering::Acquire);
@@ -278,7 +276,7 @@ pub(crate) fn open_profile(user_id: u64, guild_id: Option<u64>) -> bool {
                else {
                   return;
                };
-               if id_lo == 0 {
+               if id_lo == 0 || weak_ptr < 0x10000 || weak_ptr == usize::MAX {
                   return;
                }
                let weak = RawWeakEntity {
@@ -349,10 +347,39 @@ mod tests {
       assert_eq!(std::mem::size_of::<RawWeakEntity>(), 32);
    }
 
+   #[test]
+   fn open_profile_rejects_zero_equal_overflow_rvas_and_missing_core_addrs() {
+      let _g = super::super::tests::ACTIONS_TEST_LOCK
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+      clear_for_tests();
+      for (base, open_rva, drop_rva) in [
+         (0x1000usize, Some(0), Some(0x200)),
+         (0x1000, Some(0x100), Some(0)),
+         (0x1000, Some(0x100), Some(0x100)),
+         (usize::MAX - 4, Some(0x10), Some(0x20)),
+      ] {
+         // SAFETY: invalid RVA tuples must normalize to `(0, 0)` and are never
+         // dereferenced.
+         unsafe { init(base, open_rva, drop_rva) };
+         assert_eq!(OPEN_USER_PROFILE.load(Ordering::Acquire), 0);
+         assert_eq!(OPEN_USER_PROFILE_DROP.load(Ordering::Acquire), 0);
+         assert!(!has_open_profile_sigs());
+      }
+      // Valid non-zero distinct RVAs still fail closed when core actions
+      // addresses are uninitialized.
+      // SAFETY: sentinel addresses are never dereferenced because
+      // `open_profile` gates on `app::addrs_if_ready()` and
+      // `has_profile_core_addrs`.
+      unsafe { init(0, Some(0x8D1_03AC), Some(0x0CE_65EC)) };
+      assert!(!has_open_profile_sigs());
+      assert!(!open_profile(123_456_789_012_345_678, None));
+      clear_for_tests();
+   }
+
    #[cfg(any(
       all(target_os = "macos", target_arch = "aarch64"),
       all(target_os = "windows", target_arch = "x86_64"),
-      all(target_os = "linux", target_arch = "x86_64"),
    ))]
    #[test]
    fn open_profile_fails_closed_when_drop_sig_is_missing() {
@@ -371,7 +398,6 @@ mod tests {
    #[cfg(any(
       all(target_os = "macos", target_arch = "aarch64"),
       all(target_os = "windows", target_arch = "x86_64"),
-      all(target_os = "linux", target_arch = "x86_64"),
    ))]
    #[test]
    fn call_open_profile_forwards_all_args_and_sret_without_shift() {

@@ -7,6 +7,7 @@
 
 mod dispatch;
 mod expressions_bridge;
+mod expressions_bridge_codec;
 #[cfg(test)] mod expressions_bridge_tests;
 mod host_impl;
 mod host_ui;
@@ -776,6 +777,7 @@ pub(crate) fn reset_for_tests() {
    v2_backend_wave3::reset_for_tests();
    v2_backend_policy::reset_for_tests();
    expressions_bridge::reset_for_tests();
+   v2_open_profile::reset_for_tests();
    crate::wasm_v2_io::reset_for_tests();
    crate::actions::set_active_channel_tracking(false);
 }

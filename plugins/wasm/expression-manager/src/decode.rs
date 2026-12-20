@@ -22,6 +22,7 @@ pub const MAX_EMOJIS_PER_GUILD: usize = 250;
 pub const MAX_STICKERS_PER_GUILD: usize = 120;
 const MAX_SCAN_ITEMS_PER_LIST: usize = 512;
 const MAX_NAME_BYTES: usize = 64;
+const MAX_TAGS_BYTES: usize = 800;
 const MAX_URL_BYTES: usize = 2_048;
 pub const MAX_TOAST_BYTES: usize = 256;
 
@@ -212,15 +213,15 @@ fn drain_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
    Ok(())
 }
 
-fn deserialize_bounded_opt_name<'de, D: Deserializer<'de>>(
+fn deserialize_bounded_opt_str<'de, D: Deserializer<'de>, const MAX: usize>(
    d: D,
 ) -> Result<Option<String>, D::Error> {
-   struct NameVisitor;
-   impl<'de> Visitor<'de> for NameVisitor {
+   struct BoundedVisitor<const N: usize>;
+   impl<'de, const N: usize> Visitor<'de> for BoundedVisitor<N> {
       type Value = Option<String>;
 
       fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-         f.write_str("a short expression name string or null")
+         f.write_str("a short string or null")
       }
 
       fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
@@ -236,7 +237,7 @@ fn deserialize_bounded_opt_name<'de, D: Deserializer<'de>>(
       }
 
       fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-         let trimmed = truncate_utf8(v.trim(), MAX_NAME_BYTES);
+         let trimmed = truncate_utf8(v.trim(), N);
          Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
       }
 
@@ -270,7 +271,19 @@ fn deserialize_bounded_opt_name<'de, D: Deserializer<'de>>(
          Ok(None)
       }
    }
-   d.deserialize_any(NameVisitor)
+   d.deserialize_any(BoundedVisitor::<MAX>)
+}
+
+fn deserialize_bounded_opt_name<'de, D: Deserializer<'de>>(
+   d: D,
+) -> Result<Option<String>, D::Error> {
+   deserialize_bounded_opt_str::<D, MAX_NAME_BYTES>(d)
+}
+
+fn deserialize_bounded_opt_tags<'de, D: Deserializer<'de>>(
+   d: D,
+) -> Result<Option<String>, D::Error> {
+   deserialize_bounded_opt_str::<D, MAX_TAGS_BYTES>(d)
 }
 
 fn deserialize_opt_bool<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
@@ -397,7 +410,7 @@ struct StickerEntry {
    id:          Option<String>,
    #[serde(default, deserialize_with = "deserialize_bounded_opt_name")]
    name:        Option<String>,
-   #[serde(default, deserialize_with = "deserialize_bounded_opt_name")]
+   #[serde(default, deserialize_with = "deserialize_bounded_opt_tags")]
    tags:        Option<String>,
    #[serde(default, deserialize_with = "deserialize_opt_u8")]
    format_type: Option<u8>,

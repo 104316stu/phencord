@@ -190,8 +190,8 @@ fn registers_all_verified_spoiler_anchors_and_dedups_spoiler_cover() {
    ] {
       let ops = h.dispatch_ui(&node_with_id(anchor, idx, ancestor));
       assert_eq!(ops.len(), 1, "anchor {anchor}");
-      let UiOp::AttachClick(binding) = &ops[0] else {
-         panic!("expected AttachClick for {anchor}");
+      let UiOp::AttachMouseDown(binding) = &ops[0] else {
+         panic!("expected AttachMouseDown for {anchor}");
       };
       assert_eq!(binding.action_id, ACTION_REVEAL_SPOILERS);
       assert_eq!(binding.button, MouseButton::Left);
@@ -287,15 +287,24 @@ fn ctrl_click_reveals_message_and_ctrl_shift_click_reveals_channel() {
       Some(r#"{"msg_id":"100000000000000002"}"#)
    );
 
-   // Ctrl+Shift+Click requests live visible channel and ignores stale req_ids.
+   // Ctrl+Shift+Click emits clicked message fallback immediately, requests live
+   // visible channel, and ignores stale req_ids.
    let chat = h.dispatch_ui_mouse_action(&mouse_ev(
-      Some("100000000000000002"),
+      Some("100000000000000003"),
       MouseButton::Left,
       true,
       true,
       false,
    ));
    assert!(chat.stop_propagation);
+   assert_eq!(
+      h.host()
+         .v1
+         .panel_items
+         .get(REVEAL_PANEL_ID)
+         .map(|p| p.title.as_str()),
+      Some(r#"{"msg_id":"100000000000000003"}"#)
+   );
    h.dispatch_visible_channel(999, Some("55555"));
    assert_eq!(
       h.host()
@@ -303,7 +312,7 @@ fn ctrl_click_reveals_message_and_ctrl_shift_click_reveals_channel() {
          .panel_items
          .get(REVEAL_PANEL_ID)
          .map(|p| p.title.as_str()),
-      Some(r#"{"msg_id":"100000000000000002"}"#)
+      Some(r#"{"msg_id":"100000000000000003"}"#)
    );
    h.dispatch_visible_channel(1, Some("77777"));
    assert_eq!(
@@ -315,9 +324,9 @@ fn ctrl_click_reveals_message_and_ctrl_shift_click_reveals_channel() {
       Some(r#"{"channel_id":"77777"}"#)
    );
 
-   // Invalid channel ID is ignored.
+   // Invalid channel ID is ignored (leaving the prior channel reveal intact).
    let chat2 = h.dispatch_ui_mouse_action(&mouse_ev(
-      Some("100000000000000002"),
+      Some("invalid"),
       MouseButton::Left,
       true,
       true,
@@ -351,4 +360,41 @@ fn enable_rolls_back_policy_when_ui_tap_grant_missing() {
    assert!(h.enable().is_err());
    assert!(!h.plugin().is_active());
    assert_eq!(h.host().wave3_client_policy, Some((0, None, None)));
+}
+
+#[test]
+fn ctrl_shift_click_falls_back_to_clicked_message_when_channel_req_fails() {
+   let host = MockHostV2::new([Grant::UiSurface], [
+      GrantV2::ClientPolicy,
+      GrantV2::UiTapLayout,
+      GrantV2::UiTapMouse,
+   ]);
+   let mut h = TestHarnessV2::<RevealAllSpoilersPlugin>::with_host(host);
+   h.enable().unwrap();
+
+   // Missing Navigation grant forces `request_visible_channel()` to fail; with
+   // no valid target_id nothing is emitted or swallowed.
+   let no_target =
+      h.dispatch_ui_mouse_action(&mouse_ev(None, MouseButton::Left, true, true, false));
+   assert!(!no_target.stop_propagation);
+   assert!(h.host().v1.panel_items.is_empty());
+
+   // With a valid target_id, the clicked message still reveals and stops
+   // propagation.
+   let with_target = h.dispatch_ui_mouse_action(&mouse_ev(
+      Some("100000000000000009"),
+      MouseButton::Left,
+      true,
+      true,
+      false,
+   ));
+   assert!(with_target.stop_propagation);
+   assert_eq!(
+      h.host()
+         .v1
+         .panel_items
+         .get(REVEAL_PANEL_ID)
+         .map(|p| p.title.as_str()),
+      Some(r#"{"msg_id":"100000000000000009"}"#)
+   );
 }

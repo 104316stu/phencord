@@ -69,19 +69,14 @@ fn handle_open_profile(plugin_id: &str, snapshot_json: &str) -> Result<(), HostE
    }
    let payload: OpenProfilePayload =
       serde_json::from_str(snapshot_json).map_err(|_| HostError::InvalidArgument)?;
-   let current_uid = crate::plugins::api::current_user_id();
-   let user_id = match payload.user_id.as_deref() {
-      Some(raw) => {
-         let uid = parse_nonzero_snowflake(raw)?;
-         if let Some(cur) = current_uid {
-            if uid != cur {
-               return Err(HostError::PermissionDenied);
-            }
-         }
-         uid
-      },
-      None => current_uid.ok_or(HostError::Unavailable)?,
-   };
+   let cur = crate::plugins::api::current_user_id().ok_or(HostError::Unavailable)?;
+   if let Some(raw) = payload.user_id.as_deref() {
+      let uid = parse_nonzero_snowflake(raw)?;
+      if uid != cur {
+         return Err(HostError::PermissionDenied);
+      }
+   }
+   let user_id = cur;
    let guild_id = match payload.guild_id.as_deref() {
       Some(raw) => Some(parse_nonzero_snowflake(raw)?),
       None => None,
@@ -94,6 +89,27 @@ fn handle_open_profile(plugin_id: &str, snapshot_json: &str) -> Result<(), HostE
       .lock()
       .unwrap_or_else(PoisonError::into_inner) = Some((user_id, guild_id));
    Ok(())
+}
+
+/// Drops any queued open-profile request owned by `plugin_id`.
+pub(super) fn revoke_plugin(plugin_id: &str) {
+   if plugin_id != OWNER_PLUGIN_ID {
+      return;
+   }
+   *PENDING_OPEN_PROFILE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+#[cfg(test)]
+pub(super) fn reset_for_tests() {
+   *PENDING_OPEN_PROFILE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner) = None;
+   TEST_DISPATCHED
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .clear();
 }
 
 /// Drains any pending open-profile request strictly outside the `BRIDGE` lock.
@@ -189,8 +205,33 @@ mod tests {
          maybe_handle_publish(OWNER_PLUGIN_ID, OPEN_PROFILE_PANEL_ID, "{}"),
          Some(Err(HostError::Unavailable))
       );
+      // Must fail closed even when payload supplies an explicit `userId` while
+      // `current_user_id()` is unknown (pre-READY).
+      assert_eq!(
+         maybe_handle_publish(
+            OWNER_PLUGIN_ID,
+            OPEN_PROFILE_PANEL_ID,
+            &format!(r#"{{"userId":"{self_id}"}}"#),
+         ),
+         Some(Err(HostError::Unavailable))
+      );
 
       crate::plugins::api::set_current_user_id_if_unknown(self_id);
+      assert_eq!(
+         maybe_handle_publish(
+            OWNER_PLUGIN_ID,
+            OPEN_PROFILE_PANEL_ID,
+            &format!(r#"{{"guildId":"{guild_id}"}}"#),
+         ),
+         Some(Ok(()))
+      );
+      // Revoking another plugin keeps the request; revoking the owner clears
+      // it.
+      revoke_plugin("otherPlugin");
+      revoke_plugin(OWNER_PLUGIN_ID);
+      flush_pending();
+      assert!(TEST_DISPATCHED.lock().unwrap().is_empty());
+
       assert_eq!(
          maybe_handle_publish(
             OWNER_PLUGIN_ID,

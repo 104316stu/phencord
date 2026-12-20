@@ -34,7 +34,6 @@ use super::{
    ITEM_DELETE_STICKER,
    ITEM_DOWNLOAD,
    ITEM_OPEN_IMAGE,
-   ITEM_REFRESH_EXPRESSIONS,
    ITEM_RENAME_EMOJI,
    ITEM_RENAME_STICKER,
    MAX_EMOJIS_PER_GUILD,
@@ -220,6 +219,7 @@ fn command_builders_and_validators_enforce_strict_bounds() {
       derive_clone_emoji_name(Some("!"), EMOJI_ID),
       "emoji_22222222"
    );
+   assert_eq!(derive_clone_emoji_name(None, "éééééé"), "emoji_clone");
 
    assert_eq!(validate_sticker_name("Wave Hello"), Some("Wave Hello"));
    assert_eq!(validate_sticker_name("x"), None);
@@ -257,27 +257,13 @@ fn command_builders_and_validators_enforce_strict_bounds() {
 }
 
 #[test]
-fn copy_open_download_clone_refresh_work_with_dev_mode_off() {
+fn copy_open_download_and_dynamic_guild_clone_work_with_dev_mode_off() {
    let mut host = MockHostV2::for_plugin::<ExpressionManager>();
    let mut plugin = ExpressionManager::default();
    plugin.enable_v2(&mut CxV2::new(&mut host)).expect("enable");
-
-   // Resolve active guild via visible channel -> StoreQuery::Channel.
-   let vis_req = plugin.pending_visible_req.expect("visible channel request");
-   plugin.on_visible_channel(&mut CxV2::new(&mut host), vis_req, Some(CHANNEL_ID));
-   let store_req = plugin.pending_store_req.expect("store read request");
-   plugin.on_store_response(
-      &mut CxV2::new(&mut host),
-      store_req,
-      Ok(&[StoreSnapshotEntry {
-         query_index:   0,
-         found:         true,
-         snapshot_json: Some(format!(
-            r#"{{"id":"{CHANNEL_ID}","guild_id":"{OTHER_GUILD_ID}"}}"#
-         )),
-      }]),
-   );
-   assert_eq!(plugin.active_guild_id(), Some(OTHER_GUILD_ID));
+   // Registers only `ExpressionPicker` (never dead `MenuKind::Message`).
+   assert_eq!(host.menu_contributors, vec![MenuKind::ExpressionPicker]);
+   assert!(plugin.pending_visible_req.is_none());
 
    // ExpressionPicker menu with Dev Mode OFF (`message_id = None`, `url =
    // Some(...)`).
@@ -290,14 +276,71 @@ fn copy_open_download_clone_refresh_work_with_dev_mode_off() {
       ITEM_OPEN_IMAGE,
       ITEM_DOWNLOAD,
       ITEM_CLONE_EMOJI,
-      ITEM_REFRESH_EXPRESSIONS,
    ]);
+   // Message menu yields no items.
+   let msg_menu = target(MenuKind::Message, None, Some(&emoji_url), None);
+   assert!(
+      plugin
+         .build_menu_items(&mut CxV2::new(&mut host), &msg_menu)
+         .is_empty()
+   );
 
    plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_COPY_LINK, &picker);
    plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_OPEN_IMAGE, &picker);
    plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_DOWNLOAD, &picker);
    plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_CLONE_EMOJI, &picker);
-   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_REFRESH_EXPRESSIONS, &picker);
+
+   // Dynamic guild resolution runs on demand and targets the live guild.
+   let vis_req = plugin.pending_visible_req.expect("visible channel request");
+   plugin.on_visible_channel(&mut CxV2::new(&mut host), vis_req, Some(CHANNEL_ID));
+   let store_req = plugin.pending_store_req.expect("store read request");
+   plugin.on_store_response(
+      &mut CxV2::new(&mut host),
+      store_req,
+      Ok(&[StoreSnapshotEntry {
+         query_index:   0,
+         found:         true,
+         snapshot_json: Some(format!(
+            r#"{{"id":"{CHANNEL_ID}","guild_id":"{GUILD_ID}"}}"#
+         )),
+      }]),
+   );
+   assert_eq!(plugin.active_guild_id(), Some(GUILD_ID));
+   let clone1: serde_json::Value =
+      serde_json::from_str(host.panel_snapshots.get(EXPR_CMD_PANEL_ID).unwrap()).unwrap();
+   assert_eq!(clone1["op"], "create_guild_emoji");
+   assert_eq!(clone1["guild_id"], GUILD_ID);
+
+   // Switching from GUILD_ID to OTHER_GUILD_ID must clone into OTHER_GUILD_ID
+   // (never reuse stale cached active_guild_id).
+   host.panel_snapshots.clear();
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_CLONE_EMOJI, &picker);
+   let vis_req2 = plugin.pending_visible_req.expect("second visible request");
+   plugin.on_visible_channel(&mut CxV2::new(&mut host), vis_req2, Some(CHANNEL_ID));
+   let store_req2 = plugin.pending_store_req.expect("second store request");
+   plugin.on_store_response(
+      &mut CxV2::new(&mut host),
+      store_req2,
+      Ok(&[StoreSnapshotEntry {
+         query_index:   0,
+         found:         true,
+         snapshot_json: Some(format!(
+            r#"{{"id":"{CHANNEL_ID}","guild_id":"{OTHER_GUILD_ID}"}}"#
+         )),
+      }]),
+   );
+   let clone2: serde_json::Value =
+      serde_json::from_str(host.panel_snapshots.get(EXPR_CMD_PANEL_ID).unwrap()).unwrap();
+   assert_eq!(clone2["op"], "create_guild_emoji");
+   assert_eq!(clone2["guild_id"], OTHER_GUILD_ID);
+
+   // Switching to a DM clears active_guild_id and fails closed without cloning.
+   host.panel_snapshots.clear();
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_CLONE_EMOJI, &picker);
+   let vis_req3 = plugin.pending_visible_req.expect("third visible request");
+   plugin.on_visible_channel(&mut CxV2::new(&mut host), vis_req3, None);
+   assert_eq!(plugin.active_guild_id(), None);
+   assert!(!host.panel_snapshots.contains_key(EXPR_CMD_PANEL_ID));
 
    assert_eq!(host.clipboard_writes, vec![emoji_url.clone()]);
    assert_eq!(host.open_urls, vec![emoji_url.clone()]);
@@ -307,14 +350,6 @@ fn copy_open_download_clone_refresh_work_with_dev_mode_off() {
       host.saved_attachments[0].2.as_deref(),
       Some(format!("emoji_{EMOJI_ID}.webp").as_str())
    );
-
-   let last_cmd = host
-      .panel_snapshots
-      .get(EXPR_CMD_PANEL_ID)
-      .expect("command queued");
-   let parsed_last: serde_json::Value = serde_json::from_str(last_cmd).expect("valid json");
-   assert_eq!(parsed_last["op"], "list_guild_stickers");
-   assert_eq!(parsed_last["guild_id"], OTHER_GUILD_ID);
 }
 
 #[test]
@@ -429,6 +464,62 @@ fn rename_and_two_step_delete_work_for_cached_guild_emoji_and_sticker() {
          .last()
          .is_some_and(|(msg, kind)| *kind == ToastKind::Failure && msg.contains("expired"))
    );
+   // Disabling `editAndDelete` while a delete is armed must disarm
+   // `pending_delete`, unregister keybinds, and ignore subsequent chords.
+   host.panel_snapshots.clear();
+   host.v1.now_ms = 3_000;
+   plugin.on_menu_click(
+      &mut CxV2::new(&mut host),
+      ITEM_DELETE_STICKER,
+      &sticker_target,
+   );
+   assert!(plugin.pending_delete().is_some());
+   plugin.on_setting_changed_v2(
+      &mut CxV2::new(&mut host),
+      "editAndDelete",
+      &SettingValue::Bool(false),
+   );
+   assert!(plugin.pending_delete().is_none());
+   assert!(host.keybinds.is_empty());
+   host.v1.now_ms = 3_500;
+   plugin.on_keybind(&mut CxV2::new(&mut host), &KeybindEvent {
+      chord:         CONFIRM_DELETE_CHORD,
+      gesture_token: 77,
+   });
+   assert!(!host.panel_snapshots.contains_key(EXPR_CMD_PANEL_ID));
+
+   // Sticker tags > 64 bytes survive GUILD_CREATE decode and empty
+   // stickerTagsValue rename fallback without truncation.
+   plugin.on_setting_changed_v2(
+      &mut CxV2::new(&mut host),
+      "editAndDelete",
+      &SettingValue::Bool(true),
+   );
+   let long_tags = "wave ".repeat(24).trim_end().to_owned(); // > 100 bytes
+   assert!(long_tags.len() > 64 && long_tags.len() <= 800);
+   let long_sticker_payload = json!({
+      "id": GUILD_ID,
+      "emojis": [],
+      "stickers": [{
+         "id": STICKER_ID,
+         "name": "WaveLong",
+         "tags": long_tags,
+         "format_type": 1
+      }]
+   })
+   .to_string();
+   plugin.on_gateway_event_v2(
+      &mut CxV2::new(&mut host),
+      &gw("GUILD_CREATE", &long_sticker_payload),
+   );
+   plugin.on_menu_click(
+      &mut CxV2::new(&mut host),
+      ITEM_RENAME_STICKER,
+      &sticker_target,
+   );
+   let rename_long: serde_json::Value =
+      serde_json::from_str(host.panel_snapshots.get(EXPR_CMD_PANEL_ID).unwrap()).unwrap();
+   assert_eq!(rename_long["tags"], long_tags);
 }
 
 #[test]
@@ -468,7 +559,7 @@ fn sticker_copy_toggle_cache_limits_and_disable_cleanup() {
       &SettingValue::Bool(false),
    );
    let sticker_url = format!("https://cdn.discordapp.com/stickers/{STICKER_ID}.png");
-   let st_target = target(MenuKind::Message, None, Some(&sticker_url), None);
+   let st_target = target(MenuKind::ExpressionPicker, None, Some(&sticker_url), None);
    let ids: Vec<String> = plugin
       .build_menu_items(&mut CxV2::new(&mut host), &st_target)
       .into_iter()

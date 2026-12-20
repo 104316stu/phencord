@@ -32,6 +32,7 @@ pub(crate) use attachment_fetch::{
    ALLOWED_CDN_HOSTS,
    FETCH_TIMEOUT,
    fetch_attachment,
+   fetch_bounded_cdn_bytes,
    is_valid_attachment_url,
 };
 #[allow(unused_imports)]
@@ -75,6 +76,7 @@ pub(crate) use state::{
    IoCallbacks,
    flush_deferred_io_side_effects,
    has_any_ui_hook,
+   has_expr_picker_contributors,
    has_menu_contributors,
    has_menu_p1_contributors,
    has_menu_p2_contributors,
