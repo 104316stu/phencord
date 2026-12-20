@@ -244,6 +244,7 @@ unsafe fn sync_wave3_hooks_inner(
          outcome,
          only_active,
       ));
+      super::wave4_hooks::sync_wave4_hooks(base_live, sigs, attach_all, outcome, &mut summary);
    }
 
    if !only_active {

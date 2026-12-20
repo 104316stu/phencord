@@ -1,0 +1,124 @@
+//! Unit tests for Wave 4 Tier 1 policy bits, override helpers, and lazy hook
+//! gating.
+
+use std::sync::PoisonError;
+
+use phencord_sigscan::Wave3HookSigs;
+
+use super::{
+   retry::SyncOutcome,
+   wave3_hooks::Wave3InstallSummary,
+   wave3_policy::{
+      DEFAULT_AVATAR_ZOOM_X100,
+      FRIEND_SORT_DEFAULT,
+      POLICY_ALWAYS_ANIMATE,
+      POLICY_FORUM_LAYOUT_GALLERY,
+      POLICY_FORUM_LAYOUT_LIST,
+      POLICY_FORUM_SORT_POSTED,
+      POLICY_FORUM_SORT_RECENT,
+      forum_layout_override,
+      forum_sort_override,
+      is_policy_enabled,
+      reset_policy_state,
+      set_policy_state,
+   },
+};
+
+#[test]
+fn wave4_policy_bits_are_distinct_and_disjoint_from_wave3() {
+   let wave4 = [
+      POLICY_ALWAYS_ANIMATE,
+      POLICY_FORUM_LAYOUT_LIST,
+      POLICY_FORUM_LAYOUT_GALLERY,
+      POLICY_FORUM_SORT_RECENT,
+      POLICY_FORUM_SORT_POSTED,
+   ];
+   let mut union = 0u32;
+   for bit in wave4 {
+      assert_eq!(bit.count_ones(), 1, "expected single bit for {bit:#x}");
+      assert_eq!(bit & 0xFFFF, 0, "overlaps Wave 3 low 16 bits: {bit:#x}");
+      assert_eq!(union & bit, 0, "duplicate bit {bit:#x}");
+      union |= bit;
+   }
+   assert_eq!(union, 0x001F_0000);
+}
+
+#[test]
+fn forum_override_helpers_follow_expected_precedence() {
+   let _lock = crate::plugins::api::THEME_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   reset_policy_state();
+
+   assert_eq!(forum_layout_override(), None);
+   assert_eq!(forum_sort_override(), None);
+   assert!(!is_policy_enabled(POLICY_ALWAYS_ANIMATE));
+
+   set_policy_state(
+      POLICY_ALWAYS_ANIMATE | POLICY_FORUM_LAYOUT_LIST | POLICY_FORUM_SORT_RECENT,
+      DEFAULT_AVATAR_ZOOM_X100,
+      FRIEND_SORT_DEFAULT,
+   );
+   assert!(is_policy_enabled(POLICY_ALWAYS_ANIMATE));
+   assert_eq!(forum_layout_override(), Some(1));
+   assert_eq!(forum_sort_override(), Some(0));
+
+   set_policy_state(
+      POLICY_FORUM_LAYOUT_LIST
+         | POLICY_FORUM_LAYOUT_GALLERY
+         | POLICY_FORUM_SORT_RECENT
+         | POLICY_FORUM_SORT_POSTED,
+      DEFAULT_AVATAR_ZOOM_X100,
+      FRIEND_SORT_DEFAULT,
+   );
+   assert_eq!(forum_layout_override(), Some(2));
+   assert_eq!(forum_sort_override(), Some(1));
+
+   reset_policy_state();
+   assert_eq!(forum_layout_override(), None);
+   assert_eq!(forum_sort_override(), None);
+   assert!(!is_policy_enabled(POLICY_ALWAYS_ANIMATE));
+}
+
+#[test]
+fn sync_wave4_hooks_is_lazy_when_disabled_and_skips_none_when_forced() {
+   let _lock = crate::plugins::api::THEME_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   reset_policy_state();
+
+   let mut outcome = SyncOutcome::default();
+   let mut lazy_summary = Wave3InstallSummary::default();
+   let fake_sigs = Wave3HookSigs {
+      animate_gifs_rva: Some(0x1000),
+      animate_emojis_rva: Some(0x2000),
+      animate_stickers_rva: Some(0x3000),
+      forum_default_sort_rva: Some(0x4000),
+      forum_default_layout_rva: Some(0x5000),
+      ..Wave3HookSigs::default()
+   };
+   // SAFETY: `attach_all` is `false` and all Wave 4 policy bits are `0`, so
+   // `sync_wave4_hooks` returns without dereferencing `base_live` or any RVA.
+   unsafe {
+      super::wave4_hooks::sync_wave4_hooks(0, &fake_sigs, false, &mut outcome, &mut lazy_summary);
+   }
+   assert_eq!(lazy_summary, Wave3InstallSummary::default());
+
+   let mut forced_summary = Wave3InstallSummary::default();
+   // SAFETY: All RVAs in `Wave3HookSigs::default()` are `None`, so zero hooks
+   // are attached.
+   unsafe {
+      super::wave4_hooks::sync_wave4_hooks(
+         0,
+         &Wave3HookSigs::default(),
+         true,
+         &mut outcome,
+         &mut forced_summary,
+      );
+   }
+   assert_eq!(forced_summary, Wave3InstallSummary {
+      installed: 0,
+      skipped:   5,
+      failed:    0,
+   });
+}

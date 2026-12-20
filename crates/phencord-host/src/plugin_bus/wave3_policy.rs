@@ -30,6 +30,11 @@ pub const POLICY_SHOW_HIDDEN_MOD_VIEW: u32 = 1 << 12;
 pub const POLICY_SHIKI_CODEBLOCKS: u32 = 1 << 13;
 pub const POLICY_IMAGE_ZOOM: u32 = 1 << 14;
 pub const POLICY_BETTER_UPLOAD_BUTTON: u32 = 1 << 15;
+pub const POLICY_ALWAYS_ANIMATE: u32 = 1 << 16;
+pub const POLICY_FORUM_LAYOUT_LIST: u32 = 1 << 17;
+pub const POLICY_FORUM_LAYOUT_GALLERY: u32 = 1 << 18;
+pub const POLICY_FORUM_SORT_RECENT: u32 = 1 << 19;
+pub const POLICY_FORUM_SORT_POSTED: u32 = 1 << 20;
 
 pub const DEFAULT_AVATAR_ZOOM_X100: u32 = 200;
 pub const MIN_AVATAR_ZOOM_X100: u32 = 100;
@@ -117,6 +122,34 @@ pub fn policy_bits() -> u32 {
 #[inline]
 pub fn is_policy_enabled(bit: u32) -> bool {
    bit != 0 && (POLICY_BITS.load(Ordering::Acquire) & bit) == bit
+}
+
+/// Returns the overridden default forum layout (`1` = List, `2` = Gallery), or
+/// `None` when no layout override bit is set.
+#[inline]
+pub fn forum_layout_override() -> Option<u8> {
+   let bits = POLICY_BITS.load(Ordering::Acquire);
+   if (bits & POLICY_FORUM_LAYOUT_GALLERY) != 0 {
+      Some(2)
+   } else if (bits & POLICY_FORUM_LAYOUT_LIST) != 0 {
+      Some(1)
+   } else {
+      None
+   }
+}
+
+/// Returns the overridden default forum sort order (`0` = Recently Active,
+/// `1` = Date Posted), or `None` when no sort override bit is set.
+#[inline]
+pub fn forum_sort_override() -> Option<u8> {
+   let bits = POLICY_BITS.load(Ordering::Acquire);
+   if (bits & POLICY_FORUM_SORT_POSTED) != 0 {
+      Some(1)
+   } else if (bits & POLICY_FORUM_SORT_RECENT) != 0 {
+      Some(0)
+   } else {
+      None
+   }
 }
 
 /// Returns the configured maximum avatar crop zoom (`1.0..=16.0`).
