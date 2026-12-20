@@ -1024,3 +1024,163 @@ fn rejects_rbp_when_win64_frame_pointer_and_rejects_indexed_addressing() {
    populate_image_zoom(&img, &mut sigs);
    assert_eq!(sigs.max_zoom_formula_rva, None);
 }
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn pe_x64_splits_aligned_zero_pad_and_multibyte_nop_leaves_and_keeps_indirect_jmp() {
+   let mut rodata = Vec::new();
+   let mut push_f32 = |bits: u32| -> u64 {
+      while !rodata.len().is_multiple_of(4) {
+         rodata.push(0);
+      }
+      let va = RODATA_VA + rodata.len() as u64;
+      rodata.extend_from_slice(&bits.to_le_bytes());
+      va
+   };
+   let c_1_0 = push_f32(F32_1_0);
+   let c_1_001 = push_f32(F32_1_001);
+   let c_1_25 = push_f32(F32_1_25);
+   let c_2_5 = push_f32(F32_2_5);
+   let c_2_51 = push_f32(F32_2_51);
+   let c_0_01 = push_f32(F32_0_01);
+   let c_4096 = push_f32(F32_4096);
+
+   let mut text = Vec::new();
+   let mut starts = Vec::new();
+   let pc = |buf: &[u8]| TEXT_VA + buf.len() as u64;
+   let emit_movss = |buf: &mut Vec<u8>, target: u64| {
+      let p = pc(buf);
+      buf.extend_from_slice(&[0xF3, 0x0F, 0x10, 0x05]);
+      buf.extend_from_slice(&rel32(p, 8, target));
+   };
+   let emit_mulss = |buf: &mut Vec<u8>, target: u64| {
+      let p = pc(buf);
+      buf.extend_from_slice(&[0xF3, 0x0F, 0x59, 0x05]);
+      buf.extend_from_slice(&rel32(p, 8, target));
+   };
+   let emit_call = |buf: &mut Vec<u8>, target: u64| {
+      let p = pc(buf);
+      buf.push(0xE8);
+      buf.extend_from_slice(&rel32(p, 5, target));
+   };
+
+   let expf_va = pc(&text);
+   starts.push(expf_va);
+   text.resize(text.len() + 0x1F, 0x90);
+   text.push(0xC3);
+
+   let render_va = pc(&text);
+   starts.push(render_va);
+   text.resize(text.len() + 0x7F, 0x90);
+   text.push(0xC3);
+
+   let clamp_va = pc(&text);
+   starts.push(clamp_va);
+   emit_movss(&mut text, c_1_0);
+   emit_movss(&mut text, c_1_001);
+   text.resize(text.len() + 0x3F, 0x90);
+   text.push(0xC3);
+
+   let set_zoom_va = pc(&text);
+   starts.push(set_zoom_va);
+   text.resize(text.len() + 0x80, 0x90);
+   let set_zoom_call_max_off = text.len();
+   text.extend_from_slice(&[0xE8, 0, 0, 0, 0]);
+   emit_call(&mut text, clamp_va);
+   text.extend_from_slice(&[0xF3, 0x0F, 0x11, 0x83]);
+   text.extend_from_slice(&ZOOM_OFF.to_le_bytes());
+   text.push(0xC3);
+   while !pc(&text).is_multiple_of(16) {
+      text.push(0xCC);
+   }
+
+   // (a) Exact 16-byte-aligned decoy leaf with ZERO padding bytes before
+   //     `zoom_out_step`, followed by (b) multi-byte NOPs (`66 90` and
+   //     `0F 1F 40 00`) between leaves inside one PE `.pdata` gap.
+   let decoy_aligned_va = pc(&text);
+   assert!(decoy_aligned_va.is_multiple_of(16));
+   starts.push(decoy_aligned_va);
+   text.resize(text.len() + 0x1F, 0x90);
+   text.push(0xC3);
+   assert!(pc(&text).is_multiple_of(16));
+
+   let out_va = pc(&text);
+   emit_movss(&mut text, c_2_51);
+   emit_movss(&mut text, c_1_25);
+   emit_movss(&mut text, c_2_5);
+   emit_movss(&mut text, c_1_0);
+   text.resize(text.len() + 0x18, 0x90);
+   text.push(0xC3);
+   text.extend_from_slice(&[0x66, 0x90]); // 2-byte NOP
+
+   let max_va = pc(&text);
+   emit_movss(&mut text, c_4096);
+   emit_movss(&mut text, c_1_0);
+   emit_movss(&mut text, c_2_5);
+   text.resize(text.len() + 0x40, 0x90);
+   text.push(0xC3);
+   text.extend_from_slice(&[0x0F, 0x1F, 0x40, 0x00]); // 4-byte NOP
+
+   let wheel_va = pc(&text);
+   emit_mulss(&mut text, c_0_01);
+   emit_call(&mut text, expf_va);
+   text.extend_from_slice(&[0xF3, 0x0F, 0x59, 0xC1]);
+   text.resize(text.len() + 0x18, 0x90);
+   text.push(0xC3);
+   text.extend_from_slice(&[0xCC; 4]);
+
+   // (c) Register indirect `jmp rax` followed by `0x90` must NOT split a
+   //     function mid-body into a fake pure `zoom_out_step` leaf.
+   let indirect_jmp_va = pc(&text);
+   starts.push(indirect_jmp_va);
+   emit_movss(&mut text, c_2_51);
+   emit_movss(&mut text, c_1_25);
+   emit_movss(&mut text, c_2_5);
+   emit_movss(&mut text, c_1_0);
+   text.extend_from_slice(&[0xFF, 0xE0]); // jmp rax
+   text.push(0x90);
+   emit_call(&mut text, expf_va);
+   text.push(0xC3);
+
+   let sentinel_va = pc(&text);
+   starts.push(sentinel_va);
+   text.push(0xC3);
+
+   let call_pc = TEXT_VA + set_zoom_call_max_off as u64;
+   text[set_zoom_call_max_off + 1..set_zoom_call_max_off + 5]
+      .copy_from_slice(&rel32(call_pc, 5, max_va));
+
+   let img = BinaryImage {
+      format:          BinaryFormat::Pe,
+      arch:            Arch::X64,
+      base_va:         0,
+      slide:           0,
+      pointer_mode:    PointerMode::Direct,
+      text:            Section {
+         name:       ".text".to_owned(),
+         va:         TEXT_VA,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata:          vec![Section {
+         name:       ".rdata".to_owned(),
+         va:         RODATA_VA,
+         bytes:      &rodata,
+         executable: false,
+      }],
+      data:            vec![],
+      function_starts: starts,
+      relocs:          vec![],
+   };
+   let mut sigs = Wave3HookSigs {
+      media_viewer_zoom_rva: Some(render_va),
+      media_viewer_zoom_off: Some(ZOOM_OFF as usize),
+      ..Wave3HookSigs::default()
+   };
+   populate_image_zoom(&img, &mut sigs);
+   assert_eq!(sigs.max_zoom_formula_rva, Some(max_va));
+   assert_eq!(sigs.zoom_out_step_rva, Some(out_va));
+   assert_eq!(sigs.zoom_wheel_step_rva, Some(wheel_va));
+   assert_ne!(sigs.zoom_out_step_rva, Some(decoy_aligned_va));
+   assert_ne!(sigs.zoom_out_step_rva, Some(indirect_jmp_va));
+}

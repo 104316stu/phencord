@@ -402,13 +402,10 @@ fn zoom_module_funcs_in_window(img: &BinaryImage<'_>, lo_va: u64, hi_va: u64) ->
                out.push((cur, end));
             }
             let next = end.max(cur + 1);
-            let Some(rest) = img.text.slice_at(next, (f.1 - next) as usize) else {
+            let Some(advanced) = skip_pe_pad_x64(img, next, f.1) else {
                break;
             };
-            let Some(rel) = rest.iter().position(|&b| b != 0xCC && b != 0x90) else {
-               break;
-            };
-            cur = next + rel as u64;
+            cur = advanced;
          }
       } else {
          out.push(f);
@@ -426,12 +423,38 @@ fn pe_leaf_end(img: &BinaryImage<'_>, start: u64, limit_end: u64) -> u64 {
 }
 
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+fn skip_pe_pad_x64(img: &BinaryImage<'_>, start: u64, limit_end: u64) -> Option<u64> {
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      Mnemonic,
+   };
+   if start >= limit_end {
+      return None;
+   }
+   let rest = img.text.slice_at(start, (limit_end - start) as usize)?;
+   for insn in Decoder::with_ip(64, rest, start, DecoderOptions::NONE) {
+      if matches!(insn.mnemonic(), Mnemonic::Int3 | Mnemonic::Nop) {
+         continue;
+      }
+      return Some(insn.ip());
+   }
+   None
+}
+
+#[cfg(not(any(target_arch = "x86_64", feature = "all-targets")))]
+fn skip_pe_pad_x64(_img: &BinaryImage<'_>, _start: u64, _limit_end: u64) -> Option<u64> {
+   None
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
 fn pe_leaf_end_x64(img: &BinaryImage<'_>, start: u64, limit_end: u64) -> u64 {
    use iced_x86::{
       Decoder,
       DecoderOptions,
       Mnemonic,
       OpKind,
+      Register,
    };
    if limit_end <= start {
       return start;
@@ -440,6 +463,7 @@ fn pe_leaf_end_x64(img: &BinaryImage<'_>, start: u64, limit_end: u64) -> u64 {
       return limit_end;
    };
    let mut max_branch_target = start;
+   let mut saw_indirect_jmp = false;
    for insn in Decoder::with_ip(64, bytes, start, DecoderOptions::NONE) {
       let mn = insn.mnemonic();
       if mn == Mnemonic::Int3 {
@@ -451,11 +475,21 @@ fn pe_leaf_end_x64(img: &BinaryImage<'_>, start: u64, limit_end: u64) -> u64 {
             max_branch_target = max_branch_target.max(target);
          }
       }
-      if matches!(mn, Mnemonic::Ret | Mnemonic::Jmp) {
+      let is_tail_jmp = mn == Mnemonic::Jmp
+         && (insn.op0_kind() == OpKind::NearBranch64
+            || (insn.op0_kind() == OpKind::Memory && insn.memory_base() == Register::RIP));
+      if mn == Mnemonic::Jmp && !is_tail_jmp {
+         saw_indirect_jmp = true;
+      }
+      if !saw_indirect_jmp && (mn == Mnemonic::Ret || is_tail_jmp) {
          let end = insn.next_ip();
          if end > max_branch_target {
             if let Some(rest) = img.text.slice_at(end, (limit_end - end) as usize) {
-               if matches!(rest.first(), Some(0xCC | 0x90)) {
+               let next_is_pad = Decoder::with_ip(64, rest, end, DecoderOptions::NONE)
+                  .into_iter()
+                  .next()
+                  .is_some_and(|n| matches!(n.mnemonic(), Mnemonic::Int3 | Mnemonic::Nop));
+               if next_is_pad || (mn == Mnemonic::Ret && end.is_multiple_of(16)) {
                   return end;
                }
             }
