@@ -1,8 +1,6 @@
-//! Verified server/main user profile modal opener (`open_user_profile_modal`)
-//! and cached active guild ID for synchronous readers (`menus::pipeline2`).
+//! Verified server/main user profile modal opener (`open_user_profile_modal`).
 
 use std::sync::atomic::{
-   AtomicU64,
    AtomicUsize,
    Ordering,
 };
@@ -32,7 +30,6 @@ use super::{
 
 static OPEN_USER_PROFILE: AtomicUsize = AtomicUsize::new(0);
 static OPEN_USER_PROFILE_DROP: AtomicUsize = AtomicUsize::new(0);
-static ACTIVE_GUILD_ID: AtomicU64 = AtomicU64::new(0);
 
 /// `WeakEntity<Workspace>` prefix passed by reference to `open_user_profile`
 /// (`+0x00 id_lo`, `+0x04 id_hi`, `+0x08 weak_ptr`, `+0x10..+0x20` zeroed
@@ -96,18 +93,6 @@ pub(crate) fn has_open_profile_sigs() -> bool {
    {
       false
    }
-}
-
-/// Records the active guild ID (`None` for DMs / home / unknown) for
-/// synchronous callers such as `menus::pipeline2`.
-pub(crate) fn set_active_guild_id(guild_id: Option<u64>) {
-   ACTIVE_GUILD_ID.store(guild_id.unwrap_or(0), Ordering::Release);
-}
-
-/// Returns the last observed active guild ID (`None` when unset or in DMs).
-pub(crate) fn active_guild_id() -> Option<u64> {
-   let id = ACTIVE_GUILD_ID.load(Ordering::Acquire);
-   (id != 0).then_some(id)
 }
 
 #[cfg(any(
@@ -336,27 +321,11 @@ pub(crate) fn open_profile(user_id: u64, guild_id: Option<u64>) -> bool {
 pub(crate) fn clear_for_tests() {
    OPEN_USER_PROFILE.store(0, Ordering::Release);
    OPEN_USER_PROFILE_DROP.store(0, Ordering::Release);
-   ACTIVE_GUILD_ID.store(0, Ordering::Release);
 }
 
 #[cfg(test)]
 mod tests {
    use super::*;
-
-   #[test]
-   fn active_guild_cache_maps_zero_to_none_and_round_trips_snowflake() {
-      let _g = super::super::tests::ACTIONS_TEST_LOCK
-         .lock()
-         .unwrap_or_else(std::sync::PoisonError::into_inner);
-      clear_for_tests();
-      assert_eq!(active_guild_id(), None);
-      set_active_guild_id(Some(0));
-      assert_eq!(active_guild_id(), None);
-      set_active_guild_id(Some(123_456_789_012_345_678));
-      assert_eq!(active_guild_id(), Some(123_456_789_012_345_678));
-      set_active_guild_id(None);
-      assert_eq!(active_guild_id(), None);
-   }
 
    #[test]
    fn open_profile_fails_closed_on_invalid_ids_and_missing_sigs() {

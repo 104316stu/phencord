@@ -123,11 +123,9 @@ pub(crate) use ops::{
 use phencord_sigscan::ActionSigs;
 #[allow(unused_imports)]
 pub(crate) use profile::{
-   active_guild_id,
    has_open_profile_sigs,
    init as init_profile,
    open_profile,
-   set_active_guild_id,
 };
 pub(crate) use rest::rest;
 pub(crate) use store::{

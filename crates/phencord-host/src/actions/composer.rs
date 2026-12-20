@@ -65,18 +65,7 @@ fn visible_channel_inner(unowned: bool, cb: impl FnOnce(Option<u64>) + Send + 's
          None => None,
       };
       // Run callback on UI thread strictly AFTER `with_app_update` has dropped
-      // `[App - 8]`. Refresh the cached active guild ID asynchronously when
-      // store addresses are available.
-      match result {
-         Some(ch) if super::store::store_addrs().is_some() => {
-            let _ = super::store::read(
-               move |s| s.channel(ch).and_then(|c| c.guild_id),
-               |gid| super::profile::set_active_guild_id(gid.flatten()),
-            );
-         },
-         None => super::profile::set_active_guild_id(None),
-         Some(_) => {},
-      }
+      // `[App - 8]`.
       cb(result);
    });
    if unowned {

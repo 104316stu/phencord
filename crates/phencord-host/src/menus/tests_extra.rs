@@ -207,20 +207,20 @@ fn member_menu_prefix_and_explicit_nsfw_flag_are_handled_accurately() {
    let _act_g = crate::actions::tests::ACTIONS_TEST_LOCK
       .lock()
       .unwrap_or_else(std::sync::PoisonError::into_inner);
-   crate::actions::set_active_guild_id(None);
+   crate::actions::reset_active_channel_for_tests();
    let member = classify_hosted_menu("member-menu-777888", &HashSet::new()).expect("member menu");
    assert_eq!(member.kind, MenuKind::User);
    assert_eq!(member.user_id, Some(777888));
    assert_eq!(member.guild_id, None);
    assert_eq!(member.menu_id.as_deref(), Some("member-menu-777888"));
 
-   crate::actions::set_active_guild_id(Some(987_654_321_098_765_432));
+   crate::actions::record_active_location_for_tests(Some(1), Some(Some(987_654_321_098_765_432)));
    let user_in_guild =
       classify_hosted_menu("user-menu-777888", &HashSet::new()).expect("user menu");
    assert_eq!(user_in_guild.kind, MenuKind::User);
    assert_eq!(user_in_guild.user_id, Some(777888));
    assert_eq!(user_in_guild.guild_id, Some(987_654_321_098_765_432));
-   crate::actions::set_active_guild_id(None);
+   crate::actions::reset_active_channel_for_tests();
 
    // Explicit `orig_nsfw` (`0` = Some(false), `1` = Some(true)) must NOT be
    // overwritten; only `2` (`None`) accepts the plugin's default `include_nsfw`
