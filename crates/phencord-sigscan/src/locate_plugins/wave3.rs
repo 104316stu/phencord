@@ -645,21 +645,16 @@ fn locate_gif_picker_new(
    if fav_launchers.is_empty() {
       return None;
    }
-   let indirect_hits = find_callers(img, &fav_launchers);
    let mut matches = BTreeSet::new();
-   for &(site_va, dst_va) in &indirect_hits {
-      if !fav_launchers.contains(&dst_va) {
+   for &func in &front_callers {
+      if !GIF_NEW_SIZE_RANGE.contains(&size(func)) {
          continue;
       }
-      let Some(fr) = img.find_function(site_va) else {
-         continue;
-      };
-      let func = (fr.start, fr.end);
-      if fr.start != dst_va
-         && front_callers.contains(&func)
-         && GIF_NEW_SIZE_RANGE.contains(&size(func))
+      if super::wave4_muted_badge::outgoing_calls_and_tails(img, func)
+         .iter()
+         .any(|dst| *dst != func.0 && fav_launchers.contains(dst))
       {
-         matches.insert(fr.start);
+         matches.insert(func.0);
       }
    }
    (matches.len() == 1)
