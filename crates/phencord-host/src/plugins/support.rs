@@ -158,7 +158,6 @@ pub const UNSUPPORTED_ON_PHOENIX_IDS: &[&str] = &[
 pub const NOT_YET_WORKING_IDS: &[&str] = &[
    "accountPanelServerProfile",
    "addAttachments",
-   "alwaysAnimate",
    "betterGifPicker",
    "betterUploadButton",
    "dontRoundMyTimestamps",
@@ -170,7 +169,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
    "messageClickActions",
    "mutedServersActivityBadge",
    "noServerEmojis",
-   "overrideForumDefaults",
    "revealAllSpoilers",
    "shikiCodeblocks.desktop",
    "vencordToolbox",

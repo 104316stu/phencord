@@ -108,7 +108,9 @@ fn looks_like_voice_join_guard(img: &BinaryImage<'_>, start: u64, end: u64) -> b
       .iter()
       .filter(|s| matches!(s.op, StepOp::Call { .. }))
       .count();
-   let has_branch = steps.iter().any(|s| matches!(s.op, StepOp::CondBranch));
+   let has_branch = steps
+      .iter()
+      .any(|s| matches!(s.op, StepOp::CondBranch { .. }));
    let has_ret = steps.iter().any(|s| matches!(s.op, StepOp::Ret));
    (2..=4).contains(&calls) && has_branch && has_ret
 }
@@ -170,7 +172,7 @@ fn is_sound_cmd_send_fn(img: &BinaryImage<'_>, start: u64, end: u64) -> bool {
 
    for s in &steps {
       match s.op {
-         StepOp::CondBranch => cond_branches += 1,
+         StepOp::CondBranch { .. } => cond_branches += 1,
          StepOp::MovImm { value, .. } if (0x60..=0x100).contains(&value) && value % 8 == 0 => {
             has_cmd_size_imm = true;
          },

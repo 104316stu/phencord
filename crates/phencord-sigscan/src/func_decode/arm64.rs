@@ -108,14 +108,34 @@ pub(super) fn decode_arm64(start: u64, bytes: &[u8]) -> Vec<Step> {
       }
 
       // Conditional branches (B.cond, CBZ/CBNZ, TBZ/TBNZ)
-      if (word & 0xFF00_0010) == 0x5400_0000
-         || (word & 0x7E00_0000) == 0x3400_0000
-         || (word & 0x7E00_0000) == 0x3600_0000
-      {
+      if (word & 0xFF00_0010) == 0x5400_0000 || (word & 0x7E00_0000) == 0x3400_0000 {
+         let imm19 = sign_extend(((word >> 5) & 0x7_FFFF) as u64, 19) << 2;
+         let target = (pc as i64).wrapping_add(imm19) as u64;
          out.push(Step {
             va:  pc,
             len: 4,
-            op:  StepOp::CondBranch,
+            op:  StepOp::CondBranch { target },
+         });
+         continue;
+      }
+      if (word & 0x7E00_0000) == 0x3600_0000 {
+         let imm14 = sign_extend(((word >> 5) & 0x3FFF) as u64, 14) << 2;
+         let target = (pc as i64).wrapping_add(imm14) as u64;
+         out.push(Step {
+            va:  pc,
+            len: 4,
+            op:  StepOp::CondBranch { target },
+         });
+         continue;
+      }
+
+      // Indirect branches and calls: BR/BLR (including PAC variants).
+      if (word & 0xFEDF_F000) == 0xD61F_0000 {
+         adrp_valid = [false; 32];
+         out.push(Step {
+            va:  pc,
+            len: 4,
+            op:  StepOp::IndirectBranch,
          });
          continue;
       }

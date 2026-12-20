@@ -100,9 +100,12 @@ pub struct Wave3HookSigs {
    /// `animate_stickers` runtime setting gate (`AlwaysAnimate`).
    /// `None` when inlined without a standalone gate function.
    pub animate_stickers_rva:               Option<u64>,
-   /// Forum default layout/sort resolver (`OverrideForumDefaults`).
-   /// `None` when inlined without a standalone resolver function.
+   /// Forum default sort order resolver (`OverrideForumDefaults`).
    pub forum_default_sort_rva:             Option<u64>,
+   /// Forum default layout resolver (`OverrideForumDefaults`).
+   pub forum_default_layout_rva:           Option<u64>,
+   /// Forum default tag-setting resolver (`OverrideForumDefaults`).
+   pub forum_default_tag_setting_rva:      Option<u64>,
    /// Pending requests badge/count aggregator (`NoPendingCount`).
    /// `None` when inlined without a standalone count function.
    pub pending_count_rva:                  Option<u64>,
@@ -165,7 +168,7 @@ pub struct Wave3HookSigs {
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 36;
+   pub const TOTAL_FIELDS: usize = 38;
    pub const TOTAL_OFFSET_FIELDS: usize = 3;
 
    /// Returns every scalar Wave 3/3b RVA field paired with its optional RVA.
@@ -193,6 +196,11 @@ impl Wave3HookSigs {
          ("animate_emojis_rva", self.animate_emojis_rva),
          ("animate_stickers_rva", self.animate_stickers_rva),
          ("forum_default_sort_rva", self.forum_default_sort_rva),
+         ("forum_default_layout_rva", self.forum_default_layout_rva),
+         (
+            "forum_default_tag_setting_rva",
+            self.forum_default_tag_setting_rva,
+         ),
          ("pending_count_rva", self.pending_count_rva),
          ("guild_muted_badge_rva", self.guild_muted_badge_rva),
          ("media_pip_gate_1_rva", self.media_pip_gate_1_rva),
@@ -284,6 +292,7 @@ pub(crate) struct Wave3Anchors {
    gif_load_favorites:    HashSet<u64>,
    wave3b:                super::wave3b::Wave3bAnchors,
    wave3c:                super::wave3c::Wave3cAnchors,
+   wave4:                 super::wave4::Wave4Anchors,
 }
 
 pub(super) fn direct_and_slots(img: &BinaryImage<'_>, needle: &[u8]) -> HashSet<u64> {
@@ -308,6 +317,7 @@ impl Wave3Anchors {
          gif_load_favorites:    direct_and_slots(img, GIF_LOAD_FAVORITES_CLOSURE),
          wave3b:                super::wave3b::Wave3bAnchors::collect(img),
          wave3c:                super::wave3c::Wave3cAnchors::collect(img),
+         wave4:                 super::wave4::Wave4Anchors::collect(img),
       }
    }
 
@@ -326,6 +336,7 @@ impl Wave3Anchors {
       }
       self.wave3b.extend_targets(out);
       self.wave3c.extend_targets(out);
+      self.wave4.extend_targets(out);
    }
 }
 
@@ -442,6 +453,7 @@ pub(crate) fn locate_wave3_with_gpui(
       &mut sigs,
    );
    super::wave3c::populate_wave3c(img, &anchors.wave3c, all_refs, &mut sigs);
+   super::wave4::populate_wave4(img, &anchors.wave4, all_refs, &mut sigs);
    sigs
 }
 

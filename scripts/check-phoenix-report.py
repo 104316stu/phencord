@@ -14,6 +14,7 @@ SCHEMA_V40 = 40
 SCHEMA_V41 = 41
 SCHEMA_V42 = 42
 SCHEMA_V43 = 43
+SCHEMA_V44 = 44
 
 SECTIONS = (
     "access_gate", "mana_theme", "gateway", "settings", "gpui",
@@ -176,8 +177,11 @@ PH_WAVE3_REQUIRED_FIELDS = (
 )
 PH_WAVE3_OPTIONAL_FIELDS = (
     "chat_start_edit_rva", "chat_set_reply_rva", "emoji_autocomplete_rva",
+    "pending_count_rva", "guild_muted_badge_rva",
+)
+PH_WAVE4_REQUIRED_FIELDS = (
     "animate_gifs_rva", "animate_emojis_rva", "animate_stickers_rva",
-    "forum_default_sort_rva", "pending_count_rva", "guild_muted_badge_rva",
+    "forum_default_sort_rva", "forum_default_layout_rva", "forum_default_tag_setting_rva",
 )
 
 DEFAULT_EXPECT_BY_OS = {"osx": ("macho", False), "win": ("pe", True), "linux": ("elf", False)}
@@ -358,7 +362,7 @@ def validate_core_sections(ok_sections: dict[str, dict[str, Any]], is_v40: bool,
     return "absent"
 
 
-def validate_wave3(ph: dict[str, Any], is_elf: bool, is_v43: bool, errors: list[str]) -> None:
+def validate_wave3(ph: dict[str, Any], is_elf: bool, is_v43: bool, is_v44: bool, errors: list[str]) -> None:
     w3 = ph.get("wave3")
     if w3 is None:
         if is_v43:
@@ -371,7 +375,9 @@ def validate_wave3(ph: dict[str, Any], is_elf: bool, is_v43: bool, errors: list[
         require_fields(w3, PH_WAVE3_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
         if not is_nonempty_pos_int_list(w3.get("blocked_row_builder_rvas")):
             errors.append("plugin_hooks.wave3.blocked_row_builder_rvas must be a non-empty list of positive integers")
-    for name in PH_WAVE3_REQUIRED_FIELDS + PH_WAVE3_OPTIONAL_FIELDS:
+    if is_v44 and not is_elf:
+        require_fields(w3, PH_WAVE4_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
+    for name in PH_WAVE3_REQUIRED_FIELDS + PH_WAVE3_OPTIONAL_FIELDS + PH_WAVE4_REQUIRED_FIELDS:
         val = w3.get(name)
         if val is not None and not field_ok(name, val):
             kind = "positive integer" if name.endswith("_rva") else "non-negative integer"
@@ -382,7 +388,7 @@ def validate_wave3(ph: dict[str, Any], is_elf: bool, is_v43: bool, errors: list[
 
 
 def validate_plugin_hooks(
-    ph: dict[str, Any], expect: dict[str, Any], is_v40: bool, is_v42: bool, is_v43: bool, errors: list[str]
+    ph: dict[str, Any], expect: dict[str, Any], is_v40: bool, is_v42: bool, is_v43: bool, is_v44: bool, errors: list[str]
 ) -> None:
     is_elf = expect["format"] == "elf"
     req_ints = tuple(
@@ -429,7 +435,7 @@ def validate_plugin_hooks(
         for name in ("taskbar_overlay_patch", "tray_unread_patch"):
             if not is_code_patch(ph.get(name)):
                 errors.append(f"plugin_hooks.{name} is required on this target")
-    validate_wave3(ph, is_elf, is_v43, errors)
+    validate_wave3(ph, is_elf, is_v43, is_v44, errors)
 
 
 def validate_report(
@@ -448,6 +454,7 @@ def validate_report(
     is_v41 = is_int(schema_ver) and schema_ver >= SCHEMA_V41
     is_v42 = is_int(schema_ver) and schema_ver >= SCHEMA_V42
     is_v43 = is_int(schema_ver) and schema_ver >= SCHEMA_V43
+    is_v44 = is_int(schema_ver) and schema_ver >= SCHEMA_V44
     if report.get("format") != expect["format"]:
         errors.append(f"format mismatch: expected {expect['format']!r}, got {report.get('format')!r}")
     if report.get("arch") != expect["arch"]:
@@ -475,7 +482,7 @@ def validate_report(
         if fn_count < int(expect["fake_nitro_min"]):
             errors.append(f"fake_nitro resolved {fn_count}/17 (min {expect['fake_nitro_min']}); missing={missing_fn}")
     if "plugin_hooks" in ok_sections:
-        validate_plugin_hooks(ok_sections["plugin_hooks"], expect, is_v40, is_v42, is_v43, errors)
+        validate_plugin_hooks(ok_sections["plugin_hooks"], expect, is_v40, is_v42, is_v43, is_v44, errors)
     act_core = act_raw = act_eff = rest_ic_ok = 0
     if "actions" in ok_sections:
         act = ok_sections["actions"]

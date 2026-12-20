@@ -1,0 +1,316 @@
+//! Line-free cross-OS (`aarch64` & `x86_64`, Mach-O / PE / ELF) signature
+//! locators for Wave 4 Tier 1 plugin hook targets:
+//! - `alwaysAnimate`: `animate_gifs_rva`, `animate_emojis_rva`,
+//!   `animate_stickers_rva`
+//! - `overrideForumDefaults`: `forum_default_sort_rva`,
+//!   `forum_default_layout_rva`, `forum_default_tag_setting_rva`
+
+#![forbid(unsafe_code)]
+
+use std::collections::{
+   BTreeSet,
+   HashSet,
+};
+
+use super::{
+   composer_decode::{
+      Func,
+      size,
+   },
+   find_location_slots_by_suffix,
+   wave3::{
+      Wave3HookSigs,
+      direct_and_slots,
+   },
+   wave3b_part2::owner_funcs_all,
+};
+use crate::{
+   func_decode::{
+      StepOp,
+      decode_func,
+      func_calls,
+   },
+   image::{
+      BinaryFormat,
+      BinaryImage,
+      CodeRef,
+   },
+};
+
+const MOTION_OVERRIDES_UNIX: &[u8] = b"ops/motion_overrides.rs";
+const MOTION_OVERRIDES_WIN: &[u8] = b"ops\\motion_overrides.rs";
+const MATCH_SOME: &[u8] = b"match_some";
+const MATCH_ALL: &[u8] = b"match_all";
+
+const ANIMATE_LEAF_MIN_SIZE: u64 = 16;
+const ANIMATE_LEAF_MAX_SIZE: u64 = 0x120;
+const FORUM_DEFAULT_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x40..=0x1000;
+
+/// Rodata string VAs and `core::panic::Location` descriptor slots collected
+/// before the shared single-pass code-reference scan.
+pub(crate) struct Wave4Anchors {
+   motion_overrides_slots: HashSet<u64>,
+   match_some:             HashSet<u64>,
+   match_all:              HashSet<u64>,
+}
+
+impl Wave4Anchors {
+   pub(crate) fn collect(img: &BinaryImage<'_>) -> Self {
+      let mut motion_overrides_slots = find_location_slots_by_suffix(img, MOTION_OVERRIDES_UNIX);
+      motion_overrides_slots.extend(find_location_slots_by_suffix(img, MOTION_OVERRIDES_WIN));
+      Self {
+         motion_overrides_slots,
+         match_some: direct_and_slots(img, MATCH_SOME),
+         match_all: direct_and_slots(img, MATCH_ALL),
+      }
+   }
+
+   pub(crate) fn extend_targets(&self, out: &mut HashSet<u64>) {
+      out.extend(&self.motion_overrides_slots);
+      out.extend(&self.match_some);
+      out.extend(&self.match_all);
+   }
+}
+
+/// Populates Wave 4 Tier 1 RVAs on `out` from the shared reference scan.
+pub(crate) fn populate_wave4(
+   img: &BinaryImage<'_>,
+   anchors: &Wave4Anchors,
+   all_refs: &[CodeRef],
+   out: &mut Wave3HookSigs,
+) {
+   if let Some((gifs, emojis, stickers)) =
+      locate_always_animate(img, &anchors.motion_overrides_slots, all_refs)
+   {
+      out.animate_gifs_rva = Some(img.va_to_rva(gifs));
+      out.animate_emojis_rva = Some(img.va_to_rva(emojis));
+      out.animate_stickers_rva = Some(img.va_to_rva(stickers));
+   }
+
+   if let Some((sort_va, layout_va, tag_va)) = locate_forum_defaults(img, anchors, all_refs) {
+      out.forum_default_sort_rva = Some(img.va_to_rva(sort_va));
+      out.forum_default_layout_rva = Some(img.va_to_rva(layout_va));
+      out.forum_default_tag_setting_rva = Some(img.va_to_rva(tag_va));
+   }
+}
+
+/// Locates `(animate_gifs, animate_emojis, animate_stickers)` as the unique
+/// consecutive triple of distinct small pure-leaf callees inside functions
+/// referencing `ops/motion_overrides.rs`.
+fn locate_always_animate(
+   img: &BinaryImage<'_>,
+   motion_overrides_slots: &HashSet<u64>,
+   all_refs: &[CodeRef],
+) -> Option<(u64, u64, u64)> {
+   let owners = owner_funcs_all(img, all_refs, &[motion_overrides_slots]);
+   if owners.is_empty() {
+      return None;
+   }
+
+   let mut triples = BTreeSet::new();
+   for owner in owners {
+      let calls = func_calls(img, owner.0, owner.1);
+      for win in calls.windows(3) {
+         let (c0, c1, c2) = (win[0].1, win[1].1, win[2].1);
+         if c0 == c1 || c1 == c2 || c0 == c2 {
+            continue;
+         }
+         if is_small_pure_leaf(img, c0)
+            && is_small_pure_leaf(img, c1)
+            && is_small_pure_leaf(img, c2)
+         {
+            triples.insert((c0, c1, c2));
+         }
+      }
+   }
+   (triples.len() == 1)
+      .then(|| triples.into_iter().next())
+      .flatten()
+}
+
+fn is_small_pure_leaf(img: &BinaryImage<'_>, target_va: u64) -> bool {
+   if let Some(fr) = img.find_function(target_va) {
+      let f: Func = (fr.start, fr.end);
+      if fr.start == target_va {
+         let len = size(f);
+         if len < ANIMATE_LEAF_MIN_SIZE {
+            return false;
+         }
+         if len <= ANIMATE_LEAF_MAX_SIZE {
+            return is_pure_leaf_range(img, f.0, f.1);
+         }
+         if img.format != BinaryFormat::Pe {
+            return false;
+         }
+      } else if img.format != BinaryFormat::Pe {
+         return false;
+      }
+   }
+   is_small_pure_leaf_prefix(img, target_va)
+}
+
+fn is_pure_leaf_range(img: &BinaryImage<'_>, start: u64, end: u64) -> bool {
+   let len = end.saturating_sub(start);
+   if !(ANIMATE_LEAF_MIN_SIZE..=ANIMATE_LEAF_MAX_SIZE).contains(&len) {
+      return false;
+   }
+   let steps = decode_func(img, start, end);
+   if steps.is_empty() {
+      return false;
+   }
+   let mut seen_non_ret = false;
+   let mut seen_ret = false;
+   for s in steps {
+      match s.op {
+         StepOp::Call { .. } | StepOp::IndirectBranch => return false,
+         StepOp::Jump { target } | StepOp::CondBranch { target } => {
+            if target < start || target >= end {
+               return false;
+            }
+            seen_non_ret = true;
+         },
+         StepOp::Ret => {
+            seen_ret = true;
+         },
+         _ => {
+            seen_non_ret = true;
+         },
+      }
+   }
+   seen_non_ret && seen_ret
+}
+
+fn is_small_pure_leaf_prefix(img: &BinaryImage<'_>, target_va: u64) -> bool {
+   if !img.text.contains_va(target_va) {
+      return false;
+   }
+   let avail = img.text.end_va().saturating_sub(target_va);
+   let limit = avail.min(ANIMATE_LEAF_MAX_SIZE);
+   if limit < ANIMATE_LEAF_MIN_SIZE || img.read_va(target_va, limit as usize).is_none() {
+      return false;
+   }
+   let end = target_va.saturating_add(limit);
+   let steps = decode_func(img, target_va, end);
+   let mut max_target = target_va;
+   let mut seen_non_ret = false;
+   for s in steps {
+      match s.op {
+         StepOp::Call { .. } | StepOp::IndirectBranch => return false,
+         StepOp::Jump { target } | StepOp::CondBranch { target } => {
+            if target < target_va || target >= end {
+               return false;
+            }
+            seen_non_ret = true;
+            max_target = max_target.max(target);
+         },
+         StepOp::Ret => {
+            let ret_end = s.va.saturating_add(u64::from(s.len));
+            // Strict `>` keeps scanning if a branch targets the instruction
+            // immediately following this early `ret` (`target == ret_end`).
+            if ret_end > max_target {
+               let span = ret_end.saturating_sub(target_va);
+               return seen_non_ret
+                  && (ANIMATE_LEAF_MIN_SIZE..=ANIMATE_LEAF_MAX_SIZE).contains(&span);
+            }
+         },
+         _ => {
+            seen_non_ret = true;
+         },
+      }
+   }
+   false
+}
+
+/// Locates `(forum_default_sort, forum_default_layout,
+/// forum_default_tag_setting)` as the last three distinct medium-sized callees
+/// before the earliest `"match_some"` / `"match_all"` reference inside a
+/// shared owner where all three getters share at least two common callees
+/// (the guild/channel store lookup helpers), rejecting unrelated owners that
+/// merely reference `"match_some"` / `"match_all"`.
+fn locate_forum_defaults(
+   img: &BinaryImage<'_>,
+   anchors: &Wave4Anchors,
+   all_refs: &[CodeRef],
+) -> Option<(u64, u64, u64)> {
+   let owners = owner_funcs_all(img, all_refs, &[&anchors.match_some, &anchors.match_all]);
+   let mut candidates = BTreeSet::new();
+
+   for owner in owners {
+      let Some(anchor_va) = all_refs
+         .iter()
+         .filter(|r| {
+            r.insn_va >= owner.0
+               && r.insn_va < owner.1
+               && (anchors.match_some.contains(&r.target_va)
+                  || anchors.match_all.contains(&r.target_va))
+         })
+         .map(|r| r.insn_va)
+         .min()
+      else {
+         continue;
+      };
+
+      let calls = func_calls(img, owner.0, owner.1);
+      let mut seen = HashSet::new();
+      let mut picked = Vec::with_capacity(3);
+      for &(site_va, dst_va) in calls.iter().rev() {
+         if site_va >= anchor_va || !seen.insert(dst_va) {
+            continue;
+         }
+         let Some(fr) = img.find_function(dst_va) else {
+            continue;
+         };
+         if fr.start == dst_va && FORUM_DEFAULT_SIZE_RANGE.contains(&size((fr.start, fr.end))) {
+            picked.push((fr.start, fr.end));
+            if picked.len() == 3 {
+               break;
+            }
+         }
+      }
+      if picked.len() != 3 {
+         continue;
+      }
+      picked.reverse();
+
+      let first_idx = |target: u64| {
+         calls
+            .iter()
+            .position(|&(site_va, dst_va)| site_va < anchor_va && dst_va == target)
+      };
+      let (Some(i0), Some(i1), Some(i2)) = (
+         first_idx(picked[0].0),
+         first_idx(picked[1].0),
+         first_idx(picked[2].0),
+      ) else {
+         continue;
+      };
+      if !(i0 < i1 && i1 < i2) {
+         continue;
+      }
+
+      let sets: [HashSet<u64>; 3] = [
+         callee_set(img, picked[0]),
+         callee_set(img, picked[1]),
+         callee_set(img, picked[2]),
+      ];
+      let max_len = sets[0].len().max(sets[1].len()).max(sets[2].len());
+      let shared = sets[0]
+         .iter()
+         .filter(|dst| sets[1].contains(*dst) && sets[2].contains(*dst))
+         .count();
+      if shared >= 2 && shared * 2 > max_len {
+         candidates.insert((picked[0].0, picked[1].0, picked[2].0));
+      }
+   }
+
+   (candidates.len() == 1)
+      .then(|| candidates.into_iter().next())
+      .flatten()
+}
+
+fn callee_set(img: &BinaryImage<'_>, f: Func) -> HashSet<u64> {
+   func_calls(img, f.0, f.1)
+      .into_iter()
+      .map(|(_, dst)| dst)
+      .collect()
+}

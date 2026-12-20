@@ -34,6 +34,8 @@ mod wave3_hooks_part2;
 mod wave3_hooks_part3;
 #[cfg(test)] mod wave3_hooks_tests;
 mod wave3_policy;
+mod wave4_hooks;
+#[cfg(test)] mod wave4_hooks_tests;
 
 use std::sync::{
    LazyLock,
@@ -104,11 +106,16 @@ pub use wave3_policy::{
    FRIEND_SORT_DESC,
    MAX_AVATAR_ZOOM_X100,
    MIN_AVATAR_ZOOM_X100,
+   POLICY_ALWAYS_ANIMATE,
    POLICY_ALWAYS_TRUST,
    POLICY_BETTER_FOLDERS_CLOSE_OTHERS,
    POLICY_BETTER_GIF_PICKER,
    POLICY_BETTER_UPLOAD_BUTTON,
    POLICY_COLOR_SIGHTED,
+   POLICY_FORUM_LAYOUT_GALLERY,
+   POLICY_FORUM_LAYOUT_LIST,
+   POLICY_FORUM_SORT_POSTED,
+   POLICY_FORUM_SORT_RECENT,
    POLICY_IMAGE_ZOOM,
    POLICY_NO_BLOCKED_MESSAGES,
    POLICY_NO_PROFILE_THEMES,
@@ -125,6 +132,8 @@ pub use wave3_policy::{
    clamp_avatar_zoom,
    clamp_friend_sort_mode,
    clamp_zoom_x100,
+   forum_layout_override,
+   forum_sort_override,
    friend_sort_mode,
    is_policy_enabled,
    policy_bits,
