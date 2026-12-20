@@ -306,5 +306,167 @@ fn profile_mentions_defaults_and_field_count_match() {
    let d = Wave3HookSigs::default();
    assert_eq!(d.all_fields().len(), Wave3HookSigs::TOTAL_FIELDS);
    assert_eq!(d.view_server_profile_menu_rva, None);
+   assert_eq!(d.open_user_profile_rva, None);
+   assert_eq!(d.open_user_profile_drop_rva, None);
    assert_eq!(d.user_panel_account_trigger_rva, None);
+}
+
+fn arm64_bl(pc: u64, target: u64) -> u32 {
+   let diff = (target as i64 - pc as i64) >> 2;
+   0x9400_0000 | ((diff as u32) & 0x03FF_FFFF)
+}
+
+fn arm64_ldr_x_off(rt: u32, rn: u32, off_bytes: u32) -> u32 {
+   0xF940_0000 | (((off_bytes / 8) & 0xFFF) << 10) | (rn << 5) | rt
+}
+
+fn arm64_add_imm(rd: u32, rn: u32, imm: u32) -> u32 {
+   0x9100_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd
+}
+
+fn build_open_profile_arm64_image(slot_off: u32) -> (Vec<u8>, Vec<u8>, Vec<u64>, u64, u64, u64) {
+   let mut text = vec![0u8; 0x300];
+   let mut data = vec![0u8; 0x100];
+   let mut write_words = |off: usize, ws: &[u32]| {
+      for (i, w) in ws.iter().enumerate() {
+         text[off + i * 4..off + (i + 1) * 4].copy_from_slice(&w.to_le_bytes());
+      }
+   };
+   let menu_off = 0x000usize;
+   let ctor_off = 0x040usize;
+   let call_mut_off = 0x080usize;
+   let dispatch_off = 0x0C0usize;
+   let handler_off = 0x100usize;
+   let open_off = 0x140usize;
+   let lookup_off = 0x1C0usize;
+   let drop_off = 0x200usize;
+
+   let va = |off: usize| TEXT_VA + off as u64;
+   let vt1_va = DATA_VA;
+   let vt2_va = DATA_VA + 0x40;
+
+   // vt1: size=0x108, align=8, call_once=call_mut, call_mut=call_mut
+   for (i, v) in [0u64, 0x108, 8, va(call_mut_off), va(call_mut_off)]
+      .into_iter()
+      .enumerate()
+   {
+      data[i * 8..(i + 1) * 8].copy_from_slice(&v.to_le_bytes());
+   }
+   // vt2: size=0x18, align=8, call_once=handler, call_mut=handler
+   for (i, v) in [0u64, 0x18, 8, va(handler_off), va(handler_off)]
+      .into_iter()
+      .enumerate()
+   {
+      data[0x40 + i * 8..0x40 + (i + 1) * 8].copy_from_slice(&v.to_le_bytes());
+   }
+
+   write_words(menu_off, &[
+      arm64_bl(va(menu_off), va(ctor_off)),
+      0xD65F_03C0,
+   ]);
+   write_words(ctor_off, &[
+      arm64_adrp(8, va(ctor_off), vt1_va),
+      arm64_add_imm(8, 8, (vt1_va & 0xFFF) as u32),
+      0xD65F_03C0,
+   ]);
+   write_words(call_mut_off, &[
+      arm64_bl(va(call_mut_off), va(dispatch_off)),
+      0xD65F_03C0,
+   ]);
+   write_words(dispatch_off, &[
+      arm64_adrp(5, va(dispatch_off), vt2_va),
+      arm64_add_imm(5, 5, (vt2_va & 0xFFF) as u32),
+      0xD65F_03C0,
+   ]);
+   write_words(handler_off, &[
+      arm64_bl(va(handler_off), va(open_off)),
+      arm64_bl(va(handler_off + 4), va(drop_off)),
+      0xD65F_03C0,
+   ]);
+   let mut open_ws = vec![0xD503_201F; 12];
+   open_ws[0] = arm64_bl(va(open_off), va(lookup_off));
+   open_ws[1] = arm64_ldr_x_off(9, 0, slot_off);
+   open_ws[11] = 0xD65F_03C0;
+   write_words(open_off, &open_ws);
+   write_words(lookup_off, &[0xD65F_03C0]);
+   write_words(drop_off, &[
+      0xD503_201F,
+      0xD503_201F,
+      0xD503_201F,
+      0xD65F_03C0,
+   ]);
+
+   let starts = vec![
+      va(menu_off),
+      va(ctor_off),
+      va(call_mut_off),
+      va(dispatch_off),
+      va(handler_off),
+      va(open_off),
+      va(lookup_off),
+      va(drop_off),
+      va(drop_off + 0x20),
+   ];
+   (text, data, starts, va(menu_off), va(open_off), va(drop_off))
+}
+
+#[test]
+fn locates_open_user_profile_and_drop_from_menu_chain_and_rejects_wrong_slot() {
+   let (text, data, starts, menu_va, open_va, drop_va) = build_open_profile_arm64_image(0x190);
+   let img = BinaryImage {
+      format:          BinaryFormat::MachO,
+      arch:            Arch::Arm64,
+      base_va:         0,
+      slide:           0,
+      text:            Section {
+         name:       "__text".to_owned(),
+         va:         TEXT_VA,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata:          Vec::new(),
+      data:            vec![Section {
+         name:       "__const".to_owned(),
+         va:         DATA_VA,
+         bytes:      &data,
+         executable: false,
+      }],
+      pointer_mode:    PointerMode::Direct,
+      relocs:          Vec::new(),
+      function_starts: starts,
+   };
+   let menu_fr = img.find_function(menu_va).unwrap();
+   assert_eq!(
+      super::wave4_profile_mentions::locate_open_user_profile(&img, (menu_fr.start, menu_fr.end)),
+      (Some(open_va), Some(drop_va))
+   );
+
+   let (bad_text, bad_data, bad_starts, bad_menu, ..) = build_open_profile_arm64_image(0x188);
+   let bad_img = BinaryImage {
+      format:          BinaryFormat::MachO,
+      arch:            Arch::Arm64,
+      base_va:         0,
+      slide:           0,
+      text:            Section {
+         name:       "__text".to_owned(),
+         va:         TEXT_VA,
+         bytes:      &bad_text,
+         executable: true,
+      },
+      rodata:          Vec::new(),
+      data:            vec![Section {
+         name:       "__const".to_owned(),
+         va:         DATA_VA,
+         bytes:      &bad_data,
+         executable: false,
+      }],
+      pointer_mode:    PointerMode::Direct,
+      relocs:          Vec::new(),
+      function_starts: bad_starts,
+   };
+   let bad_fr = bad_img.find_function(bad_menu).unwrap();
+   assert_eq!(
+      super::wave4_profile_mentions::locate_open_user_profile(&bad_img, (bad_fr.start, bad_fr.end)),
+      (None, None)
+   );
 }

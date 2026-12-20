@@ -205,7 +205,7 @@ pub(crate) fn format_wave3_report(w3: &Wave3HookSigs) -> String {
       .map(|r| format!("{r:#x}"))
       .collect();
    format!(
-      "       wave3        -> ({}/{total}) link_open={:?}, suspicious_dl={:?}, gif_front=({:?}, poll={:?}), gif_fav=({:?}, poll={:?}), gif_new={:?}\n       wave3b       -> pip=({:?}, {:?}, {:?}), voice=({:?}, {:?}), spoilers=(in={:?}, app={:?}, state={:?}), avatar_zoom=({:?}, set={:?}), status_geom={:?}, profile_theme={:?}, shiki={:?}, blocked={blocked:?}, tooltip=(b={:?}, h={:?}), mv_zoom=({:?}, off={:?}), upload=({:?}, attach={:?})\n       wave3c       -> friend_req_sort={:?}, folders=(toggle={:?}, collapse_all={:?}), hidden_things=(timeout={:?}, mod_view={:?})\n       wave4        -> animate=(gifs={:?}, emojis={:?}, stickers={:?}), forum_defaults=(sort={:?}, layout={:?}, tag={:?}), muted_badge=(activity={:?}, muted={:?}), emoji=(sort={:?}, drop={:?}, frecency={:?}, frecency_off={:?}, fav_off={:?}), profile=(view={:?}, acct_trigger={:?})\n",
+      "       wave3        -> ({}/{total}) link_open={:?}, suspicious_dl={:?}, gif_front=({:?}, poll={:?}), gif_fav=({:?}, poll={:?}), gif_new={:?}\n       wave3b       -> pip=({:?}, {:?}, {:?}), voice=({:?}, {:?}), spoilers=(in={:?}, app={:?}, state={:?}), avatar_zoom=({:?}, set={:?}), status_geom={:?}, profile_theme={:?}, shiki={:?}, blocked={blocked:?}, tooltip=(b={:?}, h={:?}), mv_zoom=({:?}, off={:?}), upload=({:?}, attach={:?})\n       wave3c       -> friend_req_sort={:?}, folders=(toggle={:?}, collapse_all={:?}), hidden_things=(timeout={:?}, mod_view={:?})\n       wave4        -> animate=(gifs={:?}, emojis={:?}, stickers={:?}), forum_defaults=(sort={:?}, layout={:?}, tag={:?}), muted_badge=(activity={:?}, muted={:?}), emoji=(sort={:?}, drop={:?}, frecency={:?}, frecency_off={:?}, fav_off={:?}), profile=(view={:?}, open={:?}, drop={:?}, acct_trigger={:?})\n",
       w3.resolved_count(),
       fmt_rva(w3.link_open_checked_rva),
       fmt_rva(w3.suspicious_download_rva),
@@ -252,6 +252,8 @@ pub(crate) fn format_wave3_report(w3: &Wave3HookSigs) -> String {
       fmt_off(w3.state_frecency_off.map(|o| o as usize)),
       fmt_off(w3.state_favorite_emojis_off.map(|o| o as usize)),
       fmt_rva(w3.view_server_profile_menu_rva),
+      fmt_rva(w3.open_user_profile_rva),
+      fmt_rva(w3.open_user_profile_drop_rva),
       fmt_rva(w3.user_panel_account_trigger_rva),
    )
 }

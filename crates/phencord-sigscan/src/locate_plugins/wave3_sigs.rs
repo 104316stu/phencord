@@ -134,13 +134,19 @@ pub struct Wave3HookSigs {
    /// Profile menu builder referencing `"view-server-profile"` and
    /// `"view-main-profile"` (`accountPanelServerProfile`).
    pub view_server_profile_menu_rva:       Option<u64>,
+   /// Host-trait thunk opening a user or server profile modal (derived from
+   /// `view_server_profile_menu_rva`; `accountPanelServerProfile`).
+   pub open_user_profile_rva:              Option<u64>,
+   /// Drop helper for the non-zero `sret` result returned by
+   /// `open_user_profile_rva` (`accountPanelServerProfile`).
+   pub open_user_profile_drop_rva:         Option<u64>,
    /// Account panel builder referencing `"user-panel-account-trigger"` and
    /// `"account-target"` (`accountPanelServerProfile`).
    pub user_panel_account_trigger_rva:     Option<u64>,
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 45;
+   pub const TOTAL_FIELDS: usize = 47;
    pub const TOTAL_OFFSET_FIELDS: usize = 5;
 
    /// Returns every scalar Wave 3/4 RVA field paired with its optional RVA.
@@ -219,6 +225,11 @@ impl Wave3HookSigs {
          (
             "view_server_profile_menu_rva",
             self.view_server_profile_menu_rva,
+         ),
+         ("open_user_profile_rva", self.open_user_profile_rva),
+         (
+            "open_user_profile_drop_rva",
+            self.open_user_profile_drop_rva,
          ),
          (
             "user_panel_account_trigger_rva",
