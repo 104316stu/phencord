@@ -400,6 +400,27 @@ fn state_off_cmps_arm64(bytes: &[u8], seed_regs: &[u8]) -> (BTreeSet<u32>, BTree
             .and_then(|b| b.checked_add(imm))
             .filter(|off| STATE_OFF_RANGE.contains(off) && off.is_multiple_of(8));
          base_offs[rd] = None;
+      } else if (w & 0xFFC0_0000) == 0xA940_0000 {
+         // LDP Xt1, Xt2, [Xn, #imm7 * 8] (signed offset, 64-bit)
+         let rn = ((w >> 5) & 31) as usize;
+         let rt2 = ((w >> 10) & 31) as usize;
+         if let Some(base) = base_offs[rn] {
+            let imm7 = ((((w >> 15) & 0x7F) as i32) << 25) >> 25;
+            let off1 = base
+               .checked_add_signed(imm7 * 8)
+               .filter(|off| STATE_OFF_RANGE.contains(off) && off.is_multiple_of(8));
+            let off2 = base
+               .checked_add_signed(imm7 * 8 + 8)
+               .filter(|off| STATE_OFF_RANGE.contains(off) && off.is_multiple_of(8));
+            if rd < 31 {
+               loaded_off[rd] = off1;
+               base_offs[rd] = None;
+            }
+            if rt2 < 31 {
+               loaded_off[rt2] = off2;
+               base_offs[rt2] = None;
+            }
+         }
       } else if (w & 0xFFE0_001F) == 0xB100_001F {
          // CMN Xn, #imm12 (sh == 0, Rd == XZR)
          let rn = ((w >> 5) & 31) as usize;

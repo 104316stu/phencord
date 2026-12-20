@@ -43,6 +43,7 @@ enum Op {
    Imm50,
    CmpStateOff(u32, i8),
    CmpStateOffSplit(u32, u32, i8),
+   Arm64LdpSplit(u32, i32, i8),
    #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
    CmpStateOffArg0(u32, i8),
    #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
@@ -128,6 +129,23 @@ fn encode_op(
             0xB100_013F | ((cmn_imm & 0xFFF) << 10),
          ])
       },
+      (Arch::Arm64, Op::Arm64LdpSplit(hi, lo, val)) => {
+         assert!(hi.is_multiple_of(0x1000) && (lo & 7) == 0);
+         let hi_imm12 = (hi >> 12) & 0xFFF;
+         let imm7 = ((lo / 8) & 0x7F) as u32;
+         let cmn_imm = (-i32::from(val)) as u32;
+         // add x9, x0, #hi; ldp x9, x10, [x9, #lo] (rn == rd alias);
+         // mov x19, x9; ldp x19, x20, [sp, #0x10] (must not clobber x19);
+         // cmn x19, #(-val)
+         words(&[
+            0x9140_0009 | (hi_imm12 << 10),
+            0xA940_0000 | (imm7 << 15) | (10 << 10) | (9 << 5) | 9,
+            0xAA09_03F3,
+            0xA941_53F3,
+            0xB100_027F | ((cmn_imm & 0xFFF) << 10),
+         ])
+      },
+      (Arch::X64, Op::Arm64LdpSplit(..)) => unreachable!("arm64-only op"),
       (Arch::Arm64, Op::Pad(n)) => words(&vec![0xD503_201F; n / 4]),
       (Arch::Arm64, Op::Ret) => words(&[0xD65F_03C0]),
 
@@ -666,6 +684,33 @@ fn x64_resolves_llvm_lea_shl_and_lea_disp_50_stride() {
       let (sigs_bad, _) = scan_fixture(format, Arch::X64, &bad, &[]);
       assert_eq!(sigs_bad.emoji_sort_truncate_rva, None);
       assert_eq!(sigs_bad.emoji_drop_slice_rva, None);
+   }
+}
+
+#[test]
+fn arm64_state_off_decodes_signed_ldp_split_and_preserves_sp_epilogue() {
+   for (hi, frec_lo, fav_lo) in [(0x8000u32, 0x00u32, 0x68i32), (0x9000, 0x40, 0xA8)] {
+      let mut program = emoji_program(false);
+      if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == "favorite_emojis") {
+         ops.clear();
+         ops.extend_from_slice(&[
+            Op::CmpStateOffSplit(hi, frec_lo, -2),
+            Op::Ret,
+            Op::Arm64LdpSplit(hi, fav_lo, -1),
+            Op::Pad(0x10),
+         ]);
+      }
+      if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == "frecency_lookup") {
+         ops.clear();
+         ops.extend_from_slice(&[Op::CmpStateOffSplit(hi, frec_lo, -2), Op::Pad(0x20)]);
+      }
+      let (sigs, at) = scan_fixture(BinaryFormat::MachO, Arch::Arm64, &program, &[]);
+      assert_eq!(sigs.emoji_frecency_lookup_rva, at("frecency_lookup"));
+      assert_eq!(sigs.state_frecency_off, Some(hi + frec_lo));
+      assert_eq!(
+         sigs.state_favorite_emojis_off,
+         Some(hi.wrapping_add_signed(fav_lo))
+      );
    }
 }
 
