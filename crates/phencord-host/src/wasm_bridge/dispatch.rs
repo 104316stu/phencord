@@ -163,16 +163,85 @@ pub(crate) fn dispatch_edit_message(content: &mut String) -> bool {
    }
 }
 
-/// Dispatches an incoming Discord message JSON object to active WASM plugins.
-pub(crate) fn dispatch_incoming_message(msg: &mut serde_json::Value) -> bool {
-   if !has_active_grant(Grant::IncomingMessage) {
+/// Outcome of applying an incoming-message [`Verdict`] onto a mutable JSON
+/// payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IncomingDispatchOutcome {
+   Unchanged,
+   Modified,
+   Blocked,
+}
+
+pub(super) fn apply_incoming_verdict(
+   msg: &mut serde_json::Value,
+   verdict: Verdict,
+) -> IncomingDispatchOutcome {
+   match verdict {
+      Verdict::Modified(next) => {
+         if apply_modified_json(msg, &next, "incoming") {
+            IncomingDispatchOutcome::Modified
+         } else {
+            IncomingDispatchOutcome::Unchanged
+         }
+      },
+      Verdict::Block => IncomingDispatchOutcome::Blocked,
+      Verdict::Pass => IncomingDispatchOutcome::Unchanged,
+   }
+}
+
+/// Suppresses a blocked incoming message's body, media, and mentions strictly
+/// when the author is known and not one of the signed-in accounts (`own`).
+/// Keeps structural envelope fields intact so `from_str_message` always parses
+/// a valid `Message`.
+pub(crate) fn suppress_blocked_foreign_message(
+   msg: &mut serde_json::Value,
+   own: &[u64],
+) -> bool {
+   let author_id = msg
+      .get("author")
+      .and_then(|a| a.get("id"))
+      .and_then(|v| {
+         v.as_str()
+            .and_then(|s| s.parse::<u64>().ok())
+            .or_else(|| v.as_u64())
+      });
+   if !author_id.is_some_and(|a| a != 0 && !own.is_empty() && !own.contains(&a)) {
       return false;
    }
-   let Ok(payload) = serde_json::to_string(msg) else {
+   let Some(obj) = msg.as_object_mut() else {
       return false;
    };
+   obj.insert(
+      "content".to_owned(),
+      serde_json::Value::String(String::new()),
+   );
+   for key in [
+      "embeds",
+      "attachments",
+      "sticker_items",
+      "components",
+      "mentions",
+   ] {
+      if obj.contains_key(key) {
+         obj.insert(key.to_owned(), serde_json::Value::Array(Vec::new()));
+      }
+   }
+   true
+}
+
+/// Dispatches an incoming Discord message JSON object to active WASM plugins,
+/// preserving `Verdict::Block` explicitly for callers.
+pub(crate) fn dispatch_incoming_message_outcome(
+   msg: &mut serde_json::Value,
+) -> IncomingDispatchOutcome {
+   if !has_active_grant(Grant::IncomingMessage) {
+      return IncomingDispatchOutcome::Unchanged;
+   }
+   let Ok(payload) = serde_json::to_string(msg) else {
+      return IncomingDispatchOutcome::Unchanged;
+   };
    let Some(lock) = bridge_get() else {
-      return false;
+      return IncomingDispatchOutcome::Unchanged;
    };
    let (verdict, transition) = {
       let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -184,13 +253,27 @@ pub(crate) fn dispatch_incoming_message(msg: &mut serde_json::Value) -> bool {
       (verdict, transition)
    };
    flush_dispatch_transition(transition);
-   match verdict {
-      Verdict::Modified(next) => apply_modified_json(msg, &next, "incoming"),
-      Verdict::Block => {
-         log::warn!("wasm_plugins: incoming Verdict::Block ignored (failing open)");
-         false
+   apply_incoming_verdict(msg, verdict)
+}
+
+/// Dispatches an incoming Discord message JSON object to active WASM plugins,
+/// honoring `Verdict::Block` on foreign messages via safe body/media
+/// suppression while refusing to suppress own or unattributed messages.
+pub(crate) fn dispatch_incoming_message(msg: &mut serde_json::Value) -> bool {
+   match dispatch_incoming_message_outcome(msg) {
+      IncomingDispatchOutcome::Modified => true,
+      IncomingDispatchOutcome::Blocked => {
+         let own = crate::plugins::signed_in_accounts();
+         if suppress_blocked_foreign_message(msg, &own) {
+            true
+         } else {
+            log::warn!(
+               "wasm_plugins: incoming Verdict::Block refused for own or unattributed message"
+            );
+            false
+         }
       },
-      Verdict::Pass => false,
+      IncomingDispatchOutcome::Unchanged => false,
    }
 }
 

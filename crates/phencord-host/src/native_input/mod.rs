@@ -6,10 +6,20 @@
 //! inside Discord with zero external browser panel and zero keystroke leakage
 //! to Discord behind it.
 
+#[forbid(unsafe_code)] pub mod keybinds;
+#[cfg(test)]
+#[forbid(unsafe_code)]
+mod keybinds_tests;
 #[cfg(target_os = "macos")] mod macos;
+#[forbid(unsafe_code)]
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+mod macos_keys;
 mod state;
 #[cfg(test)] mod tests;
 #[cfg(test)] pub(crate) use tests::INPUT_TEST_LOCK;
+#[forbid(unsafe_code)]
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+mod win_keys;
 #[cfg(target_os = "windows")] mod windows;
 
 #[cfg(test)]

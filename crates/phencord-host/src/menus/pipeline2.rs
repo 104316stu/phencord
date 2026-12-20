@@ -124,6 +124,7 @@ pub(super) fn classify_hosted_menu(
    if menu_id == "media-viewer-more" || menu_id == "image-context" {
       let mut t = MenuTarget::new(MenuKind::MediaViewer);
       t.menu_id = Some(menu_id.to_owned());
+      t.url = super::targets::fresh_media_url();
       return Some(t);
    }
    None

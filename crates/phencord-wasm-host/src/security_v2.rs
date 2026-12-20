@@ -29,6 +29,11 @@ pub const BUDGET_GATEWAY_READY: CallBudget = CallBudget {
     fuel: 20_000_000,
     epoch_ticks: 30,
 };
+/// Budget for attachment and public HTTPS response callbacks (matches `BUDGET_GATEWAY_READY`).
+pub const BUDGET_V2_ATTACHMENT: CallBudget = CallBudget {
+    fuel: 20_000_000,
+    epoch_ticks: 30,
+};
 /// Budget for frame-bound `guest-ui-tap::{on-ui,on-ui-text}` callbacks.
 pub const BUDGET_UI_FRAME: CallBudget = CallBudget {
     fuel: 250_000,
@@ -230,6 +235,17 @@ pub fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
         || (seg0 & 0xffc0) == 0xfe80
         || (seg0 & 0xffc0) == 0xfec0
         || seg0 == 0x2002
+    {
+        return true;
+    }
+    // Teredo (2001::/32), documentation (2001:db8::/32), benchmarking (2001:2::/48),
+    // ORCHIDv2 (2001:20::/28), and discard-only (0100::/64).
+    if (seg0 == 0x2001
+        && (segs[1] == 0x0000
+            || segs[1] == 0x0db8
+            || (segs[1] == 0x0002 && segs[2] == 0x0000)
+            || (segs[1] & 0xfff0) == 0x0020))
+        || segs[0..4] == [0x0100, 0, 0, 0]
     {
         return true;
     }

@@ -107,6 +107,7 @@ pub(crate) struct IoCallbacks {
 pub(crate) enum RequestKind {
    Rest,
    Attachment,
+   Download,
    StoreRead,
    #[allow(dead_code)]
    ComposerText,
@@ -326,12 +327,20 @@ pub(crate) fn update_callbacks(f: impl FnOnce(&mut IoCallbacks)) {
 pub(super) fn menu_kind_is_pipeline1(kind: MenuKind) -> bool {
    matches!(
       kind,
-      MenuKind::Role | MenuKind::SearchResult | MenuKind::Guild | MenuKind::Message | MenuKind::Channel
+      MenuKind::Role
+         | MenuKind::SearchResult
+         | MenuKind::Guild
+         | MenuKind::Message
+         | MenuKind::Channel
+         | MenuKind::ChatImage
    )
 }
 
 pub(super) fn menu_kind_is_pipeline2(kind: MenuKind) -> bool {
-   matches!(kind, MenuKind::User)
+   matches!(
+      kind,
+      MenuKind::User | MenuKind::MediaViewer | MenuKind::ExpressionPicker
+   )
 }
 
 pub(super) fn publish_ui_table(st: &IoState) {
@@ -493,6 +502,7 @@ pub(crate) fn is_menu_contributor_active(plugin_id: &str, kind: MenuKind) -> boo
 /// Deterministically revokes every v0.2 UI/menu/composer/REST registration and
 /// cancels all in-flight requests owned by `plugin_id`.
 pub(crate) fn revoke_plugin(plugin_id: &str) {
+   super::http_fetch::revoke_http_plugin(plugin_id);
    let (prev_combined, combined, had_ui) = {
       let mut st = lock_state();
       let had_targets = st.ui_targets.remove(plugin_id).is_some();

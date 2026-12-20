@@ -5,8 +5,8 @@
 use std::cell::RefCell;
 
 use super::bindings_v2::exports::phencord::plugin0_2_0::{
-    guest_async as wg_async, guest_composer as wg_comp, guest_menus as wg_menus,
-    guest_ui_tap as wg_ui, guest_urls as wg_urls,
+    guest_async as wg_async, guest_composer as wg_comp, guest_keybinds as wg_kb,
+    guest_menus as wg_menus, guest_ui_tap as wg_ui, guest_urls as wg_urls,
 };
 use super::bindings_v2::phencord::plugin0_1_0::types as wt1;
 use super::bindings_v2::phencord::plugin0_2_0::types_v2 as wt2;
@@ -289,4 +289,20 @@ pub fn bridge_v2_on_timer<P: PluginV2>(
     now_ms: u64,
 ) {
     with_v2(slot, (), |p, cx| p.on_timer(cx, timer_id, now_ms));
+}
+
+pub fn bridge_v2_on_http_response<P: PluginV2>(
+    slot: &RefCell<Option<CachedPluginV2<P>>>,
+    ev: wg_async::HttpResponseEvent,
+) {
+    let converted = ev.into();
+    with_v2(slot, (), |p, cx| p.on_http_response(cx, &converted));
+}
+
+pub fn bridge_v2_on_keybind<P: PluginV2>(
+    slot: &RefCell<Option<CachedPluginV2<P>>>,
+    ev: wg_kb::KeybindEvent,
+) {
+    let converted = ev.into();
+    with_v2(slot, (), |p, cx| p.on_keybind(cx, &converted));
 }

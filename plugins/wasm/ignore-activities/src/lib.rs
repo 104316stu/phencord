@@ -236,7 +236,6 @@ pub fn filter_activities(
     tags = ["Activity", "Privacy", "Customisation"],
     default_enabled = false,
     requires_restart = false,
-    deps = ["_api/userSettings"],
     needs = [LocalStore],
     needs_v2 = [PresenceControl],
 )]

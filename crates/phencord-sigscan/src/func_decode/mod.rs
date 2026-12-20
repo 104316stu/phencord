@@ -53,6 +53,17 @@ pub(crate) fn arg1_reg(img: &BinaryImage<'_>) -> u8 {
    }
 }
 
+/// Third integer/pointer argument register id (`x2` on arm64, `r8` on Win64
+/// PE, `rdx` on SysV x64).
+#[inline]
+pub(crate) fn arg2_reg(img: &BinaryImage<'_>) -> u8 {
+   match (img.arch, img.format) {
+      (Arch::Arm64, _) => 2,
+      (Arch::X64, BinaryFormat::Pe) => 8,
+      (Arch::X64, _) => 2,
+   }
+}
+
 /// Fourth integer/pointer argument register id (`x3` on arm64, `r9` on Win64
 /// PE, `rcx` on SysV x64).
 #[inline]

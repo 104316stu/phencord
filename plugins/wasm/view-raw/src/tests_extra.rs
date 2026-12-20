@@ -50,6 +50,7 @@ fn handles_dotted_chat_row_copy_failures_oversized_snapshot_and_short_snowflakes
         user_id: None,
         role_id: None,
         query_text: None,
+        url: None,
     };
     assert!(p.build_menu_items(&mut CxV2::new(&mut host), &bad_guild).is_empty());
     p.on_menu_click(&mut CxV2::new(&mut host), "phencord-view-raw-guild", &bad_guild);

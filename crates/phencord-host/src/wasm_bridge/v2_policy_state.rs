@@ -20,7 +20,6 @@ use std::{
       atomic::{
          AtomicBool,
          AtomicU32,
-         AtomicU64,
          Ordering,
       },
    },
@@ -37,6 +36,7 @@ use phencord_sdk::{
       MessageAlertPolicy,
       MusicRpcSnapshot,
       PresenceFilterPolicy,
+      TelemetryPolicy,
       UserStatus,
    },
 };
@@ -56,6 +56,7 @@ pub(crate) use queries::{
    get_panel_snapshot,
    is_always_expand_roles_active,
    is_experiments_enabled,
+   is_gateway_event_observed,
    is_message_alert_active,
    is_motion_fade_disabled,
    is_no_f1_active,
@@ -70,12 +71,18 @@ pub(crate) use queries::{
    search_query_policy,
    should_filter_outbound_activity,
    should_mute_message_alert,
+   is_url_confirm_policy_active,
    should_skip_url_confirm,
    should_suppress_system_badge,
    should_suppress_typing,
    show_all_message_buttons_policy,
    super_reaction_policy,
 };
+pub(super) use queries::{
+   compute_gateway_events_mask,
+   set_active_gateway_events_mask,
+};
+#[cfg(test)] pub(super) use queries::gateway_event_bit;
 #[cfg(test)] pub(crate) use queries::rpc_snapshots_for_tests;
 
 use crate::plugins::api::HookCaps;
@@ -105,8 +112,10 @@ pub(super) static EXPERIMENTS_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) static INPUT_NO_F1: AtomicBool = AtomicBool::new(false);
 pub(super) static INPUT_NO_MIDDLE_CLICK: AtomicBool = AtomicBool::new(false);
 pub(super) static SYSTEM_BADGE_SUPPRESSED: AtomicBool = AtomicBool::new(false);
+pub(super) static TELEMETRY_POLICY_SET: AtomicBool = AtomicBool::new(false);
+pub(super) static TELEMETRY_BLOCK_UPLOADS: AtomicBool = AtomicBool::new(false);
+pub(super) static TELEMETRY_BLOCK_CRASH_REPORTS: AtomicBool = AtomicBool::new(false);
 pub(super) static UI_POLICY_BITS: AtomicU32 = AtomicU32::new(0);
-static ACTIVE_GATEWAY_EVENTS_MASK: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct TypingPolicyEntry {
@@ -136,6 +145,7 @@ pub(super) struct V2PolicyStore {
    pub(super) input_no_f1:             BTreeMap<String, bool>,
    pub(super) input_no_middle_click:   BTreeMap<String, bool>,
    pub(super) system_badge_owners:     BTreeSet<String>,
+   pub(super) telemetry_policies:      BTreeMap<String, TelemetryPolicy>,
    pub(super) panel_snapshots:         BTreeMap<String, BTreeMap<String, String>>,
    pub(super) custom_rpc_snapshots:    Vec<(String, CustomRpcSnapshot)>,
    pub(super) music_rpc_snapshots:     Vec<(String, MusicRpcSnapshot)>,
@@ -153,6 +163,7 @@ pub(super) struct RevokeEffects {
    pub(super) next_music_rpc:      Option<Option<MusicRpcSnapshot>>,
    pub(super) input_changed:       bool,
    pub(super) notif_changed:       bool,
+   pub(super) telemetry_changed:   bool,
    pub(super) policy_caps_changed: bool,
 }
 
@@ -202,6 +213,12 @@ impl V2PolicyStore {
       let next_idle = !self.custom_idle_policies.is_empty();
       let next_exp = !self.experiments_owners.is_empty();
       let next_badge = !self.system_badge_owners.is_empty();
+      let next_tel_set = !self.telemetry_policies.is_empty();
+      let next_tel_uploads = self.telemetry_policies.values().any(|p| p.block_uploads);
+      let next_tel_crash = self
+         .telemetry_policies
+         .values()
+         .any(|p| p.block_crash_reports);
 
       UI_POLICY_BITS.store(next_ui_bits, Ordering::Release);
       URL_INTERCEPT_ACTIVE.store(next_url, Ordering::Release);
@@ -218,6 +235,9 @@ impl V2PolicyStore {
          Ordering::Release,
       );
       SYSTEM_BADGE_SUPPRESSED.store(next_badge, Ordering::Release);
+      TELEMETRY_POLICY_SET.store(next_tel_set, Ordering::Release);
+      TELEMETRY_BLOCK_UPLOADS.store(next_tel_uploads, Ordering::Release);
+      TELEMETRY_BLOCK_CRASH_REPORTS.store(next_tel_crash, Ordering::Release);
 
       prev_ui_bits != next_ui_bits
          || prev_url != next_url
@@ -249,65 +269,6 @@ impl V2PolicyStore {
       self.interned_loading_quotes.push(leaked);
       Some(leaked)
    }
-}
-
-/// Maps an allowlisted Gateway dispatch name (`ALLOWED_GATEWAY_EVENTS`) to a
-/// unique bit in `ACTIVE_GATEWAY_EVENTS_MASK`.
-pub(crate) fn gateway_event_bit(event: &str) -> Option<u64> {
-   let idx: u32 = match event {
-      "READY" => 0,
-      "READY_SUPPLEMENTAL" => 1,
-      "GUILD_CREATE" => 2,
-      "GUILD_UPDATE" => 3,
-      "GUILD_DELETE" => 4,
-      "GUILD_MEMBER_UPDATE" => 5,
-      "GUILD_MEMBER_LIST_UPDATE" => 6,
-      "GUILD_ROLE_CREATE" => 7,
-      "GUILD_ROLE_UPDATE" => 8,
-      "GUILD_ROLE_DELETE" => 9,
-      "CHANNEL_CREATE" => 10,
-      "CHANNEL_UPDATE" => 11,
-      "CHANNEL_DELETE" => 12,
-      "CALL_CREATE" => 13,
-      "CALL_UPDATE" => 14,
-      "CALL_DELETE" => 15,
-      "VOICE_STATE_UPDATE" => 16,
-      "VOICE_STATE_UPDATE_BATCH" => 17,
-      "STREAM_CREATE" => 18,
-      "STREAM_DELETE" => 19,
-      "PRESENCE_UPDATE" => 20,
-      "MESSAGE_CREATE" => 21,
-      "MESSAGE_UPDATE" => 22,
-      "MESSAGE_DELETE" => 23,
-      "MESSAGE_REACTION_ADD" => 24,
-      "MESSAGE_REACTION_REMOVE" => 25,
-      "MESSAGE_REACTION_REMOVE_ALL" => 26,
-      "MESSAGE_REACTION_REMOVE_EMOJI" => 27,
-      "RELATIONSHIP_ADD" => 28,
-      "RELATIONSHIP_REMOVE" => 29,
-      "RELATIONSHIP_UPDATE" => 30,
-      "USER_SETTINGS_PROTO_UPDATE" => 31,
-      "SESSIONS_REPLACE" => 32,
-      "TYPING_START" => 33,
-      _ => return None,
-   };
-   Some(1u64 << idx)
-}
-
-pub(super) fn compute_gateway_events_mask(events: &BTreeSet<String>) -> u64 {
-   events.iter().filter_map(|e| gateway_event_bit(e)).fold(0u64, |acc, bit| acc | bit)
-}
-
-pub(super) fn set_active_gateway_events_mask(mask: u64) {
-   ACTIVE_GATEWAY_EVENTS_MASK.store(mask, Ordering::Release);
-}
-
-/// Fast lock-free check whether any active WASM v0.2 plugin subscribed to
-/// `event` in `manifest-v2.gateway-events`.
-#[inline]
-pub(crate) fn is_gateway_event_observed(event: &str) -> bool {
-   let mask = ACTIVE_GATEWAY_EVENTS_MASK.load(Ordering::Acquire);
-   mask != 0 && gateway_event_bit(event).is_some_and(|bit| (mask & bit) != 0)
 }
 
 const fn ui_bits_to_hook_caps(bits: u32) -> HookCaps {
@@ -344,6 +305,11 @@ pub(crate) fn active_policy_hook_caps() -> HookCaps {
    }
    if EXPERIMENTS_ACTIVE.load(Ordering::Acquire) { caps = caps.union(HookCaps::EXPERIMENTS); }
    if SYSTEM_BADGE_SUPPRESSED.load(Ordering::Acquire) { caps = caps.union(HookCaps::SYSTEM_BADGE); }
+   if super::v2_policy_wave3::client_ui_policy_snapshot().0 != 0
+      || URL_CONFIRM_POLICY_ACTIVE.load(Ordering::Acquire)
+   {
+      caps = caps.union(HookCaps::CLIENT_GATES);
+   }
    caps
 }
 
@@ -488,6 +454,27 @@ pub(super) fn set_system_badge_suppressed(plugin_id: &str, suppressed: bool) -> 
    st.sync_atomics()
 }
 
+pub(super) fn set_telemetry_policy(plugin_id: &str, policy: Option<&TelemetryPolicy>) -> bool {
+   let mut st = STORE.write().unwrap_or_else(PoisonError::into_inner);
+   let prev_set = TELEMETRY_POLICY_SET.load(Ordering::Acquire);
+   let prev_uploads = TELEMETRY_BLOCK_UPLOADS.load(Ordering::Acquire);
+   let prev_crash = TELEMETRY_BLOCK_CRASH_REPORTS.load(Ordering::Acquire);
+   upsert_opt(&mut st.telemetry_policies, plugin_id, policy);
+   st.sync_atomics();
+   prev_set != TELEMETRY_POLICY_SET.load(Ordering::Acquire)
+      || prev_uploads != TELEMETRY_BLOCK_UPLOADS.load(Ordering::Acquire)
+      || prev_crash != TELEMETRY_BLOCK_CRASH_REPORTS.load(Ordering::Acquire)
+}
+
+/// Returns `(has_active_policy, block_uploads, block_crash_reports)` aggregated via OR.
+pub(super) fn telemetry_policy() -> (bool, bool, bool) {
+   (
+      TELEMETRY_POLICY_SET.load(Ordering::Acquire),
+      TELEMETRY_BLOCK_UPLOADS.load(Ordering::Acquire),
+      TELEMETRY_BLOCK_CRASH_REPORTS.load(Ordering::Acquire),
+   )
+}
+
 pub(super) fn publish_panel_snapshot(
    plugin_id: &str,
    panel_id: &str,
@@ -546,6 +533,8 @@ pub(super) fn revoke_plugin(plugin_id: &str) -> RevokeEffects {
    let prev_f1 = INPUT_NO_F1.load(Ordering::Acquire);
    let prev_mid = INPUT_NO_MIDDLE_CLICK.load(Ordering::Acquire);
    let prev_notif = MESSAGE_ALERT_ACTIVE.load(Ordering::Acquire);
+   let prev_tel_uploads = TELEMETRY_BLOCK_UPLOADS.load(Ordering::Acquire);
+   let prev_tel_crash = TELEMETRY_BLOCK_CRASH_REPORTS.load(Ordering::Acquire);
 
    st.url_intercept.remove(plugin_id);
    st.url_confirm_policies.remove(plugin_id);
@@ -563,6 +552,7 @@ pub(super) fn revoke_plugin(plugin_id: &str) -> RevokeEffects {
    st.input_no_f1.remove(plugin_id);
    st.input_no_middle_click.remove(plugin_id);
    st.system_badge_owners.remove(plugin_id);
+   st.telemetry_policies.remove(plugin_id);
    st.panel_snapshots.remove(plugin_id);
 
    let had_custom_rpc = st.custom_rpc_snapshots.iter().any(|(id, _)| id == plugin_id);
@@ -582,6 +572,8 @@ pub(super) fn revoke_plugin(plugin_id: &str) -> RevokeEffects {
       input_changed: prev_f1 != INPUT_NO_F1.load(Ordering::Acquire)
          || prev_mid != INPUT_NO_MIDDLE_CLICK.load(Ordering::Acquire),
       notif_changed: prev_notif != MESSAGE_ALERT_ACTIVE.load(Ordering::Acquire),
+      telemetry_changed: prev_tel_uploads != TELEMETRY_BLOCK_UPLOADS.load(Ordering::Acquire)
+         || prev_tel_crash != TELEMETRY_BLOCK_CRASH_REPORTS.load(Ordering::Acquire),
       policy_caps_changed,
    }
 }
@@ -591,5 +583,5 @@ pub(super) fn reset_for_tests() {
    let mut st = STORE.write().unwrap_or_else(PoisonError::into_inner);
    *st = V2PolicyStore::default();
    st.sync_atomics();
-   ACTIVE_GATEWAY_EVENTS_MASK.store(0, Ordering::Release);
+   set_active_gateway_events_mask(0);
 }

@@ -4,8 +4,7 @@
 //!
 //! Retired native plugin queries return inactive defaults (`false`, `None`,
 //! empty snapshots) so zero retired native plugin logic remains compiled in
-//! `phencord-host`. Only `startupTimings` delegates to its live host-resident
-//! implementation in [`super::startup_timings`].
+//! `phencord-host`.
 
 pub mod chat_input {
    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,11 +112,6 @@ pub mod permissions_rpc_dev {
 
    use phencord_common::PhencordConfig;
    use serde_json::Value;
-
-   pub use crate::plugins::startup_timings::{
-      record_startup_timing,
-      startup_timings_snapshot,
-   };
 
    #[derive(Clone, Debug, Default)]
    #[allow(dead_code)]

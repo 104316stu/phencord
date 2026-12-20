@@ -9,23 +9,23 @@ use std::{
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub(super) struct CGPoint {
-   pub(super) x: f64,
-   pub(super) y: f64,
+pub(crate) struct CGPoint {
+   pub(crate) x: f64,
+   pub(crate) y: f64,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub(super) struct CGSize {
-   pub(super) width:  f64,
-   pub(super) height: f64,
+pub(crate) struct CGSize {
+   pub(crate) width:  f64,
+   pub(crate) height: f64,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub(super) struct CGRect {
-   pub(super) origin: CGPoint,
-   pub(super) size:   CGSize,
+pub(crate) struct CGRect {
+   pub(crate) origin: CGPoint,
+   pub(crate) size:   CGSize,
 }
 
 #[repr(C)]
@@ -51,19 +51,19 @@ pub(super) struct MTLRegion {
    pub(super) size:   MTLSize,
 }
 
-pub(super) type Id = *mut c_void;
-pub(super) type Sel = *mut c_void;
+pub(crate) type Id = *mut c_void;
+pub(crate) type Sel = *mut c_void;
 
 extern "C" {
    fn objc_getClass(name: *const c_char) -> Id;
    fn sel_registerName(name: *const c_char) -> Sel;
-   pub(super) fn objc_msgSend();
+   pub(crate) fn objc_msgSend();
    #[cfg(target_arch = "x86_64")]
    fn objc_msgSend_stret();
    fn objc_autoreleasePoolPush() -> *mut c_void;
    fn objc_autoreleasePoolPop(pool: *mut c_void);
    pub(super) fn MTLCreateSystemDefaultDevice() -> Id;
-   pub(super) static _dispatch_main_q: c_void;
+   pub(crate) static _dispatch_main_q: c_void;
    pub(super) fn dispatch_sync_f(
       queue: *const c_void,
       context: *mut c_void,
@@ -72,21 +72,21 @@ extern "C" {
 }
 
 #[inline]
-pub(super) unsafe fn sel(name: &CStr) -> Sel {
+pub(crate) unsafe fn sel(name: &CStr) -> Sel {
    // SAFETY: `name` is a valid NUL-terminated C string; `sel_registerName` is
    // thread-safe.
    unsafe { sel_registerName(name.as_ptr()) }
 }
 
 #[inline]
-pub(super) unsafe fn cls(name: &CStr) -> Id {
+pub(crate) unsafe fn cls(name: &CStr) -> Id {
    // SAFETY: `name` is a valid NUL-terminated C string; returns null if class
    // is absent.
    unsafe { objc_getClass(name.as_ptr()) }
 }
 
 #[inline]
-pub(super) unsafe fn msg_send_rect(obj: Id, selector: Sel) -> CGRect {
+pub(crate) unsafe fn msg_send_rect(obj: Id, selector: Sel) -> CGRect {
    #[cfg(target_arch = "aarch64")]
    {
       // SAFETY: Caller ensures `obj` responds to `selector` returning `CGRect`
@@ -125,11 +125,13 @@ macro_rules! msg_send {
     }};
 }
 
-pub(super) struct AutoreleasePool(*mut c_void);
+pub(crate) use msg_send;
+
+pub(crate) struct AutoreleasePool(*mut c_void);
 
 impl AutoreleasePool {
    #[inline]
-   pub(super) unsafe fn new() -> Self {
+   pub(crate) unsafe fn new() -> Self {
       // SAFETY: Paired with `objc_autoreleasePoolPop` in `Drop` on the same
       // thread (LIFO stack).
       Self(unsafe { objc_autoreleasePoolPush() })
@@ -146,21 +148,21 @@ impl Drop for AutoreleasePool {
 
 /// Owns a +1 Objective-C object reference (`alloc`/`new`/`retain`/`Create`) and
 /// releases it on drop.
-pub(super) struct OwnedId(pub(super) Id);
+pub(crate) struct OwnedId(pub(crate) Id);
 
 impl OwnedId {
    #[inline]
-   pub(super) fn get(&self) -> Id {
+   pub(crate) fn get(&self) -> Id {
       self.0
    }
 
    #[inline]
-   pub(super) fn is_null(&self) -> bool {
+   pub(crate) fn is_null(&self) -> bool {
       self.0.is_null()
    }
 
    #[inline]
-   pub(super) fn into_raw(mut self) -> Id {
+   pub(crate) fn into_raw(mut self) -> Id {
       let ptr = self.0;
       self.0 = ptr::null_mut();
       ptr

@@ -14,16 +14,16 @@ pub(crate) use super::win32_helpers::{
    visible_window_rect,
    window_dpi,
 };
-pub(super) use super::win32_helpers::{
+pub(crate) use super::win32_helpers::{
    create_dib_from_bgra,
-   set_window_transparent,
 };
+pub(super) use super::win32_helpers::set_window_transparent;
 
 pub(crate) const WS_POPUP: u32 = 0x8000_0000;
 pub(super) const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
 pub(super) const WS_CAPTION: u32 = 0x00C0_0000;
 pub(crate) const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
-pub(super) const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+pub(crate) const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
 pub(crate) const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 
 pub(crate) const SWP_NOACTIVATE: u32 = 0x0010;
@@ -219,8 +219,8 @@ unsafe extern "system" {
    pub(crate) fn SetTimer(hwnd: *mut c_void, id: usize, elapse: u32, func: *const c_void) -> usize;
    pub(crate) fn KillTimer(hwnd: *mut c_void, id: usize) -> i32;
    pub(super) fn IsWindow(hwnd: *mut c_void) -> i32;
-   pub(super) fn IsWindowVisible(hwnd: *mut c_void) -> i32;
-   pub(super) fn IsIconic(hwnd: *mut c_void) -> i32;
+   pub(crate) fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+   pub(crate) fn IsIconic(hwnd: *mut c_void) -> i32;
    pub(super) fn GetWindowRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
    pub(super) fn GetWindow(hwnd: *mut c_void, cmd: u32) -> *mut c_void;
    pub(super) fn GetWindowLongW(hwnd: *mut c_void, index: i32) -> i32;

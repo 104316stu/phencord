@@ -14,10 +14,13 @@ use crate::convert_v2_system::{
     custom_rpc_snapshot_from_wit, local_overlay_request_from_wit, media_command_from_wit,
     media_track_snapshot_to_wit, message_alert_policy_from_wit, music_rpc_snapshot_from_wit,
     nav_route_from_wit, navigate_status_to_wit, presence_filter_policy_from_wit,
-    user_status_from_wit,
+    telemetry_policy_from_wit, user_status_from_wit,
 };
 use crate::limits::{truncate_utf8, MAX_TEXT_BYTES};
-use crate::security_v2::{validate_listenbrainz_base as host_validate_lb, MAX_CLIPBOARD_BYTES};
+use crate::security_v2::{
+    validate_listenbrainz_base as host_validate_lb, validate_public_https_url, MAX_CLIPBOARD_BYTES,
+    MAX_URL_BYTES,
+};
 use crate::security_v2_ops::{
     is_valid_snowflake, validate_local_overlay_request, MAX_IDLE_TIMEOUT_MS, MAX_TIMERS_PER_PLUGIN,
     MAX_TIMER_INTERVAL_MS, MAX_TYPING_EXCLUDED_CHANNELS, MIN_IDLE_TIMEOUT_MS,
@@ -467,6 +470,36 @@ impl host_system::Host for PluginStoreState {
         }
         self.backend
             .send_local_overlay_notification(&self.plugin_id, &converted)
+            .map_err(host_error_to_wit)
+    }
+
+    fn set_telemetry_policy(
+        &mut self,
+        policy: Option<host_system::TelemetryPolicy>,
+    ) -> Result<(), wt::HostError> {
+        self.require_grant_v2(
+            GrantV2::TelemetryPolicy,
+            "host-system::set-telemetry-policy",
+        )
+        .map_err(host_error_to_wit)?;
+        let converted = policy.map(telemetry_policy_from_wit);
+        self.backend
+            .set_telemetry_policy(&self.plugin_id, converted.as_ref())
+            .map_err(host_error_to_wit)?;
+        self.owned_v2.has_telemetry_policy = converted.is_some();
+        Ok(())
+    }
+
+    fn open_url(&mut self, url: String) -> Result<(), wt::HostError> {
+        self.require_grant_v2(GrantV2::OpenUrl, "host-system::open-url")
+            .map_err(host_error_to_wit)?;
+        let validated = validate_public_https_url(&url, MAX_URL_BYTES).map_err(host_error_to_wit)?;
+        let now_ms = self.backend.now_ms();
+        if !self.owned_v2.limiters.open_url.try_acquire(now_ms) {
+            return Err(wt::HostError::LimitExceeded);
+        }
+        self.backend
+            .open_url(&self.plugin_id, &validated)
             .map_err(host_error_to_wit)
     }
 }

@@ -217,3 +217,9 @@ pub struct LocalOverlayRequest {
     pub port: u16,
     pub payload_json: String,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetryPolicy {
+    pub block_uploads: bool,
+    pub block_crash_reports: bool,
+}

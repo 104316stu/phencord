@@ -115,7 +115,7 @@ impl WasmPluginHost {
             Grant::IncomingMessage,
             ImplementedHooks::INCOMING_MESSAGE,
             payload_json,
-            false,
+            true,
             |inst, wd, s| inst.call_on_incoming_message(wd, s),
         )
         .0

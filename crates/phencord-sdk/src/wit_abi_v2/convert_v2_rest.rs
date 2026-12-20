@@ -83,6 +83,19 @@ impl From<&st::RestRoute> for wh_rest::RestRoute {
                     },
                 })
             }
+            st::RestRoute::GetUser(uid) => Self::GetUser(uid.clone()),
+            st::RestRoute::GetUserProfile(uid, gid) => {
+                Self::GetUserProfile((uid.clone(), gid.clone()))
+            }
+            st::RestRoute::ListFriendInvites => Self::ListFriendInvites,
+            st::RestRoute::CreateFriendInvite => Self::CreateFriendInvite,
+            st::RestRoute::RevokeFriendInvite(code) => Self::RevokeFriendInvite(code.clone()),
+            st::RestRoute::PutGuildIncidents(gid, inv, dms) => {
+                Self::PutGuildIncidents((gid.clone(), inv.clone(), dms.clone()))
+            }
+            st::RestRoute::GreetChannel(cid, sid, reply) => {
+                Self::GreetChannel((cid.clone(), sid.clone(), reply.clone()))
+            }
         }
     }
 }

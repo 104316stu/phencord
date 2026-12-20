@@ -60,6 +60,21 @@ world plugin-v2-system {
     export guest-timers;
 }
 
+world plugin-v2-http {
+    include plugin-v2-base;
+    import host-http;
+    export guest-async;
+}
+
+world plugin-v2-actions {
+    include plugin-v2-base;
+    import host-actions;
+    import host-keybinds;
+    import host-policy;
+    export guest-async;
+    export guest-keybinds;
+}
+
 /// Unified v0.2 world bound by phencord-sdk and phencord-wasm-host.
 /// Host probes optional guest-* exports at compile time so both slim worlds
 /// above and full plugin-v2 components load seamlessly.
@@ -69,6 +84,10 @@ world plugin-v2 {
     import host-ui-tap;
     import host-composer;
     import host-rest;
+    import host-http;
+    import host-actions;
+    import host-keybinds;
+    import host-policy;
     import host-presence;
     import host-system;
 
@@ -78,4 +97,5 @@ world plugin-v2 {
     export guest-composer;
     export guest-async;
     export guest-timers;
+    export guest-keybinds;
 }

@@ -232,6 +232,9 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
    let pl_message_gates = locate_plugins::MessageGateAnchors::collect(img);
    pl_message_gates.extend_targets(&mut all_targets);
 
+   let pl_wave3 = locate_plugins::Wave3Anchors::collect(img);
+   pl_wave3.extend_targets(&mut all_targets);
+
    let action_anchors = locate_actions::ActionAnchors::collect(img);
    action_anchors.extend_targets(&mut all_targets);
 
@@ -465,6 +468,13 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
             parse_json_value_rva,
             create_message_to_value_rva,
             sched_message_to_value_rva,
+         );
+         hooks.wave3 = locate_plugins::locate_wave3_with_gpui(
+            img,
+            &pl_wave3,
+            &refs,
+            &tooltip_hover_vas,
+            &gpui_div_rs_slots,
          );
          hooks
       }),

@@ -5,7 +5,8 @@
 use super::bindings_v2::phencord::plugin0_1_0 as wh_v1;
 use super::bindings_v2::phencord::plugin0_1_0::types as wt1;
 use super::bindings_v2::phencord::plugin0_2_0::{
-    host_composer as wh_comp, host_presence as wh_pres, host_rest as wh_rest,
+    host_actions as wh_act, host_composer as wh_comp, host_http as wh_http,
+    host_keybinds as wh_kb, host_policy as wh_pol, host_presence as wh_pres, host_rest as wh_rest,
     host_system as wh_sys, host_ui_tap as wh_ui, host_urls as wh_urls,
 };
 use super::convert_v2::url_confirm_policy_to_wit;
@@ -17,6 +18,7 @@ use crate::types_v2 as st2;
 use crate::types_v2_rest as st_rest;
 use crate::types_v2_system as st_sys;
 use crate::types_v2_ui as st_ui;
+use crate::types_v2_wave3 as st_w3;
 
 /// Zero-sized host adapter forwarding both v0.1 and v0.2 SDK calls to imported WIT functions.
 pub struct WasmHostApiV2;
@@ -220,6 +222,9 @@ impl HostApiV2 for WasmHostApiV2 {
     fn composer_mention(&mut self, channel_id: &str, user_id: &str) -> Result<(), types::HostError> {
         wh_comp::composer_mention(channel_id, user_id).map_err(Into::into)
     }
+    fn composer_replace(&mut self, text: &str) -> Result<(), types::HostError> {
+        wh_comp::composer_replace(text).map_err(Into::into)
+    }
     fn set_picker_send_policy(
         &mut self,
         intercept_gif: bool,
@@ -390,6 +395,101 @@ impl HostApiV2 for WasmHostApiV2 {
     ) -> Result<(), types::HostError> {
         let wit = req.into();
         wh_sys::send_local_overlay_notification(&wit).map_err(Into::into)
+    }
+    fn set_telemetry_policy(
+        &mut self,
+        policy: Option<st_sys::TelemetryPolicy>,
+    ) -> Result<(), types::HostError> {
+        wh_sys::set_telemetry_policy(policy.map(Into::into)).map_err(Into::into)
+    }
+    fn open_url(&mut self, url: &str) -> Result<(), types::HostError> {
+        wh_sys::open_url(url).map_err(Into::into)
+    }
+    fn is_allowed_http_url(&mut self, url: &str) -> bool {
+        wh_http::is_allowed_http_url(url)
+    }
+    fn http_fetch(&mut self, req: &st_w3::HttpRequest) -> Result<u64, types::HostError> {
+        let wit = req.into();
+        wh_http::http_fetch(&wit).map_err(Into::into)
+    }
+    fn cancel_http(&mut self, req_id: u64) -> Result<(), types::HostError> {
+        wh_http::cancel_http(req_id).map_err(Into::into)
+    }
+    fn send_message(
+        &mut self,
+        channel_id: &str,
+        content: &str,
+        reply_to_message_id: Option<&str>,
+        gesture_token: Option<u64>,
+    ) -> Result<u64, types::HostError> {
+        wh_act::send_message(channel_id, content, reply_to_message_id, gesture_token)
+            .map_err(Into::into)
+    }
+    fn edit_message(
+        &mut self,
+        channel_id: &str,
+        message_id: &str,
+        content: &str,
+        gesture_token: u64,
+    ) -> Result<u64, types::HostError> {
+        wh_act::edit_message(channel_id, message_id, content, gesture_token).map_err(Into::into)
+    }
+    fn delete_message(
+        &mut self,
+        channel_id: &str,
+        message_id: &str,
+        gesture_token: u64,
+    ) -> Result<u64, types::HostError> {
+        wh_act::delete_message(channel_id, message_id, gesture_token).map_err(Into::into)
+    }
+    fn set_reaction(
+        &mut self,
+        channel_id: &str,
+        message_id: &str,
+        emoji: &str,
+        add: bool,
+        gesture_token: Option<u64>,
+    ) -> Result<u64, types::HostError> {
+        wh_act::set_reaction(channel_id, message_id, emoji, add, gesture_token)
+            .map_err(Into::into)
+    }
+    fn mark_channel_read(&mut self, channel_id: &str) -> Result<(), types::HostError> {
+        wh_act::mark_channel_read(channel_id).map_err(Into::into)
+    }
+    fn mark_guilds_read(&mut self, guild_ids: &[String]) -> Result<(), types::HostError> {
+        wh_act::mark_guilds_read(guild_ids).map_err(Into::into)
+    }
+    fn save_bytes_to_downloads(
+        &mut self,
+        filename: &str,
+        data: &[u8],
+    ) -> Result<bool, types::HostError> {
+        wh_act::save_bytes_to_downloads(filename, data).map_err(Into::into)
+    }
+    fn save_attachment_to_downloads(
+        &mut self,
+        url: &str,
+        filename_hint: Option<&str>,
+    ) -> Result<u64, types::HostError> {
+        wh_act::save_attachment_to_downloads(url, filename_hint).map_err(Into::into)
+    }
+    fn set_keybinds(&mut self, chords: &[st_w3::KeyChord]) -> Result<(), types::HostError> {
+        let wit: Vec<_> = chords.iter().map(Into::into).collect();
+        wh_kb::set_keybinds(&wit).map_err(Into::into)
+    }
+    fn is_action_key_held(&mut self, key: st_w3::HeldActionKey) -> Result<bool, types::HostError> {
+        wh_kb::is_action_key_held(key.into()).map_err(Into::into)
+    }
+    fn set_wave3_client_policy(
+        &mut self,
+        bits: u32,
+        zoom_x100: Option<u32>,
+        friend_sort_mode: Option<u8>,
+    ) -> Result<(), types::HostError> {
+        wh_pol::set_client_ui_policy(bits, zoom_x100, friend_sort_mode).map_err(Into::into)
+    }
+    fn set_oneko_config(&mut self, enabled: bool, speed: f32) -> Result<(), types::HostError> {
+        wh_pol::set_oneko_config(enabled, speed).map_err(Into::into)
     }
 }
 

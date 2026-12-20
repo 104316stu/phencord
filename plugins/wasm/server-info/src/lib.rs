@@ -64,7 +64,6 @@ enum PendingRead {
     tags = ["Servers", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    deps = ["_api/dynamicImageModalApi"],
     needs = [Gateway, DynamicTheme, Notifications],
     needs_v2 = [ContextMenus, DiscordStoreRead, SettingsPanelSnapshot],
     gateway_events = ["READY", "GUILD_CREATE", "GUILD_UPDATE", "GUILD_DELETE"],

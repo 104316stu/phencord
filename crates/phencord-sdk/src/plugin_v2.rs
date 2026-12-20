@@ -2,10 +2,9 @@
 
 #![forbid(unsafe_code)]
 
-use crate::context::Cx;
 use crate::context_v2::CxV2;
 use crate::plugin::{HostApi, Plugin, PluginError};
-use crate::settings::Settings;
+pub use crate::plugin_v2_cached::CachedPluginV2;
 use crate::types::{
     GatewayEvent, HostError, SettingValue, UiActionEvent, Verdict, VoiceDecision, VoiceEvent,
 };
@@ -17,12 +16,13 @@ use crate::types_v2_rest::{
 use crate::types_v2_system::{
     AutoDndPolicy, ClientUiPolicyPatch, CustomIdlePolicy, CustomRpcSnapshot, LocalOverlayRequest,
     MediaCommand, MediaTrackSnapshot, MessageAlertPolicy, MusicRpcSnapshot, NavRoute,
-    NavigateStatus, PresenceFilterPolicy, UserStatus,
+    NavigateStatus, PresenceFilterPolicy, TelemetryPolicy, UserStatus,
 };
 use crate::types_v2_ui::{
     DynamicMenuItem, MenuKind, MenuTarget, UiMouseEvent, UiMouseVerdict, UiNodeSnapshot, UiOp,
     UiTarget, UiTextOp, UiTextSnapshot,
 };
+use crate::types_v2_wave3::{HeldActionKey, HttpRequest, HttpResponseEvent, KeyChord, KeybindEvent};
 
 /// Extended ABI v2 host import surface layered cleanly atop [`HostApi`].
 pub trait HostApiV2: HostApi {
@@ -72,6 +72,9 @@ pub trait HostApiV2: HostApi {
         Err(HostError::Unavailable)
     }
     fn composer_mention(&mut self, _channel_id: &str, _user_id: &str) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn composer_replace(&mut self, _text: &str) -> Result<(), HostError> {
         Err(HostError::Unavailable)
     }
     fn set_picker_send_policy(
@@ -219,6 +222,105 @@ pub trait HostApiV2: HostApi {
         &mut self,
         _req: &LocalOverlayRequest,
     ) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn set_telemetry_policy(
+        &mut self,
+        _policy: Option<TelemetryPolicy>,
+    ) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn open_url(&mut self, _url: &str) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+
+    // host-http
+    fn is_allowed_http_url(&mut self, _url: &str) -> bool {
+        false
+    }
+    fn http_fetch(&mut self, _req: &HttpRequest) -> Result<u64, HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn cancel_http(&mut self, _req_id: u64) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+
+    // host-actions
+    fn send_message(
+        &mut self,
+        _channel_id: &str,
+        _content: &str,
+        _reply_to_message_id: Option<&str>,
+        _gesture_token: Option<u64>,
+    ) -> Result<u64, HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn edit_message(
+        &mut self,
+        _channel_id: &str,
+        _message_id: &str,
+        _content: &str,
+        _gesture_token: u64,
+    ) -> Result<u64, HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn delete_message(
+        &mut self,
+        _channel_id: &str,
+        _message_id: &str,
+        _gesture_token: u64,
+    ) -> Result<u64, HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn set_reaction(
+        &mut self,
+        _channel_id: &str,
+        _message_id: &str,
+        _emoji: &str,
+        _add: bool,
+        _gesture_token: Option<u64>,
+    ) -> Result<u64, HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn mark_channel_read(&mut self, _channel_id: &str) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn mark_guilds_read(&mut self, _guild_ids: &[String]) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn save_bytes_to_downloads(
+        &mut self,
+        _filename: &str,
+        _data: &[u8],
+    ) -> Result<bool, HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn save_attachment_to_downloads(
+        &mut self,
+        _url: &str,
+        _filename_hint: Option<&str>,
+    ) -> Result<u64, HostError> {
+        Err(HostError::Unavailable)
+    }
+
+    // host-keybinds
+    fn set_keybinds(&mut self, _chords: &[KeyChord]) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn is_action_key_held(&mut self, _key: HeldActionKey) -> Result<bool, HostError> {
+        Err(HostError::Unavailable)
+    }
+
+    // host-policy
+    fn set_wave3_client_policy(
+        &mut self,
+        _bits: u32,
+        _zoom_x100: Option<u32>,
+        _friend_sort_mode: Option<u8>,
+    ) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn set_oneko_config(&mut self, _enabled: bool, _speed: f32) -> Result<(), HostError> {
         Err(HostError::Unavailable)
     }
 }
@@ -401,82 +503,8 @@ pub trait PluginV2: Plugin {
     }
 
     fn on_timer(&mut self, _cx: &mut CxV2<'_, Self::Settings>, _timer_id: u64, _now_ms: u64) {}
-}
 
-/// Holds an enabled ABI v2 plugin paired with its cached settings snapshot.
-pub struct CachedPluginV2<P: PluginV2> {
-    plugin: P,
-    settings: Option<P::Settings>,
-}
+    fn on_http_response(&mut self, _cx: &mut CxV2<'_, Self::Settings>, _ev: &HttpResponseEvent) {}
 
-impl<P: PluginV2> CachedPluginV2<P> {
-    pub fn enable(mut plugin: P, host: &mut dyn HostApiV2) -> Result<Self, PluginError> {
-        let mut cx = CxV2::new(host);
-        plugin.enable_v2(&mut cx)?;
-        Ok(Self {
-            plugin,
-            settings: Some(cx.into_settings()),
-        })
-    }
-
-    pub fn disable(mut self, host: &mut dyn HostApiV2) {
-        let settings = self
-            .settings
-            .take()
-            .unwrap_or_else(|| P::Settings::load(host));
-        let mut cx = CxV2::with_settings(host, settings);
-        self.plugin.disable_v2(&mut cx);
-    }
-
-    pub fn with_v1_cx<R>(
-        &mut self,
-        host: &mut dyn HostApiV2,
-        f: impl FnOnce(&mut P, &mut Cx<'_, P::Settings>) -> R,
-    ) -> R {
-        let settings = self
-            .settings
-            .take()
-            .unwrap_or_else(|| P::Settings::load(host));
-        let mut cx = Cx::with_settings(host, settings);
-        let out = f(&mut self.plugin, &mut cx);
-        self.settings = Some(cx.into_settings());
-        out
-    }
-
-    pub fn with_reloaded_v1_cx<R>(
-        &mut self,
-        host: &mut dyn HostApiV2,
-        f: impl FnOnce(&mut P, &mut Cx<'_, P::Settings>) -> R,
-    ) -> R {
-        let mut cx = Cx::new(host);
-        let out = f(&mut self.plugin, &mut cx);
-        self.settings = Some(cx.into_settings());
-        out
-    }
-
-    pub fn with_cx<R>(
-        &mut self,
-        host: &mut dyn HostApiV2,
-        f: impl FnOnce(&mut P, &mut CxV2<'_, P::Settings>) -> R,
-    ) -> R {
-        let settings = self
-            .settings
-            .take()
-            .unwrap_or_else(|| P::Settings::load(host));
-        let mut cx = CxV2::with_settings(host, settings);
-        let out = f(&mut self.plugin, &mut cx);
-        self.settings = Some(cx.into_settings());
-        out
-    }
-
-    pub fn with_reloaded_cx<R>(
-        &mut self,
-        host: &mut dyn HostApiV2,
-        f: impl FnOnce(&mut P, &mut CxV2<'_, P::Settings>) -> R,
-    ) -> R {
-        let mut cx = CxV2::new(host);
-        let out = f(&mut self.plugin, &mut cx);
-        self.settings = Some(cx.into_settings());
-        out
-    }
+    fn on_keybind(&mut self, _cx: &mut CxV2<'_, Self::Settings>, _ev: &KeybindEvent) {}
 }

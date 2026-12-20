@@ -191,10 +191,24 @@ pub(crate) fn find_wasm_plugin(id: &str) -> Option<DiscoveredPlugin> {
 }
 
 /// Returns whether a discovered WASM plugin is explicitly enabled in `cfg`.
+/// Checks the exact ID, its canonical ID, and any legacy aliases (e.g.
+/// `no-telemetry` / `_core/noTrack` for `noTrack`).
 ///
 /// Never trusts `manifest.default_enabled`.
 pub(crate) fn is_wasm_enabled(cfg: &PhencordConfig, plugin_id: &str) -> bool {
-   cfg.plugins.get(plugin_id).copied().unwrap_or(false)
+   if let Some(&v) = cfg.plugins.get(plugin_id) {
+      return v;
+   }
+   let cid = crate::plugins::canonical_plugin_id(plugin_id);
+   if let Some(&v) = cfg.plugins.get(cid) {
+      return v;
+   }
+   for &alias in crate::plugins::legacy_aliases(cid) {
+      if let Some(&v) = cfg.plugins.get(alias) {
+         return v;
+      }
+   }
+   false
 }
 
 /// Resolves setting metadata checking discovered WASM manifests first (so

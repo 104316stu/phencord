@@ -1,6 +1,6 @@
-//! Parity tests for the Stage 6 native plugin cutover and compact 88-entry
-//! declarative catalog (all 115 `SettingDef` keys + 17 host-resident `Native`
-//! plugins + zero retired WASM-migrated native implementations).
+//! Parity tests verifying `FakeNitro` is the sole host-resident `Native`
+//! plugin alongside the compact 81-entry user declarative catalog (113
+//! `SettingDef` keys + zero core/api pseudo-plugins).
 
 use std::collections::HashSet;
 
@@ -11,25 +11,7 @@ use super::{
    *,
 };
 
-const HOST_RESIDENT_NATIVE_17: &[&str] = &[
-   "_api/chatButtons",
-   "_api/commands",
-   "_api/dynamicImageModalApi",
-   "_api/memberListDecorators",
-   "_api/messageAccessories",
-   "_api/messageDecorations",
-   "_api/messageEvents",
-   "_api/messagePopover",
-   "_api/messageUpdater",
-   "_api/serverList",
-   "_api/userSettings",
-   "_core/accessGate",
-   "_core/noTrack",
-   "_core/settings",
-   "_core/supportHelper",
-   "fakeNitro",
-   "startupTimings",
-];
+const HOST_RESIDENT_NATIVE: &[&str] = &["fakeNitro"];
 
 #[derive(Debug, PartialEq)]
 enum ExpectedKind {
@@ -54,77 +36,7 @@ struct ExpectedEntry {
    settings:         &'static [(&'static str, &'static str, &'static str, bool, ExpectedKind)],
 }
 
-const EXPECTED_CATALOG_88: &[ExpectedEntry] = &[
-   ExpectedEntry {
-      id:               "_api/badges",
-      status:           PluginSupport::NotYetWorking,
-      name:             "BadgeAPI",
-      description:      "API to add badges to users",
-      authors:          &["aerosstube"],
-      tags:             &[],
-      required:         true,
-      hidden:           false,
-      requires_restart: true,
-      default_enabled:  true,
-      dependencies:     &[],
-      settings:         &[],
-   },
-   ExpectedEntry {
-      id:               "_api/contextMenu",
-      status:           PluginSupport::NotYetWorking,
-      name:             "ContextMenuAPI",
-      description:      "API for adding/removing items to/from context menus.",
-      authors:          &["aerosstube"],
-      tags:             &[],
-      required:         true,
-      hidden:           false,
-      requires_restart: true,
-      default_enabled:  true,
-      dependencies:     &[],
-      settings:         &[],
-   },
-   ExpectedEntry {
-      id:               "_api/notices",
-      status:           PluginSupport::NotYetWorking,
-      name:             "NoticesAPI",
-      description:      "Fixes notices being automatically dismissed",
-      authors:          &["aerosstube"],
-      tags:             &[],
-      required:         true,
-      hidden:           false,
-      requires_restart: true,
-      default_enabled:  true,
-      dependencies:     &[],
-      settings:         &[],
-   },
-   ExpectedEntry {
-      id:               "_core/concatenatedComponentExtractor",
-      status:           PluginSupport::NotYetWorking,
-      name:             "ConcatenatedComponentExtractor",
-      description:      "Extract components that have been concatenated by the bundler",
-      authors:          &["aerosstube"],
-      tags:             &[],
-      required:         true,
-      hidden:           false,
-      requires_restart: true,
-      default_enabled:  true,
-      dependencies:     &[],
-      settings:         &[],
-   },
-   ExpectedEntry {
-      id:               "_core/fixDiscordCss",
-      status:           PluginSupport::NotYetWorking,
-      name:             "FixDiscordCss",
-      description:      "Fixes Discord's css lag",
-      authors:          &["aerosstube"],
-      tags:             &[],
-      required:         true,
-      hidden:           false,
-      requires_restart: false,
-      default_enabled:  true,
-      dependencies:     &[],
-      settings:         &[],
-   },
+const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
    ExpectedEntry {
       id:               "accountPanelServerProfile",
       status:           PluginSupport::NotYetWorking,
@@ -253,37 +165,6 @@ const EXPECTED_CATALOG_88: &[ExpectedEntry] = &[
       settings:         &[
          ("fixBlockedEmbeds", "Fix Blocked Embeds", "Restore videos blocked from displaying in Discord, for example by UMG", true, ExpectedKind::Bool(true)),
          ("blockAds", "Block Ads", "Blocks ads in YouTube embeds and WatchTogether. Video may take some seconds to load, due to YouTube's anti-ad measures", false, ExpectedKind::Bool(true)),
-      ],
-   },
-   ExpectedEntry {
-      id:               "biggerStreamPreview",
-      status:           PluginSupport::NotYetWorking,
-      name:             "BiggerStreamPreview",
-      description:      "This plugin allows you to enlarge stream previews",
-      authors:          &["aerosstube"],
-      tags:             &["Media", "Appearance"],
-      required:         false,
-      hidden:           false,
-      requires_restart: false,
-      default_enabled:  false,
-      dependencies:     &[],
-      settings:         &[],
-   },
-   ExpectedEntry {
-      id:               "callTimer",
-      status:           PluginSupport::NotYetWorking,
-      name:             "CallTimer",
-      description:      "Adds a timer to vcs",
-      authors:          &["aerosstube"],
-      tags:             &["Voice", "Utility"],
-      required:         false,
-      hidden:           false,
-      requires_restart: false,
-      default_enabled:  false,
-      dependencies:     &[],
-      settings:         &[
-         ("format", "Format", "The timer format. This can be any valid moment.js format", false, ExpectedKind::Select("stopwatch", &[("30d 23:00:42", "stopwatch"), ("30d 23h 00m 42s", "human")])),
-         ("showInHoverCard", "Show In Hover Card", "Show how long a user has been connected when hovering over them in a voice channel", true, ExpectedKind::Bool(true)),
       ],
    },
    ExpectedEntry {
@@ -1025,7 +906,7 @@ const EXPECTED_CATALOG_88: &[ExpectedEntry] = &[
       hidden:           false,
       requires_restart: false,
       default_enabled:  false,
-      dependencies:     &["_api/serverList"],
+      dependencies:     &[],
       settings:         &[],
    },
    ExpectedEntry {
@@ -1124,7 +1005,7 @@ const EXPECTED_CATALOG_88: &[ExpectedEntry] = &[
       hidden:           false,
       requires_restart: false,
       default_enabled:  false,
-      dependencies:     &["_api/serverList"],
+      dependencies:     &[],
       settings:         &[
          ("mode", "Mode", "Mode", false, ExpectedKind::Select("2", &[("Only online friend count", "2"), ("Only server count", "1"), ("Both server and online friend counts", "3")])),
       ],
@@ -1411,7 +1292,7 @@ const EXPECTED_CATALOG_88: &[ExpectedEntry] = &[
       hidden:           false,
       requires_restart: false,
       default_enabled:  false,
-      dependencies:     &["_api/dynamicImageModalApi"],
+      dependencies:     &[],
       settings:         &[
          ("format", "Format", "Choose the image format to use for non-animated images. Animated images will always use .webp", false, ExpectedKind::Select("webp", &[("webp", "webp"), ("png", "png"), ("jpg", "jpg")])),
          ("imgSize", "Image Size", "The image size to use", false, ExpectedKind::Select("1024", &[("128", "128"), ("256", "256"), ("512", "512"), ("1024", "1024"), ("2048", "2048"), ("4096", "4096")])),
@@ -1451,10 +1332,10 @@ const EXPECTED_CATALOG_88: &[ExpectedEntry] = &[
 ];
 
 #[test]
-fn cutover_keeps_exactly_17_host_resident_native_plugins_and_88_catalog_entries() {
+fn cutover_keeps_only_fakenitro_and_81_user_catalog_entries() {
    let all = all_specs_including_fakenitro();
-   assert_eq!(all.len(), 106, "17 host-resident + 88 catalog + 1 hidden unavailable");
-   assert_eq!(all_native_specs().len(), 105, "16 registered host-resident + 88 catalog + 1 hidden");
+   assert_eq!(all.len(), 83, "1 FakeNitro + 81 catalog + 1 hidden unavailable");
+   assert_eq!(all_native_specs().len(), 82, "81 catalog + 1 hidden");
 
    let mut host_native: Vec<&str> = all
       .iter()
@@ -1462,19 +1343,17 @@ fn cutover_keeps_exactly_17_host_resident_native_plugins_and_88_catalog_entries(
       .map(|s| s.id)
       .collect();
    host_native.sort_unstable();
-   let mut expected: Vec<&str> = HOST_RESIDENT_NATIVE_17.to_vec();
+   let mut expected: Vec<&str> = HOST_RESIDENT_NATIVE.to_vec();
    expected.sort_unstable();
    assert_eq!(host_native, expected);
 
-   // Every retired WASM-migrated native plugin outside the 17 host-resident
-   // plugins and the 88 non-Native catalog entries is absent from the registry.
-   let catalog_ids: HashSet<&str> = EXPECTED_CATALOG_88.iter().map(|e| e.id).collect();
+   let catalog_ids: HashSet<&str> = EXPECTED_CATALOG_81.iter().map(|e| e.id).collect();
    for spec in &all {
       if spec.id == "noMiddleClickPaste" {
          assert!(spec.hidden);
          continue;
       }
-      let is_host = HOST_RESIDENT_NATIVE_17.contains(&spec.id);
+      let is_host = HOST_RESIDENT_NATIVE.contains(&spec.id);
       let is_catalog = catalog_ids.contains(spec.id);
       assert!(
          is_host ^ is_catalog,
@@ -1485,14 +1364,14 @@ fn cutover_keeps_exactly_17_host_resident_native_plugins_and_88_catalog_entries(
 }
 
 #[test]
-fn declarative_catalog_preserves_all_88_entries_and_115_setting_keys_verbatim() {
+fn declarative_catalog_preserves_all_81_entries_and_113_setting_keys_verbatim() {
    let actual = catalog::non_native_specs();
-   assert_eq!(actual.len(), 88);
-   assert_eq!(EXPECTED_CATALOG_88.len(), 88);
+   assert_eq!(actual.len(), 81);
+   assert_eq!(EXPECTED_CATALOG_81.len(), 81);
 
    let mut total_settings = 0usize;
    let mut seen_ids = HashSet::new();
-   for exp in EXPECTED_CATALOG_88 {
+   for exp in EXPECTED_CATALOG_81 {
       assert!(seen_ids.insert(exp.id), "duplicate expected id {}", exp.id);
       let spec = find_spec(exp.id).unwrap_or_else(|| panic!("missing catalog spec {}", exp.id));
       assert_eq!(static_plugin_support(spec.id), exp.status, "{}", exp.id);
@@ -1541,7 +1420,7 @@ fn declarative_catalog_preserves_all_88_entries_and_115_setting_keys_verbatim() 
          assert_eq!(akind, *ekind, "{}.{ek} kind", exp.id);
       }
    }
-   assert_eq!(total_settings, 115, "must preserve all 115 SettingDef keys");
+   assert_eq!(total_settings, 113, "must preserve all 113 SettingDef keys");
 }
 
 #[test]
@@ -1549,6 +1428,7 @@ fn retired_native_plugin_directories_are_removed() {
    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
    for retired in [
       "chat_input",
+      "core_api",
       "css_theming",
       "message_pipeline",
       "network_urls",

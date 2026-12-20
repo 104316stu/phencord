@@ -7,9 +7,11 @@ extern crate self as phencord_sdk;
 
 pub mod context;
 pub mod context_v2;
+pub mod context_v2_wave3;
 pub mod helpers;
 pub mod plugin;
 pub mod plugin_v2;
+pub mod plugin_v2_cached;
 pub mod settings;
 pub mod testing;
 pub mod types;
@@ -17,6 +19,7 @@ pub mod types_v2;
 pub mod types_v2_rest;
 pub mod types_v2_system;
 pub mod types_v2_ui;
+pub mod types_v2_wave3;
 
 #[cfg(target_arch = "wasm32")]
 pub mod wit_abi;
@@ -51,6 +54,7 @@ pub use context::{
 pub use context_v2::{
     ComposerHandle, CxV2, PresenceHandle, RestHandle, SystemHandle, UiTapHandle, UrlsHandle,
 };
+pub use context_v2_wave3::{ActionsHandle, HttpHandle, KeybindsHandle, PolicyHandle};
 pub use helpers::{
     deserialize_opt_id, filter_url_query_params, json_id_str, normalize_whitespace, BoundedCache,
 };
@@ -81,11 +85,15 @@ pub use types_v2_system::{
     AutoDndPolicy, ClientUiPolicyPatch, CustomIdlePolicy, CustomRpcSnapshot, LocalOverlayRequest,
     LocalOverlayTransport, MediaCommand, MediaTrackSnapshot, MessageAlertPolicy, MusicRpcSnapshot,
     NavRoute, NavigateStatus, PresenceFilterPolicy, RpcButton, SearchQueryPolicy,
-    ShowAllButtonsConfig, SuperReactionConfig, UserStatus,
+    ShowAllButtonsConfig, SuperReactionConfig, TelemetryPolicy, UserStatus,
 };
 pub use types_v2_ui::{
     DispatchPhase, DynamicMenuItem, MenuKind, MenuTarget, MouseButton, ParentTarget, TextContext,
     TextRunColor, TextRunSpan, UiAncestorInfo, UiBoxSpec, UiButtonSpec, UiElement, UiIconButtonSpec,
     UiIconSpec, UiInsert, UiLeafElement, UiLeafTarget, UiMouseBinding, UiMouseEvent,
     UiMouseVerdict, UiNodeSnapshot, UiOp, UiTarget, UiTextOp, UiTextSnapshot, UiTextSpec,
+};
+pub use types_v2_wave3::{
+    ChordKey, HeldActionKey, HttpHeader, HttpMethod, HttpRequest, HttpResponseEvent, KeyChord,
+    KeyModifiers, KeybindEvent,
 };

@@ -88,6 +88,7 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
     "noMosaic",
     "noReplyMention",
     "noSystemBadge.discordDesktop",
+    "noTrack",
     "noTypingAnimation",
     "noUnblockToJump",
     "notificationVolume",
@@ -129,6 +130,9 @@ pub struct BuiltFixtures {
     pub faulty_bytes: Vec<u8>,
     pub faulty_v2_bytes: Vec<u8>,
     pub slim_v2_bytes: Vec<u8>,
+    pub wave3a_v2_bytes: Vec<u8>,
+    pub wave3a_msg_only_v2_bytes: Vec<u8>,
+    pub wave3a_dl_only_v2_bytes: Vec<u8>,
 }
 
 impl BuiltFixtures {
@@ -180,8 +184,26 @@ fn compile_all_fixtures() -> BuiltFixtures {
         .join("test-fixtures")
         .join("slim-plugin-v2")
         .join("Cargo.toml");
+    let wave3a_v2_manifest = root
+        .join("crates")
+        .join("phencord-wasm-host")
+        .join("test-fixtures")
+        .join("wave3a-plugin-v2")
+        .join("Cargo.toml");
+    let wave3a_msg_only_v2_manifest = root
+        .join("crates")
+        .join("phencord-wasm-host")
+        .join("test-fixtures")
+        .join("wave3a-msg-only-v2")
+        .join("Cargo.toml");
+    let wave3a_dl_only_v2_manifest = root
+        .join("crates")
+        .join("phencord-wasm-host")
+        .join("test-fixtures")
+        .join("wave3a-dl-only-v2")
+        .join("Cargo.toml");
 
-    // Remove stale top-level .wasm files so scan_dir tests see only the 76 built plugins.
+    // Remove stale top-level .wasm files so scan_dir tests see only the 77 built plugins.
     if let Ok(entries) = fs::read_dir(&out_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -192,11 +214,11 @@ fn compile_all_fixtures() -> BuiltFixtures {
     }
 
     let built_pilots = build_all_pilots(&root, &out_dir, &pilot_target_dir, None)
-        .expect("build all 76 wasm components");
+        .expect("build all 77 wasm components");
     assert_eq!(
         built_pilots.len(),
         EXPECTED_PILOT_IDS.len(),
-        "expected exactly 76 compiled plugins"
+        "expected exactly 77 compiled plugins"
     );
 
     println!("=== Compiled WASM Component Sizes ===");
@@ -252,12 +274,62 @@ fn compile_all_fixtures() -> BuiltFixtures {
         slim_v2_path.display()
     );
 
+    let (wave3a_v2_bytes, wave3a_v2_manifest_data) =
+        build_crate_to_component(&wave3a_v2_manifest, "wave3a-plugin-v2", &faulty_target_dir)
+            .expect("build wave3a-plugin-v2 wasm component");
+    let wave3a_v2_path = faulty_out_dir.join("wave3a-plugin-v2.wasm");
+    write_atomic(&wave3a_v2_path, &wave3a_v2_bytes).expect("write wave3a-plugin-v2.wasm");
+    println!(
+        "  {:<24} {:>8} B ({:>6.2} KiB)  {}",
+        wave3a_v2_manifest_data.id,
+        wave3a_v2_bytes.len(),
+        wave3a_v2_bytes.len() as f64 / 1024.0,
+        wave3a_v2_path.display()
+    );
+
+    let (wave3a_msg_only_v2_bytes, wave3a_msg_only_manifest_data) = build_crate_to_component(
+        &wave3a_msg_only_v2_manifest,
+        "wave3a-msg-only-v2",
+        &faulty_target_dir,
+    )
+    .expect("build wave3a-msg-only-v2 wasm component");
+    let wave3a_msg_only_v2_path = faulty_out_dir.join("wave3a-msg-only-v2.wasm");
+    write_atomic(&wave3a_msg_only_v2_path, &wave3a_msg_only_v2_bytes)
+        .expect("write wave3a-msg-only-v2.wasm");
+    println!(
+        "  {:<24} {:>8} B ({:>6.2} KiB)  {}",
+        wave3a_msg_only_manifest_data.id,
+        wave3a_msg_only_v2_bytes.len(),
+        wave3a_msg_only_v2_bytes.len() as f64 / 1024.0,
+        wave3a_msg_only_v2_path.display()
+    );
+
+    let (wave3a_dl_only_v2_bytes, wave3a_dl_only_manifest_data) = build_crate_to_component(
+        &wave3a_dl_only_v2_manifest,
+        "wave3a-dl-only-v2",
+        &faulty_target_dir,
+    )
+    .expect("build wave3a-dl-only-v2 wasm component");
+    let wave3a_dl_only_v2_path = faulty_out_dir.join("wave3a-dl-only-v2.wasm");
+    write_atomic(&wave3a_dl_only_v2_path, &wave3a_dl_only_v2_bytes)
+        .expect("write wave3a-dl-only-v2.wasm");
+    println!(
+        "  {:<24} {:>8} B ({:>6.2} KiB)  {}",
+        wave3a_dl_only_manifest_data.id,
+        wave3a_dl_only_v2_bytes.len(),
+        wave3a_dl_only_v2_bytes.len() as f64 / 1024.0,
+        wave3a_dl_only_v2_path.display()
+    );
+
     BuiltFixtures {
         pilots_dir: out_dir,
         pilots,
         faulty_bytes,
         faulty_v2_bytes,
         slim_v2_bytes,
+        wave3a_v2_bytes,
+        wave3a_msg_only_v2_bytes,
+        wave3a_dl_only_v2_bytes,
     }
 }
 
@@ -274,6 +346,14 @@ pub fn host_with_slim_v2() -> (WasmPluginHost, Arc<MockHostBackend>) {
     let mut host = WasmPluginHost::new(Arc::clone(&backend) as Arc<_>);
     host.register_wasm_bytes(fixtures().slim_v2_bytes.clone())
         .expect("register slim-plugin-v2 wasm");
+    (host, backend)
+}
+
+pub fn host_with_wave3a_v2() -> (WasmPluginHost, Arc<MockHostBackend>) {
+    let backend = Arc::new(MockHostBackend::new());
+    let mut host = WasmPluginHost::new(Arc::clone(&backend) as Arc<_>);
+    host.register_wasm_bytes(fixtures().wave3a_v2_bytes.clone())
+        .expect("register wave3a-plugin-v2 wasm");
     (host, backend)
 }
 

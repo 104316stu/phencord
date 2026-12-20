@@ -519,7 +519,15 @@ fn navigate_enforces_strict_route_allow_list_and_refuses_lurker_routes() {
       "/channels/@favorites/130000000000000003",
       "/channels/999999999999999999/130000000000000003",
       "/channels/120000000000000001/999999999999999999",
-      "/channels/120000000000000001/130000000000000003/140000000000000001",
+      "/channels/120000000000000001/130000000000000003/0",
+      "/channels/120000000000000001/130000000000000003/12345",
+      "/channels/120000000000000001/130000000000000003/not-a-msg",
+      "/channels/120000000000000001/130000000000000003/140000000000000001/extra",
+      "/channels/@me/999999999999999999/140000000000000001",
+      "/channels/@me/170000000000000001/00000000000000000",
+      "/channels/999999999999999999/130000000000000003/140000000000000001",
+      "/channels/120000000000000001/130000000000000003/140000000000000001?x=1",
+      "/channels/120000000000000001/130000000000000003/140000000000000001#frag",
       "/channels/120000000000000001/130000000000000003?x=1",
       "/channels/120000000000000001/130000000000000003#frag",
       "/channels/0/130000000000000003",
@@ -538,14 +546,25 @@ fn navigate_enforces_strict_route_allow_list_and_refuses_lurker_routes() {
    }
    assert_eq!(jobs::pending_len(), 0);
 
-   // Only known guild/channel and known DM routes pass and prepend
-   // `discord://-` when relative.
+   // Only known guild/channel and known DM routes (with optional message_id)
+   // pass and prepend `discord://-` when relative.
    assert_eq!(
       super::navigate("/channels/120000000000000001/130000000000000003", known),
       NavigateStatus::Queued
    );
    assert_eq!(
+      super::navigate(
+         "/channels/120000000000000001/130000000000000003/140000000000000001",
+         known
+      ),
+      NavigateStatus::Queued
+   );
+   assert_eq!(
       super::navigate("/channels/@me/170000000000000001", known),
+      NavigateStatus::Queued
+   );
+   assert_eq!(
+      super::navigate("/channels/@me/170000000000000001/140000000000000002", known),
       NavigateStatus::Queued
    );
    assert_eq!(
@@ -563,7 +582,15 @@ fn navigate_enforces_strict_route_allow_list_and_refuses_lurker_routes() {
       ),
       (
          "navigate".to_owned(),
+         "discord://-/channels/120000000000000001/130000000000000003/140000000000000001".to_owned()
+      ),
+      (
+         "navigate".to_owned(),
          "discord://-/channels/@me/170000000000000001".to_owned()
+      ),
+      (
+         "navigate".to_owned(),
+         "discord://-/channels/@me/170000000000000001/140000000000000002".to_owned()
       ),
       (
          "navigate".to_owned(),

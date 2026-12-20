@@ -362,6 +362,22 @@ fn apply_backdrop_for_active_mode(
    }
 }
 
+/// Evaluates synchronously at boot whether `DISCORD_DESKTOP_CRASH_REPORTS=0`
+/// should be applied before Discord spawns background threads.
+pub(crate) fn should_block_crash_reports_at_boot(cfg: &PhencordConfig) -> bool {
+   if cfg.safe_mode {
+      return false;
+   }
+   let no_track_enabled = std::iter::once("noTrack")
+      .chain(plugins::legacy_aliases("noTrack").iter().copied())
+      .find_map(|id| cfg.plugins.get(id).copied())
+      .unwrap_or(true);
+   if !no_track_enabled {
+      return false;
+   }
+   !cfg.plugin_setting_bool("noTrack", "enableSentry", false)
+}
+
 pub(crate) fn bootstrap_entry() {
    if !boot_gate::is_host_process() {
       return;
@@ -369,7 +385,7 @@ pub(crate) fn bootstrap_entry() {
    if BOOTSTRAPPED.swap(true, Ordering::AcqRel) {
       return;
    }
-   let _ = plugins::permissions_rpc_dev::record_startup_timing("loader:entry");
+   let _ = crate::startup_timings::record_startup_timing("loader:entry");
 
    let Ok(paths) = PhencordPaths::resolve() else {
       return;
@@ -382,8 +398,14 @@ pub(crate) fn bootstrap_entry() {
    let safe_mode = boot_gate::is_safe_start(&mut cfg, &paths.config_file);
 
    let exe_sha = env::current_exe().ok().and_then(|p| file_sha256(&p).ok());
-   let _ = plugins::permissions_rpc_dev::record_startup_timing("exe_hash:done");
+   let _ = crate::startup_timings::record_startup_timing("exe_hash:done");
    health::set_binary_info(exe_sha.clone(), safe_mode);
+
+   // Apply Discord's crash-report env switch synchronously while single-threaded,
+   // before Discord spawns background threads or `phencord-bootstrap` starts.
+   if !safe_mode {
+      plugin_bus::telemetry::apply_crash_reports_at_boot(should_block_crash_reports_at_boot(&cfg));
+   }
 
    log::info!(
       "phencord loader initialized (os={}, arch={}, safe_mode={}, sha={})",
@@ -406,7 +428,7 @@ pub(crate) fn bootstrap_entry() {
    };
    let base_live = image.base_va as usize;
    let report = load_or_scan_sigs(&paths, &image, exe_sha.as_deref());
-   let _ = plugins::permissions_rpc_dev::record_startup_timing("sigscan:done");
+   let _ = crate::startup_timings::record_startup_timing("sigscan:done");
    health::set_subsystem(
       "sigscan",
       HookState::Active,
@@ -447,7 +469,7 @@ pub(crate) fn bootstrap_entry() {
          health::set_subsystem("access_gate", HookState::Failed, e.clone());
       },
    }
-   let _ = plugins::permissions_rpc_dev::record_startup_timing("access_gate:done");
+   let _ = crate::startup_timings::record_startup_timing("access_gate:done");
 
    if safe_mode {
       log::info!("safe mode active - skipping themes, backdrop, plugins, and settings UI");
@@ -496,7 +518,7 @@ pub(crate) fn bootstrap_entry() {
          health::set_subsystem("mana_theme", HookState::Failed, e.clone());
       },
    }
-   let _ = plugins::permissions_rpc_dev::record_startup_timing("settings_theme:hooked");
+   let _ = crate::startup_timings::record_startup_timing("settings_theme:hooked");
 
    // Record shared message JSON pipeline & native plugin RVAs WITHOUT attaching
    // any hooks yet (strictly lazy).
@@ -557,7 +579,7 @@ pub(crate) fn bootstrap_entry() {
    let _ = run_plugin_boot(&report, &cfg, |fn_sigs| unsafe {
       fakenitro::install(base_live, fn_sigs)
    });
-   let _ = plugins::permissions_rpc_dev::record_startup_timing("plugins:boot_done");
+   let _ = crate::startup_timings::record_startup_timing("plugins:boot_done");
 
    // Defer UI/runtime startup to a background thread so dyld/OS loader returns
    // immediately.
@@ -590,7 +612,7 @@ pub(crate) fn bootstrap_entry() {
 
          apply_all_user_config(&paths);
          watcher::spawn_file_watcher(paths.clone());
-         let _ = plugins::permissions_rpc_dev::record_startup_timing("bootstrap:ready");
+         let _ = crate::startup_timings::record_startup_timing("bootstrap:ready");
 
          // Background update check -> drives Discord-style interactive update
          // popup.
@@ -598,4 +620,71 @@ pub(crate) fn bootstrap_entry() {
             self_update::spawn_startup_update_check(paths, upd_cfg);
          }
       });
+}
+
+#[cfg(test)]
+mod tests {
+   use serde_json::json;
+
+   use super::*;
+
+   #[test]
+   fn should_block_crash_reports_at_boot_respects_defaults_aliases_sentry_and_safe_mode() {
+      // Default config (`no-telemetry: true`, `enableSentry` unset) blocks.
+      assert!(should_block_crash_reports_at_boot(&PhencordConfig::default()));
+
+      // Missing plugin entry honors `default_enabled = true`.
+      let mut empty = PhencordConfig::default();
+      empty.plugins.clear();
+      assert!(should_block_crash_reports_at_boot(&empty));
+
+      // Canonical `noTrack: false` wins over legacy true aliases.
+      let mut canonical_off = PhencordConfig::default();
+      canonical_off.plugins.insert("noTrack".to_owned(), false);
+      canonical_off
+         .plugins
+         .insert("_core/noTrack".to_owned(), true);
+      canonical_off
+         .plugins
+         .insert("no-telemetry".to_owned(), true);
+      assert!(!should_block_crash_reports_at_boot(&canonical_off));
+
+      // Legacy `_core/noTrack: false` wins over default `no-telemetry: true`.
+      let mut legacy_core_off = PhencordConfig::default();
+      legacy_core_off
+         .plugins
+         .insert("_core/noTrack".to_owned(), false);
+      assert!(!should_block_crash_reports_at_boot(&legacy_core_off));
+
+      // Legacy `no-telemetry: false` disables crash-report blocking when others are absent.
+      let mut legacy_telemetry_off = PhencordConfig::default();
+      legacy_telemetry_off.plugins.clear();
+      legacy_telemetry_off
+         .plugins
+         .insert("no-telemetry".to_owned(), false);
+      assert!(!should_block_crash_reports_at_boot(&legacy_telemetry_off));
+
+      // Explicit `enableSentry: true` (canonical or legacy) allows crash reports.
+      for id in ["noTrack", "_core/noTrack", "no-telemetry"] {
+         let mut cfg = PhencordConfig::default();
+         cfg.set_plugin_setting(id, "enableSentry", json!(true));
+         assert!(
+            !should_block_crash_reports_at_boot(&cfg),
+            "enableSentry=true under {id} must allow crash reports"
+         );
+      }
+
+      // Canonical `enableSentry: false` overrides legacy `_core/noTrack: true`.
+      let mut canonical_sentry_off = PhencordConfig::default();
+      canonical_sentry_off.set_plugin_setting("_core/noTrack", "enableSentry", json!(true));
+      canonical_sentry_off.set_plugin_setting("noTrack", "enableSentry", json!(false));
+      assert!(should_block_crash_reports_at_boot(&canonical_sentry_off));
+
+      // Safe mode never blocks crash reports.
+      let safe_cfg = PhencordConfig {
+         safe_mode: true,
+         ..PhencordConfig::default()
+      };
+      assert!(!should_block_crash_reports_at_boot(&safe_cfg));
+   }
 }

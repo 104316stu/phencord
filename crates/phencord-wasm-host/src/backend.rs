@@ -12,9 +12,10 @@ use phencord_sdk::types_v2_rest::{RestInterceptClass, RestRoute, StoreQuery, Upl
 use phencord_sdk::types_v2_system::{
     AutoDndPolicy, ClientUiPolicyPatch, CustomIdlePolicy, CustomRpcSnapshot, LocalOverlayRequest,
     MediaCommand, MediaTrackSnapshot, MessageAlertPolicy, MusicRpcSnapshot, NavRoute,
-    NavigateStatus, PresenceFilterPolicy, UserStatus,
+    NavigateStatus, PresenceFilterPolicy, TelemetryPolicy, UserStatus,
 };
 use phencord_sdk::types_v2_ui::{MenuKind, UiTarget};
+use phencord_sdk::types_v2_wave3::{HeldActionKey, HttpRequest, KeyChord};
 
 /// Trusted host implementation backing every granted WASM import.
 ///
@@ -224,6 +225,9 @@ pub trait HostBackend: Send + Sync {
     ) -> Result<(), HostError> {
         Err(HostError::Unavailable)
     }
+    fn composer_replace(&self, _plugin_id: &str, _text: &str) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
     fn set_picker_send_policy(
         &self,
         _plugin_id: &str,
@@ -418,6 +422,118 @@ pub trait HostBackend: Send + Sync {
         &self,
         _plugin_id: &str,
         _req: &LocalOverlayRequest,
+    ) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn set_telemetry_policy(
+        &self,
+        _plugin_id: &str,
+        _policy: Option<&TelemetryPolicy>,
+    ) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn open_url(&self, _plugin_id: &str, _url: &str) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn custom_http_host_rules(&self) -> Vec<crate::security_v2_http::CustomHttpHostRule> {
+        Vec::new()
+    }
+    fn is_allowed_http_url(&self, url: &str) -> bool {
+        let custom_rules = self.custom_http_host_rules();
+        crate::security_v2_http::is_allowed_http_url(url, &custom_rules)
+    }
+    fn http_fetch(&self, _plugin_id: &str, _req: &HttpRequest) -> Result<u64, HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn cancel_http(&self, _plugin_id: &str, _req_id: u64) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn send_message(
+        &self,
+        _plugin_id: &str,
+        _channel_id: &str,
+        _content: &str,
+        _reply_to_message_id: Option<&str>,
+        _gesture_token: Option<u64>,
+    ) -> Result<u64, HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn edit_message(
+        &self,
+        _plugin_id: &str,
+        _channel_id: &str,
+        _message_id: &str,
+        _content: &str,
+        _gesture_token: u64,
+    ) -> Result<u64, HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn delete_message(
+        &self,
+        _plugin_id: &str,
+        _channel_id: &str,
+        _message_id: &str,
+        _gesture_token: u64,
+    ) -> Result<u64, HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn set_reaction(
+        &self,
+        _plugin_id: &str,
+        _channel_id: &str,
+        _message_id: &str,
+        _emoji: &str,
+        _add: bool,
+        _gesture_token: Option<u64>,
+    ) -> Result<u64, HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn mark_channel_read(&self, _plugin_id: &str, _channel_id: &str) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn mark_guilds_read(&self, _plugin_id: &str, _guild_ids: &[String]) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn save_bytes_to_downloads(
+        &self,
+        _plugin_id: &str,
+        _filename: &str,
+        _data: &[u8],
+    ) -> Result<bool, HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn save_attachment_to_downloads(
+        &self,
+        _plugin_id: &str,
+        _url: &str,
+        _filename_hint: Option<&str>,
+    ) -> Result<u64, HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn set_keybinds(&self, _plugin_id: &str, _chords: &[KeyChord]) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn is_action_key_held(
+        &self,
+        _plugin_id: &str,
+        _key: HeldActionKey,
+    ) -> Result<bool, HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn set_wave3_client_policy(
+        &self,
+        _plugin_id: &str,
+        _bits: u32,
+        _zoom_x100: Option<u32>,
+        _friend_sort_mode: Option<u8>,
+    ) -> Result<(), HostError> {
+        Err(HostError::Unavailable)
+    }
+    fn set_oneko_config(
+        &self,
+        _plugin_id: &str,
+        _enabled: bool,
+        _speed: f32,
     ) -> Result<(), HostError> {
         Err(HostError::Unavailable)
     }

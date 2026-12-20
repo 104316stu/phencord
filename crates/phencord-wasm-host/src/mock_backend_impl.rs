@@ -13,7 +13,7 @@ use phencord_sdk::types_v2_rest::{RestInterceptClass, RestRoute, StoreQuery, Upl
 use phencord_sdk::types_v2_system::{
     AutoDndPolicy, ClientUiPolicyPatch, CustomIdlePolicy, CustomRpcSnapshot, LocalOverlayRequest,
     MediaCommand, MediaTrackSnapshot, MessageAlertPolicy, MusicRpcSnapshot, NavRoute,
-    NavigateStatus, PresenceFilterPolicy, UserStatus,
+    NavigateStatus, PresenceFilterPolicy, TelemetryPolicy, UserStatus,
 };
 use phencord_sdk::types_v2_ui::{MenuKind, UiTarget};
 
@@ -293,6 +293,10 @@ impl HostBackend for MockHostBackend {
         self.with_state_mut(|s| s.v2.composer_mentions.push((p.to_owned(), ch.to_owned(), u.to_owned())));
         Ok(())
     }
+    fn composer_replace(&self, p: &str, text: &str) -> Result<(), HostError> {
+        self.with_state_mut(|s| s.v2.composer_replaces.push((p.to_owned(), text.to_owned())));
+        Ok(())
+    }
     fn set_picker_send_policy(&self, p: &str, g: bool, st: bool) -> Result<(), HostError> {
         self.with_state_mut(|s| opt_insert(&mut s.v2.picker_policies, p, (g || st).then_some(&(g, st))));
         Ok(())
@@ -457,6 +461,28 @@ impl HostBackend for MockHostBackend {
         self.with_state_mut(|s| s.v2.overlay_notifications.push((p.to_owned(), req.clone())));
         Ok(())
     }
+    fn set_telemetry_policy(&self, p: &str, pol: Option<&TelemetryPolicy>) -> Result<(), HostError> {
+        self.with_state_mut(|s| opt_insert(&mut s.v2.telemetry_policies, p, pol));
+        Ok(())
+    }
+    fn open_url(&self, p: &str, url: &str) -> Result<(), HostError> {
+        self.with_state_mut(|s| s.v2.open_urls.push((p.to_owned(), url.to_owned())));
+        Ok(())
+    }
+    fn http_fetch(&self, p: &str, req: &phencord_sdk::types_v2_wave3::HttpRequest) -> Result<u64, HostError> { Ok(self.with_state_mut(|s| s.v2.record_http_fetch(p, req))) }
+    fn cancel_http(&self, p: &str, req_id: u64) -> Result<(), HostError> { self.with_state_mut(|s| s.v2.cancelled_http.push((p.to_owned(), req_id))); Ok(()) }
+    fn send_message(&self, p: &str, ch: &str, c: &str, r: Option<&str>, t: Option<u64>) -> Result<u64, HostError> { Ok(self.with_state_mut(|s| s.v2.record_send_message(p, ch, c, r, t))) }
+    fn edit_message(&self, p: &str, ch: &str, m: &str, c: &str, t: u64) -> Result<u64, HostError> { Ok(self.with_state_mut(|s| s.v2.record_edit_message(p, ch, m, c, t))) }
+    fn delete_message(&self, p: &str, ch: &str, m: &str, t: u64) -> Result<u64, HostError> { Ok(self.with_state_mut(|s| s.v2.record_delete_message(p, ch, m, t))) }
+    fn set_reaction(&self, p: &str, ch: &str, m: &str, e: &str, a: bool, t: Option<u64>) -> Result<u64, HostError> { Ok(self.with_state_mut(|s| s.v2.record_reaction(p, ch, m, e, a, t))) }
+    fn mark_channel_read(&self, p: &str, ch: &str) -> Result<(), HostError> { self.with_state_mut(|s| s.v2.marked_channels_read.push((p.to_owned(), ch.to_owned()))); Ok(()) }
+    fn mark_guilds_read(&self, p: &str, gids: &[String]) -> Result<(), HostError> { self.with_state_mut(|s| s.v2.marked_guilds_read.push((p.to_owned(), gids.to_vec()))); Ok(()) }
+    fn save_bytes_to_downloads(&self, p: &str, name: &str, d: &[u8]) -> Result<bool, HostError> { self.with_state_mut(|s| s.v2.saved_bytes.push((p.to_owned(), name.to_owned(), d.to_vec()))); Ok(true) }
+    fn save_attachment_to_downloads(&self, p: &str, u: &str, h: Option<&str>) -> Result<u64, HostError> { Ok(self.with_state_mut(|s| s.v2.record_save_attachment(p, u, h))) }
+    fn set_keybinds(&self, p: &str, c: &[phencord_sdk::types_v2_wave3::KeyChord]) -> Result<(), HostError> { self.with_state_mut(|s| slice_insert(&mut s.v2.keybinds, p, c)); Ok(()) }
+    fn is_action_key_held(&self, _p: &str, k: phencord_sdk::types_v2_wave3::HeldActionKey) -> Result<bool, HostError> { Ok(self.with_state_mut(|s| s.v2.held_action_keys.contains(&k))) }
+    fn set_wave3_client_policy(&self, p: &str, b: u32, z: Option<u32>, s_: Option<u8>) -> Result<(), HostError> { self.with_state_mut(|s| s.v2.set_wave3_policy(p, b, z, s_)); Ok(()) }
+    fn set_oneko_config(&self, p: &str, e: bool, sp: f32) -> Result<(), HostError> { self.with_state_mut(|s| s.v2.set_oneko(p, e, sp)); Ok(()) }
     fn revoke_plugin_v2_resources(&self, p: &str) {
         self.with_state_mut(|s| s.v2.revoke(p));
     }

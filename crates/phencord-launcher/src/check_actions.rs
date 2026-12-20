@@ -10,6 +10,7 @@ use phencord_sigscan::{
    MessageGateSigs,
    RestActionSigs,
    ScanReport,
+   Wave3HookSigs,
 };
 
 /// Formats the `actions` section of `phencord check`, showing core (`n/25`) and
@@ -191,6 +192,51 @@ pub(crate) fn format_composer_hooks_report(c: &ComposerHookSigs) -> String {
       c.toggle_burst_takes_picker,
       fmt_rva(c.quick_reactions_take_rva),
       fmt_rva(c.hover_bar_shift_rva),
+   )
+}
+
+pub(crate) fn format_wave3_report(w3: &Wave3HookSigs) -> String {
+   let fmt_rva = |v: Option<u64>| v.map(|r| format!("{r:#x}"));
+   let fmt_off = |v: Option<usize>| v.map(|o| format!("{o:#x}"));
+   let total = Wave3HookSigs::TOTAL_FIELDS + Wave3HookSigs::TOTAL_OFFSET_FIELDS + 1;
+   let blocked: Vec<String> = w3
+      .blocked_row_builder_rvas
+      .iter()
+      .map(|r| format!("{r:#x}"))
+      .collect();
+   format!(
+      "       wave3        -> ({}/{total}) link_open={:?}, suspicious_dl={:?}, gif_front=({:?}, poll={:?}), gif_fav=({:?}, poll={:?})\n       wave3b       -> pip=({:?}, {:?}, {:?}), voice=({:?}, {:?}), spoilers=(in={:?}, app={:?}, state={:?}), avatar_zoom=({:?}, set={:?}), status_geom={:?}, profile_theme={:?}, shiki={:?}, blocked={blocked:?}, tooltip=(b={:?}, h={:?}), mv_zoom=({:?}, off={:?}), upload=({:?}, attach={:?})\n       wave3c       -> friend_req_sort={:?}, folders=(toggle={:?}, collapse_all={:?}), hidden_things=(timeout={:?}, mod_view={:?})\n",
+      w3.resolved_count(),
+      fmt_rva(w3.link_open_checked_rva),
+      fmt_rva(w3.suspicious_download_rva),
+      fmt_rva(w3.gif_picker_front_page_rva),
+      fmt_rva(w3.gif_picker_front_page_poll_rva),
+      fmt_rva(w3.gif_picker_load_favorites_rva),
+      fmt_rva(w3.gif_picker_load_favorites_poll_rva),
+      fmt_rva(w3.media_pip_gate_1_rva),
+      fmt_rva(w3.media_pip_gate_2_rva),
+      fmt_rva(w3.media_pip_gate_3_rva),
+      fmt_rva(w3.voice_msg_recording_gate_rva),
+      fmt_rva(w3.voice_msg_recording_exp_rva),
+      fmt_rva(w3.spoiler_inline_revealed_rva),
+      fmt_rva(w3.spoiler_app_revealed_rva),
+      fmt_rva(w3.spoiler_state_revealed_rva),
+      fmt_rva(w3.avatar_zoom_slider_rva),
+      fmt_rva(w3.avatar_zoom_set_rva),
+      fmt_rva(w3.avatar_status_geom_rva),
+      fmt_rva(w3.profile_theme_render_rva),
+      fmt_rva(w3.syntax_highlight_dispatch_rva),
+      fmt_off(w3.tooltip_builder_off),
+      fmt_off(w3.hoverable_tooltip_off),
+      fmt_rva(w3.media_viewer_zoom_rva),
+      fmt_off(w3.media_viewer_zoom_off),
+      fmt_rva(w3.upload_file_action_rva),
+      fmt_rva(w3.channel_attach_open_rva),
+      fmt_rva(w3.friend_requests_sort_rva),
+      fmt_rva(w3.folder_toggle_rva),
+      fmt_rva(w3.folder_collapse_all_rva),
+      fmt_rva(w3.timeout_perm_gate_rva),
+      fmt_rva(w3.mod_view_perm_gate_rva),
    )
 }
 

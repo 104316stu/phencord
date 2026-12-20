@@ -18,6 +18,7 @@ use crate::types_v2_ui::{
     DynamicMenuItem, MenuTarget, UiMouseEvent, UiMouseVerdict, UiNodeSnapshot, UiOp, UiTextOp,
     UiTextSnapshot,
 };
+use crate::types_v2_wave3::{HttpResponseEvent, KeybindEvent};
 
 /// Lifecycle and full ABI v2 event dispatch driver backed by [`MockHostV2`].
 pub struct TestHarnessV2<P: PluginV2> {
@@ -169,5 +170,13 @@ impl<P: PluginV2> TestHarnessV2<P> {
     pub fn dispatch_timer(&mut self, timer_id: u64, now_ms: u64) {
         let mut cx = CxV2::new(&mut self.host);
         self.plugin.on_timer(&mut cx, timer_id, now_ms);
+    }
+    pub fn dispatch_http_response(&mut self, ev: &HttpResponseEvent) {
+        let mut cx = CxV2::new(&mut self.host);
+        self.plugin.on_http_response(&mut cx, ev);
+    }
+    pub fn dispatch_keybind(&mut self, ev: &KeybindEvent) {
+        let mut cx = CxV2::new(&mut self.host);
+        self.plugin.on_keybind(&mut cx, ev);
     }
 }

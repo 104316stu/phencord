@@ -12,6 +12,7 @@ use phencord_sdk::types_v2_ui::{
     DynamicMenuItem, MenuTarget, UiMouseEvent, UiMouseVerdict, UiNodeSnapshot, UiOp, UiTextOp,
     UiTextSnapshot,
 };
+use phencord_sdk::types_v2_wave3::{HttpResponseEvent, KeybindEvent};
 
 use crate::convert::{host_error_to_wit, verdict_from_wit};
 use crate::convert_v2::{open_url_request_to_wit, url_verdict_from_wit};
@@ -23,10 +24,13 @@ use crate::convert_v2_ui::{
     dynamic_menu_item_from_wit, menu_target_to_wit, ui_mouse_event_to_wit,
     ui_node_snapshot_to_wit, ui_op_from_wit, ui_text_op_from_wit, ui_text_snapshot_to_wit,
 };
+use crate::convert_v2_wave3::{http_response_event_to_wit, keybind_event_to_wit};
 use crate::engine::EpochWatchdog;
 use crate::instance::{arm_call, fmt_wt_err};
 use crate::instance_v2::ActiveInstanceV2;
-use crate::security_v2::{BUDGET_UI_FRAME, BUDGET_V2_ASYNC, BUDGET_V2_EVENT, BUDGET_V2_REST};
+use crate::security_v2::{
+    BUDGET_UI_FRAME, BUDGET_V2_ASYNC, BUDGET_V2_ATTACHMENT, BUDGET_V2_EVENT, BUDGET_V2_REST,
+};
 use crate::store_state_v2::RequestKind;
 
 impl ActiveInstanceV2 {
@@ -172,12 +176,11 @@ impl ActiveInstanceV2 {
         req_id: u64,
         res: Result<&RestResponse, HostError>,
     ) -> Result<(), String> {
-        if !self
-            .store
-            .data_mut()
-            .owned_v2
-            .take_request(req_id, RequestKind::Rest)
-        {
+        if !self.store.data_mut().owned_v2.take_request_any(
+            req_id,
+            RequestKind::Rest,
+            RequestKind::Download,
+        ) {
             return Ok(());
         }
         let Some(ref guest) = self.exports.async_cb else {
@@ -225,7 +228,7 @@ impl ActiveInstanceV2 {
         let Some(ref guest) = self.exports.async_cb else {
             return Ok(());
         };
-        arm_call(&mut self.store, BUDGET_V2_ASYNC).map_err(fmt_wt_err)?;
+        arm_call(&mut self.store, BUDGET_V2_ATTACHMENT).map_err(fmt_wt_err)?;
         let wit_res = res.map(attachment_payload_to_wit).map_err(host_error_to_wit);
         let _g = wd.enter();
         guest
@@ -327,6 +330,47 @@ impl ActiveInstanceV2 {
         let _g = wd.enter();
         guest
             .call_on_timer(&mut self.store, timer_id, now_ms)
+            .map_err(fmt_wt_err)
+    }
+
+    pub fn call_on_http_response(
+        &mut self,
+        wd: &EpochWatchdog,
+        ev: &HttpResponseEvent,
+    ) -> Result<(), String> {
+        if !self
+            .store
+            .data_mut()
+            .owned_v2
+            .active_http_requests
+            .remove(&ev.req_id)
+        {
+            return Ok(());
+        }
+        let Some(ref guest) = self.exports.async_cb else {
+            return Ok(());
+        };
+        arm_call(&mut self.store, BUDGET_V2_ATTACHMENT).map_err(fmt_wt_err)?;
+        let wit_ev = http_response_event_to_wit(ev);
+        let _g = wd.enter();
+        guest
+            .call_on_http_response(&mut self.store, &wit_ev)
+            .map_err(fmt_wt_err)
+    }
+
+    pub fn call_on_keybind(
+        &mut self,
+        wd: &EpochWatchdog,
+        ev: &KeybindEvent,
+    ) -> Result<(), String> {
+        let Some(ref guest) = self.exports.keybinds else {
+            return Ok(());
+        };
+        arm_call(&mut self.store, BUDGET_V2_EVENT).map_err(fmt_wt_err)?;
+        let wit_ev = keybind_event_to_wit(ev);
+        let _g = wd.enter();
+        guest
+            .call_on_keybind(&mut self.store, wit_ev)
             .map_err(fmt_wt_err)
     }
 }

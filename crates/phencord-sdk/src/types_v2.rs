@@ -22,6 +22,7 @@ pub const ALLOWED_GATEWAY_EVENTS: &[&str] = &[
     "GUILD_UPDATE",
     "GUILD_DELETE",
     "GUILD_MEMBER_UPDATE",
+    "GUILD_MEMBER_ADD",
     "GUILD_MEMBER_LIST_UPDATE",
     "GUILD_ROLE_CREATE",
     "GUILD_ROLE_UPDATE",
@@ -48,11 +49,12 @@ pub const ALLOWED_GATEWAY_EVENTS: &[&str] = &[
     "RELATIONSHIP_REMOVE",
     "RELATIONSHIP_UPDATE",
     "USER_SETTINGS_PROTO_UPDATE",
+    "USER_UPDATE",
     "SESSIONS_REPLACE",
     "TYPING_START",
 ];
 
-/// Fine-grained capabilities added in ABI v2 (bits 16..=44 of `GrantSet`).
+/// Fine-grained capabilities added in ABI v2 (bits 16..=51 of `GrantSet`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GrantV2 {
@@ -85,10 +87,17 @@ pub enum GrantV2 {
     MediaControl,
     RpcIpc,
     LocalNotifier,
+    TelemetryPolicy,
+    HttpFetch,
+    MessageActions,
+    ReadStateActions,
+    Keybind,
+    DownloadsWrite,
+    ClientPolicy,
 }
 
 impl GrantV2 {
-    /// All 29 ABI v2 grants in canonical declaration order (bits 16..=44).
+    /// All 36 ABI v2 grants in canonical declaration order (bits 16..=51).
     pub const ALL: &'static [Self] = &[
         Self::OpenUrl,
         Self::UiTapLayout,
@@ -119,6 +128,13 @@ impl GrantV2 {
         Self::MediaControl,
         Self::RpcIpc,
         Self::LocalNotifier,
+        Self::TelemetryPolicy,
+        Self::HttpFetch,
+        Self::MessageActions,
+        Self::ReadStateActions,
+        Self::Keybind,
+        Self::DownloadsWrite,
+        Self::ClientPolicy,
     ];
 
     /// Canonical kebab-case identifier matching the WIT `grant-v2` enum.
@@ -153,10 +169,17 @@ impl GrantV2 {
             Self::MediaControl => "media-control",
             Self::RpcIpc => "rpc-ipc",
             Self::LocalNotifier => "local-notifier",
+            Self::TelemetryPolicy => "telemetry-policy",
+            Self::HttpFetch => "http-fetch",
+            Self::MessageActions => "message-actions",
+            Self::ReadStateActions => "read-state-actions",
+            Self::Keybind => "keybind",
+            Self::DownloadsWrite => "downloads-write",
+            Self::ClientPolicy => "client-policy",
         }
     }
 
-    /// Bit index in the 64-bit `GrantSet` (`16..=44`).
+    /// Bit index in the 64-bit `GrantSet` (`16..=51`).
     pub const fn bit_index(self) -> u32 {
         match self {
             Self::OpenUrl => 16,
@@ -188,6 +211,13 @@ impl GrantV2 {
             Self::MediaControl => 42,
             Self::RpcIpc => 43,
             Self::LocalNotifier => 44,
+            Self::TelemetryPolicy => 45,
+            Self::HttpFetch => 46,
+            Self::MessageActions => 47,
+            Self::ReadStateActions => 48,
+            Self::Keybind => 49,
+            Self::DownloadsWrite => 50,
+            Self::ClientPolicy => 51,
         }
     }
 
@@ -225,6 +255,13 @@ impl GrantV2 {
             "media-control" | "MediaControl" => Some(Self::MediaControl),
             "rpc-ipc" | "RpcIpc" => Some(Self::RpcIpc),
             "local-notifier" | "LocalNotifier" => Some(Self::LocalNotifier),
+            "telemetry-policy" | "TelemetryPolicy" => Some(Self::TelemetryPolicy),
+            "http-fetch" | "HttpFetch" => Some(Self::HttpFetch),
+            "message-actions" | "MessageActions" => Some(Self::MessageActions),
+            "read-state-actions" | "ReadStateActions" => Some(Self::ReadStateActions),
+            "keybind" | "Keybind" => Some(Self::Keybind),
+            "downloads-write" | "DownloadsWrite" => Some(Self::DownloadsWrite),
+            "client-policy" | "ClientPolicy" => Some(Self::ClientPolicy),
             _ => None,
         }
     }
@@ -253,7 +290,9 @@ impl ImplementedHooks {
     pub const ASYNC_CALLBACKS: Self = Self(1 << 13);
     pub const MENU_CONTRIBUTOR: Self = Self(1 << 14);
     pub const TIMER_CALLBACK: Self = Self(1 << 15);
-    pub const ALL_MASK: u32 = (1 << 16) - 1;
+    pub const HTTP_RESPONSE: Self = Self(1 << 16);
+    pub const KEYBIND: Self = Self(1 << 17);
+    pub const ALL_MASK: u32 = (1 << 18) - 1;
 
     pub const fn from_bits(bits: u32) -> Self {
         Self(bits)

@@ -367,6 +367,18 @@ fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>) {
             let mouse_action = convert_mouse_binding(plugin_id, &b);
             let _ = node.on_mouse_down(mouse_action);
          },
+         UiOp::AttachRightClick(b) => {
+            let action = bind_action_slot(
+               wasm_v2_io::ActionKind::UiMouse,
+               plugin_id,
+               &b.action_id,
+               b.target_id.as_deref(),
+               b.payload_json.as_deref(),
+               b.button,
+               b.phase,
+            );
+            let _ = node.on_right_click(action);
+         },
       }
    }
 }

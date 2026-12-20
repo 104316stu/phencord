@@ -287,10 +287,11 @@ fn wasm_filter_search_and_canonical_shadow_dedup() {
    assert!(!wasm_plugin_matches_search(&active, "tripped"));
 
    // Canonical-ID shadow dedup hides shadowed native plugins while protecting
-   // forbidden IDs (`_core/noTrack`, `fakeNitro`).
+   // forbidden IDs (`fakeNitro`). `noTrack` / `no-telemetry` / `_core/noTrack`
+   // are WASM plugins and are NOT forbidden.
    let mut shadowed = HashSet::new();
    shadowed.insert("silentTyping".to_owned());
-   shadowed.insert("_core/noTrack".to_owned());
+   shadowed.insert("noTrack".to_owned());
    shadowed.insert("fakeNitro".to_owned());
    let snap = WasmUiSnapshot {
       plugins: Vec::new(),
@@ -300,8 +301,9 @@ fn wasm_filter_search_and_canonical_shadow_dedup() {
    };
    assert!(is_shadowed_in_snapshot(&snap, "silentTyping"));
    assert!(is_shadowed_in_snapshot(&snap, "silent-typing"));
-   assert!(!is_shadowed_in_snapshot(&snap, "_core/noTrack"));
-   assert!(!is_shadowed_in_snapshot(&snap, "no-telemetry"));
+   assert!(is_shadowed_in_snapshot(&snap, "noTrack"));
+   assert!(is_shadowed_in_snapshot(&snap, "_core/noTrack"));
+   assert!(is_shadowed_in_snapshot(&snap, "no-telemetry"));
    assert!(!is_shadowed_in_snapshot(&snap, "fakeNitro"));
    assert!(!is_shadowed_in_snapshot(&snap, "fakenitro"));
 

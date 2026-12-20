@@ -15,62 +15,38 @@ use std::{
    },
 };
 
-use super::state::{
-   KeyEdit,
-   MAX_INPUT_BYTES,
-   apply_edit,
-   ensure_settings_open_for_key_event,
-   has_any_focus,
+use super::{
+   keybinds::{
+      self,
+      KeyChord,
+   },
+   macos_keys::{
+      EditShortcut,
+      MOD_CMD,
+      MOD_CTRL,
+      map_edit_shortcut,
+      modifiers_from_macos,
+      should_suppress_f1,
+      translate_macos_key_code,
+   },
+   state::{
+      KeyEdit,
+      MAX_INPUT_BYTES,
+      apply_edit,
+      ensure_settings_open_for_key_event,
+      has_any_focus,
+   },
 };
 
 const NSEVENT_TYPE_KEY_DOWN: u64 = 10;
+const NSEVENT_TYPE_KEY_UP: u64 = 11;
+const NSEVENT_TYPE_FLAGS_CHANGED: u64 = 12;
 const NSEVENT_TYPE_OTHER_MOUSE_DOWN: u64 = 25;
 const NSEVENT_MASK_KEY_DOWN: u64 = 1u64 << NSEVENT_TYPE_KEY_DOWN;
+const NSEVENT_MASK_KEY_UP: u64 = 1u64 << NSEVENT_TYPE_KEY_UP;
+const NSEVENT_MASK_FLAGS_CHANGED: u64 = 1u64 << NSEVENT_TYPE_FLAGS_CHANGED;
 const NSEVENT_MASK_OTHER_MOUSE_DOWN: u64 = 1u64 << NSEVENT_TYPE_OTHER_MOUSE_DOWN;
-const MOD_CTRL: u64 = 1 << 18;
-const MOD_OPT: u64 = 1 << 19;
-const MOD_CMD: u64 = 1 << 20;
-const KEY_CODE_F1: u16 = 122;
 const BLOCK_IS_GLOBAL: i32 = 1 << 28;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EditShortcut {
-   SelectAll,
-   Cut,
-   Copy,
-   Paste,
-}
-
-/// Maps `Cmd`/`Ctrl` editing shortcuts by lowercased
-/// `charactersIgnoringModifiers` first so AZERTY/Dvorak layouts match their
-/// logical letter, falling back to physical ANSI `keyCode` (`0/7/8/9`) only
-/// when `charactersIgnoringModifiers` is empty or non-ASCII (e.g. Cyrillic).
-fn map_edit_shortcut(chars_ignoring_mods: Option<&str>, key_code: u16) -> Option<EditShortcut> {
-   let chars = chars_ignoring_mods.unwrap_or("");
-   if !chars.is_empty() && chars.is_ascii() {
-      return match chars.to_ascii_lowercase().as_str() {
-         "a" => Some(EditShortcut::SelectAll),
-         "x" => Some(EditShortcut::Cut),
-         "c" => Some(EditShortcut::Copy),
-         "v" => Some(EditShortcut::Paste),
-         _ => None,
-      };
-   }
-   match key_code {
-      0 => Some(EditShortcut::SelectAll),
-      7 => Some(EditShortcut::Cut),
-      8 => Some(EditShortcut::Copy),
-      9 => Some(EditShortcut::Paste),
-      _ => None,
-   }
-}
-
-/// Returns `true` when `NoF1` should swallow this `KeyDown` event.
-/// Suppresses bare `F1` (and `Shift`/`CapsLock`/`Fn`+`F1`) while letting
-/// `Cmd`/`Ctrl`/`Option`+`F1` pass through to macOS and app shortcuts.
-fn should_suppress_f1(key_code: u16, mods: u64, no_f1_active: bool) -> bool {
-   no_f1_active && key_code == KEY_CODE_F1 && (mods & (MOD_CMD | MOD_CTRL | MOD_OPT)) == 0
-}
 
 #[repr(C)]
 struct BlockDescriptor {
@@ -88,6 +64,17 @@ struct GlobalBlock {
 }
 
 unsafe impl Sync for GlobalBlock {}
+
+#[repr(C)]
+struct NotifyBlock {
+   isa:        *const c_void,
+   flags:      i32,
+   reserved:   i32,
+   invoke:     unsafe extern "C" fn(*const c_void, *mut c_void),
+   descriptor: *const BlockDescriptor,
+}
+
+unsafe impl Sync for NotifyBlock {}
 
 #[link(name = "AppKit", kind = "framework")]
 #[link(name = "objc")]
@@ -144,6 +131,14 @@ static KEY_DOWN_BLOCK: GlobalBlock = GlobalBlock {
    descriptor: &BLOCK_DESC,
 };
 
+static RESIGN_ACTIVE_BLOCK: NotifyBlock = NotifyBlock {
+   isa:        unsafe { &_NSConcreteGlobalBlock as *const c_void },
+   flags:      BLOCK_IS_GLOBAL,
+   reserved:   0,
+   invoke:     resign_active_invoke,
+   descriptor: &BLOCK_DESC,
+};
+
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 #[inline]
@@ -154,6 +149,13 @@ unsafe fn sel(name: &CStr) -> *mut c_void {
 #[inline]
 unsafe fn msg0_ptr(obj: *mut c_void, s: &CStr) -> *mut c_void {
    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+      unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+   unsafe { f(obj, sel(s)) }
+}
+
+#[inline]
+unsafe fn msg0_u8(obj: *mut c_void, s: &CStr) -> u8 {
+   let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u8 =
       unsafe { std::mem::transmute(objc_msgSend as *const ()) };
    unsafe { f(obj, sel(s)) }
 }
@@ -267,6 +269,23 @@ unsafe fn edit_shortcut_for_event(ns_event: *mut c_void, key_code: u16) -> Optio
    map_edit_shortcut(chars.as_deref(), key_code)
 }
 
+unsafe extern "C" fn resign_active_invoke(_block: *const c_void, _note: *mut c_void) {
+   let _ = std::panic::catch_unwind(keybinds::clear_all_held_keys);
+}
+
+unsafe fn active_key_window() -> *mut c_void {
+   // SAFETY: Queries `[NSApplication sharedApplication].keyWindow` on main thread.
+   let app_cls = unsafe { objc_getClass(c"NSApplication".as_ptr()) };
+   if app_cls.is_null() {
+      return ptr::null_mut();
+   }
+   let app = unsafe { msg0_ptr(app_cls, c"sharedApplication") };
+   if app.is_null() {
+      return ptr::null_mut();
+   }
+   unsafe { msg0_ptr(app, c"keyWindow") }
+}
+
 unsafe extern "C" fn key_down_monitor_invoke(
    _block: *const c_void,
    ns_event: *mut c_void,
@@ -286,35 +305,51 @@ unsafe extern "C" fn key_down_monitor_invoke(
          }
          return ns_event;
       }
+      if evt_type == NSEVENT_TYPE_FLAGS_CHANGED {
+         let mods = msg0_u64(ns_event, c"modifierFlags");
+         keybinds::handle_os_flags_changed(modifiers_from_macos(mods));
+         return ns_event;
+      }
+      if evt_type == NSEVENT_TYPE_KEY_UP {
+         let key_code = msg0_u16(ns_event, c"keyCode");
+         if let Some(key) = translate_macos_key_code(key_code) {
+            keybinds::handle_os_key_up(key);
+         }
+         return ns_event;
+      }
       if evt_type != NSEVENT_TYPE_KEY_DOWN {
          return ns_event;
       }
       let key_code = msg0_u16(ns_event, c"keyCode");
       let mods = msg0_u64(ns_event, c"modifierFlags");
+      let is_repeat = msg0_u8(ns_event, c"isARepeat") != 0;
+      let mod_mask = modifiers_from_macos(mods);
+      let mapped_key = translate_macos_key_code(key_code);
+      if let Some(key) = mapped_key {
+         keybinds::record_os_key_down(key, mod_mask);
+      } else {
+         keybinds::handle_os_flags_changed(mod_mask);
+      }
       // NoF1 plugin: swallow unmodified F1 (macOS keyCode 122) across Discord
       // when enabled.
       if should_suppress_f1(key_code, mods, super::is_no_f1_active()) {
          return ptr::null_mut();
       }
-      // Never capture keystrokes once Phencord Settings is closed; auto-blur
-      // any stale focus.
-      if !ensure_settings_open_for_key_event() {
-         return ns_event;
-      }
       // Only intercept key events directed at the active key window.
       let evt_win = msg0_ptr(ns_event, c"window");
-      let app_cls = objc_getClass(c"NSApplication".as_ptr());
-      let key_win = if !app_cls.is_null() {
-         let app = msg0_ptr(app_cls, c"sharedApplication");
-         if !app.is_null() {
-            msg0_ptr(app, c"keyWindow")
-         } else {
-            ptr::null_mut()
+      let key_win = active_key_window();
+      let in_key_win = !evt_win.is_null() && !key_win.is_null() && evt_win == key_win;
+      // Never capture keystrokes once Phencord Settings is closed; auto-blur
+      // any stale focus, then offer allowlisted chords to keybind subscribers.
+      if !ensure_settings_open_for_key_event() {
+         if !is_repeat && in_key_win {
+            if let Some(key) = mapped_key {
+               let _ = keybinds::dispatch_os_key_down(KeyChord::new(key, mod_mask));
+            }
          }
-      } else {
-         ptr::null_mut()
-      };
-      if evt_win.is_null() || key_win.is_null() || evt_win != key_win {
+         return ns_event;
+      }
+      if !in_key_win {
          return ns_event;
       }
 
@@ -386,25 +421,62 @@ unsafe extern "C" fn key_down_monitor_invoke(
    .unwrap_or(ns_event)
 }
 
+unsafe fn register_resign_active_observer() {
+   let nc_cls = unsafe { objc_getClass(c"NSNotificationCenter".as_ptr()) };
+   if nc_cls.is_null() {
+      return;
+   }
+   let nc = unsafe { msg0_ptr(nc_cls, c"defaultCenter") };
+   let name = unsafe { rust_to_nsstring("NSApplicationDidResignActiveNotification") };
+   if nc.is_null() || name.is_null() {
+      return;
+   }
+   let f: unsafe extern "C" fn(
+      *mut c_void,
+      *mut c_void,
+      *mut c_void,
+      *mut c_void,
+      *mut c_void,
+      *const c_void,
+   ) -> *mut c_void = unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+   let observer = unsafe {
+      f(
+         nc,
+         sel(c"addObserverForName:object:queue:usingBlock:"),
+         name,
+         ptr::null_mut(),
+         ptr::null_mut(),
+         (&raw const RESIGN_ACTIVE_BLOCK).cast(),
+      )
+   };
+   if observer.is_null() {
+      log::warn!("native_input: failed to register NSApplicationDidResignActiveNotification");
+   }
+}
+
 unsafe extern "C" fn register_monitor_main(_ctx: *mut c_void) {
    let _ = std::panic::catch_unwind(|| unsafe {
+      let _pool = AutoreleasePool::new();
       let cls = objc_getClass(c"NSEvent".as_ptr());
-      if cls.is_null() {
-         return;
-      }
-      let f: unsafe extern "C" fn(*mut c_void, *mut c_void, u64, *const c_void) -> *mut c_void =
-         std::mem::transmute(objc_msgSend as *const ());
-      let monitor = f(
-         cls,
-         sel(c"addLocalMonitorForEventsMatchingMask:handler:"),
-         NSEVENT_MASK_KEY_DOWN | NSEVENT_MASK_OTHER_MOUSE_DOWN,
-         (&raw const KEY_DOWN_BLOCK).cast(),
-      );
-      if !monitor.is_null() {
-         log::info!(
-            "native_input: installed macOS NSEvent KeyDown monitor for in-Discord text inputs"
+      if !cls.is_null() {
+         let f: unsafe extern "C" fn(*mut c_void, *mut c_void, u64, *const c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const ());
+         let monitor = f(
+            cls,
+            sel(c"addLocalMonitorForEventsMatchingMask:handler:"),
+            NSEVENT_MASK_KEY_DOWN
+               | NSEVENT_MASK_KEY_UP
+               | NSEVENT_MASK_FLAGS_CHANGED
+               | NSEVENT_MASK_OTHER_MOUSE_DOWN,
+            (&raw const KEY_DOWN_BLOCK).cast(),
          );
+         if !monitor.is_null() {
+            log::info!(
+               "native_input: installed macOS NSEvent monitor for in-Discord inputs and keybinds"
+            );
+         }
       }
+      register_resign_active_observer();
    });
 }
 
@@ -507,6 +579,11 @@ pub fn install() {
    }
 }
 
+#[cfg(test)]
+use super::macos_keys::{
+   KEY_CODE_F1,
+   MOD_OPT,
+};
 #[cfg(test)]
 #[path = "macos_tests.rs"]
 mod tests;

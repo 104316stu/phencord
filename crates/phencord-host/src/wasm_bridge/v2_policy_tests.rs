@@ -541,6 +541,53 @@ fn client_ui_policies_experiments_input_badge_panels_and_rpc_lifecycle() {
       backend.navigate("p1", &NavRoute::DmChannel("123456789012345678".to_owned())),
       Ok(NavigateStatus::Navigated)
    );
+   assert_eq!(
+      backend.navigate(
+         "p1",
+         &NavRoute::DmMessage(
+            "123456789012345678".to_owned(),
+            "234567890123456789".to_owned()
+         )
+      ),
+      Ok(NavigateStatus::Navigated)
+   );
+   assert_eq!(
+      backend.navigate(
+         "p1",
+         &NavRoute::GuildMessage(
+            "111111111111111111".to_owned(),
+            "222222222222222222".to_owned(),
+            "333333333333333333".to_owned(),
+         )
+      ),
+      Ok(NavigateStatus::Navigated)
+   );
+   assert_eq!(
+      v2_backend_policy::nav_route_path(&NavRoute::GuildChannel(
+         "111111111111111111".to_owned(),
+         "222222222222222222".to_owned(),
+      )),
+      Some("/channels/111111111111111111/222222222222222222".to_owned())
+   );
+   assert_eq!(
+      v2_backend_policy::nav_route_path(&NavRoute::GuildMessage(
+         "111111111111111111".to_owned(),
+         "222222222222222222".to_owned(),
+         "333333333333333333".to_owned(),
+      )),
+      Some("/channels/111111111111111111/222222222222222222/333333333333333333".to_owned())
+   );
+   assert_eq!(
+      v2_backend_policy::nav_route_path(&NavRoute::DmMessage(
+         "123456789012345678".to_owned(),
+         "234567890123456789".to_owned(),
+      )),
+      Some("/channels/@me/123456789012345678/234567890123456789".to_owned())
+   );
+   assert_eq!(
+      v2_backend_policy::nav_route_path(&NavRoute::SettingsSection("account".to_owned())),
+      None
+   );
    assert!(backend.local_utc_offset_at(1_700_000_000).is_ok());
    assert_eq!(
       backend.send_local_overlay_notification(
@@ -732,8 +779,8 @@ fn dual_dir_discovery_supports_user_override_fallback_and_forbidden_shadow_rejec
    )
    .unwrap();
    fs::write(
-      user.join("noTrack.wasm"),
-      encode_manifest_wasm("_core/noTrack", "Forbidden User", vec![]),
+      user.join("coreOther.wasm"),
+      encode_manifest_wasm("_core/other", "Forbidden User", vec![]),
    )
    .unwrap();
 
@@ -765,7 +812,9 @@ fn dual_dir_discovery_supports_user_override_fallback_and_forbidden_shadow_rejec
 
    // Through wasm_bridge: forbidden IDs from BOTH dirs are rejected in UI snapshot.
    assert!(is_shadow_forbidden("fakeNitro"));
-   assert!(is_shadow_forbidden("_core/noTrack"));
+   assert!(is_shadow_forbidden("_core/other"));
+   assert!(!is_shadow_forbidden("_core/noTrack"));
+   assert!(!is_shadow_forbidden("noTrack"));
    pre_scan_for_boot(&paths);
    let snap = ui_snapshot();
    let snap_map: std::collections::BTreeMap<_, _> = snap
@@ -777,7 +826,7 @@ fn dual_dir_discovery_supports_user_override_fallback_and_forbidden_shadow_rejec
    assert_eq!(snap_map.get("onlyUser"), Some(&PluginSource::User));
    assert_eq!(snap_map.get("sharedPlugin"), Some(&PluginSource::UserOverride));
    assert!(!snap_map.contains_key("fakeNitro"));
-   assert!(!snap_map.contains_key("_core/noTrack"));
+   assert!(!snap_map.contains_key("_core/other"));
    assert!(snap.rejected.len() >= 2, "forbidden plugins from both dirs must appear in rejected");
 
    // Removing user override falls back cleanly to Builtin on rescan.
@@ -999,4 +1048,62 @@ fn revoking_wasm_system_badge_preserves_sibling_wasm_plugin_and_clears_when_last
       !v2_policy_state::should_suppress_system_badge(),
       "revoking the last WASM badge plugin must clear suppression"
    );
+}
+
+#[test]
+fn telemetry_policy_aggregates_with_or_flushes_outside_bridge_and_revokes() {
+   let _g = TestGuard::acquire();
+   crate::plugin_bus::telemetry::reset_crash_block_asked_for_tests();
+   use phencord_sdk::types_v2_system::TelemetryPolicy;
+   let backend = LoaderHostBackend::new(Arc::new(RwLock::new(Arc::new(PhencordConfig::default()))));
+
+   backend
+      .set_telemetry_policy(
+         "noTrack",
+         Some(&TelemetryPolicy {
+            block_uploads:       true,
+            block_crash_reports: true,
+         }),
+      )
+      .unwrap();
+   backend
+      .set_telemetry_policy(
+         "otherPrivacy",
+         Some(&TelemetryPolicy {
+            block_uploads:       false,
+            block_crash_reports: true,
+         }),
+      )
+      .unwrap();
+   assert!(v2_backend_policy::telemetry_dirty_for_tests());
+
+   // Flushing while holding BRIDGE must never deadlock.
+   {
+      let _bridge_guard = super::bridge_lock()
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+      v2_backend_policy::flush_deferred_policy_side_effects();
+   }
+   assert!(!v2_backend_policy::telemetry_dirty_for_tests());
+   assert!(crate::plugin_bus::telemetry::is_blocking());
+   assert_eq!(v2_policy_state::telemetry_policy(), (true, true, true));
+   // Crash-report env vars are boot-only and must never be mutated from
+   // `flush_deferred_policy_side_effects()`.
+   assert_eq!(
+      crate::plugin_bus::telemetry::crash_reports_block_asked(),
+      None
+   );
+
+   // Revoking `noTrack` clears upload blocking (only `otherPrivacy` had uploads=false),
+   // while crash report blocking remains true until `otherPrivacy` is also revoked.
+   backend.revoke_plugin_v2_resources("noTrack");
+   assert!(v2_backend_policy::telemetry_dirty_for_tests());
+   v2_backend_policy::flush_deferred_policy_side_effects();
+   assert!(!crate::plugin_bus::telemetry::is_blocking());
+   assert_eq!(v2_policy_state::telemetry_policy(), (true, false, true));
+
+   backend.revoke_plugin_v2_resources("otherPrivacy");
+   v2_backend_policy::flush_deferred_policy_side_effects();
+   assert!(!crate::plugin_bus::telemetry::is_blocking());
+   assert_eq!(v2_policy_state::telemetry_policy(), (false, false, false));
 }

@@ -5,6 +5,7 @@
 use crate::context::{
     Cx, GatewayHandle, LogHandle, MessagesHandle, StoreHandle, TimeHandle, UiHandle, VoiceHandle,
 };
+use crate::context_v2_wave3::{ActionsHandle, HttpHandle, KeybindsHandle, PolicyHandle};
 use crate::plugin_v2::HostApiV2;
 use crate::settings::Settings;
 use crate::types::HostError;
@@ -13,7 +14,7 @@ use crate::types_v2_rest::{RestInterceptClass, RestRoute, StoreQuery, UploadFile
 use crate::types_v2_system::{
     AutoDndPolicy, ClientUiPolicyPatch, CustomIdlePolicy, CustomRpcSnapshot, LocalOverlayRequest,
     MediaCommand, MediaTrackSnapshot, MessageAlertPolicy, MusicRpcSnapshot, NavRoute,
-    NavigateStatus, PresenceFilterPolicy, UserStatus,
+    NavigateStatus, PresenceFilterPolicy, TelemetryPolicy, UserStatus,
 };
 use crate::types_v2_ui::{MenuKind, UiTarget};
 
@@ -122,6 +123,22 @@ impl<'a, S: Settings> CxV2<'a, S> {
     pub fn system(&mut self) -> SystemHandle<'_> {
         SystemHandle { host: self.host }
     }
+
+    pub fn http(&mut self) -> HttpHandle<'_> {
+        HttpHandle { host: self.host }
+    }
+
+    pub fn actions(&mut self) -> ActionsHandle<'_> {
+        ActionsHandle { host: self.host }
+    }
+
+    pub fn keybinds(&mut self) -> KeybindsHandle<'_> {
+        KeybindsHandle { host: self.host }
+    }
+
+    pub fn policy(&mut self) -> PolicyHandle<'_> {
+        PolicyHandle { host: self.host }
+    }
 }
 
 pub struct UrlsHandle<'a> {
@@ -194,6 +211,10 @@ impl ComposerHandle<'_> {
 
     pub fn composer_mention(&mut self, channel_id: &str, user_id: &str) -> Result<(), HostError> {
         self.host.composer_mention(channel_id, user_id)
+    }
+
+    pub fn composer_replace(&mut self, text: &str) -> Result<(), HostError> {
+        self.host.composer_replace(text)
     }
 
     pub fn set_picker_send_policy(
@@ -401,5 +422,16 @@ impl SystemHandle<'_> {
         req: &LocalOverlayRequest,
     ) -> Result<(), HostError> {
         self.host.send_local_overlay_notification(req)
+    }
+
+    pub fn set_telemetry_policy(
+        &mut self,
+        policy: Option<TelemetryPolicy>,
+    ) -> Result<(), HostError> {
+        self.host.set_telemetry_policy(policy)
+    }
+
+    pub fn open_url(&mut self, url: &str) -> Result<(), HostError> {
+        self.host.open_url(url)
     }
 }

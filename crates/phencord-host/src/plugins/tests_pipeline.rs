@@ -1,6 +1,5 @@
 //! Post-cutover plugin bus isolation tests verifying that retired native
-//! plugins leave outgoing/edit/incoming/sound/voice/gateway pipelines inert
-//! while host-resident `startupTimings` stays functional.
+//! plugins leave outgoing/edit/incoming/sound/voice/gateway pipelines inert.
 
 use serde_json::json;
 
@@ -69,19 +68,4 @@ fn retired_native_plugins_leave_message_sound_voice_and_gateway_pipelines_inert(
       None
    );
    assert!(crate::plugins::ui_rendering_a::live_member_counts_snapshot(true).is_empty());
-}
-
-#[test]
-fn host_resident_startup_timings_records_monotonic_marks_when_enabled() {
-   let _env = TestEnvGuard::acquire();
-   let mut cfg = base_config_matching_boot_fakenitro();
-   init_at_boot(&cfg);
-   let before = permissions_rpc_dev::startup_timings_snapshot().len();
-
-   cfg.plugins.insert("startupTimings".to_owned(), true);
-   apply_config(&cfg);
-   assert!(is_active("startupTimings"));
-   let after = permissions_rpc_dev::startup_timings_snapshot();
-   assert!(after.len() > before);
-   assert!(after.last().is_some_and(|m| m.label.contains("enabled")));
 }

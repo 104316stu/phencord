@@ -353,6 +353,7 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
             "{}",
             check_actions::format_message_gates_report(&p.message_gates)
          );
+         print!("{}", check_actions::format_wave3_report(&p.wave3));
       },
       Err(e) => println!("[FAIL] plugin_hooks -> {e}"),
    }

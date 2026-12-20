@@ -189,7 +189,6 @@ pub fn bar_button(msg: u64, hidden: bool, has_media: bool) -> Option<UiElement> 
     tags = ["Chat", "Appearance"],
     default_enabled = false,
     requires_restart = false,
-    deps = ["_api/messageUpdater"],
     needs = [LocalStore, UiSurface],
     needs_v2 = [UiTapLayout],
     hooks = [UiLayout, UiAction],

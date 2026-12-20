@@ -79,6 +79,17 @@ pub(crate) fn rest_route_from_wit(r: wh_rest::RestRoute) -> st::RestRoute {
                 },
             })
         }
+        wh_rest::RestRoute::GetUser(uid) => st::RestRoute::GetUser(uid),
+        wh_rest::RestRoute::GetUserProfile((uid, gid)) => st::RestRoute::GetUserProfile(uid, gid),
+        wh_rest::RestRoute::ListFriendInvites => st::RestRoute::ListFriendInvites,
+        wh_rest::RestRoute::CreateFriendInvite => st::RestRoute::CreateFriendInvite,
+        wh_rest::RestRoute::RevokeFriendInvite(code) => st::RestRoute::RevokeFriendInvite(code),
+        wh_rest::RestRoute::PutGuildIncidents((gid, inv, dms)) => {
+            st::RestRoute::PutGuildIncidents(gid, inv, dms)
+        }
+        wh_rest::RestRoute::GreetChannel((cid, sid, reply)) => {
+            st::RestRoute::GreetChannel(cid, sid, reply)
+        }
     }
 }
 

@@ -421,3 +421,90 @@ fn host_backend_namespaces_theme_reads_settings_and_revokes_resources() {
    assert_eq!(backend.descriptor_counts("p1"), (0, 0, 0));
    assert_eq!(voice_hooks::call_idle_policy(), None);
 }
+
+#[test]
+fn incoming_block_verdict_suppresses_only_foreign_messages_and_preserves_own_protection() {
+   use phencord_sdk::types::Verdict;
+
+   use super::dispatch::{
+      IncomingDispatchOutcome,
+      apply_incoming_verdict,
+      dispatch_incoming_message_outcome,
+      suppress_blocked_foreign_message,
+   };
+
+   let _guard = BridgeGuard::acquire();
+
+   let mut msg = json!({
+      "id": "10",
+      "channel_id": "20",
+      "author": { "id": "999" },
+      "content": "blocked body",
+      "embeds": [{ "title": "embed" }],
+      "attachments": [{ "id": "att1" }],
+      "sticker_items": [{ "id": "stk1" }],
+      "components": [{ "type": 1 }],
+      "mentions": [{ "id": "42" }],
+      "referenced_message": { "id": "1", "author": { "id": "42" }, "content": "keep reply" }
+   });
+   assert_eq!(
+      dispatch_incoming_message_outcome(&mut msg),
+      IncomingDispatchOutcome::Unchanged
+   );
+   assert_eq!(
+      apply_incoming_verdict(&mut msg, Verdict::Pass),
+      IncomingDispatchOutcome::Unchanged
+   );
+   assert_eq!(
+      apply_incoming_verdict(&mut msg, Verdict::Block),
+      IncomingDispatchOutcome::Blocked
+   );
+
+   // Own author, second account, missing author, id 0, and empty own list are
+   // never suppressed.
+   let mut own_msg = msg.clone();
+   own_msg["author"]["id"] = json!("42");
+   assert!(!suppress_blocked_foreign_message(&mut own_msg, &[42, 43]));
+   assert_eq!(own_msg["content"], "blocked body");
+
+   let mut second_own = msg.clone();
+   second_own["author"]["id"] = json!("43");
+   assert!(!suppress_blocked_foreign_message(&mut second_own, &[42, 43]));
+   assert_eq!(second_own["content"], "blocked body");
+
+   assert!(!suppress_blocked_foreign_message(&mut msg, &[]));
+   assert_eq!(msg["content"], "blocked body");
+
+   let mut no_author = json!({ "id": "10", "content": "unknown author" });
+   assert!(!suppress_blocked_foreign_message(&mut no_author, &[42]));
+   assert_eq!(no_author["content"], "unknown author");
+
+   let mut zero_author = msg.clone();
+   zero_author["author"]["id"] = json!("0");
+   assert!(!suppress_blocked_foreign_message(&mut zero_author, &[42]));
+
+   // Foreign author is safely suppressed without touching envelope or reply.
+   assert!(suppress_blocked_foreign_message(&mut msg, &[42, 43]));
+   assert_eq!(msg["id"], "10");
+   assert_eq!(msg["content"], "");
+   assert_eq!(msg["embeds"], json!([]));
+   assert_eq!(msg["attachments"], json!([]));
+   assert_eq!(msg["sticker_items"], json!([]));
+   assert_eq!(msg["components"], json!([]));
+   assert_eq!(msg["mentions"], json!([]));
+   assert_eq!(msg["referenced_message"]["content"], "keep reply");
+
+   // Modified and invalid JSON outcomes map cleanly.
+   assert_eq!(
+      apply_incoming_verdict(
+         &mut msg,
+         Verdict::Modified(r#"{"id":"10","content":"edited"}"#.to_owned())
+      ),
+      IncomingDispatchOutcome::Modified
+   );
+   assert_eq!(msg["content"], "edited");
+   assert_eq!(
+      apply_incoming_verdict(&mut msg, Verdict::Modified("not-json".to_owned())),
+      IncomingDispatchOutcome::Unchanged
+   );
+}

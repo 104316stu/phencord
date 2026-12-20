@@ -209,3 +209,12 @@ impl From<&st::LocalOverlayRequest> for wh_sys::LocalOverlayRequest {
         }
     }
 }
+
+impl From<st::TelemetryPolicy> for wh_sys::TelemetryPolicy {
+    fn from(p: st::TelemetryPolicy) -> Self {
+        Self {
+            block_uploads: p.block_uploads,
+            block_crash_reports: p.block_crash_reports,
+        }
+    }
+}

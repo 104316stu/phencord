@@ -1,33 +1,8 @@
-//! Declarative catalog entries (30 specs: `_api/badges` .. `favEmojiFirst`).
+//! Declarative catalog entries (23 specs: `accountPanelServerProfile` .. `favEmojiFirst`).
 
 use crate::plugins::api::{HookCaps, PluginSpec};
 
 pub(super) static SPECS: &[PluginSpec] = &[
-   spec!(
-      "_api/badges", "BadgeAPI",
-      "API to add badges to users",
-      ["aerosstube"], [], (true, false, true, true), [], HookCaps::NONE, [],
-   ),
-   spec!(
-      "_api/contextMenu", "ContextMenuAPI",
-      "API for adding/removing items to/from context menus.",
-      ["aerosstube"], [], (true, false, true, true), [], HookCaps::NONE, [],
-   ),
-   spec!(
-      "_api/notices", "NoticesAPI",
-      "Fixes notices being automatically dismissed",
-      ["aerosstube"], [], (true, false, true, true), [], HookCaps::NOTIFICATIONS, [],
-   ),
-   spec!(
-      "_core/concatenatedComponentExtractor", "ConcatenatedComponentExtractor",
-      "Extract components that have been concatenated by the bundler",
-      ["aerosstube"], [], (true, false, true, true), [], HookCaps::NONE, [],
-   ),
-   spec!(
-      "_core/fixDiscordCss", "FixDiscordCss",
-      "Fixes Discord's css lag",
-      ["aerosstube"], [], (true, false, false, true), [], HookCaps::DYNAMIC_THEME, [],
-   ),
    spec!(
       "accountPanelServerProfile", "AccountPanelServerProfile",
       "Right click your account panel in the bottom left to view your profile in the current server",
@@ -86,21 +61,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       ["aerosstube"], ["Media", "Utility"], (false, false, false, false), [], HookCaps::NONE, [
       s_bool!("fixBlockedEmbeds", "Fix Blocked Embeds", "Restore videos blocked from displaying in Discord, for example by UMG", true, true),
       s_bool!("blockAds", "Block Ads", "Blocks ads in YouTube embeds and WatchTogether. Video may take some seconds to load, due to YouTube's anti-ad measures", true, false),
-      ],
-   ),
-   spec!(
-      "biggerStreamPreview", "BiggerStreamPreview",
-      "This plugin allows you to enlarge stream previews",
-      ["aerosstube"], ["Media", "Appearance"], (false, false, false, false), [], HookCaps::DYNAMIC_THEME, [],
-   ),
-   spec!(
-      "callTimer", "CallTimer",
-      "Adds a timer to vcs",
-      ["aerosstube"], ["Voice", "Utility"], (false, false, false, false), [], HookCaps(
-      HookCaps::DYNAMIC_THEME.0 | HookCaps::GATEWAY.0 | HookCaps::NOTIFICATIONS.0,
-   ), [
-      s_sel!("format", "Format", "The timer format. This can be any valid moment.js format", "stopwatch", [("30d 23:00:42", "stopwatch"), ("30d 23h 00m 42s", "human")], false),
-      s_bool!("showInHoverCard", "Show In Hover Card", "Show how long a user has been connected when hovering over them in a voice channel", true, true),
       ],
    ),
    spec!(

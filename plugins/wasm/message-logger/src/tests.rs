@@ -46,7 +46,7 @@ fn manifest_matches_native_spec_and_grants() {
     assert_eq!(manifest.tags, vec!["Chat", "Utility"]);
     assert!(!manifest.default_enabled);
     assert!(!manifest.requires_restart);
-    assert_eq!(manifest.dependencies, vec!["_api/messageUpdater"]);
+    assert!(manifest.dependencies.is_empty());
     assert_eq!(
         manifest.needs,
         vec![Grant::Gateway, Grant::IncomingMessage, Grant::DynamicTheme]

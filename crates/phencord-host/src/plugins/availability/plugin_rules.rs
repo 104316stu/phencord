@@ -58,12 +58,6 @@ pub(super) fn apply_plugin_scan_rules(
         "messageLogger" | "messageLatency" if !s.gateway_dispatch => {
             push_unique(scan_missing, "the Gateway dispatch hook");
         }
-        "_core/accessGate" if !s.access_gate => {
-            push_unique(scan_missing, "the access gate evaluators");
-        }
-        "_core/settings" if !s.settings => {
-            push_unique(scan_missing, "the Settings UI hooks");
-        }
         "noUnblockToJump" if !s.jump_gate => {
             push_unique(scan_missing, "the blocked-message jump gate hook");
         }
@@ -222,32 +216,6 @@ pub(super) fn apply_plugin_scan_rules(
             ),
             (true, true) => {}
         },
-        "_core/noTrack" => {
-            // Crash-report blocking (`DISCORD_DESKTOP_CRASH_REPORTS=0`) needs no hook and runs
-            // inside `NoTrackPlugin::on_enable`, so `_core/noTrack` stays `Native` even if all
-            // three telemetry upload hooks are missing.
-            let mut missing_eps = Vec::new();
-            if !s.telemetry_science {
-                missing_eps.push("/science");
-            }
-            if !s.telemetry_beaker {
-                missing_eps.push("/beaker");
-            }
-            if !s.telemetry_metrics {
-                missing_eps.push("/metrics/v2");
-            }
-            if missing_eps.len() == 3 {
-                partial_notes.push(
-                    "Discord's analytics upload hooks (/science, /beaker, /metrics/v2) were not found on this Discord build, so analytics uploads are not blocked. Crash-report blocking still applies while Enable Sentry is off."
-                        .to_owned(),
-                );
-            } else if !missing_eps.is_empty() {
-                partial_notes.push(format!(
-                    "{} upload hook(s) were not found and are not blocked on this Discord build; located telemetry hooks keep blocking while Disable Analytics is on, and crash-report blocking applies while Enable Sentry is off.",
-                    missing_eps.join(", ")
-                ));
-            }
-        }
         _ => {}
     }
 }

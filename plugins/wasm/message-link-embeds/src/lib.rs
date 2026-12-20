@@ -30,7 +30,6 @@ const LINK_EMBED_MAX_EMBEDS_PER_MSG: usize = 4;
     tags = ["Chat", "Appearance"],
     default_enabled = false,
     requires_restart = false,
-    deps = ["_api/messageAccessories", "_api/messageUpdater", "_api/userSettings"],
     needs = [IncomingMessage, DynamicTheme],
 )]
 #[derive(Debug, Default)]

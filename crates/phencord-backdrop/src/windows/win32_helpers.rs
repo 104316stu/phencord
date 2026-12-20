@@ -196,7 +196,7 @@ pub(crate) fn scale_px(px: i32, dpi: u32) -> i32 {
 /// # Safety
 /// Caller takes ownership of the returned `HBITMAP` (if non-null) and must
 /// release it with `DeleteObject` when no longer selected in any DC.
-pub(super) unsafe fn create_dib_from_bgra(bgra: &[u8], w: u32, h: u32) -> *mut c_void {
+pub(crate) unsafe fn create_dib_from_bgra(bgra: &[u8], w: u32, h: u32) -> *mut c_void {
    let (Ok(bi_w), Ok(bi_h)) = (i32::try_from(w), i32::try_from(h)) else {
       return ptr::null_mut();
    };

@@ -770,13 +770,15 @@ fn rest_send_store_read_and_scan_availability_rest_intercept() {
    let uid = 333_333_333_333_333_333u64;
    let rid = 444_444_444_444_444_444u64;
    mock.users.insert(uid, StoreUser {
-      id:            uid,
-      username:      "alice".into(),
-      global_name:   Some("Alice".into()),
-      avatar:        None,
-      bot:           false,
-      discriminator: "0".into(),
-      public_flags:  0,
+      id:                      uid,
+      username:                "alice".into(),
+      global_name:             Some("Alice".into()),
+      avatar:                  None,
+      banner:                  None,
+      avatar_decoration_asset: None,
+      bot:                     false,
+      discriminator:           "0".into(),
+      public_flags:            0,
    });
    mock.guilds.insert(gid, StoreGuild {
       id: gid,
@@ -1425,7 +1427,16 @@ fn button_and_icon_button_route_to_ui_action_without_ui_mouse_grant() {
 
 #[test]
 fn allowlisted_icons_cover_at_and_all_wasm_plugin_icons() {
-   for icon in ["At", "AngleBrackets", "Copy", "Eye", "EyeSlash", "Folder"] {
+   for icon in [
+      "At",
+      "AngleBrackets",
+      "BellSlash",
+      "Copy",
+      "Crown",
+      "Eye",
+      "EyeSlash",
+      "Folder",
+   ] {
       assert_eq!(
          ui_bridge::allowlisted_icon_name(icon),
          Some(icon),

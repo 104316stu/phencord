@@ -13,6 +13,7 @@ MIN_SCHEMA_VERSION = 36
 SCHEMA_V40 = 40
 SCHEMA_V41 = 41
 SCHEMA_V42 = 42
+SCHEMA_V43 = 43
 
 SECTIONS = (
     "access_gate", "mana_theme", "gateway", "settings", "gpui",
@@ -156,6 +157,27 @@ PH_MESSAGE_GATE_FIELDS = (
     "jump_alert_rva", "jump_gate_rva", "jump_confirm_defer_rva",
     "forum_post_to_value_rva", "upload_filename_off", "upload_map_insert_rva",
     "upload_drop_opt_val_rva",
+)
+PH_WAVE3_REQUIRED_FIELDS = (
+    "link_open_checked_rva", "suspicious_download_rva",
+    "gif_picker_front_page_rva", "gif_picker_front_page_poll_rva",
+    "gif_picker_load_favorites_rva", "gif_picker_load_favorites_poll_rva",
+    "media_pip_gate_1_rva", "media_pip_gate_2_rva", "media_pip_gate_3_rva",
+    "voice_msg_recording_gate_rva", "voice_msg_recording_exp_rva",
+    "spoiler_inline_revealed_rva", "spoiler_app_revealed_rva", "spoiler_state_revealed_rva",
+    "avatar_zoom_slider_rva", "avatar_zoom_set_rva",
+    "avatar_status_geom_rva", "profile_theme_render_rva",
+    "syntax_highlight_dispatch_rva",
+    "tooltip_builder_off", "hoverable_tooltip_off",
+    "media_viewer_zoom_rva", "media_viewer_zoom_off",
+    "upload_file_action_rva", "channel_attach_open_rva",
+    "friend_requests_sort_rva", "folder_toggle_rva", "folder_collapse_all_rva",
+    "timeout_perm_gate_rva", "mod_view_perm_gate_rva",
+)
+PH_WAVE3_OPTIONAL_FIELDS = (
+    "chat_start_edit_rva", "chat_set_reply_rva", "emoji_autocomplete_rva",
+    "animate_gifs_rva", "animate_emojis_rva", "animate_stickers_rva",
+    "forum_default_sort_rva", "pending_count_rva", "guild_muted_badge_rva",
 )
 
 DEFAULT_EXPECT_BY_OS = {"osx": ("macho", False), "win": ("pe", True), "linux": ("elf", False)}
@@ -336,8 +358,31 @@ def validate_core_sections(ok_sections: dict[str, dict[str, Any]], is_v40: bool,
     return "absent"
 
 
+def validate_wave3(ph: dict[str, Any], is_elf: bool, is_v43: bool, errors: list[str]) -> None:
+    w3 = ph.get("wave3")
+    if w3 is None:
+        if is_v43:
+            errors.append("plugin_hooks.wave3 is missing or not an object for schema_version >= 43")
+        return
+    if not isinstance(w3, dict):
+        errors.append("plugin_hooks.wave3 must be an object")
+        return
+    if is_v43 and not is_elf:
+        require_fields(w3, PH_WAVE3_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
+        if not is_nonempty_pos_int_list(w3.get("blocked_row_builder_rvas")):
+            errors.append("plugin_hooks.wave3.blocked_row_builder_rvas must be a non-empty list of positive integers")
+    for name in PH_WAVE3_REQUIRED_FIELDS + PH_WAVE3_OPTIONAL_FIELDS:
+        val = w3.get(name)
+        if val is not None and not field_ok(name, val):
+            kind = "positive integer" if name.endswith("_rva") else "non-negative integer"
+            errors.append(f"plugin_hooks.wave3.{name} must be null or a {kind}")
+    blocked = w3.get("blocked_row_builder_rvas")
+    if blocked is not None and (not isinstance(blocked, list) or not all(is_pos_int(x) for x in blocked)):
+        errors.append("plugin_hooks.wave3.blocked_row_builder_rvas must be a list of positive integers")
+
+
 def validate_plugin_hooks(
-    ph: dict[str, Any], expect: dict[str, Any], is_v40: bool, is_v42: bool, errors: list[str]
+    ph: dict[str, Any], expect: dict[str, Any], is_v40: bool, is_v42: bool, is_v43: bool, errors: list[str]
 ) -> None:
     is_elf = expect["format"] == "elf"
     req_ints = tuple(
@@ -384,6 +429,7 @@ def validate_plugin_hooks(
         for name in ("taskbar_overlay_patch", "tray_unread_patch"):
             if not is_code_patch(ph.get(name)):
                 errors.append(f"plugin_hooks.{name} is required on this target")
+    validate_wave3(ph, is_elf, is_v43, errors)
 
 
 def validate_report(
@@ -401,6 +447,7 @@ def validate_report(
     is_v40 = is_int(schema_ver) and schema_ver >= SCHEMA_V40
     is_v41 = is_int(schema_ver) and schema_ver >= SCHEMA_V41
     is_v42 = is_int(schema_ver) and schema_ver >= SCHEMA_V42
+    is_v43 = is_int(schema_ver) and schema_ver >= SCHEMA_V43
     if report.get("format") != expect["format"]:
         errors.append(f"format mismatch: expected {expect['format']!r}, got {report.get('format')!r}")
     if report.get("arch") != expect["arch"]:
@@ -428,7 +475,7 @@ def validate_report(
         if fn_count < int(expect["fake_nitro_min"]):
             errors.append(f"fake_nitro resolved {fn_count}/17 (min {expect['fake_nitro_min']}); missing={missing_fn}")
     if "plugin_hooks" in ok_sections:
-        validate_plugin_hooks(ok_sections["plugin_hooks"], expect, is_v40, is_v42, errors)
+        validate_plugin_hooks(ok_sections["plugin_hooks"], expect, is_v40, is_v42, is_v43, errors)
     act_core = act_raw = act_eff = rest_ic_ok = 0
     if "actions" in ok_sections:
         act = ok_sections["actions"]

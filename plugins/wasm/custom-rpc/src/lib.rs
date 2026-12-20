@@ -30,7 +30,6 @@ const STORE_KEY_ACTIVITY: &str = "activity";
     tags = ["Activity", "Customisation"],
     default_enabled = false,
     requires_restart = false,
-    deps = ["_api/userSettings"],
     needs = [DynamicTheme, LocalStore, Notifications, Time],
     needs_v2 = [RpcIpc],
     hooks = [],

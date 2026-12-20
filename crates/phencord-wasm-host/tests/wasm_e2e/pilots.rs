@@ -1,5 +1,5 @@
-//! End-to-end tests running all 76 compiled `.wasm` plugins inside Wasmtime
-//! Pulley64 (27 `@0.1.0` + 49 `@0.2.0`).
+//! End-to-end tests running all 77 compiled `.wasm` plugins inside Wasmtime
+//! Pulley64 (27 `@0.1.0` + 50 `@0.2.0`).
 
 #![forbid(unsafe_code)]
 
@@ -70,7 +70,7 @@ fn component_has_v2_imports(bytes: &[u8]) -> bool {
 }
 
 #[test]
-fn zero_wasmtime_discovery_loads_all_76_plugins_and_schemas() {
+fn zero_wasmtime_discovery_loads_all_77_plugins_and_schemas() {
    let fx = fixtures();
    let backend = Arc::new(MockHostBackend::new());
    let mut host = WasmPluginHost::new(backend);
@@ -82,9 +82,9 @@ fn zero_wasmtime_discovery_loads_all_76_plugins_and_schemas() {
       "rejected: {:?}",
       report.rejected
    );
-   assert_eq!(report.discovered.len(), 76);
+   assert_eq!(report.discovered.len(), 77);
    let unique: BTreeSet<&str> = report.discovered.iter().map(String::as_str).collect();
-   assert_eq!(unique.len(), 76, "duplicate plugin IDs found");
+   assert_eq!(unique.len(), 77, "duplicate plugin IDs found");
    let expected: BTreeSet<&str> = EXPECTED_PILOT_IDS.iter().copied().collect();
    assert_eq!(unique, expected);
    assert!(!host.has_engine(), "scan_dir must never allocate Wasmtime");
@@ -109,7 +109,7 @@ fn zero_wasmtime_discovery_loads_all_76_plugins_and_schemas() {
          v2_count += 1;
       }
    }
-   assert_eq!((v1_count, v2_count), (27, 49));
+   assert_eq!((v1_count, v2_count), (27, 50));
 
    let bundle_manifest_path = fx.pilots_dir.join("plugins-manifest.json");
    let bundle_json: Value = serde_json::from_str(
@@ -119,7 +119,7 @@ fn zero_wasmtime_discovery_loads_all_76_plugins_and_schemas() {
    let bundle_plugins = bundle_json["plugins"]
       .as_array()
       .expect("plugins array in plugins-manifest.json");
-   assert_eq!(bundle_plugins.len(), 76);
+   assert_eq!(bundle_plugins.len(), 77);
 
    let keys = |id: &str| -> Vec<&str> {
       host
@@ -195,13 +195,13 @@ fn zero_wasmtime_discovery_loads_all_76_plugins_and_schemas() {
 }
 
 #[test]
-fn all_76_plugins_enable_disable_smoke() {
+fn all_77_plugins_enable_disable_smoke() {
    let fx = fixtures();
    let backend = Arc::new(MockHostBackend::new());
    let mut host = WasmPluginHost::new(backend);
    let report = host.scan_dir(&fx.pilots_dir).expect("scan plugins dir");
    assert!(report.rejected.is_empty());
-   assert_eq!(report.discovered.len(), 76);
+   assert_eq!(report.discovered.len(), 77);
 
    for id in EXPECTED_PILOT_IDS {
       host
@@ -211,6 +211,45 @@ fn all_76_plugins_enable_disable_smoke() {
       host.disable_plugin(id);
       assert!(!host.is_active(id), "expected `{id}` inactive after disable");
    }
+}
+
+#[test]
+fn no_track_wasm_e2e_sets_telemetry_policy_and_strips_payload() {
+   let (mut host, backend) = host_with_pilot("noTrack");
+   host.enable_plugin("noTrack").expect("enable noTrack");
+   assert_eq!(
+      backend.snapshot().v2.telemetry_policies.get("noTrack"),
+      Some(&phencord_sdk::TelemetryPolicy {
+         block_uploads:       true,
+         block_crash_reports: true,
+      })
+   );
+
+   let payload = json!({
+      "content": "https://discord.com/app?utm_source=x&ok=1",
+      "science_context": {"a": 1},
+      "sentry_trace": "trace"
+   });
+   let Verdict::Modified(cleaned) = host.dispatch_outgoing_message(&payload.to_string()) else {
+      panic!("expected noTrack to strip telemetry fields");
+   };
+   let parsed: Value = serde_json::from_str(&cleaned).expect("valid json");
+   assert!(parsed.get("science_context").is_none());
+   assert!(parsed.get("sentry_trace").is_none());
+   assert_eq!(parsed["content"], "https://discord.com/app?ok=1");
+
+   backend.set_bool("noTrack", "disableAnalytics", false);
+   host.dispatch_setting_changed("noTrack", "disableAnalytics", &SettingValue::Bool(false));
+   assert_eq!(
+      backend.snapshot().v2.telemetry_policies.get("noTrack"),
+      Some(&phencord_sdk::TelemetryPolicy {
+         block_uploads:       false,
+         block_crash_reports: true,
+      })
+   );
+
+   host.disable_plugin("noTrack");
+   assert!(!backend.snapshot().v2.telemetry_policies.contains_key("noTrack"));
 }
 
 #[test]

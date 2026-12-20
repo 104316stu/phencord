@@ -205,6 +205,50 @@ pub fn validate_rest_route(route: &RestRoute) -> Result<RestRoute, HostError> {
             }
             Ok(RestRoute::PatchGuildSettings(g.clone()))
         }
+        RestRoute::GetUser(uid) => {
+            if !is_valid_snowflake(uid) {
+                return Err(HostError::InvalidArgument);
+            }
+            Ok(RestRoute::GetUser(uid.clone()))
+        }
+        RestRoute::GetUserProfile(uid, gid) => {
+            if !is_valid_snowflake(uid)
+                || gid.as_deref().is_some_and(|g| !is_valid_snowflake(g))
+            {
+                return Err(HostError::InvalidArgument);
+            }
+            Ok(RestRoute::GetUserProfile(uid.clone(), gid.clone()))
+        }
+        RestRoute::ListFriendInvites => Ok(RestRoute::ListFriendInvites),
+        RestRoute::CreateFriendInvite => Ok(RestRoute::CreateFriendInvite),
+        RestRoute::RevokeFriendInvite(code) => {
+            if !crate::security_v2_wave3::is_valid_friend_invite_code(code) {
+                return Err(HostError::InvalidArgument);
+            }
+            Ok(RestRoute::RevokeFriendInvite(code.clone()))
+        }
+        RestRoute::PutGuildIncidents(gid, inv, dms) => {
+            if !is_valid_snowflake(gid)
+                || inv
+                    .as_deref()
+                    .is_some_and(|ts| !crate::security_v2_wave3::is_valid_iso_timestamp(ts))
+                || dms
+                    .as_deref()
+                    .is_some_and(|ts| !crate::security_v2_wave3::is_valid_iso_timestamp(ts))
+            {
+                return Err(HostError::InvalidArgument);
+            }
+            Ok(RestRoute::PutGuildIncidents(gid.clone(), inv.clone(), dms.clone()))
+        }
+        RestRoute::GreetChannel(cid, sid, reply) => {
+            if !is_valid_snowflake(cid)
+                || !is_valid_snowflake(sid)
+                || reply.as_deref().is_some_and(|r| !is_valid_snowflake(r))
+            {
+                return Err(HostError::InvalidArgument);
+            }
+            Ok(RestRoute::GreetChannel(cid.clone(), sid.clone(), reply.clone()))
+        }
     }
 }
 
@@ -292,7 +336,7 @@ pub fn validate_and_bound_ui_ops(
             UiOp::Hide | UiOp::RemoveChild(_) => {}
             UiOp::PushElement(el) => validate_ui_element(el)?,
             UiOp::InsertElement(ins) => validate_ui_element(&ins.element)?,
-            UiOp::AttachClick(b) | UiOp::AttachMouseDown(b) => {
+            UiOp::AttachClick(b) | UiOp::AttachMouseDown(b) | UiOp::AttachRightClick(b) => {
                 if !allow_mouse {
                     return Err(HostError::PermissionDenied);
                 }
@@ -379,12 +423,29 @@ pub fn validate_and_bound_ui_text_ops(ops: Vec<UiTextOp>) -> Result<Vec<UiTextOp
     if ops.len() > MAX_UI_TEXT_OPS {
         return Err(HostError::LimitExceeded);
     }
-    for op in &ops {
-        let color = match op {
-            UiTextOp::SetColor(c) => c,
-            UiTextOp::SetRunColor(r) => &r.color,
-        };
-        crate::security_v2_validate::validate_opt_color(Some(color))?;
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        match op {
+            UiTextOp::SetColor(c) => {
+                crate::security_v2_validate::validate_opt_color(Some(&c))?;
+                out.push(UiTextOp::SetColor(c));
+            }
+            UiTextOp::SetRunColor(r) => {
+                crate::security_v2_validate::validate_opt_color(Some(&r.color))?;
+                out.push(UiTextOp::SetRunColor(r));
+            }
+            UiTextOp::SetText(s) => {
+                let mut end = s.len().min(MAX_UI_ELEMENT_TEXT_BYTES);
+                while end > 0 && !s.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let clamped = s[..end].to_owned();
+                if crate::security_v2::has_ctrl_or_bidi(&clamped) {
+                    return Err(HostError::InvalidArgument);
+                }
+                out.push(UiTextOp::SetText(clamped));
+            }
+        }
     }
-    Ok(ops)
+    Ok(out)
 }

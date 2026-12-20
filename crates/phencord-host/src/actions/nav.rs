@@ -27,18 +27,19 @@ pub(crate) fn validate_open_url(url: &str) -> bool {
 }
 
 fn parse_nonzero_snowflake(seg: &str) -> Option<u64> {
-   if seg.is_empty() || seg.len() > 20 || !seg.bytes().all(|b| b.is_ascii_digit()) {
+   if !phencord_wasm_host::security_v2_ops::is_valid_snowflake(seg) {
       return None;
    }
    seg.parse::<u64>().ok().filter(|&id| id != 0)
 }
 
 /// Validates and normalizes a deep-link path against the strict route
-/// allow-list: ONLY `/channels/@me/<known DM>` and `/channels/<known
-/// guild>/<known channel>` (with optional `discord://-` or `https://[ptb.|canary.]discord.com` prefix, no query/fragment/extra segments).
-/// Every other route (`/events/...`, `/guilds/...`, `/invite/...`,
-/// `/settings/...`, etc.) is refused and logged so Discord can never send
-/// lurker `PUT /guilds/<id>/members/@me?lurker=true`.
+/// allow-list: ONLY `/channels/@me/<known DM>[/<message_id>]` and
+/// `/channels/<known guild>/<known channel>[/<message_id>]` (with optional
+/// `discord://-` or `https://[ptb.|canary.]discord.com` prefix, no
+/// query/fragment/extra segments). Every other route (`/events/...`,
+/// `/guilds/...`, `/invite/...`, `/settings/...`, etc.) is refused and logged
+/// so Discord can never send lurker `PUT /guilds/<id>/members/@me?lurker=true`.
 pub(crate) fn normalize_navigate_url(
    path: &str,
    known_route: impl Fn(Option<u64>, u64) -> bool,
@@ -82,14 +83,23 @@ pub(crate) fn normalize_navigate_url(
       return None;
    };
    let mut parts = after_channels.split('/');
-   let (Some(scope), Some(chan_seg), None) = (parts.next(), parts.next(), parts.next()) else {
-      log::warn!("actions: navigate refused route shape ({path})");
-      return None;
+   let (scope, chan_seg, msg_seg) = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+      (Some(scope), Some(chan_seg), msg_seg, None) => (scope, chan_seg, msg_seg),
+      _ => {
+         log::warn!("actions: navigate refused route shape ({path})");
+         return None;
+      },
    };
    let Some(channel_id) = parse_nonzero_snowflake(chan_seg) else {
       log::warn!("actions: navigate refused invalid channel id ({path})");
       return None;
    };
+   if let Some(msg) = msg_seg {
+      if parse_nonzero_snowflake(msg).is_none() {
+         log::warn!("actions: navigate refused invalid message id ({path})");
+         return None;
+      }
+   }
 
    if scope == "@me" {
       if !known_route(None, channel_id) {

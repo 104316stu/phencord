@@ -44,6 +44,9 @@ impl From<st::MenuKind> for wh_ui::MenuKind {
             st::MenuKind::Message => Self::Message,
             st::MenuKind::User => Self::User,
             st::MenuKind::Channel => Self::Channel,
+            st::MenuKind::ChatImage => Self::ChatImage,
+            st::MenuKind::MediaViewer => Self::MediaViewer,
+            st::MenuKind::ExpressionPicker => Self::ExpressionPicker,
         }
     }
 }
@@ -57,6 +60,9 @@ impl From<wh_ui::MenuKind> for st::MenuKind {
             wh_ui::MenuKind::Message => Self::Message,
             wh_ui::MenuKind::User => Self::User,
             wh_ui::MenuKind::Channel => Self::Channel,
+            wh_ui::MenuKind::ChatImage => Self::ChatImage,
+            wh_ui::MenuKind::MediaViewer => Self::MediaViewer,
+            wh_ui::MenuKind::ExpressionPicker => Self::ExpressionPicker,
         }
     }
 }
@@ -178,6 +184,7 @@ impl From<st::UiOp> for wg_ui::UiOp {
             }),
             st::UiOp::AttachClick(b) => Self::AttachClick(b.into()),
             st::UiOp::AttachMouseDown(b) => Self::AttachMouseDown(b.into()),
+            st::UiOp::AttachRightClick(b) => Self::AttachRightClick(b.into()),
         }
     }
 }
@@ -228,6 +235,7 @@ impl From<st::UiTextOp> for wg_ui::UiTextOp {
                 run_index: r.run_index,
                 color: r.color.into(),
             }),
+            st::UiTextOp::SetText(s) => Self::SetText(s),
         }
     }
 }
@@ -253,6 +261,7 @@ impl From<wg_ui::UiMouseEvent> for st::UiMouseEvent {
             alt: e.alt,
             meta: e.meta,
             payload_json: e.payload_json,
+            clicks: e.clicks,
         }
     }
 }
@@ -267,6 +276,7 @@ impl From<wg_menus::MenuTarget> for st::MenuTarget {
             user_id: t.user_id,
             role_id: t.role_id,
             query_text: t.query_text,
+            url: t.url,
         }
     }
 }

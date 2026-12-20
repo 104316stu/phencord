@@ -10,9 +10,10 @@ use crate::types_v2_rest::{RestInterceptClass, RestRoute, StoreQuery, UploadFile
 use crate::types_v2_system::{
     AutoDndPolicy, ClientUiPolicyPatch, CustomIdlePolicy, CustomRpcSnapshot, LocalOverlayRequest,
     MediaCommand, MediaTrackSnapshot, MessageAlertPolicy, MusicRpcSnapshot, NavRoute,
-    NavigateStatus, PresenceFilterPolicy, UserStatus,
+    NavigateStatus, PresenceFilterPolicy, TelemetryPolicy, UserStatus,
 };
 use crate::types_v2_ui::{MenuKind, UiTarget};
+use crate::types_v2_wave3::{HeldActionKey, HttpRequest, KeyChord};
 use crate::types::Grant;
 
 impl HostApiV2 for MockHostV2 {
@@ -75,6 +76,11 @@ impl HostApiV2 for MockHostV2 {
         self.composer_mentions.push((ch.to_owned(), user.to_owned()));
         Ok(())
     }
+    fn composer_replace(&mut self, text: &str) -> Result<(), HostError> {
+        self.require_v2(GrantV2::ComposerWrite, "composer_replace")?;
+        self.composer_replaces.push(text.to_owned());
+        Ok(())
+    }
     fn set_picker_send_policy(&mut self, gif: bool, sticker: bool) -> Result<(), HostError> {
         self.require_v2(GrantV2::PickerSend, "set_picker_send_policy")?;
         self.picker_policy = (gif || sticker).then_some((gif, sticker));
@@ -92,12 +98,18 @@ impl HostApiV2 for MockHostV2 {
     }
     fn rest_send(&mut self, route: &RestRoute) -> Result<u64, HostError> {
         let need = match route {
-            RestRoute::GetReactions(_) | RestRoute::GetAuthSessions | RestRoute::GetMessage(_) => {
-                GrantV2::DiscordRestRead
-            }
-            RestRoute::PatchMessageEmbeds(_) | RestRoute::PatchGuildSettings(_) => {
-                GrantV2::DiscordRestWrite
-            }
+            RestRoute::GetReactions(_)
+            | RestRoute::GetAuthSessions
+            | RestRoute::GetMessage(_)
+            | RestRoute::GetUser(_)
+            | RestRoute::GetUserProfile(_, _)
+            | RestRoute::ListFriendInvites => GrantV2::DiscordRestRead,
+            RestRoute::PatchMessageEmbeds(_)
+            | RestRoute::PatchGuildSettings(_)
+            | RestRoute::CreateFriendInvite
+            | RestRoute::RevokeFriendInvite(_)
+            | RestRoute::PutGuildIncidents(_, _, _)
+            | RestRoute::GreetChannel(_, _, _) => GrantV2::DiscordRestWrite,
         };
         self.require_v2(need, "rest_send")?;
         let id = self.alloc_req_id();
@@ -277,6 +289,155 @@ impl HostApiV2 for MockHostV2 {
     fn send_local_overlay_notification(&mut self, r: &LocalOverlayRequest) -> Result<(), HostError> {
         self.require_v2(GrantV2::LocalNotifier, "send_local_overlay_notification")?;
         self.overlay_notifications.push(r.clone());
+        Ok(())
+    }
+    fn set_telemetry_policy(&mut self, p: Option<TelemetryPolicy>) -> Result<(), HostError> {
+        self.require_v2(GrantV2::TelemetryPolicy, "set_telemetry_policy")?;
+        self.telemetry_policy = p;
+        Ok(())
+    }
+    fn open_url(&mut self, url: &str) -> Result<(), HostError> {
+        self.require_v2(GrantV2::OpenUrl, "open_url")?;
+        self.open_urls.push(url.to_owned());
+        Ok(())
+    }
+    fn is_allowed_http_url(&mut self, url: &str) -> bool {
+        url.starts_with("https://")
+    }
+    fn http_fetch(&mut self, req: &HttpRequest) -> Result<u64, HostError> {
+        self.require_v2(GrantV2::HttpFetch, "http_fetch")?;
+        let id = self.alloc_req_id();
+        self.http_requests.push((id, req.clone()));
+        Ok(id)
+    }
+    fn cancel_http(&mut self, req_id: u64) -> Result<(), HostError> {
+        self.cancelled_http.push(req_id);
+        Ok(())
+    }
+    fn send_message(
+        &mut self,
+        channel_id: &str,
+        content: &str,
+        reply_to_message_id: Option<&str>,
+        gesture_token: Option<u64>,
+    ) -> Result<u64, HostError> {
+        self.require_v2(GrantV2::MessageActions, "send_message")?;
+        let id = self.alloc_req_id();
+        self.sent_messages.push((
+            id,
+            channel_id.to_owned(),
+            content.to_owned(),
+            reply_to_message_id.map(str::to_owned),
+            gesture_token,
+        ));
+        Ok(id)
+    }
+    fn edit_message(
+        &mut self,
+        channel_id: &str,
+        message_id: &str,
+        content: &str,
+        gesture_token: u64,
+    ) -> Result<u64, HostError> {
+        self.require_v2(GrantV2::MessageActions, "edit_message")?;
+        let id = self.alloc_req_id();
+        self.edited_messages.push((
+            id,
+            channel_id.to_owned(),
+            message_id.to_owned(),
+            content.to_owned(),
+            gesture_token,
+        ));
+        Ok(id)
+    }
+    fn delete_message(
+        &mut self,
+        channel_id: &str,
+        message_id: &str,
+        gesture_token: u64,
+    ) -> Result<u64, HostError> {
+        self.require_v2(GrantV2::MessageActions, "delete_message")?;
+        let id = self.alloc_req_id();
+        self.deleted_messages.push((
+            id,
+            channel_id.to_owned(),
+            message_id.to_owned(),
+            gesture_token,
+        ));
+        Ok(id)
+    }
+    fn set_reaction(
+        &mut self,
+        channel_id: &str,
+        message_id: &str,
+        emoji: &str,
+        add: bool,
+        gesture_token: Option<u64>,
+    ) -> Result<u64, HostError> {
+        self.require_v2(GrantV2::MessageActions, "set_reaction")?;
+        let id = self.alloc_req_id();
+        self.reaction_ops.push((
+            id,
+            channel_id.to_owned(),
+            message_id.to_owned(),
+            emoji.to_owned(),
+            add,
+            gesture_token,
+        ));
+        Ok(id)
+    }
+    fn mark_channel_read(&mut self, channel_id: &str) -> Result<(), HostError> {
+        self.require_v2(GrantV2::ReadStateActions, "mark_channel_read")?;
+        self.marked_channels_read.push(channel_id.to_owned());
+        Ok(())
+    }
+    fn mark_guilds_read(&mut self, guild_ids: &[String]) -> Result<(), HostError> {
+        self.require_v2(GrantV2::ReadStateActions, "mark_guilds_read")?;
+        self.marked_guilds_read.push(guild_ids.to_vec());
+        Ok(())
+    }
+    fn save_bytes_to_downloads(
+        &mut self,
+        filename: &str,
+        data: &[u8],
+    ) -> Result<bool, HostError> {
+        self.require_v2(GrantV2::DownloadsWrite, "save_bytes_to_downloads")?;
+        self.saved_bytes.push((filename.to_owned(), data.to_vec()));
+        Ok(true)
+    }
+    fn save_attachment_to_downloads(
+        &mut self,
+        url: &str,
+        filename_hint: Option<&str>,
+    ) -> Result<u64, HostError> {
+        self.require_v2(GrantV2::DownloadsWrite, "save_attachment_to_downloads")?;
+        let id = self.alloc_req_id();
+        self.saved_attachments
+            .push((id, url.to_owned(), filename_hint.map(str::to_owned)));
+        Ok(id)
+    }
+    fn set_keybinds(&mut self, chords: &[KeyChord]) -> Result<(), HostError> {
+        self.require_v2(GrantV2::Keybind, "set_keybinds")?;
+        self.keybinds = chords.to_vec();
+        Ok(())
+    }
+    fn is_action_key_held(&mut self, key: HeldActionKey) -> Result<bool, HostError> {
+        self.require_v2(GrantV2::Keybind, "is_action_key_held")?;
+        Ok(self.held_action_keys.contains(&key))
+    }
+    fn set_wave3_client_policy(
+        &mut self,
+        bits: u32,
+        zoom_x100: Option<u32>,
+        friend_sort_mode: Option<u8>,
+    ) -> Result<(), HostError> {
+        self.require_v2(GrantV2::ClientPolicy, "set_wave3_client_policy")?;
+        self.wave3_client_policy = Some((bits, zoom_x100, friend_sort_mode));
+        Ok(())
+    }
+    fn set_oneko_config(&mut self, enabled: bool, speed: f32) -> Result<(), HostError> {
+        self.require_v2(GrantV2::ClientPolicy, "set_oneko_config")?;
+        self.oneko_config = Some((enabled, speed));
         Ok(())
     }
 }

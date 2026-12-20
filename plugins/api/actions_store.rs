@@ -115,17 +115,30 @@ impl StatusDuration {
    }
 }
 
+/// Owned snapshot of a channel permission overwrite copied out of `State`
+/// under the read guard.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StorePermissionOverwrite {
+   pub id:    u64,
+   pub kind:  u8,
+   pub allow: u64,
+   pub deny:  u64,
+}
+
 /// Owned snapshot of a Discord user copied out of `State` under the read guard.
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoreUser {
-   pub id:            u64,
-   pub username:      String,
-   pub global_name:   Option<String>,
-   pub avatar:        Option<String>,
-   pub bot:           bool,
-   pub discriminator: String,
-   pub public_flags:  u64,
+   pub id:                      u64,
+   pub username:                String,
+   pub global_name:             Option<String>,
+   pub avatar:                  Option<String>,
+   pub banner:                  Option<String>,
+   pub avatar_decoration_asset: Option<String>,
+   pub bot:                     bool,
+   pub discriminator:           String,
+   pub public_flags:            u64,
 }
 
 /// Owned snapshot of a guild member copied out of `State` under the read guard.
@@ -172,16 +185,18 @@ pub struct StoreGuild {
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoreChannel {
-   pub id:              u64,
-   pub guild_id:        Option<u64>,
-   pub parent_id:       Option<u64>,
-   pub last_message_id: Option<u64>,
-   pub owner_id:        Option<u64>,
-   pub name:            Option<String>,
-   pub recipients:      Vec<u64>,
-   pub position:        u32,
-   pub kind:            u8,
-   pub nsfw:            bool,
+   pub id:                    u64,
+   pub guild_id:              Option<u64>,
+   pub parent_id:             Option<u64>,
+   pub last_message_id:       Option<u64>,
+   pub owner_id:              Option<u64>,
+   pub name:                  Option<String>,
+   pub icon:                  Option<String>,
+   pub recipients:            Vec<u64>,
+   pub permission_overwrites: Vec<StorePermissionOverwrite>,
+   pub position:              u32,
+   pub kind:                  u8,
+   pub nsfw:                  bool,
 }
 
 /// Owned snapshot of a relationship copied out of `State` under the read guard.

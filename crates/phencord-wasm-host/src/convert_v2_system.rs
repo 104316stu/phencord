@@ -204,3 +204,10 @@ pub(crate) fn local_overlay_request_from_wit(
         payload_json: r.payload_json,
     }
 }
+
+pub(crate) fn telemetry_policy_from_wit(p: wh_sys::TelemetryPolicy) -> st::TelemetryPolicy {
+    st::TelemetryPolicy {
+        block_uploads: p.block_uploads,
+        block_crash_reports: p.block_crash_reports,
+    }
+}

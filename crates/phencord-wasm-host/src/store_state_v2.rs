@@ -8,9 +8,11 @@ use phencord_sdk::types_v2_system::{ClientUiPolicyPatch, UserStatus};
 
 use crate::backend::HostBackend;
 use crate::limits::TokenBucket;
+use crate::security_v2_http::new_http_rate_limiter;
 
 pub const MAX_IN_FLIGHT_REST: usize = 4;
 pub const MAX_IN_FLIGHT_ATTACHMENT: usize = 2;
+pub const MAX_IN_FLIGHT_DOWNLOADS: usize = 2;
 pub const MAX_IN_FLIGHT_STORE_READ: usize = 4;
 pub const MAX_IN_FLIGHT_COMPOSER_TEXT: usize = 2;
 pub const MAX_IN_FLIGHT_VISIBLE_CHANNEL: usize = 2;
@@ -20,6 +22,7 @@ pub const MAX_IN_FLIGHT_VISIBLE_CHANNEL: usize = 2;
 pub(crate) enum RequestKind {
     Rest,
     Attachment,
+    Download,
     StoreRead,
     ComposerText,
     VisibleChannel,
@@ -42,10 +45,22 @@ pub(crate) struct V2RateLimiters {
     pub copy_text: TokenBucket,
     /// `4 / s`, burst `4`.
     pub navigate: TokenBucket,
+    /// `1 / s`, burst `4`.
+    pub open_url: TokenBucket,
     /// `2 / s`, burst `4`.
     pub rpc_update: TokenBucket,
     /// `4 / s`, burst `8`.
     pub media_command: TokenBucket,
+    /// `10 / min`, burst `4`.
+    pub http_fetch: TokenBucket,
+    /// `10 / 10 s`, burst `4`.
+    pub message_write: TokenBucket,
+    /// `4 / 10 s`, burst `2`.
+    pub message_delete: TokenBucket,
+    /// `2 / 10 s`, burst `2`.
+    pub read_state_ack: TokenBucket,
+    /// `2 / 10 s`, burst `2`.
+    pub downloads_write: TokenBucket,
 }
 
 impl Default for V2RateLimiters {
@@ -58,8 +73,14 @@ impl Default for V2RateLimiters {
             set_status: TokenBucket::new(2, 10_000),
             copy_text: TokenBucket::new(10, 2_000),
             navigate: TokenBucket::new(4, 1_000),
+            open_url: TokenBucket::new(4, 4_000),
             rpc_update: TokenBucket::new(4, 2_000),
             media_command: TokenBucket::new(8, 2_000),
+            http_fetch: new_http_rate_limiter(),
+            message_write: TokenBucket::new(4, 4_000),
+            message_delete: TokenBucket::new(2, 5_000),
+            read_state_ack: TokenBucket::new(2, 10_000),
+            downloads_write: TokenBucket::new(2, 10_000),
         }
     }
 }
@@ -93,6 +114,11 @@ pub(crate) struct OwnedResourcesV2 {
     pub active_timers: BTreeMap<u64, bool>,
     pub has_custom_rpc: bool,
     pub has_music_rpc: bool,
+    pub has_telemetry_policy: bool,
+    pub active_http_requests: BTreeSet<u64>,
+    pub has_keybinds: bool,
+    pub has_wave3_policy: bool,
+    pub has_oneko_config: bool,
     pub limiters: V2RateLimiters,
 }
 
@@ -111,6 +137,14 @@ impl OwnedResourcesV2 {
         } else {
             false
         }
+    }
+
+    pub fn take_request_any(&mut self, req_id: u64, first: RequestKind, second: RequestKind) -> bool {
+        let matched = matches!(self.in_flight_requests.get(&req_id), Some(&k) if k == first || k == second);
+        if matched {
+            self.in_flight_requests.remove(&req_id);
+        }
+        matched
     }
 
     pub fn has_any(&self) -> bool {
@@ -139,6 +173,11 @@ impl OwnedResourcesV2 {
             || !self.active_timers.is_empty()
             || self.has_custom_rpc
             || self.has_music_rpc
+            || self.has_telemetry_policy
+            || !self.active_http_requests.is_empty()
+            || self.has_keybinds
+            || self.has_wave3_policy
+            || self.has_oneko_config
     }
 
     pub fn cleanup(&mut self, plugin_id: &str, backend: &dyn HostBackend) {
@@ -220,6 +259,21 @@ impl OwnedResourcesV2 {
         }
         if std::mem::take(&mut self.has_music_rpc) {
             let _ = backend.update_music_rpc(plugin_id, None);
+        }
+        if std::mem::take(&mut self.has_telemetry_policy) {
+            let _ = backend.set_telemetry_policy(plugin_id, None);
+        }
+        for req_id in std::mem::take(&mut self.active_http_requests) {
+            let _ = backend.cancel_http(plugin_id, req_id);
+        }
+        if std::mem::take(&mut self.has_keybinds) {
+            let _ = backend.set_keybinds(plugin_id, &[]);
+        }
+        if std::mem::take(&mut self.has_wave3_policy) {
+            let _ = backend.set_wave3_client_policy(plugin_id, 0, None, None);
+        }
+        if std::mem::take(&mut self.has_oneko_config) {
+            let _ = backend.set_oneko_config(plugin_id, false, 10.0);
         }
     }
 }

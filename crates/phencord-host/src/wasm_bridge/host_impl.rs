@@ -59,6 +59,7 @@ use phencord_sdk::{
       NavRoute,
       NavigateStatus,
       PresenceFilterPolicy,
+      TelemetryPolicy,
       UserStatus,
    },
    types_v2_ui::{
@@ -231,12 +232,12 @@ impl HostBackend for LoaderHostBackend {
    }
 
    fn get_setting_bool(&self, plugin_id: &str, key: &str) -> Option<bool> {
-      self.read_setting(|cfg| cfg.plugin_settings.get(plugin_id)?.get(key)?.as_bool())
+      self.read_setting(|cfg| cfg.plugin_setting_value(plugin_id, key)?.as_bool())
    }
 
    fn get_setting_string(&self, plugin_id: &str, key: &str) -> Option<String> {
       self.read_setting(|cfg| {
-         let val = cfg.plugin_settings.get(plugin_id)?.get(key)?;
+         let val = cfg.plugin_setting_value(plugin_id, key)?;
          match val {
             serde_json::Value::String(s) => Some(s.clone()),
             serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
@@ -249,9 +250,7 @@ impl HostBackend for LoaderHostBackend {
 
    fn get_setting_number(&self, plugin_id: &str, key: &str) -> Option<f64> {
       self.read_setting(|cfg| {
-         cfg.plugin_settings
-            .get(plugin_id)?
-            .get(key)?
+         cfg.plugin_setting_value(plugin_id, key)?
             .as_f64()
             .filter(|v| v.is_finite())
       })
@@ -555,6 +554,7 @@ impl HostBackend for LoaderHostBackend {
    fn update_music_rpc(&self, p: &str, s: Option<&MusicRpcSnapshot>) -> Result<(), HostError> { v2_backend_policy::update_music_rpc(p, s) }
    fn validate_listenbrainz_base(&self, url: &str) -> Result<Option<String>, HostError> { v2_backend_policy::validate_listenbrainz_base(url) }
    fn send_local_overlay_notification(&self, p: &str, req: &LocalOverlayRequest) -> Result<(), HostError> { v2_backend_policy::send_local_overlay_notification(p, req) }
+   fn set_telemetry_policy(&self, p: &str, pol: Option<&TelemetryPolicy>) -> Result<(), HostError> { v2_backend_policy::set_telemetry_policy(p, pol) }
    fn revoke_plugin_v2_resources(&self, p: &str) { v2_backend_policy::revoke_plugin_v2_resources(p); }
 
    // ---- Stage 0C-2 delegation (ui_tap / menus / composer / rest / store-read) ----
@@ -569,6 +569,7 @@ impl HostBackend for LoaderHostBackend {
    fn request_composer_text(&self, p: &str) -> Result<u64, HostError> { crate::wasm_v2_io::request_composer_text(p) }
    fn composer_insert(&self, p: &str, t: &str, f: bool) -> Result<(), HostError> { crate::wasm_v2_io::composer_insert(p, t, f) }
    fn composer_mention(&self, p: &str, c: &str, u: &str) -> Result<(), HostError> { crate::wasm_v2_io::composer_mention(p, c, u) }
+   fn composer_replace(&self, p: &str, t: &str) -> Result<(), HostError> { crate::wasm_v2_io::actions_bridge::composer_replace(p, t) }
    fn set_picker_send_policy(&self, p: &str, g: bool, s: bool) -> Result<(), HostError> { crate::wasm_v2_io::set_picker_send_policy(p, g, s) }
    fn set_upload_filename_policy(&self, p: &str, pol: Option<&UploadFilenamePolicy>) -> Result<(), HostError> { crate::wasm_v2_io::set_upload_filename_policy(p, pol) }
    fn set_upload_filename_callback(&self, p: &str, en: bool) -> Result<(), HostError> { crate::wasm_v2_io::set_upload_filename_callback(p, en) }
@@ -578,4 +579,19 @@ impl HostBackend for LoaderHostBackend {
    fn is_valid_attachment_url(&self, u: &str) -> bool { crate::wasm_v2_io::is_valid_attachment_url(u) }
    fn fetch_attachment(&self, p: &str, u: &str) -> Result<u64, HostError> { crate::wasm_v2_io::fetch_attachment(p, u) }
    fn store_read(&self, p: &str, q: &[StoreQuery]) -> Result<u64, HostError> { crate::wasm_v2_io::store_read(p, q) }
+   fn open_url(&self, p: &str, u: &str) -> Result<(), HostError> { crate::wasm_v2_io::actions_bridge::open_url(p, u) }
+   fn http_fetch(&self, p: &str, r: &phencord_sdk::types_v2_wave3::HttpRequest) -> Result<u64, HostError> { crate::wasm_v2_io::actions_bridge::http_fetch_submit(p, r) }
+   fn cancel_http(&self, p: &str, id: u64) -> Result<(), HostError> { crate::wasm_v2_io::actions_bridge::http_fetch_cancel(p, id) }
+   fn send_message(&self, p: &str, c: &str, t: &str, r: Option<&str>, g: Option<u64>) -> Result<u64, HostError> { crate::wasm_v2_io::actions_bridge::send_message(p, c, t, r, g) }
+   fn edit_message(&self, p: &str, c: &str, m: &str, t: &str, g: u64) -> Result<u64, HostError> { crate::wasm_v2_io::actions_bridge::edit_message(p, c, m, t, g) }
+   fn delete_message(&self, p: &str, c: &str, m: &str, g: u64) -> Result<u64, HostError> { crate::wasm_v2_io::actions_bridge::delete_message(p, c, m, g) }
+   fn set_reaction(&self, p: &str, c: &str, m: &str, e: &str, add: bool, g: Option<u64>) -> Result<u64, HostError> { crate::wasm_v2_io::actions_bridge::set_reaction(p, c, m, e, add, g) }
+   fn mark_channel_read(&self, p: &str, c: &str) -> Result<(), HostError> { crate::wasm_v2_io::actions_bridge::mark_channel_read(p, c) }
+   fn mark_guilds_read(&self, p: &str, gs: &[String]) -> Result<(), HostError> { crate::wasm_v2_io::actions_bridge::mark_guilds_read(p, gs) }
+   fn save_bytes_to_downloads(&self, p: &str, name: &str, d: &[u8]) -> Result<bool, HostError> { crate::wasm_v2_io::actions_bridge::save_bytes_to_downloads(p, name, d) }
+   fn save_attachment_to_downloads(&self, p: &str, u: &str, h: Option<&str>) -> Result<u64, HostError> { crate::wasm_v2_io::actions_bridge::save_attachment_to_downloads(p, u, h) }
+   fn set_keybinds(&self, p: &str, c: &[phencord_sdk::types_v2_wave3::KeyChord]) -> Result<(), HostError> { super::v2_backend_wave3::set_keybinds(p, c) }
+   fn is_action_key_held(&self, p: &str, k: phencord_sdk::types_v2_wave3::HeldActionKey) -> Result<bool, HostError> { super::v2_backend_wave3::is_action_key_held(p, k) }
+   fn set_wave3_client_policy(&self, p: &str, b: u32, z: Option<u32>, s: Option<u8>) -> Result<(), HostError> { super::v2_policy_wave3::set_wave3_client_policy(p, b, z, s) }
+   fn set_oneko_config(&self, p: &str, e: bool, sp: f32) -> Result<(), HostError> { super::v2_policy_wave3::set_oneko_config(p, e, sp) }
 }

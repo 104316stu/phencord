@@ -209,6 +209,7 @@ fn adds_copy_jump_and_raw_items_and_cleans_up_on_disable() {
         user_id: Some(uid.to_owned()),
         role_id: None,
         query_text: None,
+        url: None,
     };
     let bad_target = MenuTarget {
         message_id: Some("999111".to_owned()),

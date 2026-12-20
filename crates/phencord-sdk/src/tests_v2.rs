@@ -189,22 +189,28 @@ impl PluginV2 for DemoV2Plugin {
 }
 
 #[test]
-fn grant_v2_covers_29_unique_bits_16_through_44() {
-    assert_eq!(GrantV2::ALL.len(), 29);
+fn grant_v2_covers_36_unique_bits_16_through_51() {
+    assert_eq!(GrantV2::ALL.len(), 36);
     assert_eq!(ABI_VERSION, 1);
     assert_eq!(ABI_VERSION_V2, 2);
     assert!(ALLOWED_GATEWAY_EVENTS.len() <= MAX_GATEWAY_EVENTS);
+    assert!(ALLOWED_GATEWAY_EVENTS.contains(&"USER_UPDATE"));
+    assert!(ALLOWED_GATEWAY_EVENTS.contains(&"GUILD_MEMBER_ADD"));
 
     let mut bits = BTreeSet::new();
     for &grant in GrantV2::ALL {
         let bit = grant.bit_index();
-        assert!((16..=44).contains(&bit), "unexpected bit index {bit} for {grant:?}");
+        assert!((16..=51).contains(&bit), "unexpected bit index {bit} for {grant:?}");
         assert!(bits.insert(bit), "duplicate bit index {bit}");
         assert_eq!(GrantV2::parse_name(grant.as_str()), Some(grant));
         let json = serde_json::to_string(&grant).unwrap();
         let parsed: GrantV2 = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, grant);
     }
+    assert!(ImplementedHooks::HTTP_RESPONSE.bits() == (1 << 16));
+    assert!(ImplementedHooks::KEYBIND.bits() == (1 << 17));
+    assert!(!ImplementedHooks::HTTP_RESPONSE.has_unknown_bits());
+    assert!(!ImplementedHooks::KEYBIND.has_unknown_bits());
 }
 
 #[test]

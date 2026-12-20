@@ -18,11 +18,10 @@ use super::{
    *,
 };
 
-const AUDITED_NOT_YET_WORKING_29: &[&str] = &[
+const AUDITED_NOT_YET_WORKING_28: &[&str] = &[
    "addAttachments",
    "alwaysAnimate",
    "alwaysTrust",
-   "callTimer",
    "copyEmojiMarkdown",
    "dearrow",
    "decor",
@@ -53,8 +52,8 @@ const AUDITED_NOT_YET_WORKING_29: &[&str] = &[
 #[test]
 fn audited_broken_plugins_are_marked_not_yet_working() {
    let _env = TestEnvGuard::acquire();
-   assert_eq!(AUDITED_NOT_YET_WORKING_29.len(), 29);
-   for &id in AUDITED_NOT_YET_WORKING_29 {
+   assert_eq!(AUDITED_NOT_YET_WORKING_28.len(), 28);
+   for &id in AUDITED_NOT_YET_WORKING_28 {
       assert!(
          NOT_YET_WORKING_IDS.contains(&id),
          "{id} must be listed in NOT_YET_WORKING_IDS"

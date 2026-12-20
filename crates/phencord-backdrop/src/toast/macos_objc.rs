@@ -89,9 +89,9 @@ pub(super) struct ObjcSuper {
 extern "C" {
    pub(super) fn objc_getClass(name: *const c_char) -> Id;
    pub(super) fn sel_registerName(name: *const c_char) -> Sel;
-   pub(super) fn objc_allocateClassPair(superclass: Id, name: *const c_char, extra: usize) -> Id;
-   pub(super) fn objc_registerClassPair(cls: Id);
-   pub(super) fn class_addMethod(
+   pub(crate) fn objc_allocateClassPair(superclass: Id, name: *const c_char, extra: usize) -> Id;
+   pub(crate) fn objc_registerClassPair(cls: Id);
+   pub(crate) fn class_addMethod(
       cls: Id,
       name: Sel,
       imp: *const c_void,
@@ -106,7 +106,7 @@ extern "C" {
    fn objc_autoreleasePoolPush() -> *mut c_void;
    fn objc_autoreleasePoolPop(pool: *mut c_void);
    pub(super) static _dispatch_main_q: c_void;
-   pub(super) fn dispatch_async_f(
+   pub(crate) fn dispatch_async_f(
       queue: *const c_void,
       context: *mut c_void,
       work: extern "C" fn(*mut c_void),

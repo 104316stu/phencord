@@ -464,4 +464,24 @@ impl ActiveInstance {
             Self::V2(i) => i.call_on_timer(wd, timer_id, now_ms),
         }
     }
+    pub fn call_on_http_response(
+        &mut self,
+        wd: &EpochWatchdog,
+        ev: &phencord_sdk::types_v2_wave3::HttpResponseEvent,
+    ) -> Result<(), String> {
+        match self {
+            Self::V1(_) => Ok(()),
+            Self::V2(i) => i.call_on_http_response(wd, ev),
+        }
+    }
+    pub fn call_on_keybind(
+        &mut self,
+        wd: &EpochWatchdog,
+        ev: &phencord_sdk::types_v2_wave3::KeybindEvent,
+    ) -> Result<(), String> {
+        match self {
+            Self::V1(_) => Ok(()),
+            Self::V2(i) => i.call_on_keybind(wd, ev),
+        }
+    }
 }

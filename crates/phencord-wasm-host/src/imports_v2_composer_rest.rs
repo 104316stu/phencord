@@ -79,6 +79,21 @@ impl host_composer::Host for PluginStoreState {
             .map_err(host_error_to_wit)
     }
 
+    fn composer_replace(&mut self, text: String) -> Result<(), wt::HostError> {
+        self.require_grant_v2(GrantV2::ComposerWrite, "host-composer::composer-replace")
+            .map_err(host_error_to_wit)?;
+        if text.len() > MAX_COMPOSER_INSERT_BYTES {
+            return Err(wt::HostError::LimitExceeded);
+        }
+        let now_ms = self.backend.now_ms();
+        if !self.composer_write_limiter.try_acquire(now_ms) {
+            return Err(wt::HostError::LimitExceeded);
+        }
+        self.backend
+            .composer_replace(&self.plugin_id, &text)
+            .map_err(host_error_to_wit)
+    }
+
     fn set_picker_send_policy(
         &mut self,
         intercept_gif: bool,
@@ -131,12 +146,18 @@ impl host_rest::Host for PluginStoreState {
     fn rest_send(&mut self, route: host_rest::RestRoute) -> Result<u64, wt::HostError> {
         let converted = rest_route_from_wit(route);
         let required_grant = match converted {
-            RestRoute::GetReactions(_) | RestRoute::GetAuthSessions | RestRoute::GetMessage(_) => {
-                GrantV2::DiscordRestRead
-            }
-            RestRoute::PatchMessageEmbeds(_) | RestRoute::PatchGuildSettings(_) => {
-                GrantV2::DiscordRestWrite
-            }
+            RestRoute::GetReactions(_)
+            | RestRoute::GetAuthSessions
+            | RestRoute::GetMessage(_)
+            | RestRoute::GetUser(_)
+            | RestRoute::GetUserProfile(_, _)
+            | RestRoute::ListFriendInvites => GrantV2::DiscordRestRead,
+            RestRoute::PatchMessageEmbeds(_)
+            | RestRoute::PatchGuildSettings(_)
+            | RestRoute::CreateFriendInvite
+            | RestRoute::RevokeFriendInvite(_)
+            | RestRoute::PutGuildIncidents(_, _, _)
+            | RestRoute::GreetChannel(_, _, _) => GrantV2::DiscordRestWrite,
         };
         self.require_grant_v2(required_grant, "host-rest::rest-send")
             .map_err(host_error_to_wit)?;

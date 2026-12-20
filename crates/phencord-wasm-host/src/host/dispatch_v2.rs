@@ -14,6 +14,7 @@ use phencord_sdk::types_v2_ui::{
     DynamicMenuItem, MenuTarget, UiMouseEvent, UiMouseVerdict, UiNodeSnapshot, UiOp, UiTextOp,
     UiTextSnapshot,
 };
+use phencord_sdk::types_v2_wave3::{HttpResponseEvent, KeybindEvent};
 
 use super::dispatch::max_modified_message_len;
 use super::WasmPluginHost;
@@ -257,14 +258,23 @@ impl WasmPluginHost {
         None
     }
 
-    /// Delivers a REST completion strictly to an already-live instance holding REST read/write grants.
+    /// Delivers a REST completion strictly to an already-live instance holding
+    /// REST read/write, message-action, or downloads-write grants.
     pub fn dispatch_rest_response(
         &mut self,
         id: &str,
         req_id: u64,
         res: Result<&RestResponse, HostError>,
     ) {
-        if self.is_live_with_any_grant(id, &[GrantV2::DiscordRestRead, GrantV2::DiscordRestWrite]) {
+        if self.is_live_with_any_grant(
+            id,
+            &[
+                GrantV2::DiscordRestRead,
+                GrantV2::DiscordRestWrite,
+                GrantV2::MessageActions,
+                GrantV2::DownloadsWrite,
+            ],
+        ) {
             self.invoke_on_slot(id, |i, wd| i.call_on_rest_response(wd, req_id, res));
         }
     }
@@ -380,5 +390,27 @@ impl WasmPluginHost {
         if eligible {
             self.invoke_on_slot(id, |i, wd| i.call_on_timer(wd, timer_id, now_ms));
         }
+    }
+
+    /// Delivers a public HTTPS response strictly to an already-live instance holding `HttpFetch`.
+    pub fn dispatch_http_response(&mut self, id: &str, ev: &HttpResponseEvent) {
+        if self.is_live_with_any_grant(id, &[GrantV2::HttpFetch]) {
+            self.invoke_on_slot(id, |i, wd| i.call_on_http_response(wd, ev));
+        }
+    }
+
+    /// Fires a subscribed keybind chord strictly on `id` when it holds `Keybind` and `KEYBIND`.
+    pub fn dispatch_keybind(&mut self, id: &str, ev: &KeybindEvent) {
+        if !self.slots.get(id).is_some_and(|s| {
+            s.grants.contains_v2(GrantV2::Keybind)
+                && Self::slot_implements_hook(s, ImplementedHooks::KEYBIND)
+                && (s.active.is_some() || s.breaker.needs_restart())
+        }) {
+            return;
+        }
+        if !self.prepare_dispatch(id) {
+            return;
+        }
+        self.invoke_on_slot(id, |i, wd| i.call_on_keybind(wd, ev));
     }
 }

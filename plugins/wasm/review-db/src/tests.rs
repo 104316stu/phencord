@@ -1,0 +1,233 @@
+//! Unit tests for `ReviewDB` (`@0.2.0`).
+
+#![forbid(unsafe_code)]
+
+use phencord_sdk::testing::TestHarnessV2;
+use phencord_sdk::{
+    DispatchPhase, GatewayEvent, Grant, GrantV2, HttpResponseEvent, ImplementedHooks, MouseButton,
+    PluginV2, SettingValue, UiAncestorInfo, UiElement, UiLeafElement, UiMouseEvent,
+    UiNodeSnapshot, UiOp,
+};
+use serde_json::json;
+
+use crate::api::{
+    clamp_tooltip, parse_reviews_response, ReviewDbSettings, MAX_REVIEWS_STORED, MAX_TOOLTIP_BYTES,
+};
+use crate::ReviewDb;
+
+fn profile_node(uid: &str) -> UiNodeSnapshot {
+    UiNodeSnapshot {
+        node_handle: 1,
+        matched_target_idx: 0,
+        id_name: Some("profile-body".to_owned()),
+        id_number: None,
+        automation_id: Some("profile-body".to_owned()),
+        label: None,
+        child_count: 0,
+        background_rgba: None,
+        view_id: None,
+        nearest_id: None,
+        ancestors: vec![UiAncestorInfo {
+            id_name: Some(format!("user-profile-{uid}")),
+            id_number: None,
+            automation_id: None,
+            label: None,
+        }],
+    }
+}
+
+#[test]
+fn manifest_matches_catalog_and_redacts_token() {
+    let m = <ReviewDb as PluginV2>::manifest_v2();
+    assert_eq!(m.base.abi_version, 2);
+    assert_eq!(m.base.id, "reviewDB");
+    assert_eq!(m.base.name, "ReviewDB");
+    assert_eq!(m.base.tags, vec!["Friends", "Servers"]);
+    assert!(m.base.dependencies.is_empty());
+    assert!(!m.base.needs.contains(&Grant::LocalStore));
+    assert!(m.needs_v2.contains(&GrantV2::HttpFetch));
+    assert!(m.needs_v2.contains(&GrantV2::OpenUrl));
+    assert!(m.hooks.contains(ImplementedHooks::HTTP_RESPONSE));
+
+    let keys: Vec<&str> = m.base.settings.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        vec![
+            "authorize",
+            "notifyReviews",
+            "showWarning",
+            "hideTimestamps",
+            "hideBlockedUsers",
+            "buttons",
+        ]
+    );
+
+    let s = ReviewDbSettings {
+        authorize: "rdb-secret-token".to_owned(),
+        notify_reviews: true,
+        show_warning: true,
+        hide_timestamps: false,
+        hide_blocked_users: true,
+        buttons: String::new(),
+    };
+    let dbg = format!("{s:?}");
+    assert!(!dbg.contains("rdb-secret-token"));
+    assert!(dbg.contains("<redacted>"));
+}
+
+#[test]
+fn ready_notify_profile_widget_filters_and_open_url() {
+    let mut h = TestHarnessV2::<ReviewDb>::new();
+    h.host_mut().v1.current_user_id = Some("110000000000000001".to_owned());
+    h.enable().unwrap();
+    assert_eq!(h.host().ui_targets.len(), 1);
+
+    // READY fetches self reviews when notifyReviews = true.
+    h.dispatch_gateway(&GatewayEvent {
+        name: "READY".to_owned(),
+        payload_json: "{}".to_owned(),
+        current_user_id: Some("110000000000000001".to_owned()),
+    });
+    assert_eq!(h.host().http_requests.len(), 1);
+    let (self_req, req) = h.host().http_requests[0].clone();
+    assert_eq!(
+        req.url,
+        "https://manti.vendicated.dev/api/reviewdb/users/110000000000000001/reviews"
+    );
+    h.dispatch_http_response(&HttpResponseEvent {
+        req_id: self_req,
+        status: 200,
+        headers: Vec::new(),
+        body: json!({
+            "reviewCount": 2,
+            "reviews": [
+                {
+                    "sender": {"discordID": "110000000000000002", "username": "Alice"},
+                    "comment": "Great friend\u{202E}",
+                    "timestamp": 1700000000u64,
+                    "isBlocked": false
+                },
+                {
+                    "sender": {"discordID": "110000000000000003", "username": "BlockedUser"},
+                    "comment": "Spam",
+                    "timestamp": 1700000001u64,
+                    "isBlocked": true
+                }
+            ],
+            "extra": "ignored"
+        })
+        .to_string()
+        .into_bytes(),
+        error: None,
+    });
+    assert_eq!(h.host().typed_toasts.len(), 1);
+
+    let parsed = parse_reviews_response(
+        br#"{"reviews":[{"sender":{"username":"Bob"},"comment":"Hi"}],"reviewCount":5}"#,
+    )
+    .unwrap();
+    assert_eq!(parsed.review_count, 5);
+
+    // profile-body renders single Column honoring showWarning, hideBlockedUsers, hideTimestamps.
+    let ops = h.dispatch_ui(&profile_node("110000000000000001"));
+    assert_eq!(ops.len(), 1);
+    let UiOp::PushElement(UiElement::Column(box_spec)) = &ops[0] else {
+        panic!("expected Column widget");
+    };
+    let texts: Vec<&str> = box_spec
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            UiLeafElement::Text(t) => Some(t.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t.contains("respectful")));
+    assert!(texts.iter().any(|t| t.contains("1700000000") && t.contains("Great friend")));
+    assert!(texts.iter().all(|t| !t.contains("BlockedUser")));
+
+    // Toggle hideTimestamps & hideBlockedUsers & showWarning.
+    h.set_setting("hideTimestamps", SettingValue::Bool(true));
+    h.set_setting("hideBlockedUsers", SettingValue::Bool(false));
+    h.set_setting("showWarning", SettingValue::Bool(false));
+    let ops2 = h.dispatch_ui(&profile_node("110000000000000001"));
+    let UiOp::PushElement(UiElement::Column(box_spec2)) = &ops2[0] else {
+        panic!("expected Column widget");
+    };
+    let texts2: Vec<&str> = box_spec2
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            UiLeafElement::Text(t) => Some(t.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts2.iter().all(|t| !t.contains("respectful")));
+    assert!(texts2.iter().all(|t| !t.contains("1700000000")));
+    assert!(texts2.iter().any(|t| t.contains("BlockedUser")));
+
+    // OAuth & view-reviews buttons invoke `open_url`.
+    h.dispatch_ui_mouse_action(&UiMouseEvent {
+        action_id: "reviewdb.auth".to_owned(),
+        target_id: None,
+        button: MouseButton::Left,
+        phase: DispatchPhase::Bubble,
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+        payload_json: None,
+        clicks: 1,
+    });
+    h.dispatch_ui_mouse_action(&UiMouseEvent {
+        action_id: "reviewdb.view".to_owned(),
+        target_id: Some("110000000000000001".to_owned()),
+        button: MouseButton::Left,
+        phase: DispatchPhase::Bubble,
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+        payload_json: None,
+        clicks: 1,
+    });
+    assert_eq!(h.host().open_urls.len(), 2);
+    assert!(h.host().open_urls[0].starts_with("https://discord.com/api/oauth2/authorize"));
+    assert!(h.host().open_urls[1]
+        .starts_with("https://manti.vendicated.dev/api/reviewdb/users/110000000000000001/reviews"));
+
+    assert!(clamp_tooltip(&"r".repeat(400)).len() <= MAX_TOOLTIP_BYTES);
+    h.disable();
+    assert!(h.host().ui_targets.is_empty());
+}
+
+#[test]
+fn reviews_parser_handles_nulls_and_drains_after_limit() {
+    let null_reviews = json!({"reviewCount": 0, "reviews": null});
+    let parsed_null = parse_reviews_response(null_reviews.to_string().as_bytes()).unwrap();
+    assert!(parsed_null.reviews.is_empty());
+
+    let mixed = json!({
+        "reviews": [
+            null,
+            {"sender": null, "comment": "Anon"},
+            {"sender": {"username": "Bob"}, "comment": "Hi"}
+        ]
+    });
+    let parsed_mixed = parse_reviews_response(mixed.to_string().as_bytes()).unwrap();
+    assert_eq!(parsed_mixed.reviews.len(), 2);
+    assert_eq!(parsed_mixed.reviews[0].comment, "Anon");
+    assert_eq!(parsed_mixed.reviews[1].sender_name, "Bob");
+
+    let overflow: Vec<_> = (0..(MAX_REVIEWS_STORED + 10))
+        .map(|i| json!({"sender": {"username": format!("U{i}")}, "comment": format!("C{i}")}))
+        .collect();
+    let parsed_cap = parse_reviews_response(
+        json!({"reviewCount": 99, "reviews": overflow})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(parsed_cap.review_count, 99);
+    assert_eq!(parsed_cap.reviews.len(), MAX_REVIEWS_STORED);
+}

@@ -156,7 +156,6 @@ struct StoreRoleJson {
     tags = ["Roles", "Appearance"],
     default_enabled = false,
     requires_restart = false,
-    deps = ["_api/userSettings"],
     needs = [Notifications],
     needs_v2 = [ContextMenus, ClipboardWrite, DiscordStoreRead],
     hooks = [MenuContributor, AsyncCallbacks],

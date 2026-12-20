@@ -3,7 +3,7 @@ package phencord:plugin@0.2.0;
 interface types-v2 {
     use phencord:plugin/types@0.1.0.{plugin-manifest};
 
-    /// Fine-grained capabilities added in ABI v2 (bits 16..=44 of GrantSet).
+    /// Fine-grained capabilities added in ABI v2 (bits 16..=51 of GrantSet).
     enum grant-v2 {
         open-url,
         ui-tap-layout,
@@ -34,6 +34,13 @@ interface types-v2 {
         media-control,
         rpc-ipc,
         local-notifier,
+        telemetry-policy,
+        http-fetch,
+        message-actions,
+        read-state-actions,
+        keybind,
+        downloads-write,
+        client-policy,
     }
 
     /// Declares which optional guest callbacks a plugin actively implements so
@@ -55,6 +62,8 @@ interface types-v2 {
         async-callbacks,
         menu-contributor,
         timer-callback,
+        http-response,
+        keybind,
     }
 
     /// ABI v2 manifest. Embeds the full @0.1.0 manifest and adds v0.2 grants,

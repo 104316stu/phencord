@@ -24,7 +24,7 @@ pub(super) static SPECS: &[PluginSpec] = &[
    spec!(
       "readAllNotificationsButton", "ReadAllNotificationsButton",
       "Read all server notifications with a single button click!",
-      ["aerosstube"], ["Notifications", "Shortcuts"], (false, false, false, false), ["_api/serverList"], HookCaps::DYNAMIC_THEME, [],
+      ["aerosstube"], ["Notifications", "Shortcuts"], (false, false, false, false), [], HookCaps::DYNAMIC_THEME, [],
    ),
    spec!(
       "replyTimestamp", "ReplyTimestamp",
@@ -74,7 +74,7 @@ pub(super) static SPECS: &[PluginSpec] = &[
    spec!(
       "serverListIndicators", "ServerListIndicators",
       "Add online friend count or server count in the server list",
-      ["aerosstube"], ["Servers", "Appearance"], (false, false, false, false), ["_api/serverList"], HookCaps::GATEWAY.union(HookCaps::DYNAMIC_THEME), [
+      ["aerosstube"], ["Servers", "Appearance"], (false, false, false, false), [], HookCaps::GATEWAY.union(HookCaps::DYNAMIC_THEME), [
       s_sel!("mode", "Mode", "Mode", "2", [("Only online friend count", "2"), ("Only server count", "1"), ("Both server and online friend counts", "3")], false),
       ],
    ),
@@ -212,7 +212,7 @@ pub(super) static SPECS: &[PluginSpec] = &[
    spec!(
       "viewIcons", "ViewIcons",
       "Makes avatars and banners in user profiles clickable, adds View Icon/Banner/Avatar Decoration entries in the user, server and group channel context menu.",
-      ["aerosstube"], ["Media", "Servers", "Appearance"], (false, false, false, false), ["_api/dynamicImageModalApi"], HookCaps::GATEWAY
+      ["aerosstube"], ["Media", "Servers", "Appearance"], (false, false, false, false), [], HookCaps::GATEWAY
       .union(HookCaps::INCOMING_MESSAGE)
       .union(HookCaps::DYNAMIC_THEME), [
       s_sel!("format", "Format", "Choose the image format to use for non-animated images. Animated images will always use .webp", "webp", [("webp", "webp"), ("png", "png"), ("jpg", "jpg")], false),

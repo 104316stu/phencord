@@ -7,12 +7,20 @@
 #![allow(dead_code)]
 
 use std::{
-   collections::BTreeMap,
+   collections::{
+      BTreeMap,
+      BTreeSet,
+   },
    sync::{
       PoisonError,
-      atomic::Ordering,
+      atomic::{
+         AtomicU64,
+         Ordering,
+      },
    },
 };
+
+static ACTIVE_GATEWAY_EVENTS_MASK: AtomicU64 = AtomicU64::new(0);
 
 use phencord_sdk::types_v2_system::{
    ClientUiPolicyPatch,
@@ -82,6 +90,11 @@ const fn code_to_user_status(code: u8) -> Option<UserStatus> {
 #[inline]
 pub(crate) fn is_url_intercept_active() -> bool {
    URL_INTERCEPT_ACTIVE.load(Ordering::Acquire)
+}
+
+#[inline]
+pub(crate) fn is_url_confirm_policy_active() -> bool {
+   URL_CONFIRM_POLICY_ACTIVE.load(Ordering::Acquire)
 }
 
 /// Returns `true` when an active `url-confirm-policy` explicitly skips link
@@ -337,4 +350,65 @@ pub(crate) fn rpc_snapshots_for_tests() -> (Option<CustomRpcSnapshot>, Option<Mu
       st.custom_rpc_snapshots.last().map(|(_, s)| s.clone()),
       st.music_rpc_snapshots.last().map(|(_, s)| s.clone()),
    )
+}
+
+/// Maps an allowlisted Gateway dispatch name (`ALLOWED_GATEWAY_EVENTS`) to a
+/// unique bit in `ACTIVE_GATEWAY_EVENTS_MASK`.
+pub(crate) fn gateway_event_bit(event: &str) -> Option<u64> {
+   let idx: u32 = match event {
+      "READY" => 0,
+      "READY_SUPPLEMENTAL" => 1,
+      "GUILD_CREATE" => 2,
+      "GUILD_UPDATE" => 3,
+      "GUILD_DELETE" => 4,
+      "GUILD_MEMBER_UPDATE" => 5,
+      "GUILD_MEMBER_LIST_UPDATE" => 6,
+      "GUILD_ROLE_CREATE" => 7,
+      "GUILD_ROLE_UPDATE" => 8,
+      "GUILD_ROLE_DELETE" => 9,
+      "CHANNEL_CREATE" => 10,
+      "CHANNEL_UPDATE" => 11,
+      "CHANNEL_DELETE" => 12,
+      "CALL_CREATE" => 13,
+      "CALL_UPDATE" => 14,
+      "CALL_DELETE" => 15,
+      "VOICE_STATE_UPDATE" => 16,
+      "VOICE_STATE_UPDATE_BATCH" => 17,
+      "STREAM_CREATE" => 18,
+      "STREAM_DELETE" => 19,
+      "PRESENCE_UPDATE" => 20,
+      "MESSAGE_CREATE" => 21,
+      "MESSAGE_UPDATE" => 22,
+      "MESSAGE_DELETE" => 23,
+      "MESSAGE_REACTION_ADD" => 24,
+      "MESSAGE_REACTION_REMOVE" => 25,
+      "MESSAGE_REACTION_REMOVE_ALL" => 26,
+      "MESSAGE_REACTION_REMOVE_EMOJI" => 27,
+      "RELATIONSHIP_ADD" => 28,
+      "RELATIONSHIP_REMOVE" => 29,
+      "RELATIONSHIP_UPDATE" => 30,
+      "USER_SETTINGS_PROTO_UPDATE" => 31,
+      "SESSIONS_REPLACE" => 32,
+      "TYPING_START" => 33,
+      "GUILD_MEMBER_ADD" => 34,
+      "USER_UPDATE" => 35,
+      _ => return None,
+   };
+   Some(1u64 << idx)
+}
+
+pub(in crate::wasm_bridge) fn compute_gateway_events_mask(events: &BTreeSet<String>) -> u64 {
+   events.iter().filter_map(|e| gateway_event_bit(e)).fold(0u64, |acc, bit| acc | bit)
+}
+
+pub(in crate::wasm_bridge) fn set_active_gateway_events_mask(mask: u64) {
+   ACTIVE_GATEWAY_EVENTS_MASK.store(mask, Ordering::Release);
+}
+
+/// Fast lock-free check whether any active WASM v0.2 plugin subscribed to
+/// `event` in `manifest-v2.gateway-events`.
+#[inline]
+pub(crate) fn is_gateway_event_observed(event: &str) -> bool {
+   let mask = ACTIVE_GATEWAY_EVENTS_MASK.load(Ordering::Acquire);
+   mask != 0 && gateway_event_bit(event).is_some_and(|bit| (mask & bit) != 0)
 }

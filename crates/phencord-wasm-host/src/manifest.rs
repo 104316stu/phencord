@@ -210,12 +210,12 @@ pub fn is_allowed_import(name: &str) -> bool {
     ALLOWED_IMPORTS.contains(&name)
 }
 
-/// Compact `u64` bitmask covering all `@0.1.0` grants (`0..=14`) and `@0.2.0` grants (`16..=44`).
+/// Compact `u64` bitmask covering all `@0.1.0` grants (`0..=14`) and `@0.2.0` grants (`16..=51`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct GrantSet(u64);
 
-/// Valid grant bit mask covering v0.1 (`0..=14`) and v0.2 (`16..=44`), zeroing reserved bits.
-pub const VALID_GRANT_MASK: u64 = 0x7FFF | (((1u64 << 29) - 1) << 16);
+/// Valid grant bit mask covering v0.1 (`0..=14`) and v0.2 (`16..=51`), zeroing reserved bits.
+pub const VALID_GRANT_MASK: u64 = 0x7FFF | (((1u64 << 36) - 1) << 16);
 
 impl GrantSet {
     pub const EMPTY: Self = Self(0);
@@ -246,12 +246,12 @@ impl GrantSet {
         }
     }
 
-    /// Returns the single `u64` bit corresponding to a v0.2 `grant` (`16..=44`).
+    /// Returns the single `u64` bit corresponding to a v0.2 `grant` (`16..=51`).
     pub const fn bit_v2(grant: GrantV2) -> u64 {
         1u64 << grant.bit_index()
     }
 
-    /// Builds a [`GrantSet`] from raw `u64` bits, masking off reserved bits (`15`, `45..=63`).
+    /// Builds a [`GrantSet`] from raw `u64` bits, masking off reserved bits (`15`, `52..=63`).
     pub const fn from_bits_u64(bits: u64) -> Self {
         Self(bits & VALID_GRANT_MASK)
     }

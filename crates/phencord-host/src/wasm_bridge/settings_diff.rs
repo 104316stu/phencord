@@ -99,18 +99,25 @@ pub(crate) fn diff_plugin_settings(
    plugin_id: &str,
    defs: &[SettingDef],
 ) -> Vec<(String, SettingValue)> {
-   let prev_map = prev.plugin_settings.get(plugin_id);
-   let next_map = next.plugin_settings.get(plugin_id);
-   if prev_map == next_map {
+   let group = if matches!(plugin_id, "noTrack" | "_core/noTrack" | "no-telemetry") {
+      &["noTrack", "_core/noTrack", "no-telemetry"][..]
+   } else {
+      std::slice::from_ref(&plugin_id)
+   };
+   if group
+      .iter()
+      .all(|id| prev.plugin_settings.get(*id) == next.plugin_settings.get(*id))
+   {
       return Vec::new();
    }
 
    let mut keys: BTreeSet<&str> = BTreeSet::new();
-   if let Some(m) = prev_map {
-      keys.extend(m.keys().map(String::as_str));
-   }
-   if let Some(m) = next_map {
-      keys.extend(m.keys().map(String::as_str));
+   for id in group {
+      for cfg in [prev, next] {
+         if let Some(m) = cfg.plugin_settings.get(*id) {
+            keys.extend(m.keys().map(String::as_str));
+         }
+      }
    }
    for def in defs {
       keys.insert(def.key.as_str());
@@ -118,8 +125,8 @@ pub(crate) fn diff_plugin_settings(
 
    let mut changed = Vec::new();
    for key in keys {
-      let old_val = prev_map.and_then(|m| m.get(key));
-      let new_val = next_map.and_then(|m| m.get(key));
+      let old_val = prev.plugin_setting_value(plugin_id, key);
+      let new_val = next.plugin_setting_value(plugin_id, key);
       if old_val == new_val {
          continue;
       }

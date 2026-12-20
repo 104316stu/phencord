@@ -41,6 +41,9 @@ pub(crate) fn menu_kind_from_wit(k: wh_ui::MenuKind) -> st::MenuKind {
         wh_ui::MenuKind::Message => st::MenuKind::Message,
         wh_ui::MenuKind::User => st::MenuKind::User,
         wh_ui::MenuKind::Channel => st::MenuKind::Channel,
+        wh_ui::MenuKind::ChatImage => st::MenuKind::ChatImage,
+        wh_ui::MenuKind::MediaViewer => st::MenuKind::MediaViewer,
+        wh_ui::MenuKind::ExpressionPicker => st::MenuKind::ExpressionPicker,
     }
 }
 
@@ -52,6 +55,9 @@ pub(crate) fn menu_kind_to_wit(k: st::MenuKind) -> wh_ui::MenuKind {
         st::MenuKind::Message => wh_ui::MenuKind::Message,
         st::MenuKind::User => wh_ui::MenuKind::User,
         st::MenuKind::Channel => wh_ui::MenuKind::Channel,
+        st::MenuKind::ChatImage => wh_ui::MenuKind::ChatImage,
+        st::MenuKind::MediaViewer => wh_ui::MenuKind::MediaViewer,
+        st::MenuKind::ExpressionPicker => wh_ui::MenuKind::ExpressionPicker,
     }
 }
 
@@ -166,6 +172,7 @@ pub(crate) fn ui_op_from_wit(op: wg_ui::UiOp) -> st::UiOp {
         }),
         wg_ui::UiOp::AttachClick(b) => st::UiOp::AttachClick(mouse_binding_from_wit(b)),
         wg_ui::UiOp::AttachMouseDown(b) => st::UiOp::AttachMouseDown(mouse_binding_from_wit(b)),
+        wg_ui::UiOp::AttachRightClick(b) => st::UiOp::AttachRightClick(mouse_binding_from_wit(b)),
     }
 }
 
@@ -207,6 +214,7 @@ pub(crate) fn ui_text_op_from_wit(op: wg_ui::UiTextOp) -> st::UiTextOp {
             run_index: r.run_index,
             color: ui_color_from_wit(r.color),
         }),
+        wg_ui::UiTextOp::SetText(s) => st::UiTextOp::SetText(s),
     }
 }
 
@@ -230,6 +238,7 @@ pub(crate) fn ui_mouse_event_to_wit(e: &st::UiMouseEvent) -> wg_ui::UiMouseEvent
         alt: e.alt,
         meta: e.meta,
         payload_json: e.payload_json.clone(),
+        clicks: e.clicks,
     }
 }
 
@@ -242,6 +251,7 @@ pub(crate) fn menu_target_to_wit(t: &st::MenuTarget) -> wg_menus::MenuTarget {
         user_id: t.user_id.clone(),
         role_id: t.role_id.clone(),
         query_text: t.query_text.clone(),
+        url: t.url.clone(),
     }
 }
 

@@ -10,3 +10,5 @@ mod pilots;
 mod sandbox;
 #[path = "wasm_e2e/v2_adversarial.rs"]
 mod v2_adversarial;
+#[path = "wasm_e2e/wave3a.rs"]
+mod wave3a;

@@ -29,6 +29,14 @@ mod telemetry;
 mod ui_quotes_mosaic;
 mod ui_roles_typing;
 mod upload_slots;
+mod wave3;
+#[cfg(test)] mod wave3_tests;
+mod wave3b;
+mod wave3b_decode;
+mod wave3b_part2;
+#[cfg(test)] mod wave3b_tests;
+mod wave3c;
+#[cfg(test)] mod wave3c_tests;
 
 use std::collections::{
    BTreeSet,
@@ -57,6 +65,11 @@ pub use telemetry::{
 pub(crate) use telemetry::{
    TelemetryAnchors,
    locate_telemetry,
+};
+pub use wave3::Wave3HookSigs;
+pub(crate) use wave3::{
+   Wave3Anchors,
+   locate_wave3_with_gpui,
 };
 
 use crate::{
@@ -184,6 +197,10 @@ pub struct PluginHookSigs {
    /// builders.
    #[serde(default)]
    pub message_gates:               MessageGateSigs,
+   /// Wave 3 plugin hook targets (`AlwaysTrust`, `BetterGifPicker`, and
+   /// reserved optional slots for inlined/ambiguous targets).
+   #[serde(default)]
+   pub wave3:                       Wave3HookSigs,
 }
 
 /// Collects `core::panic::Location` descriptor slots pointing to source files
@@ -429,5 +446,6 @@ pub(crate) fn locate_plugin_hooks_from_refs(
       telemetry: TelemetrySigs::default(),
       composer: ComposerHookSigs::default(),
       message_gates: MessageGateSigs::default(),
+      wave3: Wave3HookSigs::default(),
    })
 }

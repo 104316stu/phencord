@@ -18,6 +18,7 @@ pub(crate) const ALLOWED_GATEWAY_EVENTS: &[&str] = &[
     "GUILD_UPDATE",
     "GUILD_DELETE",
     "GUILD_MEMBER_UPDATE",
+    "GUILD_MEMBER_ADD",
     "GUILD_MEMBER_LIST_UPDATE",
     "GUILD_ROLE_CREATE",
     "GUILD_ROLE_UPDATE",
@@ -44,6 +45,7 @@ pub(crate) const ALLOWED_GATEWAY_EVENTS: &[&str] = &[
     "RELATIONSHIP_REMOVE",
     "RELATIONSHIP_UPDATE",
     "USER_SETTINGS_PROTO_UPDATE",
+    "USER_UPDATE",
     "SESSIONS_REPLACE",
     "TYPING_START",
 ];
@@ -79,6 +81,13 @@ pub(crate) fn parse_grant_v2_variant(name: &str) -> Option<&'static str> {
         "media-control" | "MediaControl" => Some("MediaControl"),
         "rpc-ipc" | "RpcIpc" => Some("RpcIpc"),
         "local-notifier" | "LocalNotifier" => Some("LocalNotifier"),
+        "telemetry-policy" | "TelemetryPolicy" => Some("TelemetryPolicy"),
+        "http-fetch" | "HttpFetch" => Some("HttpFetch"),
+        "message-actions" | "MessageActions" => Some("MessageActions"),
+        "read-state-actions" | "ReadStateActions" => Some("ReadStateActions"),
+        "keybind" | "Keybind" => Some("Keybind"),
+        "downloads-write" | "DownloadsWrite" => Some("DownloadsWrite"),
+        "client-policy" | "ClientPolicy" => Some("ClientPolicy"),
         _ => None,
     }
 }
@@ -101,6 +110,8 @@ pub(crate) fn parse_hook_flag(name: &str) -> Option<&'static str> {
         "async-callbacks" | "AsyncCallbacks" | "ASYNC_CALLBACKS" => Some("ASYNC_CALLBACKS"),
         "menu-contributor" | "MenuContributor" | "MENU_CONTRIBUTOR" => Some("MENU_CONTRIBUTOR"),
         "timer-callback" | "TimerCallback" | "TIMER_CALLBACK" => Some("TIMER_CALLBACK"),
+        "http-response" | "HttpResponse" | "HTTP_RESPONSE" => Some("HTTP_RESPONSE"),
+        "keybind" | "Keybind" | "KEYBIND" => Some("KEYBIND"),
         _ => None,
     }
 }

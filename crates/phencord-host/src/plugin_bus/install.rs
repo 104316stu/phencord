@@ -298,6 +298,22 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
             ATTACHED_CAPS.fetch_or(composer_attached.0, Ordering::AcqRel);
          }
       }
+
+      // Sync per-policy Wave 3 detours (strictly lazy: each detour attaches
+      // only when its own policy bit or url-confirm policy is active, never
+      // blocked by Wave 2 CLIENT_GATES plugins, and retries cleanly after Busy).
+      if effective_needed.contains(HookCaps::CLIENT_GATES)
+         || crate::wasm_bridge::is_url_confirm_policy_active()
+      {
+         // SAFETY: `ph.wave3` was validated and registered via `unsafe
+         // init_plugin_hooks`.
+         let w3_summary = unsafe {
+            super::wave3_hooks::sync_wave3_hooks(base_live, &ph.wave3, &mut bus_outcome)
+         };
+         if w3_summary.installed > 0 {
+            ATTACHED_CAPS.fetch_or(HookCaps::CLIENT_GATES.0, Ordering::AcqRel);
+         }
+      }
    }
 
    let already = HookCaps(ATTACHED_CAPS.load(Ordering::Acquire));

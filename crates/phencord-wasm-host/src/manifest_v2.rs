@@ -23,6 +23,10 @@ pub const ALLOWED_IMPORTS_V2: &[&str] = &[
     "phencord:plugin/host-ui-tap@0.2.0",
     "phencord:plugin/host-composer@0.2.0",
     "phencord:plugin/host-rest@0.2.0",
+    "phencord:plugin/host-http@0.2.0",
+    "phencord:plugin/host-actions@0.2.0",
+    "phencord:plugin/host-keybinds@0.2.0",
+    "phencord:plugin/host-policy@0.2.0",
     "phencord:plugin/host-presence@0.2.0",
     "phencord:plugin/host-system@0.2.0",
 ];
@@ -77,7 +81,7 @@ impl DiscoveredManifest {
     }
 }
 
-/// Lock-free atomic wrapper over the full 64-bit [`GrantSet`] (v0.1 bits `0..=14` + v0.2 bits `16..=44`).
+/// Lock-free atomic wrapper over the full 64-bit [`GrantSet`] (v0.1 bits `0..=14` + v0.2 bits `16..=51`).
 #[derive(Debug, Default)]
 pub struct AtomicGrantSet(AtomicU64);
 

@@ -9,6 +9,8 @@ mod addrs;
 mod app;
 mod clipboard;
 mod composer;
+mod downloads;
+#[cfg(test)] mod downloads_tests;
 mod files;
 mod jobs;
 mod nav;
@@ -20,12 +22,14 @@ mod rest_decode;
 mod store;
 mod store_addrs;
 mod store_read;
+mod store_read_ext;
 #[cfg(test)] pub(crate) mod tests;
 #[cfg(test)] mod tests_101686;
 #[cfg(test)] mod tests_ffi;
 #[cfg(test)] mod tests_ffi_heap;
 #[cfg(test)] mod tests_ffi_workspace;
 #[cfg(test)] pub(crate) mod tests_store;
+#[cfg(test)] mod tests_store_ext;
 #[cfg(test)] mod tests_store_extra;
 #[cfg(test)] mod tests_store_ffi;
 mod workspace;
@@ -48,6 +52,11 @@ pub(crate) use composer::{
    composer_replace,
    composer_text,
    visible_channel,
+};
+#[allow(unused_imports)]
+pub(crate) use downloads::{
+   save_attachment_to_downloads,
+   save_bytes_to_downloads,
 };
 pub(crate) use files::{
    fetch_attachment,

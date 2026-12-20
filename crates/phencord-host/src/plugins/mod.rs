@@ -1,16 +1,13 @@
 //! Unified Host-Resident Plugin Registry, Compact Declarative Catalog &
 //! Strictly Lazy Lifecycle Manager.
 //!
-//! Host-resident `Native` plugins (17 total):
+//! Host-resident `Native` plugin (1 total):
 //! - `plugins/fakenitro/mod.rs` — native FakeNitro (emoji/sticker/GoLive/client
 //!   themes)
-//! - `plugins/core_api/mod.rs` — 15 host-resident `Native` core & lazy `_api/*`
-//!   dependency modules
-//! - `startup_timings.rs` — monotonic `StartupTimings` diagnostics plugin
 //!
 //! Compact declarative catalog (`plugins/catalog/`):
-//! - 88 non-Native stub entries (`10` `UnsupportedOnPhoenix`, `75`
-//!   `NotYetWorking`, `3` `BuiltIntoDiscord`) preserving all 115 `SettingDef`
+//! - 81 non-Native user stub entries (`10` `UnsupportedOnPhoenix`, `68`
+//!   `NotYetWorking`, `3` `BuiltIntoDiscord`) preserving all 113 `SettingDef`
 //!   keys
 //! - 1 hidden platform-unavailable marker (`noMiddleClickPaste`)
 //!
@@ -25,17 +22,12 @@ pub mod api;
 #[path = "../../../../plugins/fakenitro/mod.rs"]
 pub mod fakenitro;
 
-#[forbid(unsafe_code)]
-#[path = "../../../../plugins/core_api/mod.rs"]
-pub mod core_api;
-
 #[forbid(unsafe_code)] mod availability;
 #[forbid(unsafe_code)] mod catalog;
 #[forbid(unsafe_code)] mod dispatch;
 #[forbid(unsafe_code)] mod host_helpers;
 #[forbid(unsafe_code)] mod lifecycle;
 #[forbid(unsafe_code)] mod registry;
-#[forbid(unsafe_code)] mod startup_timings;
 #[forbid(unsafe_code)] mod support;
 #[cfg(test)]
 #[forbid(unsafe_code)]
@@ -135,6 +127,7 @@ pub use registry::{
    find_spec,
    is_enabled,
 };
+pub(crate) use registry::legacy_aliases;
 #[cfg_attr(
    not(any(target_os = "macos", target_os = "windows")),
    allow(unused_imports)

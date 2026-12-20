@@ -8,6 +8,7 @@ mod security_imports;
 mod store_imports;
 mod v2_foundation;
 mod v2_hardening;
+mod wave3a;
 
 use std::{
    collections::BTreeSet,

@@ -1,8 +1,8 @@
 //! Compact declarative catalog of non-Native Discord Phoenix plugin stubs and
 //! hidden platform-unavailable metadata.
 //!
-//! Preserves all 88 non-Native entries (`10` `UnsupportedOnPhoenix`, `75`
-//! `NotYetWorking`, `3` `BuiltIntoDiscord`) with all 115 `SettingDef` keys,
+//! Preserves all 81 non-Native user catalog entries (`10` `UnsupportedOnPhoenix`,
+//! `68` `NotYetWorking`, `3` `BuiltIntoDiscord`) with all 113 `SettingDef` keys,
 //! plus the hidden `noMiddleClickPaste` marker, without compiling individual
 //! stub modules.
 
@@ -113,8 +113,8 @@ impl NativePlugin for CatalogPlugin {
    }
 }
 
-/// All 88 non-Native declarative catalog entries (`10` `UnsupportedOnPhoenix`,
-/// `75` `NotYetWorking`, `3` `BuiltIntoDiscord`).
+/// All 81 non-Native declarative catalog entries (`10` `UnsupportedOnPhoenix`,
+/// `68` `NotYetWorking`, `3` `BuiltIntoDiscord`).
 pub fn non_native_plugins() -> Vec<Box<dyn NativePlugin>> {
    let mut out: Vec<Box<dyn NativePlugin>> = Vec::with_capacity(
       entries_a::SPECS.len() + entries_b::SPECS.len() + entries_c::SPECS.len(),
@@ -137,15 +137,15 @@ pub fn hidden_unavailable_plugins() -> Vec<Box<dyn NativePlugin>> {
       .collect()
 }
 
-/// All catalog plugins registered alongside the 17 host-resident `Native`
-/// plugins (88 non-Native entries + 1 hidden platform-unavailable marker).
+/// All catalog plugins registered alongside `FakeNitro` (81 non-Native user
+/// entries + 1 hidden platform-unavailable marker).
 pub fn plugins() -> Vec<Box<dyn NativePlugin>> {
    let mut out = non_native_plugins();
    out.extend(hidden_unavailable_plugins());
    out
 }
 
-/// Returns references to the 88 non-Native declarative catalog specs.
+/// Returns references to the 81 non-Native declarative catalog specs.
 #[cfg(test)]
 pub fn non_native_specs() -> Vec<&'static PluginSpec> {
    entries_a::SPECS

@@ -424,6 +424,7 @@ fn upgrades_message_guild_channel_and_user_menus_honoring_settings() {
         user_id: uid.map(str::to_owned),
         role_id: None,
         query_text: None,
+        url: None,
     };
 
     let mt = target(MenuKind::Message, Some("140000000000088001"), None, None, None);

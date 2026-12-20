@@ -74,7 +74,6 @@ fn policy_for(st: GameActivityState) -> Option<PresenceFilterPolicy> {
     tags = ["Activity", "Shortcuts"],
     default_enabled = false,
     requires_restart = false,
-    deps = ["_api/userSettings"],
     needs = [LocalStore, UiSurface],
     needs_v2 = [PresenceControl, SettingsPanelSnapshot],
     hooks = [UiAction],

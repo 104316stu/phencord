@@ -152,16 +152,6 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
          "Gateway dispatch hook",
       ),
       (
-         "_core/accessGate",
-         |s| s.access_gate = false,
-         "access gate evaluators",
-      ),
-      (
-         "_core/settings",
-         |s| s.settings = false,
-         "Settings UI hooks",
-      ),
-      (
          "openInApp",
          |s| s.shell_execute_slots = false,
          "ShellExecuteW import slot",

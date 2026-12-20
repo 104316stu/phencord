@@ -143,7 +143,6 @@ fn parse_client_platforms(presence: PresencePayload) -> Option<(String, UserClie
     tags = ["Appearance"],
     default_enabled = false,
     requires_restart = false,
-    deps = ["_api/messageDecorations", "_api/memberListDecorators"],
     needs = [Gateway, IncomingMessage, DynamicTheme],
 )]
 #[derive(Debug)]

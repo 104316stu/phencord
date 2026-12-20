@@ -161,10 +161,7 @@ fn manifest_matches_native_spec_and_dependencies() {
    assert_eq!(manifest.name, "UserVoiceShow");
    assert!(!manifest.default_enabled);
    assert_eq!(manifest.tags, vec!["Voice", "Appearance", "Friends"]);
-   assert_eq!(manifest.dependencies, vec![
-      "_api/memberListDecorators",
-      "_api/messageDecorations"
-   ]);
+   assert!(manifest.dependencies.is_empty());
    assert_eq!(manifest.needs, vec![
       Grant::Gateway,
       Grant::IncomingMessage,

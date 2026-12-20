@@ -16,9 +16,15 @@ use crate::types_v2_rest::{RestInterceptClass, RestRoute, StoreQuery, UploadFile
 use crate::types_v2_system::{
     AutoDndPolicy, ClientUiPolicyPatch, CustomIdlePolicy, CustomRpcSnapshot, LocalOverlayRequest,
     MediaCommand, MediaTrackSnapshot, MessageAlertPolicy, MusicRpcSnapshot, NavRoute,
-    PresenceFilterPolicy, UserStatus,
+    PresenceFilterPolicy, TelemetryPolicy, UserStatus,
 };
 use crate::types_v2_ui::{MenuKind, UiTarget};
+use crate::types_v2_wave3::{HeldActionKey, HttpRequest, KeyChord};
+
+pub type SentMessageRecord = (u64, String, String, Option<String>, Option<u64>);
+pub type EditedMessageRecord = (u64, String, String, String, u64);
+pub type DeletedMessageRecord = (u64, String, String, u64);
+pub type ReactionOpRecord = (u64, String, String, String, bool, Option<u64>);
 
 /// In-memory host supporting both frozen `@0.1.0` and additive `@0.2.0` grants and calls.
 #[derive(Clone, Debug, Default)]
@@ -70,6 +76,23 @@ pub struct MockHostV2 {
     pub custom_rpc: Option<CustomRpcSnapshot>,
     pub music_rpc: Option<MusicRpcSnapshot>,
     pub overlay_notifications: Vec<LocalOverlayRequest>,
+    pub telemetry_policy: Option<TelemetryPolicy>,
+    pub open_urls: Vec<String>,
+    pub composer_replaces: Vec<String>,
+    pub http_requests: Vec<(u64, HttpRequest)>,
+    pub cancelled_http: Vec<u64>,
+    pub sent_messages: Vec<SentMessageRecord>,
+    pub edited_messages: Vec<EditedMessageRecord>,
+    pub deleted_messages: Vec<DeletedMessageRecord>,
+    pub reaction_ops: Vec<ReactionOpRecord>,
+    pub marked_channels_read: Vec<String>,
+    pub marked_guilds_read: Vec<Vec<String>>,
+    pub saved_bytes: Vec<(String, Vec<u8>)>,
+    pub saved_attachments: Vec<(u64, String, Option<String>)>,
+    pub keybinds: Vec<KeyChord>,
+    pub held_action_keys: BTreeSet<HeldActionKey>,
+    pub wave3_client_policy: Option<(u32, Option<u32>, Option<u8>)>,
+    pub oneko_config: Option<(bool, f32)>,
     pub permission_denials_v2: Vec<String>,
 }
 
@@ -121,6 +144,10 @@ impl MockHostV2 {
         self.active_timers.clear();
         self.custom_rpc = None;
         self.music_rpc = None;
+        self.telemetry_policy = None;
+        self.keybinds.clear();
+        self.wave3_client_policy = None;
+        self.oneko_config = None;
     }
 
     pub(super) fn require_v2(&mut self, grant: GrantV2, op: &str) -> Result<(), HostError> {

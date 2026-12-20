@@ -89,6 +89,13 @@ pub enum RestRoute {
     GetMessage(GetMessageRoute),
     PatchMessageEmbeds(PatchMessageEmbedsRoute),
     PatchGuildSettings(PatchGuildSettingsRoute),
+    GetUser(String),
+    GetUserProfile(String, Option<String>),
+    ListFriendInvites,
+    CreateFriendInvite,
+    RevokeFriendInvite(String),
+    PutGuildIncidents(String, Option<String>, Option<String>),
+    GreetChannel(String, String, Option<String>),
 }
 
 /// Allowlisted route classes eligible for read-only REST response interception.

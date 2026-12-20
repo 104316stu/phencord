@@ -29,7 +29,6 @@ const HISTORY_EMBED_COLOR: u64 = 0xFAA61A;
     tags = ["Chat", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    deps = ["_api/messageUpdater"],
     needs = [Gateway, IncomingMessage, DynamicTheme],
 )]
 #[derive(Debug)]

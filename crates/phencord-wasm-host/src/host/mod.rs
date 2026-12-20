@@ -423,7 +423,7 @@ impl WasmPluginHost {
         combined
     }
 
-    /// Returns the full 64-bit active grant mask (v0.1 bits `0..=14` + v0.2 bits `16..=44`).
+    /// Returns the full 64-bit active grant mask (v0.1 bits `0..=14` + v0.2 bits `16..=45`).
     pub fn active_grants_u64(&self) -> u64 {
         self.active_grants().bits_u64()
     }

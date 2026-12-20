@@ -65,7 +65,7 @@ pub(super) fn base_config_matching_boot_fakenitro() -> PhencordConfig {
 }
 
 #[test]
-fn strict_lazy_loading_activates_only_required_and_disabled_plugins_never_mutate() {
+fn strict_lazy_loading_activates_zero_registry_plugins_and_disabled_plugins_never_mutate() {
    let _env = TestEnvGuard::acquire();
 
    let mut cfg = PhencordConfig::default();
@@ -80,51 +80,15 @@ fn strict_lazy_loading_activates_only_required_and_disabled_plugins_never_mutate
    // `init_at_boot` itself never attaches inline hooks in test mode.
    assert_eq!(crate::plugin_bus::attached_caps(), caps_before);
 
-   // Only Native required plugins (4: accessGate, settings, noTrack,
-   // supportHelper) + their transitive `_api/*` dependency
-   // (`_api/userSettings`) activate; non-Native required placeholders
-   // (`NotYetWorking`) stay inactive with 0 hooks.
-   assert_eq!(
-      active_count(),
-      5,
-      "expected 4 Native required plugins + _api/userSettings"
-   );
-   assert!(is_active("_api/userSettings"));
-
-   // Non-required `_api/*` modules not depended on by required plugins stay
-   // lazily inactive.
-   for lazy_api in [
-      "_api/chatButtons",
-      "_api/commands",
-      "_api/dynamicImageModalApi",
-      "_api/memberListDecorators",
-      "_api/messageAccessories",
-      "_api/messageDecorations",
-      "_api/messageEvents",
-      "_api/messagePopover",
-      "_api/messageUpdater",
-      "_api/serverList",
-   ] {
-      assert!(
-         !is_active(lazy_api),
-         "unreferenced lazy dependency '{lazy_api}' must stay inactive at default boot"
-      );
-   }
+   // With core/api pseudo-plugins removed, zero registry plugins activate at boot.
+   assert_eq!(active_count(), 0, "expected zero active registry plugins at boot");
 
    for spec in all_native_specs() {
-      if spec.required && plugin_support(spec.id).is_working() {
-         assert!(
-            is_active(spec.id),
-            "working required plugin '{}' must be active at boot",
-            spec.id
-         );
-      } else if !spec.id.starts_with("_api/") || !plugin_support(spec.id).is_working() {
-         assert!(
-            !is_active(spec.id),
-            "disabled or non-Native plugin '{}' must NOT be active under default config",
-            spec.id
-         );
-      }
+      assert!(
+         !is_active(spec.id),
+         "catalog/non-Native plugin '{}' must NOT be active under default config",
+         spec.id
+      );
    }
 
    for disabled_id in [
@@ -192,7 +156,7 @@ fn plugin_bus_has_zero_attached_hooks_in_test_mode() {
 }
 
 #[test]
-fn hot_reload_enable_disable_updates_runtime_and_cleans_up_without_restart() {
+fn hot_reload_with_only_fakenitro_leaves_messages_untouched_when_disabled() {
    let _env = TestEnvGuard::acquire();
 
    let mut cfg = base_config_matching_boot_fakenitro();
@@ -200,21 +164,7 @@ fn hot_reload_enable_disable_updates_runtime_and_cleans_up_without_restart() {
    init_at_boot(&cfg);
    assert!(!needs_restart(&cfg));
 
-   assert!(!find_spec("startupTimings").expect("spec must exist").requires_restart);
-   assert!(!is_active("startupTimings"));
-
-   cfg.plugins.insert("startupTimings".to_owned(), true);
-   apply_config(&cfg);
-   assert!(is_active("startupTimings"));
-   assert!(!needs_restart(&cfg));
-
-   cfg.plugins.insert("startupTimings".to_owned(), false);
-   apply_config(&cfg);
-   assert!(!is_active("startupTimings"));
-   assert!(!needs_restart(&cfg));
-
-   // Messages stay untouched when only host-resident plugins are registered
-   // and FakeNitro is disabled.
+   // Messages stay untouched when only FakeNitro is host-resident and disabled.
    cfg.fake_nitro.enabled = false;
    fakenitro::apply_config(&cfg.fake_nitro);
    let mut untouched_out = json!({
@@ -300,76 +250,16 @@ fn restart_is_asked_only_for_plugins_that_can_work() {
 fn api_dependencies_follow_effective_active_set_for_requires_restart_plugins() {
    let _env = TestEnvGuard::acquire();
 
-   // Find a non-required `requires_restart` plugin that declares at least one
-   // non-required `_api/*` dependency, or verify lazy `_api/*` dependency
-   // expansion directly if all `_api/*` consumers now support hot-reload.
-   let target = all_native_specs().into_iter().find(|s| {
-      s.requires_restart
-         && !s.required
-         && plugin_support(s.id).is_working()
-         && s.dependencies.iter().any(|&dep| {
-            dep.starts_with("_api/")
-               && find_spec(dep).is_some_and(|ds| !ds.required)
-               && dep != "_api/userSettings"
-         })
+   // Dependency expansion skips non-Native catalog entries and unknown IDs.
+   let seeds: std::collections::HashSet<&'static str> = ["root"].into_iter().collect();
+   let expanded = super::registry::expand_dependencies_with(seeds, |id| {
+      match id {
+         "root" => &["themeAttributes", "pinDms", "_api/userSettings"],
+         _ => &[],
+      }
    });
-   if let Some(target) = target {
-      let lazy_dep = target
-         .dependencies
-         .iter()
-         .copied()
-         .find(|&dep| {
-            dep.starts_with("_api/")
-               && find_spec(dep).is_some_and(|ds| !ds.required)
-               && dep != "_api/userSettings"
-         })
-         .unwrap();
-
-      // 1. Disabled at boot -> enabling mid-session must NOT prematurely
-      //    activate its `_api/*` dep.
-      let mut cfg = base_config_matching_boot_fakenitro();
-      init_at_boot(&cfg);
-      assert!(!is_active(target.id));
-      assert!(!is_active(lazy_dep));
-
-      cfg.plugins.insert(target.id.to_owned(), true);
-      apply_config(&cfg);
-      assert!(!is_active(target.id));
-      assert!(
-         !is_active(lazy_dep),
-         "lazy dependency '{lazy_dep}' must stay inactive while requires_restart '{}' is deferred",
-         target.id
-      );
-
-      // 2. Enabled at boot -> disabling mid-session must KEEP its `_api/*` dep
-      //    active until relaunch.
-      reset_for_tests();
-      init_at_boot(&cfg);
-      assert!(is_active(target.id));
-      assert!(is_active(lazy_dep));
-
-      cfg.plugins.insert(target.id.to_owned(), false);
-      apply_config(&cfg);
-      assert!(is_active(target.id));
-      assert!(
-         is_active(lazy_dep),
-         "lazy dependency '{lazy_dep}' must remain active while boot-enabled '{}' stays active",
-         target.id
-      );
-   } else {
-      // With retired native plugins removed, verify transitive expansion
-      // directly via `expand_dependencies_with` using real host-resident APIs.
-      let seeds: std::collections::HashSet<&'static str> =
-         ["_core/settings"].into_iter().collect();
-      let expanded = super::registry::expand_dependencies_with(seeds, |id| {
-         match id {
-            "_core/settings" => &["_api/userSettings", "_api/messageUpdater"],
-            _ => &[],
-         }
-      });
-      assert!(expanded.contains("_api/userSettings"));
-      assert!(expanded.contains("_api/messageUpdater"));
-   }
+   assert_eq!(expanded.len(), 1);
+   assert!(expanded.contains("root"));
 }
 
 #[test]

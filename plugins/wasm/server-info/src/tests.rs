@@ -184,7 +184,7 @@ fn manifest_and_extract_server_info_match_native() {
     let m = ServerInfo::manifest_v2();
     assert_eq!(m.base.id, "serverInfo");
     assert_eq!(m.base.abi_version, 2);
-    assert_eq!(m.base.dependencies, vec!["_api/dynamicImageModalApi"]);
+    assert!(m.base.dependencies.is_empty());
     assert_eq!(m.base.needs, vec![Grant::Gateway, Grant::DynamicTheme, Grant::Notifications]);
     assert_eq!(
         m.needs_v2,
@@ -279,6 +279,7 @@ fn reads_live_store_preserves_owner_name_and_context_menu_selects_guild() {
         user_id: None,
         role_id: None,
         query_text: None,
+        url: None,
     };
     assert_eq!(p.build_menu_items(&mut CxV2::new(&mut host), &target).len(), 1);
     let bad_target = MenuTarget { guild_id: Some("5050".to_owned()), ..target.clone() };
@@ -413,6 +414,7 @@ fn gateway_zero_dom_coalesces_storm_ignores_unavailable_delete_and_cancels_evict
         user_id: None,
         role_id: None,
         query_text: None,
+        url: None,
     };
     for _ in 0..10 {
         p.on_menu_click(&mut CxV2::new(&mut host), "phencord-server-info", &target);

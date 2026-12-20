@@ -79,10 +79,8 @@ unsafe extern "C" fn switch_callback(
          Action::ToggleBackdrop => {
             mutate_config_and_reload(|cfg| cfg.backdrop.enabled = on);
          },
-         Action::ToggleBlockAnalytics => {
-            mutate_config_and_reload(|cfg| {
-               crate::plugins::core_api::set_analytics_switch(cfg, on);
-            });
+         Action::ToggleStartupTimings => {
+            mutate_config_and_reload(|cfg| cfg.show_startup_timings = on);
          },
          Action::ToggleSafeMode => {
             mutate_config_and_reload(|cfg| cfg.safe_mode = on);

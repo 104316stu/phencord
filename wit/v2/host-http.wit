@@ -1,0 +1,62 @@
+package phencord:plugin@0.2.0;
+
+/// Public, unauthenticated-by-Discord HTTPS client for Wave 3 external API
+/// plugins (Translate, DeArrow, PronounDB, ReviewDB, USRBG, Decor, Tenor/Giphy).
+///
+/// Security contract enforced unconditionally by host:
+/// - `https://` only, port 443 (or implicit) only, no userinfo, no IP literals
+/// - Exact lowercase hostname must appear in host allowlist or validated
+///   user-configured rules (Discord domains are always blocked)
+/// - DNS-pinned SSRF rejection against private/special-purpose IPv4/IPv6 ranges
+/// - `redirects(0)`, no cookies, forbidden header filtering, `<= 10 s` deadline
+/// - Request body `<= 64 KiB`, response body `<= 512 KiB`
+/// - Response delivered strictly off Discord's UI thread via `guest-async::on-http-response`
+interface host-http {
+    use phencord:plugin/types@0.1.0.{host-error};
+
+    enum http-method {
+        get,
+        post,
+        put,
+        delete,
+    }
+
+    record http-header {
+        /// Strict lowercase RFC 9110 token name (<= 64 B).
+        name: string,
+        /// Bounded header value (<= 1024 B, no CR/LF/NUL/control/BiDi chars).
+        value: string,
+    }
+
+    record http-request {
+        method: http-method,
+        /// Absolute `https://` URL (<= 2048 B).
+        url: string,
+        /// Max 8 headers.
+        headers: list<http-header>,
+        /// Optional request body (<= 64 KiB; rejected on GET/DELETE).
+        body: option<list<u8>>,
+        /// Optional timeout in ms (clamped to 1_000..=10_000; default 10_000).
+        timeout-ms: option<u32>,
+    }
+
+    record http-response-event {
+        req-id: u64,
+        /// HTTP status code (100..=599), or 0 on transport/policy/timeout error.
+        status: u16,
+        headers: list<http-header>,
+        body: list<u8>,
+        error: option<host-error>,
+    }
+
+    /// Pure host check: returns true iff URL passes syntax, `https://`, port 443,
+    /// no-userinfo, no-IP-literal, non-Discord, and host allowlist checks.
+    is-allowed-http-url: func(url: string) -> bool;
+
+    /// Requires `grant-v2::http-fetch`. Returns opaque req-id handle.
+    /// Result arrives asynchronously via `guest-async::on-http-response`.
+    http-fetch: func(req: http-request) -> result<u64, host-error>;
+
+    /// Cancels an in-flight `http-fetch` handle owned by the calling plugin.
+    cancel-http: func(req-id: u64) -> result<_, host-error>;
+}

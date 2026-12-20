@@ -101,7 +101,6 @@ pub(super) fn render_general_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
     );
    root = b.push_div(root, settings_hdr);
 
-   let analytics_blocked = crate::plugins::core_api::analytics_switch_on(cfg);
    root = b.push_div(
       root,
       b.switch_row(
@@ -115,21 +114,21 @@ pub(super) fn render_general_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
    root = b.push_div(
       root,
       b.switch_row(
-         "pc-sw-analytics",
-         "Block Discord Analytics",
-         "Block Discord's analytics, metrics and crash reports (crash reports: requires restart)",
-         analytics_blocked,
-         Action::ToggleBlockAnalytics,
-      ),
-   );
-   root = b.push_div(
-      root,
-      b.switch_row(
          "pc-sw-backdrop",
          "Enable Wallpaper Backdrop",
          "Render a custom GPU wallpaper behind Discord Phoenix with zero idle CPU usage",
          cfg.backdrop.enabled,
          Action::ToggleBackdrop,
+      ),
+   );
+   root = b.push_div(
+      root,
+      b.switch_row(
+         "pc-sw-startup-timings",
+         "Show Startup Timings",
+         "Show how long Phencord's own loading steps took on this settings page",
+         cfg.show_startup_timings,
+         Action::ToggleStartupTimings,
       ),
    );
    root = b.push_div(
@@ -199,10 +198,10 @@ pub(super) fn render_general_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
    support_sec = b.push_div(support_sec, support_btns);
    root = b.push_div(root, support_sec);
 
-   // 4. Optional Phencord load timings card (shown only when `startupTimings`
+   // 4. Optional Phencord load timings card (shown when `show_startup_timings`
    //    is enabled)
-   if crate::plugins::is_active("startupTimings") {
-      let marks = crate::plugins::permissions_rpc_dev::startup_timings_snapshot();
+   if cfg.show_startup_timings {
+      let marks = crate::startup_timings::startup_timings_snapshot();
       root = b.push_div(root, b.divider());
       let mut st_sec = b.v_stack(8.0);
       st_sec = b.push_div(st_sec, b.section_heading("Phencord Load Timings"));

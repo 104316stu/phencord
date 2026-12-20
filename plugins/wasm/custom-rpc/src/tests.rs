@@ -233,7 +233,7 @@ fn manifest_v2_matches_native_metadata_and_least_privilege() {
     assert_eq!(m.base.id, "customRPC");
     assert_eq!(m.base.name, "CustomRPC");
     assert_eq!(m.base.tags, vec!["Activity", "Customisation"]);
-    assert_eq!(m.base.dependencies, vec!["_api/userSettings"]);
+    assert!(m.base.dependencies.is_empty());
     assert_eq!(m.base.settings.len(), 18);
     assert_eq!(
         m.base.needs,

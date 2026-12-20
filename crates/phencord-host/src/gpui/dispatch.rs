@@ -380,7 +380,7 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
          set_notice("Displayed test toast notification in bottom-right corner.");
       },
       Action::CopyDebugInfo => {
-         let report = crate::plugins::core_api::support_debug_report(&cached_config(&paths));
+         let report = crate::diagnostics::support_debug_report(&cached_config(&paths));
          set_notice(if native_input::copy_text(&report) {
             "Copied Phencord debug info to the clipboard."
          } else {

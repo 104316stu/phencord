@@ -154,7 +154,7 @@ fn manifest_targets_and_store_roundtrip() {
     assert_eq!(m.base.abi_version, 2);
     assert_eq!(m.base.id, "hideAttachments");
     assert_eq!(m.base.name, "HideMedia");
-    assert_eq!(m.base.dependencies, vec!["_api/messageUpdater"]);
+    assert!(m.base.dependencies.is_empty());
     assert_eq!(m.base.needs, vec![Grant::LocalStore, Grant::UiSurface]);
     assert_eq!(m.needs_v2, vec![GrantV2::UiTapLayout]);
     assert_eq!(

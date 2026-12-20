@@ -2626,6 +2626,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-no-telemetry"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "phencord-plugin-no-typing-animation"
 version = "0.2.0"
 dependencies = [

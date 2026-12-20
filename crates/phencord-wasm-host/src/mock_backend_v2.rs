@@ -9,9 +9,15 @@ use phencord_sdk::types_v2_rest::{RestInterceptClass, RestRoute, StoreQuery, Upl
 use phencord_sdk::types_v2_system::{
     AutoDndPolicy, ClientUiPolicyPatch, CustomIdlePolicy, CustomRpcSnapshot, LocalOverlayRequest,
     MediaCommand, MediaTrackSnapshot, MessageAlertPolicy, MusicRpcSnapshot, NavRoute,
-    PresenceFilterPolicy, UserStatus,
+    PresenceFilterPolicy, TelemetryPolicy, UserStatus,
 };
 use phencord_sdk::types_v2_ui::{MenuKind, UiTarget};
+use phencord_sdk::types_v2_wave3::{HeldActionKey, HttpRequest, KeyChord};
+
+pub type MockSentMessageRecord = (String, u64, String, String, Option<String>, Option<u64>);
+pub type MockEditedMessageRecord = (String, u64, String, String, String, u64);
+pub type MockDeletedMessageRecord = (String, u64, String, String, u64);
+pub type MockReactionOpRecord = (String, u64, String, String, String, bool, Option<u64>);
 
 /// Recorded ABI v2 calls and controllable mock responses stored inside [`crate::MockHostState`].
 #[derive(Clone, Debug, Default)]
@@ -61,6 +67,23 @@ pub struct MockHostStateV2 {
     pub custom_rpcs: BTreeMap<String, CustomRpcSnapshot>,
     pub music_rpcs: BTreeMap<String, MusicRpcSnapshot>,
     pub overlay_notifications: Vec<(String, LocalOverlayRequest)>,
+    pub telemetry_policies: BTreeMap<String, TelemetryPolicy>,
+    pub open_urls: Vec<(String, String)>,
+    pub composer_replaces: Vec<(String, String)>,
+    pub http_requests: Vec<(String, u64, HttpRequest)>,
+    pub cancelled_http: Vec<(String, u64)>,
+    pub sent_messages: Vec<MockSentMessageRecord>,
+    pub edited_messages: Vec<MockEditedMessageRecord>,
+    pub deleted_messages: Vec<MockDeletedMessageRecord>,
+    pub reaction_ops: Vec<MockReactionOpRecord>,
+    pub marked_channels_read: Vec<(String, String)>,
+    pub marked_guilds_read: Vec<(String, Vec<String>)>,
+    pub saved_bytes: Vec<(String, String, Vec<u8>)>,
+    pub saved_attachments: Vec<(String, u64, String, Option<String>)>,
+    pub keybinds: BTreeMap<String, Vec<KeyChord>>,
+    pub held_action_keys: Vec<HeldActionKey>,
+    pub wave3_client_policies: BTreeMap<String, (u32, Option<u32>, Option<u8>)>,
+    pub oneko_configs: BTreeMap<String, (bool, f32)>,
     pub revoked_v2_plugins: Vec<String>,
 }
 
@@ -99,6 +122,56 @@ impl MockHostStateV2 {
         self.active_timers.remove(plugin_id);
         self.custom_rpcs.remove(plugin_id);
         self.music_rpcs.remove(plugin_id);
+        self.telemetry_policies.remove(plugin_id);
+        self.keybinds.remove(plugin_id);
+        self.wave3_client_policies.remove(plugin_id);
+        self.oneko_configs.remove(plugin_id);
         self.revoked_v2_plugins.push(plugin_id.to_owned());
+    }
+
+    pub(crate) fn record_http_fetch(&mut self, p: &str, req: &HttpRequest) -> u64 {
+        let id = self.alloc_req_id();
+        self.http_requests.push((p.to_owned(), id, req.clone()));
+        id
+    }
+
+    pub(crate) fn record_send_message(&mut self, p: &str, ch: &str, content: &str, reply: Option<&str>, tok: Option<u64>) -> u64 {
+        let id = self.alloc_req_id();
+        self.sent_messages.push((p.to_owned(), id, ch.to_owned(), content.to_owned(), reply.map(str::to_owned), tok));
+        id
+    }
+
+    pub(crate) fn record_edit_message(&mut self, p: &str, ch: &str, mid: &str, content: &str, tok: u64) -> u64 {
+        let id = self.alloc_req_id();
+        self.edited_messages.push((p.to_owned(), id, ch.to_owned(), mid.to_owned(), content.to_owned(), tok));
+        id
+    }
+
+    pub(crate) fn record_delete_message(&mut self, p: &str, ch: &str, mid: &str, tok: u64) -> u64 {
+        let id = self.alloc_req_id();
+        self.deleted_messages.push((p.to_owned(), id, ch.to_owned(), mid.to_owned(), tok));
+        id
+    }
+
+    pub(crate) fn record_reaction(&mut self, p: &str, ch: &str, mid: &str, emoji: &str, add: bool, tok: Option<u64>) -> u64 {
+        let id = self.alloc_req_id();
+        self.reaction_ops.push((p.to_owned(), id, ch.to_owned(), mid.to_owned(), emoji.to_owned(), add, tok));
+        id
+    }
+
+    pub(crate) fn record_save_attachment(&mut self, p: &str, url: &str, hint: Option<&str>) -> u64 {
+        let id = self.alloc_req_id();
+        self.saved_attachments.push((p.to_owned(), id, url.to_owned(), hint.map(str::to_owned)));
+        id
+    }
+
+    pub(crate) fn set_wave3_policy(&mut self, p: &str, bits: u32, zoom: Option<u32>, sort: Option<u8>) {
+        if bits == 0 && zoom.is_none() && sort.is_none() { self.wave3_client_policies.remove(p); }
+        else { self.wave3_client_policies.insert(p.to_owned(), (bits, zoom, sort)); }
+    }
+
+    pub(crate) fn set_oneko(&mut self, p: &str, enabled: bool, speed: f32) {
+        if !enabled { self.oneko_configs.remove(p); }
+        else { self.oneko_configs.insert(p.to_owned(), (enabled, speed)); }
     }
 }

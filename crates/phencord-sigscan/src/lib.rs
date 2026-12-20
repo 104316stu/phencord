@@ -59,6 +59,7 @@ pub use locate_plugins::{
    MessageGateSigs,
    PluginHookSigs,
    PresenceLoopSigs,
+   Wave3HookSigs,
 };
 pub use locate_settings::{
    SettingsIcons,

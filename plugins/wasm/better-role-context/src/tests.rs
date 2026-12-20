@@ -168,7 +168,7 @@ fn manifest_helpers_and_permission_mask_bounds_match_native() {
     assert_eq!(m.base.id, "betterRoleContext");
     assert_eq!(m.base.abi_version, 2);
     assert!(m.base.settings.is_empty());
-    assert_eq!(m.base.dependencies, vec!["_api/userSettings"]);
+    assert!(m.base.dependencies.is_empty());
     assert_eq!(m.base.needs, vec![Grant::Notifications]);
     assert_eq!(
         m.needs_v2,
@@ -206,6 +206,7 @@ fn registers_role_menu_items_handles_store_reads_and_cleans_up() {
         user_id: None,
         role_id: Some(rid.to_owned()),
         query_text: None,
+        url: None,
     };
     let bad_target = MenuTarget { role_id: Some("424242".to_owned()), ..target.clone() };
     assert!(p.build_menu_items(&mut CxV2::new(&mut host), &bad_target).is_empty());

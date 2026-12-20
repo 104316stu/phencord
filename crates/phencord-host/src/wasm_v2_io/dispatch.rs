@@ -128,6 +128,7 @@ pub(crate) fn dispatch_ui_action(action: UiAction) -> bool {
             alt:          (action.modifiers & MOD_ALT) != 0,
             meta:         (action.modifiers & MOD_PLATFORM) != 0,
             payload_json: slot.payload_json,
+            clicks:       action.clicks,
          };
          cb(&slot.plugin_id, &ev).stop_propagation
       },

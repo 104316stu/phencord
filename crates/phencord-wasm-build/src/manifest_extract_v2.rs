@@ -7,7 +7,8 @@ use wasmtime::Store;
 
 use crate::bindings::phencord::plugin::types as wt;
 use crate::bindings_v2::phencord::plugin0_2_0::{
-    host_composer, host_presence, host_rest, host_system, host_ui_tap, host_urls, types_v2 as wt2,
+    host_actions, host_composer, host_http, host_keybinds, host_policy, host_presence, host_rest,
+    host_system, host_ui_tap, host_urls, types_v2 as wt2,
 };
 use crate::bindings_v2::base::PluginV2Base;
 use crate::bindings_v2::PluginV2;
@@ -101,6 +102,9 @@ impl host_composer::Host for StubHost {
         Err(wt::HostError::PermissionDenied)
     }
     fn composer_mention(&mut self, _channel_id: String, _user_id: String) -> Result<(), wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+    fn composer_replace(&mut self, _text: String) -> Result<(), wt::HostError> {
         Err(wt::HostError::PermissionDenied)
     }
     fn set_picker_send_policy(
@@ -275,6 +279,112 @@ impl host_system::Host for StubHost {
     ) -> Result<(), wt::HostError> {
         Err(wt::HostError::PermissionDenied)
     }
+    fn set_telemetry_policy(
+        &mut self,
+        _policy: Option<host_system::TelemetryPolicy>,
+    ) -> Result<(), wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+    fn open_url(&mut self, _url: String) -> Result<(), wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+}
+
+impl host_http::Host for StubHost {
+    fn is_allowed_http_url(&mut self, _url: String) -> bool {
+        false
+    }
+    fn http_fetch(&mut self, _req: host_http::HttpRequest) -> Result<u64, wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+    fn cancel_http(&mut self, _req_id: u64) -> Result<(), wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+}
+
+impl host_actions::Host for StubHost {
+    fn send_message(
+        &mut self,
+        _channel_id: String,
+        _content: String,
+        _reply_to_message_id: Option<String>,
+        _gesture_token: Option<u64>,
+    ) -> Result<u64, wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+    fn edit_message(
+        &mut self,
+        _channel_id: String,
+        _message_id: String,
+        _content: String,
+        _gesture_token: u64,
+    ) -> Result<u64, wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+    fn delete_message(
+        &mut self,
+        _channel_id: String,
+        _message_id: String,
+        _gesture_token: u64,
+    ) -> Result<u64, wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+    fn set_reaction(
+        &mut self,
+        _channel_id: String,
+        _message_id: String,
+        _emoji: String,
+        _add: bool,
+        _gesture_token: Option<u64>,
+    ) -> Result<u64, wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+    fn mark_channel_read(&mut self, _channel_id: String) -> Result<(), wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+    fn mark_guilds_read(&mut self, _guild_ids: Vec<String>) -> Result<(), wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+    fn save_bytes_to_downloads(
+        &mut self,
+        _filename: String,
+        _data: Vec<u8>,
+    ) -> Result<bool, wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+    fn save_attachment_to_downloads(
+        &mut self,
+        _url: String,
+        _filename_hint: Option<String>,
+    ) -> Result<u64, wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+}
+
+impl host_keybinds::Host for StubHost {
+    fn set_keybinds(&mut self, _chords: Vec<host_keybinds::KeyChord>) -> Result<(), wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+    fn is_action_key_held(
+        &mut self,
+        _key: host_keybinds::HeldActionKey,
+    ) -> Result<bool, wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+}
+
+impl host_policy::Host for StubHost {
+    fn set_client_ui_policy(
+        &mut self,
+        _bits: u32,
+        _zoom_x100: Option<u32>,
+        _friend_sort_mode: Option<u8>,
+    ) -> Result<(), wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
+    fn set_oneko_config(&mut self, _enabled: bool, _speed: f32) -> Result<(), wt::HostError> {
+        Err(wt::HostError::PermissionDenied)
+    }
 }
 
 /// Auto-detects v0.1 (`manifest`) vs v0.2 (`manifest-v2`) components and extracts the manifest.
@@ -380,6 +490,8 @@ fn convert_hooks(raw: wt2::ImplementedHooks) -> ImplementedHooks {
         (wt2::ImplementedHooks::ASYNC_CALLBACKS, ImplementedHooks::ASYNC_CALLBACKS),
         (wt2::ImplementedHooks::MENU_CONTRIBUTOR, ImplementedHooks::MENU_CONTRIBUTOR),
         (wt2::ImplementedHooks::TIMER_CALLBACK, ImplementedHooks::TIMER_CALLBACK),
+        (wt2::ImplementedHooks::HTTP_RESPONSE, ImplementedHooks::HTTP_RESPONSE),
+        (wt2::ImplementedHooks::KEYBIND, ImplementedHooks::KEYBIND),
     ];
     for (wit_flag, sdk_flag) in map {
         if raw.contains(wit_flag) {
@@ -420,5 +532,12 @@ fn convert_grant_v2(g: wt2::GrantV2) -> GrantV2 {
         wt2::GrantV2::MediaControl => GrantV2::MediaControl,
         wt2::GrantV2::RpcIpc => GrantV2::RpcIpc,
         wt2::GrantV2::LocalNotifier => GrantV2::LocalNotifier,
+        wt2::GrantV2::TelemetryPolicy => GrantV2::TelemetryPolicy,
+        wt2::GrantV2::HttpFetch => GrantV2::HttpFetch,
+        wt2::GrantV2::MessageActions => GrantV2::MessageActions,
+        wt2::GrantV2::ReadStateActions => GrantV2::ReadStateActions,
+        wt2::GrantV2::Keybind => GrantV2::Keybind,
+        wt2::GrantV2::DownloadsWrite => GrantV2::DownloadsWrite,
+        wt2::GrantV2::ClientPolicy => GrantV2::ClientPolicy,
     }
 }

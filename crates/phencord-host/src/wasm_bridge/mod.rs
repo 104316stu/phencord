@@ -13,9 +13,11 @@ mod settings_diff;
 mod snapshot;
 mod store;
 mod v2_backend_policy;
+mod v2_backend_wave3;
 mod v2_dispatch;
 mod v2_overlay;
 mod v2_policy_state;
+mod v2_policy_wave3;
 mod v2_timers;
 pub(crate) mod voice_hooks;
 mod worker;
@@ -25,6 +27,7 @@ mod worker;
 #[cfg(test)] mod tests_store;
 #[cfg(test)] mod tests_ui;
 #[cfg(test)] mod v2_policy_tests;
+#[cfg(test)] mod v2_wave3_tests;
 
 use std::{
    collections::{
@@ -109,6 +112,7 @@ pub(crate) use v2_policy_state::{
    is_no_mosaic_active,
    is_no_unblock_to_jump_active,
    is_typing_animation_disabled,
+   is_url_confirm_policy_active,
    message_alert_policy_for,
    quick_reaction_count,
    search_query_policy,
@@ -150,6 +154,10 @@ use snapshot::{
    host_dynamic_theme_fingerprint,
    publish_ui_snapshot,
 };
+#[allow(unused_imports)]
+pub(crate) use v2_policy_wave3::client_ui_policy_snapshot;
+#[cfg(test)]
+pub(crate) use v2_policy_wave3::take_flushed_oneko_for_tests;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use v2_backend_policy::{
@@ -162,6 +170,7 @@ pub(crate) use v2_backend_policy::{
    set_input_policy,
    set_message_alert_mute,
    set_system_badge_suppressed,
+   set_telemetry_policy,
    set_typing_suppression,
 };
 #[cfg(test)]
@@ -735,6 +744,8 @@ pub(crate) fn reset_for_tests() {
    voice_hooks::reset_for_tests();
    v2_timers::reset_for_tests();
    v2_policy_state::reset_for_tests();
+   v2_policy_wave3::reset_for_tests();
+   v2_backend_wave3::reset_for_tests();
    v2_backend_policy::reset_for_tests();
    crate::wasm_v2_io::reset_for_tests();
 }

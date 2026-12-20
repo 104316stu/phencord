@@ -15,7 +15,8 @@ use wasmtime::Store;
 use crate::backend::HostBackend;
 use crate::bindings_v2::base::PluginV2Base;
 use crate::bindings_v2::exports::phencord::plugin0_2_0::{
-    guest_async, guest_composer, guest_menus, guest_timers, guest_ui_tap, guest_urls,
+    guest_async, guest_composer, guest_keybinds, guest_menus, guest_timers, guest_ui_tap,
+    guest_urls,
 };
 use crate::bindings_v2::PluginV2;
 use crate::convert::{
@@ -39,6 +40,7 @@ pub(crate) struct V2OptionalExports {
     pub composer: Option<guest_composer::Guest>,
     pub async_cb: Option<guest_async::Guest>,
     pub timers: Option<guest_timers::Guest>,
+    pub keybinds: Option<guest_keybinds::Guest>,
 }
 
 fn load_optional_exports(
@@ -95,6 +97,14 @@ fn load_optional_exports(
     } else {
         None
     };
+    let keybinds = if comp
+        .get_export_index(None, "phencord:plugin/guest-keybinds@0.2.0")
+        .is_some()
+    {
+        Some(guest_keybinds::GuestIndices::new(pre)?.load(&mut *store, instance)?)
+    } else {
+        None
+    };
     Ok(V2OptionalExports {
         urls,
         ui_tap,
@@ -102,6 +112,7 @@ fn load_optional_exports(
         composer,
         async_cb,
         timers,
+        keybinds,
     })
 }
 

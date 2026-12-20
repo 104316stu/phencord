@@ -147,7 +147,17 @@ fn plugin_v2_macro_rejects_invalid_abi_grants_hooks_and_events() {
     .is_err());
 
     assert_eq!(parse_grant_v2_variant("local-notifier"), Some("LocalNotifier"));
+    assert_eq!(parse_grant_v2_variant("telemetry-policy"), Some("TelemetryPolicy"));
+    assert_eq!(parse_grant_v2_variant("TelemetryPolicy"), Some("TelemetryPolicy"));
+    assert_eq!(parse_grant_v2_variant("http-fetch"), Some("HttpFetch"));
+    assert_eq!(parse_grant_v2_variant("message-actions"), Some("MessageActions"));
+    assert_eq!(parse_grant_v2_variant("read-state-actions"), Some("ReadStateActions"));
+    assert_eq!(parse_grant_v2_variant("keybind"), Some("Keybind"));
+    assert_eq!(parse_grant_v2_variant("downloads-write"), Some("DownloadsWrite"));
+    assert_eq!(parse_grant_v2_variant("client-policy"), Some("ClientPolicy"));
     assert_eq!(parse_grant_v2_variant("ShellExec"), None);
     assert_eq!(parse_hook_flag("ui-layout"), Some("UI_LAYOUT"));
+    assert_eq!(parse_hook_flag("http-response"), Some("HTTP_RESPONSE"));
+    assert_eq!(parse_hook_flag("keybind"), Some("KEYBIND"));
     assert_eq!(parse_hook_flag("unknown"), None);
 }

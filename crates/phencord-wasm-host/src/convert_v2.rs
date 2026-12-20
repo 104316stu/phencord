@@ -39,6 +39,13 @@ pub(crate) fn grant_v2_from_wit(value: wt2::GrantV2) -> st2::GrantV2 {
         wt2::GrantV2::MediaControl => st2::GrantV2::MediaControl,
         wt2::GrantV2::RpcIpc => st2::GrantV2::RpcIpc,
         wt2::GrantV2::LocalNotifier => st2::GrantV2::LocalNotifier,
+        wt2::GrantV2::TelemetryPolicy => st2::GrantV2::TelemetryPolicy,
+        wt2::GrantV2::HttpFetch => st2::GrantV2::HttpFetch,
+        wt2::GrantV2::MessageActions => st2::GrantV2::MessageActions,
+        wt2::GrantV2::ReadStateActions => st2::GrantV2::ReadStateActions,
+        wt2::GrantV2::Keybind => st2::GrantV2::Keybind,
+        wt2::GrantV2::DownloadsWrite => st2::GrantV2::DownloadsWrite,
+        wt2::GrantV2::ClientPolicy => st2::GrantV2::ClientPolicy,
     }
 }
 
@@ -70,6 +77,8 @@ fn hooks_from_wit(raw: wt2::ImplementedHooks) -> st2::ImplementedHooks {
         (wt2::ImplementedHooks::ASYNC_CALLBACKS, st2::ImplementedHooks::ASYNC_CALLBACKS),
         (wt2::ImplementedHooks::MENU_CONTRIBUTOR, st2::ImplementedHooks::MENU_CONTRIBUTOR),
         (wt2::ImplementedHooks::TIMER_CALLBACK, st2::ImplementedHooks::TIMER_CALLBACK),
+        (wt2::ImplementedHooks::HTTP_RESPONSE, st2::ImplementedHooks::HTTP_RESPONSE),
+        (wt2::ImplementedHooks::KEYBIND, st2::ImplementedHooks::KEYBIND),
     ];
     for (wit_flag, sdk_flag) in map {
         if raw.contains(wit_flag) {

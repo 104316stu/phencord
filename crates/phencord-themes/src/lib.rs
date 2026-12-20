@@ -8,6 +8,7 @@
 #[forbid(unsafe_code)] pub mod elements;
 pub mod engine;
 pub mod fonts;
+pub mod highlight;
 #[forbid(unsafe_code)] pub mod params;
 #[forbid(unsafe_code)] mod read;
 
@@ -54,6 +55,21 @@ pub use fonts::{
    extract_sfnt_families,
    parse_font_face_src,
    validate_font_rel_path,
+};
+pub use highlight::{
+   HighlightSpan,
+   HighlightTheme,
+   MAX_HIGHLIGHT_BYTES,
+   MAX_THEME_JSON_BYTES,
+   OwnedHighlightTheme,
+   TokenKind,
+   TokenPalette,
+   TokenStyle,
+   available_themes,
+   highlight_code,
+   normalize_language,
+   parse_vscode_theme_json,
+   theme_by_name,
 };
 pub use params::{
    ParamKind,

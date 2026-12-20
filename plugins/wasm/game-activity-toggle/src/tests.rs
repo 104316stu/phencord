@@ -169,7 +169,7 @@ impl HostApiV2 for PresenceMockHost {
 fn manifest_v2_and_store_roundtrip_match_native() {
     let manifest = <GameActivityToggle as PluginV2>::manifest_v2();
     assert_eq!(manifest.base.id, "gameActivityToggle");
-    assert_eq!(manifest.base.dependencies, vec!["_api/userSettings"]);
+    assert!(manifest.base.dependencies.is_empty());
     assert_eq!(manifest.base.needs, vec![Grant::LocalStore, Grant::UiSurface]);
     assert_eq!(
         manifest.needs_v2,

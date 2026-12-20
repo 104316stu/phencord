@@ -38,12 +38,19 @@ impl From<st2::GrantV2> for wt2::GrantV2 {
             st2::GrantV2::MediaControl => Self::MediaControl,
             st2::GrantV2::RpcIpc => Self::RpcIpc,
             st2::GrantV2::LocalNotifier => Self::LocalNotifier,
+            st2::GrantV2::TelemetryPolicy => Self::TelemetryPolicy,
+            st2::GrantV2::HttpFetch => Self::HttpFetch,
+            st2::GrantV2::MessageActions => Self::MessageActions,
+            st2::GrantV2::ReadStateActions => Self::ReadStateActions,
+            st2::GrantV2::Keybind => Self::Keybind,
+            st2::GrantV2::DownloadsWrite => Self::DownloadsWrite,
+            st2::GrantV2::ClientPolicy => Self::ClientPolicy,
         }
     }
 }
 
 pub(super) fn hooks_to_wit(hooks: st2::ImplementedHooks) -> wt2::ImplementedHooks {
-    wt2::ImplementedHooks::from_bits_truncate((hooks.bits() & st2::ImplementedHooks::ALL_MASK) as u16)
+    wt2::ImplementedHooks::from_bits_truncate(hooks.bits() & st2::ImplementedHooks::ALL_MASK)
 }
 
 impl From<st2::PluginManifestV2> for wt2::PluginManifestV2 {

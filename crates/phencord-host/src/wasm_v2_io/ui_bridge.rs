@@ -32,6 +32,7 @@ use phencord_sdk::{
 };
 #[cfg(test)]
 use phencord_wasm_host::security_v2_ops::MAX_UI_PARENT_DEPTH;
+use phencord_wasm_host::security_v2::MAX_URL_BYTES;
 use phencord_wasm_host::security_v2_ops::{
    MAX_UPLOAD_FILENAME_BYTES,
    sanitize_upload_filename,
@@ -86,6 +87,8 @@ pub(crate) fn allowlisted_icon_name(name: &str) -> Option<&'static str> {
       "EyeSlash" => "EyeSlash",
       "Folder" => "Folder",
       "Bell" => "Bell",
+      "BellSlash" => "BellSlash",
+      "Crown" => "Crown",
       "Link" => "Link",
       "LinkExternalSmall" => "LinkExternalSmall",
       "CircleInformation" => "CircleInformation",
@@ -333,9 +336,9 @@ pub(crate) fn host_menu_kind_to_wit(kind: HostMenuKind) -> Option<WitMenuKind> {
       HostMenuKind::Message => WitMenuKind::Message,
       HostMenuKind::User => WitMenuKind::User,
       HostMenuKind::Channel => WitMenuKind::Channel,
-      HostMenuKind::ChatImage | HostMenuKind::ExpressionPicker | HostMenuKind::MediaViewer => {
-         return None;
-      },
+      HostMenuKind::ChatImage => WitMenuKind::ChatImage,
+      HostMenuKind::MediaViewer => WitMenuKind::MediaViewer,
+      HostMenuKind::ExpressionPicker => WitMenuKind::ExpressionPicker,
    })
 }
 
@@ -349,6 +352,7 @@ pub(crate) fn host_menu_target_to_wit(target: &HostMenuTarget) -> Option<WitMenu
       user_id: target.user_id.map(|id| id.to_string()),
       role_id: target.role_id.map(|id| id.to_string()),
       query_text: None,
+      url: target.url.as_deref().map(|u| clamp_utf8(u, MAX_URL_BYTES)),
    })
 }
 

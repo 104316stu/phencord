@@ -249,6 +249,9 @@ pub struct PhencordConfig {
    /// Plugin IDs pinned to the top of the Plugins list (Vencord Favorite star).
    #[serde(default)]
    pub favorite_plugins:   Vec<String>,
+   /// Show Phencord's own loading step timings on the main Phencord settings tab.
+   #[serde(default)]
+   pub show_startup_timings: bool,
    pub panel:              PanelConfig,
    pub updates:            UpdateConfig,
    pub safe_mode:          bool,
@@ -270,6 +273,7 @@ impl Default for PhencordConfig {
          plugins,
          plugin_settings: BTreeMap::new(),
          favorite_plugins: Vec::new(),
+         show_startup_timings: false,
          panel: PanelConfig::default(),
          updates: UpdateConfig::default(),
          safe_mode: false,
@@ -337,14 +341,27 @@ impl PhencordConfig {
       });
    }
 
+   /// Applies backwards-compatible migrations that require knowing which JSON
+   /// keys were explicitly present.
+   pub fn migrate_legacy_from_json(&mut self, value: &serde_json::Value) {
+      if value.get("show_startup_timings").is_none()
+         && self.plugins.get("startupTimings") == Some(&true)
+      {
+         self.show_startup_timings = true;
+      }
+   }
+
    pub fn load_or_default(path: &Path) -> Result<Self> {
       if !path.exists() {
          return Ok(Self::default());
       }
       let raw = fs::read_to_string(path)
          .with_context(|| format!("failed to read config {}", path.display()))?;
-      let mut parsed: Self = serde_json::from_str(&raw)
+      let value: serde_json::Value = serde_json::from_str(&raw)
          .with_context(|| format!("failed to parse config {}", path.display()))?;
+      let mut parsed: Self = serde_json::from_value(value.clone())
+         .with_context(|| format!("failed to parse config {}", path.display()))?;
+      parsed.migrate_legacy_from_json(&value);
       parsed.sanitize();
       Ok(parsed)
    }
@@ -439,11 +456,30 @@ impl PhencordConfig {
       Ok(())
    }
 
+   /// Looks up a plugin setting value, falling back to legacy IDs for `noTrack`.
+   pub fn plugin_setting_value(
+      &self,
+      plugin_id: &str,
+      key: &str,
+   ) -> Option<&serde_json::Value> {
+      if let Some(val) = self.plugin_settings.get(plugin_id).and_then(|m| m.get(key)) {
+         return Some(val);
+      }
+      if matches!(plugin_id, "noTrack" | "_core/noTrack" | "no-telemetry") {
+         for alias in ["noTrack", "_core/noTrack", "no-telemetry"] {
+            if alias != plugin_id {
+               if let Some(val) = self.plugin_settings.get(alias).and_then(|m| m.get(key)) {
+                  return Some(val);
+               }
+            }
+         }
+      }
+      None
+   }
+
    pub fn plugin_setting_bool(&self, plugin_id: &str, key: &str, default: bool) -> bool {
       self
-         .plugin_settings
-         .get(plugin_id)
-         .and_then(|m| m.get(key))
+         .plugin_setting_value(plugin_id, key)
          .and_then(|v| v.as_bool())
          .unwrap_or(default)
    }
@@ -455,18 +491,14 @@ impl PhencordConfig {
       default: &'a str,
    ) -> &'a str {
       self
-         .plugin_settings
-         .get(plugin_id)
-         .and_then(|m| m.get(key))
+         .plugin_setting_value(plugin_id, key)
          .and_then(|v| v.as_str())
          .unwrap_or(default)
    }
 
    pub fn plugin_setting_f64(&self, plugin_id: &str, key: &str, default: f64) -> f64 {
       self
-         .plugin_settings
-         .get(plugin_id)
-         .and_then(|m| m.get(key))
+         .plugin_setting_value(plugin_id, key)
          .and_then(|v| v.as_f64())
          .unwrap_or(default)
    }
@@ -481,6 +513,10 @@ impl PhencordConfig {
 
    pub fn reset_plugin_settings(&mut self, plugin_id: &str) {
       self.plugin_settings.remove(plugin_id);
+      if plugin_id == "noTrack" {
+         self.plugin_settings.remove("_core/noTrack");
+         self.plugin_settings.remove("no-telemetry");
+      }
    }
 
    pub fn theme_param(&self, theme_file: &str, name: &str) -> Option<&str> {

@@ -154,11 +154,6 @@ pub const UNSUPPORTED_ON_PHOENIX_IDS: &[&str] = &[
 /// UI plugins that currently only emit CSS/config without a native Discord
 /// Phoenix GPUI hook.
 pub const NOT_YET_WORKING_IDS: &[&str] = &[
-   "_api/badges",
-   "_api/contextMenu",
-   "_api/notices",
-   "_core/concatenatedComponentExtractor",
-   "_core/fixDiscordCss",
    "accountPanelServerProfile",
    "addAttachments",
    "alwaysAnimate",
@@ -167,8 +162,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
    "betterGifPicker",
    "betterUploadButton",
    "betterYoutubeEmbeds.desktop",
-   "biggerStreamPreview",
-   "callTimer",
    "colorSighted",
    "copyEmojiMarkdown",
    "dearrow",

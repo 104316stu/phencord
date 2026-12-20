@@ -69,6 +69,7 @@ fn mouse_ev(action_id: &str, target_id: &str) -> UiMouseEvent {
         alt: false,
         meta: false,
         payload_json: None,
+        clicks: 1,
     }
 }
 

@@ -7,7 +7,7 @@
 //! FPS spin loop, ~0% idle CPU/GPU).
 
 #[macro_use]
-mod objc;
+pub(crate) mod objc;
 mod metal;
 mod view;
 

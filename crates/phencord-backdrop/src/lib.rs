@@ -8,6 +8,7 @@
 #[cfg(any(target_os = "windows", test))]
 #[forbid(unsafe_code)]
 pub(crate) mod render_cpu;
+pub mod oneko;
 pub mod toast;
 
 #[cfg(all(unix, not(target_os = "macos")))]

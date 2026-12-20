@@ -101,6 +101,7 @@ fn grant_set_u64_and_atomic_cover_all_v1_and_v2_grants() {
     atomic.store(all, Ordering::Release);
     assert!(atomic.contains(Grant::Time));
     assert!(atomic.contains_v2(GrantV2::LocalNotifier));
+    assert!(atomic.contains_v2(GrantV2::TelemetryPolicy));
     assert!(atomic.contains_v2(GrantV2::OpenUrl));
     assert_eq!(atomic.load(Ordering::Acquire).bits_u64(), all.bits_u64());
 }
@@ -352,6 +353,7 @@ fn v2_host_imports_enforce_grants_timer_caps_and_deterministic_cleanup() {
             GrantV2::ClientUiPolicy,
             GrantV2::PresenceControl,
             GrantV2::ContextMenus,
+            GrantV2::TelemetryPolicy,
         ],
     );
     backend.with_state_mut(|s| s.v2.local_utc_offset_secs = Some(10_800));
@@ -399,6 +401,15 @@ fn v2_host_imports_enforce_grants_timer_caps_and_deterministic_cleanup() {
     host_ui_tap::Host::register_menu_contributor(&mut state, vec![host_ui_tap::MenuKind::Guild]).unwrap();
     host_presence::Host::restore_status_on_disable(&mut state, Some(host_presence::UserStatus::Online)).unwrap();
     host_system::Host::set_client_ui_policy(&mut state, host_system::ClientUiPolicyPatch::NoMosaic(true)).unwrap();
+    host_system::Host::set_telemetry_policy(
+        &mut state,
+        Some(host_system::TelemetryPolicy {
+            block_uploads: true,
+            block_crash_reports: true,
+        }),
+    )
+    .unwrap();
+    assert!(backend.snapshot().v2.telemetry_policies.contains_key("v2Plugin"));
 
     // Deterministic cleanup clears all v0.2 policies, timers, restores status, and revokes backend state.
     state.cleanup_resources();
@@ -409,6 +420,7 @@ fn v2_host_imports_enforce_grants_timer_caps_and_deterministic_cleanup() {
     assert_eq!(snap.v2.cancelled_timers.len(), 4);
     assert_eq!(snap.v2.status_updates, vec![("v2Plugin".to_owned(), UserStatus::Online, None)]);
     assert!(!snap.v2.client_ui_policies.contains_key("v2Plugin"));
+    assert!(!snap.v2.telemetry_policies.contains_key("v2Plugin"));
     assert!(snap.v2.revoked_v2_plugins.contains(&"v2Plugin".to_owned()));
 
     // Ensure unused test imports stay clean.

@@ -40,6 +40,9 @@ pub enum MenuKind {
     Message,
     User,
     Channel,
+    ChatImage,
+    MediaViewer,
+    ExpressionPicker,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,6 +163,7 @@ pub enum UiOp {
     InsertElement(UiInsert),
     AttachClick(UiMouseBinding),
     AttachMouseDown(UiMouseBinding),
+    AttachRightClick(UiMouseBinding),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -203,6 +207,7 @@ pub struct TextRunColor {
 pub enum UiTextOp {
     SetColor(UiColor),
     SetRunColor(TextRunColor),
+    SetText(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,6 +221,7 @@ pub struct UiMouseEvent {
     pub alt: bool,
     pub meta: bool,
     pub payload_json: Option<String>,
+    pub clicks: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -232,6 +238,7 @@ pub struct MenuTarget {
     pub user_id: Option<String>,
     pub role_id: Option<String>,
     pub query_text: Option<String>,
+    pub url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
