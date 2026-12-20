@@ -304,9 +304,10 @@ impl Wave3HookSigs {
       self.link_open_checked_rva.is_some() && self.suspicious_download_rva.is_some()
    }
 
-   /// Whether both `BetterGifPicker` launchers resolved.
+   /// Whether the `BetterGifPicker` constructor hook target
+   /// (`gif_picker_new_rva`) resolved.
    pub const fn has_better_gif_picker(&self) -> bool {
-      self.gif_picker_front_page_rva.is_some() && self.gif_picker_load_favorites_rva.is_some()
+      self.gif_picker_new_rva.is_some()
    }
 }
 
