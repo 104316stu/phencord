@@ -3,19 +3,61 @@
 
 use std::{
    ffi::c_void,
-   sync::atomic::Ordering,
+   sync::{
+      OnceLock,
+      atomic::Ordering,
+   },
+   time::{
+      Duration,
+      Instant,
+   },
 };
 
 use super::{
    APP_NOTIFY,
    OPEN,
    ORIG_OVERLAY,
+   PENDING_DEADLINE_MS,
    SETTINGS_APP_PTR,
    SETTINGS_ENTITY_GEN,
    SETTINGS_ENTITY_IDX,
    SETTINGS_WINDOW_PTR,
    WINDOW_REFRESH,
 };
+
+/// Maximum lifetime for a queued closed-Settings open request so stale clicks
+/// never redirect a much later manual User Settings open.
+pub(super) const PENDING_OPEN_TTL: Duration = Duration::from_secs(20);
+
+fn monotonic_ms_now() -> u64 {
+   static START: OnceLock<Instant> = OnceLock::new();
+   let elapsed = START.get_or_init(Instant::now).elapsed().as_millis();
+   u64::try_from(elapsed).unwrap_or(u64::MAX).max(1)
+}
+
+fn arm_pending_open_at(now_ms: u64) {
+   let ttl_ms = u64::try_from(PENDING_OPEN_TTL.as_millis()).unwrap_or(u64::MAX);
+   let deadline = now_ms.saturating_add(ttl_ms).max(1);
+   PENDING_DEADLINE_MS.store(deadline, Ordering::Release);
+}
+
+pub(super) fn arm_pending_open() {
+   arm_pending_open_at(monotonic_ms_now());
+}
+
+fn take_pending_open_at(now_ms: u64) -> bool {
+   let deadline = PENDING_DEADLINE_MS.swap(0, Ordering::AcqRel);
+   deadline != 0 && now_ms <= deadline
+}
+
+pub(super) fn take_pending_open() -> bool {
+   take_pending_open_at(monotonic_ms_now())
+}
+
+/// Disarms any queued closed-Settings open request.
+pub fn clear_pending_open() {
+   PENDING_DEADLINE_MS.store(0, Ordering::Release);
+}
 
 /// Captures `*mut gpui::App` (`[cx + 0]`) and `HostState`'s `EntityId` (`[cx +
 /// 8]`) from `cx: &mut Context<HostState>`.
@@ -54,6 +96,31 @@ pub fn is_open() -> bool {
 #[cfg(test)]
 pub(crate) fn set_open_for_tests(open: bool) {
    OPEN.store(open, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(crate) fn take_pending_for_tests() -> bool {
+   take_pending_open()
+}
+
+/// Selects a Phencord Settings `tab` and queues User Settings navigation to
+/// `SettingsPage::Phoenix`.
+///
+/// Returns `true` when Phencord Settings is already open and a guarded
+/// UI-thread refresh was scheduled immediately (without arming a pending open).
+/// Returns `false` when User Settings is closed (or showing a Discord tab),
+/// arming a bounded TTL open request so opening User Settings shortly afterward
+/// lands directly on `tab` without touching cached `*mut Window` / `*mut App`
+/// pointers.
+pub fn request_open_settings_tab(tab: crate::gpui::Tab) -> bool {
+   crate::gpui::select_tab(tab);
+   if is_open() {
+      crate::native_input::schedule_ui_refresh();
+      true
+   } else {
+      arm_pending_open();
+      false
+   }
 }
 
 #[cfg(target_os = "macos")]
@@ -341,4 +408,33 @@ pub fn refresh_cached_ui() {
       notify_app(app);
    }
    refresh_window(win);
+}
+
+#[cfg(test)]
+mod tests {
+   use std::sync::PoisonError;
+
+   use super::*;
+
+   #[test]
+   fn pending_open_expires_after_ttl_and_clears_explicitly() {
+      let _guard = crate::plugins::api::THEME_TEST_LOCK
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      let ttl_ms = u64::try_from(PENDING_OPEN_TTL.as_millis()).unwrap();
+      clear_pending_open();
+      assert!(!take_pending_open_at(100));
+
+      arm_pending_open_at(100);
+      assert!(take_pending_open_at(100 + ttl_ms));
+      assert!(!take_pending_open_at(100 + ttl_ms));
+
+      arm_pending_open_at(100);
+      assert!(!take_pending_open_at(100 + ttl_ms + 1));
+      assert!(!take_pending_open_at(100));
+
+      arm_pending_open_at(100);
+      clear_pending_open();
+      assert!(!take_pending_open_at(100));
+   }
 }

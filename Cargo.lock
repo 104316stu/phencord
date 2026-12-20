@@ -3006,6 +3006,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-reveal-all-spoilers"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+]
+
+[[package]]
 name = "phencord-plugin-reverse-image-search"
 version = "0.2.0"
 dependencies = [
@@ -3295,6 +3302,15 @@ dependencies = [
 
 [[package]]
 name = "phencord-plugin-vc-narrator"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "phencord-plugin-vencord-toolbox"
 version = "0.2.0"
 dependencies = [
  "phencord-sdk",

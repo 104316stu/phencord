@@ -93,9 +93,33 @@ fn dispatch_ui_action(plugin_id: &str, ev: &UiActionEvent) {
    if !has_active_grant(Grant::UiSurface) {
       return;
    }
-   with_host((), |host| {
-      let _ = host.dispatch_ui_action_for(plugin_id, ev);
-   });
+   let Some(lock) = bridge_get() else {
+      return;
+   };
+   let (toolbox_cfg, transition) = {
+      let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
+      let handled = st
+         .host
+         .as_mut()
+         .is_some_and(|host| host.dispatch_ui_action_for(plugin_id, ev));
+      let toolbox_cfg = (handled && super::toolbox::is_toolbox_plugin(plugin_id)).then(|| {
+         st.config
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+      });
+      let transition = publish_after_dispatch(&mut st);
+      (toolbox_cfg, transition)
+   };
+   flush_dispatch_transition(transition);
+   if let Some(cfg) = toolbox_cfg {
+      super::toolbox::handle_ui_action(ev, &cfg);
+   }
+}
+
+#[cfg(test)]
+pub(super) fn dispatch_ui_action_for_tests(plugin_id: &str, ev: &UiActionEvent) {
+   dispatch_ui_action(plugin_id, ev);
 }
 
 fn dispatch_ui_mouse_action(plugin_id: &str, ev: &UiMouseEvent) -> UiMouseVerdict {

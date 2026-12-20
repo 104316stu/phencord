@@ -1,5 +1,5 @@
 //! Parity tests verifying `FakeNitro` is the sole host-resident `Native`
-//! plugin alongside the compact 28-entry user declarative catalog (36
+//! plugin alongside the compact 26-entry user declarative catalog (35
 //! `SettingDef` keys + zero core/api pseudo-plugins).
 
 use std::collections::HashSet;
@@ -36,7 +36,7 @@ struct ExpectedEntry {
    settings:         &'static [(&'static str, &'static str, &'static str, bool, ExpectedKind)],
 }
 
-const EXPECTED_CATALOG_28: &[ExpectedEntry] = &[
+const EXPECTED_CATALOG_26: &[ExpectedEntry] = &[
    ExpectedEntry {
       id:               "accountPanelServerProfile",
       status:           PluginSupport::NotYetWorking,
@@ -552,20 +552,6 @@ const EXPECTED_CATALOG_28: &[ExpectedEntry] = &[
       settings:         &[],
    },
    ExpectedEntry {
-      id:               "revealAllSpoilers",
-      status:           PluginSupport::NotYetWorking,
-      name:             "RevealAllSpoilers",
-      description:      "Reveal all spoilers in a message by Ctrl-clicking a spoiler, or in the chat with Ctrl+Shift-click",
-      authors:          &["aerosstube"],
-      tags:             &["Accessibility", "Chat", "Shortcuts", "Utility"],
-      required:         false,
-      hidden:           false,
-      requires_restart: false,
-      default_enabled:  false,
-      dependencies:     &[],
-      settings:         &[],
-   },
-   ExpectedEntry {
       id:               "shikiCodeblocks.desktop",
       status:           PluginSupport::NotYetWorking,
       name:             "ShikiCodeblocks",
@@ -916,26 +902,6 @@ const EXPECTED_CATALOG_28: &[ExpectedEntry] = &[
       settings:         &[],
    },
    ExpectedEntry {
-      id:               "vencordToolbox",
-      status:           PluginSupport::NotYetWorking,
-      name:             "VencordToolbox",
-      description:      "Adds a button to the titlebar that houses Vencord quick actions",
-      authors:          &["aerosstube"],
-      tags:             &["Utility", "Developers"],
-      required:         false,
-      hidden:           false,
-      requires_restart: false,
-      default_enabled:  false,
-      dependencies:     &[],
-      settings:         &[(
-         "showPluginMenu",
-         "Show Plugin Menu",
-         "Show the plugins menu in the toolbox",
-         false,
-         ExpectedKind::Bool(true),
-      )],
-   },
-   ExpectedEntry {
       id:               "voiceDownload",
       status:           PluginSupport::BuiltIntoDiscord,
       name:             "VoiceDownload",
@@ -952,14 +918,14 @@ const EXPECTED_CATALOG_28: &[ExpectedEntry] = &[
 ];
 
 #[test]
-fn cutover_keeps_only_fakenitro_and_28_user_catalog_entries() {
+fn cutover_keeps_only_fakenitro_and_26_user_catalog_entries() {
    let all = all_specs_including_fakenitro();
    assert_eq!(
       all.len(),
-      30,
-      "1 FakeNitro + 28 catalog + 1 hidden unavailable"
+      28,
+      "1 FakeNitro + 26 catalog + 1 hidden unavailable"
    );
-   assert_eq!(all_native_specs().len(), 29, "28 catalog + 1 hidden");
+   assert_eq!(all_native_specs().len(), 27, "26 catalog + 1 hidden");
 
    let mut host_native: Vec<&str> = all
       .iter()
@@ -971,7 +937,7 @@ fn cutover_keeps_only_fakenitro_and_28_user_catalog_entries() {
    expected.sort_unstable();
    assert_eq!(host_native, expected);
 
-   let catalog_ids: HashSet<&str> = EXPECTED_CATALOG_28.iter().map(|e| e.id).collect();
+   let catalog_ids: HashSet<&str> = EXPECTED_CATALOG_26.iter().map(|e| e.id).collect();
    for spec in &all {
       if spec.id == "noMiddleClickPaste" {
          assert!(spec.hidden);
@@ -988,14 +954,14 @@ fn cutover_keeps_only_fakenitro_and_28_user_catalog_entries() {
 }
 
 #[test]
-fn declarative_catalog_preserves_all_28_entries_and_36_setting_keys_verbatim() {
+fn declarative_catalog_preserves_all_26_entries_and_35_setting_keys_verbatim() {
    let actual = catalog::non_native_specs();
-   assert_eq!(actual.len(), 28);
-   assert_eq!(EXPECTED_CATALOG_28.len(), 28);
+   assert_eq!(actual.len(), 26);
+   assert_eq!(EXPECTED_CATALOG_26.len(), 26);
 
    let mut total_settings = 0usize;
    let mut seen_ids = HashSet::new();
-   for exp in EXPECTED_CATALOG_28 {
+   for exp in EXPECTED_CATALOG_26 {
       assert!(seen_ids.insert(exp.id), "duplicate expected id {}", exp.id);
       let spec = find_spec(exp.id).unwrap_or_else(|| panic!("missing catalog spec {}", exp.id));
       assert_eq!(static_plugin_support(spec.id), exp.status, "{}", exp.id);
@@ -1049,7 +1015,7 @@ fn declarative_catalog_preserves_all_28_entries_and_36_setting_keys_verbatim() {
          assert_eq!(akind, *ekind, "{}.{ek} kind", exp.id);
       }
    }
-   assert_eq!(total_settings, 36, "must preserve all 36 SettingDef keys");
+   assert_eq!(total_settings, 35, "must preserve all 35 SettingDef keys");
 }
 
 #[test]

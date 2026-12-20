@@ -165,9 +165,7 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
    "imageZoom",
    "mentionAvatars",
    "messageClickActions",
-   "revealAllSpoilers",
    "shikiCodeblocks.desktop",
-   "vencordToolbox",
 ];
 
 /// Plugins whose feature Discord Phoenix already has on its own.
