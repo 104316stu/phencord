@@ -133,6 +133,7 @@ fn manifest_and_settings_are_honest_and_allowlisted() {
       GrantV2::DiscordStoreRead,
    ]);
    assert_eq!(m.gateway_events, vec![
+      "READY",
       "GUILD_CREATE",
       "GUILD_UPDATE",
       "GUILD_DELETE"
@@ -690,4 +691,180 @@ fn superseded_clone_and_edit_disable_cancel_pending_requests() {
    assert!(host.cancelled_requests.contains(&s4));
    assert_eq!(plugin.pending_store_req, None);
    assert_eq!(plugin.pending_clone, None);
+}
+
+#[test]
+fn ready_event_seeds_guilds_emojis_and_stickers_with_bounds() {
+   use super::{
+      cache::MAX_CACHED_GUILDS,
+      decode::parse_ready_guild_expressions,
+   };
+
+   let mut host = MockHostV2::for_plugin::<ExpressionManager>();
+   host.v1.set_string("renameValue", "Ready_Name");
+   let mut plugin = ExpressionManager::default();
+   plugin.enable_v2(&mut CxV2::new(&mut host)).expect("enable");
+
+   let unavail_guild_id = "666666666666666666";
+   let unavail_emoji_id = "777777777777777777";
+   let ready_payload = json!({
+      "guilds": [
+         null,
+         {
+            "id": unavail_guild_id,
+            "unavailable": true,
+            "emojis": [{
+               "id": unavail_emoji_id,
+               "name": "Hidden",
+               "animated": false
+            }]
+         },
+         {
+            "id": GUILD_ID,
+            "emojis": [{
+               "id": EMOJI_ID,
+               "name": "Ready_Pepe",
+               "animated": true
+            }],
+            "stickers": []
+         },
+         {
+            "properties": { "id": OTHER_GUILD_ID },
+            "emojis": [],
+            "stickers": [{
+               "id": STICKER_ID,
+               "name": "ReadyWave",
+               "tags": "wave",
+               "format_type": 1
+            }]
+         }
+      ]
+   })
+   .to_string();
+
+   plugin.on_gateway_event_v2(&mut CxV2::new(&mut host), &gw("READY", &ready_payload));
+   assert_eq!(plugin.cached_guild_count(), 2);
+   assert_eq!(plugin.cached_expression_count(), 2);
+   assert!(plugin.cached_expression(unavail_emoji_id).is_none());
+
+   // Unavailable guild emoji does not gain Rename/Delete menu items.
+   let unavail_target = target(
+      MenuKind::ExpressionPicker,
+      None,
+      None,
+      Some(unavail_emoji_id),
+   );
+   assert!(
+      plugin
+         .build_menu_items(&mut CxV2::new(&mut host), &unavail_target)
+         .is_empty()
+   );
+
+   // Emoji from first READY guild resolves immediately (both message_id-only
+   // and URL targets) and exposes Rename + Delete.
+   let emoji_url = format!("https://cdn.discordapp.com/emojis/{EMOJI_ID}.gif");
+   for emoji_target in [
+      target(MenuKind::ExpressionPicker, None, None, Some(EMOJI_ID)),
+      target(
+         MenuKind::ExpressionPicker,
+         None,
+         Some(&emoji_url),
+         Some(EMOJI_ID),
+      ),
+   ] {
+      let ids: Vec<String> = plugin
+         .build_menu_items(&mut CxV2::new(&mut host), &emoji_target)
+         .into_iter()
+         .map(|i| i.item_id)
+         .collect();
+      assert!(ids.contains(&ITEM_CLONE_EMOJI.to_owned()));
+      assert!(ids.contains(&ITEM_RENAME_EMOJI.to_owned()));
+      assert!(ids.contains(&ITEM_DELETE_EMOJI.to_owned()));
+   }
+
+   // Sticker from second READY guild resolves immediately (both message_id-only
+   // and URL targets) and exposes Rename + Delete.
+   let sticker_url = format!("https://cdn.discordapp.com/stickers/{STICKER_ID}.png");
+   for sticker_target in [
+      target(MenuKind::ExpressionPicker, None, None, Some(STICKER_ID)),
+      target(
+         MenuKind::ExpressionPicker,
+         None,
+         Some(&sticker_url),
+         Some(STICKER_ID),
+      ),
+   ] {
+      let ids: Vec<String> = plugin
+         .build_menu_items(&mut CxV2::new(&mut host), &sticker_target)
+         .into_iter()
+         .map(|i| i.item_id)
+         .collect();
+      assert!(ids.contains(&ITEM_RENAME_STICKER.to_owned()));
+      assert!(ids.contains(&ITEM_DELETE_STICKER.to_owned()));
+   }
+
+   // Rename and Delete actions target the guild IDs seeded from READY.
+   let emoji_target = target(MenuKind::ExpressionPicker, None, None, Some(EMOJI_ID));
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_RENAME_EMOJI, &emoji_target);
+   let rename_e: serde_json::Value =
+      serde_json::from_str(host.panel_snapshots.get(EXPR_CMD_PANEL_ID).unwrap()).unwrap();
+   assert_eq!(
+      rename_e,
+      json!({
+         "op": "rename_guild_emoji",
+         "guild_id": GUILD_ID,
+         "emoji_id": EMOJI_ID,
+         "name": "Ready_Name",
+      })
+   );
+
+   let sticker_target = target(MenuKind::ExpressionPicker, None, None, Some(STICKER_ID));
+   plugin.on_menu_click(
+      &mut CxV2::new(&mut host),
+      ITEM_RENAME_STICKER,
+      &sticker_target,
+   );
+   let rename_s: serde_json::Value =
+      serde_json::from_str(host.panel_snapshots.get(EXPR_CMD_PANEL_ID).unwrap()).unwrap();
+   assert_eq!(
+      rename_s,
+      json!({
+         "op": "rename_guild_sticker",
+         "guild_id": OTHER_GUILD_ID,
+         "sticker_id": STICKER_ID,
+         "name": "Ready_Name",
+         "tags": "wave",
+      })
+   );
+
+   host.v1.now_ms = 5_000;
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_DELETE_EMOJI, &emoji_target);
+   let pending = plugin.pending_delete().expect("armed delete from READY");
+   assert_eq!(pending.guild_id, GUILD_ID);
+   assert_eq!(pending.id, EMOJI_ID);
+   assert_eq!(pending.kind, ExpressionKind::Emoji);
+
+   // Malformed READY leaves existing cache intact.
+   plugin.on_gateway_event_v2(&mut CxV2::new(&mut host), &gw("READY", "{not valid json"));
+   assert_eq!(plugin.cached_guild_count(), 2);
+   assert_eq!(plugin.cached_expression_count(), 2);
+
+   // Guild count in READY decoder and cache is capped at MAX_CACHED_GUILDS.
+   let many_guilds: Vec<String> = (0..(MAX_CACHED_GUILDS + 10))
+      .map(|i| {
+         format!(
+            r#"{{"id":"{}","emojis":[{{"id":"{}","name":"e{i}"}}]}}"#,
+            900_000_000_000_000_000u64 + i as u64,
+            910_000_000_000_000_000u64 + i as u64
+         )
+      })
+      .collect();
+   let huge_ready = format!(r#"{{"guilds":[{}]}}"#, many_guilds.join(","));
+   assert_eq!(
+      parse_ready_guild_expressions(&huge_ready).len(),
+      MAX_CACHED_GUILDS
+   );
+   plugin.on_gateway_event_v2(&mut CxV2::new(&mut host), &gw("READY", &huge_ready));
+   assert_eq!(plugin.cached_guild_count(), MAX_CACHED_GUILDS);
+   assert_eq!(plugin.cached_expression_count(), MAX_CACHED_GUILDS);
 }
