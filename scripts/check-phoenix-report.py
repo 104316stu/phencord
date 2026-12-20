@@ -264,6 +264,8 @@ def validate_wave3(
         require_fields(w3, PH_WAVE4C_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
     if is_v47 and not is_elf:
         require_fields(w3, PH_WAVE4D_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
+        if not is_nonempty_pos_int_list(w3.get("mention_pill_builder_rvas")):
+            errors.append("plugin_hooks.wave3.mention_pill_builder_rvas must be a non-empty list of positive integers")
     for name in (
         PH_WAVE3_REQUIRED_FIELDS
         + PH_WAVE3_OPTIONAL_FIELDS
@@ -276,9 +278,10 @@ def validate_wave3(
         if val is not None and not field_ok(name, val):
             kind = "positive integer" if name.endswith("_rva") else "non-negative integer"
             errors.append(f"plugin_hooks.wave3.{name} must be null or a {kind}")
-    blocked = w3.get("blocked_row_builder_rvas")
-    if blocked is not None and (not isinstance(blocked, list) or not all(is_pos_int(x) for x in blocked)):
-        errors.append("plugin_hooks.wave3.blocked_row_builder_rvas must be a list of positive integers")
+    for list_name in ("blocked_row_builder_rvas", "mention_pill_builder_rvas"):
+        list_val = w3.get(list_name)
+        if list_val is not None and (not isinstance(list_val, list) or not all(is_pos_int(x) for x in list_val)):
+            errors.append(f"plugin_hooks.wave3.{list_name} must be a list of positive integers")
 
 
 def validate_plugin_hooks(

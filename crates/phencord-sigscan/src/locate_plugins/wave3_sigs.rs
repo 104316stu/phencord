@@ -160,6 +160,9 @@ pub struct Wave3HookSigs {
    pub chat_pane_reply_rva:                Option<u64>,
    /// `ChatPaneOps` slot `+0x10` Edit handler RVA.
    pub chat_pane_edit_rva:                 Option<u64>,
+   /// Monomorphized mention-pill icon builders referencing `"mention-icon"`,
+   /// `"mention-guild-icon"`, and `"game-mention-icon"` (`mentionAvatars`).
+   pub mention_pill_builder_rvas:          Vec<u64>,
 }
 
 impl Wave3HookSigs {
@@ -289,7 +292,8 @@ impl Wave3HookSigs {
    }
 
    /// Counts how many Wave 3/4 targets resolved (scalar RVAs, offsets, and
-   /// non-empty `blocked_row_builder_rvas`).
+   /// non-empty list fields `blocked_row_builder_rvas` /
+   /// `mention_pill_builder_rvas`).
    pub fn resolved_count(&self) -> usize {
       self
          .all_fields()
@@ -302,6 +306,7 @@ impl Wave3HookSigs {
             .filter(|(_, v)| v.is_some())
             .count()
          + usize::from(!self.blocked_row_builder_rvas.is_empty())
+         + usize::from(!self.mention_pill_builder_rvas.is_empty())
    }
 
    /// Whether both `AlwaysTrust` gates (`link_open_checked_rva` and
