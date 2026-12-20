@@ -168,6 +168,21 @@ impl ShowHiddenChannels {
       &self.store
    }
 
+   fn seed_self_user_id_if_missing(
+      &mut self,
+      cx: &mut CxV2<'_, ShowHiddenChannelsSettings>,
+      event_uid: Option<&str>,
+   ) {
+      if self.store.self_user_id().is_some() {
+         return;
+      }
+      let candidate = event_uid
+         .filter(|s| is_valid_snowflake(s))
+         .map(str::to_owned)
+         .or_else(|| cx.gateway().current_user_id().ok().flatten());
+      self.store.set_self_user_id(candidate.as_deref());
+   }
+
    fn sync_surfaces(&mut self, cx: &mut CxV2<'_, ShowHiddenChannelsSettings>) {
       let filter = cx.settings().channel_filter.clone();
       let show_mode = cx.settings().show_mode.clone();
@@ -229,6 +244,7 @@ impl PluginV2 for ShowHiddenChannels {
       self.last_snapshot = None;
       cx.ui_tap().set_ui_targets(&hidden_channels_ui_targets())?;
       cx.ui_tap().register_menu_contributor(&[MenuKind::Guild])?;
+      self.seed_self_user_id_if_missing(cx, None);
       self.sync_surfaces(cx);
       Ok(())
    }
@@ -274,6 +290,7 @@ impl PluginV2 for ShowHiddenChannels {
             true
          },
          "GUILD_CREATE" => {
+            self.seed_self_user_id_if_missing(cx, event.current_user_id.as_deref());
             let self_id = event
                .current_user_id
                .as_deref()
@@ -322,6 +339,7 @@ impl PluginV2 for ShowHiddenChannels {
             }
          },
          "GUILD_MEMBER_UPDATE" => {
+            self.seed_self_user_id_if_missing(cx, event.current_user_id.as_deref());
             let Ok(m) = serde_json::from_str::<MemberPayload>(&event.payload_json) else {
                return;
             };

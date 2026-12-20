@@ -506,3 +506,163 @@ fn ready_merged_members_seeds_self_roles_for_hidden_channels() {
    assert_eq!(hidden_two.len(), 1);
    assert_eq!(hidden_two[0].id, CH_SECRET_TEXT);
 }
+
+#[test]
+fn mid_session_enable_and_guild_create_seed_self_user_id_and_roles() {
+   // Case 1: host already knows current_user_id at enable time, no READY fires,
+   // and GUILD_CREATE omits current_user_id on the event envelope.
+   let mut host = phencord_sdk::testing::MockHostV2::for_plugin::<ShowHiddenChannels>();
+   host.v1.current_user_id = Some(SELF_ID.to_owned());
+   let mut h = TestHarnessV2::<ShowHiddenChannels>::with_host(host);
+   h.enable().expect("enable");
+   assert_eq!(h.plugin().store().self_user_id(), Some(SELF_ID));
+
+   h.dispatch_gateway(&GatewayEvent {
+      name:            "GUILD_CREATE".to_owned(),
+      payload_json:    json!({
+          "id": GUILD_ID,
+          "name": "Mid-Session Guild",
+          "owner_id": OWNER_ID,
+          "roles": [
+              { "id": GUILD_ID, "name": "@everyone", "permissions": PERM_VIEW_CHANNEL.to_string() },
+              { "id": VIP_ROLE, "name": "VIP", "permissions": "0" }
+          ],
+          "members": [
+              { "user": { "id": SELF_ID }, "roles": [VIP_ROLE] }
+          ],
+          "channels": [
+              {
+                  "id": CH_VIP_ONLY,
+                  "name": "vip",
+                  "type": 0,
+                  "permission_overwrites": [
+                      { "id": GUILD_ID, "type": 0, "allow": "0", "deny": PERM_VIEW_CHANNEL.to_string() },
+                      { "id": VIP_ROLE, "type": 0, "allow": PERM_VIEW_CHANNEL.to_string(), "deny": "0" }
+                  ]
+              },
+              {
+                  "id": CH_SECRET_TEXT,
+                  "name": "staff-chat",
+                  "type": 0,
+                  "permission_overwrites": [
+                      { "id": GUILD_ID, "type": 0, "allow": "0", "deny": PERM_VIEW_CHANNEL.to_string() }
+                  ]
+              }
+          ]
+      })
+      .to_string(),
+      current_user_id: None,
+   });
+   let hidden = h.plugin().store().hidden_in_guild(GUILD_ID, "0");
+   assert_eq!(hidden.len(), 1);
+   assert_eq!(hidden[0].id, CH_SECRET_TEXT);
+
+   // Case 2: current_user_id absent at enable time, first delivered on
+   // GUILD_CREATE; subsequent GUILD_MEMBER_UPDATE without event.current_user_id
+   // still updates self_roles.
+   let mut h2 = TestHarnessV2::<ShowHiddenChannels>::new();
+   h2.enable().expect("enable");
+   assert_eq!(h2.plugin().store().self_user_id(), None);
+   h2.dispatch_gateway(&gw(
+      "GUILD_CREATE",
+      json!({
+          "id": GUILD_ID,
+          "name": "Late User Guild",
+          "owner_id": OWNER_ID,
+          "roles": [
+              { "id": GUILD_ID, "name": "@everyone", "permissions": PERM_VIEW_CHANNEL.to_string() },
+              { "id": VIP_ROLE, "name": "VIP", "permissions": "0" },
+              { "id": MOD_ROLE, "name": "Mods", "permissions": PERM_ADMINISTRATOR.to_string() }
+          ],
+          "members": [
+              { "user": { "id": SELF_ID }, "roles": [VIP_ROLE] }
+          ],
+          "channels": [
+              {
+                  "id": CH_VIP_ONLY,
+                  "name": "vip",
+                  "type": 0,
+                  "permission_overwrites": [
+                      { "id": GUILD_ID, "type": 0, "allow": "0", "deny": PERM_VIEW_CHANNEL.to_string() },
+                      { "id": VIP_ROLE, "type": 0, "allow": PERM_VIEW_CHANNEL.to_string(), "deny": "0" }
+                  ]
+              },
+              {
+                  "id": CH_SECRET_TEXT,
+                  "name": "staff-chat",
+                  "type": 0,
+                  "permission_overwrites": [
+                      { "id": GUILD_ID, "type": 0, "allow": "0", "deny": PERM_VIEW_CHANNEL.to_string() }
+                  ]
+              }
+          ]
+      }),
+   ));
+   assert_eq!(h2.plugin().store().self_user_id(), Some(SELF_ID));
+   let hidden2 = h2.plugin().store().hidden_in_guild(GUILD_ID, "0");
+   assert_eq!(hidden2.len(), 1);
+   assert_eq!(hidden2[0].id, CH_SECRET_TEXT);
+
+   h2.dispatch_gateway(&GatewayEvent {
+      name:            "GUILD_MEMBER_UPDATE".to_owned(),
+      payload_json:    json!({
+          "guild_id": GUILD_ID,
+          "user": { "id": SELF_ID },
+          "roles": [MOD_ROLE]
+      })
+      .to_string(),
+      current_user_id: None,
+   });
+   assert!(
+      h2.plugin()
+         .store()
+         .hidden_in_guild(GUILD_ID, "0")
+         .is_empty()
+   );
+
+   // Case 3: current_user_id first arrives on GUILD_MEMBER_UPDATE.
+   let mut h3 = TestHarnessV2::<ShowHiddenChannels>::new();
+   h3.enable().expect("enable");
+   h3.dispatch_gateway(&GatewayEvent {
+      name:            "GUILD_CREATE".to_owned(),
+      payload_json:    json!({
+          "id": GUILD_ID,
+          "name": "Member Update Seed Guild",
+          "owner_id": OWNER_ID,
+          "roles": [
+              { "id": GUILD_ID, "name": "@everyone", "permissions": PERM_VIEW_CHANNEL.to_string() },
+              { "id": VIP_ROLE, "name": "VIP", "permissions": "0" }
+          ],
+          "members": [],
+          "channels": [
+              {
+                  "id": CH_VIP_ONLY,
+                  "name": "vip",
+                  "type": 0,
+                  "permission_overwrites": [
+                      { "id": GUILD_ID, "type": 0, "allow": "0", "deny": PERM_VIEW_CHANNEL.to_string() },
+                      { "id": VIP_ROLE, "type": 0, "allow": PERM_VIEW_CHANNEL.to_string(), "deny": "0" }
+                  ]
+              }
+          ]
+      })
+      .to_string(),
+      current_user_id: None,
+   });
+   assert_eq!(h3.plugin().store().hidden_in_guild(GUILD_ID, "0").len(), 1);
+   h3.dispatch_gateway(&gw(
+      "GUILD_MEMBER_UPDATE",
+      json!({
+          "guild_id": GUILD_ID,
+          "user": { "id": SELF_ID },
+          "roles": [VIP_ROLE]
+      }),
+   ));
+   assert_eq!(h3.plugin().store().self_user_id(), Some(SELF_ID));
+   assert!(
+      h3.plugin()
+         .store()
+         .hidden_in_guild(GUILD_ID, "0")
+         .is_empty()
+   );
+}
