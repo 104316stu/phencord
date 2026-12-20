@@ -250,6 +250,7 @@ impl WasmBridgeState {
       let mut active_set = HashSet::new();
       let mut ui_mouse_ids = HashSet::new();
       let mut rest_write_ids = HashSet::new();
+      let mut message_actions_ids = HashSet::new();
       let mut gw_events = BTreeSet::new();
       let grants = self.host.as_ref().map_or(GrantSet::EMPTY, |host| {
          let mut combined = host.active_grants();
@@ -280,6 +281,12 @@ impl WasmBridgeState {
                   {
                      rest_write_ids.insert(m.id.clone());
                   }
+                  if m2
+                     .needs_v2
+                     .contains(&phencord_sdk::types_v2::GrantV2::MessageActions)
+                  {
+                     message_actions_ids.insert(m.id.clone());
+                  }
                   if m.needs.contains(&Grant::Gateway) {
                      gw_events.extend(m2.gateway_events.iter().cloned());
                   }
@@ -297,6 +304,7 @@ impl WasmBridgeState {
          || grants.contains_v2(phencord_sdk::types_v2::GrantV2::Keybind)
          || grants.contains_v2(phencord_sdk::types_v2::GrantV2::Navigation);
       crate::actions::set_active_channel_tracking(track_channel);
+      registry::publish_message_actions_grant_ids(message_actions_ids);
       publish_active_snapshot(active_set, ui_mouse_ids, rest_write_ids, grants);
    }
 

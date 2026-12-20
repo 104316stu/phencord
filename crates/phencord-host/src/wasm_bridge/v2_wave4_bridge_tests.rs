@@ -1,10 +1,16 @@
-//! Unit tests for Wave 4 owner-gated bridges (`betterUploadButton`).
+//! Unit tests for Wave 4 owner-gated bridges (`betterUploadButton` and
+//! `messageClickActions`) and trusted-pointer `GestureToken` minting.
 
 #![forbid(unsafe_code)]
 
-use std::sync::PoisonError;
+use std::sync::{
+   Arc,
+   Mutex,
+   PoisonError,
+};
 
 use phencord_sdk::{
+   types::HostError,
    types_v2::GrantV2,
    types_v2_ui::{
       DispatchPhase,
@@ -14,17 +20,44 @@ use phencord_sdk::{
    },
 };
 use phencord_wasm_host::GrantSet;
+use serde_json::{
+   Value,
+   json,
+};
 
 use super::{
    registry,
+   v2_backend_wave3,
    v2_wave4_bridge::{
+      self,
       ACTION_UPLOAD_LEFT,
       ANCHOR_COMPOSER_ATTACH,
       BETTER_UPLOAD_BUTTON_ID,
+      CHAT_OP_PANEL_ID,
+      MESSAGE_CLICK_ACTIONS_ID,
       after_ui_mouse_action,
+      flush_deferred_chat_ops,
+      intercept_chat_op,
    },
 };
-use crate::actions::upload_file::test_hook as upload_hook;
+use crate::{
+   actions::{
+      chat_ops::test_hook as chat_hook,
+      upload_file::test_hook as upload_hook,
+   },
+   native_input::keybinds,
+   plugins::api::UiAction,
+   wasm_v2_io::{
+      self,
+      ActionKind,
+      IoCallbacks,
+      WASM_UI_ACTION_KEY_TAG,
+      state::{
+         self,
+         BoundMouseAction,
+      },
+   },
+};
 
 fn upload_ev(
    action_id: &str,
@@ -56,6 +89,9 @@ fn set_mouse_grants(ids: &[&str], grants: GrantSet) {
 
 #[test]
 fn better_upload_button_bridge_enforces_owner_grant_target_and_verdict() {
+   let _in = crate::native_input::INPUT_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
    let _g = crate::plugins::api::THEME_TEST_LOCK
       .lock()
       .unwrap_or_else(PoisonError::into_inner);
@@ -85,8 +121,7 @@ fn better_upload_button_bridge_enforces_owner_grant_target_and_verdict() {
    );
    assert_eq!(upload_hook::calls(), 0);
 
-   // Granted for another plugin -> denied for both wrong owner and
-   // impersonator.
+   // Granted for another plugin -> denied for wrong owner.
    set_mouse_grants(
       &["otherPlugin", BETTER_UPLOAD_BUTTON_ID],
       GrantSet::from_grants_v2(&[GrantV2::UiTapMouse]),
@@ -156,5 +191,247 @@ fn better_upload_button_bridge_enforces_owner_grant_target_and_verdict() {
    assert_eq!(upload_hook::calls(), 1);
 
    upload_hook::set_override(None);
+   registry::reset_snapshots_for_tests();
+}
+
+#[test]
+fn ui_mouse_mints_gesture_token_only_for_trusted_pointer_with_message_actions_grant() {
+   let _in = crate::native_input::INPUT_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let _g = crate::plugins::api::THEME_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   wasm_v2_io::reset_for_tests();
+   registry::reset_snapshots_for_tests();
+
+   let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+   let seen_cb = Arc::clone(&seen);
+   wasm_v2_io::set_callbacks(IoCallbacks {
+      on_ui_mouse_action: Some(Arc::new(move |_pid, ev| {
+         seen_cb
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(ev.payload_json.clone());
+         UiMouseVerdict::default()
+      })),
+      has_ui_mouse_grant: Some(Arc::new(registry::plugin_has_ui_mouse_grant)),
+      has_message_actions_grant: Some(Arc::new(registry::plugin_has_message_actions_grant)),
+      ..Default::default()
+   });
+
+   let slot_existing = state::register_mouse_action(BoundMouseAction {
+      kind:         ActionKind::UiMouse,
+      plugin_id:    MESSAGE_CLICK_ACTIONS_ID.to_owned(),
+      action_id:    "message_click_action".to_owned(),
+      target_id:    Some("200000000000000001".to_owned()),
+      payload_json: Some(r#"{"custom":"keep"}"#.to_owned()),
+      button:       phencord_sdk::types_v2_ui::MouseButton::Left,
+      phase:        phencord_sdk::types_v2_ui::DispatchPhase::Bubble,
+   });
+   let slot_bad_json = state::register_mouse_action(BoundMouseAction {
+      kind:         ActionKind::UiMouse,
+      plugin_id:    MESSAGE_CLICK_ACTIONS_ID.to_owned(),
+      action_id:    "message_click_action".to_owned(),
+      target_id:    Some("200000000000000001".to_owned()),
+      payload_json: Some("not-json".to_owned()),
+      button:       phencord_sdk::types_v2_ui::MouseButton::Left,
+      phase:        phencord_sdk::types_v2_ui::DispatchPhase::Bubble,
+   });
+
+   // 1. Trusted pointer WITHOUT MessageActions grant -> no token minted.
+   set_mouse_grants(
+      &[MESSAGE_CLICK_ACTIONS_ID],
+      GrantSet::from_grants_v2(&[GrantV2::UiTapMouse]),
+   );
+   wasm_v2_io::dispatch_ui_action(UiAction {
+      key:             WASM_UI_ACTION_KEY_TAG,
+      arg:             slot_existing,
+      clicks:          1,
+      modifiers:       0,
+      trusted_pointer: true,
+   });
+
+   // 2. Grant MessageActions, but untrusted/keyboard click -> no token minted.
+   set_mouse_grants(
+      &[MESSAGE_CLICK_ACTIONS_ID],
+      GrantSet::from_grants_v2(&[GrantV2::UiTapMouse, GrantV2::MessageActions]),
+   );
+   registry::publish_message_actions_grant_ids([MESSAGE_CLICK_ACTIONS_ID.to_owned()].into());
+   wasm_v2_io::dispatch_ui_action(UiAction {
+      key:             WASM_UI_ACTION_KEY_TAG,
+      arg:             slot_existing,
+      clicks:          1,
+      modifiers:       0,
+      trusted_pointer: false,
+   });
+
+   // 3. Trusted pointer WITH invalid non-object payload_json -> fail closed.
+   wasm_v2_io::dispatch_ui_action(UiAction {
+      key:             WASM_UI_ACTION_KEY_TAG,
+      arg:             slot_bad_json,
+      clicks:          1,
+      modifiers:       0,
+      trusted_pointer: true,
+   });
+
+   // 4. Trusted pointer WITH MessageActions grant -> single-use plugin-bound
+   //    token injected alongside existing fields.
+   wasm_v2_io::dispatch_ui_action(UiAction {
+      key:             WASM_UI_ACTION_KEY_TAG,
+      arg:             slot_existing,
+      clicks:          1,
+      modifiers:       0,
+      trusted_pointer: true,
+   });
+
+   let got = std::mem::take(&mut *seen.lock().unwrap_or_else(PoisonError::into_inner));
+   assert_eq!(got.len(), 4);
+   assert_eq!(got[0].as_deref(), Some(r#"{"custom":"keep"}"#));
+   assert_eq!(got[1].as_deref(), Some(r#"{"custom":"keep"}"#));
+   assert_eq!(got[2].as_deref(), Some("not-json"));
+
+   let parsed: Value = serde_json::from_str(got[3].as_deref().expect("payload")).unwrap();
+   assert_eq!(parsed["custom"], "keep");
+   let token = parsed["gesture_token"].as_u64().expect("gesture_token");
+   assert_ne!(token, 0);
+   assert!(!keybinds::consume_gesture_token("otherPlugin", token));
+   assert!(keybinds::consume_gesture_token(
+      MESSAGE_CLICK_ACTIONS_ID,
+      token
+   ));
+   assert!(!keybinds::consume_gesture_token(
+      MESSAGE_CLICK_ACTIONS_ID,
+      token
+   ));
+
+   wasm_v2_io::reset_for_tests();
+   registry::reset_snapshots_for_tests();
+}
+
+#[test]
+fn chat_op_bridge_gates_owner_scope_validation_and_reply_fallback() {
+   let _in = crate::native_input::INPUT_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let _g = crate::plugins::api::THEME_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let _ag = crate::actions::tests::ACTIONS_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   registry::reset_snapshots_for_tests();
+   v2_backend_wave3::reset_for_tests();
+   v2_wave4_bridge::reset_for_tests();
+   chat_hook::set_overrides(Some(true), Some(true));
+   v2_wave4_bridge::enable_fallback_capture_for_tests(true);
+
+   // Non-chat-op panel IDs pass straight through to normal snapshot storage.
+   assert_eq!(intercept_chat_op("otherPlugin", "normal-panel", "{}"), None);
+
+   let edit_json = json!({
+      "op": "edit",
+      "channel_id": "130000000000000001",
+      "message_id": "200000000000000001",
+   })
+   .to_string();
+   let reply_json = json!({
+      "op": "reply",
+      "channel_id": "130000000000000001",
+      "message_id": "200000000000000002",
+      "author_id": "110000000000000003",
+      "mention": true,
+   })
+   .to_string();
+
+   // Missing grant / wrong owner / outside mouse scope -> PermissionDenied.
+   assert_eq!(
+      intercept_chat_op(MESSAGE_CLICK_ACTIONS_ID, CHAT_OP_PANEL_ID, &edit_json),
+      Some(Err(HostError::PermissionDenied))
+   );
+   set_mouse_grants(
+      &[MESSAGE_CLICK_ACTIONS_ID],
+      GrantSet::from_grants_v2(&[GrantV2::UiTapMouse, GrantV2::MessageActions]),
+   );
+   registry::publish_message_actions_grant_ids([MESSAGE_CLICK_ACTIONS_ID.to_owned()].into());
+   assert_eq!(
+      intercept_chat_op("otherPlugin", CHAT_OP_PANEL_ID, &edit_json),
+      Some(Err(HostError::PermissionDenied))
+   );
+   assert_eq!(
+      intercept_chat_op(MESSAGE_CLICK_ACTIONS_ID, CHAT_OP_PANEL_ID, &edit_json),
+      Some(Err(HostError::PermissionDenied))
+   );
+
+   // Inside mouse scope: reject bad snowflakes and extra fields.
+   {
+      let _scope = v2_backend_wave3::enter_mouse_action_scope();
+      assert_eq!(
+         intercept_chat_op(
+            MESSAGE_CLICK_ACTIONS_ID,
+            CHAT_OP_PANEL_ID,
+            r#"{"op":"edit","channel_id":"bad","message_id":"200000000000000001"}"#,
+         ),
+         Some(Err(HostError::InvalidArgument))
+      );
+      assert_eq!(
+         intercept_chat_op(
+            MESSAGE_CLICK_ACTIONS_ID,
+            CHAT_OP_PANEL_ID,
+            r#"{"op":"edit","channel_id":"130000000000000001","message_id":"200000000000000001","extra":1}"#,
+         ),
+         Some(Err(HostError::InvalidArgument))
+      );
+      assert_eq!(
+         intercept_chat_op(MESSAGE_CLICK_ACTIONS_ID, CHAT_OP_PANEL_ID, &edit_json),
+         Some(Ok(()))
+      );
+   }
+   flush_deferred_chat_ops();
+   assert_eq!(chat_hook::take_edits(), vec![(
+      130_000_000_000_000_001,
+      200_000_000_000_000_001
+   )]);
+   assert!(v2_wave4_bridge::take_fallback_mentions_for_tests().is_empty());
+
+   // Reply native success does NOT trigger composer_mention fallback.
+   {
+      let _scope = v2_backend_wave3::enter_mouse_action_scope();
+      assert_eq!(
+         intercept_chat_op(MESSAGE_CLICK_ACTIONS_ID, CHAT_OP_PANEL_ID, &reply_json),
+         Some(Ok(()))
+      );
+   }
+   flush_deferred_chat_ops();
+   assert_eq!(chat_hook::take_replies(), vec![(
+      130_000_000_000_000_001,
+      200_000_000_000_000_002,
+      true
+   )]);
+   assert!(v2_wave4_bridge::take_fallback_mentions_for_tests().is_empty());
+
+   // Reply native fail-closed falls back to composer_mention(channel, author).
+   chat_hook::set_overrides(Some(false), Some(false));
+   {
+      let _scope = v2_backend_wave3::enter_mouse_action_scope();
+      assert_eq!(
+         intercept_chat_op(MESSAGE_CLICK_ACTIONS_ID, CHAT_OP_PANEL_ID, &reply_json),
+         Some(Ok(()))
+      );
+   }
+   flush_deferred_chat_ops();
+   assert_eq!(chat_hook::take_replies(), vec![(
+      130_000_000_000_000_001,
+      200_000_000_000_000_002,
+      true
+   )]);
+   assert_eq!(v2_wave4_bridge::take_fallback_mentions_for_tests(), vec![(
+      130_000_000_000_000_001,
+      110_000_000_000_000_003
+   )]);
+
+   v2_wave4_bridge::reset_for_tests();
+   chat_hook::set_overrides(None, None);
+   v2_backend_wave3::reset_for_tests();
    registry::reset_snapshots_for_tests();
 }

@@ -1,20 +1,89 @@
 //! Owner-gated pure-safe Wave 4 host bridges called strictly outside `BRIDGE`
-//! locks.
+//! locks (`betterUploadButton` and `messageClickActions`).
 
 #![forbid(unsafe_code)]
 
-use phencord_sdk::types_v2_ui::{
-   DispatchPhase,
-   MouseButton,
-   UiMouseEvent,
-   UiMouseVerdict,
+use std::sync::{
+   Mutex,
+   PoisonError,
 };
 
-use super::registry::plugin_has_ui_mouse_grant;
+use phencord_sdk::{
+   types::HostError,
+   types_v2_ui::{
+      DispatchPhase,
+      MouseButton,
+      UiMouseEvent,
+      UiMouseVerdict,
+   },
+};
+use phencord_wasm_host::security_v2_ops::is_valid_snowflake;
+use serde::Deserialize;
+
+use super::{
+   registry::{
+      plugin_has_message_actions_grant,
+      plugin_has_ui_mouse_grant,
+   },
+   v2_backend_wave3,
+};
 
 pub(super) const BETTER_UPLOAD_BUTTON_ID: &str = "betterUploadButton";
 pub(super) const ANCHOR_COMPOSER_ATTACH: &str = "composer-attach";
 pub(super) const ACTION_UPLOAD_LEFT: &str = "better-upload-button-upload";
+
+pub(super) const MESSAGE_CLICK_ACTIONS_ID: &str = "messageClickActions";
+pub(super) const CHAT_OP_PANEL_ID: &str = "message-click-chat-op";
+const MAX_CHAT_OP_JSON_BYTES: usize = 512;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingChatOp {
+   Edit {
+      channel_id: u64,
+      message_id: u64,
+   },
+   Reply {
+      channel_id: u64,
+      message_id: u64,
+      author_id:  Option<u64>,
+      mention:    bool,
+   },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum WireChatOp {
+   Edit {
+      channel_id: String,
+      message_id: String,
+   },
+   Reply {
+      channel_id: String,
+      message_id: String,
+      #[serde(default)]
+      author_id:  Option<String>,
+      #[serde(default = "default_true")]
+      mention:    bool,
+   },
+}
+
+const fn default_true() -> bool {
+   true
+}
+
+static PENDING_CHAT_OP: Mutex<Option<PendingChatOp>> = Mutex::new(None);
+#[cfg(test)]
+static TEST_FALLBACK_MENTIONS: Mutex<Option<Vec<(u64, u64)>>> = Mutex::new(None);
+
+fn parse_nonzero_snowflake(raw: &str) -> Result<u64, HostError> {
+   if !is_valid_snowflake(raw) {
+      return Err(HostError::InvalidArgument);
+   }
+   raw.parse::<u64>()
+      .ok()
+      .filter(|&id| id != 0)
+      .ok_or(HostError::InvalidArgument)
+}
 
 /// Invokes `actions::upload_file::trigger_upload_file()` when
 /// `betterUploadButton` handles a capture left-click on `"composer-attach"` and
@@ -39,4 +108,150 @@ pub(super) fn after_ui_mouse_action(
       return None;
    }
    Some(crate::actions::upload_file::trigger_upload_file())
+}
+
+/// Intercepts click-scoped `ChatPaneOps` edit/reply requests sent by
+/// `messageClickActions` over `publish_panel_snapshot` without modifying
+/// `wit/`. Validates owner, `GrantV2::MessageActions`, active click scope,
+/// payload bounds, and snowflakes; queues the op to flush strictly outside
+/// `BRIDGE` locks.
+pub(super) fn intercept_chat_op(
+   plugin_id: &str,
+   panel_id: &str,
+   snapshot_json: &str,
+) -> Option<Result<(), HostError>> {
+   if panel_id != CHAT_OP_PANEL_ID {
+      return None;
+   }
+   if plugin_id != MESSAGE_CLICK_ACTIONS_ID
+      || !plugin_has_message_actions_grant(plugin_id)
+      || !v2_backend_wave3::in_mouse_action_scope()
+   {
+      return Some(Err(HostError::PermissionDenied));
+   }
+   if snapshot_json.len() > MAX_CHAT_OP_JSON_BYTES {
+      return Some(Err(HostError::LimitExceeded));
+   }
+   let parsed: WireChatOp = match serde_json::from_str(snapshot_json) {
+      Ok(v) => v,
+      Err(_) => return Some(Err(HostError::InvalidArgument)),
+   };
+   let op = match parsed {
+      WireChatOp::Edit {
+         channel_id,
+         message_id,
+      } => {
+         let (Ok(ch), Ok(mid)) = (
+            parse_nonzero_snowflake(&channel_id),
+            parse_nonzero_snowflake(&message_id),
+         ) else {
+            return Some(Err(HostError::InvalidArgument));
+         };
+         PendingChatOp::Edit {
+            channel_id: ch,
+            message_id: mid,
+         }
+      },
+      WireChatOp::Reply {
+         channel_id,
+         message_id,
+         author_id,
+         mention,
+      } => {
+         let (Ok(ch), Ok(mid)) = (
+            parse_nonzero_snowflake(&channel_id),
+            parse_nonzero_snowflake(&message_id),
+         ) else {
+            return Some(Err(HostError::InvalidArgument));
+         };
+         let aid = match author_id {
+            Some(ref s) => {
+               match parse_nonzero_snowflake(s) {
+                  Ok(id) => Some(id),
+                  Err(err) => return Some(Err(err)),
+               }
+            },
+            None => None,
+         };
+         PendingChatOp::Reply {
+            channel_id: ch,
+            message_id: mid,
+            author_id: aid,
+            mention,
+         }
+      },
+   };
+   *PENDING_CHAT_OP
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner) = Some(op);
+   Some(Ok(()))
+}
+
+/// Flushes a queued `messageClickActions` edit/reply op strictly outside
+/// `BRIDGE` locks. When native `ChatPaneOps::Reply` fails closed and an
+/// `author_id` was supplied, falls back gracefully to
+/// `actions::composer_mention`.
+pub(super) fn flush_deferred_chat_ops() {
+   let op = PENDING_CHAT_OP
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .take();
+   let Some(op) = op else {
+      return;
+   };
+   match op {
+      PendingChatOp::Edit {
+         channel_id,
+         message_id,
+      } => {
+         let _ = crate::actions::chat_ops::start_edit(channel_id, message_id);
+      },
+      PendingChatOp::Reply {
+         channel_id,
+         message_id,
+         author_id,
+         mention,
+      } => {
+         if !crate::actions::chat_ops::start_reply(channel_id, message_id, mention) {
+            if let Some(aid) = author_id {
+               #[cfg(test)]
+               {
+                  let mut guard = TEST_FALLBACK_MENTIONS
+                     .lock()
+                     .unwrap_or_else(PoisonError::into_inner);
+                  if let Some(log) = guard.as_mut() {
+                     log.push((channel_id, aid));
+                     return;
+                  }
+               }
+               let _ = crate::actions::composer_mention(channel_id, aid);
+            }
+         }
+      },
+   }
+}
+
+#[cfg(test)]
+pub(super) fn enable_fallback_capture_for_tests(enable: bool) {
+   *TEST_FALLBACK_MENTIONS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner) = enable.then(Vec::new);
+}
+
+#[cfg(test)]
+pub(super) fn take_fallback_mentions_for_tests() -> Vec<(u64, u64)> {
+   TEST_FALLBACK_MENTIONS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_mut()
+      .map(std::mem::take)
+      .unwrap_or_default()
+}
+
+#[cfg(test)]
+pub(super) fn reset_for_tests() {
+   *PENDING_CHAT_OP
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner) = None;
+   enable_fallback_capture_for_tests(false);
 }

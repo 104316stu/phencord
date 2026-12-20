@@ -8,6 +8,7 @@ mod abi;
 mod active_channel;
 mod addrs;
 mod app;
+pub(crate) mod chat_ops;
 mod clipboard;
 mod composer;
 mod downloads;
@@ -176,7 +177,10 @@ pub(crate) unsafe fn init(base_live: usize, sigs: &ActionSigs) {
 /// `base_live`.
 pub(crate) unsafe fn init_wave4(base_live: usize, sigs: &phencord_sigscan::Wave3HookSigs) {
    // SAFETY: forwarded from bootstrap.
-   unsafe { upload_file::init(base_live, sigs) };
+   unsafe {
+      upload_file::init(base_live, sigs);
+      chat_ops::init(base_live, sigs);
+   }
 }
 
 /// Records the live `&App` pointer from `theme_hook::active_theme_detour`.

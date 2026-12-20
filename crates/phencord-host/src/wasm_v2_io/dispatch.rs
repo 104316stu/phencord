@@ -90,6 +90,37 @@ pub(crate) fn dispatch_on_ui_text(plugin_id: &str, snap: &UiTextSnapshot) -> Vec
    validate_and_bound_ui_text_ops(ops).unwrap_or_default()
 }
 
+/// Mints a CSPRNG `GestureToken` only for real pointer events targeting a
+/// plugin holding `GrantV2::MessageActions`, injecting `"gesture_token"` into
+/// `payload_json` without touching `wit/`. Fails closed (no token minted) on
+/// synthetic/keyboard clicks, missing grant, non-object JSON, or CSPRNG error.
+fn inject_gesture_token(
+   existing: Option<&str>,
+   plugin_id: &str,
+   trusted_pointer: bool,
+) -> Option<String> {
+   if !trusted_pointer || !state::plugin_allows_message_actions(plugin_id) {
+      return existing.map(str::to_owned);
+   }
+   let mut obj = match existing {
+      None => serde_json::Map::new(),
+      Some(raw) => {
+         match serde_json::from_str::<serde_json::Value>(raw) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => return Some(raw.to_owned()),
+         }
+      },
+   };
+   let Some(token) = crate::native_input::keybinds::mint_gesture_token(plugin_id) else {
+      return existing.map(str::to_owned);
+   };
+   if token.0 == 0 {
+      return existing.map(str::to_owned);
+   }
+   obj.insert("gesture_token".to_owned(), serde_json::Value::from(token.0));
+   Some(serde_json::Value::Object(obj).to_string())
+}
+
 /// Dispatches a button or mouse listener attached by a WASM plugin.
 /// `ActionKind::UiAction` slots (`Button`/`IconButton`) route directly to
 /// `on_ui_action` without requiring `GrantV2::UiTapMouse`;
@@ -118,17 +149,22 @@ pub(crate) fn dispatch_ui_action(action: UiAction) -> bool {
          let Some(cb) = state::callbacks().on_ui_mouse_action else {
             return false;
          };
+         let payload_json = inject_gesture_token(
+            slot.payload_json.as_deref(),
+            &slot.plugin_id,
+            action.trusted_pointer,
+         );
          let ev = UiMouseEvent {
-            action_id:    slot.action_id,
-            target_id:    slot.target_id,
-            button:       slot.button,
-            phase:        slot.phase,
-            shift:        (action.modifiers & MOD_SHIFT) != 0,
-            ctrl:         (action.modifiers & MOD_CTRL) != 0,
-            alt:          (action.modifiers & MOD_ALT) != 0,
-            meta:         (action.modifiers & MOD_PLATFORM) != 0,
-            payload_json: slot.payload_json,
-            clicks:       action.clicks,
+            action_id: slot.action_id,
+            target_id: slot.target_id,
+            button: slot.button,
+            phase: slot.phase,
+            shift: (action.modifiers & MOD_SHIFT) != 0,
+            ctrl: (action.modifiers & MOD_CTRL) != 0,
+            alt: (action.modifiers & MOD_ALT) != 0,
+            meta: (action.modifiers & MOD_PLATFORM) != 0,
+            payload_json,
+            clicks: action.clicks,
          };
          cb(&slot.plugin_id, &ev).stop_propagation
       },

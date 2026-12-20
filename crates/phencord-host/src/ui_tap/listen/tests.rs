@@ -253,16 +253,18 @@ fn click_and_right_click_require_element_id_dedup_filter_and_free_cleanly() {
 
    assert_eq!(rt.take_dispatched(), vec![
       (7, UiAction {
-         key:       10,
-         arg:       0x2ECC71,
-         clicks:    2,
-         modifiers: MOD_CTRL | MOD_SHIFT,
+         key:             10,
+         arg:             0x2ECC71,
+         clicks:          2,
+         modifiers:       MOD_CTRL | MOD_SHIFT,
+         trusted_pointer: true,
       }),
       (7, UiAction {
-         key:       20,
-         arg:       0x3498DB,
-         clicks:    1,
-         modifiers: MOD_ALT,
+         key:             20,
+         arg:             0x3498DB,
+         clicks:          1,
+         modifiers:       MOD_ALT,
+         trusted_pointer: true,
       }),
    ]);
    let (allocs, deallocs, live, mismatches) = alloc_guard.stats();
@@ -379,10 +381,11 @@ fn mouse_down_and_up_work_without_id_check_hover_stop_propagation_and_disable_gu
       );
       assert_eq!(app[0x5F0], 0, "stop_propagation must clear App+0x5F0");
       assert_eq!(rt.take_dispatched(), vec![(3, UiAction {
-         key:       55,
-         arg:       99,
-         clicks:    1,
-         modifiers: MOD_CTRL,
+         key:             55,
+         arg:             99,
+         clicks:          1,
+         modifiers:       MOD_CTRL,
+         trusted_pointer: true,
       })]);
 
       // Mouse up fires with wildcard modifiers and leaves propagation flag
@@ -411,10 +414,11 @@ fn mouse_down_and_up_work_without_id_check_hover_stop_propagation_and_disable_gu
       );
       assert_eq!(app[0x5F0], 1);
       assert_eq!(rt.take_dispatched(), vec![(3, UiAction {
-         key:       66,
-         arg:       100,
-         clicks:    1,
-         modifiers: MOD_SHIFT,
+         key:             66,
+         arg:             100,
+         clicks:          1,
+         modifiers:       MOD_SHIFT,
+         trusted_pointer: true,
       })]);
 
       drop_box_vec(inter.as_mut_ptr().add(0x198));
@@ -550,10 +554,11 @@ fn middle_click_uses_aux_listener_and_dynamic_stop_propagation_clears_app_flag()
          ptr::null_mut(),
       );
       assert_eq!(rt.take_dispatched(), vec![(5, UiAction {
-         key:       77,
-         arg:       123,
-         clicks:    1,
-         modifiers: 0,
+         key:             77,
+         arg:             123,
+         clicks:          1,
+         modifiers:       0,
+         trusted_pointer: true,
       })]);
 
       // Dynamic stop_propagation clears App+0x5F0 even when static flag is 0.

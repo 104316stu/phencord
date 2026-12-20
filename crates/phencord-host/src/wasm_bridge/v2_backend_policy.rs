@@ -184,6 +184,7 @@ pub(crate) fn flush_deferred_policy_side_effects() {
    super::v2_open_profile::flush_pending();
    super::v2_policy_wave3::flush_deferred_oneko_side_effects();
    super::expressions_bridge::flush_deferred_ops();
+   super::v2_wave4_bridge::flush_deferred_chat_ops();
 }
 
 pub(super) fn set_url_intercept_enabled(plugin_id: &str, enabled: bool) -> Result<(), HostError> {
@@ -211,6 +212,10 @@ pub(super) fn publish_panel_snapshot(
 ) -> Result<(), HostError> {
    if panel_id == super::expressions_bridge::EXPRESSION_CMD_PANEL_ID {
       return super::expressions_bridge::enqueue_command(plugin_id, snapshot_json);
+   }
+   if let Some(res) = super::v2_wave4_bridge::intercept_chat_op(plugin_id, panel_id, snapshot_json)
+   {
+      return res;
    }
    if let Some(res) =
       super::v2_open_profile::maybe_handle_publish(plugin_id, panel_id, snapshot_json)

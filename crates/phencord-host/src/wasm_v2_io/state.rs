@@ -85,22 +85,23 @@ pub(crate) type OnVisibleChannelCallback = Arc<dyn Fn(&str, u64, Option<String>)
 /// merges (or by unit tests).
 #[derive(Clone, Default)]
 pub(crate) struct IoCallbacks {
-   pub(crate) on_ui:                  Option<OnUiCallback>,
-   pub(crate) on_ui_text:             Option<OnUiTextCallback>,
-   pub(crate) on_ui_action:           Option<OnUiActionCallback>,
-   pub(crate) on_ui_mouse_action:     Option<OnUiMouseCallback>,
-   pub(crate) has_ui_mouse_grant:     Option<HasUiMouseGrantCallback>,
-   pub(crate) build_menu_items:       Option<BuildMenuCallback>,
-   pub(crate) on_menu_click:          Option<OnMenuClickCallback>,
-   pub(crate) on_picker_send:         Option<OnPickerSendCallback>,
-   pub(crate) rewrite_upload_name:    Option<RewriteFilenameCallback>,
-   pub(crate) on_rest_response:       Option<OnRestResponseCallback>,
-   pub(crate) on_rest_intercept:      Option<OnRestInterceptCallback>,
-   pub(crate) on_attachment_response: Option<OnAttachmentResponseCallback>,
-   pub(crate) on_store_response:      Option<OnStoreResponseCallback>,
+   pub(crate) on_ui:                     Option<OnUiCallback>,
+   pub(crate) on_ui_text:                Option<OnUiTextCallback>,
+   pub(crate) on_ui_action:              Option<OnUiActionCallback>,
+   pub(crate) on_ui_mouse_action:        Option<OnUiMouseCallback>,
+   pub(crate) has_ui_mouse_grant:        Option<HasUiMouseGrantCallback>,
+   pub(crate) has_message_actions_grant: Option<HasUiMouseGrantCallback>,
+   pub(crate) build_menu_items:          Option<BuildMenuCallback>,
+   pub(crate) on_menu_click:             Option<OnMenuClickCallback>,
+   pub(crate) on_picker_send:            Option<OnPickerSendCallback>,
+   pub(crate) rewrite_upload_name:       Option<RewriteFilenameCallback>,
+   pub(crate) on_rest_response:          Option<OnRestResponseCallback>,
+   pub(crate) on_rest_intercept:         Option<OnRestInterceptCallback>,
+   pub(crate) on_attachment_response:    Option<OnAttachmentResponseCallback>,
+   pub(crate) on_store_response:         Option<OnStoreResponseCallback>,
    #[allow(dead_code)]
-   pub(crate) on_composer_text:       Option<OnComposerTextCallback>,
-   pub(crate) on_visible_channel:     Option<OnVisibleChannelCallback>,
+   pub(crate) on_composer_text:          Option<OnComposerTextCallback>,
+   pub(crate) on_visible_channel:        Option<OnVisibleChannelCallback>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,6 +309,16 @@ pub(crate) fn plugin_allows_ui_mouse(plugin_id: &str) -> bool {
    match callbacks().has_ui_mouse_grant {
       Some(f) => f(plugin_id),
       None => true,
+   }
+}
+
+/// Returns whether `plugin_id` holds `GrantV2::MessageActions`. Fails closed
+/// (`false`) when no grant callback is registered so gesture tokens are never
+/// minted without explicit host grant verification.
+pub(crate) fn plugin_allows_message_actions(plugin_id: &str) -> bool {
+   match callbacks().has_message_actions_grant {
+      Some(f) => f(plugin_id),
+      None => false,
    }
 }
 
