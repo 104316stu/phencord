@@ -247,6 +247,10 @@ impl PermissionsStore {
       }
    }
 
+   pub fn has_guild(&self, guild_id: &str) -> bool {
+      self.guilds.contains_key(guild_id)
+   }
+
    /// Computes effective permissions and granting-role attribution for a user
    /// (optionally in a channel).
    pub fn evaluate_user(
@@ -257,11 +261,14 @@ impl PermissionsStore {
       order: RoleSortOrder,
    ) -> Option<(u64, Vec<(&'static str, String)>)> {
       let guild = self.guilds.get(guild_id)?;
+      let is_owner = guild.owner_id.as_deref() == Some(user_id);
+      let cached_member = self.members.get(&(guild_id.to_owned(), user_id.to_owned()));
+      if cached_member.is_none() && !is_owner {
+         return None;
+      }
       let everyone = guild.roles.get(guild_id);
       let everyone_perms = everyone.map_or(0, |r| r.permissions);
-      let mut member_roles: Vec<&RoleRecord> = self
-         .members
-         .get(&(guild_id.to_owned(), user_id.to_owned()))
+      let mut member_roles: Vec<&RoleRecord> = cached_member
          .into_iter()
          .flatten()
          .filter_map(|rid| guild.roles.get(rid))
@@ -290,7 +297,6 @@ impl PermissionsStore {
          },
       };
 
-      let is_owner = guild.owner_id.as_deref() == Some(user_id);
       let has_admin = (compute_base_permissions(
          guild_id,
          guild.owner_id.as_deref(),

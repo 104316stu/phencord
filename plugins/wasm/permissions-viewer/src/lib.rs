@@ -3,6 +3,7 @@
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
+mod gateway;
 mod parse;
 mod perms;
 mod state;
@@ -11,13 +12,7 @@ use std::collections::HashMap;
 
 use parse::{
    ChannelPayload,
-   GuildDeletePayload,
-   GuildPayload,
-   MemberListUpdatePayload,
    MemberPayload,
-   ReadyPayload,
-   RoleDeletePayload,
-   RoleEventPayload,
 };
 pub use parse::{
    MAX_CHANNELS,
@@ -102,6 +97,19 @@ fn validate_snowflake(raw: Option<&str>) -> Option<&str> {
    .then_some(s)
 }
 
+#[derive(Debug)]
+enum PendingQuery {
+   Channel {
+      guild_id: String,
+      copy:     bool,
+   },
+   Member {
+      guild_id:   String,
+      channel_id: Option<String>,
+      copy:       bool,
+   },
+}
+
 #[phencord_sdk::plugin_v2(
     id = "permissionsViewer",
     name = "PermissionsViewer",
@@ -132,7 +140,7 @@ fn validate_snowflake(raw: Option<&str>) -> Option<&str> {
 pub struct PermissionsViewer {
    enabled:          bool,
    store:            PermissionsStore,
-   pending_channels: HashMap<u64, (String, bool)>,
+   pending_channels: HashMap<u64, PendingQuery>,
 }
 
 impl PermissionsViewer {
@@ -193,8 +201,33 @@ impl PermissionsViewer {
       }
    }
 
-   fn handle_user_perms(
+   fn show_user_perms(
       &self,
+      cx: &mut CxV2<'_, PermissionsViewerSettings>,
+      guild_id: &str,
+      user_id: &str,
+      channel_id: Option<&str>,
+      copy: bool,
+   ) -> bool {
+      let order = RoleSortOrder::from_setting(&cx.settings().permissions_sort_order);
+      let Some((mask, sources)) = self
+         .store
+         .evaluate_user(guild_id, user_id, channel_id, order)
+      else {
+         return false;
+      };
+      let header = match channel_id {
+         Some(c) => format!("User {user_id} in #{c}"),
+         None => format!("User {user_id}"),
+      };
+      let toast = format_toast_summary(&header, mask, MAX_TOAST_BYTES);
+      let report = copy.then(|| format_detailed_report(&header, mask, &sources));
+      self.notify_and_panel(cx, &header, &toast, report.as_deref());
+      true
+   }
+
+   fn handle_user_perms(
+      &mut self,
       cx: &mut CxV2<'_, PermissionsViewerSettings>,
       target: &MenuTarget,
       copy: bool,
@@ -206,20 +239,31 @@ impl PermissionsViewer {
          return;
       };
       let cid = validate_snowflake(target.channel_id.as_deref());
-      let order = RoleSortOrder::from_setting(&cx.settings().permissions_sort_order);
-      let Some((mask, sources)) = self.store.evaluate_user(gid, uid, cid, order) else {
+      if self.show_user_perms(cx, gid, uid, cid, copy) {
+         return;
+      }
+      if !self.store.has_guild(gid) {
          let _ = cx
             .system()
             .show_typed_toast("No cached guild data for permissions", ToastKind::Warning);
          return;
-      };
-      let header = match cid {
-         Some(c) => format!("User {uid} in #{c}"),
-         None => format!("User {uid}"),
-      };
-      let toast = format_toast_summary(&header, mask, MAX_TOAST_BYTES);
-      let report = copy.then(|| format_detailed_report(&header, mask, &sources));
-      self.notify_and_panel(cx, &header, &toast, report.as_deref());
+      }
+      if self.pending_channels.len() < MAX_PENDING_CHANNELS {
+         if let Ok(req_id) = cx
+            .rest()
+            .store_read(&[StoreQuery::Member(gid.to_owned(), uid.to_owned())])
+         {
+            self.pending_channels.insert(req_id, PendingQuery::Member {
+               guild_id: gid.to_owned(),
+               channel_id: cid.map(str::to_owned),
+               copy,
+            });
+            return;
+         }
+      }
+      let _ = cx
+         .system()
+         .show_typed_toast("No cached member data for permissions", ToastKind::Warning);
    }
 
    pub fn ingest_store_channel_json(&mut self, fallback_guild_id: Option<&str>, raw: &str) -> bool {
@@ -267,7 +311,10 @@ impl PermissionsViewer {
       }
       if self.pending_channels.len() < MAX_PENDING_CHANNELS {
          if let Ok(req_id) = cx.rest().store_read(&[StoreQuery::Channel(cid.to_owned())]) {
-            self.pending_channels.insert(req_id, (gid.to_owned(), copy));
+            self.pending_channels.insert(req_id, PendingQuery::Channel {
+               guild_id: gid.to_owned(),
+               copy,
+            });
             return;
          }
       }
@@ -368,81 +415,7 @@ impl PluginV2 for PermissionsViewer {
       if !self.enabled {
          return;
       }
-      // Filter event.name strictly BEFORE deserializing any JSON payload.
-      match event.name.as_str() {
-         "READY" => {
-            if let Ok(ready) = serde_json::from_str::<ReadyPayload>(&event.payload_json) {
-               self.store.clear();
-               for guild in ready.guilds {
-                  self.store.ingest_guild(guild);
-               }
-            }
-         },
-         "GUILD_CREATE" | "GUILD_UPDATE" => {
-            if let Ok(guild) = serde_json::from_str::<GuildPayload>(&event.payload_json) {
-               self.store.ingest_guild(guild);
-            }
-         },
-         "GUILD_DELETE" => {
-            if let Ok(del) = serde_json::from_str::<GuildDeletePayload>(&event.payload_json) {
-               if del.unavailable != Some(true) {
-                  if let Some(gid) = del.id.as_deref() {
-                     self.store.remove_guild(gid);
-                  }
-               }
-            }
-         },
-         "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {
-            if let Ok(ev) = serde_json::from_str::<RoleEventPayload>(&event.payload_json) {
-               if let (Some(gid), Some(role)) = (ev.guild_id.as_deref(), ev.role) {
-                  self.store.upsert_role(gid, role);
-               }
-            }
-         },
-         "GUILD_ROLE_DELETE" => {
-            if let Ok(ev) = serde_json::from_str::<RoleDeletePayload>(&event.payload_json) {
-               if let (Some(gid), Some(rid)) = (ev.guild_id.as_deref(), ev.role_id.as_deref()) {
-                  self.store.remove_role(gid, rid);
-               }
-            }
-         },
-         "GUILD_MEMBER_UPDATE" => {
-            if let Ok(member) = serde_json::from_str::<MemberPayload>(&event.payload_json) {
-               if let Some(gid) = member.guild_id.clone() {
-                  self.store.upsert_member(&gid, member);
-               }
-            }
-         },
-         "GUILD_MEMBER_LIST_UPDATE" => {
-            if let Ok(ev) = serde_json::from_str::<MemberListUpdatePayload>(&event.payload_json) {
-               if let Some(gid) = ev.guild_id.as_deref().filter(|s| !s.is_empty()) {
-                  for op in ev.ops {
-                     if let Some(member) = op.item.and_then(|i| i.member) {
-                        self.store.upsert_member(gid, member);
-                     }
-                     for item in op.items {
-                        if let Some(member) = item.member {
-                           self.store.upsert_member(gid, member);
-                        }
-                     }
-                  }
-               }
-            }
-         },
-         "CHANNEL_CREATE" | "CHANNEL_UPDATE" => {
-            if let Ok(ch) = serde_json::from_str::<ChannelPayload>(&event.payload_json) {
-               self.store.upsert_channel(None, ch);
-            }
-         },
-         "CHANNEL_DELETE" => {
-            if let Ok(ch) = serde_json::from_str::<ChannelPayload>(&event.payload_json) {
-               if let Some(cid) = ch.id.as_deref() {
-                  self.store.remove_channel(cid);
-               }
-            }
-         },
-         _ => {},
-      }
+      gateway::apply_gateway_event(&mut self.store, event);
    }
 
    fn build_menu_items(
@@ -538,7 +511,7 @@ impl PluginV2 for PermissionsViewer {
       req_id: u64,
       res: Result<&[StoreSnapshotEntry], HostError>,
    ) {
-      let Some((gid, copy)) = self.pending_channels.remove(&req_id) else {
+      let Some(pending) = self.pending_channels.remove(&req_id) else {
          return;
       };
       if !self.enabled {
@@ -549,27 +522,60 @@ impl PluginV2 for PermissionsViewer {
          .and_then(|entries| entries.first())
          .filter(|e| e.found)
          .and_then(|e| e.snapshot_json.as_deref());
-      let Some(json) = raw else {
-         let _ = cx
-            .system()
-            .show_typed_toast("No cached channel data for permissions", ToastKind::Warning);
-         return;
-      };
-      let Ok(ch) = serde_json::from_str::<ChannelPayload>(json) else {
-         let _ = cx
-            .system()
-            .show_typed_toast("No cached channel data for permissions", ToastKind::Warning);
-         return;
-      };
-      let Some(cid) = ch.id.clone().filter(|s| !s.is_empty()) else {
-         return;
-      };
-      let eff_gid = ch.guild_id.clone().unwrap_or(gid);
-      self.store.upsert_channel(Some(&eff_gid), ch);
-      if !self.show_channel_perms(cx, &eff_gid, &cid, copy) {
-         let _ = cx
-            .system()
-            .show_typed_toast("No cached channel data for permissions", ToastKind::Warning);
+      match pending {
+         PendingQuery::Channel { guild_id, copy } => {
+            let Some(ch) = raw.and_then(|json| serde_json::from_str::<ChannelPayload>(json).ok())
+            else {
+               let _ = cx
+                  .system()
+                  .show_typed_toast("No cached channel data for permissions", ToastKind::Warning);
+               return;
+            };
+            let Some(cid) = ch.id.clone().filter(|s| !s.is_empty()) else {
+               return;
+            };
+            let eff_gid = ch.guild_id.clone().unwrap_or(guild_id);
+            self.store.upsert_channel(Some(&eff_gid), ch);
+            if !self.show_channel_perms(cx, &eff_gid, &cid, copy) {
+               let _ = cx
+                  .system()
+                  .show_typed_toast("No cached channel data for permissions", ToastKind::Warning);
+            }
+         },
+         PendingQuery::Member {
+            guild_id,
+            channel_id,
+            copy,
+         } => {
+            let Some(member) =
+               raw.and_then(|json| serde_json::from_str::<MemberPayload>(json).ok())
+            else {
+               let _ = cx
+                  .system()
+                  .show_typed_toast("No cached member data for permissions", ToastKind::Warning);
+               return;
+            };
+            let uid = member
+               .user
+               .as_ref()
+               .and_then(|u| u.id.as_deref())
+               .or(member.user_id.as_deref())
+               .filter(|s| !s.is_empty())
+               .map(str::to_owned);
+            let Some(uid) = uid else {
+               let _ = cx
+                  .system()
+                  .show_typed_toast("No cached member data for permissions", ToastKind::Warning);
+               return;
+            };
+            let eff_gid = member.guild_id.clone().unwrap_or(guild_id);
+            self.store.upsert_member(&eff_gid, member);
+            if !self.show_user_perms(cx, &eff_gid, &uid, channel_id.as_deref(), copy) {
+               let _ = cx
+                  .system()
+                  .show_typed_toast("No cached member data for permissions", ToastKind::Warning);
+            }
+         },
       }
    }
 }

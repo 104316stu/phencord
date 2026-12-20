@@ -558,3 +558,87 @@ fn disable_cancels_inflight_store_reads_and_ignores_stale_responses() {
    assert!(!h.host().v1.panel_items.contains_key(PANEL_ID));
    assert_eq!(h.plugin().channel_count(), 0);
 }
+
+#[test]
+fn uncached_non_owner_member_does_not_fall_back_to_everyone() {
+   let mut h = TestHarnessV2::<PermissionsViewer>::new();
+   h.enable().expect("enable ok");
+
+   let gid = "100000000000000001";
+   let owner = "200000000000000099";
+   let missing_uid = "200000000000000055";
+   let mod_role = "300000000000000002";
+
+   h.dispatch_gateway(&gw(
+      "GUILD_CREATE",
+      &format!(
+         r#"{{
+                "id":"{gid}",
+                "name":"Lab",
+                "owner_id":"{owner}",
+                "roles":[
+                    {{"id":"{gid}","name":"@everyone","position":0,"permissions":"{VIEW_CHANNEL}"}},
+                    {{"id":"{mod_role}","name":"Mod","position":5,"permissions":"{ADMINISTRATOR}"}}
+                ],
+                "members":[]
+            }}"#
+      ),
+   ));
+
+   // Non-owner missing from cache returns None instead of @everyone's mask.
+   assert!(
+      h.plugin()
+         .evaluate_user_permissions(gid, missing_uid, None, RoleSortOrder::HighestFirst)
+         .is_none()
+   );
+   // Guild owner still resolves to ALL_PERMISSIONS without a member entry.
+   assert_eq!(
+      h.plugin()
+         .evaluate_user_permissions(gid, owner, None, RoleSortOrder::HighestFirst)
+         .map(|(m, _)| m),
+      Some(ALL_PERMISSIONS)
+   );
+
+   // Clicking Copy Permissions queries StoreQuery::Member and falls back
+   // cleanly on miss.
+   let user_t = target(MenuKind::User, Some(gid), None, Some(missing_uid), None);
+   h.dispatch_menu_click(ITEM_COPY_USER_PERMS, &user_t);
+   assert!(h.host().clipboard_writes.is_empty());
+   assert_eq!(h.host().store_reads.len(), 1);
+   let (miss_req, miss_q) = h.host().store_reads[0].clone();
+   assert_eq!(miss_q, vec![StoreQuery::Member(
+      gid.to_owned(),
+      missing_uid.to_owned()
+   )]);
+   h.dispatch_store_response(
+      miss_req,
+      Ok(&[StoreSnapshotEntry {
+         query_index:   0,
+         found:         false,
+         snapshot_json: None,
+      }]),
+   );
+   assert!(h.host().clipboard_writes.is_empty());
+   assert_eq!(h.host().typed_toasts.len(), 1);
+   assert_eq!(h.host().typed_toasts[0].1, ToastKind::Warning);
+   assert_eq!(
+      h.host().typed_toasts[0].0,
+      "No cached member data for permissions"
+   );
+
+   // A hit hydrates the member and shows the real role permissions.
+   h.dispatch_menu_click(ITEM_COPY_USER_PERMS, &user_t);
+   let (hit_req, _) = h.host().store_reads[1].clone();
+   h.dispatch_store_response(
+      hit_req,
+      Ok(&[StoreSnapshotEntry {
+         query_index:   0,
+         found:         true,
+         snapshot_json: Some(format!(
+            r#"{{"user_id":"{missing_uid}","roles":["{mod_role}"]}}"#
+         )),
+      }]),
+   );
+   assert_eq!(h.host().clipboard_writes.len(), 1);
+   assert!(h.host().clipboard_writes[0].contains("Mod (Admin)"));
+}
