@@ -40,6 +40,7 @@ use phencord_sdk::{
    },
 };
 
+#[path = "v2_policy_panels.rs"] mod panels;
 #[path = "v2_policy_revoke.rs"] mod revoke;
 #[cfg(test)] pub(super) use revoke::reset_for_tests;
 pub(super) use revoke::{

@@ -58,6 +58,8 @@ pub(in crate::wasm_bridge) fn publish_panel_snapshot(
       return Err(HostError::LimitExceeded);
    }
    panels.insert(panel_id.to_owned(), snapshot_json.to_owned());
+   drop(st);
+   super::panels::sync_panel_published(plugin_id, panel_id, snapshot_json);
    Ok(())
 }
 
@@ -69,6 +71,8 @@ pub(in crate::wasm_bridge) fn clear_panel_snapshot(plugin_id: &str, panel_id: &s
          st.panel_snapshots.remove(plugin_id);
       }
    }
+   drop(st);
+   super::panels::sync_panel_cleared(plugin_id, panel_id);
 }
 
 pub(in crate::wasm_bridge) fn set_custom_rpc_snapshot(
@@ -137,6 +141,8 @@ pub(in crate::wasm_bridge) fn revoke_plugin(plugin_id: &str) -> RevokeEffects {
       had_music_rpc.then(|| st.music_rpc_snapshots.last().map(|(_, s)| s.clone()));
 
    let policy_caps_changed = st.sync_atomics();
+   drop(st);
+   super::panels::sync_plugin_revoked(plugin_id);
    RevokeEffects {
       restore_status,
       next_custom_rpc,
@@ -155,5 +161,7 @@ pub(in crate::wasm_bridge) fn reset_for_tests() {
    let mut st = STORE.write().unwrap_or_else(PoisonError::into_inner);
    *st = V2PolicyStore::default();
    st.sync_atomics();
+   drop(st);
+   super::panels::reset_panels_for_tests();
    set_active_gateway_events_mask(0);
 }
