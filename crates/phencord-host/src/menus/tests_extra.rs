@@ -678,7 +678,11 @@ fn expr_picker_metadata_populates_url_and_id_without_dev_mode_and_guards_stalene
    assert_eq!(stale.url, None);
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
 #[test]
 fn read_opt_rust_string_respects_option_string_niches_and_bounds() {
    use super::pipeline2::read_opt_rust_string;
@@ -730,4 +734,211 @@ fn read_opt_rust_string_respects_option_string_niches_and_bounds() {
       assert_eq!(read_opt_rust_string((&raw const empty).cast()), None);
       assert_eq!(read_opt_rust_string(std::ptr::null()), None);
    }
+}
+
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
+#[test]
+fn expr_picker_menu_detour_forwards_args_and_captures_metadata() {
+   use std::sync::atomic::AtomicUsize;
+
+   use phencord_hook::InlineHook;
+
+   use super::{
+      pipeline2::{
+         expr_picker_menu_detour,
+         orig_expr_picker_menu_slot,
+      },
+      targets::fresh_expr_picker_meta,
+   };
+
+   #[repr(C)]
+   struct RawOptString {
+      cap: usize,
+      ptr: *const u8,
+      len: usize,
+   }
+
+   #[repr(C, align(8))]
+   struct ExprTargetBuf([u8; 0x68]);
+
+   #[repr(C)]
+   #[derive(Clone, Copy)]
+   struct FakeExprMenu([u8; 0xB0]);
+
+   struct ResetOrigSlot(&'static AtomicUsize);
+   impl Drop for ResetOrigSlot {
+      fn drop(&mut self) {
+         self.0.store(0, Ordering::Release);
+      }
+   }
+
+   static SEEN_TARGET: AtomicUsize = AtomicUsize::new(0);
+   static SEEN_IMAGE_URL: AtomicUsize = AtomicUsize::new(0);
+   static SEEN_CB_DATA: AtomicUsize = AtomicUsize::new(0);
+   static SEEN_CB_VTABLE: AtomicUsize = AtomicUsize::new(0);
+
+   #[inline(never)]
+   extern "C" fn fake_expr_picker_menu(
+      target: *const u8,
+      image_url: *const u8,
+      cb_data: usize,
+      cb_vtable: usize,
+   ) -> FakeExprMenu {
+      let t = std::hint::black_box(target as usize);
+      let u = std::hint::black_box(image_url as usize);
+      let d = std::hint::black_box(cb_data);
+      let v = std::hint::black_box(cb_vtable);
+      SEEN_TARGET.store(t, Ordering::SeqCst);
+      SEEN_IMAGE_URL.store(u, Ordering::SeqCst);
+      SEEN_CB_DATA.store(d, Ordering::SeqCst);
+      SEEN_CB_VTABLE.store(v, Ordering::SeqCst);
+      let mut out = [0u8; 0xB0];
+      out[0] = 0xA5;
+      out[0xAF] = 0x5A;
+      std::hint::black_box(FakeExprMenu(out))
+   }
+
+   let _g = MenuTestGuard::new();
+   let slot = orig_expr_picker_menu_slot();
+   slot.store(0, Ordering::Release);
+   // Declared before `_hook` so `_hook` detaches before `slot` is cleared.
+   let _reset_slot = ResetOrigSlot(slot);
+
+   // SAFETY: attaching the real `expr_picker_menu_detour` to a local
+   // `#[inline(never)]` `0xB0`-byte `sret` function to verify ABI forwarding
+   // (`x8` on arm64, `rcx`/`[rsp+0x28]`/`rax` on Win64, `rdi`/`r8`/`rax` on
+   // Linux x64) and metadata capture.
+   let _hook = unsafe {
+      InlineHook::attach_sret_into(
+         fake_expr_picker_menu as *const () as usize,
+         expr_picker_menu_detour as *const () as usize,
+         slot,
+      )
+      .expect("attach expr_picker_menu_detour")
+   };
+
+   let id_bytes = b"123456789012345678";
+   let decoy_bytes = b"https://cdn.discordapp.com/emojis/999999999999999999.png";
+   let sticker_url = "https://cdn.discordapp.com/stickers/123456789012345678.webp?size=160";
+   let emoji_url = "https://cdn.discordapp.com/emojis/223456789012345678.gif";
+
+   let id_some = RawOptString {
+      cap: id_bytes.len(),
+      ptr: id_bytes.as_ptr(),
+      len: id_bytes.len(),
+   };
+   let decoy_some = RawOptString {
+      cap: decoy_bytes.len(),
+      ptr: decoy_bytes.as_ptr(),
+      len: decoy_bytes.len(),
+   };
+   let sticker_opt = RawOptString {
+      cap: sticker_url.len(),
+      ptr: sticker_url.as_ptr(),
+      len: sticker_url.len(),
+   };
+   let emoji_opt = RawOptString {
+      cap: emoji_url.len(),
+      ptr: emoji_url.as_ptr(),
+      len: emoji_url.len(),
+   };
+
+   let mut target = ExprTargetBuf([0u8; 0x68]);
+   // SAFETY: `target` is 8-byte aligned and `0x68` bytes, matching
+   // `ExprTarget` offsets (`+0x18`, `+0x48` decoy, `+0x60`, `+0x61`).
+   unsafe {
+      std::ptr::copy_nonoverlapping(
+         (&raw const id_some).cast::<u8>(),
+         target.0.as_mut_ptr().add(0x18),
+         std::mem::size_of::<RawOptString>(),
+      );
+      std::ptr::copy_nonoverlapping(
+         (&raw const decoy_some).cast::<u8>(),
+         target.0.as_mut_ptr().add(0x48),
+         std::mem::size_of::<RawOptString>(),
+      );
+      target.0[0x60] = 1; // is_sticker = true
+      target.0[0x61] = 0; // fav_state = favorite
+   }
+
+   let cb_data = 0x1122_3344_5566_7788usize;
+   let cb_vtable = 0xDEAD_BEEF_CAFE_BABEusize;
+   let out1 = fake_expr_picker_menu(
+      target.0.as_ptr(),
+      (&raw const sticker_opt).cast(),
+      cb_data,
+      cb_vtable,
+   );
+   assert_eq!(out1.0[0], 0xA5);
+   assert_eq!(out1.0[0xAF], 0x5A);
+   assert_eq!(
+      SEEN_TARGET.load(Ordering::SeqCst),
+      target.0.as_ptr() as usize
+   );
+   assert_eq!(
+      SEEN_IMAGE_URL.load(Ordering::SeqCst),
+      (&raw const sticker_opt) as usize
+   );
+   assert_eq!(SEEN_CB_DATA.load(Ordering::SeqCst), cb_data);
+   assert_eq!(SEEN_CB_VTABLE.load(Ordering::SeqCst), cb_vtable);
+
+   let meta1 = fresh_expr_picker_meta().expect("captured sticker meta");
+   assert!(meta1.is_sticker);
+   assert_eq!(meta1.fav_state, 0);
+   assert_eq!(meta1.id, Some(123_456_789_012_345_678));
+   // Must read arg 3 (`image_url`), never the decoy at `target + 0x48`.
+   assert_eq!(meta1.url.as_deref(), Some(sticker_url));
+
+   // Second call: `target + 0x18` is `None` (`cap = usize::MAX`), so ID falls
+   // back to parsing arg 3 `image_url`, while `target + 0x48` stays ignored.
+   let id_none = RawOptString {
+      cap: usize::MAX,
+      ptr: decoy_bytes.as_ptr(),
+      len: decoy_bytes.len(),
+   };
+   // SAFETY: `target` stays live and 8-byte aligned.
+   unsafe {
+      std::ptr::copy_nonoverlapping(
+         (&raw const id_none).cast::<u8>(),
+         target.0.as_mut_ptr().add(0x18),
+         std::mem::size_of::<RawOptString>(),
+      );
+      target.0[0x60] = 0; // is_sticker = false
+      target.0[0x61] = 1; // fav_state = unfavorite
+   }
+
+   let cb_data2 = 0x0102_0304_0506_0708usize;
+   let cb_vtable2 = 0xFEDC_BA98_7654_3210usize;
+   let out2 = fake_expr_picker_menu(
+      target.0.as_ptr(),
+      (&raw const emoji_opt).cast(),
+      cb_data2,
+      cb_vtable2,
+   );
+   assert_eq!(out2.0[0], 0xA5);
+   assert_eq!(out2.0[0xAF], 0x5A);
+   assert_eq!(
+      SEEN_TARGET.load(Ordering::SeqCst),
+      target.0.as_ptr() as usize
+   );
+   assert_eq!(
+      SEEN_IMAGE_URL.load(Ordering::SeqCst),
+      (&raw const emoji_opt) as usize
+   );
+   assert_eq!(SEEN_CB_DATA.load(Ordering::SeqCst), cb_data2);
+   assert_eq!(SEEN_CB_VTABLE.load(Ordering::SeqCst), cb_vtable2);
+
+   let meta2 = fresh_expr_picker_meta().expect("captured emoji meta");
+   assert!(!meta2.is_sticker);
+   assert_eq!(meta2.fav_state, 1);
+   assert_eq!(meta2.id, Some(223_456_789_012_345_678));
+   assert_eq!(meta2.url.as_deref(), Some(emoji_url));
+
+   let classified = classify_hosted_menu("expression-picker", &HashSet::new()).expect("expr menu");
+   assert_eq!(classified.message_id, Some(223_456_789_012_345_678));
+   assert_eq!(classified.url.as_deref(), Some(emoji_url));
 }

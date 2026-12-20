@@ -4,8 +4,9 @@
 
 use std::collections::HashSet;
 #[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "macos", target_arch = "aarch64")
+   all(target_os = "linux", target_arch = "x86_64")
 ))]
 use std::sync::atomic::{
    AtomicUsize,
@@ -13,17 +14,23 @@ use std::sync::atomic::{
 };
 
 #[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "macos", target_arch = "aarch64")
+   all(target_os = "linux", target_arch = "x86_64")
 ))]
 use phencord_hook::InlineHook;
 
 #[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "macos", target_arch = "aarch64")
+   all(target_os = "linux", target_arch = "x86_64")
 ))]
 use super::MenuAddrs;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
 use super::targets::record_expr_picker_meta;
 use super::{
    layout::{
@@ -49,17 +56,42 @@ use crate::plugins::api::menus::{
    all(target_os = "macos", target_arch = "aarch64")
 ))]
 static ORIG_HOSTED_MENU_RENDER: AtomicUsize = AtomicUsize::new(0);
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
 static ORIG_EXPR_PICKER_MENU: AtomicUsize = AtomicUsize::new(0);
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-fn attach_expr_picker_menu(addr: usize) {
-   if addr == 0 || ORIG_EXPR_PICKER_MENU.load(Ordering::Acquire) != 0 {
-      return;
+#[cfg(all(
+   test,
+   any(
+      all(target_os = "macos", target_arch = "aarch64"),
+      all(target_os = "windows", target_arch = "x86_64"),
+      all(target_os = "linux", target_arch = "x86_64")
+   )
+))]
+pub(super) fn orig_expr_picker_menu_slot() -> &'static AtomicUsize {
+   &ORIG_EXPR_PICKER_MENU
+}
+
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
+fn attach_expr_picker_menu(addr: usize) -> bool {
+   if addr == 0 {
+      return false;
    }
-   // SAFETY: `expr_picker_menu` (`0x2625000` on macOS `2.0.101686` arm64) is
-   // an indirect-return (`x8` `sret`) function verified to have a clean stack
-   // prologue; `attach_sret_into` publishes the trampoline before patching.
+   if ORIG_EXPR_PICKER_MENU.load(Ordering::Acquire) != 0 {
+      return true;
+   }
+   // SAFETY: `expr_picker_menu` is verified on Discord Phoenix `2.0.101686`
+   // across macOS arm64 (`0x2625000`, `x8` sret), Windows x64 (`0x369158b`,
+   // 14B detour safe / 19B stolen, `rcx` sret -> `rax`), and Linux x64
+   // (`0xd0e9928`, 14B detour safe / 17B stolen, `rdi` sret -> `rax`);
+   // `attach_sret_into` publishes the trampoline before patching.
    match unsafe {
       InlineHook::attach_sret_into(
          addr,
@@ -70,9 +102,11 @@ fn attach_expr_picker_menu(addr: usize) {
       Ok(hook) => {
          std::mem::forget(hook);
          log::info!("menus: attached pipeline2 hook 'expr_picker_menu'");
+         true
       },
       Err(e) => {
          log::warn!("menus: pipeline2 hook 'expr_picker_menu' failed: {e}");
+         false
       },
    }
 }
@@ -115,15 +149,26 @@ pub(super) unsafe fn attach(addrs: &MenuAddrs) -> bool {
          },
       }
    };
-   #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
    if rendered_ok {
-      attach_expr_picker_menu(addrs.expr_picker_menu);
+      let _ = attach_expr_picker_menu(addrs.expr_picker_menu);
    }
    rendered_ok
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+/// Installs the verified Linux x64 `expr_picker_menu` metadata hook lazily on
+/// first Pipeline 2 contributor registration.
+///
+/// # Safety
+/// `addrs.expr_picker_menu` must be zero or a valid function entry in the live
+/// Discord image.
+pub(super) unsafe fn attach(addrs: &MenuAddrs) -> bool {
+   attach_expr_picker_menu(addrs.expr_picker_menu)
+}
+
 #[cfg(not(any(
    all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64"),
    all(target_os = "macos", target_arch = "aarch64")
 )))]
 pub(super) unsafe fn attach(_addrs: &super::MenuAddrs) -> bool {
@@ -289,7 +334,11 @@ unsafe extern "C-unwind" fn hosted_menu_render_detour(
 ///
 /// # Safety
 /// `p` must be null or point to a valid live 24-byte `Option<String>`.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
 pub(super) unsafe fn read_opt_rust_string<'a>(p: *const u8) -> Option<&'a str> {
    if (p as usize) <= 0x10000 {
       return None;
@@ -310,21 +359,34 @@ pub(super) unsafe fn read_opt_rust_string<'a>(p: *const u8) -> Option<&'a str> {
    }
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-unsafe extern "C-unwind" fn expr_picker_menu_detour(
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
+pub(super) unsafe extern "C-unwind" fn expr_picker_menu_detour(
    out: *mut u8,
    target: *const u8,
    image_url: *const u8,
    handler_data: usize,
    handler_vtbl: usize,
 ) -> *mut u8 {
-   // Verified against macOS arm64 Discord Phoenix `2.0.101686` (`0x2625000`):
+   // Verified on Discord Phoenix `2.0.101686`:
+   // - macOS arm64 (`0x2625000`): `x8=out`, `x0=target`, `x1=image_url`,
+   //   `x2=cb_data`, `x3=cb_vtable`
+   // - Windows PE x86_64 (`0x369158b`): `rcx=out`, `rdx=target`,
+   //   `r8=image_url`, `r9=cb_data`, `[rsp+0x28]=cb_vtable`, `rax=out`
+   // - Linux ELF x86_64 (`0xd0e9928`): `rdi=out`, `rsi=target`,
+   //   `rdx=image_url`, `rcx=cb_data`, `r8=cb_vtable`, `rax=out`
+   // Identical `ExprTarget` (`0x68` B) & `Option<String>` offsets on all 3
+   // OSes:
    // - `target + 0x18`: `Option<String>` entity ID (formatted into
    //   `devmode-copy-id-{}`)
    // - `target + 0x60`: `u8` `is_sticker` (0 = emoji, 1 = sticker)
    // - `target + 0x61`: `u8` `fav_state` (0 = favorite, 1 = unfavorite, 2 =
-   //   hidden)
-   // - `image_url` (`x1`): `*const Option<String>` cloned from `target + 0x48`
+   //   omit)
+   // Always read `image_url` from arg 3 (`*const Option<String>`), never from
+   // `target + 0x48` (which is a 2-niche enum).
    if (target as usize) > 0x10000 {
       // SAFETY: `target` and `image_url` are live borrowed arguments for the
       // duration of `expr_picker_menu_rva`.
@@ -338,11 +400,15 @@ unsafe extern "C-unwind" fn expr_picker_menu_detour(
          }
       }
    }
+   let orig_ptr = ORIG_EXPR_PICKER_MENU.load(Ordering::Acquire);
+   if orig_ptr == 0 {
+      return out;
+   }
    type FnTy = unsafe extern "C-unwind" fn(*mut u8, *const u8, *const u8, usize, usize) -> *mut u8;
    // SAFETY: trampoline published by `attach_sret_into` before hook
    // installation.
    unsafe {
-      let orig: FnTy = std::mem::transmute(ORIG_EXPR_PICKER_MENU.load(Ordering::Acquire));
+      let orig: FnTy = std::mem::transmute(orig_ptr);
       orig(out, target, image_url, handler_data, handler_vtbl)
    }
 }
