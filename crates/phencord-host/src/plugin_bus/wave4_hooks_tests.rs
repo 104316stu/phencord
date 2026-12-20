@@ -12,14 +12,18 @@ use super::{
       DEFAULT_AVATAR_ZOOM_X100,
       FRIEND_SORT_DEFAULT,
       POLICY_ALWAYS_ANIMATE,
+      POLICY_FAV_EMOJI_FIRST,
       POLICY_FORUM_LAYOUT_GALLERY,
       POLICY_FORUM_LAYOUT_LIST,
       POLICY_FORUM_SORT_POSTED,
       POLICY_FORUM_SORT_RECENT,
       POLICY_MUTED_SERVERS_BADGE,
+      POLICY_NO_SERVER_EMOJIS,
+      POLICY_NO_SERVER_EMOJIS_CURRENT,
       forum_layout_override,
       forum_sort_override,
       is_policy_enabled,
+      no_server_emojis_mode,
       reset_policy_state,
       set_policy_state,
    },
@@ -34,6 +38,9 @@ fn wave4_policy_bits_are_distinct_and_disjoint_from_wave3() {
       POLICY_FORUM_SORT_RECENT,
       POLICY_FORUM_SORT_POSTED,
       POLICY_MUTED_SERVERS_BADGE,
+      POLICY_FAV_EMOJI_FIRST,
+      POLICY_NO_SERVER_EMOJIS,
+      POLICY_NO_SERVER_EMOJIS_CURRENT,
    ];
    let mut union = 0u32;
    for bit in wave4 {
@@ -42,7 +49,7 @@ fn wave4_policy_bits_are_distinct_and_disjoint_from_wave3() {
       assert_eq!(union & bit, 0, "duplicate bit {bit:#x}");
       union |= bit;
    }
-   assert_eq!(union, 0x003F_0000);
+   assert_eq!(union, 0x01FF_0000);
 }
 
 #[test]
@@ -54,7 +61,34 @@ fn forum_override_helpers_follow_expected_precedence() {
 
    assert_eq!(forum_layout_override(), None);
    assert_eq!(forum_sort_override(), None);
+   assert_eq!(no_server_emojis_mode(), None);
    assert!(!is_policy_enabled(POLICY_ALWAYS_ANIMATE));
+   assert!(!is_policy_enabled(POLICY_FAV_EMOJI_FIRST));
+
+   set_policy_state(
+      POLICY_FAV_EMOJI_FIRST | POLICY_NO_SERVER_EMOJIS,
+      DEFAULT_AVATAR_ZOOM_X100,
+      FRIEND_SORT_DEFAULT,
+   );
+   assert!(is_policy_enabled(POLICY_FAV_EMOJI_FIRST));
+   assert_eq!(
+      no_server_emojis_mode(),
+      Some(super::wave3_policy::EMOJI_FILTER_ONLY_UNICODE)
+   );
+
+   set_policy_state(
+      POLICY_NO_SERVER_EMOJIS | POLICY_NO_SERVER_EMOJIS_CURRENT,
+      DEFAULT_AVATAR_ZOOM_X100,
+      FRIEND_SORT_DEFAULT,
+   );
+   assert_eq!(
+      no_server_emojis_mode(),
+      Some(super::wave3_policy::EMOJI_FILTER_CURRENT_SERVER)
+   );
+
+   reset_policy_state();
+   assert_eq!(no_server_emojis_mode(), None);
+   assert!(!is_policy_enabled(POLICY_FAV_EMOJI_FIRST));
 
    set_policy_state(
       POLICY_ALWAYS_ANIMATE | POLICY_FORUM_LAYOUT_LIST | POLICY_FORUM_SORT_RECENT,
@@ -79,7 +113,34 @@ fn forum_override_helpers_follow_expected_precedence() {
    reset_policy_state();
    assert_eq!(forum_layout_override(), None);
    assert_eq!(forum_sort_override(), None);
+   assert_eq!(no_server_emojis_mode(), None);
    assert!(!is_policy_enabled(POLICY_ALWAYS_ANIMATE));
+   assert!(!is_policy_enabled(POLICY_FAV_EMOJI_FIRST));
+
+   set_policy_state(
+      POLICY_FAV_EMOJI_FIRST | POLICY_NO_SERVER_EMOJIS,
+      DEFAULT_AVATAR_ZOOM_X100,
+      FRIEND_SORT_DEFAULT,
+   );
+   assert!(is_policy_enabled(POLICY_FAV_EMOJI_FIRST));
+   assert_eq!(
+      no_server_emojis_mode(),
+      Some(super::wave3_policy::EMOJI_FILTER_ONLY_UNICODE)
+   );
+
+   set_policy_state(
+      POLICY_NO_SERVER_EMOJIS | POLICY_NO_SERVER_EMOJIS_CURRENT,
+      DEFAULT_AVATAR_ZOOM_X100,
+      FRIEND_SORT_DEFAULT,
+   );
+   assert_eq!(
+      no_server_emojis_mode(),
+      Some(super::wave3_policy::EMOJI_FILTER_CURRENT_SERVER)
+   );
+
+   reset_policy_state();
+   assert_eq!(no_server_emojis_mode(), None);
+   assert!(!is_policy_enabled(POLICY_FAV_EMOJI_FIRST));
 }
 
 #[test]
@@ -99,6 +160,11 @@ fn sync_wave4_hooks_is_lazy_when_disabled_and_skips_none_when_forced() {
       forum_default_layout_rva: Some(0x5000),
       guild_activity_badge_rva: Some(0x6000),
       guild_muted_badge_rva: Some(0x7000),
+      emoji_sort_truncate_rva: Some(0x8000),
+      emoji_drop_slice_rva: Some(0x9000),
+      emoji_frecency_lookup_rva: Some(0xA000),
+      state_frecency_off: Some(0x7BB0),
+      state_favorite_emojis_off: Some(0x7C18),
       ..Wave3HookSigs::default()
    };
    // SAFETY: `attach_all` is `false` and all Wave 4 policy bits are `0`, so
@@ -122,7 +188,7 @@ fn sync_wave4_hooks_is_lazy_when_disabled_and_skips_none_when_forced() {
    }
    assert_eq!(forced_summary, Wave3InstallSummary {
       installed: 0,
-      skipped:   6,
+      skipped:   8,
       failed:    0,
    });
 

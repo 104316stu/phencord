@@ -36,6 +36,12 @@ pub const POLICY_FORUM_LAYOUT_GALLERY: u32 = 1 << 18;
 pub const POLICY_FORUM_SORT_RECENT: u32 = 1 << 19;
 pub const POLICY_FORUM_SORT_POSTED: u32 = 1 << 20;
 pub const POLICY_MUTED_SERVERS_BADGE: u32 = 1 << 21;
+pub const POLICY_FAV_EMOJI_FIRST: u32 = 1 << 22;
+pub const POLICY_NO_SERVER_EMOJIS: u32 = 1 << 23;
+pub const POLICY_NO_SERVER_EMOJIS_CURRENT: u32 = 1 << 24;
+
+pub const EMOJI_FILTER_ONLY_UNICODE: u8 = 1;
+pub const EMOJI_FILTER_CURRENT_SERVER: u8 = 2;
 
 pub const DEFAULT_AVATAR_ZOOM_X100: u32 = 200;
 pub const MIN_AVATAR_ZOOM_X100: u32 = 100;
@@ -148,6 +154,21 @@ pub fn forum_sort_override() -> Option<u8> {
       Some(1)
    } else if (bits & POLICY_FORUM_SORT_RECENT) != 0 {
       Some(0)
+   } else {
+      None
+   }
+}
+
+/// Returns the active `noServerEmojis` filter mode
+/// (`EMOJI_FILTER_ONLY_UNICODE` or `EMOJI_FILTER_CURRENT_SERVER`), or `None`
+/// when all emojis should be shown.
+#[inline]
+pub fn no_server_emojis_mode() -> Option<u8> {
+   let bits = POLICY_BITS.load(Ordering::Acquire);
+   if (bits & POLICY_NO_SERVER_EMOJIS_CURRENT) != 0 {
+      Some(EMOJI_FILTER_CURRENT_SERVER)
+   } else if (bits & POLICY_NO_SERVER_EMOJIS) != 0 {
+      Some(EMOJI_FILTER_ONLY_UNICODE)
    } else {
       None
    }

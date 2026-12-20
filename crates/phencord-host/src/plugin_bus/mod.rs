@@ -34,6 +34,9 @@ mod wave3_hooks_part2;
 mod wave3_hooks_part3;
 #[cfg(test)] mod wave3_hooks_tests;
 mod wave3_policy;
+mod wave4_emoji_hooks;
+mod wave4_emoji_ops;
+#[cfg(test)] mod wave4_emoji_tests;
 mod wave4_hooks;
 #[cfg(test)] mod wave4_hooks_tests;
 mod wave4_muted_badge_hooks;
@@ -103,6 +106,8 @@ pub(crate) use wave3_hooks::{
 #[allow(unused_imports)]
 pub use wave3_policy::{
    DEFAULT_AVATAR_ZOOM_X100,
+   EMOJI_FILTER_CURRENT_SERVER,
+   EMOJI_FILTER_ONLY_UNICODE,
    FRIEND_SORT_ASC,
    FRIEND_SORT_DEFAULT,
    FRIEND_SORT_DESC,
@@ -114,6 +119,7 @@ pub use wave3_policy::{
    POLICY_BETTER_GIF_PICKER,
    POLICY_BETTER_UPLOAD_BUTTON,
    POLICY_COLOR_SIGHTED,
+   POLICY_FAV_EMOJI_FIRST,
    POLICY_FORUM_LAYOUT_GALLERY,
    POLICY_FORUM_LAYOUT_LIST,
    POLICY_FORUM_SORT_POSTED,
@@ -122,6 +128,8 @@ pub use wave3_policy::{
    POLICY_MUTED_SERVERS_BADGE,
    POLICY_NO_BLOCKED_MESSAGES,
    POLICY_NO_PROFILE_THEMES,
+   POLICY_NO_SERVER_EMOJIS,
+   POLICY_NO_SERVER_EMOJIS_CURRENT,
    POLICY_PICTURE_IN_PICTURE,
    POLICY_REVEAL_ALL_SPOILERS,
    POLICY_SHIKI_CODEBLOCKS,
@@ -139,6 +147,7 @@ pub use wave3_policy::{
    forum_sort_override,
    friend_sort_mode,
    is_policy_enabled,
+   no_server_emojis_mode,
    policy_bits,
    reset_policy_state,
    set_policy_state,

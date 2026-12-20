@@ -118,6 +118,9 @@ pub(super) unsafe fn sync_wave4_hooks(
       super::wave4_muted_badge_hooks::sync_muted_badge_hooks(
          base_live, sigs, attach_all, outcome, summary,
       );
+      super::wave4_emoji_hooks::sync_wave4_emoji_hooks(
+         base_live, sigs, attach_all, outcome, summary,
+      );
    }
 }
 
