@@ -1,4 +1,4 @@
-//! Declarative catalog entries (12 specs: `fixCodeblockGap` .. `pinDms`).
+//! Declarative catalog entries (11 specs: `fixCodeblockGap` .. `pinDms`).
 
 use crate::plugins::api::{
    HookCaps,
@@ -181,17 +181,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
             false
          ),
       ],
-   ),
-   spec!(
-      "mutedServersActivityBadge",
-      "MutedServersActivityBadge",
-      "Keeps the servers activity badge visible even when server is muted.",
-      ["aerosstube"],
-      ["Servers", "Appearance", "Activity", "Voice"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
-      [],
    ),
    spec!(
       "noDevtoolsWarning",

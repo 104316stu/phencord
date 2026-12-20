@@ -167,7 +167,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
    "imageZoom",
    "mentionAvatars",
    "messageClickActions",
-   "mutedServersActivityBadge",
    "noServerEmojis",
    "revealAllSpoilers",
    "shikiCodeblocks.desktop",
