@@ -137,7 +137,7 @@ pub(super) fn follow_tail_jumps(img: &BinaryImage<'_>, mut va: u64, max_hops: us
                next = Some(target);
                break;
             },
-            StepOp::Call { .. } | StepOp::Ret | StepOp::CondBranch => {
+            StepOp::Call { .. } | StepOp::Ret | StepOp::CondBranch { .. } => {
                next = None;
                break;
             },

@@ -462,7 +462,7 @@ pub(super) fn extract_app_propagate_off(img: &BinaryImage<'_>, steps: &[Step]) -
                && steps[i + 1..]
                   .iter()
                   .take(2)
-                  .any(|n| matches!(n.op, StepOp::CondBranch))
+                  .any(|n| matches!(n.op, StepOp::CondBranch { .. }))
             {
                *counts.entry(offset).or_insert(0) += 1;
             }

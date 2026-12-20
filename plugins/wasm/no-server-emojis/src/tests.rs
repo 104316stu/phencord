@@ -115,9 +115,22 @@ fn mode_transitions_invalid_fallback_disabled_guard_and_disable() {
       Some((POLICY_NO_SERVER_EMOJIS, None, None))
    );
 
-   // Non-string values reload persisted setting.
+   // Non-string values revert from a non-default mode back to `onlyUnicode`.
+   h.set_setting(
+      "shownEmojis",
+      SettingValue::String("currentServer".to_owned()),
+   );
+   assert_eq!(h.plugin().current_settings().shown_emojis, "currentServer");
+   assert_eq!(
+      h.host().wave3_client_policy,
+      Some((POLICY_NO_SERVER_EMOJIS_CURRENT, None, None))
+   );
    h.set_setting("shownEmojis", SettingValue::Bool(true));
    assert_eq!(h.plugin().current_settings().shown_emojis, "onlyUnicode");
+   assert_eq!(
+      h.host().wave3_client_policy,
+      Some((POLICY_NO_SERVER_EMOJIS, None, None))
+   );
 
    // Unrelated keys are ignored.
    h.set_setting("otherKey", SettingValue::String("all".to_owned()));
@@ -132,6 +145,35 @@ fn mode_transitions_invalid_fallback_disabled_guard_and_disable() {
       SettingValue::String("currentServer".to_owned()),
    );
    assert_eq!(h.host().wave3_client_policy, Some((0, None, None)));
+}
+
+#[test]
+fn enable_applies_persisted_modes_and_sanitizes_invalid_with_grant() {
+   for (persisted, expected_setting, expected_bits) in [
+      (
+         "currentServer",
+         "currentServer",
+         POLICY_NO_SERVER_EMOJIS_CURRENT,
+      ),
+      ("all", "all", 0),
+      ("bogus", "onlyUnicode", POLICY_NO_SERVER_EMOJIS),
+   ] {
+      let mut host = MockHostV2::new([], [GrantV2::ClientPolicy]);
+      host.v1.set_string("shownEmojis", persisted);
+      let mut h = TestHarnessV2::<NoServerEmojisPlugin>::with_host(host);
+      h.enable().expect("enable with ClientPolicy grant");
+      assert!(h.plugin().is_enabled(), "persisted={persisted}");
+      assert_eq!(
+         h.plugin().current_settings().shown_emojis,
+         expected_setting,
+         "persisted={persisted}"
+      );
+      assert_eq!(
+         h.host().wave3_client_policy,
+         Some((expected_bits, None, None)),
+         "persisted={persisted}"
+      );
+   }
 }
 
 #[test]

@@ -209,7 +209,7 @@ fn prologue(steps: &[Step]) -> &[Step] {
       .position(|s| {
          matches!(
             s.op,
-            StepOp::Call { .. } | StepOp::CondBranch | StepOp::Jump { .. } | StepOp::Ret
+            StepOp::Call { .. } | StepOp::CondBranch { .. } | StepOp::Jump { .. } | StepOp::Ret
          )
       })
       .unwrap_or(steps.len());

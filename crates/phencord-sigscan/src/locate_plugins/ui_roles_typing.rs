@@ -88,7 +88,7 @@ fn is_compute_visible_roles_fn(img: &BinaryImage<'_>, start: u64, end: u64, sret
    for s in &steps {
       match s.op {
          StepOp::Call { target } => call_targets.push(target),
-         StepOp::CondBranch => cond_branches += 1,
+         StepOp::CondBranch { .. } => cond_branches += 1,
          StepOp::MovReg { rm, .. } if rm == sret => saves_sret = true,
          _ => {},
       }

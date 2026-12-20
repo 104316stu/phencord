@@ -319,7 +319,7 @@ pub(super) fn locate_golive_promo_guard(
          if let StepOp::Call { target } = s.op {
             let next_is_branch = steps
                .get(i + 1..=(i + 2).min(steps.len().saturating_sub(1)))
-               .is_some_and(|w| w.iter().any(|n| matches!(n.op, StepOp::CondBranch)));
+               .is_some_and(|w| w.iter().any(|n| matches!(n.op, StepOp::CondBranch { .. })));
             if !next_is_branch {
                continue;
             }

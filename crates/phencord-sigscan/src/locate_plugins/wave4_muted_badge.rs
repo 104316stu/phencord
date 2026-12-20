@@ -320,7 +320,7 @@ fn is_jump_thunk(img: &BinaryImage<'_>, f: Func, expected_dst: u64) -> bool {
       }
       match s.op {
          StepOp::Jump { target } => return target == expected_dst,
-         StepOp::Call { .. } | StepOp::Ret | StepOp::CondBranch => return false,
+         StepOp::Call { .. } | StepOp::Ret | StepOp::CondBranch { .. } => return false,
          _ => {},
       }
    }
