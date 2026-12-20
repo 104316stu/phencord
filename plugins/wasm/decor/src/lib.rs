@@ -36,6 +36,7 @@ use phencord_sdk::{
    PluginV2,
    SettingValue,
    Settings,
+   UiActionEvent,
    UiBadge,
    UiBoxSpec,
    UiButtonSpec,
@@ -43,8 +44,6 @@ use phencord_sdk::{
    UiElement,
    UiLeafElement,
    UiLeafTarget,
-   UiMouseEvent,
-   UiMouseVerdict,
    UiNodeSnapshot,
    UiOp,
    UiSurfaceKind,
@@ -147,8 +146,8 @@ enum PendingKind {
     default_enabled = false,
     requires_restart = false,
     needs = [DynamicTheme, UiSurface, Time, Gateway],
-    needs_v2 = [HttpFetch, OpenUrl, UiTapLayout, UiTapMouse],
-    hooks = [UiLayout, UiMouse, HttpResponse],
+    needs_v2 = [HttpFetch, OpenUrl, UiTapLayout],
+    hooks = [UiLayout, UiAction, HttpResponse],
 )]
 #[derive(Debug)]
 pub struct Decor {
@@ -351,18 +350,11 @@ impl PluginV2 for Decor {
       }))]
    }
 
-   fn on_ui_mouse_action(
-      &mut self,
-      cx: &mut CxV2<'_, Self::Settings>,
-      ev: &UiMouseEvent,
-   ) -> UiMouseVerdict {
-      if !self.enabled || ev.action_id != ACTION_AUTH {
-         return UiMouseVerdict::default();
+   fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
+      if !self.enabled || action.action_id != ACTION_AUTH {
+         return;
       }
       let _ = cx.system().open_url(DECOR_OAUTH_URL);
-      UiMouseVerdict {
-         stop_propagation: true,
-      }
    }
 
    fn on_http_response(&mut self, cx: &mut CxV2<'_, Self::Settings>, ev: &HttpResponseEvent) {

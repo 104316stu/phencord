@@ -3,18 +3,16 @@
 #![forbid(unsafe_code)]
 
 use phencord_sdk::{
-   DispatchPhase,
    Grant,
    GrantV2,
    HttpResponseEvent,
    ImplementedHooks,
-   MouseButton,
    PluginV2,
    SettingValue,
+   UiActionEvent,
    UiAncestorInfo,
    UiElement,
    UiLeafElement,
-   UiMouseEvent,
    UiNodeSnapshot,
    UiOp,
    testing::TestHarnessV2,
@@ -67,7 +65,11 @@ fn manifest_matches_catalog() {
    assert!(m.base.dependencies.is_empty());
    assert!(m.needs_v2.contains(&GrantV2::HttpFetch));
    assert!(m.needs_v2.contains(&GrantV2::OpenUrl));
+   assert!(!m.needs_v2.contains(&GrantV2::UiTapMouse));
    assert!(m.base.needs.contains(&Grant::Gateway));
+   assert!(m.base.needs.contains(&Grant::UiSurface));
+   assert!(m.hooks.contains(ImplementedHooks::UI_ACTION));
+   assert!(!m.hooks.contains(ImplementedHooks::UI_MOUSE));
    assert!(!m.hooks.contains(ImplementedHooks::GATEWAY_EVENT));
    assert!(m.hooks.contains(ImplementedHooks::HTTP_RESPONSE));
 
@@ -197,17 +199,10 @@ fn fetches_presets_users_badges_oauth_and_cleans_up() {
    );
 
    // OAuth button opens Decor authorize URL.
-   h.dispatch_ui_mouse_action(&UiMouseEvent {
+   h.dispatch_ui_action(&UiActionEvent {
       action_id:    "decor.auth".to_owned(),
       target_id:    None,
-      button:       MouseButton::Left,
-      phase:        DispatchPhase::Bubble,
-      shift:        false,
-      ctrl:         false,
-      alt:          false,
-      meta:         false,
       payload_json: None,
-      clicks:       1,
    });
    assert_eq!(h.host().open_urls.len(), 1);
    assert!(h.host().open_urls[0].starts_with("https://discord.com/api/oauth2/authorize"));
