@@ -10,6 +10,7 @@ SCHEMA_V43 = 43
 SCHEMA_V44 = 44
 SCHEMA_V45 = 45
 SCHEMA_V46 = 46
+SCHEMA_V47 = 47
 
 SECTIONS = (
     "access_gate", "mana_theme", "gateway", "settings", "gpui",
@@ -185,6 +186,9 @@ PH_WAVE4B_REQUIRED_FIELDS = (
 )
 PH_WAVE4C_REQUIRED_FIELDS = (
     "gif_picker_new_rva",
+)
+PH_WAVE4D_REQUIRED_FIELDS = (
+    "view_server_profile_menu_rva", "user_panel_account_trigger_rva",
 )
 
 DEFAULT_EXPECT_BY_OS = {"osx": ("macho", False), "win": ("pe", True), "linux": ("elf", False)}
