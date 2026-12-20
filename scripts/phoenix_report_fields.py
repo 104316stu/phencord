@@ -11,6 +11,7 @@ SCHEMA_V44 = 44
 SCHEMA_V45 = 45
 SCHEMA_V46 = 46
 SCHEMA_V47 = 47
+SCHEMA_V48 = 48
 
 SECTIONS = (
     "access_gate", "mana_theme", "gateway", "settings", "gpui",
@@ -189,6 +190,20 @@ PH_WAVE4C_REQUIRED_FIELDS = (
 )
 PH_WAVE4D_REQUIRED_FIELDS = (
     "view_server_profile_menu_rva", "user_panel_account_trigger_rva",
+)
+PH_WAVE4E_REQUIRED_FIELDS = (
+    "window_dispatch_action_rva",
+    "nav_upload_file_typeid_rva",
+    "nav_upload_file_handler_rva",
+    "chat_pane_ops_typeid_rva",
+    "chat_pane_ops_get_rva",
+    "chat_pane_reply_rva",
+    "chat_pane_edit_rva",
+    "mention_bounds_overlay_rva",
+    "mention_div_children_rva",
+    "bind_user_mention_rva",
+    "user_mention_vtable_rva",
+    "role_mention_vtable_rva",
 )
 
 DEFAULT_EXPECT_BY_OS = {"osx": ("macho", False), "win": ("pe", True), "linux": ("elf", False)}
