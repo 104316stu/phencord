@@ -31,6 +31,8 @@ mod ui_roles_typing;
 mod upload_slots;
 mod wave3;
 #[cfg(test)] mod wave3_tests;
+mod wave3_zoom;
+#[cfg(test)] mod wave3_zoom_tests;
 mod wave3b;
 mod wave3b_decode;
 mod wave3b_part2;

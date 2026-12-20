@@ -9,17 +9,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-MIN_SCHEMA_VERSION = 36
-SCHEMA_V40 = 40
-SCHEMA_V41 = 41
-SCHEMA_V42 = 42
-SCHEMA_V43 = 43
-SCHEMA_V44 = 44
-
-SECTIONS = (
-    "access_gate", "mana_theme", "gateway", "settings", "gpui",
-    "fake_nitro", "plugin_hooks", "actions", "menus",
-)
+MIN_SCHEMA_VERSION, SCHEMA_V40, SCHEMA_V41, SCHEMA_V42, SCHEMA_V43, SCHEMA_V44, SCHEMA_V45 = (36, 40, 41, 42, 43, 44, 45)
+SECTIONS = ("access_gate", "mana_theme", "gateway", "settings", "gpui", "fake_nitro", "plugin_hooks", "actions", "menus")
 
 FAKE_NITRO_FIELDS = (
     "has_premium_feature_rva", "build_user_caps_rva", "can_stream_core_rva",
@@ -130,16 +121,9 @@ PLUGIN_HOOKS_REQUIRED_INTS = (
     "voice_join_guard_rva", "experiments_page_vis_rva", "presence_update_rva",
     "expand_roles_rva", "translate_i18n_rva", "mosaic_layout_rva", "mosaic_row_grow_rva",
 )
-PLUGIN_HOOKS_ELF_OPTIONAL_INTS = frozenset({
-    "sound_cmd_send_rva", "gateway_dispatch_rva", "presence_update_rva",
-})
-
-PLUGIN_HOOKS_REQUIRED_PATCHES = (
-    "typing_dots_anim_patch", "typing_dots_leaf_anim_patch", "loading_quote_branch_patch",
-)
-PLUGIN_HOOKS_ELF_OPTIONAL_PATCHES = frozenset({
-    "typing_dots_anim_patch", "typing_dots_leaf_anim_patch",
-})
+PLUGIN_HOOKS_ELF_OPTIONAL_INTS = frozenset({"sound_cmd_send_rva", "gateway_dispatch_rva", "presence_update_rva"})
+PLUGIN_HOOKS_REQUIRED_PATCHES = ("typing_dots_anim_patch", "typing_dots_leaf_anim_patch", "loading_quote_branch_patch")
+PLUGIN_HOOKS_ELF_OPTIONAL_PATCHES = frozenset({"typing_dots_anim_patch", "typing_dots_leaf_anim_patch"})
 
 PH_PRESENCE_LOOP_FIELDS = ("idle_task_poll_rva", "presence_publish_rva")
 PH_CLIENT_FIELDS = (
@@ -175,14 +159,9 @@ PH_WAVE3_REQUIRED_FIELDS = (
     "friend_requests_sort_rva", "folder_toggle_rva", "folder_collapse_all_rva",
     "timeout_perm_gate_rva", "mod_view_perm_gate_rva",
 )
-PH_WAVE3_OPTIONAL_FIELDS = (
-    "chat_start_edit_rva", "chat_set_reply_rva", "emoji_autocomplete_rva",
-    "pending_count_rva", "guild_muted_badge_rva",
-)
-PH_WAVE4_REQUIRED_FIELDS = (
-    "animate_gifs_rva", "animate_emojis_rva", "animate_stickers_rva",
-    "forum_default_sort_rva", "forum_default_layout_rva", "forum_default_tag_setting_rva",
-)
+PH_WAVE3_V45_REQUIRED_FIELDS = ("max_zoom_formula_rva", "zoom_wheel_step_rva", "zoom_out_step_rva")
+PH_WAVE3_OPTIONAL_FIELDS = ("chat_start_edit_rva", "chat_set_reply_rva", "emoji_autocomplete_rva", "pending_count_rva", "guild_muted_badge_rva")
+PH_WAVE4_REQUIRED_FIELDS = ("animate_gifs_rva", "animate_emojis_rva", "animate_stickers_rva", "forum_default_sort_rva", "forum_default_layout_rva", "forum_default_tag_setting_rva")
 
 DEFAULT_EXPECT_BY_OS = {"osx": ("macho", False), "win": ("pe", True), "linux": ("elf", False)}
 
@@ -362,7 +341,7 @@ def validate_core_sections(ok_sections: dict[str, dict[str, Any]], is_v40: bool,
     return "absent"
 
 
-def validate_wave3(ph: dict[str, Any], is_elf: bool, is_v43: bool, is_v44: bool, errors: list[str]) -> None:
+def validate_wave3(ph: dict[str, Any], is_elf: bool, is_v43: bool, is_v44: bool, is_v45: bool, errors: list[str]) -> None:
     w3 = ph.get("wave3")
     if w3 is None:
         if is_v43:
@@ -377,7 +356,9 @@ def validate_wave3(ph: dict[str, Any], is_elf: bool, is_v43: bool, is_v44: bool,
             errors.append("plugin_hooks.wave3.blocked_row_builder_rvas must be a non-empty list of positive integers")
     if is_v44 and not is_elf:
         require_fields(w3, PH_WAVE4_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
-    for name in PH_WAVE3_REQUIRED_FIELDS + PH_WAVE3_OPTIONAL_FIELDS + PH_WAVE4_REQUIRED_FIELDS:
+    if is_v45 and not is_elf:
+        require_fields(w3, PH_WAVE3_V45_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
+    for name in PH_WAVE3_REQUIRED_FIELDS + PH_WAVE3_OPTIONAL_FIELDS + PH_WAVE4_REQUIRED_FIELDS + PH_WAVE3_V45_REQUIRED_FIELDS:
         val = w3.get(name)
         if val is not None and not field_ok(name, val):
             kind = "positive integer" if name.endswith("_rva") else "non-negative integer"
@@ -387,9 +368,7 @@ def validate_wave3(ph: dict[str, Any], is_elf: bool, is_v43: bool, is_v44: bool,
         errors.append("plugin_hooks.wave3.blocked_row_builder_rvas must be a list of positive integers")
 
 
-def validate_plugin_hooks(
-    ph: dict[str, Any], expect: dict[str, Any], is_v40: bool, is_v42: bool, is_v43: bool, is_v44: bool, errors: list[str]
-) -> None:
+def validate_plugin_hooks(ph: dict[str, Any], expect: dict[str, Any], is_v40: bool, is_v42: bool, is_v43: bool, is_v44: bool, is_v45: bool, errors: list[str]) -> None:
     is_elf = expect["format"] == "elf"
     req_ints = tuple(
         n for n in PLUGIN_HOOKS_REQUIRED_INTS
@@ -435,7 +414,7 @@ def validate_plugin_hooks(
         for name in ("taskbar_overlay_patch", "tray_unread_patch"):
             if not is_code_patch(ph.get(name)):
                 errors.append(f"plugin_hooks.{name} is required on this target")
-    validate_wave3(ph, is_elf, is_v43, is_v44, errors)
+    validate_wave3(ph, is_elf, is_v43, is_v44, is_v45, errors)
 
 
 def validate_report(
@@ -455,6 +434,7 @@ def validate_report(
     is_v42 = is_int(schema_ver) and schema_ver >= SCHEMA_V42
     is_v43 = is_int(schema_ver) and schema_ver >= SCHEMA_V43
     is_v44 = is_int(schema_ver) and schema_ver >= SCHEMA_V44
+    is_v45 = is_int(schema_ver) and schema_ver >= SCHEMA_V45
     if report.get("format") != expect["format"]:
         errors.append(f"format mismatch: expected {expect['format']!r}, got {report.get('format')!r}")
     if report.get("arch") != expect["arch"]:
@@ -482,7 +462,7 @@ def validate_report(
         if fn_count < int(expect["fake_nitro_min"]):
             errors.append(f"fake_nitro resolved {fn_count}/17 (min {expect['fake_nitro_min']}); missing={missing_fn}")
     if "plugin_hooks" in ok_sections:
-        validate_plugin_hooks(ok_sections["plugin_hooks"], expect, is_v40, is_v42, is_v43, is_v44, errors)
+        validate_plugin_hooks(ok_sections["plugin_hooks"], expect, is_v40, is_v42, is_v43, is_v44, is_v45, errors)
     act_core = act_raw = act_eff = rest_ic_ok = 0
     if "actions" in ok_sections:
         act = ok_sections["actions"]

@@ -592,7 +592,7 @@ fn elf64_resolves_wave4_targets_with_indirect_got_calls() {
 #[test]
 fn wave4_field_count_matches_default_array() {
    let d = Wave3HookSigs::default();
-   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 38);
+   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 41);
    assert_eq!(d.all_fields().len(), Wave3HookSigs::TOTAL_FIELDS);
    assert_eq!(d.forum_default_layout_rva, None);
    assert_eq!(d.forum_default_tag_setting_rva, None);
