@@ -160,7 +160,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
    "addAttachments",
    "betterGifPicker",
    "betterUploadButton",
-   "dontRoundMyTimestamps",
    "expressionManager",
    "favEmojiFirst",
    "gifProviderSwitcher",

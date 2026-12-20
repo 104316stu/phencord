@@ -174,17 +174,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       ],
    ),
    spec!(
-      "dontRoundMyTimestamps",
-      "DontRoundMyTimestamps",
-      "Always rounds relative timestamps down, so 7.6y becomes 7y instead of 8y",
-      ["aerosstube"],
-      ["Appearance", "Utility"],
-      (false, false, false, false),
-      [],
-      HookCaps(HookCaps::DYNAMIC_THEME.0),
-      [],
-   ),
-   spec!(
       "expressionManager",
       "ExpressionManager",
       "Clone Emotes & Stickers. Adds context menu options to quickly clone, edit, or delete them. Also adds Copy & Save options for stickers",
