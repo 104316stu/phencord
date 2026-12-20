@@ -31,7 +31,6 @@ use super::{
       KeybindRegistry,
       MAX_KEYBINDS_PER_PLUGIN,
       ModifierMask,
-      SensitiveInputGuard,
       clear_all_held_keys,
       clear_dispatch_callback,
       clear_plugin_keybinds,
@@ -42,7 +41,6 @@ use super::{
       handle_os_key_up,
       has_any_subscribers,
       is_action_key_held,
-      is_sensitive_input_active,
       mint_gesture_token,
       mint_gesture_token_at,
       set_action_key_held,
@@ -352,20 +350,6 @@ fn dispatch_respects_subscriptions_focus_sensitive_guard_and_settings() {
    assert!(!handle_os_key_down(up_chord));
    assert_eq!(CALL_COUNT.load(Ordering::Relaxed), 1);
    blur();
-
-   // Suppressed while a sensitive/password input guard is active (nested).
-   {
-      let _outer = SensitiveInputGuard::enter();
-      assert!(is_sensitive_input_active());
-      {
-         let _inner = SensitiveInputGuard::enter();
-         assert!(!handle_os_key_down(up_chord));
-      }
-      assert!(is_sensitive_input_active());
-      assert!(!handle_os_key_down(up_chord));
-   }
-   assert!(!is_sensitive_input_active());
-   assert_eq!(CALL_COUNT.load(Ordering::Relaxed), 1);
 
    // Suppressed while Phencord Settings is open.
    crate::settings::set_open_for_tests(true);

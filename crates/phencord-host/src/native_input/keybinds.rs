@@ -170,8 +170,6 @@ const MODIFIER_HELD_MASK: u32 = HeldActionKey::Shift as u32
 /// Lock-free bitmask of physically held action keys; cleared on focus loss.
 pub static HELD_ACTION_KEYS: AtomicU32 = AtomicU32::new(0);
 
-static SENSITIVE_INPUT_DEPTH: AtomicU32 = AtomicU32::new(0);
-
 fn update_atomic_u32(atom: &AtomicU32, mut f: impl FnMut(u32) -> Option<u32>) -> bool {
    let mut cur = atom.load(Ordering::Acquire);
    loop {
@@ -183,35 +181,6 @@ fn update_atomic_u32(atom: &AtomicU32, mut f: impl FnMut(u32) -> Option<u32>) ->
          Err(actual) => cur = actual,
       }
    }
-}
-
-/// Scoped guard that suppresses keybind dispatch while a password or other
-/// sensitive input field is active.
-#[allow(dead_code)]
-pub struct SensitiveInputGuard {
-   active: bool,
-}
-
-#[allow(dead_code)]
-impl SensitiveInputGuard {
-   pub fn enter() -> Self {
-      Self {
-         active: update_atomic_u32(&SENSITIVE_INPUT_DEPTH, |cur| cur.checked_add(1)),
-      }
-   }
-}
-
-impl Drop for SensitiveInputGuard {
-   fn drop(&mut self) {
-      if self.active {
-         let _ = update_atomic_u32(&SENSITIVE_INPUT_DEPTH, |cur| cur.checked_sub(1));
-      }
-   }
-}
-
-/// Returns `true` while any [`SensitiveInputGuard`] is held.
-pub fn is_sensitive_input_active() -> bool {
-   SENSITIVE_INPUT_DEPTH.load(Ordering::Acquire) != 0
 }
 
 /// Opaque single-use token proving a destructive action originated from a
@@ -554,13 +523,13 @@ pub(super) fn record_os_key_down(key: KeyCode, modifiers: ModifierMask) {
    handle_os_flags_changed(modifiers);
 }
 
-/// Dispatches an allowlisted chord if subscribed and not suppressed by input,
-/// sensitive-field, or Settings focus guards.
+/// Dispatches an allowlisted chord if subscribed and not suppressed by input or
+/// Settings focus guards.
 pub(super) fn dispatch_os_key_down(chord: KeyChord) -> bool {
    if !has_any_subscribers() {
       return false;
    }
-   if super::has_any_focus() || is_sensitive_input_active() || crate::settings::is_open() {
+   if super::has_any_focus() || crate::settings::is_open() {
       return false;
    }
    let clean = KeyChord::new(chord.key, chord.modifiers);
@@ -594,7 +563,6 @@ pub fn handle_os_key_up(key: KeyCode) {
 pub(super) fn reset_for_tests() {
    REGISTRY.reset();
    clear_all_held_keys();
-   SENSITIVE_INPUT_DEPTH.store(0, Ordering::Release);
    GESTURE_STORE
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
