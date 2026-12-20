@@ -9,6 +9,7 @@ SCHEMA_V42 = 42
 SCHEMA_V43 = 43
 SCHEMA_V44 = 44
 SCHEMA_V45 = 45
+SCHEMA_V46 = 46
 
 SECTIONS = (
     "access_gate", "mana_theme", "gateway", "settings", "gpui",
@@ -181,6 +182,9 @@ PH_WAVE4B_REQUIRED_FIELDS = (
     "guild_activity_badge_rva", "guild_muted_badge_rva",
     "emoji_sort_truncate_rva", "emoji_drop_slice_rva", "emoji_frecency_lookup_rva",
     "state_frecency_off", "state_favorite_emojis_off",
+)
+PH_WAVE4C_REQUIRED_FIELDS = (
+    "gif_picker_new_rva",
 )
 
 DEFAULT_EXPECT_BY_OS = {"osx": ("macho", False), "win": ("pe", True), "linux": ("elf", False)}

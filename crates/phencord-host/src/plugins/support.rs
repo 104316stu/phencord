@@ -139,6 +139,7 @@ impl PluginSupport {
 /// Plugins that depend on browser/Electron/React internals or are intentionally
 /// unsupported here.
 pub const UNSUPPORTED_ON_PHOENIX_IDS: &[&str] = &[
+   "addAttachments",
    "betterYoutubeEmbeds.desktop",
    "consoleJanitor",
    "consoleShortcuts",
@@ -157,8 +158,6 @@ pub const UNSUPPORTED_ON_PHOENIX_IDS: &[&str] = &[
 /// Phoenix GPUI hook.
 pub const NOT_YET_WORKING_IDS: &[&str] = &[
    "accountPanelServerProfile",
-   "addAttachments",
-   "betterGifPicker",
    "betterUploadButton",
    "dontRoundMyTimestamps",
    "expressionManager",

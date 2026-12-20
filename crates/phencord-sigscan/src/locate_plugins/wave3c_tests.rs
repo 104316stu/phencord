@@ -582,8 +582,9 @@ fn arm64_orr_xzr_bitmask_and_x64_bt_match_moderate_members() {
 #[test]
 fn wave3c_defaults_and_field_count_match() {
    let d = Wave3HookSigs::default();
-   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 42);
+   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 43);
    assert_eq!(d.all_fields().len(), Wave3HookSigs::TOTAL_FIELDS);
+   assert_eq!(d.gif_picker_new_rva, None);
    assert_eq!(d.friend_requests_sort_rva, None);
    assert_eq!(d.folder_toggle_rva, None);
    assert_eq!(d.folder_collapse_all_rva, None);

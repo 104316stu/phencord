@@ -113,10 +113,16 @@ pub const fn clamp_friend_sort_mode(mode: u8) -> u8 {
 }
 
 /// Atomically updates all Wave 3 policy flags and scalar parameters.
+///
+/// Disabling `POLICY_REVEAL_ALL_SPOILERS` clears every per-message and
+/// per-channel spoiler reveal entry and mapping.
 pub fn set_policy_state(bits: u32, zoom_x100: u32, friend_sort_mode: u8) {
    AVATAR_ZOOM_X100.store(clamp_zoom_x100(zoom_x100), Ordering::Release);
    FRIEND_SORT_MODE.store(clamp_friend_sort_mode(friend_sort_mode), Ordering::Release);
-   POLICY_BITS.store(bits, Ordering::Release);
+   let prev = POLICY_BITS.swap(bits, Ordering::AcqRel);
+   if (prev & POLICY_REVEAL_ALL_SPOILERS) != 0 && (bits & POLICY_REVEAL_ALL_SPOILERS) == 0 {
+      super::spoiler_reveal::clear_all();
+   }
 }
 
 /// Returns the current Wave 3 policy bitmask.
@@ -189,6 +195,7 @@ pub fn friend_sort_mode() -> u8 {
 /// Resets all Wave 3 policy flags and parameters to defaults.
 pub fn reset_policy_state() {
    set_policy_state(0, DEFAULT_AVATAR_ZOOM_X100, FRIEND_SORT_DEFAULT);
+   super::spoiler_reveal::clear_all();
 }
 
 /// Returns `true` only for `http://` or `https://` URLs (case-insensitive).

@@ -240,9 +240,10 @@ fn has_x64_scored_emoji_stride(img: &BinaryImage<'_>, f: Func) -> bool {
             let base = insn.memory_base();
             let idx = insn.memory_index();
             let disp = insn.memory_displacement64();
-            if base != Register::None
-               && base != Register::RIP
-               && idx == Register::None
+            if !matches!(
+               base,
+               Register::None | Register::RIP | Register::EIP | Register::RSP | Register::ESP
+            ) && idx == Register::None
                && disp == u64::from(SCORED_EMOJI_STRIDE_IMM)
             {
                return true;
@@ -404,21 +405,22 @@ fn state_off_cmps_arm64(bytes: &[u8], seed_regs: &[u8]) -> (BTreeSet<u32>, BTree
          // LDP Xt1, Xt2, [Xn, #imm7 * 8] (signed offset, 64-bit)
          let rn = ((w >> 5) & 31) as usize;
          let rt2 = ((w >> 10) & 31) as usize;
-         if let Some(base) = base_offs[rn] {
+         let pair = base_offs[rn].map(|base| {
             let imm7 = ((((w >> 15) & 0x7F) as i32) << 25) >> 25;
-            let off1 = base
-               .checked_add_signed(imm7 * 8)
-               .filter(|off| STATE_OFF_RANGE.contains(off) && off.is_multiple_of(8));
-            let off2 = base
-               .checked_add_signed(imm7 * 8 + 8)
-               .filter(|off| STATE_OFF_RANGE.contains(off) && off.is_multiple_of(8));
-            if rd < 31 {
-               loaded_off[rd] = off1;
-               base_offs[rd] = None;
-            }
-            if rt2 < 31 {
-               loaded_off[rt2] = off2;
-               base_offs[rt2] = None;
+            let in_range = |d: i32| {
+               base
+                  .checked_add_signed(d)
+                  .filter(|off| STATE_OFF_RANGE.contains(off) && off.is_multiple_of(8))
+            };
+            (in_range(imm7 * 8), in_range(imm7 * 8 + 8))
+         });
+         if pair.is_some() || !func_decode::is_stack_reg(Arch::Arm64, rn as u8) {
+            let (off1, off2) = pair.unwrap_or((None, None));
+            for (r, off) in [(rd, off1), (rt2, off2)] {
+               if r < 31 {
+                  loaded_off[r] = off;
+                  base_offs[r] = None;
+               }
             }
          }
       } else if (w & 0xFFE0_001F) == 0xB100_001F {

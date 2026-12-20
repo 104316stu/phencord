@@ -157,6 +157,17 @@ pub(super) unsafe fn install_part2(
       summary.skipped += usize::from(sigs.friend_requests_sort_rva.is_some());
    }
 
+   // SAFETY: `sigs.gif_picker_new_rva` is validated against `base_live`.
+   unsafe {
+      super::gif_picker_hook::install_gif_picker_hook(
+         &mut summary,
+         base_live,
+         sigs,
+         outcome,
+         only_active,
+      );
+   }
+
    summary
 }
 

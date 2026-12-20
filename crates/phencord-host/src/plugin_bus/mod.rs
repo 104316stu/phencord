@@ -15,6 +15,7 @@
 mod audio_voice;
 mod client_actions;
 pub(crate) mod composer_hooks;
+mod gif_picker_hook;
 mod install;
 mod install_plugin_hooks;
 mod mac_notifications;
@@ -23,6 +24,7 @@ mod messages;
 mod presence;
 mod presence_loop;
 #[forbid(unsafe_code)] mod retry;
+mod spoiler_reveal;
 pub(crate) mod telemetry;
 #[cfg(test)] mod tests_detours;
 #[cfg(test)] mod tests_gateway;
@@ -34,6 +36,7 @@ mod wave3_hooks_part2;
 mod wave3_hooks_part3;
 #[cfg(test)] mod wave3_hooks_tests;
 mod wave3_policy;
+#[cfg(test)] mod wave3_spoiler_tests;
 mod wave4_emoji_hooks;
 mod wave4_emoji_ops;
 #[cfg(test)] mod wave4_emoji_tests;
@@ -95,6 +98,14 @@ pub use presence::{
 };
 #[cfg_attr(test, allow(unused_imports))]
 pub use presence_loop::request_presence_publish;
+#[allow(unused_imports)]
+pub use spoiler_reveal::{
+   clear_all as clear_revealed_spoilers,
+   is_spoiler_revealed,
+   record_message_channel,
+   reveal_channel,
+   reveal_message,
+};
 #[cfg(test)]
 #[allow(unused_imports)]
 pub use tests_gateway::observe_ready_for_tests;

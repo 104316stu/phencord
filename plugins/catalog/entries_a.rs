@@ -1,4 +1,4 @@
-//! Declarative catalog entries (12 specs: `accountPanelServerProfile` ..
+//! Declarative catalog entries (11 specs: `accountPanelServerProfile` ..
 //! `f8break`).
 
 use crate::plugins::api::{
@@ -27,23 +27,12 @@ pub(super) static SPECS: &[PluginSpec] = &[
    spec!(
       "addAttachments",
       "AddAttachments",
-      "Allows you to add new attachments while editing messages",
+      "Allows you to add new attachments while editing messages (unsupported on Phoenix: text-only edit UI and no upload-slot/file-picker bridge)",
       ["aerosstube"],
       [],
       (false, false, false, false),
       [],
       HookCaps(HookCaps::EDIT_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
-      [],
-   ),
-   spec!(
-      "betterGifPicker",
-      "BetterGifPicker",
-      "Makes the gif picker open the favourite category by default",
-      ["aerosstube"],
-      ["Emotes", "Customisation"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
       [],
    ),
    spec!(
