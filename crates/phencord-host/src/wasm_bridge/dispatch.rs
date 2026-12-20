@@ -85,41 +85,57 @@ pub(super) fn apply_modified_json(target: &mut serde_json::Value, next: &str, ki
    }
 }
 
-/// Dispatches an outgoing Discord message JSON object to active WASM plugins.
-pub(crate) fn dispatch_outgoing_message(msg: &mut serde_json::Value) -> bool {
+/// Outcome of applying outgoing-message [`Verdict`]s across active WASM
+/// plugins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutgoingDispatchOutcome {
+   Unchanged,
+   Modified,
+   Blocked,
+}
+
+fn apply_outgoing_verdict(
+   msg: &mut serde_json::Value,
+   verdict: Verdict,
+) -> OutgoingDispatchOutcome {
+   match verdict {
+      Verdict::Modified(next) => {
+         if apply_modified_json(msg, &next, "outgoing") {
+            OutgoingDispatchOutcome::Modified
+         } else {
+            OutgoingDispatchOutcome::Unchanged
+         }
+      },
+      Verdict::Block => OutgoingDispatchOutcome::Blocked,
+      Verdict::Pass => OutgoingDispatchOutcome::Unchanged,
+   }
+}
+
+/// Dispatches an outgoing Discord message JSON object to active WASM plugins,
+/// preserving `Verdict::Block` and short-circuiting subsequent plugins.
+pub(crate) fn dispatch_outgoing_message_outcome(
+   msg: &mut serde_json::Value,
+) -> OutgoingDispatchOutcome {
    if !has_active_grant(Grant::OutgoingMessage) {
-      return false;
+      return OutgoingDispatchOutcome::Unchanged;
    }
    let Ok(payload) = serde_json::to_string(msg) else {
-      return false;
+      return OutgoingDispatchOutcome::Unchanged;
    };
    let Some(lock) = bridge_get() else {
-      return false;
+      return OutgoingDispatchOutcome::Unchanged;
    };
-   let ((verdict, saw_block), transition) = {
+   let (verdict, transition) = {
       let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-      let outcome = st.host.as_mut().map_or((Verdict::Pass, false), |h| {
-         h.dispatch_outgoing_message_nonblocking(&payload)
-      });
+      let verdict = st
+         .host
+         .as_mut()
+         .map_or(Verdict::Pass, |h| h.dispatch_outgoing_message(&payload));
       let transition = publish_after_dispatch(&mut st);
-      (outcome, transition)
+      (verdict, transition)
    };
    flush_dispatch_transition(transition);
-   if saw_block {
-      log::warn!(
-         "wasm_plugins: outgoing Verdict::Block cannot abort send in bool dispatcher (preserving earlier edits)"
-      );
-   }
-   match verdict {
-      Verdict::Modified(next) => apply_modified_json(msg, &next, "outgoing"),
-      Verdict::Block => {
-         log::warn!(
-            "wasm_plugins: outgoing Verdict::Block cannot abort send in bool dispatcher (failing open)"
-         );
-         false
-      },
-      Verdict::Pass => false,
-   }
+   apply_outgoing_verdict(msg, verdict)
 }
 
 /// Dispatches edited Discord message text to active WASM plugins.
@@ -370,4 +386,46 @@ pub(crate) fn dispatch_timer(plugin_id: &str, timer_id: u64, now_ms: u64) {
       publish_after_dispatch(&mut st)
    };
    flush_dispatch_transition(transition);
+}
+
+#[cfg(test)]
+mod tests {
+   use serde_json::json;
+
+   use super::*;
+
+   #[test]
+   fn apply_outgoing_verdict_preserves_block_without_mutating_payload() {
+      let mut msg = json!({ "content": "/edituser test" });
+      assert_eq!(
+         apply_outgoing_verdict(&mut msg, Verdict::Block),
+         OutgoingDispatchOutcome::Blocked
+      );
+      assert_eq!(msg["content"], "/edituser test");
+
+      assert_eq!(
+         apply_outgoing_verdict(&mut msg, Verdict::Pass),
+         OutgoingDispatchOutcome::Unchanged
+      );
+      assert_eq!(msg["content"], "/edituser test");
+
+      assert_eq!(
+         apply_outgoing_verdict(
+            &mut msg,
+            Verdict::Modified(r#"{"content":"rewritten"}"#.to_owned())
+         ),
+         OutgoingDispatchOutcome::Modified
+      );
+      assert_eq!(msg["content"], "rewritten");
+
+      assert_eq!(
+         apply_outgoing_verdict(&mut msg, Verdict::Modified("not-json".to_owned())),
+         OutgoingDispatchOutcome::Unchanged
+      );
+      assert_eq!(
+         apply_outgoing_verdict(&mut msg, Verdict::Modified("[]".to_owned())),
+         OutgoingDispatchOutcome::Unchanged
+      );
+      assert_eq!(msg["content"], "rewritten");
+   }
 }

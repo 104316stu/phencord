@@ -53,10 +53,11 @@ use dispatch::{
 };
 #[allow(unused_imports)]
 pub(crate) use dispatch::{
+   OutgoingDispatchOutcome,
    dispatch_edit_message,
    dispatch_gateway_event,
    dispatch_incoming_message,
-   dispatch_outgoing_message,
+   dispatch_outgoing_message_outcome,
    dispatch_timer,
    evaluate_open_url,
 };

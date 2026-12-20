@@ -30,6 +30,75 @@ use crate::plugins::api::HookCaps;
 const OUTGOING_MODE_NONE: u8 = 0;
 const OUTGOING_MODE_MESSAGE: u8 = 1;
 const OUTGOING_MODE_FORUM_POST: u8 = 2;
+const OUTGOING_BLOCK_SENTINEL: &[u8] = b"!";
+
+type ParseJsonValueFn = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> *mut c_void;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OutgoingJsonOutcome {
+   Unchanged,
+   Modified(Vec<u8>),
+   Blocked,
+}
+
+impl OutgoingJsonOutcome {
+   fn from_opt(buf: Option<Vec<u8>>) -> Self {
+      buf.map_or(Self::Unchanged, Self::Modified)
+   }
+
+   fn into_modified(self) -> Option<Vec<u8>> {
+      match self {
+         Self::Modified(bytes) => Some(bytes),
+         Self::Unchanged | Self::Blocked => None,
+      }
+   }
+}
+
+unsafe fn dispatch_and_call_parse_json_value(
+   orig: ParseJsonValueFn,
+   sret: *mut c_void,
+   ptr: *const u8,
+   len: usize,
+   mode: u8,
+   dispatch_outgoing: impl FnOnce(&[u8]) -> OutgoingJsonOutcome,
+   dispatch_forum_post: impl FnOnce(&[u8]) -> OutgoingJsonOutcome,
+) -> *mut c_void {
+   if mode == OUTGOING_MODE_NONE || ptr.is_null() || len == 0 {
+      // SAFETY: Forwarding original host arguments to the trampoline.
+      unsafe { orig(sret, ptr, len) };
+      return sret;
+   }
+   let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+      // SAFETY: `ptr`/`len` is a valid non-null JSON slice borrowed from
+      // Discord.
+      let raw = unsafe { std::slice::from_raw_parts(ptr, len) };
+      match mode {
+         OUTGOING_MODE_FORUM_POST => dispatch_forum_post(raw),
+         _ => dispatch_outgoing(raw),
+      }
+   }))
+   .unwrap_or(OutgoingJsonOutcome::Unchanged);
+   match outcome {
+      // SAFETY: `buf` stays alive across `orig`; Discord parses it into its
+      // own allocator.
+      OutgoingJsonOutcome::Modified(ref buf) => unsafe { orig(sret, buf.as_ptr(), buf.len()) },
+      // SAFETY: `b"!"` is static valid UTF-8 and intentionally fails
+      // `serde_json::from_str::<Value>`, producing a Discord-owned
+      // `Err(serde_json::Error)` in `sret` (verified on Discord Phoenix
+      // `2.0.101686`). All three callers drop their JSON `String` and abort
+      // without sending any REST request.
+      OutgoingJsonOutcome::Blocked => unsafe {
+         orig(
+            sret,
+            OUTGOING_BLOCK_SENTINEL.as_ptr(),
+            OUTGOING_BLOCK_SENTINEL.len(),
+         )
+      },
+      // SAFETY: Forwarding original host arguments to the trampoline.
+      OutgoingJsonOutcome::Unchanged => unsafe { orig(sret, ptr, len) },
+   };
+   sret
+}
 
 thread_local! {
     static OUTGOING_JSON_MODE: Cell<u8> = const { Cell::new(OUTGOING_MODE_NONE) };
@@ -215,37 +284,21 @@ pub(super) unsafe extern "C" fn detour_parse_json_value(
    }
    // SAFETY: `ORIG_PARSE_JSON_VALUE` was published by `attach_sret_into` for
    // `parse_json_value`.
-   let orig: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> *mut c_void =
-      unsafe { std::mem::transmute(tramp) };
-
+   let orig: ParseJsonValueFn = unsafe { std::mem::transmute(tramp) };
    let mode = OUTGOING_JSON_MODE.with(Cell::get);
-   if mode == OUTGOING_MODE_NONE || ptr.is_null() || len == 0 {
-      // SAFETY: Forwarding original host arguments to the trampoline.
-      unsafe { orig(sret, ptr, len) };
-      return sret;
+   // SAFETY: `orig` is the published trampoline and `(sret, ptr, len)` are the
+   // host's own arguments.
+   unsafe {
+      dispatch_and_call_parse_json_value(
+         orig,
+         sret,
+         ptr,
+         len,
+         mode,
+         dispatch_outgoing_json_outcome,
+         dispatch_forum_post_json_outcome,
+      )
    }
-
-   let rewritten = panic::catch_unwind(AssertUnwindSafe(|| {
-      // SAFETY: `ptr`/`len` is a valid non-null JSON slice borrowed from
-      // Discord.
-      let raw = unsafe { std::slice::from_raw_parts(ptr, len) };
-      match mode {
-         OUTGOING_MODE_FORUM_POST => dispatch_forum_post_json(raw),
-         _ => dispatch_outgoing_json(raw),
-      }
-   }))
-   .ok()
-   .flatten();
-
-   if let Some(ref buf) = rewritten {
-      // SAFETY: `buf` stays alive across `orig`; Discord parses it into its own
-      // allocator.
-      unsafe { orig(sret, buf.as_ptr(), buf.len()) };
-   } else {
-      // SAFETY: Forwarding original host arguments to the trampoline.
-      unsafe { orig(sret, ptr, len) };
-   }
-   sret
 }
 
 // Forwards all 3 argument slots and the full 64-bit return register. Attached
@@ -423,41 +476,91 @@ pub(super) unsafe extern "C" fn detour_trigger_typing(
    unsafe { orig(a0, a1, channel_id, a3, a4, a5) };
 }
 
-/// Runs `FakeNitro` + all enabled native outgoing-message plugins on `raw` JSON
-/// bytes. Parses JSON at most once across all enabled plugins.
-pub fn dispatch_outgoing_json(raw: &[u8]) -> Option<Vec<u8>> {
-   let mut current: Option<Vec<u8>> = crate::fakenitro::rewrite_outgoing_bytes(raw);
-   let has_other = crate::plugins::has_active_cap(HookCaps::OUTGOING_MESSAGE);
+fn dispatch_outgoing_json_with(
+   raw: &[u8],
+   fakenitro_rewrite: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+   has_other: bool,
+   dispatch_msg: impl FnOnce(&mut serde_json::Value) -> crate::wasm_bridge::OutgoingDispatchOutcome,
+) -> OutgoingJsonOutcome {
+   use crate::wasm_bridge::OutgoingDispatchOutcome;
+
+   let mut current: Option<Vec<u8>> = fakenitro_rewrite(raw);
    if !has_other {
-      return current;
+      return OutgoingJsonOutcome::from_opt(current);
    }
    let slice = current.as_deref().unwrap_or(raw);
    let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(slice) else {
-      return current;
+      return OutgoingJsonOutcome::from_opt(current);
    };
-   if crate::plugins::dispatch_outgoing_message(&mut val) {
-      if let Ok(bytes) = serde_json::to_vec(&val) {
-         current = Some(bytes);
-      }
+   match dispatch_msg(&mut val) {
+      OutgoingDispatchOutcome::Blocked => return OutgoingJsonOutcome::Blocked,
+      OutgoingDispatchOutcome::Modified => {
+         if let Ok(bytes) = serde_json::to_vec(&val) {
+            current = Some(bytes);
+         }
+      },
+      OutgoingDispatchOutcome::Unchanged => {},
    }
-   current
+   OutgoingJsonOutcome::from_opt(current)
+}
+
+/// Runs `FakeNitro` + all enabled native/WASM outgoing-message plugins on `raw`
+/// JSON bytes, preserving `Blocked` over earlier edits.
+pub(crate) fn dispatch_outgoing_json_outcome(raw: &[u8]) -> OutgoingJsonOutcome {
+   dispatch_outgoing_json_with(
+      raw,
+      crate::fakenitro::rewrite_outgoing_bytes,
+      crate::plugins::has_active_cap(HookCaps::OUTGOING_MESSAGE),
+      crate::plugins::dispatch_outgoing_message_outcome,
+   )
+}
+
+/// Runs `FakeNitro` + all enabled native outgoing-message plugins on `raw` JSON
+/// bytes. Parses JSON at most once across all enabled plugins.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn dispatch_outgoing_json(raw: &[u8]) -> Option<Vec<u8>> {
+   dispatch_outgoing_json_outcome(raw).into_modified()
+}
+
+fn dispatch_forum_post_json_with(
+   raw: &[u8],
+   dispatch_inner: impl FnOnce(&[u8]) -> OutgoingJsonOutcome,
+) -> OutgoingJsonOutcome {
+   let Ok(mut outer) = serde_json::from_slice::<serde_json::Value>(raw) else {
+      return OutgoingJsonOutcome::Unchanged;
+   };
+   let Some(inner_val) = outer.get("message").filter(|v| v.is_object()) else {
+      return OutgoingJsonOutcome::Unchanged;
+   };
+   let Ok(inner_bytes) = serde_json::to_vec(inner_val) else {
+      return OutgoingJsonOutcome::Unchanged;
+   };
+   let rewritten_bytes = match dispatch_inner(&inner_bytes) {
+      OutgoingJsonOutcome::Blocked => return OutgoingJsonOutcome::Blocked,
+      OutgoingJsonOutcome::Modified(b) => b,
+      OutgoingJsonOutcome::Unchanged => return OutgoingJsonOutcome::Unchanged,
+   };
+   let Ok(rewritten_inner) = serde_json::from_slice::<serde_json::Value>(&rewritten_bytes) else {
+      return OutgoingJsonOutcome::Unchanged;
+   };
+   if let Some(obj) = outer.as_object_mut() {
+      obj.insert("message".to_owned(), rewritten_inner);
+      return OutgoingJsonOutcome::from_opt(serde_json::to_vec(&outer).ok());
+   }
+   OutgoingJsonOutcome::Unchanged
+}
+
+/// Runs outgoing message plugins on the nested `"message"` object inside a
+/// forum post payload, propagating `Blocked`.
+pub(crate) fn dispatch_forum_post_json_outcome(raw: &[u8]) -> OutgoingJsonOutcome {
+   dispatch_forum_post_json_with(raw, dispatch_outgoing_json_outcome)
 }
 
 /// Runs outgoing message plugins on the nested `"message"` object inside a
 /// forum post payload.
+#[allow(dead_code)]
 pub fn dispatch_forum_post_json(raw: &[u8]) -> Option<Vec<u8>> {
-   let mut outer: serde_json::Value = serde_json::from_slice(raw).ok()?;
-   let inner_val = outer.get("message")?;
-   if !inner_val.is_object() {
-      return None;
-   }
-   let inner_bytes = serde_json::to_vec(inner_val).ok()?;
-   let rewritten_bytes = dispatch_outgoing_json(&inner_bytes)?;
-   let rewritten_inner: serde_json::Value = serde_json::from_slice(&rewritten_bytes).ok()?;
-   outer
-      .as_object_mut()?
-      .insert("message".to_owned(), rewritten_inner);
-   serde_json::to_vec(&outer).ok()
+   dispatch_forum_post_json_outcome(raw).into_modified()
 }
 
 /// Runs `FakeNitro` + all enabled native edit-message plugins on edited message

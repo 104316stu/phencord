@@ -73,6 +73,7 @@ pub(crate) use availability::{
    TargetPlatform,
    set_platform_for_tests,
 };
+pub(crate) use dispatch::dispatch_outgoing_message_outcome;
 #[allow(unused_imports)]
 pub use dispatch::{
    dispatch_edit_message,

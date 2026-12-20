@@ -72,3 +72,29 @@ fn retired_native_plugins_leave_message_sound_voice_and_gateway_pipelines_inert(
    );
    assert!(crate::plugins::ui_rendering_a::live_member_counts_snapshot(true).is_empty());
 }
+
+#[test]
+fn combine_outgoing_outcome_lets_wasm_block_override_earlier_native_edit() {
+   use crate::wasm_bridge::OutgoingDispatchOutcome;
+
+   assert_eq!(
+      dispatch::combine_outgoing_outcome(true, OutgoingDispatchOutcome::Blocked),
+      OutgoingDispatchOutcome::Blocked
+   );
+   assert_eq!(
+      dispatch::combine_outgoing_outcome(false, OutgoingDispatchOutcome::Blocked),
+      OutgoingDispatchOutcome::Blocked
+   );
+   assert_eq!(
+      dispatch::combine_outgoing_outcome(true, OutgoingDispatchOutcome::Unchanged),
+      OutgoingDispatchOutcome::Modified
+   );
+   assert_eq!(
+      dispatch::combine_outgoing_outcome(false, OutgoingDispatchOutcome::Modified),
+      OutgoingDispatchOutcome::Modified
+   );
+   assert_eq!(
+      dispatch::combine_outgoing_outcome(false, OutgoingDispatchOutcome::Unchanged),
+      OutgoingDispatchOutcome::Unchanged
+   );
+}
