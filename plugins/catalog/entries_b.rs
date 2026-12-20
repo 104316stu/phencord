@@ -1,4 +1,4 @@
-//! Declarative catalog entries (10 specs: `fixCodeblockGap` .. `pinDms`).
+//! Declarative catalog entries (13 specs: `fixCodeblockGap` .. `pinDms`).
 
 use crate::plugins::api::{
    HookCaps,
@@ -39,6 +39,93 @@ pub(super) static SPECS: &[PluginSpec] = &[
       ),],
    ),
    spec!(
+      "gifProviderSwitcher",
+      "GifProviderSwitcher",
+      "Allows you to use Tenor or Giphy GIF search instead of Klipy",
+      ["aerosstube"],
+      ["Media", "Chat", "Emotes"],
+      (false, false, false, false),
+      [],
+      HookCaps(
+         HookCaps::OUTGOING_MESSAGE.0 | HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0,
+      ),
+      [s_sel!(
+         "provider",
+         "Provider",
+         "The provider to use. You can also change this directly in the GIF picker",
+         "tenor",
+         [("Tenor", "tenor"), ("Giphy", "giphy"), ("Klipy", "klipy")],
+         false
+      ),],
+   ),
+   spec!(
+      "imageZoom",
+      "ImageZoom",
+      "Lets you zoom in to images and gifs. Use scroll wheel to zoom in and shift + scroll wheel to increase lens radius / size",
+      ["aerosstube"],
+      ["Media", "Utility"],
+      (false, false, true, false),
+      [],
+      HookCaps(HookCaps::DYNAMIC_THEME.0 | HookCaps::LOCAL_STORE.0),
+      [
+         s_bool!(
+            "saveZoomValues",
+            "Save Zoom Values",
+            "Whether to save zoom and lens size values",
+            true,
+            false
+         ),
+         s_bool!(
+            "invertScroll",
+            "Invert Scroll",
+            "Invert scroll",
+            true,
+            false
+         ),
+         s_bool!(
+            "nearestNeighbour",
+            "Nearest Neighbour",
+            "Use Nearest Neighbour Interpolation when scaling images",
+            false,
+            false
+         ),
+         s_bool!("square", "Square", "Make the lens square", false, false),
+         s_num!(
+            "zoom",
+            "Zoom",
+            "Zoom of the lens",
+            2.0,
+            1.0,
+            50.0,
+            0.5,
+            "x",
+            false
+         ),
+         s_num!(
+            "size",
+            "Size",
+            "Radius / Size of the lens",
+            100.0,
+            50.0,
+            1000.0,
+            25.0,
+            "px",
+            false
+         ),
+         s_num!(
+            "zoomSpeed",
+            "Zoom Speed",
+            "How fast the zoom / lens size changes",
+            0.5,
+            0.1,
+            5.0,
+            0.1,
+            "x",
+            false
+         ),
+      ],
+   ),
+   spec!(
       "mentionAvatars",
       "MentionAvatars",
       "Shows user avatars and role icons inside mentions",
@@ -54,6 +141,46 @@ pub(super) static SPECS: &[PluginSpec] = &[
          true,
          false
       ),],
+   ),
+   spec!(
+      "messageClickActions",
+      "MessageClickActions",
+      "Hold Backspace and click to delete, double click to edit/reply",
+      ["aerosstube"],
+      ["Chat", "Shortcuts"],
+      (false, false, false, false),
+      [],
+      HookCaps(HookCaps::DYNAMIC_THEME.0 | HookCaps::LOCAL_STORE.0),
+      [
+         s_bool!(
+            "enableDeleteOnClick",
+            "Enable Delete On Click",
+            "Enable delete on click while holding backspace",
+            true,
+            false
+         ),
+         s_bool!(
+            "enableDoubleClickToEdit",
+            "Enable Double Click To Edit",
+            "Enable double click to edit",
+            true,
+            false
+         ),
+         s_bool!(
+            "enableDoubleClickToReply",
+            "Enable Double Click To Reply",
+            "Enable double click to reply",
+            true,
+            false
+         ),
+         s_bool!(
+            "requireModifier",
+            "Require Modifier",
+            "Only do double click actions when shift/ctrl is held",
+            false,
+            false
+         ),
+      ],
    ),
    spec!(
       "mutedServersActivityBadge",

@@ -60,20 +60,17 @@ pub const EXPECTED_V1_PLUGIN_IDS: &[&str] = &[
 ];
 
 pub const EXPECTED_PILOT_IDS: &[&str] = &[
-   "accountPanelServerProfile",
    "alwaysExpandRoles",
    "alwaysTrust",
    "anonymiseFileNames",
    "autoDndWhilePlaying.discordDesktop",
    "betterFolders",
    "betterGifAltText",
-   "betterGifPicker",
    "betterRoleContext",
    "betterRoleDot",
    "betterSearch",
    "betterSessions",
    "betterSettings",
-   "betterUploadButton",
    "biggerStreamPreview",
    "blurNsfw",
    "callTimer",
@@ -90,10 +87,8 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "decor",
    "directFileDownload.desktop",
    "disableCallIdle",
-   "dontRoundMyTimestamps",
    "editUsers",
    "experiments",
-   "expressionManager",
    "fakeProfileThemes",
    "fixImagesQuality",
    "forceOwnerCrown",
@@ -101,21 +96,18 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "fullSearchContext",
    "gameActivityToggle",
    "gifPaste",
-   "gifProviderSwitcher",
    "greetStickerPicker",
    "hideAttachments",
    "iLoveSpam",
    "ignoreActivities",
    "imageFilename",
    "imageLink",
-   "imageZoom",
    "implicitRelationships",
    "ircColors",
    "jumpToTop",
    "keepCurrentChannel",
    "loadingQuotes",
    "memberCount",
-   "messageClickActions",
    "messageLatency",
    "messageLinkEmbeds",
    "messageLogger",
@@ -151,7 +143,6 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "relationshipNotifier",
    "replaceGoogleSearch",
    "replyTimestamp",
-   "revealAllSpoilers",
    "reverseImageSearch",
    "reviewDB",
    "roleColorEverywhere",
@@ -159,7 +150,6 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "sendTimestamps",
    "serverInfo",
    "serverListIndicators",
-   "shikiCodeblocks.desktop",
    "showAllMessageButtons",
    "showConnections",
    "showHiddenChannels",
@@ -188,7 +178,6 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "validUser",
    "vcDoubleClick",
    "vcNarrator",
-   "vencordToolbox",
    "viewIcons",
    "viewRaw",
    "voiceMessages",
@@ -277,7 +266,7 @@ fn compile_all_fixtures() -> BuiltFixtures {
       .join("wave3a-dl-only-v2")
       .join("Cargo.toml");
 
-   // Remove stale top-level .wasm files so scan_dir tests see only the 135
+   // Remove stale top-level .wasm files so scan_dir tests see only the 124
    // built plugins.
    if let Ok(entries) = fs::read_dir(&out_dir) {
       for entry in entries.flatten() {
@@ -289,11 +278,11 @@ fn compile_all_fixtures() -> BuiltFixtures {
    }
 
    let built_pilots = build_all_pilots(&root, &out_dir, &pilot_target_dir, None)
-      .expect("build all 135 wasm components");
+      .expect("build all 124 wasm components");
    assert_eq!(
       built_pilots.len(),
       EXPECTED_PILOT_IDS.len(),
-      "expected exactly 135 compiled plugins"
+      "expected exactly 124 compiled plugins"
    );
 
    println!("=== Compiled WASM Component Sizes ===");

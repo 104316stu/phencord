@@ -12,17 +12,17 @@ use crate::plugins::api::{
 };
 
 #[test]
-fn inventory_has_25_host_entries_and_valid_schema() {
+fn inventory_has_36_host_entries_and_valid_schema() {
    let native = all_native_specs();
    let all = all_specs_including_fakenitro();
 
    assert_eq!(
       all.len(),
-      25,
-      "expected 25 host entries (1 FakeNitro + 23 user catalog + 1 hidden noMiddleClickPaste), got {}",
+      36,
+      "expected 36 host entries (1 FakeNitro + 34 user catalog + 1 hidden noMiddleClickPaste), got {}",
       all.len()
    );
-   assert_eq!(native.len(), 24);
+   assert_eq!(native.len(), 35);
 
    let mut seen_ids = HashSet::with_capacity(all.len());
    let mut duplicate_ids = Vec::new();
@@ -359,7 +359,6 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
       "dearrow",
       "greetStickerPicker",
       "noProfileThemes",
-      "shikiCodeblocks.desktop",
       "translate",
       "unlockedAvatarZoom",
       "_core/accessGate",

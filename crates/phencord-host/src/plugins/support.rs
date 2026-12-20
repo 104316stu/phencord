@@ -156,13 +156,24 @@ pub const UNSUPPORTED_ON_PHOENIX_IDS: &[&str] = &[
 /// UI plugins that currently only emit CSS/config without a native Discord
 /// Phoenix GPUI hook.
 pub const NOT_YET_WORKING_IDS: &[&str] = &[
+   "accountPanelServerProfile",
    "addAttachments",
    "alwaysAnimate",
+   "betterGifPicker",
+   "betterUploadButton",
+   "dontRoundMyTimestamps",
+   "expressionManager",
    "favEmojiFirst",
+   "gifProviderSwitcher",
+   "imageZoom",
    "mentionAvatars",
+   "messageClickActions",
    "mutedServersActivityBadge",
    "noServerEmojis",
    "overrideForumDefaults",
+   "revealAllSpoilers",
+   "shikiCodeblocks.desktop",
+   "vencordToolbox",
 ];
 
 /// Plugins whose feature Discord Phoenix already has on its own.

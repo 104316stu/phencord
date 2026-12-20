@@ -1,5 +1,5 @@
 //! Parity tests verifying `FakeNitro` is the sole host-resident `Native`
-//! plugin alongside the compact 23-entry user declarative catalog (17
+//! plugin alongside the compact 34-entry user declarative catalog (39
 //! `SettingDef` keys + zero core/api pseudo-plugins).
 
 use std::collections::HashSet;
@@ -36,7 +36,27 @@ struct ExpectedEntry {
    settings:         &'static [(&'static str, &'static str, &'static str, bool, ExpectedKind)],
 }
 
-const EXPECTED_CATALOG_23: &[ExpectedEntry] = &[
+const EXPECTED_CATALOG_34: &[ExpectedEntry] = &[
+   ExpectedEntry {
+      id:               "accountPanelServerProfile",
+      status:           PluginSupport::NotYetWorking,
+      name:             "AccountPanelServerProfile",
+      description:      "Right click your account panel in the bottom left to view your profile in the current server",
+      authors:          &["aerosstube"],
+      tags:             &["Appearance", "Servers"],
+      required:         false,
+      hidden:           false,
+      requires_restart: true,
+      default_enabled:  false,
+      dependencies:     &[],
+      settings:         &[(
+         "prioritizeServerProfile",
+         "Prioritize Server Profile",
+         "Prioritize Server Profile when left clicking your account panel",
+         false,
+         ExpectedKind::Bool(false),
+      )],
+   },
    ExpectedEntry {
       id:               "addAttachments",
       status:           PluginSupport::NotYetWorking,
@@ -61,6 +81,34 @@ const EXPECTED_CATALOG_23: &[ExpectedEntry] = &[
       required:         false,
       hidden:           false,
       requires_restart: false,
+      default_enabled:  false,
+      dependencies:     &[],
+      settings:         &[],
+   },
+   ExpectedEntry {
+      id:               "betterGifPicker",
+      status:           PluginSupport::NotYetWorking,
+      name:             "BetterGifPicker",
+      description:      "Makes the gif picker open the favourite category by default",
+      authors:          &["aerosstube"],
+      tags:             &["Emotes", "Customisation"],
+      required:         false,
+      hidden:           false,
+      requires_restart: true,
+      default_enabled:  false,
+      dependencies:     &[],
+      settings:         &[],
+   },
+   ExpectedEntry {
+      id:               "betterUploadButton",
+      status:           PluginSupport::NotYetWorking,
+      name:             "BetterUploadButton",
+      description:      "Upload with a single click, open menu with right click",
+      authors:          &["aerosstube"],
+      tags:             &["Utility", "Shortcuts"],
+      required:         false,
+      hidden:           false,
+      requires_restart: true,
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[],
@@ -198,6 +246,56 @@ const EXPECTED_CATALOG_23: &[ExpectedEntry] = &[
       ],
    },
    ExpectedEntry {
+      id:               "dontRoundMyTimestamps",
+      status:           PluginSupport::NotYetWorking,
+      name:             "DontRoundMyTimestamps",
+      description:      "Always rounds relative timestamps down, so 7.6y becomes 7y instead of 8y",
+      authors:          &["aerosstube"],
+      tags:             &["Appearance", "Utility"],
+      required:         false,
+      hidden:           false,
+      requires_restart: false,
+      default_enabled:  false,
+      dependencies:     &[],
+      settings:         &[],
+   },
+   ExpectedEntry {
+      id:               "expressionManager",
+      status:           PluginSupport::NotYetWorking,
+      name:             "ExpressionManager",
+      description:      "Clone Emotes & Stickers. Adds context menu options to quickly clone, edit, or delete them. Also adds Copy & Save options for stickers",
+      authors:          &["aerosstube"],
+      tags:             &["Emotes", "Servers"],
+      required:         false,
+      hidden:           false,
+      requires_restart: false,
+      default_enabled:  false,
+      dependencies:     &[],
+      settings:         &[
+         (
+            "editAndDelete",
+            "Edit And Delete",
+            "Add \"Edit\" and \"Delete\" options to the expression picker context menu",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "stickerCopyAndOpen",
+            "Sticker Copy And Open",
+            "Add \"Copy Sticker Link\" and \"Open Sticker Link\" options to the sticker context menu",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "recents",
+            "Recents",
+            "Add \"Remove from Recents\" option to the context menu of frequently used expressions",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+      ],
+   },
+   ExpectedEntry {
       id:               "f8break",
       status:           PluginSupport::UnsupportedOnPhoenix,
       name:             "F8Break",
@@ -260,6 +358,94 @@ const EXPECTED_CATALOG_23: &[ExpectedEntry] = &[
       )],
    },
    ExpectedEntry {
+      id:               "gifProviderSwitcher",
+      status:           PluginSupport::NotYetWorking,
+      name:             "GifProviderSwitcher",
+      description:      "Allows you to use Tenor or Giphy GIF search instead of Klipy",
+      authors:          &["aerosstube"],
+      tags:             &["Media", "Chat", "Emotes"],
+      required:         false,
+      hidden:           false,
+      requires_restart: false,
+      default_enabled:  false,
+      dependencies:     &[],
+      settings:         &[(
+         "provider",
+         "Provider",
+         "The provider to use. You can also change this directly in the GIF picker",
+         false,
+         ExpectedKind::Select("tenor", &[
+            ("Tenor", "tenor"),
+            ("Giphy", "giphy"),
+            ("Klipy", "klipy"),
+         ]),
+      )],
+   },
+   ExpectedEntry {
+      id:               "imageZoom",
+      status:           PluginSupport::NotYetWorking,
+      name:             "ImageZoom",
+      description:      "Lets you zoom in to images and gifs. Use scroll wheel to zoom in and shift + scroll wheel to increase lens radius / size",
+      authors:          &["aerosstube"],
+      tags:             &["Media", "Utility"],
+      required:         false,
+      hidden:           false,
+      requires_restart: true,
+      default_enabled:  false,
+      dependencies:     &[],
+      settings:         &[
+         (
+            "saveZoomValues",
+            "Save Zoom Values",
+            "Whether to save zoom and lens size values",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "invertScroll",
+            "Invert Scroll",
+            "Invert scroll",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "nearestNeighbour",
+            "Nearest Neighbour",
+            "Use Nearest Neighbour Interpolation when scaling images",
+            false,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "square",
+            "Square",
+            "Make the lens square",
+            false,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "zoom",
+            "Zoom",
+            "Zoom of the lens",
+            false,
+            ExpectedKind::Number(2.0, 1.0, 50.0, 0.5, "x"),
+         ),
+         (
+            "size",
+            "Size",
+            "Radius / Size of the lens",
+            false,
+            ExpectedKind::Number(100.0, 50.0, 1000.0, 25.0, "px"),
+         ),
+         (
+            "zoomSpeed",
+            "Zoom Speed",
+            "How fast the zoom / lens size changes",
+            false,
+            ExpectedKind::Number(0.5, 0.1, 5.0, 0.1, "x"),
+         ),
+      ],
+   },
+   ExpectedEntry {
       id:               "mentionAvatars",
       status:           PluginSupport::NotYetWorking,
       name:             "MentionAvatars",
@@ -278,6 +464,49 @@ const EXPECTED_CATALOG_23: &[ExpectedEntry] = &[
          false,
          ExpectedKind::Bool(true),
       )],
+   },
+   ExpectedEntry {
+      id:               "messageClickActions",
+      status:           PluginSupport::NotYetWorking,
+      name:             "MessageClickActions",
+      description:      "Hold Backspace and click to delete, double click to edit/reply",
+      authors:          &["aerosstube"],
+      tags:             &["Chat", "Shortcuts"],
+      required:         false,
+      hidden:           false,
+      requires_restart: false,
+      default_enabled:  false,
+      dependencies:     &[],
+      settings:         &[
+         (
+            "enableDeleteOnClick",
+            "Enable Delete On Click",
+            "Enable delete on click while holding backspace",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "enableDoubleClickToEdit",
+            "Enable Double Click To Edit",
+            "Enable double click to edit",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "enableDoubleClickToReply",
+            "Enable Double Click To Reply",
+            "Enable double click to reply",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "requireModifier",
+            "Require Modifier",
+            "Only do double click actions when shift/ctrl is held",
+            false,
+            ExpectedKind::Bool(false),
+         ),
+      ],
    },
    ExpectedEntry {
       id:               "mutedServersActivityBadge",
@@ -438,6 +667,327 @@ const EXPECTED_CATALOG_23: &[ExpectedEntry] = &[
       settings:         &[],
    },
    ExpectedEntry {
+      id:               "revealAllSpoilers",
+      status:           PluginSupport::NotYetWorking,
+      name:             "RevealAllSpoilers",
+      description:      "Reveal all spoilers in a message by Ctrl-clicking a spoiler, or in the chat with Ctrl+Shift-click",
+      authors:          &["aerosstube"],
+      tags:             &["Accessibility", "Chat", "Shortcuts", "Utility"],
+      required:         false,
+      hidden:           false,
+      requires_restart: false,
+      default_enabled:  false,
+      dependencies:     &[],
+      settings:         &[],
+   },
+   ExpectedEntry {
+      id:               "shikiCodeblocks.desktop",
+      status:           PluginSupport::NotYetWorking,
+      name:             "ShikiCodeblocks",
+      description:      "Brings vscode-style codeblocks into Discord, powered by Shiki",
+      authors:          &["aerosstube"],
+      tags:             &["Appearance", "Chat", "Customisation"],
+      required:         false,
+      hidden:           false,
+      requires_restart: false,
+      default_enabled:  false,
+      dependencies:     &[],
+      settings:         &[
+         (
+            "theme",
+            "Theme",
+            "Default themes",
+            false,
+            ExpectedKind::Select(
+               "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/dark-plus.json",
+               &[
+                  (
+                     "Dark Plus",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/dark-plus.json",
+                  ),
+                  (
+                     "Material Candy",
+                     "https://raw.githubusercontent.com/millsp/material-candy/master/material-candy.json",
+                  ),
+                  (
+                     "Andromeeda",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/andromeeda.json",
+                  ),
+                  (
+                     "Aurora X",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/aurora-x.json",
+                  ),
+                  (
+                     "Ayu Dark",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/ayu-dark.json",
+                  ),
+                  (
+                     "Catppuccin Latte",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/catppuccin-latte.json",
+                  ),
+                  (
+                     "Catppuccin Frappe",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/catppuccin-frappe.json",
+                  ),
+                  (
+                     "Catppuccin Macchiato",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/catppuccin-macchiato.json",
+                  ),
+                  (
+                     "Catppuccin Mocha",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/catppuccin-mocha.json",
+                  ),
+                  (
+                     "Dracula Soft",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/dracula-soft.json",
+                  ),
+                  (
+                     "Dracula",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/dracula.json",
+                  ),
+                  (
+                     "Everforest Dark",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/everforest-dark.json",
+                  ),
+                  (
+                     "Everforest Light",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/everforest-light.json",
+                  ),
+                  (
+                     "Github Dark Default",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-dark-default.json",
+                  ),
+                  (
+                     "Github Dark Dimmed",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-dark-dimmed.json",
+                  ),
+                  (
+                     "Github Dark High Contrast",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-dark-high-contrast.json",
+                  ),
+                  (
+                     "Github Dark",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-dark.json",
+                  ),
+                  (
+                     "Github Light Default",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-light-default.json",
+                  ),
+                  (
+                     "Github Light High Contrast",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-light-high-contrast.json",
+                  ),
+                  (
+                     "Github Light",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-light.json",
+                  ),
+                  (
+                     "Gruv Box Dark Hard",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-dark-hard.json",
+                  ),
+                  (
+                     "Gruv Box Dark Medium",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-dark-medium.json",
+                  ),
+                  (
+                     "Gruv Box Dark Soft",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-dark-soft.json",
+                  ),
+                  (
+                     "Gruv Box Light Hard",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-light-hard.json",
+                  ),
+                  (
+                     "Gruv Box Light Medium",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-light-medium.json",
+                  ),
+                  (
+                     "Gruv Box Light Soft",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-light-soft.json",
+                  ),
+                  (
+                     "Houston",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/houston.json",
+                  ),
+                  (
+                     "Kanagawa Dragon",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/kanagawa-dragon.json",
+                  ),
+                  (
+                     "Kanagawa Lotus",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/kanagawa-lotus.json",
+                  ),
+                  (
+                     "Kanagawa Wave",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/kanagawa-wave.json",
+                  ),
+                  (
+                     "Laser Wave",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/laserwave.json",
+                  ),
+                  (
+                     "Light Plus",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/light-plus.json",
+                  ),
+                  (
+                     "Material Darker",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/material-theme-darker.json",
+                  ),
+                  (
+                     "Material Default",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/material-theme.json",
+                  ),
+                  (
+                     "Material Lighter",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/material-theme-lighter.json",
+                  ),
+                  (
+                     "Material Ocean",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/material-theme-ocean.json",
+                  ),
+                  (
+                     "Material Palenight",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/material-theme-palenight.json",
+                  ),
+                  (
+                     "Min Dark",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/min-dark.json",
+                  ),
+                  (
+                     "Min Light",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/min-light.json",
+                  ),
+                  (
+                     "Monokai",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/monokai.json",
+                  ),
+                  (
+                     "Night Owl",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/night-owl.json",
+                  ),
+                  (
+                     "Nord",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/nord.json",
+                  ),
+                  (
+                     "One Dark Pro",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/one-dark-pro.json",
+                  ),
+                  (
+                     "One Light",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/one-light.json",
+                  ),
+                  (
+                     "Plastic",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/plastic.json",
+                  ),
+                  (
+                     "Poimandres",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/poimandres.json",
+                  ),
+                  (
+                     "Red",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/red.json",
+                  ),
+                  (
+                     "Rose Pine Dawn",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/rose-pine-dawn.json",
+                  ),
+                  (
+                     "Rose Pine Moon",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/rose-pine-moon.json",
+                  ),
+                  (
+                     "Rose Pine",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/rose-pine.json",
+                  ),
+                  (
+                     "Slack Dark",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/slack-dark.json",
+                  ),
+                  (
+                     "Slack Ochin",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/slack-ochin.json",
+                  ),
+                  (
+                     "Snazzy Light",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/snazzy-light.json",
+                  ),
+                  (
+                     "Solarized Dark",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/solarized-dark.json",
+                  ),
+                  (
+                     "Solarized Light",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/solarized-light.json",
+                  ),
+                  (
+                     "Synthwave84",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/synthwave-84.json",
+                  ),
+                  (
+                     "Tokyo Night",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/tokyo-night.json",
+                  ),
+                  (
+                     "Vesper",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/vesper.json",
+                  ),
+                  (
+                     "Vitesse Black",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/vitesse-black.json",
+                  ),
+                  (
+                     "Vitesse Dark",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/vitesse-dark.json",
+                  ),
+                  (
+                     "Vitesse Light",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/vitesse-light.json",
+                  ),
+               ],
+            ),
+         ),
+         (
+            "customTheme",
+            "Custom Theme",
+            "A link to a custom vscode theme",
+            false,
+            ExpectedKind::String("", "https://.../theme.json"),
+         ),
+         (
+            "tryDiscordHighlighter",
+            "Try Discord's highlighter",
+            "Use the more lightweight default Discord highlighter and theme.",
+            false,
+            ExpectedKind::Select("SECONDARY", &[
+               ("Never", "NEVER"),
+               ("Prefer Shiki instead of Discord's highlighter", "SECONDARY"),
+               ("Prefer Discord's highlighter instead of Shiki", "PRIMARY"),
+               ("Always", "ALWAYS"),
+            ]),
+         ),
+         (
+            "useDevIcon",
+            "Use Dev Icon",
+            "How to show language icons on codeblocks",
+            false,
+            ExpectedKind::Select("GREYSCALE", &[
+               ("Disabled", "DISABLED"),
+               ("Colorless", "GREYSCALE"),
+               ("Colored", "COLOR"),
+            ]),
+         ),
+         (
+            "bgOpacity",
+            "Bg Opacity",
+            "Background opacity",
+            false,
+            ExpectedKind::Number(100.0, 0.0, 100.0, 5.0, "%"),
+         ),
+      ],
+   },
+   ExpectedEntry {
       id:               "spotifyCrack",
       status:           PluginSupport::UnsupportedOnPhoenix,
       name:             "SpotifyCrack",
@@ -481,6 +1031,26 @@ const EXPECTED_CATALOG_23: &[ExpectedEntry] = &[
       settings:         &[],
    },
    ExpectedEntry {
+      id:               "vencordToolbox",
+      status:           PluginSupport::NotYetWorking,
+      name:             "VencordToolbox",
+      description:      "Adds a button to the titlebar that houses Vencord quick actions",
+      authors:          &["aerosstube"],
+      tags:             &["Utility", "Developers"],
+      required:         false,
+      hidden:           false,
+      requires_restart: false,
+      default_enabled:  false,
+      dependencies:     &[],
+      settings:         &[(
+         "showPluginMenu",
+         "Show Plugin Menu",
+         "Show the plugins menu in the toolbox",
+         false,
+         ExpectedKind::Bool(true),
+      )],
+   },
+   ExpectedEntry {
       id:               "voiceDownload",
       status:           PluginSupport::BuiltIntoDiscord,
       name:             "VoiceDownload",
@@ -497,14 +1067,14 @@ const EXPECTED_CATALOG_23: &[ExpectedEntry] = &[
 ];
 
 #[test]
-fn cutover_keeps_only_fakenitro_and_23_user_catalog_entries() {
+fn cutover_keeps_only_fakenitro_and_34_user_catalog_entries() {
    let all = all_specs_including_fakenitro();
    assert_eq!(
       all.len(),
-      25,
-      "1 FakeNitro + 23 catalog + 1 hidden unavailable"
+      36,
+      "1 FakeNitro + 34 catalog + 1 hidden unavailable"
    );
-   assert_eq!(all_native_specs().len(), 24, "23 catalog + 1 hidden");
+   assert_eq!(all_native_specs().len(), 35, "34 catalog + 1 hidden");
 
    let mut host_native: Vec<&str> = all
       .iter()
@@ -516,7 +1086,7 @@ fn cutover_keeps_only_fakenitro_and_23_user_catalog_entries() {
    expected.sort_unstable();
    assert_eq!(host_native, expected);
 
-   let catalog_ids: HashSet<&str> = EXPECTED_CATALOG_23.iter().map(|e| e.id).collect();
+   let catalog_ids: HashSet<&str> = EXPECTED_CATALOG_34.iter().map(|e| e.id).collect();
    for spec in &all {
       if spec.id == "noMiddleClickPaste" {
          assert!(spec.hidden);
@@ -533,14 +1103,14 @@ fn cutover_keeps_only_fakenitro_and_23_user_catalog_entries() {
 }
 
 #[test]
-fn declarative_catalog_preserves_all_23_entries_and_17_setting_keys_verbatim() {
+fn declarative_catalog_preserves_all_34_entries_and_39_setting_keys_verbatim() {
    let actual = catalog::non_native_specs();
-   assert_eq!(actual.len(), 23);
-   assert_eq!(EXPECTED_CATALOG_23.len(), 23);
+   assert_eq!(actual.len(), 34);
+   assert_eq!(EXPECTED_CATALOG_34.len(), 34);
 
    let mut total_settings = 0usize;
    let mut seen_ids = HashSet::new();
-   for exp in EXPECTED_CATALOG_23 {
+   for exp in EXPECTED_CATALOG_34 {
       assert!(seen_ids.insert(exp.id), "duplicate expected id {}", exp.id);
       let spec = find_spec(exp.id).unwrap_or_else(|| panic!("missing catalog spec {}", exp.id));
       assert_eq!(static_plugin_support(spec.id), exp.status, "{}", exp.id);
@@ -594,7 +1164,7 @@ fn declarative_catalog_preserves_all_23_entries_and_17_setting_keys_verbatim() {
          assert_eq!(akind, *ekind, "{}.{ek} kind", exp.id);
       }
    }
-   assert_eq!(total_settings, 17, "must preserve all 17 SettingDef keys");
+   assert_eq!(total_settings, 39, "must preserve all 39 SettingDef keys");
 }
 
 #[test]
