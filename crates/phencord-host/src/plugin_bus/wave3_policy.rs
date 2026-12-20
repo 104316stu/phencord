@@ -9,8 +9,10 @@
 #![allow(dead_code)]
 
 use std::sync::atomic::{
+   AtomicBool,
    AtomicU8,
    AtomicU32,
+   AtomicUsize,
    Ordering,
 };
 
@@ -40,6 +42,16 @@ pub const DEFAULT_AVATAR_ZOOM_X100: u32 = 200;
 pub const MIN_AVATAR_ZOOM_X100: u32 = 100;
 pub const MAX_AVATAR_ZOOM_X100: u32 = 1600;
 
+pub const DEFAULT_IMAGE_ZOOM_MAX: f32 = 50.0;
+pub const MIN_IMAGE_ZOOM_MAX: f32 = 1.0;
+pub const MAX_IMAGE_ZOOM_MAX: f32 = 50.0;
+
+pub const DEFAULT_IMAGE_ZOOM_SPEED: f32 = 1.0;
+pub const MIN_IMAGE_ZOOM_SPEED: f32 = 0.1;
+pub const MAX_IMAGE_ZOOM_SPEED: f32 = 5.0;
+
+pub const DEFAULT_SHIKI_THEME_PRESET_ID: usize = 0;
+
 pub const FRIEND_SORT_DEFAULT: u8 = 0;
 pub const FRIEND_SORT_ASC: u8 = 1;
 pub const FRIEND_SORT_DESC: u8 = 2;
@@ -47,6 +59,10 @@ pub const FRIEND_SORT_DESC: u8 = 2;
 static POLICY_BITS: AtomicU32 = AtomicU32::new(0);
 static AVATAR_ZOOM_X100: AtomicU32 = AtomicU32::new(DEFAULT_AVATAR_ZOOM_X100);
 static FRIEND_SORT_MODE: AtomicU8 = AtomicU8::new(FRIEND_SORT_DEFAULT);
+static IMAGE_ZOOM_MAX_BITS: AtomicU32 = AtomicU32::new(DEFAULT_IMAGE_ZOOM_MAX.to_bits());
+static IMAGE_ZOOM_SPEED_BITS: AtomicU32 = AtomicU32::new(DEFAULT_IMAGE_ZOOM_SPEED.to_bits());
+static IMAGE_ZOOM_INVERT_SCROLL: AtomicBool = AtomicBool::new(false);
+static SHIKI_THEME_PRESET_ID: AtomicUsize = AtomicUsize::new(DEFAULT_SHIKI_THEME_PRESET_ID);
 
 /// Clamps an integer `zoom * 100` multiplier into `100..=1600`.
 #[inline]
@@ -164,8 +180,82 @@ pub fn friend_sort_mode() -> u8 {
    FRIEND_SORT_MODE.load(Ordering::Acquire)
 }
 
+/// Clamps `imageZoom` maximum zoom into `1.0..=50.0`, rejecting `NaN` and
+/// infinities back to [`DEFAULT_IMAGE_ZOOM_MAX`].
+#[inline]
+pub fn clamp_image_zoom_max(raw: f32) -> f32 {
+   if !raw.is_finite() {
+      return DEFAULT_IMAGE_ZOOM_MAX;
+   }
+   raw.clamp(MIN_IMAGE_ZOOM_MAX, MAX_IMAGE_ZOOM_MAX)
+}
+
+/// Clamps `imageZoom` scroll speed into `0.1..=5.0`, rejecting `NaN` and
+/// infinities back to [`DEFAULT_IMAGE_ZOOM_SPEED`].
+#[inline]
+pub fn clamp_image_zoom_speed(raw: f32) -> f32 {
+   if !raw.is_finite() {
+      return DEFAULT_IMAGE_ZOOM_SPEED;
+   }
+   raw.clamp(MIN_IMAGE_ZOOM_SPEED, MAX_IMAGE_ZOOM_SPEED)
+}
+
+/// Atomically updates `imageZoom` pure-float detour parameters.
+pub fn set_image_zoom_settings(max_zoom: f32, speed: f32, invert_scroll: bool) {
+   IMAGE_ZOOM_MAX_BITS.store(clamp_image_zoom_max(max_zoom).to_bits(), Ordering::Release);
+   IMAGE_ZOOM_SPEED_BITS.store(clamp_image_zoom_speed(speed).to_bits(), Ordering::Release);
+   IMAGE_ZOOM_INVERT_SCROLL.store(invert_scroll, Ordering::Release);
+}
+
+/// Returns the configured `imageZoom` max zoom cap (`1.0..=50.0`).
+#[inline]
+pub fn image_zoom_max() -> f32 {
+   clamp_image_zoom_max(f32::from_bits(IMAGE_ZOOM_MAX_BITS.load(Ordering::Acquire)))
+}
+
+/// Returns the configured `imageZoom` wheel speed multiplier (`0.1..=5.0`).
+#[inline]
+pub fn image_zoom_speed() -> f32 {
+   clamp_image_zoom_speed(f32::from_bits(
+      IMAGE_ZOOM_SPEED_BITS.load(Ordering::Acquire),
+   ))
+}
+
+/// Returns whether `imageZoom` inverts scroll-wheel zoom direction.
+#[inline]
+pub fn image_zoom_invert_scroll() -> bool {
+   IMAGE_ZOOM_INVERT_SCROLL.load(Ordering::Acquire)
+}
+
+/// Clamps a built-in `HighlightTheme` preset ID into
+/// `0..available_themes().len()`, falling back to
+/// [`DEFAULT_SHIKI_THEME_PRESET_ID`] (`Dark Plus`).
+#[inline]
+pub fn clamp_shiki_theme_preset_id(preset_id: usize) -> usize {
+   if preset_id < phencord_themes::highlight::available_themes().len() {
+      preset_id
+   } else {
+      DEFAULT_SHIKI_THEME_PRESET_ID
+   }
+}
+
+/// Atomically selects the active built-in `HighlightTheme` preset ID for
+/// `shikiCodeblocks.desktop`.
+#[inline]
+pub fn set_shiki_theme_preset_id(preset_id: usize) {
+   SHIKI_THEME_PRESET_ID.store(clamp_shiki_theme_preset_id(preset_id), Ordering::Release);
+}
+
+/// Returns the active built-in `HighlightTheme` preset ID.
+#[inline]
+pub fn shiki_theme_preset_id() -> usize {
+   clamp_shiki_theme_preset_id(SHIKI_THEME_PRESET_ID.load(Ordering::Acquire))
+}
+
 /// Resets all Wave 3 policy flags and parameters to defaults.
 pub fn reset_policy_state() {
+   set_image_zoom_settings(DEFAULT_IMAGE_ZOOM_MAX, DEFAULT_IMAGE_ZOOM_SPEED, false);
+   set_shiki_theme_preset_id(DEFAULT_SHIKI_THEME_PRESET_ID);
    set_policy_state(0, DEFAULT_AVATAR_ZOOM_X100, FRIEND_SORT_DEFAULT);
 }
 

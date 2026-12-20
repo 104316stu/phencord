@@ -43,8 +43,11 @@ use super::{
       attach_if_needed,
    },
    wave3_policy::{
+      DEFAULT_SHIKI_THEME_PRESET_ID,
       POLICY_SHIKI_CODEBLOCKS,
       is_policy_enabled,
+      set_shiki_theme_preset_id as store_shiki_theme_preset_id,
+      shiki_theme_preset_id,
    },
 };
 use crate::ui_tap;
@@ -142,9 +145,6 @@ const _: () = {
    assert!(core::mem::offset_of!(HighlightResultRaw, spans) == 0x18);
 };
 
-/// Active built-in theme index into `available_themes()` (default `0` =
-/// `DARK_PLUS`).
-static SHIKI_THEME_IDX: AtomicUsize = AtomicUsize::new(0);
 /// Fast-path gate avoiding the `RwLock` on every codeblock when using a
 /// built-in theme.
 static SHIKI_CUSTOM_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -162,6 +162,15 @@ type SyntaxHighlightDispatchFn = unsafe extern "C" fn(
    u8,
 ) -> *mut HighlightResultRaw;
 
+/// Selects a built-in Shiki `HighlightTheme` preset by numeric ID stored in
+/// `wave3_policy` (out-of-range IDs fall back to `Dark Plus`) and clears any
+/// custom theme override.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn set_shiki_theme_preset_id(preset_id: usize) {
+   store_shiki_theme_preset_id(preset_id);
+   set_shiki_custom_theme(None);
+}
+
 /// Selects a built-in Shiki theme by id, name, alias, or CDN URL stem and
 /// clears any custom theme override.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -170,9 +179,8 @@ pub fn set_shiki_theme_by_name(name: &str) {
    let idx = available_themes()
       .iter()
       .position(|t| t.id == target.id)
-      .unwrap_or(0);
-   SHIKI_THEME_IDX.store(idx, Ordering::Release);
-   set_shiki_custom_theme(None);
+      .unwrap_or(DEFAULT_SHIKI_THEME_PRESET_ID);
+   set_shiki_theme_preset_id(idx);
 }
 
 /// Installs or clears a parsed custom VSCode/TextMate syntax theme override.
@@ -197,14 +205,13 @@ pub fn set_shiki_custom_theme(theme: Option<OwnedHighlightTheme>) {
 /// custom theme override.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn clear_shiki_theme() {
-   SHIKI_THEME_IDX.store(0, Ordering::Release);
-   set_shiki_custom_theme(None);
+   set_shiki_theme_preset_id(DEFAULT_SHIKI_THEME_PRESET_ID);
 }
 
 #[inline]
 pub(super) fn active_builtin_theme() -> &'static HighlightTheme {
    let themes = available_themes();
-   let idx = SHIKI_THEME_IDX.load(Ordering::Acquire);
+   let idx = shiki_theme_preset_id();
    themes
       .get(idx)
       .copied()

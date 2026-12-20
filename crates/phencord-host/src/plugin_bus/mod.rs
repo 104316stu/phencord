@@ -15,6 +15,8 @@
 mod audio_voice;
 mod client_actions;
 pub(crate) mod composer_hooks;
+mod image_zoom_hook;
+#[cfg(test)] mod image_zoom_hook_tests;
 mod install;
 mod install_plugin_hooks;
 mod mac_notifications;
@@ -97,6 +99,7 @@ pub use shiki_hook::{
    clear_shiki_theme,
    set_shiki_custom_theme,
    set_shiki_theme_by_name,
+   set_shiki_theme_preset_id,
 };
 #[cfg(test)]
 #[allow(unused_imports)]
@@ -109,11 +112,18 @@ pub(crate) use wave3_hooks::{
 #[allow(unused_imports)]
 pub use wave3_policy::{
    DEFAULT_AVATAR_ZOOM_X100,
+   DEFAULT_IMAGE_ZOOM_MAX,
+   DEFAULT_IMAGE_ZOOM_SPEED,
+   DEFAULT_SHIKI_THEME_PRESET_ID,
    FRIEND_SORT_ASC,
    FRIEND_SORT_DEFAULT,
    FRIEND_SORT_DESC,
    MAX_AVATAR_ZOOM_X100,
+   MAX_IMAGE_ZOOM_MAX,
+   MAX_IMAGE_ZOOM_SPEED,
    MIN_AVATAR_ZOOM_X100,
+   MIN_IMAGE_ZOOM_MAX,
+   MIN_IMAGE_ZOOM_SPEED,
    POLICY_ALWAYS_ANIMATE,
    POLICY_ALWAYS_TRUST,
    POLICY_BETTER_FOLDERS_CLOSE_OTHERS,
@@ -139,14 +149,22 @@ pub use wave3_policy::{
    avatar_zoom_max,
    clamp_avatar_zoom,
    clamp_friend_sort_mode,
+   clamp_image_zoom_max,
+   clamp_image_zoom_speed,
+   clamp_shiki_theme_preset_id,
    clamp_zoom_x100,
    forum_layout_override,
    forum_sort_override,
    friend_sort_mode,
+   image_zoom_invert_scroll,
+   image_zoom_max,
+   image_zoom_speed,
    is_policy_enabled,
    policy_bits,
    reset_policy_state,
+   set_image_zoom_settings,
    set_policy_state,
+   shiki_theme_preset_id,
 };
 
 pub(super) struct BusTargets {

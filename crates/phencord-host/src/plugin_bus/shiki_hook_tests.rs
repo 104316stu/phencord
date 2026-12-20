@@ -28,12 +28,15 @@ use super::{
       detour_syntax_highlight_dispatch,
       set_shiki_custom_theme,
       set_shiki_theme_by_name,
+      set_shiki_theme_preset_id,
       try_write_highlight_result,
    },
    wave3_policy::{
+      DEFAULT_SHIKI_THEME_PRESET_ID,
       POLICY_SHIKI_CODEBLOCKS,
       reset_policy_state,
       set_policy_state,
+      shiki_theme_preset_id,
    },
 };
 use crate::ui_tap::{
@@ -232,6 +235,65 @@ fn theme_state_switches_builtin_and_custom_with_underline() {
    set_shiki_theme_by_name("nord");
    assert_eq!(active_builtin_theme().id, "nord");
    clear_shiki_theme();
+   assert_eq!(active_builtin_theme().id, "dark-plus");
+   assert_eq!(shiki_theme_preset_id(), DEFAULT_SHIKI_THEME_PRESET_ID);
+}
+
+#[test]
+fn theme_preset_id_switches_runtime_colors_clears_custom_and_clamps() {
+   let _lock = crate::plugins::api::THEME_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let _state = StateGuard::enter();
+   let _alloc = AllocGuard::install();
+
+   let dracula_idx = phencord_themes::highlight::available_themes()
+      .iter()
+      .position(|t| t.id == "dracula")
+      .expect("dracula preset");
+   let custom = parse_vscode_theme_json(
+      r##"{
+         "name": "Override",
+         "tokenColors": [
+            { "scope": "keyword", "settings": { "foreground": "#010203" } }
+         ]
+      }"##,
+   )
+   .expect("parse custom theme");
+   set_shiki_custom_theme(Some(custom));
+   set_shiki_theme_preset_id(dracula_idx);
+   assert_eq!(shiki_theme_preset_id(), dracula_idx);
+   assert_eq!(active_builtin_theme().id, "dracula");
+
+   set_policy_state(POLICY_SHIKI_CODEBLOCKS, 200, 0);
+   let lang = "rust";
+   let code = "let x = 1;";
+   let mut out = HighlightResultRaw::none();
+   // SAFETY: Valid pointers to stack inputs and live output slot.
+   let ok = unsafe {
+      try_write_highlight_result(
+         &mut out,
+         lang.as_ptr(),
+         lang.len(),
+         code.as_ptr(),
+         code.len(),
+      )
+   };
+   assert!(ok);
+   // SAFETY: Allocated by `AllocGuard` via `try_write_highlight_result`.
+   unsafe {
+      let spans = core::slice::from_raw_parts(out.spans.ptr, out.spans.len);
+      assert!(spans.iter().any(|s| s.fg == [1, 0xFF, 0x79, 0xC6]));
+      dealloc_bytes(out.text.ptr, out.text.cap, 1);
+      dealloc_bytes(
+         out.spans.ptr.cast(),
+         out.spans.cap * core::mem::size_of::<StyledSpanRaw>(),
+         core::mem::align_of::<StyledSpanRaw>(),
+      );
+   }
+
+   set_shiki_theme_preset_id(usize::MAX);
+   assert_eq!(shiki_theme_preset_id(), DEFAULT_SHIKI_THEME_PRESET_ID);
    assert_eq!(active_builtin_theme().id, "dark-plus");
 }
 

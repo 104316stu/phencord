@@ -11,6 +11,10 @@
 //! - `shikiCodeblocks.desktop`: `syntax_highlight_dispatch_rva` (triple-OS
 //!   verified `0x30`-byte `sret` returning `tag == 1` truecolor ANSI spans;
 //!   wired in `shiki_hook.rs`)
+//! - `imageZoom`: `max_zoom_formula_rva`, `zoom_wheel_step_rva`,
+//!   `zoom_out_step_rva` (cross-OS pure-float leaves; wired in
+//!   `image_zoom_hook.rs`; `media_viewer_zoom_rva` stays deferred because it is
+//!   read-only `Viewer::render`)
 //!
 //! Targets intentionally NOT hooked due to unverified or complex struct/enum
 //! ABIs (counted in `summary.skipped`):
@@ -41,6 +45,7 @@ use std::{
 use phencord_sigscan::Wave3HookSigs;
 
 use super::{
+   image_zoom_hook,
    retry::SyncOutcome,
    shiki_hook,
    wave3_hooks::{
@@ -49,6 +54,7 @@ use super::{
    },
    wave3_policy::{
       POLICY_BETTER_FOLDERS_CLOSE_OTHERS,
+      POLICY_IMAGE_ZOOM,
       POLICY_SHIKI_CODEBLOCKS,
       is_policy_enabled,
    },
@@ -163,10 +169,20 @@ pub(super) unsafe fn install_part2(
    }
 
    let shiki_on = attach_all || is_policy_enabled(POLICY_SHIKI_CODEBLOCKS);
+   let image_zoom_on = attach_all || is_policy_enabled(POLICY_IMAGE_ZOOM);
    // SAFETY: `syntax_highlight_dispatch_rva` matches the triple-OS `sret` ABI
-   // wired in `shiki_hook::install_shiki_hook`.
+   // wired in `shiki_hook::install_shiki_hook`, and the three `imageZoom` RVAs
+   // are pure-float leaves wired in
+   // `image_zoom_hook::install_image_zoom_hooks`.
    unsafe {
       shiki_hook::install_shiki_hook(&mut summary, shiki_on, base_live, sigs, outcome);
+      image_zoom_hook::install_image_zoom_hooks(
+         &mut summary,
+         image_zoom_on,
+         base_live,
+         sigs,
+         outcome,
+      );
    }
 
    summary
