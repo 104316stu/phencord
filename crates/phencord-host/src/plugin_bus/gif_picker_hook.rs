@@ -31,22 +31,25 @@ use std::{
 
 use phencord_sigscan::Wave3HookSigs;
 
-use super::{
-   retry::SyncOutcome,
-   wave3_hooks::Wave3InstallSummary,
-};
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
+use super::wave3_hooks::attach_if_needed;
 #[cfg(any(
    test,
    all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
    all(target_os = "linux", target_arch = "x86_64")
 ))]
+use super::wave3_policy::{
+   POLICY_BETTER_GIF_PICKER,
+   is_policy_enabled,
+};
 use super::{
-   wave3_hooks::attach_if_needed,
-   wave3_policy::{
-      POLICY_BETTER_GIF_PICKER,
-      is_policy_enabled,
-   },
+   retry::SyncOutcome,
+   wave3_hooks::Wave3InstallSummary,
 };
 
 pub(super) const GIF_PICKER_STRUCT_LEN: usize = 0x4F0;
