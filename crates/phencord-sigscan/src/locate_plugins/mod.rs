@@ -37,6 +37,8 @@ mod wave3b_part2;
 #[cfg(test)] mod wave3b_tests;
 mod wave3c;
 #[cfg(test)] mod wave3c_tests;
+mod wave4;
+#[cfg(test)] mod wave4_tests;
 
 use std::collections::{
    BTreeSet,

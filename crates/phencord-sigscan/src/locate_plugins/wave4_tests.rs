@@ -1,0 +1,404 @@
+//! Synthetic cross-OS (AArch64 Mach-O, x86-64 PE, and x86-64 ELF64 RELA) unit
+//! tests for Wave 4 Tier 1 locators in `locate_plugins::wave4`.
+
+#![forbid(unsafe_code)]
+
+use std::collections::HashSet;
+
+use super::wave3::{
+   Wave3Anchors,
+   Wave3HookSigs,
+   locate_wave3,
+};
+use crate::{
+   image::{
+      Arch,
+      BinaryFormat,
+      BinaryImage,
+      PointerMode,
+      RelativeReloc,
+      Section,
+   },
+   locate::find_code_refs,
+};
+
+const TEXT_VA: u64 = 0x10_0000;
+const RODATA_VA: u64 = 0x20_0000;
+const DATA_VA: u64 = 0x30_0000;
+
+const S_MOTION_UNIX: &str = "crates/foo/src/ops/motion_overrides.rs";
+const S_MOTION_WIN: &str = "crates\\foo\\src\\ops\\motion_overrides.rs";
+const S_MATCH_SOME: &str = "match_some";
+const S_MATCH_ALL: &str = "match_all";
+
+#[derive(Clone, Copy)]
+enum Op {
+   Call(&'static str),
+   TailJump(&'static str),
+   Text(&'static str),
+   LocSlot(&'static str, u32, u32),
+   Pad(usize),
+   Ret,
+}
+
+type Prog = Vec<(&'static str, Vec<Op>)>;
+
+fn targets() -> Vec<(BinaryFormat, Arch)> {
+   if cfg!(any(target_arch = "x86_64", feature = "all-targets")) {
+      vec![
+         (BinaryFormat::MachO, Arch::Arm64),
+         (BinaryFormat::Pe, Arch::X64),
+         (BinaryFormat::Elf, Arch::X64),
+      ]
+   } else {
+      vec![(BinaryFormat::MachO, Arch::Arm64)]
+   }
+}
+
+fn words(ws: &[u32]) -> Vec<u8> {
+   ws.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+fn rel32(pc: u64, len: u64, target: u64) -> [u8; 4] {
+   ((target as i64 - (pc + len) as i64) as i32).to_le_bytes()
+}
+
+fn arm64_adrp(rd: u32, pc: u64, target: u64) -> u32 {
+   let pages = ((target >> 12) as i64 - (pc >> 12) as i64) as u32;
+   0x9000_0000 | ((pages & 3) << 29) | (((pages >> 2) & 0x7_FFFF) << 5) | rd
+}
+
+fn encode_op(arch: Arch, op: Op, pc: u64, target: u64) -> Vec<u8> {
+   match (arch, op) {
+      (Arch::Arm64, Op::Call(_)) => {
+         words(&[0x9400_0000 | (((target as i64 - pc as i64) >> 2) as u32 & 0x03FF_FFFF)])
+      },
+      (Arch::Arm64, Op::TailJump(_)) => {
+         words(&[0x1400_0000 | (((target as i64 - pc as i64) >> 2) as u32 & 0x03FF_FFFF)])
+      },
+      (Arch::Arm64, Op::Text(_) | Op::LocSlot(..)) => {
+         words(&[
+            arm64_adrp(9, pc, target),
+            0x9100_0000 | (((target & 0xFFF) as u32) << 10) | (9 << 5) | 9,
+         ])
+      },
+      (Arch::Arm64, Op::Pad(n)) => words(&vec![0xD503_201F; n / 4]),
+      (Arch::Arm64, Op::Ret) => words(&[0xD65F_03C0]),
+
+      (Arch::X64, Op::Call(_)) => [&[0xE8][..], &rel32(pc, 5, target)].concat(),
+      (Arch::X64, Op::TailJump(_)) => [&[0xE9][..], &rel32(pc, 5, target)].concat(),
+      (Arch::X64, Op::Text(_) | Op::LocSlot(..)) => {
+         [&[0x48, 0x8D, 0x15][..], &rel32(pc, 7, target)].concat()
+      },
+      (Arch::X64, Op::Pad(n)) => vec![0x90; n],
+      (Arch::X64, Op::Ret) => vec![0xC3],
+   }
+}
+
+fn scan_fixture(
+   format: BinaryFormat,
+   arch: Arch,
+   program: &Prog,
+) -> (Wave3HookSigs, impl Fn(&str) -> Option<u64>) {
+   let mut starts = Vec::new();
+   let mut va = TEXT_VA;
+   for (_, ops) in program {
+      starts.push(va);
+      for op in ops {
+         va += encode_op(arch, *op, va, va).len() as u64;
+      }
+      va += encode_op(arch, Op::Ret, va, va).len() as u64;
+   }
+   let names: Vec<&'static str> = program.iter().map(|(n, _)| *n).collect();
+   let fn_va = |name: &str| -> u64 {
+      let idx = names.iter().position(|n| *n == name).unwrap();
+      starts[idx]
+   };
+
+   let mut rodata = Vec::new();
+   let mut str_vas: Vec<(&'static str, u64)> = Vec::new();
+   let intern = |ro: &mut Vec<u8>, vas: &mut Vec<(&'static str, u64)>, s: &'static str| -> u64 {
+      if let Some((_, existing)) = vas.iter().find(|(k, _)| *k == s) {
+         return *existing;
+      }
+      let tva = RODATA_VA + ro.len() as u64;
+      ro.extend_from_slice(s.as_bytes());
+      ro.push(0);
+      vas.push((s, tva));
+      tva
+   };
+
+   let mut data = Vec::new();
+   let mut relocs = Vec::new();
+   let mut loc_vas: Vec<(&'static str, u64)> = Vec::new();
+
+   for (_, ops) in program {
+      for op in ops {
+         match *op {
+            Op::Text(s) => {
+               intern(&mut rodata, &mut str_vas, s);
+            },
+            Op::LocSlot(s, line, col) => {
+               let target = intern(&mut rodata, &mut str_vas, s);
+               if !loc_vas.iter().any(|(k, _)| *k == s) {
+                  let slot_va = DATA_VA + data.len() as u64;
+                  if format == BinaryFormat::Elf {
+                     data.extend_from_slice(&0u64.to_le_bytes());
+                     relocs.push(RelativeReloc {
+                        va:        slot_va,
+                        target_va: target,
+                     });
+                  } else {
+                     data.extend_from_slice(&target.to_le_bytes());
+                  }
+                  data.extend_from_slice(&(s.len() as u64).to_le_bytes());
+                  data.extend_from_slice(&line.to_le_bytes());
+                  data.extend_from_slice(&col.to_le_bytes());
+                  loc_vas.push((s, slot_va));
+               }
+            },
+            _ => {},
+         }
+      }
+   }
+
+   let mut text = Vec::new();
+   for (idx, (_, ops)) in program.iter().enumerate() {
+      let mut pc = starts[idx];
+      for op in ops {
+         let target = match *op {
+            Op::Call(n) | Op::TailJump(n) => fn_va(n),
+            Op::Text(s) => str_vas.iter().find(|(k, _)| *k == s).unwrap().1,
+            Op::LocSlot(s, ..) => loc_vas.iter().find(|(k, _)| *k == s).unwrap().1,
+            _ => pc,
+         };
+         let b = encode_op(arch, *op, pc, target);
+         pc += b.len() as u64;
+         text.extend_from_slice(&b);
+      }
+      text.extend_from_slice(&encode_op(arch, Op::Ret, pc, pc));
+   }
+
+   relocs.sort_by_key(|r| r.va);
+   let img = BinaryImage {
+      format,
+      arch,
+      base_va: 0,
+      slide: 0,
+      pointer_mode: PointerMode::Direct,
+      text: Section {
+         name:       ".text".to_owned(),
+         va:         TEXT_VA,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata: vec![Section {
+         name:       ".rodata".to_owned(),
+         va:         RODATA_VA,
+         bytes:      &rodata,
+         executable: false,
+      }],
+      data: vec![Section {
+         name:       ".data".to_owned(),
+         va:         DATA_VA,
+         bytes:      &data,
+         executable: false,
+      }],
+      function_starts: starts.clone(),
+      relocs,
+   };
+
+   let anchors = Wave3Anchors::collect(&img);
+   let mut target_vas = HashSet::new();
+   anchors.extend_targets(&mut target_vas);
+   let refs = find_code_refs(&img, &target_vas);
+   let sigs = locate_wave3(&img, &anchors, &refs);
+   let lookup = move |name: &str| {
+      let idx = names.iter().position(|n| *n == name)?;
+      Some(starts[idx])
+   };
+   (sigs, lookup)
+}
+
+fn full_wave4_program(win_sep: bool, use_thunk: bool) -> Prog {
+   let motion_path = if win_sep { S_MOTION_WIN } else { S_MOTION_UNIX };
+   let sticker_call = if use_thunk {
+      Op::Call("animate_stickers_thunk")
+   } else {
+      Op::Call("animate_stickers")
+   };
+   vec![
+      ("helper_inner", vec![Op::Pad(0x20)]),
+      ("non_leaf", vec![Op::Pad(0x20), Op::Call("helper_inner")]),
+      ("too_big_leaf", vec![Op::Pad(0x140)]),
+      ("animate_gifs", vec![Op::Pad(0x40)]),
+      ("animate_emojis", vec![Op::Pad(0x50)]),
+      ("animate_stickers", vec![Op::Pad(0x60)]),
+      ("animate_stickers_thunk", vec![Op::TailJump(
+         "animate_stickers",
+      )]),
+      ("motion_owner", vec![
+         Op::LocSlot(motion_path, 42, 9),
+         Op::Call("non_leaf"),
+         Op::Call("animate_gifs"),
+         Op::Call("animate_emojis"),
+         sticker_call,
+         Op::Call("too_big_leaf"),
+         Op::Call("animate_gifs"),
+         Op::Call("animate_gifs"),
+      ]),
+      ("tiny_helper", vec![Op::Pad(0x40)]),
+      ("store_lookup_a", vec![Op::Pad(0x30)]),
+      ("store_lookup_b", vec![Op::Pad(0x30)]),
+      ("huge_helper", vec![Op::Pad(0x1100)]),
+      ("forum_earlier", vec![Op::Pad(0x180)]),
+      ("forum_sort", vec![
+         Op::Pad(0x140),
+         Op::Call("store_lookup_a"),
+         Op::Call("store_lookup_b"),
+      ]),
+      ("forum_layout", vec![
+         Op::Pad(0x180),
+         Op::Call("store_lookup_a"),
+         Op::Call("store_lookup_b"),
+      ]),
+      ("forum_tag", vec![
+         Op::Pad(0x200),
+         Op::Call("store_lookup_a"),
+         Op::Call("store_lookup_b"),
+      ]),
+      ("forum_after", vec![Op::Pad(0x180)]),
+      ("decoy_extra_1", vec![Op::Pad(0x20)]),
+      ("decoy_extra_2", vec![Op::Pad(0x20)]),
+      ("decoy_extra_3", vec![Op::Pad(0x20)]),
+      ("decoy_a", vec![
+         Op::Pad(0x140),
+         Op::Call("store_lookup_a"),
+         Op::Call("store_lookup_b"),
+         Op::Call("decoy_extra_1"),
+         Op::Call("decoy_extra_2"),
+         Op::Call("decoy_extra_3"),
+      ]),
+      ("decoy_b", vec![
+         Op::Pad(0x160),
+         Op::Call("store_lookup_a"),
+         Op::Call("store_lookup_b"),
+         Op::Call("decoy_extra_1"),
+      ]),
+      ("decoy_c", vec![
+         Op::Pad(0x180),
+         Op::Call("store_lookup_a"),
+         Op::Call("store_lookup_b"),
+         Op::Call("decoy_extra_2"),
+      ]),
+      // Competing match_some/match_all owner whose last 3 calls share 2 common
+      // stubs out of 5 callees (<= 50% overlap) must be ignored.
+      ("unrelated_match_owner", vec![
+         Op::Call("decoy_a"),
+         Op::Call("decoy_b"),
+         Op::Call("decoy_c"),
+         Op::Text(S_MATCH_SOME),
+         Op::Text(S_MATCH_ALL),
+      ]),
+      ("forum_owner", vec![
+         Op::Call("forum_earlier"),
+         Op::Call("forum_sort"),
+         Op::Call("tiny_helper"),
+         Op::Call("forum_layout"),
+         Op::Call("huge_helper"),
+         Op::Call("forum_tag"),
+         Op::Call("forum_tag"),
+         Op::Text(S_MATCH_SOME),
+         Op::Call("forum_after"),
+         Op::Text(S_MATCH_ALL),
+      ]),
+   ]
+}
+
+#[test]
+fn resolves_wave4_targets_across_formats_and_path_separators() {
+   for (format, arch) in targets() {
+      for (win_sep, use_thunk) in [(false, false), (true, true)] {
+         let program = full_wave4_program(win_sep, use_thunk);
+         let (sigs, at) = scan_fixture(format, arch, &program);
+         let ctx = format!("{format:?}/{arch:?} win={win_sep} thunk={use_thunk}");
+         assert_eq!(sigs.animate_gifs_rva, at("animate_gifs"), "{ctx}");
+         assert_eq!(sigs.animate_emojis_rva, at("animate_emojis"), "{ctx}");
+         assert_eq!(sigs.animate_stickers_rva, at("animate_stickers"), "{ctx}");
+         assert_eq!(sigs.forum_default_sort_rva, at("forum_sort"), "{ctx}");
+         assert_eq!(sigs.forum_default_layout_rva, at("forum_layout"), "{ctx}");
+         assert_eq!(sigs.forum_default_tag_setting_rva, at("forum_tag"), "{ctx}");
+         assert_eq!(sigs.resolved_count(), 6, "{ctx}");
+      }
+   }
+}
+
+#[test]
+fn fails_closed_when_wave4_anchors_are_missing_or_ambiguous() {
+   for (format, arch) in targets() {
+      let mut missing = full_wave4_program(false, false);
+      missing.retain(|(n, _)| *n != "motion_owner" && *n != "forum_owner");
+      let (sigs, _) = scan_fixture(format, arch, &missing);
+      assert_eq!(sigs.animate_gifs_rva, None);
+      assert_eq!(sigs.animate_emojis_rva, None);
+      assert_eq!(sigs.animate_stickers_rva, None);
+      assert_eq!(sigs.forum_default_sort_rva, None);
+      assert_eq!(sigs.forum_default_layout_rva, None);
+      assert_eq!(sigs.forum_default_tag_setting_rva, None);
+
+      // Ambiguous second leaf triple and second forum owner fail closed.
+      let mut ambig = full_wave4_program(false, false);
+      ambig.push(("extra_leaf", vec![Op::Pad(0x30)]));
+      if let Some((_, ops)) = ambig.iter_mut().find(|(n, _)| *n == "motion_owner") {
+         ops.extend_from_slice(&[
+            Op::Call("animate_emojis"),
+            Op::Call("animate_stickers"),
+            Op::Call("extra_leaf"),
+         ]);
+      }
+      ambig.push(("forum_alt_1", vec![
+         Op::Pad(0x140),
+         Op::Call("store_lookup_a"),
+         Op::Call("store_lookup_b"),
+      ]));
+      ambig.push(("forum_alt_2", vec![
+         Op::Pad(0x150),
+         Op::Call("store_lookup_a"),
+         Op::Call("store_lookup_b"),
+      ]));
+      ambig.push(("forum_alt_3", vec![
+         Op::Pad(0x160),
+         Op::Call("store_lookup_a"),
+         Op::Call("store_lookup_b"),
+      ]));
+      ambig.push(("forum_owner_dup", vec![
+         Op::Call("forum_alt_1"),
+         Op::Call("forum_alt_2"),
+         Op::Call("forum_alt_3"),
+         Op::Text(S_MATCH_SOME),
+         Op::Text(S_MATCH_ALL),
+      ]));
+      let (sigs_amb, _) = scan_fixture(format, arch, &ambig);
+      assert_eq!(sigs_amb.animate_gifs_rva, None, "{format:?}/{arch:?}");
+      assert_eq!(sigs_amb.animate_emojis_rva, None, "{format:?}/{arch:?}");
+      assert_eq!(sigs_amb.animate_stickers_rva, None, "{format:?}/{arch:?}");
+      assert_eq!(sigs_amb.forum_default_sort_rva, None, "{format:?}/{arch:?}");
+      assert_eq!(
+         sigs_amb.forum_default_layout_rva, None,
+         "{format:?}/{arch:?}"
+      );
+      assert_eq!(
+         sigs_amb.forum_default_tag_setting_rva, None,
+         "{format:?}/{arch:?}"
+      );
+   }
+}
+
+#[test]
+fn wave4_field_count_matches_default_array() {
+   let d = Wave3HookSigs::default();
+   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 38);
+   assert_eq!(d.all_fields().len(), Wave3HookSigs::TOTAL_FIELDS);
+   assert_eq!(d.forum_default_layout_rva, None);
+   assert_eq!(d.forum_default_tag_setting_rva, None);
+}
