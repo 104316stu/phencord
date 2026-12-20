@@ -1,4 +1,4 @@
-//! Declarative catalog entries (13 specs: `fixCodeblockGap` .. `pinDms`).
+//! Declarative catalog entries (12 specs: `fixCodeblockGap` .. `pinDms`).
 
 use crate::plugins::api::{
    HookCaps,
@@ -242,34 +242,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
          ],
          false
       ),],
-   ),
-   spec!(
-      "overrideForumDefaults",
-      "OverrideForumDefaults",
-      "Allows you to override default forum layout/sort order. you can still change it on a per-channel basis",
-      ["aerosstube"],
-      ["Servers", "Organisation", "Customisation"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
-      [
-         s_sel!(
-            "defaultLayout",
-            "Default Layout",
-            "Which layout to use as default",
-            "1",
-            [("List", "1"), ("Gallery", "2")],
-            false
-         ),
-         s_sel!(
-            "defaultSortOrder",
-            "Default Sort Order",
-            "Which sort order to use as default",
-            "0",
-            [("Recently Active", "0"), ("Date Posted", "1")],
-            false
-         ),
-      ],
    ),
    spec!(
       "permissionFreeWill",

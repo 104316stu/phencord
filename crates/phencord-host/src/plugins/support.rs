@@ -169,7 +169,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
    "messageClickActions",
    "mutedServersActivityBadge",
    "noServerEmojis",
-   "overrideForumDefaults",
    "revealAllSpoilers",
    "shikiCodeblocks.desktop",
    "vencordToolbox",
