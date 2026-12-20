@@ -278,6 +278,8 @@ impl WasmBridgeState {
          v2_policy_state::compute_gateway_events_mask(&gw_events),
       );
       let track_channel = grants.contains(Grant::OutgoingMessage)
+         || grants.contains(Grant::EditMessage)
+         || grants.contains(Grant::IncomingMessage)
          || grants.contains_v2(phencord_sdk::types_v2::GrantV2::Keybind)
          || grants.contains_v2(phencord_sdk::types_v2::GrantV2::Navigation);
       crate::actions::set_active_channel_tracking(track_channel);

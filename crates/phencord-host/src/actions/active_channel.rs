@@ -104,10 +104,14 @@ pub(crate) fn mark_active_channel_stale() {
 }
 
 /// Enables or disables opportunistic UI-thread visible-channel refreshes.
+///
+/// Only marks the cache stale on a `false -> true` transition so repeated
+/// `publish_atomics()` calls after WASM dispatches preserve the 500 ms
+/// refresh throttle.
 #[inline]
 pub(crate) fn set_active_channel_tracking(enabled: bool) {
-   TRACKING_ENABLED.store(enabled, Ordering::Release);
-   if enabled {
+   let was_enabled = TRACKING_ENABLED.swap(enabled, Ordering::AcqRel);
+   if enabled && !was_enabled {
       mark_active_channel_stale();
    }
 }
@@ -116,12 +120,18 @@ fn trigger_refresh_if_stale(require_tracking: bool) {
    if require_tracking && !TRACKING_ENABLED.load(Ordering::Acquire) {
       return;
    }
-   if !super::composer::has_visible_channel_addrs() {
-      return;
-   }
    let now = mono_now_ms();
    let last = LAST_REFRESH_MS.load(Ordering::Acquire);
    if last != 0 && now.saturating_sub(last) < REFRESH_INTERVAL_MS {
+      return;
+   }
+   if REFRESH_IN_FLIGHT.load(Ordering::Acquire) {
+      return;
+   }
+   if !super::composer::has_visible_channel_addrs() {
+      // Back off for `REFRESH_INTERVAL_MS` so hot frame ticks never hammer
+      // `ADDRS.read()` when scanner addresses are missing.
+      LAST_REFRESH_MS.store(now, Ordering::Release);
       return;
    }
    if REFRESH_IN_FLIGHT
@@ -211,6 +221,40 @@ mod tests {
       record_active_location(None, None);
       assert_eq!(active_channel_id(), None);
       assert_eq!(active_guild_id(), None);
+
+      reset_for_tests();
+   }
+
+   #[test]
+   fn repeated_enable_preserves_refresh_throttle_and_false_to_true_marks_stale() {
+      let _lock = crate::actions::tests::ACTIONS_TEST_LOCK
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+      reset_for_tests();
+
+      // Transition `false -> true` marks stale so the first refresh runs.
+      LAST_REFRESH_MS.store(mono_now_ms(), Ordering::Release);
+      set_active_channel_tracking(true);
+      assert_eq!(LAST_REFRESH_MS.load(Ordering::Acquire), 0);
+
+      // Once stamped, repeated `set_active_channel_tracking(true)` calls from
+      // `publish_atomics` must NOT reset `LAST_REFRESH_MS`.
+      let stamped = mono_now_ms();
+      LAST_REFRESH_MS.store(stamped, Ordering::Release);
+      set_active_channel_tracking(true);
+      set_active_channel_tracking(true);
+      assert_eq!(LAST_REFRESH_MS.load(Ordering::Acquire), stamped);
+
+      // Disabling and re-enabling transitions `false -> true` and marks stale.
+      set_active_channel_tracking(false);
+      assert_eq!(LAST_REFRESH_MS.load(Ordering::Acquire), stamped);
+      set_active_channel_tracking(true);
+      assert_eq!(LAST_REFRESH_MS.load(Ordering::Acquire), 0);
+
+      // Missing scanner addrs still stamps `LAST_REFRESH_MS` to avoid
+      // per-frame lock contention on `ADDRS.read()`.
+      maybe_refresh_on_frame();
+      assert_ne!(LAST_REFRESH_MS.load(Ordering::Acquire), 0);
 
       reset_for_tests();
    }

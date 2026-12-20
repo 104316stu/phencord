@@ -48,15 +48,22 @@ fn visible_channel_inner(unowned: bool, cb: impl FnOnce(Option<u64>) + Send + 's
       return false;
    }
    let job = Box::new(move || {
-      let (result, guild_update) = app::with_app_update(|app_ptr, a| {
+      let sampled = app::with_app_update(|app_ptr, a| {
          let ch = read_visible_pane_channel(app_ptr, a);
          let guild_update =
             ch.and_then(|id| super::store::lookup_channel_guild_in_update(app_ptr, a, id));
-         Some((ch, guild_update))
-      })
-      .flatten()
-      .unwrap_or((None, None));
-      super::active_channel::record_active_location(result, guild_update);
+         (ch, guild_update)
+      });
+      // Only overwrite the cached location when `with_app_update` actually ran;
+      // a skipped update must preserve valid IDs seen by
+      // `detour_select_channel`.
+      let result = match sampled {
+         Some((ch, guild_update)) => {
+            super::active_channel::record_active_location(ch, guild_update);
+            ch
+         },
+         None => None,
+      };
       // Run callback on UI thread strictly AFTER `with_app_update` has dropped
       // `[App - 8]`.
       cb(result);
