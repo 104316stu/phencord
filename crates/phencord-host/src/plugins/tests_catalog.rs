@@ -1,5 +1,5 @@
 //! Parity tests verifying `FakeNitro` is the sole host-resident `Native`
-//! plugin alongside the compact 24-entry user declarative catalog (31
+//! plugin alongside the compact 21-entry user declarative catalog (26
 //! `SettingDef` keys + zero core/api pseudo-plugins).
 
 use std::collections::HashSet;
@@ -36,7 +36,7 @@ struct ExpectedEntry {
    settings:         &'static [(&'static str, &'static str, &'static str, bool, ExpectedKind)],
 }
 
-const EXPECTED_CATALOG_24: &[ExpectedEntry] = &[
+const EXPECTED_CATALOG_21: &[ExpectedEntry] = &[
    ExpectedEntry {
       id:               "addAttachments",
       status:           PluginSupport::UnsupportedOnPhoenix,
@@ -47,20 +47,6 @@ const EXPECTED_CATALOG_24: &[ExpectedEntry] = &[
       required:         false,
       hidden:           false,
       requires_restart: false,
-      default_enabled:  false,
-      dependencies:     &[],
-      settings:         &[],
-   },
-   ExpectedEntry {
-      id:               "betterUploadButton",
-      status:           PluginSupport::NotYetWorking,
-      name:             "BetterUploadButton",
-      description:      "Upload with a single click, open menu with right click",
-      authors:          &["aerosstube"],
-      tags:             &["Utility", "Shortcuts"],
-      required:         false,
-      hidden:           false,
-      requires_restart: true,
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[],
@@ -344,69 +330,6 @@ const EXPECTED_CATALOG_24: &[ExpectedEntry] = &[
             "How fast the zoom / lens size changes",
             false,
             ExpectedKind::Number(0.5, 0.1, 5.0, 0.1, "x"),
-         ),
-      ],
-   },
-   ExpectedEntry {
-      id:               "mentionAvatars",
-      status:           PluginSupport::NotYetWorking,
-      name:             "MentionAvatars",
-      description:      "Shows user avatars and role icons inside mentions",
-      authors:          &["aerosstube"],
-      tags:             &["Appearance", "Customisation"],
-      required:         false,
-      hidden:           false,
-      requires_restart: true,
-      default_enabled:  false,
-      dependencies:     &[],
-      settings:         &[(
-         "showAtSymbol",
-         "Show @ Symbol",
-         "Whether the the @ symbol should be displayed on user mentions",
-         false,
-         ExpectedKind::Bool(true),
-      )],
-   },
-   ExpectedEntry {
-      id:               "messageClickActions",
-      status:           PluginSupport::NotYetWorking,
-      name:             "MessageClickActions",
-      description:      "Hold Backspace and click to delete, double click to edit/reply",
-      authors:          &["aerosstube"],
-      tags:             &["Chat", "Shortcuts"],
-      required:         false,
-      hidden:           false,
-      requires_restart: false,
-      default_enabled:  false,
-      dependencies:     &[],
-      settings:         &[
-         (
-            "enableDeleteOnClick",
-            "Enable Delete On Click",
-            "Enable delete on click while holding backspace",
-            false,
-            ExpectedKind::Bool(true),
-         ),
-         (
-            "enableDoubleClickToEdit",
-            "Enable Double Click To Edit",
-            "Enable double click to edit",
-            false,
-            ExpectedKind::Bool(true),
-         ),
-         (
-            "enableDoubleClickToReply",
-            "Enable Double Click To Reply",
-            "Enable double click to reply",
-            false,
-            ExpectedKind::Bool(true),
-         ),
-         (
-            "requireModifier",
-            "Require Modifier",
-            "Only do double click actions when shift/ctrl is held",
-            false,
-            ExpectedKind::Bool(false),
          ),
       ],
    },
@@ -862,14 +785,14 @@ const EXPECTED_CATALOG_24: &[ExpectedEntry] = &[
 ];
 
 #[test]
-fn cutover_keeps_only_fakenitro_and_24_user_catalog_entries() {
+fn cutover_keeps_only_fakenitro_and_21_user_catalog_entries() {
    let all = all_specs_including_fakenitro();
    assert_eq!(
       all.len(),
-      26,
-      "1 FakeNitro + 24 catalog + 1 hidden unavailable"
+      23,
+      "1 FakeNitro + 21 catalog + 1 hidden unavailable"
    );
-   assert_eq!(all_native_specs().len(), 25, "24 catalog + 1 hidden");
+   assert_eq!(all_native_specs().len(), 22, "21 catalog + 1 hidden");
 
    let mut host_native: Vec<&str> = all
       .iter()
@@ -881,7 +804,7 @@ fn cutover_keeps_only_fakenitro_and_24_user_catalog_entries() {
    expected.sort_unstable();
    assert_eq!(host_native, expected);
 
-   let catalog_ids: HashSet<&str> = EXPECTED_CATALOG_24.iter().map(|e| e.id).collect();
+   let catalog_ids: HashSet<&str> = EXPECTED_CATALOG_21.iter().map(|e| e.id).collect();
    for spec in &all {
       if spec.id == "noMiddleClickPaste" {
          assert!(spec.hidden);
@@ -898,14 +821,14 @@ fn cutover_keeps_only_fakenitro_and_24_user_catalog_entries() {
 }
 
 #[test]
-fn declarative_catalog_preserves_all_24_entries_and_31_setting_keys_verbatim() {
+fn declarative_catalog_preserves_all_21_entries_and_26_setting_keys_verbatim() {
    let actual = catalog::non_native_specs();
-   assert_eq!(actual.len(), 24);
-   assert_eq!(EXPECTED_CATALOG_24.len(), 24);
+   assert_eq!(actual.len(), 21);
+   assert_eq!(EXPECTED_CATALOG_21.len(), 21);
 
    let mut total_settings = 0usize;
    let mut seen_ids = HashSet::new();
-   for exp in EXPECTED_CATALOG_24 {
+   for exp in EXPECTED_CATALOG_21 {
       assert!(seen_ids.insert(exp.id), "duplicate expected id {}", exp.id);
       let spec = find_spec(exp.id).unwrap_or_else(|| panic!("missing catalog spec {}", exp.id));
       assert_eq!(static_plugin_support(spec.id), exp.status, "{}", exp.id);
@@ -959,7 +882,7 @@ fn declarative_catalog_preserves_all_24_entries_and_31_setting_keys_verbatim() {
          assert_eq!(akind, *ekind, "{}.{ek} kind", exp.id);
       }
    }
-   assert_eq!(total_settings, 31, "must preserve all 31 SettingDef keys");
+   assert_eq!(total_settings, 26, "must preserve all 26 SettingDef keys");
 }
 
 #[test]
