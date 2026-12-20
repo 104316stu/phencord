@@ -48,9 +48,6 @@ pub use state::{
 
 const TARGET_MESSAGE_ROW: u16 = 0;
 const TARGET_CHAT_ROW: u16 = 1;
-/// Matches `POLICY_NO_BLOCKED_MESSAGES` in
-/// `phencord-host::plugin_bus::wave3_policy`.
-const POLICY_NO_BLOCKED_MESSAGES: u32 = 1 << 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Settings)]
 pub struct NoBlockedMessagesSettings {
@@ -90,7 +87,7 @@ pub fn no_blocked_targets() -> Vec<UiTarget> {
     default_enabled = false,
     requires_restart = false,
     needs = [Gateway, IncomingMessage, DynamicTheme],
-    needs_v2 = [UiTapLayout, DiscordRestIntercept, ClientPolicy],
+    needs_v2 = [UiTapLayout, DiscordRestIntercept],
     gateway_events = [
         "READY",
         "RELATIONSHIP_ADD",
@@ -137,15 +134,12 @@ impl NoBlockedMessages {
       cx.ui_tap().set_ui_targets(&no_blocked_targets())?;
       cx.rest()
          .subscribe_rest_responses(&[RestInterceptClass::ChannelMessages])?;
-      cx.policy()
-         .set_client_ui_policy(POLICY_NO_BLOCKED_MESSAGES, None, None)?;
       Ok(())
    }
 
    pub fn apply_disable(&mut self, cx: &mut CxV2<'_, NoBlockedMessagesSettings>) {
       self.enabled = false;
       self.state.clear();
-      let _ = cx.policy().set_client_ui_policy(0, None, None);
       let _ = cx.rest().subscribe_rest_responses(&[]);
       let _ = cx.ui_tap().set_ui_targets(&[]);
       let _ = cx.ui().clear_css();
@@ -268,8 +262,8 @@ impl PluginV2 for NoBlockedMessages {
          self.state.record_message_author(msg_id, author_id);
       }
       let apply_ignored = cx.settings().apply_to_ignored_users;
-      // Ready for host-side incoming `Verdict::Block` enforcement (currently
-      // fails open).
+      // Enforced on foreign messages via `suppress_blocked_foreign_message` on
+      // the host.
       if cx.settings().ignore_messages && self.state.should_hide_author(author_id, apply_ignored) {
          Verdict::Block
       } else {

@@ -96,7 +96,6 @@ fn manifest_matches_catalog_parity() {
    assert_eq!(m.needs_v2, vec![
       GrantV2::UiTapLayout,
       GrantV2::DiscordRestIntercept,
-      GrantV2::ClientPolicy,
    ]);
    assert_eq!(m.gateway_events, vec![
       "READY",
@@ -266,7 +265,7 @@ fn css_uses_root_markers_only_and_ui_hides_blocked_and_ignored_rows() {
    assert_eq!(h.host().rest_intercept_subs, vec![
       RestInterceptClass::ChannelMessages
    ]);
-   assert_eq!(h.host().wave3_client_policy, Some((1 << 8, None, None)));
+   assert_eq!(h.host().wave3_client_policy, None);
 
    // Receive message before blocking its author.
    let msg = json!({ "id": "5555", "author": { "id": "777" }, "content": "hi" }).to_string();
@@ -415,9 +414,9 @@ fn rest_channel_messages_hydrates_history_and_bounds_batches() {
    // Oversized REST batch (> MAX_REST_MESSAGES_PER_BATCH) caps tracked
    // additions.
    h.disable();
-   assert_eq!(h.host().wave3_client_policy, Some((0, None, None)));
+   assert_eq!(h.host().wave3_client_policy, None);
    h.enable().expect("re-enable");
-   assert_eq!(h.host().wave3_client_policy, Some((1 << 8, None, None)));
+   assert_eq!(h.host().wave3_client_policy, None);
    let big_batch: Vec<_> = (1..=(MAX_REST_MESSAGES_PER_BATCH + 30))
       .map(|i| json!({ "id": i.to_string(), "author": { "id": "200" } }))
       .collect();
@@ -435,9 +434,9 @@ fn rest_channel_messages_hydrates_history_and_bounds_batches() {
    );
 
    h.disable();
-   assert_eq!(h.host().wave3_client_policy, Some((0, None, None)));
+   assert_eq!(h.host().wave3_client_policy, None);
    h.enable().expect("re-enable");
-   assert_eq!(h.host().wave3_client_policy, Some((1 << 8, None, None)));
+   assert_eq!(h.host().wave3_client_policy, None);
    assert_eq!(
       h.dispatch_rest_intercept(&rest(
          RestInterceptClass::ChannelMessages,
