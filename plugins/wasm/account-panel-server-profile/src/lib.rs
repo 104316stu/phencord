@@ -271,15 +271,6 @@ impl AccountPanelServerProfile {
       }
       self.dispatch_open_profile(cx, fallback)
    }
-
-   fn resolve_menu_guild(&self, target: &MenuTarget) -> Option<String> {
-      target
-         .guild_id
-         .as_deref()
-         .and_then(validate_snowflake)
-         .map(str::to_owned)
-         .or_else(|| self.active_guild_id.clone())
-   }
 }
 
 impl Plugin for AccountPanelServerProfile {
@@ -351,13 +342,34 @@ impl PluginV2 for AccountPanelServerProfile {
       let _ = cx.ui_tap().set_ui_targets(&[]);
    }
 
+   fn on_setting_changed_v2(
+      &mut self,
+      cx: &mut CxV2<'_, Self::Settings>,
+      key: &str,
+      value: &phencord_sdk::SettingValue,
+   ) {
+      if !self.enabled {
+         return;
+      }
+      if let ("prioritizeServerProfile", phencord_sdk::SettingValue::Bool(v)) = (key, value) {
+         self.prioritize_server_profile = *v;
+         self.last_mode = if *v {
+            ProfileMode::Server
+         } else {
+            ProfileMode::Main
+         };
+         let _ = cx.ui_tap().set_ui_targets(&Self::account_targets());
+         self.publish_snapshot(cx);
+      }
+   }
+
    fn on_ui(&mut self, _cx: &mut CxV2<'_, Self::Settings>, snap: &UiNodeSnapshot) -> Vec<UiOp> {
       if !self.enabled {
          return Vec::new();
       }
       let target_id = snap.id_name.clone().or_else(|| snap.automation_id.clone());
       let mut ops = Vec::with_capacity(2);
-      ops.push(UiOp::AttachClick(UiMouseBinding {
+      ops.push(UiOp::AttachMouseDown(UiMouseBinding {
          action_id:    ACTION_ALT_CLICK.to_owned(),
          button:       MouseButton::Right,
          phase:        DispatchPhase::Capture,
@@ -365,7 +377,7 @@ impl PluginV2 for AccountPanelServerProfile {
          payload_json: None,
       }));
       if self.prioritize_server_profile {
-         ops.push(UiOp::AttachClick(UiMouseBinding {
+         ops.push(UiOp::AttachMouseDown(UiMouseBinding {
             action_id: ACTION_PRIMARY_CLICK.to_owned(),
             button: MouseButton::Left,
             phase: DispatchPhase::Capture,
@@ -411,12 +423,19 @@ impl PluginV2 for AccountPanelServerProfile {
          return Vec::new();
       }
       let self_uid = cx.gateway().current_user_id().ok().flatten();
-      if let (Some(target_uid), Some(self_uid)) = (target.user_id.as_deref(), self_uid.as_deref()) {
-         if target_uid != self_uid {
-            return Vec::new();
-         }
+      let (Some(target_uid), Some(self_uid)) = (target.user_id.as_deref(), self_uid.as_deref())
+      else {
+         return Vec::new();
+      };
+      if target_uid != self_uid {
+         return Vec::new();
       }
-      if self.resolve_menu_guild(target).is_none() {
+      if target
+         .guild_id
+         .as_deref()
+         .and_then(validate_snowflake)
+         .is_none()
+      {
          return Vec::new();
       }
       let mut items = Vec::with_capacity(2);
@@ -450,7 +469,11 @@ impl PluginV2 for AccountPanelServerProfile {
       }
       match item_id {
          ITEM_VIEW_SERVER_PROFILE => {
-            let gid = self.resolve_menu_guild(target);
+            let gid = target
+               .guild_id
+               .as_deref()
+               .and_then(validate_snowflake)
+               .map(str::to_owned);
             let _ = self.request_open_server_profile(cx, gid);
          },
          ITEM_VIEW_MAIN_PROFILE if self.prioritize_server_profile => {
@@ -503,7 +526,13 @@ impl PluginV2 for AccountPanelServerProfile {
       if !self.enabled || ev.class != RestInterceptClass::UserProfile || ev.status_code >= 400 {
          return Verdict::Pass;
       }
+      let Some(self_uid) = cx.gateway().current_user_id().ok().flatten() else {
+         return Verdict::Pass;
+      };
       if let Some(profile) = parse_user_profile_event(ev.guild_id.as_deref(), &ev.body_json) {
+         if profile.user_id.as_deref() != Some(self_uid.as_str()) {
+            return Verdict::Pass;
+         }
          let gid = profile.guild_id.clone();
          self.profiles.insert(gid.clone(), profile);
          if self.active_guild_id.is_none() || self.active_guild_id.as_deref() == Some(gid.as_str())
