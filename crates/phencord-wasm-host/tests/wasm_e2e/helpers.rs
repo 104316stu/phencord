@@ -114,6 +114,7 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "keepCurrentChannel",
    "loadingQuotes",
    "memberCount",
+   "messageClickActions",
    "messageLatency",
    "messageLinkEmbeds",
    "messageLogger",

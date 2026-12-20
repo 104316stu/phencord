@@ -161,7 +161,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
    "gifProviderSwitcher",
    "imageZoom",
    "mentionAvatars",
-   "messageClickActions",
    "shikiCodeblocks.desktop",
 ];
 

@@ -143,46 +143,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       ),],
    ),
    spec!(
-      "messageClickActions",
-      "MessageClickActions",
-      "Hold Backspace and click to delete, double click to edit/reply",
-      ["aerosstube"],
-      ["Chat", "Shortcuts"],
-      (false, false, false, false),
-      [],
-      HookCaps(HookCaps::DYNAMIC_THEME.0 | HookCaps::LOCAL_STORE.0),
-      [
-         s_bool!(
-            "enableDeleteOnClick",
-            "Enable Delete On Click",
-            "Enable delete on click while holding backspace",
-            true,
-            false
-         ),
-         s_bool!(
-            "enableDoubleClickToEdit",
-            "Enable Double Click To Edit",
-            "Enable double click to edit",
-            true,
-            false
-         ),
-         s_bool!(
-            "enableDoubleClickToReply",
-            "Enable Double Click To Reply",
-            "Enable double click to reply",
-            true,
-            false
-         ),
-         s_bool!(
-            "requireModifier",
-            "Require Modifier",
-            "Only do double click actions when shift/ctrl is held",
-            false,
-            false
-         ),
-      ],
-   ),
-   spec!(
       "noDevtoolsWarning",
       "NoDevtoolsWarning",
       "Disables the 'HOLD UP' banner in the console. As a side effect, also prevents Discord from hiding your token, which prevents random logouts.",
