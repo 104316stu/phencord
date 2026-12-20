@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 
 mod decode;
+mod reply;
 mod settings;
 
 use std::collections::{
@@ -29,7 +30,6 @@ use phencord_sdk::{
    Cx,
    CxV2,
    GatewayEvent,
-   KeyChord,
    KeyModifiers,
    KeybindEvent,
    Plugin,
@@ -42,15 +42,14 @@ use phencord_sdk::{
    SettingValue,
    ToastKind,
    Verdict,
-   json_id_str,
 };
-use serde_json::{
-   Value,
-   json,
+use reply::rewrite_outgoing_reply;
+pub use reply::{
+   SelectedReply,
+   quick_reply_keybinds,
 };
 pub use settings::{
    QuickReplySettings,
-   SHOULD_MENTION_FOLLOW,
    SHOULD_MENTION_OFF,
    SHOULD_MENTION_ON,
 };
@@ -58,46 +57,6 @@ pub use settings::{
 pub const MAX_CHANNELS: usize = 32;
 pub const MAX_BLOCKED_USERS: usize = 512;
 pub const MAX_TOAST_BYTES: usize = 256;
-
-/// Registers `Ctrl+ArrowUp`, `Ctrl+ArrowDown`, `Ctrl+Shift+ArrowUp`,
-/// `Ctrl+Shift+ArrowDown`, and `Ctrl+Escape`.
-///
-/// Host `validate_key_chord` requires a primary modifier on non-function keys,
-/// so bare `Escape` would reject the whole batch; `on_keybind` still accepts
-/// either `Escape` or `Ctrl+Escape`.
-pub fn quick_reply_keybinds() -> Vec<KeyChord> {
-   vec![
-      KeyChord {
-         key:       ChordKey::ArrowUp,
-         modifiers: KeyModifiers::CTRL,
-      },
-      KeyChord {
-         key:       ChordKey::ArrowDown,
-         modifiers: KeyModifiers::CTRL,
-      },
-      KeyChord {
-         key:       ChordKey::ArrowUp,
-         modifiers: KeyModifiers::CTRL | KeyModifiers::SHIFT,
-      },
-      KeyChord {
-         key:       ChordKey::ArrowDown,
-         modifiers: KeyModifiers::CTRL | KeyModifiers::SHIFT,
-      },
-      KeyChord {
-         key:       ChordKey::Escape,
-         modifiers: KeyModifiers::CTRL,
-      },
-   ]
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SelectedReply {
-   pub channel_id:  u64,
-   pub guild_id:    Option<u64>,
-   pub message_id:  u64,
-   pub author_id:   u64,
-   pub author_name: String,
-}
 
 #[phencord_sdk::plugin_v2(
     id = "quickReply",
@@ -108,7 +67,7 @@ pub struct SelectedReply {
     default_enabled = false,
     requires_restart = false,
     needs = [Gateway, OutgoingMessage, IncomingMessage, Notifications],
-    needs_v2 = [Keybind, DiscordRestIntercept, ComposerWrite],
+    needs_v2 = [Keybind, DiscordRestIntercept, Navigation],
     gateway_events = [
         "READY",
         "MESSAGE_CREATE",
@@ -121,17 +80,45 @@ pub struct SelectedReply {
 )]
 #[derive(Debug, Default)]
 pub struct QuickReply {
-   enabled:          bool,
-   channels:         BTreeMap<u64, VecDeque<CachedMessage>>,
-   channel_order:    VecDeque<u64>,
-   blocked_users:    BTreeSet<u64>,
-   selected:         Option<SelectedReply>,
-   selected_mention: bool,
+   enabled:              bool,
+   channels:             BTreeMap<u64, VecDeque<CachedMessage>>,
+   channel_order:        VecDeque<u64>,
+   blocked_users:        BTreeSet<u64>,
+   selected:             Option<SelectedReply>,
+   selected_mention:     bool,
+   last_visible_channel: Option<u64>,
+   pending_visible_req:  Option<u64>,
+   pending_cycle:        Option<(bool, bool)>,
 }
 
 impl QuickReply {
    pub fn selected_reply(&self) -> Option<&SelectedReply> {
       self.selected.as_ref()
+   }
+
+   fn host_active_channel(&self, cx: &mut CxV2<'_, QuickReplySettings>) -> Option<u64> {
+      cx.messages()
+         .active_channel_id()
+         .ok()
+         .flatten()
+         .and_then(|s| parse_snowflake(Some(&s)))
+   }
+
+   fn resolved_active_channel(&self, cx: &mut CxV2<'_, QuickReplySettings>) -> Option<u64> {
+      self.host_active_channel(cx).or(self.last_visible_channel)
+   }
+
+   fn refresh_visible_channel(&mut self, cx: &mut CxV2<'_, QuickReplySettings>) -> bool {
+      if self.pending_visible_req.is_some() {
+         return false;
+      }
+      match cx.system().request_visible_channel() {
+         Ok(req_id) => {
+            self.pending_visible_req = Some(req_id);
+            true
+         },
+         Err(_) => false,
+      }
    }
 
    fn toast(&self, cx: &mut CxV2<'_, QuickReplySettings>, body: &str, kind: ToastKind) {
@@ -185,13 +172,30 @@ impl QuickReply {
       older: bool,
       toggle_mention: bool,
    ) {
-      let active_str = match cx.messages().active_channel_id().ok().flatten() {
-         Some(s) => s,
-         None => return,
-      };
-      let Some(channel_id) = parse_snowflake(Some(&active_str)) else {
+      if let Some(channel_id) = self.host_active_channel(cx) {
+         self.pending_cycle = None;
+         self.cycle_reply_for_channel(cx, channel_id, older, toggle_mention);
          return;
-      };
+      }
+      if let Some(channel_id) = self.last_visible_channel {
+         self.pending_cycle = None;
+         self.cycle_reply_for_channel(cx, channel_id, older, toggle_mention);
+         self.refresh_visible_channel(cx);
+         return;
+      }
+      self.pending_cycle = Some((older, toggle_mention));
+      if !self.refresh_visible_channel(cx) && self.pending_visible_req.is_none() {
+         self.pending_cycle = None;
+      }
+   }
+
+   fn cycle_reply_for_channel(
+      &mut self,
+      cx: &mut CxV2<'_, QuickReplySettings>,
+      channel_id: u64,
+      older: bool,
+      toggle_mention: bool,
+   ) {
       let ignore_blocked = cx.settings().ignore_blocked_and_ignored;
       let should_mention = cx.settings().should_mention.clone();
       let candidates: Vec<CachedMessage> = self
@@ -234,17 +238,12 @@ impl QuickReply {
          return;
       };
       let chosen = &candidates[idx];
-      let default_mention = should_mention == SHOULD_MENTION_ON;
+      let default_mention = should_mention != SHOULD_MENTION_OFF;
       let should_ping = if toggle_mention {
          !default_mention
       } else {
          default_mention
       };
-      let changed = self
-         .selected
-         .as_ref()
-         .is_none_or(|s| s.message_id != chosen.message_id);
-      let mention_changed = !changed && self.selected_mention != should_ping;
       self.selected = Some(SelectedReply {
          channel_id,
          guild_id: chosen.guild_id,
@@ -253,13 +252,6 @@ impl QuickReply {
          author_name: chosen.author_name.clone(),
       });
       self.selected_mention = should_ping;
-      if (changed || mention_changed) && should_ping {
-         let author_str = chosen.author_id.to_string();
-         let is_self = cx.gateway().is_own_account(&author_str).unwrap_or(false);
-         if !is_self {
-            let _ = cx.composer().composer_mention(&active_str, &author_str);
-         }
-      }
       let prefix = if should_ping {
          "Replying to"
       } else {
@@ -290,7 +282,8 @@ impl QuickReply {
       let Some(uid) = parse_snowflake(rel.user_id.as_deref().or(rel.id.as_deref())) else {
          return;
       };
-      if removed || rel.kind != Some(DISCORD_REL_BLOCKED) {
+      let hidden = rel.kind == Some(DISCORD_REL_BLOCKED) || rel.user_ignored == Some(true);
+      if removed || !hidden {
          self.blocked_users.remove(&uid);
          return;
       }
@@ -324,6 +317,9 @@ impl PluginV2 for QuickReply {
          .rest()
          .subscribe_rest_responses(&[RestInterceptClass::ChannelMessages]);
       self.enabled = true;
+      if self.host_active_channel(cx).is_none() {
+         self.refresh_visible_channel(cx);
+      }
       Ok(())
    }
 
@@ -334,6 +330,11 @@ impl PluginV2 for QuickReply {
       self.blocked_users.clear();
       self.selected = None;
       self.selected_mention = false;
+      self.last_visible_channel = None;
+      self.pending_cycle = None;
+      if let Some(req_id) = self.pending_visible_req.take() {
+         let _ = cx.rest().cancel_request(req_id);
+      }
       let _ = cx.keybinds().set_keybinds(&[]);
       let _ = cx.rest().subscribe_rest_responses(&[]);
    }
@@ -397,7 +398,7 @@ impl PluginV2 for QuickReply {
 
    fn on_rest_intercept(
       &mut self,
-      _cx: &mut CxV2<'_, Self::Settings>,
+      cx: &mut CxV2<'_, Self::Settings>,
       ev: &RestInterceptEvent,
    ) -> Verdict {
       if self.enabled
@@ -409,8 +410,46 @@ impl PluginV2 for QuickReply {
          for msg in parse_channel_messages_batch(&ev.body_json, fallback_ch, fallback_guild) {
             self.insert_message(msg);
          }
+         if fallback_ch.is_some()
+            && fallback_ch != self.last_visible_channel
+            && self.host_active_channel(cx).is_none()
+         {
+            self.refresh_visible_channel(cx);
+         }
       }
       Verdict::Pass
+   }
+
+   fn on_visible_channel(
+      &mut self,
+      cx: &mut CxV2<'_, Self::Settings>,
+      req_id: u64,
+      channel_id: Option<&str>,
+   ) {
+      if self.pending_visible_req != Some(req_id) {
+         return;
+      }
+      self.pending_visible_req = None;
+      if !self.enabled {
+         return;
+      }
+      let parsed = parse_snowflake(channel_id);
+      self.last_visible_channel = parsed;
+      if self.host_active_channel(cx).is_none()
+         && self
+            .selected
+            .as_ref()
+            .is_some_and(|s| Some(s.channel_id) != parsed)
+      {
+         self.selected = None;
+         self.selected_mention = false;
+      }
+      let Some((older, toggle_mention)) = self.pending_cycle.take() else {
+         return;
+      };
+      if let Some(ch) = parsed {
+         self.cycle_reply_for_channel(cx, ch, older, toggle_mention);
+      }
    }
 
    fn on_keybind(&mut self, cx: &mut CxV2<'_, Self::Settings>, ev: &KeybindEvent) {
@@ -430,12 +469,12 @@ impl PluginV2 for QuickReply {
          (ChordKey::ArrowDown, mods) if mods == (KeyModifiers::CTRL | KeyModifiers::SHIFT) => {
             self.cycle_reply(cx, false, true);
          },
-         (ChordKey::Escape, mods)
-            if (mods == KeyModifiers::EMPTY || mods == KeyModifiers::CTRL)
-               && self.selected.take().is_some() =>
-         {
-            self.selected_mention = false;
-            self.toast(cx, "Cancelled quick reply", ToastKind::Info);
+         (ChordKey::Escape, mods) if mods == KeyModifiers::EMPTY || mods == KeyModifiers::CTRL => {
+            self.pending_cycle = None;
+            if self.selected.take().is_some() {
+               self.selected_mention = false;
+               self.toast(cx, "Cancelled quick reply", ToastKind::Info);
+            }
          },
          _ => {},
       }
@@ -452,83 +491,11 @@ impl PluginV2 for QuickReply {
       let Some(ref sel) = self.selected else {
          return Verdict::Pass;
       };
-      let active = cx
-         .messages()
-         .active_channel_id()
-         .ok()
-         .flatten()
-         .and_then(|s| parse_snowflake(Some(&s)));
+      let active = self.resolved_active_channel(cx);
       if active != Some(sel.channel_id) {
          return Verdict::Pass;
       }
-      let Ok(mut val) = serde_json::from_str::<Value>(payload_json) else {
-         return Verdict::Pass;
-      };
-      let Some(root) = val.as_object_mut() else {
-         return Verdict::Pass;
-      };
-      if let Some(payload_ch) = root
-         .get("channel_id")
-         .and_then(|v| json_id_str(Some(v)))
-         .and_then(|s| parse_snowflake(Some(&s)))
-      {
-         if payload_ch != sel.channel_id {
-            return Verdict::Pass;
-         }
-      }
-      let content_trimmed = root
-         .get("content")
-         .and_then(Value::as_str)
-         .map(str::trim)
-         .unwrap_or("");
-      if content_trimmed.starts_with('/') {
-         return Verdict::Pass;
-      }
-      let has_attachments = root
-         .get("attachments")
-         .and_then(Value::as_array)
-         .is_some_and(|a| !a.is_empty());
-      let has_stickers = root
-         .get("sticker_ids")
-         .and_then(Value::as_array)
-         .is_some_and(|a| !a.is_empty());
-      if content_trimmed.is_empty() && !has_attachments && !has_stickers {
-         return Verdict::Pass;
-      }
-      let mut msg_ref = serde_json::Map::new();
-      msg_ref.insert(
-         "channel_id".to_owned(),
-         Value::String(sel.channel_id.to_string()),
-      );
-      msg_ref.insert(
-         "message_id".to_owned(),
-         Value::String(sel.message_id.to_string()),
-      );
-      if let Some(gid) = sel.guild_id.or_else(|| {
-         root
-            .get("guild_id")
-            .and_then(|v| json_id_str(Some(v)))
-            .and_then(|s| parse_snowflake(Some(&s)))
-      }) {
-         msg_ref.insert("guild_id".to_owned(), Value::String(gid.to_string()));
-      }
-      root.insert("message_reference".to_owned(), Value::Object(msg_ref));
-      let should_mention = self.selected_mention;
-      match root
-         .get_mut("allowed_mentions")
-         .and_then(Value::as_object_mut)
-      {
-         Some(am) => {
-            am.insert("replied_user".to_owned(), Value::Bool(should_mention));
-         },
-         None => {
-            root.insert(
-               "allowed_mentions".to_owned(),
-               json!({ "replied_user": should_mention }),
-            );
-         },
-      }
-      let Ok(rewritten) = serde_json::to_string(&val) else {
+      let Some(rewritten) = rewrite_outgoing_reply(payload_json, sel, self.selected_mention) else {
          return Verdict::Pass;
       };
       self.selected = None;

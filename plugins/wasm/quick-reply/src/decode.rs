@@ -70,11 +70,13 @@ pub(crate) struct MessageDeletePayload {
 #[derive(Default, Deserialize)]
 pub(crate) struct RelationshipPayload {
    #[serde(default, deserialize_with = "deserialize_opt_id")]
-   pub(crate) id:      Option<String>,
+   pub(crate) id:           Option<String>,
    #[serde(default, deserialize_with = "deserialize_opt_id")]
-   pub(crate) user_id: Option<String>,
+   pub(crate) user_id:      Option<String>,
    #[serde(rename = "type", default)]
-   pub(crate) kind:    Option<u64>,
+   pub(crate) kind:         Option<u64>,
+   #[serde(default)]
+   pub(crate) user_ignored: Option<bool>,
 }
 
 pub(crate) fn is_valid_snowflake(raw: &str) -> bool {
@@ -324,9 +326,56 @@ impl<'de> Deserialize<'de> for LenientOptSnowflake {
    }
 }
 
+struct LenientOptBool(Option<bool>);
+
+impl<'de> Deserialize<'de> for LenientOptBool {
+   fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+      struct V;
+      impl<'de> Visitor<'de> for V {
+         type Value = Option<bool>;
+         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a boolean or ignored value")
+         }
+         fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(Some(v))
+         }
+         fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+         }
+         fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+         }
+         fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            d.deserialize_any(self)
+         }
+         fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+         }
+         fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+         }
+         fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+         }
+         fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(None)
+         }
+         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(None)
+         }
+         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(None)
+         }
+      }
+      deserializer.deserialize_any(V).map(Self)
+   }
+}
+
 /// Streams `READY.relationships` and returns up to `max_blocked` unique user
-/// IDs with `type == 2`. Returns `None` if `relationships` is absent, `null`,
-/// or not an array.
+/// IDs with `type == 2` or `user_ignored == true`. Returns `None` if
+/// `relationships` is absent, `null`, or not an array.
 pub(crate) fn parse_ready_blocked_users(
    payload_json: &str,
    max_blocked: usize,
@@ -345,19 +394,23 @@ pub(crate) fn parse_ready_blocked_users(
                let mut id = None;
                let mut user_id = None;
                let mut kind = None;
+               let mut user_ignored = None;
                while let Some(key) = map.next_key::<&str>()? {
                   match key {
                      "id" => id = map.next_value::<LenientOptSnowflake>()?.0,
                      "user_id" => user_id = map.next_value::<LenientOptSnowflake>()?.0,
                      "type" => kind = map.next_value::<LenientOptU64>()?.0,
+                     "user_ignored" => user_ignored = map.next_value::<LenientOptBool>()?.0,
                      _ => {
                         let _ = map.next_value::<IgnoredAny>()?;
                      },
                   }
                }
-               Ok((kind == Some(DISCORD_REL_BLOCKED))
-                  .then(|| user_id.or(id))
-                  .flatten())
+               Ok(
+                  (kind == Some(DISCORD_REL_BLOCKED) || user_ignored == Some(true))
+                     .then(|| user_id.or(id))
+                     .flatten(),
+               )
             }
             fn visit_none<E>(self) -> Result<Self::Value, E> {
                Ok(None)

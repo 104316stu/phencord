@@ -13,12 +13,10 @@ use phencord_sdk::{
    read_select,
 };
 
-pub const SHOULD_MENTION_FOLLOW: &str = "2";
 pub const SHOULD_MENTION_ON: &str = "1";
 pub const SHOULD_MENTION_OFF: &str = "0";
 
-const SHOULD_MENTION_ALLOWED: &[&str] =
-   &[SHOULD_MENTION_FOLLOW, SHOULD_MENTION_ON, SHOULD_MENTION_OFF];
+const SHOULD_MENTION_ALLOWED: &[&str] = &[SHOULD_MENTION_ON, SHOULD_MENTION_OFF];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuickReplySettings {
@@ -29,7 +27,7 @@ pub struct QuickReplySettings {
 impl Default for QuickReplySettings {
    fn default() -> Self {
       Self {
-         should_mention:             SHOULD_MENTION_FOLLOW.to_owned(),
+         should_mention:             SHOULD_MENTION_ON.to_owned(),
          ignore_blocked_and_ignored: true,
       }
    }
@@ -43,18 +41,14 @@ impl Settings for QuickReplySettings {
             label:            "Should Mention".to_owned(),
             description:      "Ping reply by default".to_owned(),
             kind:             SettingKind::Select(SelectSpec {
-               default_val: SHOULD_MENTION_FOLLOW.to_owned(),
+               default_val: SHOULD_MENTION_ON.to_owned(),
                options:     vec![
                   SelectChoice {
-                     label: "Follow NoReplyMention plugin (if enabled)".to_owned(),
-                     value: SHOULD_MENTION_FOLLOW.to_owned(),
-                  },
-                  SelectChoice {
-                     label: "Enabled".to_owned(),
+                     label: "Always Mention".to_owned(),
                      value: SHOULD_MENTION_ON.to_owned(),
                   },
                   SelectChoice {
-                     label: "Disabled".to_owned(),
+                     label: "Never Mention".to_owned(),
                      value: SHOULD_MENTION_OFF.to_owned(),
                   },
                ],
@@ -76,7 +70,7 @@ impl Settings for QuickReplySettings {
          should_mention:             read_select(
             reader,
             "shouldMention",
-            SHOULD_MENTION_FOLLOW,
+            SHOULD_MENTION_ON,
             SHOULD_MENTION_ALLOWED,
          ),
          ignore_blocked_and_ignored: read_bool(reader, "ignoreBlockedAndIgnored", true),

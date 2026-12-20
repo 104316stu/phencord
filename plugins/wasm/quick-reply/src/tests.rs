@@ -27,7 +27,6 @@ use serde_json::{
 use crate::{
    QuickReply,
    QuickReplySettings,
-   SHOULD_MENTION_FOLLOW,
    SHOULD_MENTION_OFF,
    SHOULD_MENTION_ON,
    decode::{
@@ -77,7 +76,7 @@ fn manifest_and_settings_match_catalog_exactly() {
    assert_eq!(m.needs_v2, vec![
       GrantV2::Keybind,
       GrantV2::DiscordRestIntercept,
-      GrantV2::ComposerWrite,
+      GrantV2::Navigation,
    ]);
    assert!(m.gateway_events.contains(&"READY".to_owned()));
    assert_eq!(
@@ -94,10 +93,12 @@ fn manifest_and_settings_match_catalog_exactly() {
    assert_eq!(schema[1].key, "ignoreBlockedAndIgnored");
    match &schema[0].kind {
       SettingKind::Select(spec) => {
-         assert_eq!(spec.default_val, SHOULD_MENTION_FOLLOW);
-         assert_eq!(spec.options.len(), 3);
-         assert_eq!(spec.options[1].value, SHOULD_MENTION_ON);
-         assert_eq!(spec.options[2].value, SHOULD_MENTION_OFF);
+         assert_eq!(spec.default_val, SHOULD_MENTION_ON);
+         assert_eq!(spec.options.len(), 2);
+         assert_eq!(spec.options[0].label, "Always Mention");
+         assert_eq!(spec.options[0].value, SHOULD_MENTION_ON);
+         assert_eq!(spec.options[1].label, "Never Mention");
+         assert_eq!(spec.options[1].value, SHOULD_MENTION_OFF);
       },
       other => panic!("expected select setting, got {other:?}"),
    }
@@ -153,16 +154,14 @@ fn cycles_messages_skips_blocked_mentions_and_sends_reply() {
       h.plugin().selected_reply().unwrap().message_id,
       M3.parse::<u64>().unwrap()
    );
-   assert_eq!(h.host().composer_mentions, vec![(
-      CH.to_owned(),
-      U1.to_owned()
-   )]);
+   assert!(h.host().composer_mentions.is_empty());
 
    h.dispatch_keybind(&kb(ChordKey::ArrowUp, KeyModifiers::CTRL, 12));
    assert_eq!(
       h.plugin().selected_reply().unwrap().message_id,
       M1.parse::<u64>().unwrap()
    );
+   assert!(h.host().composer_mentions.is_empty());
    assert!(
       h.host()
          .typed_toasts
@@ -384,10 +383,7 @@ fn shift_arrow_bindings_toggle_mention_and_silent_reply() {
    assert!(h_off.host().composer_mentions.is_empty());
 
    h_off.dispatch_keybind(&kb(ChordKey::ArrowUp, ctrl_shift, 11));
-   assert_eq!(h_off.host().composer_mentions, vec![(
-      CH.to_owned(),
-      U1.to_owned()
-   )]);
+   assert!(h_off.host().composer_mentions.is_empty());
    assert!(
       h_off
          .host()
@@ -397,11 +393,19 @@ fn shift_arrow_bindings_toggle_mention_and_silent_reply() {
          .0
          .starts_with("Replying to ")
    );
-
-   // Repeating Ctrl+Shift+ArrowUp on the same message with mention already ON
-   // does not double-mention.
-   h_off.dispatch_keybind(&kb(ChordKey::ArrowUp, ctrl_shift, 12));
-   assert_eq!(h_off.host().composer_mentions.len(), 1);
+   let Verdict::Modified(toggled) =
+      h_off.dispatch_outgoing(&json!({ "content": "ping" }).to_string())
+   else {
+      panic!("expected Verdict::Modified");
+   };
+   let toggled_val: Value = serde_json::from_str(&toggled).unwrap();
+   assert_eq!(
+      toggled_val["allowed_mentions"],
+      json!({
+         "parse": ["users", "roles", "everyone"],
+         "replied_user": true
+      })
+   );
 }
 
 #[test]
@@ -478,7 +482,13 @@ fn silent_attachment_reply_and_ready_blocked_users() {
       parsed["message_reference"],
       json!({ "channel_id": CH, "message_id": M1 })
    );
-   assert_eq!(parsed["allowed_mentions"], json!({ "replied_user": false }));
+   assert_eq!(
+      parsed["allowed_mentions"],
+      json!({
+         "parse": ["users", "roles", "everyone"],
+         "replied_user": false
+      })
+   );
    assert!(h.host().sent_messages.is_empty());
 
    // `READY` with empty `relationships` clears stale pre-session blocks.
@@ -505,4 +515,263 @@ fn silent_attachment_reply_and_ready_blocked_users() {
       Verdict::Pass
    );
    assert!(h.plugin().selected_reply().is_some());
+}
+
+#[test]
+fn default_and_legacy_should_mention_ping_with_parse_array_and_no_composer_tag() {
+   // Default settings ping by default; legacy "2" maps to Always Mention ("1").
+   assert_eq!(
+      QuickReplySettings::default().should_mention,
+      SHOULD_MENTION_ON
+   );
+
+   let mut h = TestHarnessV2::<QuickReply>::new();
+   h.host_mut().v1.active_channel_id = Some(CH.to_owned());
+   h.set_setting("shouldMention", SettingValue::String("2".to_owned()));
+   h.enable().unwrap();
+   assert_eq!(
+      h.host().v1.settings.get("shouldMention").and_then(|v| {
+         match v {
+            SettingValue::String(s) => Some(s.as_str()),
+            _ => None,
+         }
+      }),
+      Some("2")
+   );
+
+   let _ = h.dispatch_incoming(
+      &json!({
+         "id": M1,
+         "channel_id": CH,
+         "content": "hello",
+         "author": { "id": U1, "username": "alice" }
+      })
+      .to_string(),
+   );
+   h.dispatch_keybind(&kb(ChordKey::ArrowUp, KeyModifiers::CTRL, 1));
+   assert!(
+      h.host()
+         .typed_toasts
+         .last()
+         .unwrap()
+         .0
+         .starts_with("Replying to ")
+   );
+   assert!(h.host().composer_mentions.is_empty());
+
+   let Verdict::Modified(rewritten) =
+      h.dispatch_outgoing(&json!({ "content": "hey <@300000000000000002>" }).to_string())
+   else {
+      panic!("expected Verdict::Modified");
+   };
+   let parsed: Value = serde_json::from_str(&rewritten).unwrap();
+   assert_eq!(
+      parsed["allowed_mentions"],
+      json!({
+         "parse": ["users", "roles", "everyone"],
+         "replied_user": true
+      })
+   );
+   assert!(h.host().composer_mentions.is_empty());
+}
+
+#[test]
+fn ignored_users_are_skipped_in_ready_and_relationship_events() {
+   let mut h = TestHarnessV2::<QuickReply>::new();
+   h.host_mut().v1.active_channel_id = Some(CH.to_owned());
+   h.enable().unwrap();
+
+   // READY marks U3 ignored (type 0 + user_ignored: true) and tolerates a
+   // malformed user_ignored value on U1.
+   h.dispatch_gateway(&GatewayEvent {
+      name:            "READY".to_owned(),
+      payload_json:    json!({
+         "relationships": [
+            { "id": U1, "type": 0, "user_ignored": "invalid" },
+            { "user_id": U3, "type": 0, "user_ignored": true }
+         ]
+      })
+      .to_string(),
+      current_user_id: None,
+   });
+   for (id, author, text) in [
+      (M1, U1, "normal"),
+      (M2, U2, "later ignored"),
+      (M3, U3, "ready ignored"),
+   ] {
+      let _ = h.dispatch_incoming(
+         &json!({
+            "id": id,
+            "channel_id": CH,
+            "content": text,
+            "author": { "id": author, "username": "user" }
+         })
+         .to_string(),
+      );
+   }
+
+   // Ctrl+Up skips READY-ignored M3 and picks M2.
+   h.dispatch_keybind(&kb(ChordKey::ArrowUp, KeyModifiers::CTRL, 1));
+   assert_eq!(
+      h.plugin().selected_reply().unwrap().message_id,
+      M2.parse::<u64>().unwrap()
+   );
+
+   // RELATIONSHIP_ADD with type 0 + user_ignored: true hides U2 as well.
+   h.dispatch_gateway(&GatewayEvent {
+      name:            "RELATIONSHIP_ADD".to_owned(),
+      payload_json:    json!({ "id": U2, "type": 0, "user_ignored": true }).to_string(),
+      current_user_id: None,
+   });
+   h.dispatch_keybind(&kb(ChordKey::Escape, KeyModifiers::CTRL, 2));
+   h.dispatch_keybind(&kb(ChordKey::ArrowUp, KeyModifiers::CTRL, 3));
+   assert_eq!(
+      h.plugin().selected_reply().unwrap().message_id,
+      M1.parse::<u64>().unwrap()
+   );
+
+   // RELATIONSHIP_UPDATE with user_ignored: false restores U2.
+   h.dispatch_gateway(&GatewayEvent {
+      name:            "RELATIONSHIP_UPDATE".to_owned(),
+      payload_json:    json!({ "user_id": U2, "type": 0, "user_ignored": false }).to_string(),
+      current_user_id: None,
+   });
+   h.dispatch_keybind(&kb(ChordKey::Escape, KeyModifiers::CTRL, 4));
+   h.dispatch_keybind(&kb(ChordKey::ArrowUp, KeyModifiers::CTRL, 5));
+   assert_eq!(
+      h.plugin().selected_reply().unwrap().message_id,
+      M2.parse::<u64>().unwrap()
+   );
+
+   // RELATIONSHIP_REMOVE restores U3 even if payload still says user_ignored.
+   h.dispatch_gateway(&GatewayEvent {
+      name:            "RELATIONSHIP_REMOVE".to_owned(),
+      payload_json:    json!({ "id": U3, "type": 0, "user_ignored": true }).to_string(),
+      current_user_id: None,
+   });
+   h.dispatch_keybind(&kb(ChordKey::Escape, KeyModifiers::CTRL, 6));
+   h.dispatch_keybind(&kb(ChordKey::ArrowUp, KeyModifiers::CTRL, 7));
+   assert_eq!(
+      h.plugin().selected_reply().unwrap().message_id,
+      M3.parse::<u64>().unwrap()
+   );
+}
+
+#[test]
+fn visible_channel_fallback_works_when_active_channel_is_none() {
+   let other_ch = "100000000000000099";
+   let mut h = TestHarnessV2::<QuickReply>::new();
+   assert!(h.host().v1.active_channel_id.is_none());
+   h.enable().unwrap();
+   let initial_req = h.host().next_req_id;
+   assert!(initial_req > 0);
+
+   let _ = h.dispatch_incoming(
+      &json!({
+         "id": M1,
+         "channel_id": CH,
+         "content": "fallback msg",
+         "author": { "id": U1, "username": "alice" }
+      })
+      .to_string(),
+   );
+
+   // Pressing Ctrl+Up before visible channel arrives queues a deferred cycle.
+   h.dispatch_keybind(&kb(ChordKey::ArrowUp, KeyModifiers::CTRL, 1));
+   assert!(h.plugin().selected_reply().is_none());
+
+   // Wrong req_id is ignored; matching req_id completes the deferred cycle.
+   h.dispatch_visible_channel(initial_req + 99, Some(other_ch));
+   assert!(h.plugin().selected_reply().is_none());
+   h.dispatch_visible_channel(initial_req, Some(CH));
+   assert_eq!(
+      h.plugin().selected_reply().unwrap().message_id,
+      M1.parse::<u64>().unwrap()
+   );
+
+   // Outgoing payload without channel_id still rewrites using visible channel.
+   let Verdict::Modified(rewritten) =
+      h.dispatch_outgoing(&json!({ "content": "reply via fallback" }).to_string())
+   else {
+      panic!("expected Verdict::Modified with visible channel fallback");
+   };
+   let parsed: Value = serde_json::from_str(&rewritten).unwrap();
+   assert_eq!(
+      parsed["message_reference"],
+      json!({ "channel_id": CH, "message_id": M1 })
+   );
+   assert_eq!(
+      parsed["allowed_mentions"],
+      json!({
+         "parse": ["users", "roles", "everyone"],
+         "replied_user": true
+      })
+   );
+
+   // Cached visible channel allows immediate cycling and triggers a refresh.
+   let req_before_cycle = h.host().next_req_id;
+   h.dispatch_keybind(&kb(ChordKey::ArrowUp, KeyModifiers::CTRL, 2));
+   assert_eq!(
+      h.plugin().selected_reply().unwrap().message_id,
+      M1.parse::<u64>().unwrap()
+   );
+   let refresh_req = h.host().next_req_id;
+   assert_eq!(refresh_req, req_before_cycle + 1);
+
+   // Switching visible channel clears stale selection from the old channel.
+   h.dispatch_visible_channel(refresh_req, Some(other_ch));
+   assert!(h.plugin().selected_reply().is_none());
+
+   // ChannelMessages for a different channel triggers a visible-channel
+   // refresh, and disable cancels the pending request.
+   let req_before_rest = h.host().next_req_id;
+   let _ = h.dispatch_rest_intercept(&RestInterceptEvent {
+      class:       RestInterceptClass::ChannelMessages,
+      status_code: 200,
+      channel_id:  Some(CH.to_owned()),
+      guild_id:    None,
+      body_json:   "[]".to_owned(),
+   });
+   let pending_on_disable = h.host().next_req_id;
+   assert_eq!(pending_on_disable, req_before_rest + 1);
+   h.disable();
+   assert_eq!(h.host().cancelled_requests, vec![pending_on_disable]);
+}
+
+#[test]
+fn escape_cancels_deferred_visible_channel_cycle_and_none_clears_cache() {
+   let mut h = TestHarnessV2::<QuickReply>::new();
+   h.enable().unwrap();
+   let req1 = h.host().next_req_id;
+   let _ = h.dispatch_incoming(
+      &json!({
+         "id": M1,
+         "channel_id": CH,
+         "content": "msg",
+         "author": { "id": U1, "username": "alice" }
+      })
+      .to_string(),
+   );
+
+   h.dispatch_keybind(&kb(ChordKey::ArrowUp, KeyModifiers::CTRL, 1));
+   h.dispatch_keybind(&kb(ChordKey::Escape, KeyModifiers::EMPTY, 2));
+   h.dispatch_visible_channel(req1, Some(CH));
+   assert!(h.plugin().selected_reply().is_none());
+
+   // Receiving None clears cached visible channel so next Ctrl+Up re-requests.
+   let req_before_refresh = h.host().next_req_id;
+   h.dispatch_keybind(&kb(ChordKey::ArrowUp, KeyModifiers::CTRL, 3));
+   let req2 = h.host().next_req_id;
+   assert_eq!(req2, req_before_refresh + 1);
+   h.dispatch_visible_channel(req2, None);
+   assert!(h.plugin().selected_reply().is_none());
+
+   h.dispatch_keybind(&kb(ChordKey::ArrowUp, KeyModifiers::CTRL, 4));
+   let req3 = h.host().next_req_id;
+   assert_eq!(req3, req2 + 1);
+   h.dispatch_visible_channel(req3, Some(CH));
+   assert_eq!(
+      h.plugin().selected_reply().unwrap().message_id,
+      M1.parse::<u64>().unwrap()
+   );
 }
