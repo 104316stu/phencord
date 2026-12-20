@@ -3,7 +3,6 @@
 #![forbid(unsafe_code)]
 
 use phencord_sdk::{
-   DispatchPhase,
    Grant,
    GrantV2,
    HttpMethod,
@@ -11,14 +10,13 @@ use phencord_sdk::{
    ImplementedHooks,
    MenuKind,
    MenuTarget,
-   MouseButton,
    PluginV2,
    SettingKind,
    SettingValue,
+   UiActionEvent,
    UiAncestorInfo,
    UiElement,
    UiLeafElement,
-   UiMouseEvent,
    UiNodeSnapshot,
    UiOp,
    Verdict,
@@ -92,9 +90,13 @@ fn manifest_matches_catalog_and_has_no_local_store() {
    assert_eq!(m.base.tags, vec!["Chat", "Utility"]);
    assert!(m.base.dependencies.is_empty());
    assert!(!m.base.needs.contains(&Grant::LocalStore));
+   assert!(m.base.needs.contains(&Grant::UiSurface));
    assert!(m.needs_v2.contains(&GrantV2::HttpFetch));
    assert!(m.needs_v2.contains(&GrantV2::ContextMenus));
    assert!(m.needs_v2.contains(&GrantV2::ComposerWrite));
+   assert!(!m.needs_v2.contains(&GrantV2::UiTapMouse));
+   assert!(m.hooks.contains(ImplementedHooks::UI_ACTION));
+   assert!(!m.hooks.contains(ImplementedHooks::UI_MOUSE));
    assert!(m.hooks.contains(ImplementedHooks::HTTP_RESPONSE));
 
    let keys: Vec<&str> = m.base.settings.iter().map(|s| s.key.as_str()).collect();
@@ -217,17 +219,10 @@ fn message_menu_draft_composer_replace_chip_and_cleanup() {
 
    // Clicking "Language" reads composer text, fetches translation, and replaces
    // composer.
-   h.dispatch_ui_mouse_action(&UiMouseEvent {
+   h.dispatch_ui_action(&UiActionEvent {
       action_id:    "translate.chatbar".to_owned(),
       target_id:    None,
-      button:       MouseButton::Left,
-      phase:        DispatchPhase::Bubble,
-      shift:        false,
-      ctrl:         false,
-      alt:          false,
-      meta:         false,
       payload_json: None,
-      clicks:       1,
    });
    let comp_req = h.host().next_req_id;
    h.set_setting("sentOutput", SettingValue::String("es".to_owned()));
@@ -243,23 +238,8 @@ fn message_menu_draft_composer_replace_chip_and_cleanup() {
    });
    assert_eq!(h.host().composer_replaces, vec!["hola"]);
 
-   // Shift+click toggles auto-translate override.
-   h.dispatch_ui_mouse_action(&UiMouseEvent {
-      action_id:    "translate.chatbar".to_owned(),
-      target_id:    None,
-      button:       MouseButton::Left,
-      phase:        DispatchPhase::Bubble,
-      shift:        true,
-      ctrl:         false,
-      alt:          false,
-      meta:         false,
-      payload_json: None,
-      clicks:       1,
-   });
-   assert!(h.plugin().auto_translate_active(&default_settings()));
-
    // Incoming message -> context menu -> http fetch ->
-   // message-accessories-after chip -> dismiss.
+   // message-accessories-after chip -> dismiss button.
    let mid = "140000000000000042";
    let payload = json!({"id": mid, "content": "bonjour", "ignored": {"nested": [1, 2, 3]}});
    assert_eq!(h.dispatch_incoming(&payload.to_string()), Verdict::Pass);
@@ -311,8 +291,12 @@ fn message_menu_draft_composer_replace_chip_and_cleanup() {
          .is_empty()
    );
 
-   // Dismiss removes chip.
-   h.dispatch_menu_click("translate.dismiss", &mt);
+   // Dismiss button via on_ui_action_v2 removes chip.
+   h.dispatch_ui_action(&UiActionEvent {
+      action_id:    "translate.dismiss".to_owned(),
+      target_id:    Some(mid.to_owned()),
+      payload_json: None,
+   });
    assert!(h.plugin().cached_translation(mid).is_none());
    assert!(
       h.dispatch_ui(&msg_node("message-accessories-after", anc))
@@ -364,17 +348,10 @@ fn auto_translate_outgoing_substitutes_cache_and_never_uploads_on_miss() {
    assert!(h.host().http_requests.is_empty());
 
    // Populate draft cache via the explicit composer Translate button.
-   h.dispatch_ui_mouse_action(&UiMouseEvent {
+   h.dispatch_ui_action(&UiActionEvent {
       action_id:    "translate.chatbar".to_owned(),
       target_id:    None,
-      button:       MouseButton::Left,
-      phase:        DispatchPhase::Bubble,
-      shift:        false,
-      ctrl:         false,
-      alt:          false,
-      meta:         false,
       payload_json: None,
-      clicks:       1,
    });
    let comp_req = h.host().next_req_id;
    h.dispatch_composer_text(comp_req, Some("good morning"));
@@ -410,17 +387,10 @@ fn auto_translate_outgoing_substitutes_cache_and_never_uploads_on_miss() {
 
    // Over-256-byte message sharing a cached prefix must not be substituted.
    let long_prefix = "a".repeat(256);
-   h.dispatch_ui_mouse_action(&UiMouseEvent {
+   h.dispatch_ui_action(&UiActionEvent {
       action_id:    "translate.chatbar".to_owned(),
       target_id:    None,
-      button:       MouseButton::Left,
-      phase:        DispatchPhase::Bubble,
-      shift:        false,
-      ctrl:         false,
-      alt:          false,
-      meta:         false,
       payload_json: None,
-      clicks:       1,
    });
    let comp_req2 = h.host().next_req_id;
    h.dispatch_composer_text(comp_req2, Some(&long_prefix));
@@ -437,20 +407,101 @@ fn auto_translate_outgoing_substitutes_cache_and_never_uploads_on_miss() {
    assert_eq!(h.dispatch_outgoing(&long_msg), Verdict::Pass);
    assert_eq!(h.host().http_requests.len(), 2);
 
-   // Disabling auto-translate via Shift+click passes even cached drafts.
-   h.dispatch_ui_mouse_action(&UiMouseEvent {
+   // Disabling autoTranslate in settings passes even cached drafts.
+   h.set_setting("autoTranslate", SettingValue::Bool(false));
+   assert_eq!(h.dispatch_outgoing(&outgoing.to_string()), Verdict::Pass);
+}
+
+#[test]
+fn overlong_drafts_sharing_prefix_never_collide_or_corrupt_256b_outgoing() {
+   let mut h = TestHarnessV2::<Translate>::new();
+   h.enable().unwrap();
+   h.set_setting("autoTranslate", SettingValue::Bool(true));
+   h.set_setting("sentOutput", SettingValue::String("es".to_owned()));
+
+   let prefix = "p".repeat(256);
+   let draft_a = format!("{prefix} part A");
+   let draft_b = format!("{prefix} part B");
+
+   // Translate first >256-byte draft.
+   h.dispatch_ui_action(&UiActionEvent {
       action_id:    "translate.chatbar".to_owned(),
       target_id:    None,
-      button:       MouseButton::Left,
-      phase:        DispatchPhase::Bubble,
-      shift:        true,
-      ctrl:         false,
-      alt:          false,
-      meta:         false,
       payload_json: None,
-      clicks:       1,
    });
-   assert_eq!(h.dispatch_outgoing(&outgoing.to_string()), Verdict::Pass);
+   let comp_a = h.host().next_req_id;
+   h.dispatch_composer_text(comp_a, Some(&draft_a));
+   assert_eq!(h.host().http_requests.len(), 1);
+   let (http_a, _) = h.host().http_requests[0].clone();
+   h.dispatch_http_response(&HttpResponseEvent {
+      req_id:  http_a,
+      status:  200,
+      headers: Vec::new(),
+      body:    br#"[[["translated A","raw A"]],null,"en"]"#.to_vec(),
+      error:   None,
+   });
+   assert_eq!(h.host().composer_replaces, vec!["translated A"]);
+
+   // Second >256-byte draft sharing the same 256-byte prefix must not collide.
+   h.dispatch_ui_action(&UiActionEvent {
+      action_id:    "translate.chatbar".to_owned(),
+      target_id:    None,
+      payload_json: None,
+   });
+   let comp_b = h.host().next_req_id;
+   h.dispatch_composer_text(comp_b, Some(&draft_b));
+   assert_eq!(h.host().http_requests.len(), 2);
+   let (http_b, _) = h.host().http_requests[1].clone();
+   h.dispatch_http_response(&HttpResponseEvent {
+      req_id:  http_b,
+      status:  200,
+      headers: Vec::new(),
+      body:    br#"[[["translated B","raw B"]],null,"en"]"#.to_vec(),
+      error:   None,
+   });
+   assert_eq!(h.host().composer_replaces, vec![
+      "translated A",
+      "translated B"
+   ]);
+
+   // Distinct 256-byte outgoing message equal to the prefix stays untouched.
+   let prefix_msg = json!({ "content": prefix }).to_string();
+   assert_eq!(h.dispatch_outgoing(&prefix_msg), Verdict::Pass);
+
+   // Exact 256-byte draft IS cached and does not poison >256-byte drafts.
+   h.dispatch_ui_action(&UiActionEvent {
+      action_id:    "translate.chatbar".to_owned(),
+      target_id:    None,
+      payload_json: None,
+   });
+   let comp_p = h.host().next_req_id;
+   h.dispatch_composer_text(comp_p, Some(&prefix));
+   assert_eq!(h.host().http_requests.len(), 3);
+   let (http_p, _) = h.host().http_requests[2].clone();
+   h.dispatch_http_response(&HttpResponseEvent {
+      req_id:  http_p,
+      status:  200,
+      headers: Vec::new(),
+      body:    br#"[[["translated prefix","raw P"]],null,"en"]"#.to_vec(),
+      error:   None,
+   });
+   match h.dispatch_outgoing(&prefix_msg) {
+      Verdict::Modified(out) => {
+         let parsed: Value = serde_json::from_str(&out).unwrap();
+         assert_eq!(parsed["content"], "translated prefix");
+      },
+      other => panic!("expected Verdict::Modified for exact 256B hit, got {other:?}"),
+   }
+
+   h.dispatch_ui_action(&UiActionEvent {
+      action_id:    "translate.chatbar".to_owned(),
+      target_id:    None,
+      payload_json: None,
+   });
+   let comp_a2 = h.host().next_req_id;
+   h.dispatch_composer_text(comp_a2, Some(&draft_a));
+   assert_eq!(h.host().http_requests.len(), 4);
+   assert_eq!(h.host().composer_replaces.len(), 3);
 }
 
 #[test]

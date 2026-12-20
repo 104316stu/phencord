@@ -34,21 +34,18 @@ use phencord_sdk::{
    HttpResponseEvent,
    MenuKind,
    MenuTarget,
-   MouseButton,
    Plugin,
    PluginError,
    PluginManifest,
    PluginManifestV2,
    PluginV2,
-   SettingValue,
    ToastKind,
+   UiActionEvent,
    UiButtonSpec,
    UiColor,
    UiElement,
    UiLeafElement,
    UiLeafTarget,
-   UiMouseEvent,
-   UiMouseVerdict,
    UiNodeSnapshot,
    UiOp,
    UiTarget,
@@ -59,6 +56,7 @@ pub use settings::TranslateSettings;
 
 const MAX_IN_FLIGHT_HTTP: usize = 2;
 const MAX_PENDING_COMPOSER: usize = 8;
+const MAX_DRAFT_CACHE_KEY_BYTES: usize = 256;
 const CHAT_BAR_ACTION: &str = "translate.chatbar";
 const DISMISS_ACTION: &str = "translate.dismiss";
 const MENU_TRANSLATE_ID: &str = "translate.msg";
@@ -75,7 +73,7 @@ struct CachedTranslation {
 #[derive(Clone, Debug)]
 enum PendingKind {
    Message { msg_id: String },
-   Draft { cache_key: String },
+   Draft { cache_key: Option<String> },
 }
 
 #[derive(Clone, Debug)]
@@ -103,14 +101,13 @@ pub fn translate_ui_targets() -> Vec<UiTarget> {
     tags = ["Chat", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [OutgoingMessage, IncomingMessage, Notifications, DynamicTheme, Time],
-    needs_v2 = [HttpFetch, ContextMenus, UiTapLayout, UiTapMouse, ComposerRead, ComposerWrite],
-    hooks = [OutgoingMessage, IncomingMessage, UiLayout, UiMouse, MenuContributor, AsyncCallbacks, HttpResponse],
+    needs = [OutgoingMessage, IncomingMessage, Notifications, UiSurface, DynamicTheme, Time],
+    needs_v2 = [HttpFetch, ContextMenus, UiTapLayout, ComposerRead, ComposerWrite],
+    hooks = [OutgoingMessage, IncomingMessage, UiLayout, UiAction, MenuContributor, AsyncCallbacks, HttpResponse],
 )]
 #[derive(Debug)]
 pub struct Translate {
    enabled:          bool,
-   auto_override:    Option<bool>,
    msg_texts:        BoundedCache<String>,
    translations:     BoundedCache<CachedTranslation>,
    draft_cache:      BoundedCache<String>,
@@ -123,7 +120,6 @@ impl Default for Translate {
    fn default() -> Self {
       Self {
          enabled:          false,
-         auto_override:    None,
          msg_texts:        BoundedCache::new(MAX_MSG_CACHE),
          translations:     BoundedCache::new(MAX_TRANSLATION_CACHE),
          draft_cache:      BoundedCache::new(MAX_TRANSLATION_CACHE),
@@ -140,7 +136,7 @@ impl Translate {
    }
 
    pub fn auto_translate_active(&self, settings: &TranslateSettings) -> bool {
-      self.auto_override.unwrap_or(settings.auto_translate)
+      settings.auto_translate
    }
 
    fn dispatch_fetch(
@@ -185,14 +181,18 @@ impl Translate {
       }
    }
 
-   fn draft_cache_key(settings: &TranslateSettings, text: &str) -> String {
-      format!(
+   fn draft_cache_key(settings: &TranslateSettings, text: &str) -> Option<String> {
+      let trimmed = text.trim();
+      if trimmed.is_empty() || trimmed.len() > MAX_DRAFT_CACHE_KEY_BYTES {
+         return None;
+      }
+      Some(format!(
          "{}:{}:{}:{}",
          TranslateService::from_setting(&settings.service).as_str(),
          settings.sent_input.trim(),
          settings.sent_output.trim(),
-         truncate_utf8_bytes(text.trim(), 256)
-      )
+         trimmed
+      ))
    }
 
    fn build_chat_bar_button(&self, settings: &TranslateSettings) -> UiOp {
@@ -246,7 +246,6 @@ impl PluginV2 for Translate {
 
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
       self.enabled = true;
-      self.auto_override = None;
       self.backoff_until_ms = None;
       cx.ui_tap()
          .register_menu_contributor(&[MenuKind::Message])?;
@@ -268,22 +267,10 @@ impl PluginV2 for Translate {
       self.msg_texts.clear();
       self.translations.clear();
       self.draft_cache.clear();
-      self.auto_override = None;
       self.backoff_until_ms = None;
       let _ = cx.ui_tap().unregister_menu_contributors();
       let _ = cx.ui_tap().set_ui_targets(&[]);
       let _ = cx.ui().clear_css();
-   }
-
-   fn on_setting_changed_v2(
-      &mut self,
-      _cx: &mut CxV2<'_, Self::Settings>,
-      key: &str,
-      _value: &SettingValue,
-   ) {
-      if key == "autoTranslate" {
-         self.auto_override = None;
-      }
    }
 
    fn on_incoming_message_v2(
@@ -319,11 +306,9 @@ impl PluginV2 for Translate {
       let Some(msg) = parse_message_payload(payload_json) else {
          return Verdict::Pass;
       };
-      let trimmed = msg.content.trim();
-      if trimmed.is_empty() || trimmed.len() > 256 {
+      let Some(cache_key) = Self::draft_cache_key(&settings, &msg.content) else {
          return Verdict::Pass;
-      }
-      let cache_key = Self::draft_cache_key(&settings, &msg.content);
+      };
       let Some(translated) = self.draft_cache.get(&cache_key).cloned() else {
          return Verdict::Pass;
       };
@@ -457,39 +442,25 @@ impl PluginV2 for Translate {
       }
    }
 
-   fn on_ui_mouse_action(
-      &mut self,
-      cx: &mut CxV2<'_, Self::Settings>,
-      ev: &UiMouseEvent,
-   ) -> UiMouseVerdict {
+   fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
       if !self.enabled {
-         return UiMouseVerdict::default();
+         return;
       }
-      match ev.action_id.as_str() {
+      match action.action_id.as_str() {
          CHAT_BAR_ACTION => {
-            if ev.shift || ev.button == MouseButton::Right {
-               let next = !self.auto_translate_active(cx.settings());
-               self.auto_override = Some(next);
-               let _ = cx.ui().request_refresh();
-            } else if self.pending_composer.len() < MAX_PENDING_COMPOSER {
+            if self.pending_composer.len() < MAX_PENDING_COMPOSER {
                if let Ok(req_id) = cx.composer().request_composer_text() {
                   self.pending_composer.insert(req_id, ());
                }
             }
-            UiMouseVerdict {
-               stop_propagation: true,
-            }
          },
          DISMISS_ACTION => {
-            if let Some(msg_id) = ev.target_id.as_deref() {
+            if let Some(msg_id) = action.target_id.as_deref() {
                self.translations.remove(msg_id);
                let _ = cx.ui().request_refresh();
             }
-            UiMouseVerdict {
-               stop_propagation: true,
-            }
          },
-         _ => UiMouseVerdict::default(),
+         _ => {},
       }
    }
 
@@ -507,9 +478,11 @@ impl PluginV2 for Translate {
       };
       let settings = cx.settings().clone();
       let cache_key = Self::draft_cache_key(&settings, draft);
-      if let Some(cached) = self.draft_cache.get(&cache_key).cloned() {
-         let _ = cx.composer().composer_replace(&cached);
-         return;
+      if let Some(ref key) = cache_key {
+         if let Some(cached) = self.draft_cache.get(key).cloned() {
+            let _ = cx.composer().composer_replace(&cached);
+            return;
+         }
       }
       self.dispatch_fetch(
          cx,
@@ -552,7 +525,9 @@ impl PluginV2 for Translate {
          },
          PendingKind::Draft { cache_key } => {
             let settings = cx.settings().clone();
-            self.draft_cache.insert(cache_key, parsed.text.clone());
+            if let Some(key) = cache_key {
+               self.draft_cache.insert(key, parsed.text.clone());
+            }
             let _ = cx.composer().composer_replace(&parsed.text);
             if settings.show_auto_translate_tooltip {
                let _ = cx
