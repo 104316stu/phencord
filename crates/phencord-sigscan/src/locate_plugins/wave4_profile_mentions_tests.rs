@@ -838,30 +838,153 @@ fn arm64_b(pc: u64, target: u64) -> u32 {
 fn preserves_arg_adjusting_drop_wrapper_and_rejects_mid_function_vtable_slots() {
    let (mut text, mut data, mut starts, menu_va, open_va, drop_va) =
       build_open_profile_arm64_image(0x190);
+   text.resize(0x380, 0);
+   data.resize(0x100, 0);
    let inner_drop_off = 0x240usize;
+   let mid_helper_off = 0x260usize;
+   let alt_call_mut_off = 0x270usize;
+   let alt_dispatch_off = 0x290usize;
+   let alt_handler_off = 0x2B0usize;
+   let alt_open_off = 0x2D0usize;
+   let alt_drop_off = 0x310usize;
+   let lookup_va = TEXT_VA + 0x1C0;
+   let alt_vt2_va = DATA_VA + 0x80;
+   let va = |off: usize| TEXT_VA + off as u64;
+   let write_ws = |buf: &mut [u8], off: usize, ws: &[u32]| {
+      for (i, w) in ws.iter().enumerate() {
+         buf[off + i * 4..off + (i + 1) * 4].copy_from_slice(&w.to_le_bytes());
+      }
+   };
+
    let drop_off = (drop_va - TEXT_VA) as usize;
    // Replace drop helper body with compact 16B `add x0, x0, #8; b inner_drop`.
-   let wrap_ws = [
+   write_ws(&mut text, drop_off, &[
       arm64_add_imm(0, 0, 8),
-      arm64_b(drop_va + 4, TEXT_VA + inner_drop_off as u64),
+      arm64_b(drop_va + 4, va(inner_drop_off)),
       0xD503_201F,
       0xD503_201F,
-   ];
-   for (i, w) in wrap_ws.iter().enumerate() {
-      text[drop_off + i * 4..drop_off + (i + 1) * 4].copy_from_slice(&w.to_le_bytes());
-   }
-   text[inner_drop_off..inner_drop_off + 4].copy_from_slice(&0xD65F_03C0u32.to_le_bytes());
-   starts.push(TEXT_VA + inner_drop_off as u64);
-   starts.push(TEXT_VA + inner_drop_off as u64 + 0x20);
+   ]);
+   write_ws(&mut text, inner_drop_off, &[0xD65F_03C0]);
+
+   // Compact 16B helper (`<= 32` B): `nop; b alt_call_mut; nop; nop`.
+   // Pointing `vt1 + 0x28` at `mid_helper_va + 4` must be rejected by
+   // `fr.start == ptr`; without that guard, `through_outlined` redirects to
+   // `alt_call_mut`, producing a second `(alt_open, alt_drop)` pair and making
+   // `locate_open_user_profile` return `(None, None)`.
+   write_ws(&mut text, mid_helper_off, &[
+      0xD503_201F,
+      arm64_b(va(mid_helper_off) + 4, va(alt_call_mut_off)),
+      0xD503_201F,
+      0xD503_201F,
+   ]);
+   write_ws(&mut text, alt_call_mut_off, &[
+      arm64_bl(va(alt_call_mut_off), va(alt_dispatch_off)),
+      0xD65F_03C0,
+   ]);
+   write_ws(&mut text, alt_dispatch_off, &[
+      arm64_adrp(5, va(alt_dispatch_off), alt_vt2_va),
+      arm64_add_imm(5, 5, (alt_vt2_va & 0xFFF) as u32),
+      0xD65F_03C0,
+   ]);
+   write_ws(&mut text, alt_handler_off, &[
+      arm64_bl(va(alt_handler_off), va(alt_open_off)),
+      arm64_bl(va(alt_handler_off) + 4, va(alt_drop_off)),
+      0xD65F_03C0,
+   ]);
+   let mut alt_open_ws = vec![0xD503_201F; 12];
+   alt_open_ws[0] = arm64_bl(va(alt_open_off), lookup_va);
+   alt_open_ws[1] = arm64_ldr_x_off(9, 0, 0x190);
+   alt_open_ws[11] = 0xD65F_03C0;
+   write_ws(&mut text, alt_open_off, &alt_open_ws);
+   write_ws(&mut text, alt_drop_off, &[
+      0xD503_201F,
+      0xD503_201F,
+      0xD503_201F,
+      0xD65F_03C0,
+   ]);
+
+   starts.extend([
+      va(inner_drop_off),
+      va(mid_helper_off),
+      va(alt_call_mut_off),
+      va(alt_dispatch_off),
+      va(alt_handler_off),
+      va(alt_open_off),
+      va(alt_drop_off),
+      va(alt_drop_off + 0x20),
+   ]);
    starts.sort_unstable();
    starts.dedup();
 
-   // Also place a mid-function pointer in speculative vtable slot +0x28 on vt1;
-   // it must be ignored because `fr.start != ptr`.
-   let mid_va = open_va + 4;
+   // Write `alt_vt2` and place mid-function pointer in `vt1 + 0x28`.
+   for (i, v) in [0u64, 0x18, 8, va(alt_handler_off), va(alt_handler_off)]
+      .into_iter()
+      .enumerate()
+   {
+      data[0x80 + i * 8..0x80 + (i + 1) * 8].copy_from_slice(&v.to_le_bytes());
+   }
+   let mid_va = va(mid_helper_off) + 4;
    data[0x28..0x30].copy_from_slice(&mid_va.to_le_bytes());
 
-   let img = BinaryImage {
+   let encode_data = |mode: PointerMode| {
+      let mut buf = data.clone();
+      if let PointerMode::MachOChained { text_base, .. } = mode {
+         for off in [0x18usize, 0x20, 0x28, 0x58, 0x60, 0x98, 0xA0] {
+            let ptr = u64::from_le_bytes(buf[off..off + 8].try_into().unwrap());
+            buf[off..off + 8].copy_from_slice(&ptr.wrapping_sub(text_base).to_le_bytes());
+         }
+         // Place a chained bind entry (bit 63 set) in unused click slot +0x30.
+         buf[0x30..0x38].copy_from_slice(&((1u64 << 63) | 7).to_le_bytes());
+      }
+      buf
+   };
+
+   for pointer_mode in [PointerMode::Direct, PointerMode::MachOChained {
+      format:    6,
+      text_base: TEXT_VA,
+   }] {
+      let encoded = encode_data(pointer_mode);
+      let img = BinaryImage {
+         format: BinaryFormat::MachO,
+         arch: Arch::Arm64,
+         base_va: 0,
+         slide: 0,
+         text: Section {
+            name:       "__text".to_owned(),
+            va:         TEXT_VA,
+            bytes:      &text,
+            executable: true,
+         },
+         rodata: Vec::new(),
+         data: vec![Section {
+            name:       "__const".to_owned(),
+            va:         DATA_VA,
+            bytes:      &encoded,
+            executable: false,
+         }],
+         pointer_mode,
+         relocs: Vec::new(),
+         function_starts: starts.clone(),
+      };
+      let menu_fr = img.find_function(menu_va).unwrap();
+      assert_eq!(
+         super::wave4_profile_mentions::locate_open_user_profile(
+            &img,
+            (menu_fr.start, menu_fr.end)
+         ),
+         (Some(open_va), Some(drop_va)),
+         "mode={pointer_mode:?}: arg-adjusting wrapper preserved and mid-fn slot rejected"
+      );
+   }
+
+   // Pure single-instruction jump stub (`b inner_drop`) unwraps to inner_drop.
+   write_ws(&mut text, drop_off, &[
+      arm64_b(drop_va, va(inner_drop_off)),
+      0xD503_201F,
+      0xD503_201F,
+      0xD503_201F,
+   ]);
+   let img_pure = BinaryImage {
       format:          BinaryFormat::MachO,
       arch:            Arch::Arm64,
       base_va:         0,
@@ -883,54 +1006,57 @@ fn preserves_arg_adjusting_drop_wrapper_and_rejects_mid_function_vtable_slots() 
       relocs:          Vec::new(),
       function_starts: starts.clone(),
    };
-   let menu_fr = img.find_function(menu_va).unwrap();
-   assert_eq!(
-      super::wave4_profile_mentions::locate_open_user_profile(&img, (menu_fr.start, menu_fr.end)),
-      (Some(open_va), Some(drop_va)),
-      "arg-adjusting tail wrapper must preserve wrapper VA"
-   );
-
-   // Pure single-instruction jump stub (`b inner_drop`) unwraps to inner_drop.
-   let pure_ws = [
-      arm64_b(drop_va, TEXT_VA + inner_drop_off as u64),
-      0xD503_201F,
-      0xD503_201F,
-      0xD503_201F,
-   ];
-   for (i, w) in pure_ws.iter().enumerate() {
-      text[drop_off + i * 4..drop_off + (i + 1) * 4].copy_from_slice(&w.to_le_bytes());
-   }
-   let img_pure = BinaryImage {
-      format:          BinaryFormat::MachO,
-      arch:            Arch::Arm64,
-      base_va:         0,
-      slide:           0,
-      text:            Section {
-         name:       "__text".to_owned(),
-         va:         TEXT_VA,
-         bytes:      &text,
-         executable: true,
-      },
-      rodata:          Vec::new(),
-      data:            vec![Section {
-         name:       "__const".to_owned(),
-         va:         DATA_VA,
-         bytes:      &data,
-         executable: false,
-      }],
-      pointer_mode:    PointerMode::Direct,
-      relocs:          Vec::new(),
-      function_starts: starts,
-   };
    let menu_fr = img_pure.find_function(menu_va).unwrap();
    assert_eq!(
       super::wave4_profile_mentions::locate_open_user_profile(
          &img_pure,
          (menu_fr.start, menu_fr.end)
       ),
-      (Some(open_va), Some(TEXT_VA + inner_drop_off as u64)),
+      (Some(open_va), Some(va(inner_drop_off))),
       "pure single-instruction jump stub unwraps to inner target"
    );
+
+   // Intra-function jump (`b drop_va + 8`) and jump to a non-entry offset
+   // (`b inner_drop + 4`) must NOT unwrap away from `drop_va`.
+   for dst in [drop_va + 8, va(inner_drop_off) + 4] {
+      write_ws(&mut text, drop_off, &[
+         arm64_b(drop_va, dst),
+         0xD503_201F,
+         arm64_add_imm(0, 0, 0),
+         0xD65F_03C0,
+      ]);
+      let img_keep = BinaryImage {
+         format:          BinaryFormat::MachO,
+         arch:            Arch::Arm64,
+         base_va:         0,
+         slide:           0,
+         text:            Section {
+            name:       "__text".to_owned(),
+            va:         TEXT_VA,
+            bytes:      &text,
+            executable: true,
+         },
+         rodata:          Vec::new(),
+         data:            vec![Section {
+            name:       "__const".to_owned(),
+            va:         DATA_VA,
+            bytes:      &data,
+            executable: false,
+         }],
+         pointer_mode:    PointerMode::Direct,
+         relocs:          Vec::new(),
+         function_starts: starts.clone(),
+      };
+      let menu_fr = img_keep.find_function(menu_va).unwrap();
+      assert_eq!(
+         super::wave4_profile_mentions::locate_open_user_profile(
+            &img_keep,
+            (menu_fr.start, menu_fr.end)
+         ),
+         (Some(open_va), Some(drop_va)),
+         "must preserve stub VA for dst={dst:#x}"
+      );
+   }
 }
 
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]

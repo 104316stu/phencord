@@ -134,15 +134,14 @@ fn is_open_user_profile_thunk(img: &BinaryImage<'_>, va: u64) -> bool {
             size: 8,
             ..
          } if saw_call && !is_stack_reg(img.arch, base) => return true,
-         StepOp::Other
-            if saw_call
-               && img.arch == Arch::X64
-               && img
-                  .text
-                  .slice_at(step.va, step.len as usize)
-                  .is_some_and(|b| {
-                     is_x64_indirect_slot_branch(b, step.va, OPEN_PROFILE_VTABLE_SLOT)
-                  }) =>
+         _ if saw_call
+            && img.arch == Arch::X64
+            && img
+               .text
+               .slice_at(step.va, step.len as usize)
+               .is_some_and(|b| {
+                  is_x64_indirect_slot_branch(b, step.va, OPEN_PROFILE_VTABLE_SLOT)
+               }) =>
          {
             return true;
          },
@@ -161,7 +160,13 @@ fn unwrap_pure_jump_stub(img: &BinaryImage<'_>, mut target: u64) -> u64 {
       };
       let steps = func_decode::decode_func(img, range.start, range.end);
       match steps.first().map(|s| s.op) {
-         Some(StepOp::Jump { target: dst }) if dst != target => target = dst,
+         Some(StepOp::Jump { target: dst })
+            if dst != target
+               && !(range.start..range.end).contains(&dst)
+               && img.find_function(dst).is_some_and(|fr| fr.start == dst) =>
+         {
+            target = dst;
+         },
          _ => break,
       }
    }
