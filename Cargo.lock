@@ -2506,6 +2506,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-dont-round-my-timestamps"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "phencord-plugin-edit-users"
 version = "0.2.0"
 dependencies = [
@@ -2629,6 +2638,15 @@ name = "phencord-plugin-image-link"
 version = "0.2.0"
 dependencies = [
  "phencord-sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "phencord-plugin-image-zoom"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+ "serde",
  "serde_json",
 ]
 
@@ -3030,6 +3048,15 @@ dependencies = [
 
 [[package]]
 name = "phencord-plugin-server-list-indicators"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "phencord-plugin-shiki-codeblocks"
 version = "0.2.0"
 dependencies = [
  "phencord-sdk",
