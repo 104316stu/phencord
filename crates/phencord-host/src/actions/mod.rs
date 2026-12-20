@@ -12,6 +12,8 @@ mod clipboard;
 mod composer;
 mod downloads;
 #[cfg(test)] mod downloads_tests;
+mod expressions;
+#[cfg(test)] mod expressions_tests;
 mod files;
 mod jobs;
 mod nav;
@@ -71,6 +73,19 @@ pub(crate) use composer::{
 pub(crate) use downloads::{
    save_attachment_to_downloads,
    save_bytes_to_downloads,
+};
+#[allow(unused_imports)]
+pub(crate) use expressions::{
+   ExpressionError,
+   ExpressionRequest,
+   create_guild_emoji,
+   delete_guild_emoji,
+   delete_guild_sticker,
+   list_guild_emojis,
+   list_guild_stickers,
+   rename_guild_emoji,
+   rename_guild_sticker,
+   send_expression_request,
 };
 pub(crate) use files::{
    fetch_attachment,
