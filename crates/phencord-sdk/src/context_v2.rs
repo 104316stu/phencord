@@ -58,43 +58,51 @@ use crate::{
 /// handles.
 pub struct CxV2<'a, S: Settings> {
    host:     &'a mut dyn HostApiV2,
-   settings: S,
+   settings: Option<S>,
 }
 
 impl<'a, S: Settings> CxV2<'a, S> {
    pub fn new(host: &'a mut dyn HostApiV2) -> Self {
       let settings = S::load(host);
-      Self { host, settings }
+      Self {
+         host,
+         settings: Some(settings),
+      }
    }
 
    pub fn with_settings(host: &'a mut dyn HostApiV2, settings: S) -> Self {
-      Self { host, settings }
+      Self {
+         host,
+         settings: Some(settings),
+      }
    }
 
    pub fn settings(&self) -> &S {
-      &self.settings
+      match self.settings.as_ref() {
+         Some(settings) => settings,
+         None => unreachable!("CxV2 settings always present outside with_v1"),
+      }
    }
 
    pub fn settings_mut(&mut self) -> &mut S {
-      &mut self.settings
+      self.settings.get_or_insert_with(|| S::load(self.host))
    }
 
    pub fn reload_settings(&mut self) {
-      self.settings = S::load(self.host);
+      self.settings = Some(S::load(self.host));
    }
 
    pub fn into_settings(self) -> S {
-      self.settings
+      self.settings.unwrap_or_else(|| S::load(self.host))
    }
 
    /// Temporarily lends `self` as a v0.1 [`Cx`] so default `*_v2` methods can
-   /// forward safely.
+   /// forward safely without reloading settings.
    pub fn with_v1<R>(&mut self, f: impl FnOnce(&mut Cx<'_, S>) -> R) -> R {
-      let placeholder = S::load(self.host);
-      let settings = std::mem::replace(&mut self.settings, placeholder);
+      let settings = self.settings.take().unwrap_or_else(|| S::load(self.host));
       let mut v1 = Cx::with_settings(self.host, settings);
       let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut v1)));
-      self.settings = v1.into_settings();
+      self.settings = Some(v1.into_settings());
       match out {
          Ok(val) => val,
          Err(payload) => std::panic::resume_unwind(payload),
@@ -513,5 +521,39 @@ mod tests {
       cx.settings_mut().flag = false;
       assert!(!cx.with_v1(|v1| v1.settings().flag));
       assert_eq!(cx.into_settings(), TestSettings { flag: false });
+   }
+
+   #[test]
+   fn with_v1_does_not_reload_settings() {
+      struct CountingSettings {
+         flag: bool,
+      }
+      thread_local! {
+         static LOAD_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+      }
+      impl Settings for CountingSettings {
+         fn schema() -> Vec<SettingDef> {
+            Vec::new()
+         }
+
+         fn load(reader: &dyn SettingReader) -> Self {
+            LOAD_CALLS.with(|c| c.set(c.get() + 1));
+            Self {
+               flag: read_bool(reader, "flag", false),
+            }
+         }
+      }
+
+      LOAD_CALLS.with(|c| c.set(0));
+      let mut host = MockHostV2::default();
+      let mut cx = CxV2::with_settings(&mut host, CountingSettings { flag: true });
+      assert!(cx.with_v1(|v1| v1.settings().flag));
+      assert!(cx.settings().flag);
+      assert_eq!(LOAD_CALLS.with(std::cell::Cell::get), 0);
+
+      let mut cx2 = CxV2::<CountingSettings>::new(&mut host);
+      assert_eq!(LOAD_CALLS.with(std::cell::Cell::get), 1);
+      assert!(!cx2.with_v1(|v1| v1.settings().flag));
+      assert_eq!(LOAD_CALLS.with(std::cell::Cell::get), 1);
    }
 }
