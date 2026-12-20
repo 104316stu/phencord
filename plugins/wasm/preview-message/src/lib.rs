@@ -35,7 +35,6 @@ use phencord_sdk::{
 pub const ACTION_PREVIEW: &str = "preview-message-open";
 pub const PANEL_ID: &str = "previewMessage";
 const PENDING_TIMEOUT_MS: u64 = 5_000;
-const MAX_NOTICE_BYTES: usize = 1_500;
 const MAX_TOAST_BYTES: usize = 220;
 
 /// Targets the verified `composer-area` anchor via `element_id` or
@@ -59,15 +58,6 @@ pub fn preview_button_element() -> UiElement {
    }))
 }
 
-fn format_notice_body(rendered: &RenderedPreview) -> String {
-   let header = format!(
-      "Preview ({} chars, {} words, {} lines):\n",
-      rendered.char_count, rendered.word_count, rendered.line_count
-   );
-   let max_body = MAX_NOTICE_BYTES.saturating_sub(header.len());
-   format!("{header}{}", truncate_utf8(&rendered.preview, max_body))
-}
-
 fn format_toast_body(rendered: &RenderedPreview) -> String {
    let single_line = rendered.preview.replace('\n', " ");
    let prefix = "Preview: ";
@@ -83,7 +73,6 @@ fn format_toast_body(rendered: &RenderedPreview) -> String {
 struct PendingDraftRead {
    req_id:        u64,
    started_at_ms: u64,
-   channel_id:    Option<String>,
 }
 
 #[phencord_sdk::plugin_v2(
@@ -94,7 +83,7 @@ struct PendingDraftRead {
     tags = ["Chat", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [OutgoingMessage, Notifications, UiSurface, Time],
+    needs = [Notifications, UiSurface, Time],
     needs_v2 = [UiTapLayout, ComposerRead, SettingsPanelSnapshot],
     hooks = [UiLayout, UiAction, AsyncCallbacks],
 )]
@@ -118,13 +107,11 @@ impl PreviewMessage {
             return;
          }
       }
-      let channel_id = cx.messages().active_channel_id().ok().flatten();
       match cx.composer().request_composer_text() {
          Ok(req_id) => {
             self.pending = Some(PendingDraftRead {
                req_id,
                started_at_ms: now_ms,
-               channel_id,
             });
          },
          Err(_) => {
@@ -211,14 +198,6 @@ impl PluginV2 for PreviewMessage {
 
       if let Ok(json) = serde_json::to_string(&rendered) {
          let _ = cx.ui_tap().publish_panel_snapshot(PANEL_ID, &json);
-      }
-      if let Some(channel_id) = pending
-         .channel_id
-         .or_else(|| cx.messages().active_channel_id().ok().flatten())
-      {
-         let _ = cx
-            .messages()
-            .emit_local_notice(&channel_id, &format_notice_body(&rendered));
       }
       let _ = cx
          .system()

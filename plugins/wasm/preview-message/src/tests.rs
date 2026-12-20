@@ -65,11 +65,12 @@ fn manifest_matches_catalog_and_declares_minimal_grants() {
    assert!(!m.base.requires_restart);
    assert!(m.base.settings.is_empty());
    assert_eq!(m.base.needs, vec![
-      Grant::OutgoingMessage,
       Grant::Notifications,
       Grant::UiSurface,
       Grant::Time,
    ]);
+   assert!(!m.base.needs.contains(&Grant::OutgoingMessage));
+   assert!(!m.hooks.contains(ImplementedHooks::OUTGOING_MESSAGE));
    assert_eq!(m.needs_v2, vec![
       GrantV2::UiTapLayout,
       GrantV2::ComposerRead,
@@ -194,13 +195,7 @@ fn full_preview_flow_publishes_panel_notice_and_toast_and_ignores_stale_req() {
    assert_eq!(panel["preview"], "Ship «it» [spoiler: now]");
    assert_eq!(panel["spoilers"], 1);
 
-   assert_eq!(harness.host().v1.local_notices.len(), 1);
-   assert_eq!(harness.host().v1.local_notices[0].0, "100000000000000001");
-   assert!(
-      harness.host().v1.local_notices[0]
-         .1
-         .contains("Ship «it» [spoiler: now]")
-   );
+   assert!(harness.host().v1.local_notices.is_empty());
    assert_eq!(harness.host().typed_toasts.len(), 1);
    assert!(
       harness.host().typed_toasts[0]
