@@ -126,23 +126,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       ],
    ),
    spec!(
-      "mentionAvatars",
-      "MentionAvatars",
-      "Shows user avatars and role icons inside mentions",
-      ["aerosstube"],
-      ["Appearance", "Customisation"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
-      [s_bool!(
-         "showAtSymbol",
-         "Show @ Symbol",
-         "Whether the the @ symbol should be displayed on user mentions",
-         true,
-         false
-      ),],
-   ),
-   spec!(
       "noDevtoolsWarning",
       "NoDevtoolsWarning",
       "Disables the 'HOLD UP' banner in the console. As a side effect, also prevents Discord from hiding your token, which prevents random logouts.",
