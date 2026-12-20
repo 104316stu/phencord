@@ -395,7 +395,9 @@ fn zoom_module_funcs_in_window(img: &BinaryImage<'_>, lo_va: u64, hi_va: u64) ->
    let mut out = Vec::new();
    for f in funcs_in_window(img, lo_va, hi_va) {
       if img.format == BinaryFormat::Pe && img.arch == Arch::X64 {
-         let mut cur = f.0;
+         let Some(mut cur) = skip_pe_pad_x64(img, f.0, f.1) else {
+            continue;
+         };
          while cur < f.1 {
             let end = pe_leaf_end(img, cur, f.1);
             if end > cur {
@@ -475,9 +477,13 @@ fn pe_leaf_end_x64(img: &BinaryImage<'_>, start: u64, limit_end: u64) -> u64 {
             max_branch_target = max_branch_target.max(target);
          }
       }
-      let is_tail_jmp = mn == Mnemonic::Jmp
-         && (insn.op0_kind() == OpKind::NearBranch64
-            || (insn.op0_kind() == OpKind::Memory && insn.memory_base() == Register::RIP));
+      let is_external_tail_jmp = mn == Mnemonic::Jmp
+         && ((insn.op0_kind() == OpKind::NearBranch64 && {
+            let t = insn.near_branch_target();
+            t < start || t >= limit_end
+         }) || (insn.op0_kind() == OpKind::Memory && insn.memory_base() == Register::RIP));
+      let is_tail_jmp =
+         is_external_tail_jmp || (mn == Mnemonic::Jmp && insn.op0_kind() == OpKind::NearBranch64);
       if mn == Mnemonic::Jmp && !is_tail_jmp {
          saw_indirect_jmp = true;
       }
@@ -489,7 +495,9 @@ fn pe_leaf_end_x64(img: &BinaryImage<'_>, start: u64, limit_end: u64) -> u64 {
                   .into_iter()
                   .next()
                   .is_some_and(|n| matches!(n.mnemonic(), Mnemonic::Int3 | Mnemonic::Nop));
-               if next_is_pad || (mn == Mnemonic::Ret && end.is_multiple_of(16)) {
+               if next_is_pad
+                  || ((mn == Mnemonic::Ret || is_external_tail_jmp) && end.is_multiple_of(16))
+               {
                   return end;
                }
             }
