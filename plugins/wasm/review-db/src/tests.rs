@@ -286,6 +286,57 @@ fn view_reviews_fetches_and_renders_natively_without_opening_api_url() {
 }
 
 #[test]
+fn expanded_profile_widget_stays_within_host_max_ui_box_children_for_twenty_reviews() {
+   const MAX_UI_BOX_CHILDREN: usize = 16;
+   let uid = "110000000000000019";
+   let mut h = TestHarnessV2::<ReviewDb>::new();
+   h.enable().unwrap();
+
+   // Trigger expanded view + HTTP fetch with 20 reviews returned.
+   h.dispatch_ui_action(&UiActionEvent {
+      action_id:    "reviewdb.view".to_owned(),
+      target_id:    Some(uid.to_owned()),
+      payload_json: None,
+   });
+   let (req_id, _) = h.host().http_requests[0].clone();
+   let reviews: Vec<_> = (0..20)
+      .map(|i| {
+         json!({
+             "sender": {"username": format!("Reviewer{i}")},
+             "comment": format!("Comment {i}"),
+             "isBlocked": false
+         })
+      })
+      .collect();
+   h.dispatch_http_response(&HttpResponseEvent {
+      req_id,
+      status: 200,
+      headers: Vec::new(),
+      body: json!({ "reviewCount": 20, "reviews": reviews })
+         .to_string()
+         .into_bytes(),
+      error: None,
+   });
+
+   // Default settings: showWarning=true + empty authorize -> 4 fixed + 12
+   // reviews = 16.
+   let ops = h.dispatch_ui(&profile_node(uid));
+   let UiOp::PushElement(UiElement::Column(box_spec)) = &ops[0] else {
+      panic!("expected Column widget");
+   };
+   assert_eq!(box_spec.children.len(), MAX_UI_BOX_CHILDREN);
+
+   // Without warning and with auth token -> 2 fixed + 14 reviews = 16.
+   h.set_setting("showWarning", SettingValue::Bool(false));
+   h.set_setting("authorize", SettingValue::String("tok_valid".to_owned()));
+   let ops2 = h.dispatch_ui(&profile_node(uid));
+   let UiOp::PushElement(UiElement::Column(box_spec2)) = &ops2[0] else {
+      panic!("expected Column widget");
+   };
+   assert_eq!(box_spec2.children.len(), MAX_UI_BOX_CHILDREN);
+}
+
+#[test]
 fn reviews_parser_handles_nulls_and_drains_after_limit() {
    let null_reviews = json!({"reviewCount": 0, "reviews": null});
    let parsed_null = parse_reviews_response(null_reviews.to_string().as_bytes()).unwrap();

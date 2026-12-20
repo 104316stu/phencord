@@ -260,10 +260,19 @@ impl ReviewDb {
          }));
       }
       if let Some(list) = self.cache.get(user_id) {
+         // Host `security_v2_ops::MAX_UI_BOX_CHILDREN` caps every
+         // `UiElement::Column` at 16 children; reserve slots for the summary
+         // header, optional warning banner, View Reviews button, and optional
+         // Authorize button.
+         const MAX_UI_BOX_CHILDREN: usize = 16;
+         let fixed_children = 2
+            + usize::from(settings.show_warning)
+            + usize::from(settings.authorize.trim().is_empty());
+         let max_expanded = MAX_UI_BOX_CHILDREN.saturating_sub(fixed_children);
          let limit = if self.expanded_users.contains_key(user_id) {
-            api::MAX_REVIEWS_STORED
+            api::MAX_REVIEWS_STORED.min(max_expanded)
          } else {
-            3
+            3.min(max_expanded)
          };
          for rev in list
             .reviews
