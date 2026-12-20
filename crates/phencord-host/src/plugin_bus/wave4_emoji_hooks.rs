@@ -1,18 +1,19 @@
 //! Cross-OS (`aarch64` & `x86_64`, Mach-O / PE / ELF) lazy detours for
 //! `favEmojiFirst` and `noServerEmojis`:
-//! - `emoji_frecency_lookup_rva` (`sret`): captures `State` in TLS when `mode
-//!   == 0` (emoji frecency) and `POLICY_FAV_EMOJI_FIRST` is active
+//! - `emoji_frecency_lookup_rva` (`sret`): snapshots bounded
+//!   `State.favorite_emojis` keys into TLS while `&State` is actively borrowed
+//!   on `mode == 0` (emoji frecency) when `POLICY_FAV_EMOJI_FIRST` is active
 //! - `emoji_sort_truncate_rva`: filters server emojis via stable in-place
 //!   partition + Discord's `drop_in_place::<[ScoredEmoji]>`
-//!   (`emoji_drop_slice_rva`) and boosts `State.favorite_emojis` scores using
-//!   sigscan-discovered `state_frecency_off` and `state_favorite_emojis_off`
+//!   (`emoji_drop_slice_rva`) and boosts snapshotted favorite emoji scores
+//!   (shortcode `name` or custom decimal snowflake at `+0x40`)
 //!
 //! `Vec::len` is always updated strictly before invoking
 //! `drop_scored_emoji_slice`, and every pure transformation lives in
 //! `wave4_emoji_ops` (`#![forbid(unsafe_code)]`).
 
 use std::{
-   cell::Cell,
+   cell::RefCell,
    ffi::c_void,
    mem::{
       align_of,
@@ -56,7 +57,7 @@ use super::{
       is_option_vec_present,
       is_valid_str_header,
       is_valid_vec_header,
-      matches_favorite_name,
+      matches_favorite_emoji,
       should_capture_frecency_state,
       should_keep_emoji_kind,
       stable_partition_in_place,
@@ -83,15 +84,20 @@ pub(super) struct RustVec<T> {
 }
 
 /// Discord Phoenix `ScoredEmoji` (`0x50` bytes).
+///
+/// Verified against `2.0.101686`: `+0x28` holds `guild_id` for `kind == 1`,
+/// stale register contents for `kind == 0`, and `&UnicodeEmoji` for `kind ==
+/// 2`. The custom emoji snowflake `u64` lives at `+0x40` (`custom_id`).
 #[repr(C)]
 pub(super) struct ScoredEmoji {
-   pub name:  RustString,
-   pub score: f64,
-   pub kind:  u64,
-   pub id:    u64,
-   pub meta:  [u64; 3],
-   pub flag:  u8,
-   pub _pad:  [u8; 7],
+   pub name:         RustString,
+   pub score:        f64,
+   pub kind:         u64,
+   pub guild_or_ref: u64,
+   pub meta:         [u64; 2],
+   pub custom_id:    u64,
+   pub flag:         u8,
+   pub _pad:         [u8; 7],
 }
 
 const _: () = assert!(size_of::<RustString>() == RUST_VEC_SIZE);
@@ -100,8 +106,9 @@ const _: () = assert!(size_of::<ScoredEmoji>() == SCORED_EMOJI_SIZE);
 const _: () = assert!(offset_of!(ScoredEmoji, name) == 0x00);
 const _: () = assert!(offset_of!(ScoredEmoji, score) == 0x18);
 const _: () = assert!(offset_of!(ScoredEmoji, kind) == 0x20);
-const _: () = assert!(offset_of!(ScoredEmoji, id) == 0x28);
+const _: () = assert!(offset_of!(ScoredEmoji, guild_or_ref) == 0x28);
 const _: () = assert!(offset_of!(ScoredEmoji, meta) == 0x30);
+const _: () = assert!(offset_of!(ScoredEmoji, custom_id) == 0x40);
 const _: () = assert!(offset_of!(ScoredEmoji, flag) == 0x48);
 
 static ORIG_EMOJI_SORT_TRUNCATE: AtomicUsize = AtomicUsize::new(0);
@@ -111,7 +118,7 @@ static STATE_FRECENCY_OFF: AtomicU32 = AtomicU32::new(OFFSET_UNSET);
 static STATE_FAVORITE_EMOJIS_OFF: AtomicU32 = AtomicU32::new(OFFSET_UNSET);
 
 thread_local! {
-   static CAPTURED_STATE: Cell<usize> = const { Cell::new(0) };
+   static CAPTURED_FAVORITES: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
 }
 
 type FrecencyLookupFn = unsafe extern "C" fn(*mut c_void, *const c_void, u64, u64) -> *mut c_void;
@@ -125,8 +132,23 @@ fn load_opt_offset(slot: &AtomicU32) -> Option<u32> {
 }
 
 #[inline]
-fn take_captured_state() -> usize {
-   CAPTURED_STATE.with(|c| c.replace(0))
+fn set_captured_favorites(snapshot: Vec<Vec<u8>>) {
+   let _ = CAPTURED_FAVORITES.try_with(|c| {
+      if let Ok(mut slot) = c.try_borrow_mut() {
+         *slot = snapshot;
+      }
+   });
+}
+
+#[inline]
+fn take_captured_favorites() -> Vec<Vec<u8>> {
+   CAPTURED_FAVORITES
+      .try_with(|c| {
+         c.try_borrow_mut()
+            .map(|mut slot| std::mem::take(&mut *slot))
+            .unwrap_or_default()
+      })
+      .unwrap_or_default()
 }
 
 /// Lazily attaches `favEmojiFirst` and `noServerEmojis` detours.
@@ -227,12 +249,19 @@ unsafe extern "C" fn detour_frecency_lookup(
    mode: u64,
    arg: u64,
 ) -> *mut c_void {
-   if should_capture_frecency_state(
-      is_policy_enabled(POLICY_FAV_EMOJI_FIRST),
-      mode,
-      !state.is_null(),
-   ) {
-      CAPTURED_STATE.with(|c| c.set(state as usize));
+   let policy_on = is_policy_enabled(POLICY_FAV_EMOJI_FIRST);
+   if policy_on && mode == 0 {
+      let snapshot = if should_capture_frecency_state(policy_on, mode, !state.is_null()) {
+         panic::catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: `state` is actively borrowed/read-locked for this call,
+            // and `STATE_*_OFF` were published with Release before hooking.
+            unsafe { snapshot_favorite_emojis(state as usize) }
+         }))
+         .unwrap_or_default()
+      } else {
+         Vec::new()
+      };
+      set_captured_favorites(snapshot);
    }
    let tramp = ORIG_EMOJI_FRECENCY_LOOKUP.load(Ordering::Acquire);
    if tramp == 0 {
@@ -278,17 +307,17 @@ unsafe fn filter_server_emojis_in_place(
    }
 }
 
-unsafe fn boost_favorite_emojis_in_place(hdr: &RustVec<ScoredEmoji>, state_addr: usize) {
+unsafe fn snapshot_favorite_emojis(state_addr: usize) -> Vec<Vec<u8>> {
    let frec_off = load_opt_offset(&STATE_FRECENCY_OFF);
    let fav_off = load_opt_offset(&STATE_FAVORITE_EMOJIS_OFF);
    let Some((tag_addr, fav_vec_addr)) = state_favorite_addrs(state_addr, frec_off, fav_off) else {
-      return;
+      return Vec::new();
    };
-   // SAFETY: `state_addr` was captured inside `frecency_lookup` on this thread
-   // and offsets were verified by `wave4_emoji` sigscan.
+   // SAFETY: `state_addr` is actively borrowed inside `frecency_lookup` and
+   // offsets were verified by `wave4_emoji` sigscan.
    let tag = unsafe { (tag_addr as *const u64).read_unaligned() };
    if !is_frecency_settings_present(tag) {
-      return;
+      return Vec::new();
    }
    // SAFETY: Reading `Option<Vec<RustString>>` header at verified
    // `State + state_favorite_emojis_off`.
@@ -303,7 +332,7 @@ unsafe fn boost_favorite_emojis_in_place(hdr: &RustVec<ScoredEmoji>, state_addr:
          size_of::<RustString>(),
       )
    {
-      return;
+      return Vec::new();
    }
    // SAFETY: `fav_hdr` passed `is_valid_vec_header`.
    let fav_entries = unsafe { std::slice::from_raw_parts(fav_hdr.ptr, fav_hdr.len) };
@@ -317,18 +346,18 @@ unsafe fn boost_favorite_emojis_in_place(hdr: &RustVec<ScoredEmoji>, state_addr:
       ) {
          // SAFETY: `entry` passed `is_valid_str_header`.
          let bytes = unsafe { std::slice::from_raw_parts(entry.ptr, entry.len) };
-         favorites.push(bytes);
+         favorites.push(bytes.to_vec());
       }
    }
-   if favorites.is_empty() {
-      return;
-   }
+   favorites
+}
 
+unsafe fn boost_favorite_emojis_in_place(hdr: &RustVec<ScoredEmoji>, favorites: &[Vec<u8>]) {
    // SAFETY: `hdr.ptr` holds `hdr.len` live `ScoredEmoji` elements disjoint
-   // from `State.favorite_emojis`.
+   // from the owned TLS `favorites` snapshot.
    let slice = unsafe { std::slice::from_raw_parts_mut(hdr.ptr, hdr.len) };
    for elem in slice {
-      let is_fav = if is_valid_str_header(
+      let name = if is_valid_str_header(
          elem.name.cap,
          elem.name.ptr as usize,
          elem.name.len,
@@ -336,21 +365,21 @@ unsafe fn boost_favorite_emojis_in_place(hdr: &RustVec<ScoredEmoji>, state_addr:
       ) {
          // SAFETY: `elem.name` passed `is_valid_str_header`; borrow ends before
          // mutating `elem.score`.
-         let name = unsafe { std::slice::from_raw_parts(elem.name.ptr, elem.name.len) };
-         matches_favorite_name(name, &favorites)
+         unsafe { std::slice::from_raw_parts(elem.name.ptr, elem.name.len) }
       } else {
-         false
+         &[]
       };
+      let is_fav = matches_favorite_emoji(name, elem.kind, elem.custom_id, favorites);
       let _ = boost_score_if_favorite(&mut elem.score, is_fav);
    }
 }
 
 unsafe extern "C" fn detour_sort_and_truncate_emojis(vec: *mut RustVec<ScoredEmoji>, limit: usize) {
-   let captured_state = take_captured_state();
+   let favorites = take_captured_favorites();
    let filter_mode = no_server_emojis_mode();
    let fav_on = is_policy_enabled(POLICY_FAV_EMOJI_FIRST);
 
-   if !vec.is_null() && (filter_mode.is_some() || (fav_on && captured_state != 0)) {
+   if !vec.is_null() && (filter_mode.is_some() || (fav_on && !favorites.is_empty())) {
       let _ = panic::catch_unwind(AssertUnwindSafe(|| {
          // SAFETY: `vec` is non-null caller-owned `&mut Vec<ScoredEmoji>`.
          let mut hdr = unsafe { vec.read_unaligned() };
@@ -368,9 +397,9 @@ unsafe extern "C" fn detour_sort_and_truncate_emojis(vec: *mut RustVec<ScoredEmo
             // SAFETY: `hdr` passed `is_valid_vec_header`.
             unsafe { filter_server_emojis_in_place(vec, &mut hdr, mode) };
          }
-         if fav_on && hdr.len > 0 && captured_state != 0 {
+         if fav_on && hdr.len > 0 && !favorites.is_empty() {
             // SAFETY: `hdr` remains valid with `hdr.len` initialized elements.
-            unsafe { boost_favorite_emojis_in_place(&hdr, captured_state) };
+            unsafe { boost_favorite_emojis_in_place(&hdr, &favorites) };
          }
       }));
    }
@@ -402,7 +431,7 @@ impl Drop for EmojiHookTestGuard {
       EMOJI_DROP_SLICE_FN.store(self.prev_drop, Ordering::Release);
       STATE_FRECENCY_OFF.store(self.prev_frec_off, Ordering::Release);
       STATE_FAVORITE_EMOJIS_OFF.store(self.prev_fav_off, Ordering::Release);
-      let _ = take_captured_state();
+      let _ = take_captured_favorites();
    }
 }
 
@@ -414,7 +443,7 @@ pub(super) fn install_mock_emoji_hooks_for_tests(
    frec_off: Option<u32>,
    fav_off: Option<u32>,
 ) -> EmojiHookTestGuard {
-   let _ = take_captured_state();
+   let _ = take_captured_favorites();
    EmojiHookTestGuard {
       prev_sort:     ORIG_EMOJI_SORT_TRUNCATE
          .swap(sort_tramp as *const () as usize, Ordering::AcqRel),
@@ -449,8 +478,10 @@ pub(super) fn invoke_sort_detour_for_tests(vec: *mut RustVec<ScoredEmoji>, limit
 }
 
 #[cfg(test)]
-pub(super) fn peek_captured_state_for_tests() -> usize {
-   CAPTURED_STATE.with(Cell::get)
+pub(super) fn peek_captured_favorites_for_tests() -> Vec<Vec<u8>> {
+   CAPTURED_FAVORITES
+      .try_with(|c| c.try_borrow().map(|v| v.clone()).unwrap_or_default())
+      .unwrap_or_default()
 }
 
 #[cfg(test)]

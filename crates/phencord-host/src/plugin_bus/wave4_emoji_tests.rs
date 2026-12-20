@@ -35,7 +35,7 @@ use super::{
       install_mock_emoji_hooks_for_tests,
       invoke_frecency_detour_for_tests,
       invoke_sort_detour_for_tests,
-      peek_captured_state_for_tests,
+      peek_captured_favorites_for_tests,
       run_incomplete_emoji_sync_for_tests,
    },
    wave4_emoji_ops::{
@@ -51,6 +51,7 @@ use super::{
       is_option_vec_present,
       is_valid_str_header,
       is_valid_vec_header,
+      matches_favorite_emoji,
       matches_favorite_name,
       should_capture_frecency_state,
       should_keep_emoji_kind,
@@ -104,7 +105,7 @@ unsafe extern "C" fn mock_drop_scored_slice(ptr: *mut ScoredEmoji, count: usize)
    // SAFETY: Detour passes `ptr` to `count` valid dropped `ScoredEmoji` items.
    let dropped = unsafe { std::slice::from_raw_parts(ptr, count) };
    for item in dropped {
-      ledger.dropped_ids.push(item.id);
+      ledger.dropped_ids.push(item.custom_id);
    }
 }
 
@@ -163,6 +164,13 @@ impl OwnedEmojiVec {
       let mut items = Vec::with_capacity(specs.len());
       for (i, &(_, score, kind, id)) in specs.iter().enumerate() {
          let buf = &mut names[i];
+         // Put a distinct sentinel guild/ref value at `+0x28` so tests prove
+         // custom snowflake matching reads `+0x40` (`custom_id`), not `+0x28`.
+         let guild_or_ref = match kind {
+            EMOJI_KIND_CUSTOM_SERVER => 999_000 + id,
+            EMOJI_KIND_CUSTOM_NO_GUILD => 0xDEAD_BEEF_0000 + id,
+            _ => 0x1000_0000 + id,
+         };
          items.push(ScoredEmoji {
             name: RustString {
                cap: buf.len(),
@@ -171,8 +179,9 @@ impl OwnedEmojiVec {
             },
             score,
             kind,
-            id,
-            meta: [id, kind, i as u64],
+            guild_or_ref,
+            meta: [kind, i as u64],
+            custom_id: id,
             flag: (i & 1) as u8,
             _pad: [0; 7],
          });
@@ -190,13 +199,16 @@ impl OwnedEmojiVec {
    }
 
    fn kept_ids(&self) -> Vec<u64> {
-      self.items[..self.hdr.len].iter().map(|e| e.id).collect()
+      self.items[..self.hdr.len]
+         .iter()
+         .map(|e| e.custom_id)
+         .collect()
    }
 
    fn kept_scores(&self) -> Vec<(u64, f64)> {
       self.items[..self.hdr.len]
          .iter()
-         .map(|e| (e.id, e.score))
+         .map(|e| (e.custom_id, e.score))
          .collect()
    }
 }
@@ -312,6 +324,37 @@ fn pure_emoji_ops_cover_filtering_partition_boost_and_bounds() {
    assert!(matches_favorite_name(b"fire", &[b"heart", b"fire"]));
    assert!(!matches_favorite_name(b"", &[b""]));
    assert!(!matches_favorite_name(b"Fire", &[b"fire"]));
+   let favs = vec![b"fire".to_vec(), b"50".to_vec(), b"40".to_vec()];
+   assert!(matches_favorite_emoji(
+      b"fire",
+      EMOJI_KIND_UNICODE,
+      0,
+      &favs
+   ));
+   assert!(!matches_favorite_emoji(
+      b"other",
+      EMOJI_KIND_UNICODE,
+      40,
+      &favs
+   ));
+   assert!(matches_favorite_emoji(
+      b"fav_srv",
+      EMOJI_KIND_CUSTOM_SERVER,
+      50,
+      &favs
+   ));
+   assert!(matches_favorite_emoji(
+      b"",
+      EMOJI_KIND_CUSTOM_NO_GUILD,
+      50,
+      &favs
+   ));
+   assert!(!matches_favorite_emoji(
+      b"",
+      EMOJI_KIND_CUSTOM_SERVER,
+      0,
+      &favs
+   ));
 
    assert!(is_frecency_settings_present(0));
    assert!(!is_frecency_settings_present(u64::MAX - 1));
@@ -358,7 +401,7 @@ fn detours_passthrough_filter_boost_and_preserve_ownership() {
       Some(TEST_FREC_OFF),
       Some(TEST_FAV_OFF),
    );
-   let state = FakeState::new(1, Some(&["fav_uni", "fav_srv"]));
+   let state = FakeState::new(1, Some(&["fav_uni", "50"]));
    let specs = [
       ("srv_hi", 9.0, EMOJI_KIND_CUSTOM_SERVER, 10),
       ("uni_mid", 5.0, EMOJI_KIND_UNICODE, 20),
@@ -373,7 +416,7 @@ fn detours_passthrough_filter_boost_and_preserve_ownership() {
    let mut off_vec = OwnedEmojiVec::new(&specs);
    reset_ledger(&raw mut off_vec.hdr as usize);
    invoke_frecency_detour_for_tests(std::ptr::null_mut(), state.ptr(), 0, 0);
-   assert_eq!(peek_captured_state_for_tests(), 0);
+   assert!(peek_captured_favorites_for_tests().is_empty());
    invoke_sort_detour_for_tests(&raw mut off_vec.hdr, 0);
    assert_eq!(off_vec.kept_ids(), vec![10, 30, 20, 60, 50, 40]);
    assert_eq!(
@@ -421,7 +464,8 @@ fn detours_passthrough_filter_boost_and_preserve_ownership() {
    }
 
    // 4. `favEmojiFirst` alone: boosts favorites ahead of higher-frecency items,
-   // survives `limit = 2`, and clears TLS state immediately after use.
+   // survives `limit = 2`, matches custom emoji snowflake `"50"` at `+0x40`,
+   // and clears TLS snapshot immediately after use.
    set_policy_state(
       POLICY_FAV_EMOJI_FIRST,
       DEFAULT_AVATAR_ZOOM_X100,
@@ -430,9 +474,12 @@ fn detours_passthrough_filter_boost_and_preserve_ownership() {
    let mut fav_vec = OwnedEmojiVec::new(&specs);
    reset_ledger(&raw mut fav_vec.hdr as usize);
    invoke_frecency_detour_for_tests(std::ptr::null_mut(), state.ptr(), 0, 0);
-   assert_eq!(peek_captured_state_for_tests(), state.ptr() as usize);
+   assert_eq!(peek_captured_favorites_for_tests(), vec![
+      b"fav_uni".to_vec(),
+      b"50".to_vec(),
+   ]);
    invoke_sort_detour_for_tests(&raw mut fav_vec.hdr, 2);
-   assert_eq!(peek_captured_state_for_tests(), 0);
+   assert!(peek_captured_favorites_for_tests().is_empty());
    assert_eq!(fav_vec.kept_ids(), vec![50, 40]);
    assert_eq!(fav_vec.kept_scores(), vec![
       (50, 2.0 + FAV_SCORE_BOOST),
@@ -443,11 +490,51 @@ fn detours_passthrough_filter_boost_and_preserve_ownership() {
       assert_exact_ownership(&all_ids, &fav_vec.kept_ids(), &ledger.dropped_ids);
    }
 
-   // Second call without `frecency_lookup` must NOT reuse stale `State`.
+   // Second call without `frecency_lookup` must NOT reuse stale favorites.
    let mut stale_vec = OwnedEmojiVec::new(&specs);
    reset_ledger(&raw mut stale_vec.hdr as usize);
    invoke_sort_detour_for_tests(&raw mut stale_vec.hdr, 2);
    assert_eq!(stale_vec.kept_ids(), vec![10, 30]);
+
+   // Snapshot remains valid even if `State` is mutated and dropped before
+   // `sort_and_truncate_emojis`, and custom snowflake matches even when
+   // `elem.name` header is invalid.
+   {
+      let mut ephemeral = FakeState::new(1, Some(&["50"]));
+      invoke_frecency_detour_for_tests(std::ptr::null_mut(), ephemeral.ptr(), 0, 0);
+      ephemeral._fav_names[0].fill(b'X');
+      drop(ephemeral);
+   }
+   let mut post_drop_vec = OwnedEmojiVec::new(&specs);
+   post_drop_vec.items[4].name.len = 0; // invalid name header on custom id 50
+   reset_ledger(&raw mut post_drop_vec.hdr as usize);
+   invoke_sort_detour_for_tests(&raw mut post_drop_vec.hdr, 1);
+   assert_eq!(post_drop_vec.kept_ids(), vec![50]);
+   assert_eq!(post_drop_vec.kept_scores(), vec![(
+      50,
+      2.0 + FAV_SCORE_BOOST
+   )]);
+
+   // Full-filter (`new_len == 0`): all custom server emojis dropped safely.
+   set_policy_state(
+      POLICY_NO_SERVER_EMOJIS,
+      DEFAULT_AVATAR_ZOOM_X100,
+      FRIEND_SORT_DEFAULT,
+   );
+   let only_server_specs = [
+      ("srv_a", 4.0, EMOJI_KIND_CUSTOM_SERVER, 100),
+      ("srv_b", 2.0, EMOJI_KIND_CUSTOM_NO_GUILD, 200),
+   ];
+   let mut all_drop_vec = OwnedEmojiVec::new(&only_server_specs);
+   reset_ledger(&raw mut all_drop_vec.hdr as usize);
+   invoke_sort_detour_for_tests(&raw mut all_drop_vec.hdr, 0);
+   assert_eq!(all_drop_vec.hdr.len, 0);
+   {
+      let ledger = LEDGER.lock().unwrap_or_else(PoisonError::into_inner);
+      assert_eq!(ledger.drop_calls, 1);
+      assert_eq!(ledger.len_at_drop, Some(0));
+      assert_exact_ownership(&[100, 200], &all_drop_vec.kept_ids(), &ledger.dropped_ids);
+   }
 
    // 5. Combined `favEmojiFirst` + `noServerEmojis` (`onlyUnicode`):
    // `fav_srv` is dropped cleanly without leak, `fav_uni` sorts first.
@@ -534,19 +621,33 @@ fn missing_drop_fn_offsets_niche_none_and_non_zero_mode_fail_closed() {
       );
       let mut v_mode = OwnedEmojiVec::new(&specs);
       invoke_frecency_detour_for_tests(std::ptr::null_mut(), valid_state.ptr(), 1, 0);
-      assert_eq!(peek_captured_state_for_tests(), 0);
+      assert!(peek_captured_favorites_for_tests().is_empty());
       invoke_sort_detour_for_tests(&raw mut v_mode.hdr, 0);
       assert_eq!(v_mode.kept_ids(), vec![1, 2]);
 
-      let mut v_frec = OwnedEmojiVec::new(&specs);
+      // A `mode == 0` call with missing frecency/favorites clears any prior
+      // TLS snapshot instead of leaking stale favorites across calls.
+      invoke_frecency_detour_for_tests(std::ptr::null_mut(), valid_state.ptr(), 0, 0);
+      assert_eq!(peek_captured_favorites_for_tests(), vec![
+         b"fav_uni".to_vec()
+      ]);
       invoke_frecency_detour_for_tests(std::ptr::null_mut(), no_frec_state.ptr(), 0, 0);
+      assert!(peek_captured_favorites_for_tests().is_empty());
+      let mut v_frec = OwnedEmojiVec::new(&specs);
       invoke_sort_detour_for_tests(&raw mut v_frec.hdr, 0);
       assert_eq!(v_frec.kept_ids(), vec![1, 2]);
 
-      let mut v_fav = OwnedEmojiVec::new(&specs);
+      invoke_frecency_detour_for_tests(std::ptr::null_mut(), valid_state.ptr(), 0, 0);
       invoke_frecency_detour_for_tests(std::ptr::null_mut(), no_fav_state.ptr(), 0, 0);
+      assert!(peek_captured_favorites_for_tests().is_empty());
+      let mut v_fav = OwnedEmojiVec::new(&specs);
       invoke_sort_detour_for_tests(&raw mut v_fav.hdr, 0);
       assert_eq!(v_fav.kept_ids(), vec![1, 2]);
+
+      // Null `state` on `mode == 0` also clears stale favorites.
+      invoke_frecency_detour_for_tests(std::ptr::null_mut(), valid_state.ptr(), 0, 0);
+      invoke_frecency_detour_for_tests(std::ptr::null_mut(), std::ptr::null(), 0, 0);
+      assert!(peek_captured_favorites_for_tests().is_empty());
 
       // Null vec must pass through without panic.
       invoke_sort_detour_for_tests(std::ptr::null_mut(), 0);
