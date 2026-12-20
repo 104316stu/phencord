@@ -51,7 +51,10 @@ fn retired_native_plugins_leave_message_sound_voice_and_gateway_pipelines_inert(
    let outgoing =
       br#"{"channel_id":"555","content":"omw https://example.com?utm_source=ig","flags":0}"#;
    assert!(crate::plugin_bus::dispatch_outgoing_json(outgoing).is_none());
-   assert!(crate::plugin_bus::dispatch_edit_content("omw https://example.com?utm_medium=social").is_none());
+   assert!(
+      crate::plugin_bus::dispatch_edit_content("omw https://example.com?utm_medium=social")
+         .is_none()
+   );
    let incoming = json!({"id":"77","channel_id":"555","author":{"id":"7"},"content":"hi"});
    assert!(crate::plugin_bus::dispatch_incoming_json(incoming.to_string().as_bytes()).is_none());
    assert_eq!(

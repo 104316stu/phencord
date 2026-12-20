@@ -79,10 +79,7 @@ type SuspiciousDownloadFn = unsafe extern "C" fn(*mut u64, *const u8, usize) -> 
 /// Safe to call with `Wave3HookSigs::default()` (all `None`, attaches zero
 /// hooks). Non-`None` RVAs must belong to the live image at `base_live`.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn install_wave3_hooks(
-   base_live: usize,
-   sigs: &Wave3HookSigs,
-) -> Wave3InstallSummary {
+pub(crate) fn install_wave3_hooks(base_live: usize, sigs: &Wave3HookSigs) -> Wave3InstallSummary {
    let mut outcome = SyncOutcome::default();
    // SAFETY: Callers pass RVAs validated against `base_live` (or `None`).
    unsafe { sync_wave3_hooks_inner(base_live, sigs, &mut outcome, false) }
@@ -292,7 +289,8 @@ unsafe extern "C" fn detour_media_pip_gate_2(session: *const c_void) -> u8 {
    if tramp == 0 {
       return 0;
    }
-   // SAFETY: Published by `attach_into` for `media_pip_gate_2` (`fn(*const _) -> bool`).
+   // SAFETY: Published by `attach_into` for `media_pip_gate_2` (`fn(*const _)
+   // -> bool`).
    let orig: SessionBoolFn = unsafe { std::mem::transmute(tramp) };
    // SAFETY: Forwarding Discord's original argument unchanged.
    unsafe { orig(session) }
@@ -306,7 +304,8 @@ unsafe extern "C" fn detour_media_pip_gate_3(session: *const c_void) -> u8 {
    if tramp == 0 {
       return 0;
    }
-   // SAFETY: Published by `attach_into` for `media_pip_gate_3` (`fn(*const _) -> bool`).
+   // SAFETY: Published by `attach_into` for `media_pip_gate_3` (`fn(*const _)
+   // -> bool`).
    let orig: SessionBoolFn = unsafe { std::mem::transmute(tramp) };
    // SAFETY: Forwarding Discord's original argument unchanged.
    unsafe { orig(session) }
@@ -320,7 +319,8 @@ unsafe extern "C" fn detour_voice_msg_recording_exp(session: *const c_void) -> u
    if tramp == 0 {
       return 0;
    }
-   // SAFETY: Published by `attach_into` for `voice_msg_recording_exp` (`fn(*const _) -> bool`).
+   // SAFETY: Published by `attach_into` for `voice_msg_recording_exp`
+   // (`fn(*const _) -> bool`).
    let orig: SessionBoolFn = unsafe { std::mem::transmute(tramp) };
    // SAFETY: Forwarding Discord's original argument unchanged.
    unsafe { orig(session) }
@@ -337,7 +337,8 @@ unsafe extern "C" fn detour_voice_msg_recording_gate(session: *const c_void) -> 
    if tramp == 0 {
       return 0;
    }
-   // SAFETY: Published by `attach_into` for `voice_msg_recording_gate` (`fn(*const _) -> bool`).
+   // SAFETY: Published by `attach_into` for `voice_msg_recording_gate`
+   // (`fn(*const _) -> bool`).
    let orig: SessionBoolFn = unsafe { std::mem::transmute(tramp) };
    // SAFETY: Forwarding Discord's original argument unchanged.
    unsafe { orig(session) }
@@ -409,7 +410,8 @@ unsafe extern "C" fn detour_mod_view_perm_gate(store: *const c_void, guild_id: u
    if tramp == 0 {
       return 0;
    }
-   // SAFETY: Published by `attach_into` for `mod_view_perm_gate` (`fn(*const _, u64) -> bool`).
+   // SAFETY: Published by `attach_into` for `mod_view_perm_gate` (`fn(*const _,
+   // u64) -> bool`).
    let orig: ModViewPermFn = unsafe { std::mem::transmute(tramp) };
    // SAFETY: Forwarding Discord's original arguments unchanged.
    unsafe { orig(store, guild_id) }
@@ -452,8 +454,8 @@ unsafe extern "C" fn detour_suspicious_download(
       .unwrap_or(false);
       if skip {
          // SAFETY: `suspicious_download` returns `Option<...>` whose `None`
-         // niche is `u64::MAX` at `*sret` (verified at `0xd2f5b04`, `0xd2f5bd8`,
-         // `0xd2f5cf0` on macOS `arm64` `2.0.101686`).
+         // niche is `u64::MAX` at `*sret` (verified at `0xd2f5b04`,
+         // `0xd2f5bd8`, `0xd2f5cf0` on macOS `arm64` `2.0.101686`).
          unsafe { sret.write_unaligned(u64::MAX) };
          return sret;
       }

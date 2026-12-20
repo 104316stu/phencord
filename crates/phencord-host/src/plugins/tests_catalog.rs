@@ -49,9 +49,13 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: true,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("prioritizeServerProfile", "Prioritize Server Profile", "Prioritize Server Profile when left clicking your account panel", false, ExpectedKind::Bool(false)),
-      ],
+      settings:         &[(
+         "prioritizeServerProfile",
+         "Prioritize Server Profile",
+         "Prioritize Server Profile when left clicking your account panel",
+         false,
+         ExpectedKind::Bool(false),
+      )],
    },
    ExpectedEntry {
       id:               "addAttachments",
@@ -94,8 +98,20 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("domain", "Domain", "Remove the untrusted domain popup when opening links", true, ExpectedKind::Bool(true)),
-         ("file", "File", "Remove the 'Potentially Dangerous Download' popup when opening links", true, ExpectedKind::Bool(true)),
+         (
+            "domain",
+            "Domain",
+            "Remove the untrusted domain popup when opening links",
+            true,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "file",
+            "File",
+            "Remove the 'Potentially Dangerous Download' popup when opening links",
+            true,
+            ExpectedKind::Bool(true),
+         ),
       ],
    },
    ExpectedEntry {
@@ -111,15 +127,73 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("sidebar", "Sidebar", "Display servers from folder on dedicated sidebar", true, ExpectedKind::Bool(true)),
-         ("sidebarAnim", "Sidebar Anim", "Animate opening the folder sidebar", false, ExpectedKind::Bool(true)),
-         ("closeAllFolders", "Close All Folders", "Close all folders when selecting a server not in a folder", false, ExpectedKind::Bool(false)),
-         ("closeAllHomeButton", "Close All Home Button", "Close all folders when clicking on the home button", true, ExpectedKind::Bool(false)),
-         ("closeOthers", "Close Others", "Close other folders when opening a folder", false, ExpectedKind::Bool(false)),
-         ("closeServerFolder", "Close Server Folder", "Close folder when selecting a server in that folder", false, ExpectedKind::Bool(false)),
-         ("forceOpen", "Force Open", "Force a folder to open when switching to a server of that folder", false, ExpectedKind::Bool(false)),
-         ("keepIcons", "Keep Icons", "Keep showing guild icons in the primary guild bar folder when it's open in the BetterFolders sidebar", true, ExpectedKind::Bool(false)),
-         ("showFolderIcon", "Show Folder Icon", "Show the folder icon above the folder guilds in the BetterFolders sidebar", true, ExpectedKind::Select("1", &[("Never", "0"), ("Always", "1"), ("When more than one folder is expanded", "2")])),
+         (
+            "sidebar",
+            "Sidebar",
+            "Display servers from folder on dedicated sidebar",
+            true,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "sidebarAnim",
+            "Sidebar Anim",
+            "Animate opening the folder sidebar",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "closeAllFolders",
+            "Close All Folders",
+            "Close all folders when selecting a server not in a folder",
+            false,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "closeAllHomeButton",
+            "Close All Home Button",
+            "Close all folders when clicking on the home button",
+            true,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "closeOthers",
+            "Close Others",
+            "Close other folders when opening a folder",
+            false,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "closeServerFolder",
+            "Close Server Folder",
+            "Close folder when selecting a server in that folder",
+            false,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "forceOpen",
+            "Force Open",
+            "Force a folder to open when switching to a server of that folder",
+            false,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "keepIcons",
+            "Keep Icons",
+            "Keep showing guild icons in the primary guild bar folder when it's open in the BetterFolders sidebar",
+            true,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "showFolderIcon",
+            "Show Folder Icon",
+            "Show the folder icon above the folder guilds in the BetterFolders sidebar",
+            true,
+            ExpectedKind::Select("1", &[
+               ("Never", "0"),
+               ("Always", "1"),
+               ("When more than one folder is expanded", "2"),
+            ]),
+         ),
       ],
    },
    ExpectedEntry {
@@ -163,8 +237,20 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("fixBlockedEmbeds", "Fix Blocked Embeds", "Restore videos blocked from displaying in Discord, for example by UMG", true, ExpectedKind::Bool(true)),
-         ("blockAds", "Block Ads", "Blocks ads in YouTube embeds and WatchTogether. Video may take some seconds to load, due to YouTube's anti-ad measures", false, ExpectedKind::Bool(true)),
+         (
+            "fixBlockedEmbeds",
+            "Fix Blocked Embeds",
+            "Restore videos blocked from displaying in Discord, for example by UMG",
+            true,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "blockAds",
+            "Block Ads",
+            "Blocks ads in YouTube embeds and WatchTogether. Video may take some seconds to load, due to YouTube's anti-ad measures",
+            false,
+            ExpectedKind::Bool(true),
+         ),
       ],
    },
    ExpectedEntry {
@@ -194,10 +280,37 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("disableLoggers", "Disable Loggers", "Disables Discords loggers", true, ExpectedKind::Bool(false)),
-         ("disableSpotifyLogger", "Disable Spotify Logger", "Disable the Spotify logger, which leaks account information and access token", true, ExpectedKind::Bool(true)),
-         ("whitelistedLoggers", "Whitelisted Loggers", "Semicolon (;) separated list of loggers to allow even if others are hidden", false, ExpectedKind::String("GatewaySocket; Routing/Utils", "GatewaySocket; Routing/Utils")),
-         ("allowLevel", "Allow Level", "", false, ExpectedKind::String("error", "error, warn, trace, log, info, debug")),
+         (
+            "disableLoggers",
+            "Disable Loggers",
+            "Disables Discords loggers",
+            true,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "disableSpotifyLogger",
+            "Disable Spotify Logger",
+            "Disable the Spotify logger, which leaks account information and access token",
+            true,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "whitelistedLoggers",
+            "Whitelisted Loggers",
+            "Semicolon (;) separated list of loggers to allow even if others are hidden",
+            false,
+            ExpectedKind::String(
+               "GatewaySocket; Routing/Utils",
+               "GatewaySocket; Routing/Utils",
+            ),
+         ),
+         (
+            "allowLevel",
+            "Allow Level",
+            "",
+            false,
+            ExpectedKind::String("error", "error, warn, trace, log, info, debug"),
+         ),
       ],
    },
    ExpectedEntry {
@@ -226,9 +339,13 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: false,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("copyUnicode", "Copy Unicode", "Copy the raw unicode character instead of :name: for default emojis (👽)", false, ExpectedKind::Bool(true)),
-      ],
+      settings:         &[(
+         "copyUnicode",
+         "Copy Unicode",
+         "Copy the raw unicode character instead of :name: for default emojis (👽)",
+         false,
+         ExpectedKind::Bool(true),
+      )],
    },
    ExpectedEntry {
       id:               "copyUserURLs",
@@ -257,8 +374,20 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("attemptToPreventCrashes", "Attempt To Prevent Crashes", "Whether to attempt to prevent Discord crashes.", false, ExpectedKind::Bool(true)),
-         ("attemptToNavigateToHome", "Attempt To Navigate To Home", "Whether to attempt to navigate to the home when preventing Discord crashes.", false, ExpectedKind::Bool(false)),
+         (
+            "attemptToPreventCrashes",
+            "Attempt To Prevent Crashes",
+            "Whether to attempt to prevent Discord crashes.",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "attemptToNavigateToHome",
+            "Attempt To Navigate To Home",
+            "Whether to attempt to navigate to the home when preventing Discord crashes.",
+            false,
+            ExpectedKind::Bool(false),
+         ),
       ],
    },
    ExpectedEntry {
@@ -274,9 +403,31 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("hideButton", "Hide Button", "Hides the Dearrow button from YouTube embeds", true, ExpectedKind::Bool(false)),
-         ("replaceElements", "Replace Elements", "Choose which elements of the embed will be replaced", true, ExpectedKind::Select("0", &[("Everything (Titles & Thumbnails)", "0"), ("Titles", "1"), ("Thumbnails", "2")])),
-         ("dearrowByDefault", "Dearrow By Default", "Dearrow videos automatically", false, ExpectedKind::Bool(true)),
+         (
+            "hideButton",
+            "Hide Button",
+            "Hides the Dearrow button from YouTube embeds",
+            true,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "replaceElements",
+            "Replace Elements",
+            "Choose which elements of the embed will be replaced",
+            true,
+            ExpectedKind::Select("0", &[
+               ("Everything (Titles & Thumbnails)", "0"),
+               ("Titles", "1"),
+               ("Thumbnails", "2"),
+            ]),
+         ),
+         (
+            "dearrowByDefault",
+            "Dearrow By Default",
+            "Dearrow videos automatically",
+            false,
+            ExpectedKind::Bool(true),
+         ),
       ],
    },
    ExpectedEntry {
@@ -292,8 +443,20 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("changeDecoration", "Change Decoration", "", false, ExpectedKind::String("", "Decor preset hash or asset URL")),
-         ("agreedToGuidelines", "Agreed To Guidelines", "Agreed to guidelines", false, ExpectedKind::Bool(false)),
+         (
+            "changeDecoration",
+            "Change Decoration",
+            "",
+            false,
+            ExpectedKind::String("", "Decor preset hash or asset URL"),
+         ),
+         (
+            "agreedToGuidelines",
+            "Agreed To Guidelines",
+            "Agreed to guidelines",
+            false,
+            ExpectedKind::Bool(false),
+         ),
       ],
    },
    ExpectedEntry {
@@ -351,9 +514,27 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("editAndDelete", "Edit And Delete", "Add \"Edit\" and \"Delete\" options to the expression picker context menu", false, ExpectedKind::Bool(true)),
-         ("stickerCopyAndOpen", "Sticker Copy And Open", "Add \"Copy Sticker Link\" and \"Open Sticker Link\" options to the sticker context menu", false, ExpectedKind::Bool(true)),
-         ("recents", "Recents", "Add \"Remove from Recents\" option to the context menu of frequently used expressions", false, ExpectedKind::Bool(true)),
+         (
+            "editAndDelete",
+            "Edit And Delete",
+            "Add \"Edit\" and \"Delete\" options to the expression picker context menu",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "stickerCopyAndOpen",
+            "Sticker Copy And Open",
+            "Add \"Copy Sticker Link\" and \"Open Sticker Link\" options to the sticker context menu",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "recents",
+            "Recents",
+            "Add \"Remove from Recents\" option to the context menu of frequently used expressions",
+            false,
+            ExpectedKind::Bool(true),
+         ),
       ],
    },
    ExpectedEntry {
@@ -382,9 +563,16 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: false,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("nitroFirst", "Nitro First", "Default color source if both are present", false, ExpectedKind::Select("true", &[("Nitro colors", "true"), ("Fake colors", "false")])),
-      ],
+      settings:         &[(
+         "nitroFirst",
+         "Nitro First",
+         "Default color source if both are present",
+         false,
+         ExpectedKind::Select("true", &[
+            ("Nitro colors", "true"),
+            ("Fake colors", "false"),
+         ]),
+      )],
    },
    ExpectedEntry {
       id:               "favEmojiFirst",
@@ -426,9 +614,13 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: false,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("volume", "Volume", "The volume % to set for spotify embeds. Anything above 10% is veeeery loud", false, ExpectedKind::Number(10.0, 0.0, 100.0, 5.0, "%")),
-      ],
+      settings:         &[(
+         "volume",
+         "Volume",
+         "The volume % to set for spotify embeds. Anything above 10% is veeeery loud",
+         false,
+         ExpectedKind::Number(10.0, 0.0, 100.0, 5.0, "%"),
+      )],
    },
    ExpectedEntry {
       id:               "forceOwnerCrown",
@@ -470,9 +662,17 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: false,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("provider", "Provider", "The provider to use. You can also change this directly in the GIF picker", false, ExpectedKind::Select("tenor", &[("Tenor", "tenor"), ("Giphy", "giphy"), ("Klipy", "klipy")])),
-      ],
+      settings:         &[(
+         "provider",
+         "Provider",
+         "The provider to use. You can also change this directly in the GIF picker",
+         false,
+         ExpectedKind::Select("tenor", &[
+            ("Tenor", "tenor"),
+            ("Giphy", "giphy"),
+            ("Klipy", "klipy"),
+         ]),
+      )],
    },
    ExpectedEntry {
       id:               "greetStickerPicker",
@@ -486,9 +686,16 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: false,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("greetMode", "Greet Mode", "Choose the greet mode", false, ExpectedKind::Select("Greet", &[("Greet (you can only greet 3 times)", "Greet"), ("Normal Message (you can greet spam)", "Message")])),
-      ],
+      settings:         &[(
+         "greetMode",
+         "Greet Mode",
+         "Choose the greet mode",
+         false,
+         ExpectedKind::Select("Greet", &[
+            ("Greet (you can only greet 3 times)", "Greet"),
+            ("Normal Message (you can greet spam)", "Message"),
+         ]),
+      )],
    },
    ExpectedEntry {
       id:               "imageFilename",
@@ -502,9 +709,13 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: false,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("showFullUrl", "Show Full Url", "Show the full URL of the image instead of just the file name. Always enabled for GIFs because they usually have no meaningful file name", false, ExpectedKind::Bool(false)),
-      ],
+      settings:         &[(
+         "showFullUrl",
+         "Show Full Url",
+         "Show the full URL of the image instead of just the file name. Always enabled for GIFs because they usually have no meaningful file name",
+         false,
+         ExpectedKind::Bool(false),
+      )],
    },
    ExpectedEntry {
       id:               "imageLink",
@@ -533,13 +744,55 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("saveZoomValues", "Save Zoom Values", "Whether to save zoom and lens size values", false, ExpectedKind::Bool(true)),
-         ("invertScroll", "Invert Scroll", "Invert scroll", false, ExpectedKind::Bool(true)),
-         ("nearestNeighbour", "Nearest Neighbour", "Use Nearest Neighbour Interpolation when scaling images", false, ExpectedKind::Bool(false)),
-         ("square", "Square", "Make the lens square", false, ExpectedKind::Bool(false)),
-         ("zoom", "Zoom", "Zoom of the lens", false, ExpectedKind::Number(2.0, 1.0, 50.0, 0.5, "x")),
-         ("size", "Size", "Radius / Size of the lens", false, ExpectedKind::Number(100.0, 50.0, 1000.0, 25.0, "px")),
-         ("zoomSpeed", "Zoom Speed", "How fast the zoom / lens size changes", false, ExpectedKind::Number(0.5, 0.1, 5.0, 0.1, "x")),
+         (
+            "saveZoomValues",
+            "Save Zoom Values",
+            "Whether to save zoom and lens size values",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "invertScroll",
+            "Invert Scroll",
+            "Invert scroll",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "nearestNeighbour",
+            "Nearest Neighbour",
+            "Use Nearest Neighbour Interpolation when scaling images",
+            false,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "square",
+            "Square",
+            "Make the lens square",
+            false,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "zoom",
+            "Zoom",
+            "Zoom of the lens",
+            false,
+            ExpectedKind::Number(2.0, 1.0, 50.0, 0.5, "x"),
+         ),
+         (
+            "size",
+            "Size",
+            "Radius / Size of the lens",
+            false,
+            ExpectedKind::Number(100.0, 50.0, 1000.0, 25.0, "px"),
+         ),
+         (
+            "zoomSpeed",
+            "Zoom Speed",
+            "How fast the zoom / lens size changes",
+            false,
+            ExpectedKind::Number(0.5, 0.1, 5.0, 0.1, "x"),
+         ),
       ],
    },
    ExpectedEntry {
@@ -554,9 +807,13 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: false,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("sortByAffinity", "Sort By Affinity", "Whether to sort implicit relationships by their affinity to you.", true, ExpectedKind::Bool(true)),
-      ],
+      settings:         &[(
+         "sortByAffinity",
+         "Sort By Affinity",
+         "Whether to sort implicit relationships by their affinity to you.",
+         true,
+         ExpectedKind::Bool(true),
+      )],
    },
    ExpectedEntry {
       id:               "jumpToTop",
@@ -584,9 +841,13 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: true,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("showAtSymbol", "Show @ Symbol", "Whether the the @ symbol should be displayed on user mentions", false, ExpectedKind::Bool(true)),
-      ],
+      settings:         &[(
+         "showAtSymbol",
+         "Show @ Symbol",
+         "Whether the the @ symbol should be displayed on user mentions",
+         false,
+         ExpectedKind::Bool(true),
+      )],
    },
    ExpectedEntry {
       id:               "messageClickActions",
@@ -601,10 +862,34 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("enableDeleteOnClick", "Enable Delete On Click", "Enable delete on click while holding backspace", false, ExpectedKind::Bool(true)),
-         ("enableDoubleClickToEdit", "Enable Double Click To Edit", "Enable double click to edit", false, ExpectedKind::Bool(true)),
-         ("enableDoubleClickToReply", "Enable Double Click To Reply", "Enable double click to reply", false, ExpectedKind::Bool(true)),
-         ("requireModifier", "Require Modifier", "Only do double click actions when shift/ctrl is held", false, ExpectedKind::Bool(false)),
+         (
+            "enableDeleteOnClick",
+            "Enable Delete On Click",
+            "Enable delete on click while holding backspace",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "enableDoubleClickToEdit",
+            "Enable Double Click To Edit",
+            "Enable double click to edit",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "enableDoubleClickToReply",
+            "Enable Double Click To Reply",
+            "Enable double click to reply",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "requireModifier",
+            "Require Modifier",
+            "Only do double click actions when shift/ctrl is held",
+            false,
+            ExpectedKind::Bool(false),
+         ),
       ],
    },
    ExpectedEntry {
@@ -648,8 +933,20 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("ignoreMessages", "Ignore Messages", "Completely ignores incoming messages from blocked and ignored (if enabled) users", true, ExpectedKind::Bool(false)),
-         ("applyToIgnoredUsers", "Apply To Ignored Users", "Additionally apply to 'ignored' users", false, ExpectedKind::Bool(true)),
+         (
+            "ignoreMessages",
+            "Ignore Messages",
+            "Completely ignores incoming messages from blocked and ignored (if enabled) users",
+            true,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "applyToIgnoredUsers",
+            "Apply To Ignored Users",
+            "Additionally apply to 'ignored' users",
+            false,
+            ExpectedKind::Bool(true),
+         ),
       ],
    },
    ExpectedEntry {
@@ -693,9 +990,27 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("hideFriendRequestsCount", "Hide Friend Requests Count", "Hide incoming friend requests count", true, ExpectedKind::Bool(true)),
-         ("hideMessageRequestsCount", "Hide Message Requests Count", "Hide message requests count", true, ExpectedKind::Bool(true)),
-         ("hidePremiumOffersCount", "Hide Premium Offers Count", "Hide nitro offers count", true, ExpectedKind::Bool(true)),
+         (
+            "hideFriendRequestsCount",
+            "Hide Friend Requests Count",
+            "Hide incoming friend requests count",
+            true,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "hideMessageRequestsCount",
+            "Hide Message Requests Count",
+            "Hide message requests count",
+            true,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "hidePremiumOffersCount",
+            "Hide Premium Offers Count",
+            "Hide nitro offers count",
+            true,
+            ExpectedKind::Bool(true),
+         ),
       ],
    },
    ExpectedEntry {
@@ -724,9 +1039,23 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: true,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("shownEmojis", "Shown Emojis", "The types of emojis to show in the autocomplete menu.", false, ExpectedKind::Select("onlyUnicode", &[("Only unicode emojis", "onlyUnicode"), ("Unicode emojis and server emojis from current server", "currentServer"), ("Unicode emojis and all server emojis (Discord default)", "all")])),
-      ],
+      settings:         &[(
+         "shownEmojis",
+         "Shown Emojis",
+         "The types of emojis to show in the autocomplete menu.",
+         false,
+         ExpectedKind::Select("onlyUnicode", &[
+            ("Only unicode emojis", "onlyUnicode"),
+            (
+               "Unicode emojis and server emojis from current server",
+               "currentServer",
+            ),
+            (
+               "Unicode emojis and all server emojis (Discord default)",
+               "all",
+            ),
+         ]),
+      )],
    },
    ExpectedEntry {
       id:               "oneko",
@@ -755,8 +1084,20 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("defaultLayout", "Default Layout", "Which layout to use as default", false, ExpectedKind::Select("1", &[("List", "1"), ("Gallery", "2")])),
-         ("defaultSortOrder", "Default Sort Order", "Which sort order to use as default", false, ExpectedKind::Select("0", &[("Recently Active", "0"), ("Date Posted", "1")])),
+         (
+            "defaultLayout",
+            "Default Layout",
+            "Which layout to use as default",
+            false,
+            ExpectedKind::Select("1", &[("List", "1"), ("Gallery", "2")]),
+         ),
+         (
+            "defaultSortOrder",
+            "Default Sort Order",
+            "Which sort order to use as default",
+            false,
+            ExpectedKind::Select("0", &[("Recently Active", "0"), ("Date Posted", "1")]),
+         ),
       ],
    },
    ExpectedEntry {
@@ -786,8 +1127,20 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("lockout", "Lockout", "Bypass the permission lockout prevention (\"Pretty sure you don't want to do this\")", true, ExpectedKind::Bool(true)),
-         ("onboarding", "Onboarding", "Bypass the onboarding requirements (\"Making this change will make your server incompatible [...]\")", true, ExpectedKind::Bool(true)),
+         (
+            "lockout",
+            "Lockout",
+            "Bypass the permission lockout prevention (\"Pretty sure you don't want to do this\")",
+            true,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "onboarding",
+            "Onboarding",
+            "Bypass the onboarding requirements (\"Making this change will make your server incompatible [...]\")",
+            true,
+            ExpectedKind::Bool(true),
+         ),
       ],
    },
    ExpectedEntry {
@@ -802,9 +1155,13 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: false,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("permissionsSortOrder", "Permissions Sort Order", "The sort method used for defining which role grants an user a certain permission", false, ExpectedKind::Select("0", &[("Highest Role", "0"), ("Lowest Role", "1")])),
-      ],
+      settings:         &[(
+         "permissionsSortOrder",
+         "Permissions Sort Order",
+         "The sort method used for defining which role grants an user a certain permission",
+         false,
+         ExpectedKind::Select("0", &[("Highest Role", "0"), ("Lowest Role", "1")]),
+      )],
    },
    ExpectedEntry {
       id:               "petpet",
@@ -832,9 +1189,13 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: true,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("loop", "Loop", "Whether to make the PiP video loop or not", false, ExpectedKind::Bool(true)),
-      ],
+      settings:         &[(
+         "loop",
+         "Loop",
+         "Whether to make the PiP video loop or not",
+         false,
+         ExpectedKind::Bool(true),
+      )],
    },
    ExpectedEntry {
       id:               "pinDms",
@@ -877,8 +1238,24 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("shouldMention", "Should Mention", "Ping reply by default", false, ExpectedKind::Select("2", &[("Follow NoReplyMention plugin (if enabled)", "2"), ("Enabled", "1"), ("Disabled", "0")])),
-         ("ignoreBlockedAndIgnored", "Ignore Blocked And Ignored", "Ignore messages by blocked/ignored users when navigating", false, ExpectedKind::Bool(true)),
+         (
+            "shouldMention",
+            "Should Mention",
+            "Ping reply by default",
+            false,
+            ExpectedKind::Select("2", &[
+               ("Follow NoReplyMention plugin (if enabled)", "2"),
+               ("Enabled", "1"),
+               ("Disabled", "0"),
+            ]),
+         ),
+         (
+            "ignoreBlockedAndIgnored",
+            "Ignore Blocked And Ignored",
+            "Ignore messages by blocked/ignored users when navigating",
+            false,
+            ExpectedKind::Bool(true),
+         ),
       ],
    },
    ExpectedEntry {
@@ -964,12 +1341,48 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("authorize", "Authorize", "", false, ExpectedKind::String("", "ReviewDB authorization token")),
-         ("notifyReviews", "Notify Reviews", "Notify about new reviews on startup", false, ExpectedKind::Bool(true)),
-         ("showWarning", "Show Warning", "Display warning to be respectful at the top of the reviews list", false, ExpectedKind::Bool(true)),
-         ("hideTimestamps", "Hide Timestamps", "Hide timestamps on reviews", false, ExpectedKind::Bool(false)),
-         ("hideBlockedUsers", "Hide Blocked Users", "Hide reviews from blocked users", false, ExpectedKind::Bool(true)),
-         ("buttons", "Buttons", "", false, ExpectedKind::String("", "ReviewDB profile action")),
+         (
+            "authorize",
+            "Authorize",
+            "",
+            false,
+            ExpectedKind::String("", "ReviewDB authorization token"),
+         ),
+         (
+            "notifyReviews",
+            "Notify Reviews",
+            "Notify about new reviews on startup",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "showWarning",
+            "Show Warning",
+            "Display warning to be respectful at the top of the reviews list",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "hideTimestamps",
+            "Hide Timestamps",
+            "Hide timestamps on reviews",
+            false,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "hideBlockedUsers",
+            "Hide Blocked Users",
+            "Hide reviews from blocked users",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "buttons",
+            "Buttons",
+            "",
+            false,
+            ExpectedKind::String("", "ReviewDB profile action"),
+         ),
       ],
    },
    ExpectedEntry {
@@ -985,13 +1398,55 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("chatMentions", "Chat Mentions", "Show role colors in chat mentions (including in the message box)", true, ExpectedKind::Bool(true)),
-         ("memberList", "Member List", "Show role colors in member list role headers", true, ExpectedKind::Bool(true)),
-         ("voiceUsers", "Voice Users", "Show role colors in the voice chat user list", true, ExpectedKind::Bool(true)),
-         ("reactorsList", "Reactors List", "Show role colors in the reactors list", true, ExpectedKind::Bool(true)),
-         ("pollResults", "Poll Results", "Show role colors in the poll results", true, ExpectedKind::Bool(true)),
-         ("colorChatMessages", "Color Chat Messages", "Color chat messages based on the author's role color", true, ExpectedKind::Bool(false)),
-         ("messageSaturation", "Message Saturation", "Intensity of message coloring.", false, ExpectedKind::Number(30.0, 0.0, 100.0, 1.0, "%")),
+         (
+            "chatMentions",
+            "Chat Mentions",
+            "Show role colors in chat mentions (including in the message box)",
+            true,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "memberList",
+            "Member List",
+            "Show role colors in member list role headers",
+            true,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "voiceUsers",
+            "Voice Users",
+            "Show role colors in the voice chat user list",
+            true,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "reactorsList",
+            "Reactors List",
+            "Show role colors in the reactors list",
+            true,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "pollResults",
+            "Poll Results",
+            "Show role colors in the poll results",
+            true,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "colorChatMessages",
+            "Color Chat Messages",
+            "Color chat messages based on the author's role color",
+            true,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "messageSaturation",
+            "Message Saturation",
+            "Intensity of message coloring.",
+            false,
+            ExpectedKind::Number(30.0, 0.0, 100.0, 1.0, "%"),
+         ),
       ],
    },
    ExpectedEntry {
@@ -1006,9 +1461,17 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: false,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("mode", "Mode", "Mode", false, ExpectedKind::Select("2", &[("Only online friend count", "2"), ("Only server count", "1"), ("Both server and online friend counts", "3")])),
-      ],
+      settings:         &[(
+         "mode",
+         "Mode",
+         "Mode",
+         false,
+         ExpectedKind::Select("2", &[
+            ("Only online friend count", "2"),
+            ("Only server count", "1"),
+            ("Both server and online friend counts", "3"),
+         ]),
+      )],
    },
    ExpectedEntry {
       id:               "shikiCodeblocks.desktop",
@@ -1023,11 +1486,298 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("theme", "Theme", "Default themes", false, ExpectedKind::Select("https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/dark-plus.json", &[("Dark Plus", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/dark-plus.json"), ("Material Candy", "https://raw.githubusercontent.com/millsp/material-candy/master/material-candy.json"), ("Andromeeda", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/andromeeda.json"), ("Aurora X", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/aurora-x.json"), ("Ayu Dark", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/ayu-dark.json"), ("Catppuccin Latte", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/catppuccin-latte.json"), ("Catppuccin Frappe", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/catppuccin-frappe.json"), ("Catppuccin Macchiato", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/catppuccin-macchiato.json"), ("Catppuccin Mocha", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/catppuccin-mocha.json"), ("Dracula Soft", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/dracula-soft.json"), ("Dracula", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/dracula.json"), ("Everforest Dark", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/everforest-dark.json"), ("Everforest Light", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/everforest-light.json"), ("Github Dark Default", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-dark-default.json"), ("Github Dark Dimmed", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-dark-dimmed.json"), ("Github Dark High Contrast", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-dark-high-contrast.json"), ("Github Dark", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-dark.json"), ("Github Light Default", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-light-default.json"), ("Github Light High Contrast", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-light-high-contrast.json"), ("Github Light", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-light.json"), ("Gruv Box Dark Hard", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-dark-hard.json"), ("Gruv Box Dark Medium", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-dark-medium.json"), ("Gruv Box Dark Soft", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-dark-soft.json"), ("Gruv Box Light Hard", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-light-hard.json"), ("Gruv Box Light Medium", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-light-medium.json"), ("Gruv Box Light Soft", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-light-soft.json"), ("Houston", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/houston.json"), ("Kanagawa Dragon", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/kanagawa-dragon.json"), ("Kanagawa Lotus", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/kanagawa-lotus.json"), ("Kanagawa Wave", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/kanagawa-wave.json"), ("Laser Wave", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/laserwave.json"), ("Light Plus", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/light-plus.json"), ("Material Darker", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/material-theme-darker.json"), ("Material Default", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/material-theme.json"), ("Material Lighter", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/material-theme-lighter.json"), ("Material Ocean", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/material-theme-ocean.json"), ("Material Palenight", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/material-theme-palenight.json"), ("Min Dark", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/min-dark.json"), ("Min Light", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/min-light.json"), ("Monokai", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/monokai.json"), ("Night Owl", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/night-owl.json"), ("Nord", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/nord.json"), ("One Dark Pro", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/one-dark-pro.json"), ("One Light", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/one-light.json"), ("Plastic", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/plastic.json"), ("Poimandres", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/poimandres.json"), ("Red", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/red.json"), ("Rose Pine Dawn", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/rose-pine-dawn.json"), ("Rose Pine Moon", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/rose-pine-moon.json"), ("Rose Pine", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/rose-pine.json"), ("Slack Dark", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/slack-dark.json"), ("Slack Ochin", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/slack-ochin.json"), ("Snazzy Light", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/snazzy-light.json"), ("Solarized Dark", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/solarized-dark.json"), ("Solarized Light", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/solarized-light.json"), ("Synthwave84", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/synthwave-84.json"), ("Tokyo Night", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/tokyo-night.json"), ("Vesper", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/vesper.json"), ("Vitesse Black", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/vitesse-black.json"), ("Vitesse Dark", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/vitesse-dark.json"), ("Vitesse Light", "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/vitesse-light.json")])),
-         ("customTheme", "Custom Theme", "A link to a custom vscode theme", false, ExpectedKind::String("", "https://.../theme.json")),
-         ("tryDiscordHighlighter", "Try Discord's highlighter", "Use the more lightweight default Discord highlighter and theme.", false, ExpectedKind::Select("SECONDARY", &[("Never", "NEVER"), ("Prefer Shiki instead of Discord's highlighter", "SECONDARY"), ("Prefer Discord's highlighter instead of Shiki", "PRIMARY"), ("Always", "ALWAYS")])),
-         ("useDevIcon", "Use Dev Icon", "How to show language icons on codeblocks", false, ExpectedKind::Select("GREYSCALE", &[("Disabled", "DISABLED"), ("Colorless", "GREYSCALE"), ("Colored", "COLOR")])),
-         ("bgOpacity", "Bg Opacity", "Background opacity", false, ExpectedKind::Number(100.0, 0.0, 100.0, 5.0, "%")),
+         (
+            "theme",
+            "Theme",
+            "Default themes",
+            false,
+            ExpectedKind::Select(
+               "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/dark-plus.json",
+               &[
+                  (
+                     "Dark Plus",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/dark-plus.json",
+                  ),
+                  (
+                     "Material Candy",
+                     "https://raw.githubusercontent.com/millsp/material-candy/master/material-candy.json",
+                  ),
+                  (
+                     "Andromeeda",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/andromeeda.json",
+                  ),
+                  (
+                     "Aurora X",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/aurora-x.json",
+                  ),
+                  (
+                     "Ayu Dark",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/ayu-dark.json",
+                  ),
+                  (
+                     "Catppuccin Latte",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/catppuccin-latte.json",
+                  ),
+                  (
+                     "Catppuccin Frappe",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/catppuccin-frappe.json",
+                  ),
+                  (
+                     "Catppuccin Macchiato",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/catppuccin-macchiato.json",
+                  ),
+                  (
+                     "Catppuccin Mocha",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/catppuccin-mocha.json",
+                  ),
+                  (
+                     "Dracula Soft",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/dracula-soft.json",
+                  ),
+                  (
+                     "Dracula",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/dracula.json",
+                  ),
+                  (
+                     "Everforest Dark",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/everforest-dark.json",
+                  ),
+                  (
+                     "Everforest Light",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/everforest-light.json",
+                  ),
+                  (
+                     "Github Dark Default",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-dark-default.json",
+                  ),
+                  (
+                     "Github Dark Dimmed",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-dark-dimmed.json",
+                  ),
+                  (
+                     "Github Dark High Contrast",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-dark-high-contrast.json",
+                  ),
+                  (
+                     "Github Dark",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-dark.json",
+                  ),
+                  (
+                     "Github Light Default",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-light-default.json",
+                  ),
+                  (
+                     "Github Light High Contrast",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-light-high-contrast.json",
+                  ),
+                  (
+                     "Github Light",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/github-light.json",
+                  ),
+                  (
+                     "Gruv Box Dark Hard",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-dark-hard.json",
+                  ),
+                  (
+                     "Gruv Box Dark Medium",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-dark-medium.json",
+                  ),
+                  (
+                     "Gruv Box Dark Soft",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-dark-soft.json",
+                  ),
+                  (
+                     "Gruv Box Light Hard",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-light-hard.json",
+                  ),
+                  (
+                     "Gruv Box Light Medium",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-light-medium.json",
+                  ),
+                  (
+                     "Gruv Box Light Soft",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/gruvbox-light-soft.json",
+                  ),
+                  (
+                     "Houston",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/houston.json",
+                  ),
+                  (
+                     "Kanagawa Dragon",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/kanagawa-dragon.json",
+                  ),
+                  (
+                     "Kanagawa Lotus",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/kanagawa-lotus.json",
+                  ),
+                  (
+                     "Kanagawa Wave",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/kanagawa-wave.json",
+                  ),
+                  (
+                     "Laser Wave",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/laserwave.json",
+                  ),
+                  (
+                     "Light Plus",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/light-plus.json",
+                  ),
+                  (
+                     "Material Darker",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/material-theme-darker.json",
+                  ),
+                  (
+                     "Material Default",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/material-theme.json",
+                  ),
+                  (
+                     "Material Lighter",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/material-theme-lighter.json",
+                  ),
+                  (
+                     "Material Ocean",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/material-theme-ocean.json",
+                  ),
+                  (
+                     "Material Palenight",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/material-theme-palenight.json",
+                  ),
+                  (
+                     "Min Dark",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/min-dark.json",
+                  ),
+                  (
+                     "Min Light",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/min-light.json",
+                  ),
+                  (
+                     "Monokai",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/monokai.json",
+                  ),
+                  (
+                     "Night Owl",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/night-owl.json",
+                  ),
+                  (
+                     "Nord",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/nord.json",
+                  ),
+                  (
+                     "One Dark Pro",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/one-dark-pro.json",
+                  ),
+                  (
+                     "One Light",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/one-light.json",
+                  ),
+                  (
+                     "Plastic",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/plastic.json",
+                  ),
+                  (
+                     "Poimandres",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/poimandres.json",
+                  ),
+                  (
+                     "Red",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/red.json",
+                  ),
+                  (
+                     "Rose Pine Dawn",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/rose-pine-dawn.json",
+                  ),
+                  (
+                     "Rose Pine Moon",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/rose-pine-moon.json",
+                  ),
+                  (
+                     "Rose Pine",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/rose-pine.json",
+                  ),
+                  (
+                     "Slack Dark",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/slack-dark.json",
+                  ),
+                  (
+                     "Slack Ochin",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/slack-ochin.json",
+                  ),
+                  (
+                     "Snazzy Light",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/snazzy-light.json",
+                  ),
+                  (
+                     "Solarized Dark",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/solarized-dark.json",
+                  ),
+                  (
+                     "Solarized Light",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/solarized-light.json",
+                  ),
+                  (
+                     "Synthwave84",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/synthwave-84.json",
+                  ),
+                  (
+                     "Tokyo Night",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/tokyo-night.json",
+                  ),
+                  (
+                     "Vesper",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/vesper.json",
+                  ),
+                  (
+                     "Vitesse Black",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/vitesse-black.json",
+                  ),
+                  (
+                     "Vitesse Dark",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/vitesse-dark.json",
+                  ),
+                  (
+                     "Vitesse Light",
+                     "https://cdn.jsdelivr.net/gh/shikijs/textmate-grammars-themes@bc5436518111d87ea58eb56d97b3f9bec30e6b83/packages/tm-themes/themes/vitesse-light.json",
+                  ),
+               ],
+            ),
+         ),
+         (
+            "customTheme",
+            "Custom Theme",
+            "A link to a custom vscode theme",
+            false,
+            ExpectedKind::String("", "https://.../theme.json"),
+         ),
+         (
+            "tryDiscordHighlighter",
+            "Try Discord's highlighter",
+            "Use the more lightweight default Discord highlighter and theme.",
+            false,
+            ExpectedKind::Select("SECONDARY", &[
+               ("Never", "NEVER"),
+               ("Prefer Shiki instead of Discord's highlighter", "SECONDARY"),
+               ("Prefer Discord's highlighter instead of Shiki", "PRIMARY"),
+               ("Always", "ALWAYS"),
+            ]),
+         ),
+         (
+            "useDevIcon",
+            "Use Dev Icon",
+            "How to show language icons on codeblocks",
+            false,
+            ExpectedKind::Select("GREYSCALE", &[
+               ("Disabled", "DISABLED"),
+               ("Colorless", "GREYSCALE"),
+               ("Colored", "COLOR"),
+            ]),
+         ),
+         (
+            "bgOpacity",
+            "Bg Opacity",
+            "Background opacity",
+            false,
+            ExpectedKind::Number(100.0, 0.0, 100.0, 5.0, "%"),
+         ),
       ],
    },
    ExpectedEntry {
@@ -1043,8 +1793,20 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("iconSize", "Icon Size", "Icon size (px)", false, ExpectedKind::Number(32.0, 8.0, 128.0, 1.0, "px")),
-         ("iconSpacing", "Icon Spacing", "Icon margin", false, ExpectedKind::Select("1", &[("Compact", "0"), ("Cozy", "1"), ("Roomy", "2")])),
+         (
+            "iconSize",
+            "Icon Size",
+            "Icon size (px)",
+            false,
+            ExpectedKind::Number(32.0, 8.0, 128.0, 1.0, "px"),
+         ),
+         (
+            "iconSpacing",
+            "Icon Spacing",
+            "Icon margin",
+            false,
+            ExpectedKind::Select("1", &[("Compact", "0"), ("Cozy", "1"), ("Roomy", "2")]),
+         ),
       ],
    },
    ExpectedEntry {
@@ -1060,8 +1822,27 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("channelFilter", "Channel Filter", "Which hidden channels to show. Other hidden channels only show their name and topic if Discord didn't hide them, but in voice channels you can still see who's connected.", true, ExpectedKind::Select("0", &[("All hidden channels", "0"), ("Only voice and stage channels", "1"), ("Only voice and stage channels with users connected", "2")])),
-         ("showMode", "Show Mode", "The mode used to display hidden channels.", true, ExpectedKind::Select("0", &[("Plain style with Lock Icon instead", "0"), ("Muted style with hidden eye icon on the right", "1")])),
+         (
+            "channelFilter",
+            "Channel Filter",
+            "Which hidden channels to show. Other hidden channels only show their name and topic if Discord didn't hide them, but in voice channels you can still see who's connected.",
+            true,
+            ExpectedKind::Select("0", &[
+               ("All hidden channels", "0"),
+               ("Only voice and stage channels", "1"),
+               ("Only voice and stage channels with users connected", "2"),
+            ]),
+         ),
+         (
+            "showMode",
+            "Show Mode",
+            "The mode used to display hidden channels.",
+            true,
+            ExpectedKind::Select("0", &[
+               ("Plain style with Lock Icon instead", "0"),
+               ("Muted style with hidden eye icon on the right", "1"),
+            ]),
+         ),
       ],
    },
    ExpectedEntry {
@@ -1077,9 +1858,27 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("showTimeouts", "Show Timeouts", "Show member timeout icons in chat.", true, ExpectedKind::Bool(true)),
-         ("showInvitesPaused", "Show Invites Paused", "Show the invites paused tooltip in the server list.", true, ExpectedKind::Bool(true)),
-         ("showModView", "Show Mod View", "Show the member mod view context menu item in all servers.", true, ExpectedKind::Bool(true)),
+         (
+            "showTimeouts",
+            "Show Timeouts",
+            "Show member timeout icons in chat.",
+            true,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "showInvitesPaused",
+            "Show Invites Paused",
+            "Show the invites paused tooltip in the server list.",
+            true,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "showModView",
+            "Show Mod View",
+            "Show the member mod view context menu item in all servers.",
+            true,
+            ExpectedKind::Bool(true),
+         ),
       ],
    },
    ExpectedEntry {
@@ -1094,9 +1893,16 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: false,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("displayStyle", "Display Style", "How to display the timeout duration", false, ExpectedKind::Select("ssalggnikool", &[("In the Tooltip", "tooltip"), ("Next to the timeout icon", "ssalggnikool")])),
-      ],
+      settings:         &[(
+         "displayStyle",
+         "Display Style",
+         "How to display the timeout duration",
+         false,
+         ExpectedKind::Select("ssalggnikool", &[
+            ("In the Tooltip", "tooltip"),
+            ("Next to the timeout icon", "ssalggnikool"),
+         ]),
+      )],
    },
    ExpectedEntry {
       id:               "silentMessageToggle",
@@ -1111,8 +1917,20 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("persistState", "Persist State", "Whether to persist the state of the silent message toggle when changing channels", false, ExpectedKind::Bool(false)),
-         ("autoDisable", "Auto Disable", "Automatically disable the silent message toggle again after sending one", false, ExpectedKind::Bool(true)),
+         (
+            "persistState",
+            "Persist State",
+            "Whether to persist the state of the silent message toggle when changing channels",
+            false,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "autoDisable",
+            "Auto Disable",
+            "Automatically disable the silent message toggle again after sending one",
+            false,
+            ExpectedKind::Bool(true),
+         ),
       ],
    },
    ExpectedEntry {
@@ -1127,9 +1945,13 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: true,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("showDates", "Show Dates", "Show dates on friend requests", true, ExpectedKind::Bool(false)),
-      ],
+      settings:         &[(
+         "showDates",
+         "Show Dates",
+         "Show dates on friend requests",
+         true,
+         ExpectedKind::Bool(false),
+      )],
    },
    ExpectedEntry {
       id:               "spotifyCrack",
@@ -1144,8 +1966,20 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("noSpotifyAutoPause", "No Spotify Auto Pause", "Disable Spotify auto-pause", true, ExpectedKind::Bool(true)),
-         ("keepSpotifyActivityOnIdle", "Keep Spotify Activity On Idle", "Keep Spotify activity playing when idling", true, ExpectedKind::Bool(false)),
+         (
+            "noSpotifyAutoPause",
+            "No Spotify Auto Pause",
+            "Disable Spotify auto-pause",
+            true,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "keepSpotifyActivityOnIdle",
+            "Keep Spotify Activity On Idle",
+            "Keep Spotify activity playing when idling",
+            true,
+            ExpectedKind::Bool(false),
+         ),
       ],
    },
    ExpectedEntry {
@@ -1175,16 +2009,81 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("receivedInput", "Received Input", "Language incoming messages are translated from", false, ExpectedKind::String("auto", "auto")),
-         ("receivedOutput", "Received Output", "Language incoming messages are translated to", false, ExpectedKind::String("en", "en")),
-         ("sentInput", "Sent Input", "Language your messages are translated from", false, ExpectedKind::String("auto", "auto")),
-         ("sentOutput", "Sent Output", "Language your messages are translated to", false, ExpectedKind::String("en", "en")),
-         ("service", "Service", "Translation provider", false, ExpectedKind::Select("google", &[("Google Translate", "google"), ("DeepL Free — API key required", "deepl"), ("DeepL Pro — API key required", "deepl-pro"), ("Kagi Translate — API key required", "kagi")])),
-         ("deeplApiKey", "DeepL API Key", "Your DeepL API key (from deepl.com/your-account)", false, ExpectedKind::String("", "DeepL API key")),
-         ("kagiSession", "Kagi Session", "Your Kagi session token (from kagi.com/settings?p=user_details)", false, ExpectedKind::String("", "Kagi session token")),
-         ("autoTranslate", "Auto Translate", "Automatically translate your messages before sending. You can also Shift+click or right-click the translate button to toggle this", false, ExpectedKind::Bool(false)),
-         ("showAutoTranslateTooltip", "Show Auto Translate Tooltip", "Show a tooltip on the chat bar button when a message is auto-translated", false, ExpectedKind::Bool(true)),
-         ("manageTranslateSettings", "Manage Translate Settings", "", false, ExpectedKind::String("", "Translate settings")),
+         (
+            "receivedInput",
+            "Received Input",
+            "Language incoming messages are translated from",
+            false,
+            ExpectedKind::String("auto", "auto"),
+         ),
+         (
+            "receivedOutput",
+            "Received Output",
+            "Language incoming messages are translated to",
+            false,
+            ExpectedKind::String("en", "en"),
+         ),
+         (
+            "sentInput",
+            "Sent Input",
+            "Language your messages are translated from",
+            false,
+            ExpectedKind::String("auto", "auto"),
+         ),
+         (
+            "sentOutput",
+            "Sent Output",
+            "Language your messages are translated to",
+            false,
+            ExpectedKind::String("en", "en"),
+         ),
+         (
+            "service",
+            "Service",
+            "Translation provider",
+            false,
+            ExpectedKind::Select("google", &[
+               ("Google Translate", "google"),
+               ("DeepL Free — API key required", "deepl"),
+               ("DeepL Pro — API key required", "deepl-pro"),
+               ("Kagi Translate — API key required", "kagi"),
+            ]),
+         ),
+         (
+            "deeplApiKey",
+            "DeepL API Key",
+            "Your DeepL API key (from deepl.com/your-account)",
+            false,
+            ExpectedKind::String("", "DeepL API key"),
+         ),
+         (
+            "kagiSession",
+            "Kagi Session",
+            "Your Kagi session token (from kagi.com/settings?p=user_details)",
+            false,
+            ExpectedKind::String("", "Kagi session token"),
+         ),
+         (
+            "autoTranslate",
+            "Auto Translate",
+            "Automatically translate your messages before sending. You can also Shift+click or right-click the translate button to toggle this",
+            false,
+            ExpectedKind::Bool(false),
+         ),
+         (
+            "showAutoTranslateTooltip",
+            "Show Auto Translate Tooltip",
+            "Show a tooltip on the chat bar button when a message is auto-translated",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "manageTranslateSettings",
+            "Manage Translate Settings",
+            "",
+            false,
+            ExpectedKind::String("", "Translate settings"),
+         ),
       ],
    },
    ExpectedEntry {
@@ -1199,9 +2098,13 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: true,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("zoomMultiplier", "Zoom Multiplier", "Zoom multiplier", false, ExpectedKind::Number(4.0, 1.0, 16.0, 0.5, "x")),
-      ],
+      settings:         &[(
+         "zoomMultiplier",
+         "Zoom Multiplier",
+         "Zoom multiplier",
+         false,
+         ExpectedKind::Number(4.0, 1.0, 16.0, 0.5, "x"),
+      )],
    },
    ExpectedEntry {
       id:               "userMessagesPronouns",
@@ -1216,8 +2119,23 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("pronounsFormat", "Pronouns Format", "The format for pronouns to appear in chat", false, ExpectedKind::Select("LOWERCASE", &[("Lowercase", "LOWERCASE"), ("Capitalized", "CAPITALIZED")])),
-         ("showSelf", "Show Self", "Enable or disable showing pronouns for yourself", false, ExpectedKind::Bool(true)),
+         (
+            "pronounsFormat",
+            "Pronouns Format",
+            "The format for pronouns to appear in chat",
+            false,
+            ExpectedKind::Select("LOWERCASE", &[
+               ("Lowercase", "LOWERCASE"),
+               ("Capitalized", "CAPITALIZED"),
+            ]),
+         ),
+         (
+            "showSelf",
+            "Show Self",
+            "Enable or disable showing pronouns for yourself",
+            false,
+            ExpectedKind::Bool(true),
+         ),
       ],
    },
    ExpectedEntry {
@@ -1233,8 +2151,23 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("nitroFirst", "Nitro First", "Banner to use if both Nitro and USRBG banners are present", false, ExpectedKind::Select("true", &[("Nitro banner", "true"), ("USRBG banner", "false")])),
-         ("voiceBackground", "Voice Background", "Use USRBG banners as voice chat backgrounds", true, ExpectedKind::Bool(true)),
+         (
+            "nitroFirst",
+            "Nitro First",
+            "Banner to use if both Nitro and USRBG banners are present",
+            false,
+            ExpectedKind::Select("true", &[
+               ("Nitro banner", "true"),
+               ("USRBG banner", "false"),
+            ]),
+         ),
+         (
+            "voiceBackground",
+            "Voice Background",
+            "Use USRBG banners as voice chat backgrounds",
+            true,
+            ExpectedKind::Bool(true),
+         ),
       ],
    },
    ExpectedEntry {
@@ -1277,9 +2210,13 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       requires_restart: false,
       default_enabled:  false,
       dependencies:     &[],
-      settings:         &[
-         ("showPluginMenu", "Show Plugin Menu", "Show the plugins menu in the toolbox", false, ExpectedKind::Bool(true)),
-      ],
+      settings:         &[(
+         "showPluginMenu",
+         "Show Plugin Menu",
+         "Show the plugins menu in the toolbox",
+         false,
+         ExpectedKind::Bool(true),
+      )],
    },
    ExpectedEntry {
       id:               "viewIcons",
@@ -1294,8 +2231,27 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("format", "Format", "Choose the image format to use for non-animated images. Animated images will always use .webp", false, ExpectedKind::Select("webp", &[("webp", "webp"), ("png", "png"), ("jpg", "jpg")])),
-         ("imgSize", "Image Size", "The image size to use", false, ExpectedKind::Select("1024", &[("128", "128"), ("256", "256"), ("512", "512"), ("1024", "1024"), ("2048", "2048"), ("4096", "4096")])),
+         (
+            "format",
+            "Format",
+            "Choose the image format to use for non-animated images. Animated images will always use .webp",
+            false,
+            ExpectedKind::Select("webp", &[("webp", "webp"), ("png", "png"), ("jpg", "jpg")]),
+         ),
+         (
+            "imgSize",
+            "Image Size",
+            "The image size to use",
+            false,
+            ExpectedKind::Select("1024", &[
+               ("128", "128"),
+               ("256", "256"),
+               ("512", "512"),
+               ("1024", "1024"),
+               ("2048", "2048"),
+               ("4096", "4096"),
+            ]),
+         ),
       ],
    },
    ExpectedEntry {
@@ -1325,8 +2281,20 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[
-         ("noiseSuppression", "Noise Suppression", "Noise Suppression", false, ExpectedKind::Bool(true)),
-         ("echoCancellation", "Echo Cancellation", "Echo Cancellation", false, ExpectedKind::Bool(true)),
+         (
+            "noiseSuppression",
+            "Noise Suppression",
+            "Noise Suppression",
+            false,
+            ExpectedKind::Bool(true),
+         ),
+         (
+            "echoCancellation",
+            "Echo Cancellation",
+            "Echo Cancellation",
+            false,
+            ExpectedKind::Bool(true),
+         ),
       ],
    },
 ];
@@ -1334,7 +2302,11 @@ const EXPECTED_CATALOG_81: &[ExpectedEntry] = &[
 #[test]
 fn cutover_keeps_only_fakenitro_and_81_user_catalog_entries() {
    let all = all_specs_including_fakenitro();
-   assert_eq!(all.len(), 83, "1 FakeNitro + 81 catalog + 1 hidden unavailable");
+   assert_eq!(
+      all.len(),
+      83,
+      "1 FakeNitro + 81 catalog + 1 hidden unavailable"
+   );
    assert_eq!(all_native_specs().len(), 82, "81 catalog + 1 hidden");
 
    let mut host_native: Vec<&str> = all
@@ -1384,7 +2356,12 @@ fn declarative_catalog_preserves_all_81_entries_and_113_setting_keys_verbatim() 
       assert_eq!(spec.requires_restart, exp.requires_restart, "{}", exp.id);
       assert_eq!(spec.default_enabled, exp.default_enabled, "{}", exp.id);
       assert_eq!(spec.dependencies, exp.dependencies, "{}", exp.id);
-      assert_eq!(spec.settings.len(), exp.settings.len(), "settings len {}", exp.id);
+      assert_eq!(
+         spec.settings.len(),
+         exp.settings.len(),
+         "settings len {}",
+         exp.id
+      );
 
       for (s, &(ek, el, ed, err, ref ekind)) in spec.settings.iter().zip(exp.settings.iter()) {
          total_settings += 1;

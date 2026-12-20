@@ -261,7 +261,8 @@ pub mod ui_rendering_a {
       Vec::new()
    }
 
-   #[cfg(test)] pub struct BetterSearchPlugin;
+   #[cfg(test)]
+   pub struct BetterSearchPlugin;
 
    #[cfg(test)]
    impl BetterSearchPlugin {

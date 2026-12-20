@@ -50,7 +50,7 @@ const PB_MOD: &[u8] = b"pb-mod";
 const MOD_VIEW_TITLE: &[u8] = b"GUILD_MEMBER_MOD_VIEW_TITLE";
 
 const MODERATE_MEMBERS_MASK: u64 = 1u64 << 40;
-const MOD_VIEW_PERM_MASK: u64 = 0x0000_0100_1800_002e;
+const MOD_VIEW_PERM_MASK: u64 = 0x0000_0100_1800_002E;
 
 /// Rodata string VAs and `(&str)` descriptor slots collected before the shared
 /// single-pass code-reference scan.
@@ -104,9 +104,8 @@ pub(crate) fn populate_wave3c(
    out.folder_toggle_rva = toggle_va.map(|va| img.va_to_rva(va));
    out.folder_collapse_all_rva = collapse_va.map(|va| img.va_to_rva(va));
 
-   out.timeout_perm_gate_rva =
-      locate_timeout_perm_gate(img, &anchors.reported_timeout, all_refs)
-         .map(|va| img.va_to_rva(va));
+   out.timeout_perm_gate_rva = locate_timeout_perm_gate(img, &anchors.reported_timeout, all_refs)
+      .map(|va| img.va_to_rva(va));
    out.mod_view_perm_gate_rva =
       locate_mod_view_perm_gate(img, anchors, all_refs).map(|va| img.va_to_rva(va));
 }
@@ -115,9 +114,11 @@ fn calls_before_ret(img: &BinaryImage<'_>, f: Func) -> Vec<u64> {
    func_decode::decode_func(img, f.0, f.1)
       .into_iter()
       .take_while(|s| !matches!(s.op, StepOp::Ret))
-      .filter_map(|s| match s.op {
-         StepOp::Call { target } => Some(through_outlined(img, target)),
-         _ => None,
+      .filter_map(|s| {
+         match s.op {
+            StepOp::Call { target } => Some(through_outlined(img, target)),
+            _ => None,
+         }
       })
       .collect()
 }
@@ -126,12 +127,14 @@ fn calls_and_tail_jumps_before_ret(img: &BinaryImage<'_>, f: Func) -> Vec<u64> {
    func_decode::decode_func(img, f.0, f.1)
       .into_iter()
       .take_while(|s| !matches!(s.op, StepOp::Ret))
-      .filter_map(|s| match s.op {
-         StepOp::Call { target } => Some(through_outlined(img, target)),
-         StepOp::Jump { target } if target < f.0 || target >= f.1 => {
-            Some(through_outlined(img, target))
-         },
-         _ => None,
+      .filter_map(|s| {
+         match s.op {
+            StepOp::Call { target } => Some(through_outlined(img, target)),
+            StepOp::Jump { target } if target < f.0 || target >= f.1 => {
+               Some(through_outlined(img, target))
+            },
+            _ => None,
+         }
       })
       .collect()
 }
@@ -529,7 +532,10 @@ fn has_u64_imm_x64(img: &BinaryImage<'_>, start: u64, bytes: &[u8], needle: u64)
       if insn.is_ip_rel_memory_operand()
          && insn.memory_base() == Register::RIP
          && insn.memory_size().size() == 8
-         && matches!(mn, Mnemonic::Mov | Mnemonic::Test | Mnemonic::And | Mnemonic::Cmp)
+         && matches!(
+            mn,
+            Mnemonic::Mov | Mnemonic::Test | Mnemonic::And | Mnemonic::Cmp
+         )
       {
          if let Some(b) = img.read_va(insn.ip_rel_memory_address(), 8) {
             if u64::from_le_bytes(b.try_into().unwrap()) == needle {

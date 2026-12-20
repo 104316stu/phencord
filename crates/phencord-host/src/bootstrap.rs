@@ -401,8 +401,9 @@ pub(crate) fn bootstrap_entry() {
    let _ = crate::startup_timings::record_startup_timing("exe_hash:done");
    health::set_binary_info(exe_sha.clone(), safe_mode);
 
-   // Apply Discord's crash-report env switch synchronously while single-threaded,
-   // before Discord spawns background threads or `phencord-bootstrap` starts.
+   // Apply Discord's crash-report env switch synchronously while
+   // single-threaded, before Discord spawns background threads or
+   // `phencord-bootstrap` starts.
    if !safe_mode {
       plugin_bus::telemetry::apply_crash_reports_at_boot(should_block_crash_reports_at_boot(&cfg));
    }
@@ -631,7 +632,9 @@ mod tests {
    #[test]
    fn should_block_crash_reports_at_boot_respects_defaults_aliases_sentry_and_safe_mode() {
       // Default config (`no-telemetry: true`, `enableSentry` unset) blocks.
-      assert!(should_block_crash_reports_at_boot(&PhencordConfig::default()));
+      assert!(should_block_crash_reports_at_boot(
+         &PhencordConfig::default()
+      ));
 
       // Missing plugin entry honors `default_enabled = true`.
       let mut empty = PhencordConfig::default();
@@ -656,7 +659,8 @@ mod tests {
          .insert("_core/noTrack".to_owned(), false);
       assert!(!should_block_crash_reports_at_boot(&legacy_core_off));
 
-      // Legacy `no-telemetry: false` disables crash-report blocking when others are absent.
+      // Legacy `no-telemetry: false` disables crash-report blocking when others
+      // are absent.
       let mut legacy_telemetry_off = PhencordConfig::default();
       legacy_telemetry_off.plugins.clear();
       legacy_telemetry_off
@@ -664,7 +668,8 @@ mod tests {
          .insert("no-telemetry".to_owned(), false);
       assert!(!should_block_crash_reports_at_boot(&legacy_telemetry_off));
 
-      // Explicit `enableSentry: true` (canonical or legacy) allows crash reports.
+      // Explicit `enableSentry: true` (canonical or legacy) allows crash
+      // reports.
       for id in ["noTrack", "_core/noTrack", "no-telemetry"] {
          let mut cfg = PhencordConfig::default();
          cfg.set_plugin_setting(id, "enableSentry", json!(true));

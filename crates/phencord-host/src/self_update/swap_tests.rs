@@ -119,8 +119,12 @@ fn stage_and_cleanup_handle_contained_dir_and_reject_symlink() {
    let paths = PhencordPaths::from_root(root.clone());
    paths.ensure_dirs().unwrap();
 
-   let stale_new = paths.plugins_dir.join(".plugins-builtin-new.999.0.deadbeef");
-   let stale_old = paths.plugins_dir.join(".plugins-builtin-old.999.1.cafebabe");
+   let stale_new = paths
+      .plugins_dir
+      .join(".plugins-builtin-new.999.0.deadbeef");
+   let stale_old = paths
+      .plugins_dir
+      .join(".plugins-builtin-old.999.1.cafebabe");
    fs::create_dir_all(&stale_new).unwrap();
    fs::create_dir_all(&stale_old).unwrap();
 
@@ -168,17 +172,14 @@ fn stage_and_cleanup_handle_contained_dir_and_reject_symlink() {
       .get_args()
       .map(|a| a.to_string_lossy().into_owned())
       .collect();
-   assert_eq!(
-      argv,
-      vec![
-         "--wasm-bundle".to_owned(),
-         staged_bundle.to_string_lossy().into_owned(),
-         "--wasm-manifest".to_owned(),
-         staged_manifest.to_string_lossy().into_owned(),
-         "--wasm-sha256".to_owned(),
-         expected_sha,
-      ]
-   );
+   assert_eq!(argv, vec![
+      "--wasm-bundle".to_owned(),
+      staged_bundle.to_string_lossy().into_owned(),
+      "--wasm-manifest".to_owned(),
+      staged_manifest.to_string_lossy().into_owned(),
+      "--wasm-sha256".to_owned(),
+      expected_sha,
+   ]);
 
    let orphan_manifest = ExtractedUpdate {
       loader_bytes:        b"LOADER-PAYLOAD".to_vec(),

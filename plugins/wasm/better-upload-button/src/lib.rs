@@ -4,9 +4,24 @@
 #![deny(unsafe_code)]
 
 use phencord_sdk::{
-    Cx, CxV2, DispatchPhase, MouseButton, NoSettings, Plugin, PluginError, PluginManifest,
-    PluginManifestV2, PluginV2, ToastKind, UiLeafTarget, UiMouseBinding, UiMouseEvent,
-    UiMouseVerdict, UiNodeSnapshot, UiOp, UiTarget,
+   Cx,
+   CxV2,
+   DispatchPhase,
+   MouseButton,
+   NoSettings,
+   Plugin,
+   PluginError,
+   PluginManifest,
+   PluginManifestV2,
+   PluginV2,
+   ToastKind,
+   UiLeafTarget,
+   UiMouseBinding,
+   UiMouseEvent,
+   UiMouseVerdict,
+   UiNodeSnapshot,
+   UiOp,
+   UiTarget,
 };
 
 /// Wave 3 client UI policy bit enabling single-click upload / right-click menu.
@@ -20,8 +35,8 @@ pub const ACTION_MENU_RIGHT: &str = "better-upload-button-menu";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttachTrigger {
-    LeftUpload,
-    RightMenu,
+   LeftUpload,
+   RightMenu,
 }
 
 #[phencord_sdk::plugin_v2(
@@ -39,124 +54,120 @@ pub enum AttachTrigger {
 )]
 #[derive(Debug, Default)]
 pub struct BetterUploadButton {
-    enabled: bool,
-    last_trigger: Option<AttachTrigger>,
-    trigger_count: u64,
+   enabled:       bool,
+   last_trigger:  Option<AttachTrigger>,
+   trigger_count: u64,
 }
 
 impl BetterUploadButton {
-    pub fn is_enabled(&self) -> bool {
-        self.enabled
-    }
+   pub fn is_enabled(&self) -> bool {
+      self.enabled
+   }
 
-    pub fn last_trigger(&self) -> Option<AttachTrigger> {
-        self.last_trigger
-    }
+   pub fn last_trigger(&self) -> Option<AttachTrigger> {
+      self.last_trigger
+   }
 
-    pub fn trigger_count(&self) -> u64 {
-        self.trigger_count
-    }
+   pub fn trigger_count(&self) -> u64 {
+      self.trigger_count
+   }
 
-    fn attach_target() -> UiTarget {
-        UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
-            ANCHOR_CHANNEL_ATTACH.to_owned(),
-        ))
-    }
+   fn attach_target() -> UiTarget {
+      UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
+         ANCHOR_CHANNEL_ATTACH.to_owned(),
+      ))
+   }
 
-    fn mouse_binding(action_id: &str, button: MouseButton) -> UiMouseBinding {
-        UiMouseBinding {
-            action_id: action_id.to_owned(),
-            button,
-            phase: DispatchPhase::Capture,
-            target_id: Some(ANCHOR_CHANNEL_ATTACH.to_owned()),
-            payload_json: None,
-        }
-    }
+   fn mouse_binding(action_id: &str, button: MouseButton) -> UiMouseBinding {
+      UiMouseBinding {
+         action_id: action_id.to_owned(),
+         button,
+         phase: DispatchPhase::Capture,
+         target_id: Some(ANCHOR_CHANNEL_ATTACH.to_owned()),
+         payload_json: None,
+      }
+   }
 }
 
 impl Plugin for BetterUploadButton {
-    type Settings = NoSettings;
+   type Settings = NoSettings;
 
-    fn manifest() -> PluginManifest {
-        BetterUploadButton::manifest()
-    }
+   fn manifest() -> PluginManifest {
+      BetterUploadButton::manifest()
+   }
 
-    fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
-        Ok(())
-    }
+   fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
+      Ok(())
+   }
 }
 
 impl PluginV2 for BetterUploadButton {
-    fn manifest_v2() -> PluginManifestV2 {
-        BetterUploadButton::manifest_v2()
-    }
+   fn manifest_v2() -> PluginManifestV2 {
+      BetterUploadButton::manifest_v2()
+   }
 
-    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
-        cx.policy()
-            .set_client_ui_policy(POLICY_BETTER_UPLOAD_BUTTON, None, None)?;
-        if let Err(err) = cx.ui_tap().set_ui_targets(&[Self::attach_target()]) {
-            let _ = cx.policy().set_client_ui_policy(0, None, None);
-            return Err(err.into());
-        }
-        self.enabled = true;
-        self.last_trigger = None;
-        self.trigger_count = 0;
-        Ok(())
-    }
+   fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
+      cx.policy()
+         .set_client_ui_policy(POLICY_BETTER_UPLOAD_BUTTON, None, None)?;
+      if let Err(err) = cx.ui_tap().set_ui_targets(&[Self::attach_target()]) {
+         let _ = cx.policy().set_client_ui_policy(0, None, None);
+         return Err(err.into());
+      }
+      self.enabled = true;
+      self.last_trigger = None;
+      self.trigger_count = 0;
+      Ok(())
+   }
 
-    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
-        self.enabled = false;
-        self.last_trigger = None;
-        self.trigger_count = 0;
-        let _ = cx.policy().set_client_ui_policy(0, None, None);
-        let _ = cx.ui_tap().set_ui_targets(&[]);
-    }
+   fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
+      self.enabled = false;
+      self.last_trigger = None;
+      self.trigger_count = 0;
+      let _ = cx.policy().set_client_ui_policy(0, None, None);
+      let _ = cx.ui_tap().set_ui_targets(&[]);
+   }
 
-    fn on_ui(
-        &mut self,
-        _cx: &mut CxV2<'_, Self::Settings>,
-        node: &UiNodeSnapshot,
-    ) -> Vec<UiOp> {
-        if !self.enabled || node.matched_target_idx != 0 {
-            return Vec::new();
-        }
-        vec![
-            UiOp::AttachMouseDown(Self::mouse_binding(ACTION_UPLOAD_LEFT, MouseButton::Left)),
-            UiOp::AttachMouseDown(Self::mouse_binding(ACTION_MENU_RIGHT, MouseButton::Right)),
-        ]
-    }
+   fn on_ui(&mut self, _cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
+      if !self.enabled || node.matched_target_idx != 0 {
+         return Vec::new();
+      }
+      vec![
+         UiOp::AttachMouseDown(Self::mouse_binding(ACTION_UPLOAD_LEFT, MouseButton::Left)),
+         UiOp::AttachMouseDown(Self::mouse_binding(ACTION_MENU_RIGHT, MouseButton::Right)),
+      ]
+   }
 
-    fn on_ui_mouse_action(
-        &mut self,
-        cx: &mut CxV2<'_, Self::Settings>,
-        ev: &UiMouseEvent,
-    ) -> UiMouseVerdict {
-        if !self.enabled || ev.phase != DispatchPhase::Capture {
-            return UiMouseVerdict::default();
-        }
-        match (ev.action_id.as_str(), ev.button) {
-            (ACTION_UPLOAD_LEFT, MouseButton::Left) => {
-                self.last_trigger = Some(AttachTrigger::LeftUpload);
-                self.trigger_count = self.trigger_count.saturating_add(1);
-                let _ = cx
-                    .system()
-                    .show_typed_toast("Single-click upload triggered", ToastKind::Info);
-            }
-            (ACTION_MENU_RIGHT, MouseButton::Right) => {
-                self.last_trigger = Some(AttachTrigger::RightMenu);
-                self.trigger_count = self.trigger_count.saturating_add(1);
-                let _ = cx
-                    .system()
-                    .show_typed_toast("Opening attach menu", ToastKind::Info);
-            }
-            _ => {}
-        }
-        // Keep propagation open until the native host upload-file trigger hook is wired.
-        UiMouseVerdict {
-            stop_propagation: false,
-        }
-    }
+   fn on_ui_mouse_action(
+      &mut self,
+      cx: &mut CxV2<'_, Self::Settings>,
+      ev: &UiMouseEvent,
+   ) -> UiMouseVerdict {
+      if !self.enabled || ev.phase != DispatchPhase::Capture {
+         return UiMouseVerdict::default();
+      }
+      match (ev.action_id.as_str(), ev.button) {
+         (ACTION_UPLOAD_LEFT, MouseButton::Left) => {
+            self.last_trigger = Some(AttachTrigger::LeftUpload);
+            self.trigger_count = self.trigger_count.saturating_add(1);
+            let _ = cx
+               .system()
+               .show_typed_toast("Single-click upload triggered", ToastKind::Info);
+         },
+         (ACTION_MENU_RIGHT, MouseButton::Right) => {
+            self.last_trigger = Some(AttachTrigger::RightMenu);
+            self.trigger_count = self.trigger_count.saturating_add(1);
+            let _ = cx
+               .system()
+               .show_typed_toast("Opening attach menu", ToastKind::Info);
+         },
+         _ => {},
+      }
+      // Keep propagation open until the native host upload-file trigger hook is
+      // wired.
+      UiMouseVerdict {
+         stop_propagation: false,
+      }
+   }
 }
 
-#[cfg(test)]
-mod tests;
+#[cfg(test)] mod tests;

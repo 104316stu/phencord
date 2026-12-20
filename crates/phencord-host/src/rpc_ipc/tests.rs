@@ -311,11 +311,16 @@ fn music_rpc_snapshot_debug_redacts_api_key_and_settings() {
       custom_endpoint:  String::new(),
       app_id:           "1108588077900898414".to_owned(),
       hide_when_paused: false,
-      settings:         Some(std::sync::Arc::new(phencord_common::PhencordConfig::default())),
+      settings:         Some(std::sync::Arc::new(
+         phencord_common::PhencordConfig::default(),
+      )),
    };
    let dbg = format!("{snap:?}");
    assert!(!dbg.contains(secret), "Debug leaked api_key: {dbg}");
-   assert!(dbg.contains("<redacted>"), "Debug missing <redacted>: {dbg}");
+   assert!(
+      dbg.contains("<redacted>"),
+      "Debug missing <redacted>: {dbg}"
+   );
    assert!(dbg.contains("<config>"), "Debug missing <config>: {dbg}");
 
    let empty = super::MusicRpcSnapshot::default();
@@ -329,16 +334,16 @@ fn music_rpc_snapshot_debug_redacts_api_key_and_settings() {
 #[test]
 fn music_activity_from_typed_percent_encodes_profile_username() {
    let typed = super::MusicTypedConfig {
-      provider:        "lastfm".to_owned(),
-      username:        "alice smith/1?x=2#frag".to_owned(),
-      share_username:  true,
-      app_name:        "Music".to_owned(),
-      name_format:     2,
+      provider: "lastfm".to_owned(),
+      username: "alice smith/1?x=2#frag".to_owned(),
+      share_username: true,
+      app_name: "Music".to_owned(),
+      name_format: 2,
       clickable_links: false,
       ..Default::default()
    };
    let track = crate::plugins::permissions_rpc_dev::MusicTrackInfo {
-      title:  "Resonance".to_owned(),
+      title: "Resonance".to_owned(),
       artist: "HOME".to_owned(),
       ..Default::default()
    };

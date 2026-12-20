@@ -195,7 +195,8 @@ pub(crate) struct IoState {
 }
 
 static STATE: LazyLock<Mutex<IoState>> = LazyLock::new(|| Mutex::new(IoState::default()));
-static CALLBACKS: LazyLock<RwLock<IoCallbacks>> = LazyLock::new(|| RwLock::new(IoCallbacks::default()));
+static CALLBACKS: LazyLock<RwLock<IoCallbacks>> =
+   LazyLock::new(|| RwLock::new(IoCallbacks::default()));
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_MOUSE_SLOT: AtomicU64 = AtomicU64::new(1);
 
@@ -444,9 +445,7 @@ pub(crate) fn register_mouse_action(action: BoundMouseAction) -> u64 {
       ..
    } = &mut *st;
    let key = mouse_slot_key(&action);
-   let ps = mouse_by_plugin
-      .entry(action.plugin_id.clone())
-      .or_default();
+   let ps = mouse_by_plugin.entry(action.plugin_id.clone()).or_default();
    if let Some(&slot_id) = ps.key_to_slot.get(&key) {
       if ps.lru_order.back() != Some(&slot_id) {
          if let Some(pos) = ps.lru_order.iter().position(|&id| id == slot_id) {
@@ -584,7 +583,8 @@ pub(crate) fn dispatch_composer_text(plugin_id: &str, req_id: u64, text: Option<
    }
 }
 
-/// Dispatches an async visible channel response to the registered callback sink.
+/// Dispatches an async visible channel response to the registered callback
+/// sink.
 pub(crate) fn dispatch_visible_channel(plugin_id: &str, req_id: u64, channel_id: Option<String>) {
    if let Some(cb) = callbacks().on_visible_channel {
       cb(plugin_id, req_id, channel_id);
@@ -592,8 +592,9 @@ pub(crate) fn dispatch_visible_channel(plugin_id: &str, req_id: u64, channel_id:
 }
 
 /// Shared with `THEME_TEST_LOCK` because `wasm_bridge::reset_for_tests()`
-/// (called by `THEME_TEST_LOCK` holders) resets `wasm_v2_io` and `v2_policy_wave3`
-/// state. Lock order: `INPUT_TEST_LOCK` before `THEME_TEST_LOCK` / `TEST_LOCK`.
+/// (called by `THEME_TEST_LOCK` holders) resets `wasm_v2_io` and
+/// `v2_policy_wave3` state. Lock order: `INPUT_TEST_LOCK` before
+/// `THEME_TEST_LOCK` / `TEST_LOCK`.
 #[cfg(test)]
 pub(crate) use crate::plugins::api::THEME_TEST_LOCK as TEST_LOCK;
 

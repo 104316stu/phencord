@@ -230,31 +230,32 @@ impl Default for FakeNitroConfig {
 #[serde(default)]
 pub struct PhencordConfig {
    /// Apply custom QuickCSS (`quickcss.css`) on top of themes.
-   pub custom_css_enabled: bool,
+   pub custom_css_enabled:   bool,
    /// Active theme filename inside `themes/` (e.g. "phencord-glass.theme.css").
-   pub active_theme:       Option<String>,
+   pub active_theme:         Option<String>,
    /// Per-theme `@param` overrides (`theme_filename` -> `param_name` -> value).
    #[serde(default)]
-   pub theme_params:       BTreeMap<String, BTreeMap<String, String>>,
+   pub theme_params:         BTreeMap<String, BTreeMap<String, String>>,
    /// Direct URLs to online `.theme.css` files.
-   pub online_themes:      Vec<String>,
-   pub backdrop:           BackdropConfig,
+   pub online_themes:        Vec<String>,
+   pub backdrop:             BackdropConfig,
    /// Built-in native FakeNitro plugin configuration.
-   pub fake_nitro:         FakeNitroConfig,
+   pub fake_nitro:           FakeNitroConfig,
    /// Plugin ID -> enabled state.
-   pub plugins:            BTreeMap<String, bool>,
+   pub plugins:              BTreeMap<String, bool>,
    /// Per-plugin setting values (`plugin_id` -> `setting_key` -> JSON value).
    #[serde(default)]
-   pub plugin_settings:    BTreeMap<String, BTreeMap<String, serde_json::Value>>,
+   pub plugin_settings:      BTreeMap<String, BTreeMap<String, serde_json::Value>>,
    /// Plugin IDs pinned to the top of the Plugins list (Vencord Favorite star).
    #[serde(default)]
-   pub favorite_plugins:   Vec<String>,
-   /// Show Phencord's own loading step timings on the main Phencord settings tab.
+   pub favorite_plugins:     Vec<String>,
+   /// Show Phencord's own loading step timings on the main Phencord settings
+   /// tab.
    #[serde(default)]
    pub show_startup_timings: bool,
-   pub panel:              PanelConfig,
-   pub updates:            UpdateConfig,
-   pub safe_mode:          bool,
+   pub panel:                PanelConfig,
+   pub updates:              UpdateConfig,
+   pub safe_mode:            bool,
 }
 
 impl Default for PhencordConfig {
@@ -456,12 +457,9 @@ impl PhencordConfig {
       Ok(())
    }
 
-   /// Looks up a plugin setting value, falling back to legacy IDs for `noTrack`.
-   pub fn plugin_setting_value(
-      &self,
-      plugin_id: &str,
-      key: &str,
-   ) -> Option<&serde_json::Value> {
+   /// Looks up a plugin setting value, falling back to legacy IDs for
+   /// `noTrack`.
+   pub fn plugin_setting_value(&self, plugin_id: &str, key: &str) -> Option<&serde_json::Value> {
       if let Some(val) = self.plugin_settings.get(plugin_id).and_then(|m| m.get(key)) {
          return Some(val);
       }

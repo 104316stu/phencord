@@ -91,9 +91,7 @@ pub(super) fn resolve_contained_stage_dir(paths: &PhencordPaths) -> Result<PathB
    let canon_stage = paths
       .resolve_contained("cache/staged-update")
       .context("staged-update directory escaped Phencord home")?;
-   if fs::symlink_metadata(&canon_stage)
-      .is_ok_and(|m| m.file_type().is_symlink() || !m.is_dir())
-   {
+   if fs::symlink_metadata(&canon_stage).is_ok_and(|m| m.file_type().is_symlink() || !m.is_dir()) {
       bail!(
          "staged-update directory is not a regular directory: {}",
          canon_stage.display()

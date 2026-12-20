@@ -115,7 +115,8 @@ fn set_policy_state_clamps_and_reset_restores_defaults() {
    assert!((avatar_zoom_max() - 2.0).abs() < 1.0e-6);
    assert_eq!(friend_sort_mode(), FRIEND_SORT_DEFAULT);
 
-   let mask = POLICY_REVEAL_ALL_SPOILERS | POLICY_UNLOCKED_AVATAR_ZOOM | POLICY_SORT_FRIEND_REQUESTS;
+   let mask =
+      POLICY_REVEAL_ALL_SPOILERS | POLICY_UNLOCKED_AVATAR_ZOOM | POLICY_SORT_FRIEND_REQUESTS;
    set_policy_state(mask, 0, 9);
    assert!(is_policy_enabled(POLICY_REVEAL_ALL_SPOILERS));
    assert!(is_policy_enabled(mask));
@@ -143,7 +144,10 @@ fn zoom_and_sort_clamping_handle_edge_values() {
    assert_eq!(clamp_zoom_x100(9999), MAX_AVATAR_ZOOM_X100);
 
    assert_eq!(avatar_zoom_f32_to_x100(f32::NAN), MIN_AVATAR_ZOOM_X100);
-   assert_eq!(avatar_zoom_f32_to_x100(f32::NEG_INFINITY), MIN_AVATAR_ZOOM_X100);
+   assert_eq!(
+      avatar_zoom_f32_to_x100(f32::NEG_INFINITY),
+      MIN_AVATAR_ZOOM_X100
+   );
    assert_eq!(avatar_zoom_f32_to_x100(0.0), MIN_AVATAR_ZOOM_X100);
    assert_eq!(avatar_zoom_f32_to_x100(3.5), 350);
    assert_eq!(avatar_zoom_f32_to_x100(9999.0), MAX_AVATAR_ZOOM_X100);
@@ -163,7 +167,9 @@ fn zoom_and_sort_clamping_handle_edge_values() {
 
 #[test]
 fn always_trust_url_guard_allows_only_http_and_https() {
-   assert!(is_http_or_https_url("https://github.com/org/repo/releases/download/v1/a.zip"));
+   assert!(is_http_or_https_url(
+      "https://github.com/org/repo/releases/download/v1/a.zip"
+   ));
    assert!(is_http_or_https_url("HTTPS://example.com/file"));
    assert!(is_http_or_https_url("http://example.com/file"));
    assert!(!is_http_or_https_url("file:///etc/passwd"));
@@ -180,7 +186,9 @@ fn compute_avatar_zoom_pan_clamps_zoom_and_rejects_non_finite() {
    // clamped = 4.0, dx = 600 -> [-300, 300], dy = 300 -> [150, -150]
    assert_eq!(out, [150.0, -150.0, -300.0, 300.0, 300.0, -150.0, 4.0]);
    assert!(compute_avatar_zoom_pan(3.0, 4.0, f32::NAN, 100.0, 200.0, 100.0, 0.0, 0.0).is_none());
-   assert!(compute_avatar_zoom_pan(3.0, 4.0, 200.0, 100.0, 200.0, 100.0, f32::INFINITY, 0.0).is_none());
+   assert!(
+      compute_avatar_zoom_pan(3.0, 4.0, 200.0, 100.0, 200.0, 100.0, f32::INFINITY, 0.0).is_none()
+   );
 }
 
 #[test]
@@ -196,15 +204,22 @@ fn sort_friend_request_entries_sorts_stably_with_missing_timestamps_last() {
 
    let mut unchanged = base;
    sort_friend_request_entries(&mut unchanged, FRIEND_SORT_DEFAULT);
-   assert_eq!(unchanged.iter().map(entry_user_id).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5, 6]);
+   assert_eq!(
+      unchanged.iter().map(entry_user_id).collect::<Vec<_>>(),
+      vec![1, 2, 3, 4, 5, 6]
+   );
 
    let mut asc = base;
    sort_friend_request_entries(&mut asc, FRIEND_SORT_ASC);
-   assert_eq!(asc.iter().map(entry_user_id).collect::<Vec<_>>(), vec![3, 1, 4, 6, 2, 5]);
+   assert_eq!(asc.iter().map(entry_user_id).collect::<Vec<_>>(), vec![
+      3, 1, 4, 6, 2, 5
+   ]);
 
    let mut desc = base;
    sort_friend_request_entries(&mut desc, FRIEND_SORT_DESC);
-   assert_eq!(desc.iter().map(entry_user_id).collect::<Vec<_>>(), vec![6, 1, 4, 3, 2, 5]);
+   assert_eq!(desc.iter().map(entry_user_id).collect::<Vec<_>>(), vec![
+      6, 1, 4, 3, 2, 5
+   ]);
 }
 
 #[test]
@@ -212,13 +227,10 @@ fn install_wave3_hooks_with_default_sigs_is_safe_noop() {
    let summary = install_wave3_hooks(0, &Wave3HookSigs::default());
    assert_eq!(summary.installed, 0);
    assert_eq!(summary.failed, 0);
-   assert_eq!(
-      summary,
-      Wave3InstallSummary {
-         installed: 0,
-         skipped:   summary.skipped,
-         failed:    0,
-      }
-   );
+   assert_eq!(summary, Wave3InstallSummary {
+      installed: 0,
+      skipped:   summary.skipped,
+      failed:    0,
+   });
    assert!(summary.skipped > 0);
 }

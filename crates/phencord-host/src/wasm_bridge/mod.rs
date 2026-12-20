@@ -93,6 +93,51 @@ pub(crate) use registry::{
    is_shadow_forbidden,
    shadowed_ids_snapshot,
 };
+#[cfg(test)]
+pub(crate) use registry::{
+   grants_to_hook_caps,
+   is_shadowed,
+   set_active_grants_for_tests,
+   shadowed_count,
+};
+#[cfg(test)]
+pub(crate) use snapshot::{
+   MAX_REASON_BYTES,
+   set_ui_snapshot_for_tests,
+};
+pub(crate) use snapshot::{
+   RejectedWasmFile,
+   SettingValueMeta,
+   WasmUiSnapshot,
+   find_setting_meta,
+   find_wasm_plugin,
+   is_wasm_enabled,
+   truncate_reason,
+   truncate_reason_to,
+   ui_snapshot,
+};
+use snapshot::{
+   build_ui_snapshot,
+   clear_ui_snapshot,
+   format_scan_rejections,
+   host_dynamic_theme_fingerprint,
+   publish_ui_snapshot,
+};
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use v2_backend_policy::{
+   flush_deferred_policy_side_effects,
+   revoke_plugin_v2_resources,
+   set_auto_dnd_policy,
+   set_client_ui_policy,
+   set_custom_idle_policy,
+   set_experiments_enabled,
+   set_input_policy,
+   set_message_alert_mute,
+   set_system_badge_suppressed,
+   set_telemetry_policy,
+   set_typing_suppression,
+};
 #[allow(unused_imports)]
 pub(crate) use v2_policy_state::{
    active_custom_idle_timeout_ms,
@@ -124,57 +169,11 @@ pub(crate) use v2_policy_state::{
    show_all_message_buttons_policy,
    super_reaction_policy,
 };
-#[cfg(test)]
-pub(crate) use registry::{
-   grants_to_hook_caps,
-   is_shadowed,
-   set_active_grants_for_tests,
-   shadowed_count,
-};
-#[cfg(test)]
-pub(crate) use snapshot::{
-   MAX_REASON_BYTES,
-   set_ui_snapshot_for_tests,
-};
-pub(crate) use snapshot::{
-   RejectedWasmFile,
-   SettingValueMeta,
-   WasmUiSnapshot,
-   find_setting_meta,
-   find_wasm_plugin,
-   is_wasm_enabled,
-   truncate_reason,
-   truncate_reason_to,
-   ui_snapshot,
-};
-use snapshot::{
-   build_ui_snapshot,
-   clear_ui_snapshot,
-   format_scan_rejections,
-   host_dynamic_theme_fingerprint,
-   publish_ui_snapshot,
-};
 #[allow(unused_imports)]
 pub(crate) use v2_policy_wave3::client_ui_policy_snapshot;
 #[cfg(test)]
 pub(crate) use v2_policy_wave3::take_flushed_oneko_for_tests;
-#[cfg(test)]
-#[allow(unused_imports)]
-pub(crate) use v2_backend_policy::{
-   flush_deferred_policy_side_effects,
-   revoke_plugin_v2_resources,
-   set_auto_dnd_policy,
-   set_client_ui_policy,
-   set_custom_idle_policy,
-   set_experiments_enabled,
-   set_input_policy,
-   set_message_alert_mute,
-   set_system_badge_suppressed,
-   set_telemetry_policy,
-   set_typing_suppression,
-};
-#[cfg(test)]
-pub(crate) use worker::drain_worker_for_tests;
+#[cfg(test)] pub(crate) use worker::drain_worker_for_tests;
 pub(crate) use worker::{
    enqueue_rescan,
    enqueue_sync_config,
@@ -275,9 +274,9 @@ impl WasmBridgeState {
          }
          combined
       });
-      v2_policy_state::set_active_gateway_events_mask(v2_policy_state::compute_gateway_events_mask(
-         &gw_events,
-      ));
+      v2_policy_state::set_active_gateway_events_mask(
+         v2_policy_state::compute_gateway_events_mask(&gw_events),
+      );
       publish_active_snapshot(active_set, ui_mouse_ids, grants);
    }
 

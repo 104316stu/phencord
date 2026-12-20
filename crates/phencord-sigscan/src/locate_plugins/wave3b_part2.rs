@@ -150,7 +150,8 @@ pub(super) fn populate_wave3b_part2(
       .map(|va| img.va_to_rva(va))
       .collect();
 
-   let (tt_off, hov_off) = locate_tooltip_offsets(img, tooltip_hover_vas, gpui_div_rs_slots, all_refs);
+   let (tt_off, hov_off) =
+      locate_tooltip_offsets(img, tooltip_hover_vas, gpui_div_rs_slots, all_refs);
    out.tooltip_builder_off = tt_off;
    out.hoverable_tooltip_off = hov_off;
 
@@ -311,9 +312,7 @@ fn locate_tooltip_offsets(
          }
       }
    }
-   let Some(tt_off) = (setter_offs.len() == 1)
-      .then(|| *setter_offs.iter().next().unwrap())
-   else {
+   let Some(tt_off) = (setter_offs.len() == 1).then(|| *setter_offs.iter().next().unwrap()) else {
       return (None, None);
    };
 
@@ -445,10 +444,12 @@ fn decode_tooltip_setter_off(img: &BinaryImage<'_>, f: Func) -> Option<usize> {
             }
          },
          StepOp::Call { .. } => {
-            base_regs.retain(|&r| match (img.arch, img.format) {
-               (Arch::Arm64, _) => (19..=28).contains(&r),
-               (Arch::X64, BinaryFormat::Pe) => matches!(r, 3 | 6 | 7 | 12..=15),
-               (Arch::X64, _) => matches!(r, 3 | 12..=15),
+            base_regs.retain(|&r| {
+               match (img.arch, img.format) {
+                  (Arch::Arm64, _) => (19..=28).contains(&r),
+                  (Arch::X64, BinaryFormat::Pe) => matches!(r, 3 | 6 | 7 | 12..=15),
+                  (Arch::X64, _) => matches!(r, 3 | 12..=15),
+               }
             });
          },
          _ => {},
@@ -487,7 +488,8 @@ fn locate_better_upload_button(
    };
 
    let attach_callers = caller_func_set(img, &HashSet::from([menu_builder.0]));
-   let attach_open_va = (attach_callers.len() == 1).then(|| attach_callers.iter().next().unwrap().0);
+   let attach_open_va =
+      (attach_callers.len() == 1).then(|| attach_callers.iter().next().unwrap().0);
 
    let mut label_va = None;
    let mut id_va = None;

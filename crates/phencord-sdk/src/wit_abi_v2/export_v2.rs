@@ -1,8 +1,10 @@
-//! Declarative `export_plugin_v2!` macro wiring all `plugin-v2` guest interfaces.
+//! Declarative `export_plugin_v2!` macro wiring all `plugin-v2` guest
+//! interfaces.
 
 #![forbid(unsafe_code)]
 
-/// Exports a [`crate::plugin_v2::PluginV2`] implementation as a WebAssembly Component v0.2 guest.
+/// Exports a [`crate::plugin_v2::PluginV2`] implementation as a WebAssembly
+/// Component v0.2 guest.
 #[macro_export]
 macro_rules! export_plugin_v2 {
     ($plugin_ty:ty) => {

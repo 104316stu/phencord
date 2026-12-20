@@ -537,7 +537,10 @@ fn middle_click_uses_aux_listener_and_dynamic_stop_propagation_clears_app_flag()
          ptr::null_mut(),
          ptr::null_mut(),
       );
-      assert!(rt.take_dispatched().is_empty(), "Right click must be ignored by middle listener");
+      assert!(
+         rt.take_dispatched().is_empty(),
+         "Right click must be ignored by middle listener"
+      );
 
       let mid_ev = make_click_event(1, MouseButton::Middle, false, false, false, false);
       call(
@@ -577,7 +580,10 @@ fn middle_click_uses_aux_listener_and_dynamic_stop_propagation_clears_app_flag()
          (&raw mut dummy_win).cast(),
          app.as_mut_ptr().cast(),
       );
-      assert_eq!(app[0x5F0], 0, "dynamic stop_propagation must clear App+0x5F0");
+      assert_eq!(
+         app[0x5F0], 0,
+         "dynamic stop_propagation must clear App+0x5F0"
+      );
 
       drop_rc_vec(inter.as_mut_ptr().add(0x300));
       drop_box_vec(inter.as_mut_ptr().add(0x198));

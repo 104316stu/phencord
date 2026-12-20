@@ -424,7 +424,8 @@ fn wasm_bundle_prefers_embedded_over_untrusted_siblings_and_rejects_symlink() {
    let exe_bundle = b"\x1f\x8b-exedir";
    fs::write(exe_dir.join("phencord-plugins-wasm.tar.gz"), exe_bundle).unwrap();
 
-   // Embedded SHA-256-verified payload MUST strictly override untrusted siblings.
+   // Embedded SHA-256-verified payload MUST strictly override untrusted
+   // siblings.
    let from_embed = resolve_wasm_bundle_in_dirs(&dirs, fb).unwrap().unwrap();
    assert_eq!(from_embed.bundle.as_ref(), embedded_bundle);
    assert_eq!(
@@ -458,17 +459,20 @@ fn wasm_bundle_prefers_embedded_over_untrusted_siblings_and_rejects_symlink() {
       assert_eq!(still_embed.bundle.as_ref(), embedded_bundle);
    }
 
-   // `../Resources` is only searched for `.app/Contents/MacOS/` bundles on macOS.
-   let app_exe = std::path::Path::new("/Applications/Phencord Installer.app/Contents/MacOS/phencord-installer");
+   // `../Resources` is only searched for `.app/Contents/MacOS/` bundles on
+   // macOS.
+   let app_exe = std::path::Path::new(
+      "/Applications/Phencord Installer.app/Contents/MacOS/phencord-installer",
+   );
    let app_dirs = sibling_search_dirs(app_exe);
    #[cfg(target_os = "macos")]
-   assert!(
-      app_dirs
-         .iter()
-         .any(|d| d.ends_with("MacOS/../Resources"))
-   );
+   assert!(app_dirs.iter().any(|d| d.ends_with("MacOS/../Resources")));
    #[cfg(not(target_os = "macos"))]
-   assert!(!app_dirs.iter().any(|d| d.to_string_lossy().contains("Resources")));
+   assert!(
+      !app_dirs
+         .iter()
+         .any(|d| d.to_string_lossy().contains("Resources"))
+   );
 
    for non_bundle in [
       std::path::Path::new("/Users/me/Downloads/phencord-installer"),

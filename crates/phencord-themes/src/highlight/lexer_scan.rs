@@ -172,7 +172,8 @@ pub(super) fn try_scan_rust_raw_string(bytes: &[u8], pos: usize, len: usize) -> 
    Some(len)
 }
 
-/// Distinguishes Rust char literals (`'a'`, `'\n'`, `'\u{1F600}'`) from lifetimes (`'static`).
+/// Distinguishes Rust char literals (`'a'`, `'\n'`, `'\u{1F600}'`) from
+/// lifetimes (`'static`).
 pub(super) fn scan_rust_apostrophe(bytes: &[u8], pos: usize, len: usize) -> (usize, TokenKind) {
    let look_limit = (pos + 13).min(len);
    let next = pos + 1;
@@ -265,7 +266,20 @@ pub(super) fn scan_ident_end(bytes: &[u8], start: usize, len: usize, allow_dash:
 pub(super) fn is_operator_byte(b: u8) -> bool {
    matches!(
       b,
-      b'+' | b'-' | b'*' | b'/' | b'%' | b'=' | b'!' | b'<' | b'>' | b'&' | b'|' | b'^' | b'~' | b'?'
+      b'+'
+         | b'-'
+         | b'*'
+         | b'/'
+         | b'%'
+         | b'='
+         | b'!'
+         | b'<'
+         | b'>'
+         | b'&'
+         | b'|'
+         | b'^'
+         | b'~'
+         | b'?'
    )
 }
 
@@ -273,12 +287,7 @@ pub(super) fn find_byte(bytes: &[u8], start: usize, needle: u8) -> Option<usize>
    find_byte_until(bytes, start, bytes.len(), needle)
 }
 
-pub(super) fn find_byte_until(
-   bytes: &[u8],
-   start: usize,
-   end: usize,
-   needle: u8,
-) -> Option<usize> {
+pub(super) fn find_byte_until(bytes: &[u8], start: usize, end: usize, needle: u8) -> Option<usize> {
    let mut p = start;
    while p < end {
       if bytes[p] == needle {

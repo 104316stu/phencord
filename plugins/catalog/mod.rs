@@ -1,10 +1,10 @@
 //! Compact declarative catalog of non-Native Discord Phoenix plugin stubs and
 //! hidden platform-unavailable metadata.
 //!
-//! Preserves all 81 non-Native user catalog entries (`10` `UnsupportedOnPhoenix`,
-//! `68` `NotYetWorking`, `3` `BuiltIntoDiscord`) with all 113 `SettingDef` keys,
-//! plus the hidden `noMiddleClickPaste` marker, without compiling individual
-//! stub modules.
+//! Preserves all 81 non-Native user catalog entries (`10`
+//! `UnsupportedOnPhoenix`, `68` `NotYetWorking`, `3` `BuiltIntoDiscord`) with
+//! all 113 `SettingDef` keys, plus the hidden `noMiddleClickPaste` marker,
+//! without compiling individual stub modules.
 
 use crate::plugins::api::{
    NativePlugin,
@@ -39,7 +39,17 @@ macro_rules! s_str {
 }
 
 macro_rules! s_num {
-   ($key:expr, $label:expr, $desc:expr, $def:expr, $min:expr, $max:expr, $step:expr, $unit:expr, $restart:expr) => {
+   (
+      $key:expr,
+      $label:expr,
+      $desc:expr,
+      $def:expr,
+      $min:expr,
+      $max:expr,
+      $step:expr,
+      $unit:expr,
+      $restart:expr
+   ) => {
       $crate::plugins::api::SettingDef {
          key:              $key,
          label:            $label,
@@ -116,9 +126,8 @@ impl NativePlugin for CatalogPlugin {
 /// All 81 non-Native declarative catalog entries (`10` `UnsupportedOnPhoenix`,
 /// `68` `NotYetWorking`, `3` `BuiltIntoDiscord`).
 pub fn non_native_plugins() -> Vec<Box<dyn NativePlugin>> {
-   let mut out: Vec<Box<dyn NativePlugin>> = Vec::with_capacity(
-      entries_a::SPECS.len() + entries_b::SPECS.len() + entries_c::SPECS.len(),
-   );
+   let mut out: Vec<Box<dyn NativePlugin>> =
+      Vec::with_capacity(entries_a::SPECS.len() + entries_b::SPECS.len() + entries_c::SPECS.len());
    for spec in entries_a::SPECS
       .iter()
       .chain(entries_b::SPECS.iter())

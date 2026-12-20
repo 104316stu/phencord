@@ -67,17 +67,6 @@ mod tests_probes;
 mod tests_support_marks;
 #[forbid(unsafe_code)] mod ui_dispatch;
 
-pub use host_helpers::{
-   chat_input,
-   message_pipeline,
-   network_urls,
-   notifications_state,
-   permissions_rpc_dev,
-   ui_rendering_a,
-   ui_rendering_b,
-   voice_audio,
-};
-
 pub use availability::set_runtime_scan;
 #[cfg(test)]
 pub(crate) use availability::{
@@ -98,6 +87,16 @@ pub use dispatch::{
 pub(crate) use dispatch::{
    note_enabled_at_runtime_for_tests,
    waiting_for_ready_for_tests,
+};
+pub use host_helpers::{
+   chat_input,
+   message_pipeline,
+   network_urls,
+   notifications_state,
+   permissions_rpc_dev,
+   ui_rendering_a,
+   ui_rendering_b,
+   voice_audio,
 };
 #[allow(unused_imports)]
 pub use lifecycle::{
@@ -120,6 +119,7 @@ pub use lifecycle::{
    reset_for_tests,
 };
 #[allow(unused_imports)] pub use registry::all_native_specs;
+pub(crate) use registry::legacy_aliases;
 pub use registry::{
    FAKENITRO_SPEC,
    all_specs_including_fakenitro,
@@ -127,7 +127,6 @@ pub use registry::{
    find_spec,
    is_enabled,
 };
-pub(crate) use registry::legacy_aliases;
 #[cfg_attr(
    not(any(target_os = "macos", target_os = "windows")),
    allow(unused_imports)

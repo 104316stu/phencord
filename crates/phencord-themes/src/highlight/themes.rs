@@ -8,7 +8,11 @@ use super::{
 };
 
 const fn rgb(hex: u32) -> [u8; 3] {
-   [((hex >> 16) & 0xFF) as u8, ((hex >> 8) & 0xFF) as u8, (hex & 0xFF) as u8]
+   [
+      ((hex >> 16) & 0xFF) as u8,
+      ((hex >> 8) & 0xFF) as u8,
+      (hex & 0xFF) as u8,
+   ]
 }
 
 /// VSCode Dark+ (default theme).
@@ -341,7 +345,8 @@ pub fn theme_by_name(name: &str) -> &'static HighlightTheme {
    }
 }
 
-/// Extracts the filename stem from a URL or path (`.../dark-plus.json?v=1` -> `dark-plus`).
+/// Extracts the filename stem from a URL or path (`.../dark-plus.json?v=1` ->
+/// `dark-plus`).
 fn extract_theme_stem(raw: &str) -> &str {
    let trimmed = raw.trim();
    let no_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);

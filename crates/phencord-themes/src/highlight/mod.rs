@@ -8,8 +8,8 @@
 //! Emits monotonic, non-overlapping UTF-8 byte-range spans (`HighlightSpan`)
 //! aligned with Discord Phoenix's native `StyledSpan` representation.
 
-pub mod langs;
 mod lang_keywords;
+pub mod langs;
 mod lexer;
 mod lexer_config;
 mod lexer_scan;
@@ -17,8 +17,7 @@ mod lexer_special;
 pub mod themes;
 mod vscode_json;
 
-#[cfg(test)]
-mod tests;
+#[cfg(test)] mod tests;
 
 pub use langs::normalize_language;
 pub use themes::{
@@ -220,7 +219,8 @@ pub struct HighlightTheme {
 }
 
 impl HighlightTheme {
-   /// Returns the effective [`TokenStyle`] for `kind`, falling back to `self.fg`.
+   /// Returns the effective [`TokenStyle`] for `kind`, falling back to
+   /// `self.fg`.
    pub const fn style_for(&self, kind: TokenKind) -> TokenStyle {
       let mut style = self.colors.style_for(kind);
       if style.fg.is_none() {
@@ -241,7 +241,8 @@ pub struct OwnedHighlightTheme {
 }
 
 impl OwnedHighlightTheme {
-   /// Returns the effective [`TokenStyle`] for `kind`, falling back to `self.fg`.
+   /// Returns the effective [`TokenStyle`] for `kind`, falling back to
+   /// `self.fg`.
    pub const fn style_for(&self, kind: TokenKind) -> TokenStyle {
       let mut style = self.colors.style_for(kind);
       if style.fg.is_none() {

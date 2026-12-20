@@ -147,18 +147,18 @@ fn push_uleb128(out: &mut Vec<u8>, mut value: usize) {
 
 fn encode_manifest_wasm(id: &str, name: &str, needs: Vec<Grant>) -> Vec<u8> {
    let manifest = PluginManifest {
-      abi_version:      ABI_VERSION,
-      id:               id.to_owned(),
-      name:             name.to_owned(),
-      version:          "0.2.0".to_owned(),
-      description:      "Stage 0C-1 test".to_owned(),
-      authors:          vec!["tester".to_owned()],
-      tags:             vec!["Utility".to_owned()],
-      default_enabled:  false,
+      abi_version: ABI_VERSION,
+      id: id.to_owned(),
+      name: name.to_owned(),
+      version: "0.2.0".to_owned(),
+      description: "Stage 0C-1 test".to_owned(),
+      authors: vec!["tester".to_owned()],
+      tags: vec!["Utility".to_owned()],
+      default_enabled: false,
       requires_restart: false,
-      dependencies:     Vec::new(),
+      dependencies: Vec::new(),
       needs,
-      settings:         Vec::new(),
+      settings: Vec::new(),
    };
    let json = serde_json::to_vec(&manifest).expect("serialize manifest");
    let sec = MANIFEST_SECTION_NAME.as_bytes();
@@ -178,13 +178,17 @@ fn url_policies_validate_and_never_downgrade_blocked_schemes() {
    let backend = LoaderHostBackend::new(Arc::new(RwLock::new(Arc::new(PhencordConfig::default()))));
 
    assert!(!v2_policy_state::is_url_intercept_active());
-   assert!(!v2_policy_state::should_skip_url_confirm("https://example.com"));
+   assert!(!v2_policy_state::should_skip_url_confirm(
+      "https://example.com"
+   ));
    assert_eq!(
       super::evaluate_open_url("https://example.com"),
       UrlVerdict::Pass
    );
 
-   backend.set_url_intercept_enabled("openInApp", true).unwrap();
+   backend
+      .set_url_intercept_enabled("openInApp", true)
+      .unwrap();
    assert!(v2_policy_state::is_url_intercept_active());
    assert!(v2_policy_state::active_policy_hook_caps().contains(HookCaps::OPEN_URL));
 
@@ -197,13 +201,24 @@ fn url_policies_validate_and_never_downgrade_blocked_schemes() {
          }),
       )
       .unwrap();
-   assert!(v2_policy_state::should_skip_url_confirm("https://example.com/path"));
-   assert!(!v2_policy_state::should_skip_url_confirm("https://other.com/path"));
-   assert!(!v2_policy_state::should_skip_url_confirm("file:///etc/passwd"));
-   assert!(!v2_policy_state::should_skip_url_confirm("javascript:alert(1)"));
-   assert!(!v2_policy_state::should_skip_url_confirm("https://127.0.0.1/secret"));
+   assert!(v2_policy_state::should_skip_url_confirm(
+      "https://example.com/path"
+   ));
+   assert!(!v2_policy_state::should_skip_url_confirm(
+      "https://other.com/path"
+   ));
+   assert!(!v2_policy_state::should_skip_url_confirm(
+      "file:///etc/passwd"
+   ));
+   assert!(!v2_policy_state::should_skip_url_confirm(
+      "javascript:alert(1)"
+   ));
+   assert!(!v2_policy_state::should_skip_url_confirm(
+      "https://127.0.0.1/secret"
+   ));
 
-   // Even trust_all_public_https never downgrades private IPs or blocked schemes.
+   // Even trust_all_public_https never downgrades private IPs or blocked
+   // schemes.
    backend
       .set_url_confirm_policy(
          "alwaysTrust",
@@ -213,15 +228,25 @@ fn url_policies_validate_and_never_downgrade_blocked_schemes() {
          }),
       )
       .unwrap();
-   assert!(v2_policy_state::should_skip_url_confirm("https://rust-lang.org"));
-   assert!(!v2_policy_state::should_skip_url_confirm("https://192.168.1.1/"));
-   assert!(!v2_policy_state::should_skip_url_confirm("smb://evil/share"));
+   assert!(v2_policy_state::should_skip_url_confirm(
+      "https://rust-lang.org"
+   ));
+   assert!(!v2_policy_state::should_skip_url_confirm(
+      "https://192.168.1.1/"
+   ));
+   assert!(!v2_policy_state::should_skip_url_confirm(
+      "smb://evil/share"
+   ));
 
    backend.revoke_plugin_v2_resources("openInApp");
    assert!(!v2_policy_state::is_url_intercept_active());
-   assert!(v2_policy_state::should_skip_url_confirm("https://rust-lang.org"));
+   assert!(v2_policy_state::should_skip_url_confirm(
+      "https://rust-lang.org"
+   ));
    backend.revoke_plugin_v2_resources("alwaysTrust");
-   assert!(!v2_policy_state::should_skip_url_confirm("https://rust-lang.org"));
+   assert!(!v2_policy_state::should_skip_url_confirm(
+      "https://rust-lang.org"
+   ));
 }
 
 #[test]
@@ -230,17 +255,29 @@ fn typing_message_alert_presence_autodnd_and_idle_policies_and_revoke() {
    let backend = LoaderHostBackend::new(Arc::new(RwLock::new(Arc::new(PhencordConfig::default()))));
 
    // Typing policy with excluded channel & guild IDs.
-   let excl = vec!["11111111111111111".to_owned(), "22222222222222222".to_owned()];
-   backend.set_typing_suppression("silentTyping", true, &excl).unwrap();
-   assert!(v2_policy_state::should_suppress_typing("33333333333333333", None));
-   assert!(!v2_policy_state::should_suppress_typing("11111111111111111", None));
+   let excl = vec![
+      "11111111111111111".to_owned(),
+      "22222222222222222".to_owned(),
+   ];
+   backend
+      .set_typing_suppression("silentTyping", true, &excl)
+      .unwrap();
+   assert!(v2_policy_state::should_suppress_typing(
+      "33333333333333333",
+      None
+   ));
+   assert!(!v2_policy_state::should_suppress_typing(
+      "11111111111111111",
+      None
+   ));
    assert!(!v2_policy_state::should_suppress_typing(
       "33333333333333333",
       Some("22222222222222222")
    ));
    assert!(v2_policy_state::active_policy_hook_caps().contains(HookCaps::TYPING));
 
-   // Global onePingPerDM enables MESSAGE_ALERT tracking without blindly muting the first ping.
+   // Global onePingPerDM enables MESSAGE_ALERT tracking without blindly muting
+   // the first ping.
    backend
       .set_message_alert_mute(
          "onePingPerDM",
@@ -253,9 +290,13 @@ fn typing_message_alert_presence_autodnd_and_idle_policies_and_revoke() {
       )
       .unwrap();
    assert!(v2_policy_state::is_message_alert_active());
-   assert!(!v2_policy_state::should_mute_message_alert(444_444_444_444_444_444));
-   assert!(v2_policy_state::message_alert_policy_for(444_444_444_444_444_444)
-      .is_some_and(|p| p.allow_mentions));
+   assert!(!v2_policy_state::should_mute_message_alert(
+      444_444_444_444_444_444
+   ));
+   assert!(
+      v2_policy_state::message_alert_policy_for(444_444_444_444_444_444)
+         .is_some_and(|p| p.allow_mentions)
+   );
    // Channel-specific mute targets exact snowflake.
    backend
       .set_message_alert_mute(
@@ -268,10 +309,15 @@ fn typing_message_alert_presence_autodnd_and_idle_policies_and_revoke() {
          }),
       )
       .unwrap();
-   assert!(v2_policy_state::should_mute_message_alert(55_555_555_555_555_555));
-   assert!(!v2_policy_state::should_mute_message_alert(66_666_666_666_666_666));
+   assert!(v2_policy_state::should_mute_message_alert(
+      55_555_555_555_555_555
+   ));
+   assert!(!v2_policy_state::should_mute_message_alert(
+      66_666_666_666_666_666
+   ));
 
-   // Presence filter: whitelist mode keeps listed items & never hides Custom Status (kind 4).
+   // Presence filter: whitelist mode keeps listed items & never hides Custom
+   // Status (kind 4).
    backend
       .set_presence_filter(
          "ignoreActivities",
@@ -288,13 +334,32 @@ fn typing_message_alert_presence_autodnd_and_idle_policies_and_revoke() {
          }),
       )
       .unwrap();
-   assert!(v2_policy_state::should_filter_outbound_activity(1, "OBS", None));
-   assert!(!v2_policy_state::should_filter_outbound_activity(0, "Allowed Game", None));
-   assert!(!v2_policy_state::should_filter_outbound_activity(0, "Other", Some(999)));
-   assert!(v2_policy_state::should_filter_outbound_activity(0, "Other", Some(888)));
-   assert!(!v2_policy_state::should_filter_outbound_activity(4, "Custom Status", None));
+   assert!(v2_policy_state::should_filter_outbound_activity(
+      1, "OBS", None
+   ));
+   assert!(!v2_policy_state::should_filter_outbound_activity(
+      0,
+      "Allowed Game",
+      None
+   ));
+   assert!(!v2_policy_state::should_filter_outbound_activity(
+      0,
+      "Other",
+      Some(999)
+   ));
+   assert!(v2_policy_state::should_filter_outbound_activity(
+      0,
+      "Other",
+      Some(888)
+   ));
+   assert!(!v2_policy_state::should_filter_outbound_activity(
+      4,
+      "Custom Status",
+      None
+   ));
 
-   // Auto-DND policy honors exclude_invisible and target_status + restore_status_on_disable.
+   // Auto-DND policy honors exclude_invisible and target_status +
+   // restore_status_on_disable.
    backend
       .set_auto_dnd_policy(
          "autoDnd",
@@ -305,11 +370,19 @@ fn typing_message_alert_presence_autodnd_and_idle_policies_and_revoke() {
          }),
       )
       .unwrap();
-   backend.restore_status_on_disable("autoDnd", Some(UserStatus::Online)).unwrap();
+   backend
+      .restore_status_on_disable("autoDnd", Some(UserStatus::Online))
+      .unwrap();
    assert_eq!(v2_policy_state::auto_dnd_status_override(true, 3), None);
    assert_eq!(v2_policy_state::auto_dnd_status_override(true, 0), Some(2));
-   assert_eq!(v2_policy_state::auto_dnd_on_presence_game(true, 0), Some(UserStatus::Dnd));
-   assert_eq!(v2_policy_state::auto_dnd_on_presence_game(false, 2), Some(UserStatus::Online));
+   assert_eq!(
+      v2_policy_state::auto_dnd_on_presence_game(true, 0),
+      Some(UserStatus::Dnd)
+   );
+   assert_eq!(
+      v2_policy_state::auto_dnd_on_presence_game(false, 2),
+      Some(UserStatus::Online)
+   );
 
    // Custom idle policy: timeout & disable_auto_idle override.
    backend
@@ -321,7 +394,10 @@ fn typing_message_alert_presence_autodnd_and_idle_policies_and_revoke() {
          }),
       )
       .unwrap();
-   assert_eq!(v2_policy_state::active_custom_idle_timeout_ms(), Some(Some(120_000)));
+   assert_eq!(
+      v2_policy_state::active_custom_idle_timeout_ms(),
+      Some(Some(120_000))
+   );
    backend
       .set_custom_idle_policy(
          "neverIdle",
@@ -345,15 +421,19 @@ fn typing_message_alert_presence_autodnd_and_idle_policies_and_revoke() {
    ] {
       backend.revoke_plugin_v2_resources(id);
    }
-   assert!(!v2_policy_state::should_suppress_typing("33333333333333333", None));
+   assert!(!v2_policy_state::should_suppress_typing(
+      "33333333333333333",
+      None
+   ));
    assert!(!v2_policy_state::is_message_alert_active());
-   assert!(!v2_policy_state::should_filter_outbound_activity(1, "OBS", None));
+   assert!(!v2_policy_state::should_filter_outbound_activity(
+      1, "OBS", None
+   ));
    assert_eq!(v2_policy_state::auto_dnd_status_override(true, 0), None);
    assert_eq!(v2_policy_state::active_custom_idle_timeout_ms(), None);
-   assert_eq!(
-      v2_backend_policy::take_restored_statuses_for_tests(),
-      vec![("autoDnd".to_owned(), UserStatus::Online)]
-   );
+   assert_eq!(v2_backend_policy::take_restored_statuses_for_tests(), vec![
+      ("autoDnd".to_owned(), UserStatus::Online)
+   ]);
 }
 
 #[test]
@@ -420,8 +500,12 @@ fn client_ui_policies_experiments_input_badge_panels_and_rpc_lifecycle() {
 
    // Experiments, input policy, system badge.
    backend.set_experiments_enabled("exp", true).unwrap();
-   backend.set_input_policy("noF1", Some(true), Some(true)).unwrap();
-   backend.set_system_badge_suppressed("noBadge", true).unwrap();
+   backend
+      .set_input_policy("noF1", Some(true), Some(true))
+      .unwrap();
+   backend
+      .set_system_badge_suppressed("noBadge", true)
+      .unwrap();
    assert!(v2_policy_state::is_experiments_enabled());
    assert!(v2_policy_state::is_no_f1_active());
    assert!(v2_policy_state::is_no_middle_click_paste_active());
@@ -495,7 +579,9 @@ fn client_ui_policies_experiments_input_badge_panels_and_rpc_lifecycle() {
       )
       .unwrap();
    assert_eq!(
-      backend.validate_listenbrainz_base("https://lb.example.com/").unwrap(),
+      backend
+         .validate_listenbrainz_base("https://lb.example.com/")
+         .unwrap(),
       Some("https://lb.example.com".to_owned())
    );
    assert_eq!(
@@ -524,9 +610,9 @@ fn client_ui_policies_experiments_input_badge_panels_and_rpc_lifecycle() {
       use_listening_status: true,
    };
    let track = crate::plugins::permissions_rpc_dev::MusicTrackInfo {
-      title:  "Resonance".to_owned(),
+      title: "Resonance".to_owned(),
       artist: "HOME".to_owned(),
-      album:  "Odyssey".to_owned(),
+      album: "Odyssey".to_owned(),
       ..Default::default()
    };
    let act = crate::rpc_ipc::music_activity_from_typed(&typed, &track, true).expect("activity");
@@ -590,14 +676,11 @@ fn client_ui_policies_experiments_input_badge_panels_and_rpc_lifecycle() {
    );
    assert!(backend.local_utc_offset_at(1_700_000_000).is_ok());
    assert_eq!(
-      backend.send_local_overlay_notification(
-         "xs",
-         &LocalOverlayRequest {
-            transport:    LocalOverlayTransport::UdpLoopback,
-            port:         80,
-            payload_json: "{}".to_owned(),
-         },
-      ),
+      backend.send_local_overlay_notification("xs", &LocalOverlayRequest {
+         transport:    LocalOverlayTransport::UdpLoopback,
+         port:         80,
+         payload_json: "{}".to_owned(),
+      },),
       Err(HostError::InvalidArgument)
    );
    let raw_payload = r#"{"title":"hi"}"#;
@@ -609,7 +692,9 @@ fn client_ui_policies_experiments_input_badge_panels_and_rpc_lifecycle() {
    assert_eq!(wrapped_json["jsonData"], raw_payload);
 
    // Full revoke wipes all state cleanly.
-   for id in ["uiSuite", "exp", "noF1", "noBadge", "panels", "rpc1", "music1"] {
+   for id in [
+      "uiSuite", "exp", "noF1", "noBadge", "panels", "rpc1", "music1",
+   ] {
       backend.revoke_plugin_v2_resources(id);
    }
    assert_eq!(v2_policy_state::active_policy_hook_caps(), HookCaps::NONE);
@@ -638,17 +723,27 @@ fn gateway_events_mask_covers_all_allowlisted_events_uniquely() {
    set.insert("MESSAGE_REACTION_ADD".to_owned());
    let mask = v2_policy_state::compute_gateway_events_mask(&set);
    v2_policy_state::set_active_gateway_events_mask(mask);
-   assert!(v2_policy_state::is_gateway_event_observed("GUILD_MEMBER_LIST_UPDATE"));
-   assert!(v2_policy_state::is_gateway_event_observed("MESSAGE_REACTION_ADD"));
+   assert!(v2_policy_state::is_gateway_event_observed(
+      "GUILD_MEMBER_LIST_UPDATE"
+   ));
+   assert!(v2_policy_state::is_gateway_event_observed(
+      "MESSAGE_REACTION_ADD"
+   ));
    assert!(!v2_policy_state::is_gateway_event_observed("TYPING_START"));
-   assert!(crate::plugin_bus::is_observed_gateway_event("MESSAGE_REACTION_ADD"));
+   assert!(crate::plugin_bus::is_observed_gateway_event(
+      "MESSAGE_REACTION_ADD"
+   ));
 }
 
 #[test]
 fn get_setting_string_serializes_json_objects_and_arrays_for_custom_commands() {
    let _g = TestGuard::acquire();
    let mut cfg = PhencordConfig::default();
-   cfg.set_plugin_setting("customCommands", "tagsList", json!({ "gm": "good morning" }));
+   cfg.set_plugin_setting(
+      "customCommands",
+      "tagsList",
+      json!({ "gm": "good morning" }),
+   );
    cfg.set_plugin_setting("customCommands", "aliases", json!(["a", "b"]));
    cfg.set_plugin_setting("customCommands", "prefix", json!("!"));
    cfg.set_plugin_setting("customCommands", "enabled", json!(true));
@@ -656,18 +751,27 @@ fn get_setting_string_serializes_json_objects_and_arrays_for_custom_commands() {
 
    let backend = LoaderHostBackend::new(Arc::new(RwLock::new(Arc::new(cfg))));
    assert_eq!(
-      backend.get_setting_string("customCommands", "tagsList").as_deref(),
+      backend
+         .get_setting_string("customCommands", "tagsList")
+         .as_deref(),
       Some(r#"{"gm":"good morning"}"#)
    );
    assert_eq!(
-      backend.get_setting_string("customCommands", "aliases").as_deref(),
+      backend
+         .get_setting_string("customCommands", "aliases")
+         .as_deref(),
       Some(r#"["a","b"]"#)
    );
    assert_eq!(
-      backend.get_setting_string("customCommands", "prefix").as_deref(),
+      backend
+         .get_setting_string("customCommands", "prefix")
+         .as_deref(),
       Some("!")
    );
-   assert_eq!(backend.get_setting_string("customCommands", "enabled"), None);
+   assert_eq!(
+      backend.get_setting_string("customCommands", "enabled"),
+      None
+   );
    assert_eq!(backend.get_setting_string("customCommands", "count"), None);
 }
 
@@ -680,13 +784,18 @@ fn v2_timers_enforce_bounds_fire_oneshot_and_repeating_and_cancel_on_revoke() {
       fired_cb.lock().unwrap().push((pid.to_owned(), tid));
    })));
 
-   // Production API enforces 1000 ms..=MAX_TIMER_INTERVAL_MS without spawning a thread.
+   // Production API enforces 1000 ms..=MAX_TIMER_INTERVAL_MS without spawning a
+   // thread.
    assert_eq!(
       v2_timers::set_timer("p1", 999, false),
       Err(HostError::InvalidArgument)
    );
    assert_eq!(
-      v2_timers::set_timer("p1", phencord_wasm_host::security_v2_ops::MAX_TIMER_INTERVAL_MS + 1, false),
+      v2_timers::set_timer(
+         "p1",
+         phencord_wasm_host::security_v2_ops::MAX_TIMER_INTERVAL_MS + 1,
+         false
+      ),
       Err(HostError::InvalidArgument)
    );
    assert_eq!(
@@ -732,10 +841,19 @@ fn v2_timers_enforce_bounds_fire_oneshot_and_repeating_and_cancel_on_revoke() {
    std::thread::sleep(Duration::from_millis(25));
 
    let snapshot_after_cancel = fired.lock().unwrap().clone();
-   let oneshot_hits = snapshot_after_cancel.iter().filter(|(_, id)| *id == one_shot).count();
-   let repeat_hits = snapshot_after_cancel.iter().filter(|(_, id)| *id == repeating).count();
+   let oneshot_hits = snapshot_after_cancel
+      .iter()
+      .filter(|(_, id)| *id == one_shot)
+      .count();
+   let repeat_hits = snapshot_after_cancel
+      .iter()
+      .filter(|(_, id)| *id == repeating)
+      .count();
    assert_eq!(oneshot_hits, 1, "one-shot timer must fire exactly once");
-   assert!(repeat_hits >= 2, "repeating timer should fire multiple times, got {repeat_hits}");
+   assert!(
+      repeat_hits >= 2,
+      "repeating timer should fire multiple times, got {repeat_hits}"
+   );
 
    std::thread::sleep(Duration::from_millis(80));
    assert_eq!(
@@ -803,14 +921,22 @@ fn dual_dir_discovery_supports_user_override_fallback_and_forbidden_shadow_rejec
    );
    assert_eq!(
       map.get("sharedPlugin"),
-      Some(&(PluginSource::UserOverride, "User Override Shared".to_owned()))
+      Some(&(
+         PluginSource::UserOverride,
+         "User Override Shared".to_owned()
+      ))
    );
    assert_eq!(
-      report.discovered.iter().filter(|id| id.as_str() == "sharedPlugin").count(),
+      report
+         .discovered
+         .iter()
+         .filter(|id| id.as_str() == "sharedPlugin")
+         .count(),
       1
    );
 
-   // Through wasm_bridge: forbidden IDs from BOTH dirs are rejected in UI snapshot.
+   // Through wasm_bridge: forbidden IDs from BOTH dirs are rejected in UI
+   // snapshot.
    assert!(is_shadow_forbidden("fakeNitro"));
    assert!(is_shadow_forbidden("_core/other"));
    assert!(!is_shadow_forbidden("_core/noTrack"));
@@ -824,10 +950,16 @@ fn dual_dir_discovery_supports_user_override_fallback_and_forbidden_shadow_rejec
       .collect();
    assert_eq!(snap_map.get("onlyBuiltin"), Some(&PluginSource::Builtin));
    assert_eq!(snap_map.get("onlyUser"), Some(&PluginSource::User));
-   assert_eq!(snap_map.get("sharedPlugin"), Some(&PluginSource::UserOverride));
+   assert_eq!(
+      snap_map.get("sharedPlugin"),
+      Some(&PluginSource::UserOverride)
+   );
    assert!(!snap_map.contains_key("fakeNitro"));
    assert!(!snap_map.contains_key("_core/other"));
-   assert!(snap.rejected.len() >= 2, "forbidden plugins from both dirs must appear in rejected");
+   assert!(
+      snap.rejected.len() >= 2,
+      "forbidden plugins from both dirs must appear in rejected"
+   );
 
    // Removing user override falls back cleanly to Builtin on rescan.
    fs::remove_file(user.join("sharedPlugin.wasm")).unwrap();
@@ -869,33 +1001,42 @@ fn setting_json_serialization_is_bounded_on_load_and_live_diff() {
    let mut prev = PhencordConfig::default();
    prev.set_plugin_setting("customCommands", "tagsList", json!({ "a": "1" }));
    let mut next = PhencordConfig::default();
-   next.set_plugin_setting("customCommands", "tagsList", json!({ "gm": "good morning" }));
+   next.set_plugin_setting(
+      "customCommands",
+      "tagsList",
+      json!({ "gm": "good morning" }),
+   );
    next.set_plugin_setting("customCommands", "aliases", json!(["x", "y"]));
    next.set_plugin_setting("customCommands", "hugeObj", json!({ "blob": big_val }));
    next.set_plugin_setting("customCommands", "hugeArr", json!([big_val]));
 
    let changes = super::settings_diff::diff_plugin_settings(&prev, &next, "customCommands", &[]);
-   assert_eq!(
-      changes,
-      vec![
-         (
-            "aliases".to_owned(),
-            phencord_sdk::types::SettingValue::String(r#"["x","y"]"#.to_owned()),
-         ),
-         (
-            "tagsList".to_owned(),
-            phencord_sdk::types::SettingValue::String(r#"{"gm":"good morning"}"#.to_owned()),
-         ),
-      ]
-   );
+   assert_eq!(changes, vec![
+      (
+         "aliases".to_owned(),
+         phencord_sdk::types::SettingValue::String(r#"["x","y"]"#.to_owned()),
+      ),
+      (
+         "tagsList".to_owned(),
+         phencord_sdk::types::SettingValue::String(r#"{"gm":"good morning"}"#.to_owned()),
+      ),
+   ]);
 
    let backend = LoaderHostBackend::new(Arc::new(RwLock::new(Arc::new(next))));
    assert_eq!(
-      backend.get_setting_string("customCommands", "tagsList").as_deref(),
+      backend
+         .get_setting_string("customCommands", "tagsList")
+         .as_deref(),
       Some(r#"{"gm":"good morning"}"#)
    );
-   assert_eq!(backend.get_setting_string("customCommands", "hugeObj"), None);
-   assert_eq!(backend.get_setting_string("customCommands", "hugeArr"), None);
+   assert_eq!(
+      backend.get_setting_string("customCommands", "hugeObj"),
+      None
+   );
+   assert_eq!(
+      backend.get_setting_string("customCommands", "hugeArr"),
+      None
+   );
 }
 
 #[test]
@@ -919,8 +1060,12 @@ fn policy_sync_atomics_marks_dirty_for_all_flags_and_flushes_outside_bridge_lock
 
    type PolicyApply = fn(&LoaderHostBackend);
    let cases: &[(&str, PolicyApply)] = &[
-      ("url", |b| b.set_url_intercept_enabled("p_url", true).unwrap()),
-      ("typing", |b| b.set_typing_suppression("p_typ", true, &[]).unwrap()),
+      ("url", |b| {
+         b.set_url_intercept_enabled("p_url", true).unwrap()
+      }),
+      ("typing", |b| {
+         b.set_typing_suppression("p_typ", true, &[]).unwrap()
+      }),
       ("alert", |b| {
          b.set_message_alert_mute(
             "p_alrt",
@@ -959,7 +1104,9 @@ fn policy_sync_atomics_marks_dirty_for_all_flags_and_flushes_outside_bridge_lock
          .unwrap();
       }),
       ("exp", |b| b.set_experiments_enabled("p_exp", true).unwrap()),
-      ("badge", |b| b.set_system_badge_suppressed("p_badge", true).unwrap()),
+      ("badge", |b| {
+         b.set_system_badge_suppressed("p_badge", true).unwrap()
+      }),
       ("ui_mosaic", |b| {
          b.set_client_ui_policy("p_ui", &ClientUiPolicyPatch::NoMosaic(true))
             .unwrap();
@@ -995,16 +1142,23 @@ fn policy_sync_atomics_marks_dirty_for_all_flags_and_flushes_outside_bridge_lock
       }
    }
 
-   // Holding BRIDGE while flushing must not deadlock and must drain all dirty flags.
+   // Holding BRIDGE while flushing must not deadlock and must drain all dirty
+   // flags.
    backend.set_input_policy("p_inp", Some(true), None).unwrap();
-   assert_eq!(v2_backend_policy::dirty_flags_for_tests(), (true, false, true));
+   assert_eq!(
+      v2_backend_policy::dirty_flags_for_tests(),
+      (true, false, true)
+   );
    {
       let _bridge_guard = super::bridge_lock()
          .lock()
          .unwrap_or_else(std::sync::PoisonError::into_inner);
       v2_backend_policy::flush_deferred_policy_side_effects();
    }
-   assert_eq!(v2_backend_policy::dirty_flags_for_tests(), (false, false, false));
+   assert_eq!(
+      v2_backend_policy::dirty_flags_for_tests(),
+      (false, false, false)
+   );
 
    // Revoking clears every policy atomic and marks all dirty flags again.
    for id in [
@@ -1012,7 +1166,10 @@ fn policy_sync_atomics_marks_dirty_for_all_flags_and_flushes_outside_bridge_lock
    ] {
       backend.revoke_plugin_v2_resources(id);
    }
-   assert_eq!(v2_backend_policy::dirty_flags_for_tests(), (true, true, true));
+   assert_eq!(
+      v2_backend_policy::dirty_flags_for_tests(),
+      (true, true, true)
+   );
    assert_eq!(v2_policy_state::active_policy_hook_caps(), HookCaps::NONE);
    assert!(!v2_policy_state::is_experiments_enabled());
    assert!(!v2_policy_state::is_no_mosaic_active());
@@ -1020,7 +1177,10 @@ fn policy_sync_atomics_marks_dirty_for_all_flags_and_flushes_outside_bridge_lock
    assert!(!v2_policy_state::is_no_unblock_to_jump_active());
    assert!(!v2_policy_state::should_suppress_system_badge());
    v2_backend_policy::flush_deferred_policy_side_effects();
-   assert_eq!(v2_backend_policy::dirty_flags_for_tests(), (false, false, false));
+   assert_eq!(
+      v2_backend_policy::dirty_flags_for_tests(),
+      (false, false, false)
+   );
 }
 
 #[test]
@@ -1030,8 +1190,12 @@ fn revoking_wasm_system_badge_preserves_sibling_wasm_plugin_and_clears_when_last
 
    let cfg = PhencordConfig::default();
    let backend = LoaderHostBackend::new(Arc::new(RwLock::new(Arc::new(cfg))));
-   backend.set_system_badge_suppressed("wasmBadgeA", true).unwrap();
-   backend.set_system_badge_suppressed("wasmBadgeB", true).unwrap();
+   backend
+      .set_system_badge_suppressed("wasmBadgeA", true)
+      .unwrap();
+   backend
+      .set_system_badge_suppressed("wasmBadgeB", true)
+      .unwrap();
    v2_backend_policy::flush_deferred_policy_side_effects();
    assert!(v2_policy_state::should_suppress_system_badge());
 
@@ -1094,8 +1258,9 @@ fn telemetry_policy_aggregates_with_or_flushes_outside_bridge_and_revokes() {
       None
    );
 
-   // Revoking `noTrack` clears upload blocking (only `otherPrivacy` had uploads=false),
-   // while crash report blocking remains true until `otherPrivacy` is also revoked.
+   // Revoking `noTrack` clears upload blocking (only `otherPrivacy` had
+   // uploads=false), while crash report blocking remains true until
+   // `otherPrivacy` is also revoked.
    backend.revoke_plugin_v2_resources("noTrack");
    assert!(v2_backend_policy::telemetry_dirty_for_tests());
    v2_backend_policy::flush_deferred_policy_side_effects();

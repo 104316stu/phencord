@@ -355,7 +355,12 @@ pub(super) fn spoiler_inline_prologue_matches(
    let steps = func_decode::decode_func(img, start, end);
    for (idx, s) in steps.iter().take(6).enumerate() {
       match s.op {
-         StepOp::Load { base, offset, size: 1, .. } if base == arg0 && offset >= 0x100 => {
+         StepOp::Load {
+            base,
+            offset,
+            size: 1,
+            ..
+         } if base == arg0 && offset >= 0x100 => {
             if steps[idx + 1..]
                .iter()
                .take(2)

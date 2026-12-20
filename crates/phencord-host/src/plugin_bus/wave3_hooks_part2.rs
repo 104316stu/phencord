@@ -4,25 +4,30 @@
 //!   `folder_collapse_all_rva` (cross-OS scalar ABI)
 //! - `unlockedAvatarZoom`: `avatar_zoom_set_rva` (macOS `arm64` `2.0.101686`
 //!   verified controller offsets `+0x08..+0x34`; skipped elsewhere)
-//! - `sortFriendRequests`: `friend_requests_sort_rva` (macOS `arm64` `2.0.101686`
-//!   verified `Vec` `{ cap, ptr, len }` and 32-byte entry layout; skipped
-//!   elsewhere)
+//! - `sortFriendRequests`: `friend_requests_sort_rva` (macOS `arm64`
+//!   `2.0.101686` verified `Vec` `{ cap, ptr, len }` and 32-byte entry layout;
+//!   skipped elsewhere)
 //!
 //! Targets intentionally NOT hooked due to unverified or complex struct/enum
 //! ABIs (counted in `summary.skipped`):
 //! - `media_pip_gate_1_rva` (`0x8cd6f64`): returns 6-byte packed `PipSettings`
-//!   (`enabled: Option<bool>` at byte 5 + config bits at bytes 0..4), not `bool`
-//! - `timeout_perm_gate_rva` (`0xdb11718`): returns 16-byte `(bool, u64)` (`sret`
-//!   on Win64) and leaves `until` uninitialized when not timed out; requires
-//!   `get_member_communication_disabled_until` to avoid false timeout icons
-//! - `link_open_checked_rva` (`0xb3f1d08`): 7-arg `sret` returning a `0x90+`-byte
-//!   tagged union with owned `String` and `rustc`-specific discriminants
-//! - `gif_picker_front_page_rva` (`0x258ef10`) / `gif_picker_load_favorites_rva`
-//!   (`0x258f050`): incompatible capture sizes (`0x370` vs `0x3a0` bytes)
+//!   (`enabled: Option<bool>` at byte 5 + config bits at bytes 0..4), not
+//!   `bool`
+//! - `timeout_perm_gate_rva` (`0xdb11718`): returns 16-byte `(bool, u64)`
+//!   (`sret` on Win64) and leaves `until` uninitialized when not timed out;
+//!   requires `get_member_communication_disabled_until` to avoid false timeout
+//!   icons
+//! - `link_open_checked_rva` (`0xb3f1d08`): 7-arg `sret` returning a
+//!   `0x90+`-byte tagged union with owned `String` and `rustc`-specific
+//!   discriminants
+//! - `gif_picker_front_page_rva` (`0x258ef10`) /
+//!   `gif_picker_load_favorites_rva` (`0x258f050`): incompatible capture sizes
+//!   (`0x370` vs `0x3a0` bytes)
 //! - `avatar_zoom_slider_rva` (`0x7323e64`): `sret` slider props builder
 //! - `avatar_status_geom_rva`, `profile_theme_render_rva`,
 //!   `syntax_highlight_dispatch_rva`, `blocked_row_builder_rvas`,
-//!   `media_viewer_zoom_rva`, `upload_file_action_rva`, `channel_attach_open_rva`
+//!   `media_viewer_zoom_rva`, `upload_file_action_rva`,
+//!   `channel_attach_open_rva`
 
 use std::{
    ffi::c_void,
@@ -174,9 +179,7 @@ unsafe extern "C" fn detour_folder_toggle(
    folder_id: u64,
    is_expanded: u8,
 ) -> u8 {
-   if is_expanded == 0
-      && !store.is_null()
-      && is_policy_enabled(POLICY_BETTER_FOLDERS_CLOSE_OTHERS)
+   if is_expanded == 0 && !store.is_null() && is_policy_enabled(POLICY_BETTER_FOLDERS_CLOSE_OTHERS)
    {
       let collapse_addr = FOLDER_COLLAPSE_ALL_FN.load(Ordering::Acquire);
       if collapse_addr != 0 {
@@ -219,11 +222,11 @@ unsafe extern "C" fn detour_avatar_zoom_set(ctrl: *mut u8, zoom: f32) {
          let applied = unsafe {
             let read_f32 = |off: usize| ctrl.add(off).cast::<f32>().read_unaligned();
             let img_w = read_f32(0x08);
-            let img_h = read_f32(0x0c);
+            let img_h = read_f32(0x0C);
             let crop_w = read_f32(0x10);
             let crop_h = read_f32(0x14);
             let pan_x = read_f32(0x28);
-            let pan_y = read_f32(0x2c);
+            let pan_y = read_f32(0x2C);
             if let Some([max_y, min_y, min_x, max_x, next_x, next_y, clamped]) =
                compute_avatar_zoom_pan(zoom, max_zoom, img_w, img_h, crop_w, crop_h, pan_x, pan_y)
             {
@@ -231,11 +234,11 @@ unsafe extern "C" fn detour_avatar_zoom_set(ctrl: *mut u8, zoom: f32) {
                   ctrl.add(off).cast::<f32>().write_unaligned(v);
                };
                write_f32(0x18, max_y);
-               write_f32(0x1c, min_y);
+               write_f32(0x1C, min_y);
                write_f32(0x20, min_x);
                write_f32(0x24, max_x);
                write_f32(0x28, next_x);
-               write_f32(0x2c, next_y);
+               write_f32(0x2C, next_y);
                write_f32(0x30, clamped);
                true
             } else {
@@ -280,8 +283,8 @@ unsafe extern "C" fn detour_friend_requests_sort(
    if tramp == 0 {
       return;
    }
-   // SAFETY: Published by `attach_into` for `friend_requests_sort` (`0xa56b824`,
-   // explicit `out` in `x0` verified at `0xa56be90..0xa56beac`).
+   // SAFETY: Published by `attach_into` for `friend_requests_sort`
+   // (`0xa56b824`, explicit `out` in `x0` verified at `0xa56be90..0xa56beac`).
    let orig: unsafe extern "C" fn(*mut [usize; 3], *const c_void, u8) =
       unsafe { std::mem::transmute(tramp) };
    // SAFETY: Forwarding Discord's original arguments unchanged.
@@ -296,7 +299,8 @@ unsafe extern "C" fn detour_friend_requests_sort(
    }
    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
       // SAFETY: `orig` just initialized `out` as `{ cap, ptr, len }` of 32-byte
-      // entries (verified at `0xa56beb0..0xa56beb8` and `0xa52cc18..0xa52cc1c`).
+      // entries (verified at `0xa56beb0..0xa56beb8` and
+      // `0xa52cc18..0xa52cc1c`).
       let [cap, ptr, len] = unsafe { out.read_unaligned() };
       if ptr >= 0x10000 && (ptr % 8 == 0) && len >= 2 && len <= cap && len <= 10_000 {
          // SAFETY: Verified non-null aligned live slice of `len` 32-byte POD

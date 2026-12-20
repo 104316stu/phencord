@@ -108,7 +108,8 @@ pub(super) unsafe fn copy_strict_arc_str(base: usize) -> Option<String> {
 /// # Safety
 /// `entry` must point to a valid `0x90`-byte `UserEntry` inside locked `State`.
 pub(super) unsafe fn read_user_banner(entry: usize) -> Option<String> {
-   // SAFETY: `User.banner` sits at `+0x50` as `Option<Box<str>>` in `2.0.101686`.
+   // SAFETY: `User.banner` sits at `+0x50` as `Option<Box<str>>` in
+   // `2.0.101686`.
    unsafe { copy_opt_box_str(entry + USER_BANNER_OFF) }
 }
 
@@ -155,8 +156,8 @@ pub(super) unsafe fn read_channel_permission_overwrites(
 ) -> Vec<StorePermissionOverwrite> {
    // SAFETY: `Channel.permission_overwrites` is `Option<Arc<Vec<Overwrite>>>`
    // at `+0x78`, with `ptr` at `arc + 0x18`, `len` at `arc + 0x20`, and element
-   // layout `{ id@+0x00, allow@+0x08, deny@+0x10, kind_tag@+0x18, kind_val@+0x19 }`
-   // in `2.0.101686`.
+   // layout `{ id@+0x00, allow@+0x08, deny@+0x10, kind_tag@+0x18,
+   // kind_val@+0x19 }` in `2.0.101686`.
    unsafe {
       let arc = *((entry + CHANNEL_OVERWRITES_OFF) as *const usize);
       if !is_aligned_usize(arc) {

@@ -161,7 +161,8 @@ pub(super) fn execute_batch(batch: CoalescedBatch) {
    }
 
    if should_sync || rescan_ok || !batch.resets.is_empty() {
-      let (eff_gen, eff_cfg) = effective.unwrap_or_else(|| (0, Arc::new(PhencordConfig::default())));
+      let (eff_gen, eff_cfg) =
+         effective.unwrap_or_else(|| (0, Arc::new(PhencordConfig::default())));
       let (snap_changed, sync_dt_changed) = sync_config_inner(&eff_cfg, eff_gen, false);
       ensure_bus_caps_for_config(&eff_cfg);
       need_theme_repaint |= sync_dt_changed;
@@ -233,8 +234,7 @@ fn enqueue(mut cmd: WasmCmd) {
 /// Pass `cfg = None` to keep the last known good in-memory config (e.g. when
 /// `config.json` fails to parse during a `PLUGINS`-only watcher flush).
 pub(crate) fn enqueue_rescan(paths: PhencordPaths, cfg: Option<(u64, Arc<PhencordConfig>)>) {
-   if WORKER_TX.get().is_none() && bridge_get().is_none() && !paths_have_wasm_file(&paths)
-   {
+   if WORKER_TX.get().is_none() && bridge_get().is_none() && !paths_have_wasm_file(&paths) {
       clear_ui_snapshot();
       health::set_subsystem(
          "wasm_plugins",

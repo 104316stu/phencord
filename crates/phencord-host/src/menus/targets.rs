@@ -61,8 +61,7 @@ static LAST_SEARCH_CHANNEL: AtomicU64 = AtomicU64::new(0);
 static LAST_SEARCH_GUILD: AtomicU64 = AtomicU64::new(0);
 static LAST_SEARCH_AUTHOR: AtomicU64 = AtomicU64::new(0);
 
-static LAST_MEDIA_URL: LazyLock<Mutex<Option<(String, u64)>>> =
-   LazyLock::new(|| Mutex::new(None));
+static LAST_MEDIA_URL: LazyLock<Mutex<Option<(String, u64)>>> = LazyLock::new(|| Mutex::new(None));
 
 fn resolve_target_guild(captured_gid: u64) -> Option<u64> {
    if captured_gid != 0 {

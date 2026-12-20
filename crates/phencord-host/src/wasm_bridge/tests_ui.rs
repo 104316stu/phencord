@@ -237,7 +237,10 @@ fn reset_clears_tripped_breaker_and_worker_updates_snapshot() {
    )
    .unwrap();
    let mut cfg = PhencordConfig::default();
-   enqueue_rescan(paths.clone(), Some((next_config_gen(), Arc::new(cfg.clone()))));
+   enqueue_rescan(
+      paths.clone(),
+      Some((next_config_gen(), Arc::new(cfg.clone()))),
+   );
    drain_worker_for_tests();
    assert_eq!(ui_snapshot().plugins.len(), 1);
    assert!(!has_engine_for_tests());
@@ -336,7 +339,8 @@ fn coalesced_batch_orderings_never_roll_back_config_or_reenable() {
    );
    assert_eq!(ui_snapshot().plugins[0].health, PluginHealth::Disabled);
 
-   // 3. [ResetPlugin, RescanDisk(off)] when prior state was ON -> stays Disabled.
+   // 3. [ResetPlugin, RescanDisk(off)] when prior state was ON -> stays
+   //    Disabled.
    let g_on2 = next_config_gen();
    enqueue_sync_config(g_on2, Arc::new(cfg_on.clone()));
    drain_worker_for_tests();

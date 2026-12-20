@@ -217,14 +217,16 @@ unsafe fn find_ui_thread_hwnd() -> *mut c_void {
 }
 
 unsafe fn current_win_modifiers(vk: usize, is_down: bool) -> keybinds::ModifierMask {
-   // SAFETY: `GetKeyState` queries the thread's synchronous key state for virtual keys.
+   // SAFETY: `GetKeyState` queries the thread's synchronous key state for
+   // virtual keys.
    win_keys::resolve_win_modifiers(vk, is_down, |k| unsafe {
       (GetKeyState(k as i32) as u16 & 0x8000) != 0
    })
 }
 
 unsafe fn handle_win_key_down(wparam: usize, lparam: isize, allow_dispatch: bool) {
-   // SAFETY: `current_win_modifiers` only invokes `GetKeyState` on the UI thread.
+   // SAFETY: `current_win_modifiers` only invokes `GetKeyState` on the UI
+   // thread.
    let mods = unsafe { current_win_modifiers(wparam, true) };
    let is_repeat = (lparam & (1isize << 30)) != 0;
    if let Some(key) = win_keys::translate_win_vk(wparam) {

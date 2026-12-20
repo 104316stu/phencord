@@ -122,7 +122,11 @@ fn ssrf_resolver_blocks_loopback_private_and_hardened_ipv6_ranges() {
    ] {
       let ip: IpAddr = ip_str.parse().unwrap();
       let err = filter_public_socket_addrs([SocketAddr::new(ip, 443)]).unwrap_err();
-      assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "must block {ip_str}");
+      assert_eq!(
+         err.kind(),
+         std::io::ErrorKind::PermissionDenied,
+         "must block {ip_str}"
+      );
    }
 
    // Mixed public + blocked answer must fail closed.
@@ -151,34 +155,43 @@ fn ssrf_resolver_blocks_loopback_private_and_hardened_ipv6_ranges() {
 fn engine_rejects_discord_domains_header_injection_and_oversized_post_body() {
    let engine = HttpFetchEngine::new(HttpFetchLimits::default());
    let discord_req = HttpFetchRequest {
-      method: HttpFetchMethod::Get,
-      url: "https://discord.com/api/v9/users/@me".to_owned(),
-      headers: Vec::new(),
-      body: None,
+      method:     HttpFetchMethod::Get,
+      url:        "https://discord.com/api/v9/users/@me".to_owned(),
+      headers:    Vec::new(),
+      body:       None,
       timeout_ms: None,
    };
-   assert_eq!(engine.submit("p1", &discord_req, &[]), Err(HostError::InvalidArgument));
+   assert_eq!(
+      engine.submit("p1", &discord_req, &[]),
+      Err(HostError::InvalidArgument)
+   );
 
    let crlf_req = HttpFetchRequest {
-      method: HttpFetchMethod::Get,
-      url: "https://pronoundb.org/api/v2/lookup".to_owned(),
-      headers: vec![HttpHeader {
-         name: "accept".to_owned(),
+      method:     HttpFetchMethod::Get,
+      url:        "https://pronoundb.org/api/v2/lookup".to_owned(),
+      headers:    vec![HttpHeader {
+         name:  "accept".to_owned(),
          value: "application/json\r\nCookie: session=abc".to_owned(),
       }],
-      body: None,
+      body:       None,
       timeout_ms: None,
    };
-   assert_eq!(engine.submit("p1", &crlf_req, &[]), Err(HostError::InvalidArgument));
+   assert_eq!(
+      engine.submit("p1", &crlf_req, &[]),
+      Err(HostError::InvalidArgument)
+   );
 
    let big_body_req = HttpFetchRequest {
-      method: HttpFetchMethod::Post,
-      url: "https://api-free.deepl.com/v2/translate".to_owned(),
-      headers: Vec::new(),
-      body: Some(vec![b'x'; MAX_HTTP_REQUEST_BODY_BYTES + 1]),
+      method:     HttpFetchMethod::Post,
+      url:        "https://api-free.deepl.com/v2/translate".to_owned(),
+      headers:    Vec::new(),
+      body:       Some(vec![b'x'; MAX_HTTP_REQUEST_BODY_BYTES + 1]),
       timeout_ms: None,
    };
-   assert_eq!(engine.submit("p1", &big_body_req, &[]), Err(HostError::LimitExceeded));
+   assert_eq!(
+      engine.submit("p1", &big_body_req, &[]),
+      Err(HostError::LimitExceeded)
+   );
    assert_eq!(engine.active_counts(), (0, 0));
 }
 
@@ -205,31 +218,49 @@ fn redirects_are_not_followed_and_set_cookie_is_stripped() {
    });
 
    let (redir_addr, redir_server) = spawn_one_shot_server(|req| {
-      assert!(req.to_ascii_lowercase().contains("user-agent: phencord-wasm/0.2.0"));
+      assert!(
+         req.to_ascii_lowercase()
+            .contains("user-agent: phencord-wasm/0.2.0")
+      );
       b"HTTP/1.1 302 Found\r\nLocation: http://target.example/secret\r\nSet-Cookie: sid=evil\r\nContent-Type: text/plain\r\nContent-Length: 9\r\n\r\nredirects".to_vec()
    });
    let agent = build_agent_with_resolver(Duration::from_secs(2), false, move |netloc: &str| {
       match netloc {
          "redir.example:80" => Ok(vec![redir_addr]),
          "target.example:80" => Ok(vec![target_addr]),
-         _ => Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("unexpected host {netloc}"),
-         )),
+         _ => {
+            Err(std::io::Error::new(
+               std::io::ErrorKind::PermissionDenied,
+               format!("unexpected host {netloc}"),
+            ))
+         },
       }
    });
-   let req = validated_loopback("http://redir.example/redir", "redir.example", Duration::from_secs(2));
+   let req = validated_loopback(
+      "http://redir.example/redir",
+      "redir.example",
+      Duration::from_secs(2),
+   );
    let resp = execute_http_request(&agent, &req, &AtomicBool::new(false));
    redir_server.join().unwrap();
    target_stop.store(true, Ordering::Release);
    let _ = TcpStream::connect(target_addr);
    target_server.join().unwrap();
 
-   assert_eq!(target_hits.load(Ordering::Acquire), 0, "redirect target must not receive requests");
+   assert_eq!(
+      target_hits.load(Ordering::Acquire),
+      0,
+      "redirect target must not receive requests"
+   );
    assert_eq!(resp.status, 302);
    assert!(resp.body.is_empty());
    assert_eq!(resp.error, None);
-   assert!(resp.headers.iter().all(|h| h.name != "set-cookie" && h.name != "location"));
+   assert!(
+      resp
+         .headers
+         .iter()
+         .all(|h| h.name != "set-cookie" && h.name != "location")
+   );
 }
 
 #[test]
@@ -243,14 +274,23 @@ fn non_2xx_error_body_is_returned_bounded_without_losing_status() {
       .into_bytes()
    });
    let agent = loopback_agent(Duration::from_secs(2));
-   let req = validated_loopback(&format!("http://{addr}/err"), "err.example", Duration::from_secs(2));
+   let req = validated_loopback(
+      &format!("http://{addr}/err"),
+      "err.example",
+      Duration::from_secs(2),
+   );
    let resp = execute_http_request(&agent, &req, &AtomicBool::new(false));
    server.join().unwrap();
 
    assert_eq!(resp.status, 429);
    assert_eq!(resp.error, None);
    assert_eq!(resp.body.len(), MAX_HTTP_ERROR_BODY_BYTES);
-   assert!(resp.headers.iter().any(|h| h.name == "retry-after" && h.value == "5"));
+   assert!(
+      resp
+         .headers
+         .iter()
+         .any(|h| h.name == "retry-after" && h.value == "5")
+   );
 }
 
 #[test]
@@ -291,7 +331,11 @@ fn oversized_chunked_response_and_slow_drip_deadline_abort_cleanly() {
       out
    });
    let agent = loopback_agent(Duration::from_secs(3));
-   let req = validated_loopback(&format!("http://{addr}/big"), "big.example", Duration::from_secs(3));
+   let req = validated_loopback(
+      &format!("http://{addr}/big"),
+      "big.example",
+      Duration::from_secs(3),
+   );
    let resp = execute_http_request(&agent, &req, &AtomicBool::new(false));
    let _ = server.join();
    assert_eq!(resp.status, 0);
@@ -366,9 +410,9 @@ fn concurrency_caps_slot_release_rate_limit_and_disable_revocation_hold() {
    let engine = HttpFetchEngine::new_with_agent_factory_for_tests(
       HttpFetchLimits {
          max_per_plugin: 2,
-         max_per_host: 2,
-         max_global: 8,
-         max_workers: 2,
+         max_per_host:   2,
+         max_global:     8,
+         max_workers:    2,
       },
       Arc::new(loopback_agent),
    );
@@ -383,24 +427,35 @@ fn concurrency_caps_slot_release_rate_limit_and_disable_revocation_hold() {
 
    let req_url = format!("http://{addr}/ok");
    let id1 = engine
-      .submit_validated_for_tests("p1", validated_loopback(&req_url, "h1.example", Duration::from_secs(3)))
+      .submit_validated_for_tests(
+         "p1",
+         validated_loopback(&req_url, "h1.example", Duration::from_secs(3)),
+      )
       .unwrap();
    let id2 = engine
-      .submit_validated_for_tests("p1", validated_loopback(&req_url, "h2.example", Duration::from_secs(3)))
+      .submit_validated_for_tests(
+         "p1",
+         validated_loopback(&req_url, "h2.example", Duration::from_secs(3)),
+      )
       .unwrap();
    // 3rd concurrent request for same plugin is rejected (max_per_plugin = 2).
    assert_eq!(
-      engine.submit_validated_for_tests("p1", validated_loopback(&req_url, "h3.example", Duration::from_secs(3))),
+      engine.submit_validated_for_tests(
+         "p1",
+         validated_loopback(&req_url, "h3.example", Duration::from_secs(3))
+      ),
       Err(HostError::LimitExceeded)
    );
    // Foreign plugin cannot cancel p1's request.
    assert_eq!(engine.cancel("p2", id1), Err(HostError::PermissionDenied));
 
-   // Wait until both requests are genuinely in-flight on the server before revoking.
+   // Wait until both requests are genuinely in-flight on the server before
+   // revoking.
    arrived_rx.recv_timeout(Duration::from_secs(3)).unwrap();
    arrived_rx.recv_timeout(Duration::from_secs(3)).unwrap();
 
-   // Disable/revoke p1 while both requests are in-flight -> late responses must NOT fire.
+   // Disable/revoke p1 while both requests are in-flight -> late responses must
+   // NOT fire.
    engine.cancel_plugin("p1");
    assert_eq!(engine.active_counts(), (2, 0));
    {
@@ -416,23 +471,43 @@ fn concurrency_caps_slot_release_rate_limit_and_disable_revocation_hold() {
    }
    assert_eq!(engine.active_counts(), (0, 0));
    assert_eq!(engine.active_for_plugin("p1"), 0);
-   assert!(delivered.lock().unwrap().is_empty(), "revoked plugin must not receive late responses");
+   assert!(
+      delivered.lock().unwrap().is_empty(),
+      "revoked plugin must not receive late responses"
+   );
    assert!(rx.try_recv().is_err());
 
-   // Rate limiter persists across disable/revoke: p1 used 2 of 4 burst tokens, so
-   // exactly 2 more succeed immediately and the 5th is rate-limited even after slots free.
+   // Rate limiter persists across disable/revoke: p1 used 2 of 4 burst tokens,
+   // so exactly 2 more succeed immediately and the 5th is rate-limited even
+   // after slots free.
    server_stop.store(true, Ordering::Release);
    // Wake the accept loop cleanly before joining.
    let _ = std::net::TcpStream::connect(addr);
    let _ = server.join();
 
-   let (addr2, srv2) = spawn_one_shot_server(|_| b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
-   let (addr3, srv3) = spawn_one_shot_server(|_| b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
+   let (addr2, srv2) =
+      spawn_one_shot_server(|_| b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
+   let (addr3, srv3) =
+      spawn_one_shot_server(|_| b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
    let id3 = engine
-      .submit_validated_for_tests("p1", validated_loopback(&format!("http://{addr2}/a"), "r1.example", Duration::from_secs(2)))
+      .submit_validated_for_tests(
+         "p1",
+         validated_loopback(
+            &format!("http://{addr2}/a"),
+            "r1.example",
+            Duration::from_secs(2),
+         ),
+      )
       .unwrap();
    let id4 = engine
-      .submit_validated_for_tests("p1", validated_loopback(&format!("http://{addr3}/b"), "r2.example", Duration::from_secs(2)))
+      .submit_validated_for_tests(
+         "p1",
+         validated_loopback(
+            &format!("http://{addr3}/b"),
+            "r2.example",
+            Duration::from_secs(2),
+         ),
+      )
       .unwrap();
    let _ = rx.recv_timeout(Duration::from_secs(2)).unwrap();
    let _ = rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -443,9 +518,17 @@ fn concurrency_caps_slot_release_rate_limit_and_disable_revocation_hold() {
       thread::sleep(Duration::from_millis(5));
    }
    assert_eq!(engine.active_counts(), (0, 0));
-   // 5th request hits TokenBucket exhaustion even though 0 requests are in flight.
+   // 5th request hits TokenBucket exhaustion even though 0 requests are in
+   // flight.
    assert_eq!(
-      engine.submit_validated_for_tests("p1", validated_loopback(&format!("http://{addr2}/c"), "r3.example", Duration::from_secs(2))),
+      engine.submit_validated_for_tests(
+         "p1",
+         validated_loopback(
+            &format!("http://{addr2}/c"),
+            "r3.example",
+            Duration::from_secs(2)
+         )
+      ),
       Err(HostError::LimitExceeded)
    );
    assert_ne!(id1, id2);
@@ -459,48 +542,89 @@ fn per_host_global_caps_and_queued_cancel_release_slots_immediately() {
    let engine = HttpFetchEngine::new_with_agent_factory_for_tests(
       HttpFetchLimits {
          max_per_plugin: 2,
-         max_per_host: 2,
-         max_global: 8,
-         max_workers: 0,
+         max_per_host:   2,
+         max_global:     8,
+         max_workers:    0,
       },
       Arc::new(loopback_agent),
    );
 
    // Per-host cap (2) blocks a 3rd distinct plugin hitting the same host.
    let q1 = engine
-      .submit_validated_for_tests("p1", validated_loopback("https://unused.invalid/1", "shared.example", Duration::from_secs(2)))
+      .submit_validated_for_tests(
+         "p1",
+         validated_loopback(
+            "https://unused.invalid/1",
+            "shared.example",
+            Duration::from_secs(2),
+         ),
+      )
       .unwrap();
    let _q2 = engine
-      .submit_validated_for_tests("p2", validated_loopback("https://unused.invalid/2", "shared.example", Duration::from_secs(2)))
+      .submit_validated_for_tests(
+         "p2",
+         validated_loopback(
+            "https://unused.invalid/2",
+            "shared.example",
+            Duration::from_secs(2),
+         ),
+      )
       .unwrap();
    assert_eq!(
-      engine.submit_validated_for_tests("p3", validated_loopback("https://unused.invalid/3", "shared.example", Duration::from_secs(2))),
+      engine.submit_validated_for_tests(
+         "p3",
+         validated_loopback(
+            "https://unused.invalid/3",
+            "shared.example",
+            Duration::from_secs(2)
+         )
+      ),
       Err(HostError::LimitExceeded)
    );
 
-   // Cancelling queued q1 releases its per-plugin and per-host slot immediately.
+   // Cancelling queued q1 releases its per-plugin and per-host slot
+   // immediately.
    engine.cancel("p1", q1).unwrap();
    assert_eq!(engine.active_counts(), (1, 1));
    let _q3 = engine
-      .submit_validated_for_tests("p3", validated_loopback("https://unused.invalid/3", "shared.example", Duration::from_secs(2)))
+      .submit_validated_for_tests(
+         "p3",
+         validated_loopback(
+            "https://unused.invalid/3",
+            "shared.example",
+            Duration::from_secs(2),
+         ),
+      )
       .unwrap();
    assert_eq!(engine.active_counts(), (2, 2));
 
-   // Fill remaining 6 global slots across distinct plugins and hosts -> 9th rejected.
+   // Fill remaining 6 global slots across distinct plugins and hosts -> 9th
+   // rejected.
    for i in 0..6 {
       let pid = format!("g{i}");
       let host = format!("h{i}.example");
       engine
-         .submit_validated_for_tests(&pid, validated_loopback("https://unused.invalid/g", &host, Duration::from_secs(2)))
+         .submit_validated_for_tests(
+            &pid,
+            validated_loopback("https://unused.invalid/g", &host, Duration::from_secs(2)),
+         )
          .unwrap();
    }
    assert_eq!(engine.active_counts(), (8, 8));
    assert_eq!(
-      engine.submit_validated_for_tests("g9", validated_loopback("https://unused.invalid/over", "h9.example", Duration::from_secs(2))),
+      engine.submit_validated_for_tests(
+         "g9",
+         validated_loopback(
+            "https://unused.invalid/over",
+            "h9.example",
+            Duration::from_secs(2)
+         )
+      ),
       Err(HostError::LimitExceeded)
    );
 
-   // Early Content-Length check rejects oversized bodies without reading payload.
+   // Early Content-Length check rejects oversized bodies without reading
+   // payload.
    let (addr, server) = spawn_one_shot_server(|_| {
       format!(
          "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
@@ -511,7 +635,11 @@ fn per_host_global_caps_and_queued_cancel_release_slots_immediately() {
    let agent = loopback_agent(Duration::from_secs(2));
    let resp = execute_http_request(
       &agent,
-      &validated_loopback(&format!("http://{addr}/cl"), "cl.example", Duration::from_secs(2)),
+      &validated_loopback(
+         &format!("http://{addr}/cl"),
+         "cl.example",
+         Duration::from_secs(2),
+      ),
       &AtomicBool::new(false),
    );
    server.join().unwrap();

@@ -42,8 +42,7 @@ use phencord_common::health::{
 use phencord_hook::HookError;
 use phencord_sigscan::RestActionSigs;
 pub(crate) use state::drain_observed_events;
-#[cfg(test)]
-pub(crate) use state::push_observed_for_tests;
+#[cfg(test)] pub(crate) use state::push_observed_for_tests;
 
 #[derive(Clone, Copy, Debug)]
 struct InterceptTargets {

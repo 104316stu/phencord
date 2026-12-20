@@ -11,8 +11,7 @@ mod linux;
 #[cfg(target_os = "macos")] mod macos;
 #[cfg(target_os = "windows")] mod windows;
 
-#[cfg(test)]
-mod tests;
+#[cfg(test)] mod tests;
 
 /// Minimum allowed cat chase speed in logical pixels per tick.
 pub const MIN_SPEED: f32 = 1.0;

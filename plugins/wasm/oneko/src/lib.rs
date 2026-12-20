@@ -4,7 +4,14 @@
 #![deny(unsafe_code)]
 
 use phencord_sdk::{
-    Cx, CxV2, NoSettings, Plugin, PluginError, PluginManifest, PluginManifestV2, PluginV2,
+   Cx,
+   CxV2,
+   NoSettings,
+   Plugin,
+   PluginError,
+   PluginManifest,
+   PluginManifestV2,
+   PluginV2,
 };
 
 pub const DEFAULT_SPEED: f32 = 10.0;
@@ -24,43 +31,42 @@ pub const DEFAULT_SPEED: f32 = 10.0;
 )]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OnekoPlugin {
-    active: bool,
+   active: bool,
 }
 
 impl OnekoPlugin {
-    pub fn is_active(&self) -> bool {
-        self.active
-    }
+   pub fn is_active(&self) -> bool {
+      self.active
+   }
 }
 
 impl Plugin for OnekoPlugin {
-    type Settings = NoSettings;
+   type Settings = NoSettings;
 
-    fn manifest() -> PluginManifest {
-        OnekoPlugin::manifest()
-    }
+   fn manifest() -> PluginManifest {
+      OnekoPlugin::manifest()
+   }
 
-    fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
-        Ok(())
-    }
+   fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
+      Ok(())
+   }
 }
 
 impl PluginV2 for OnekoPlugin {
-    fn manifest_v2() -> PluginManifestV2 {
-        OnekoPlugin::manifest_v2()
-    }
+   fn manifest_v2() -> PluginManifestV2 {
+      OnekoPlugin::manifest_v2()
+   }
 
-    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
-        cx.policy().set_oneko_config(true, DEFAULT_SPEED)?;
-        self.active = true;
-        Ok(())
-    }
+   fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
+      cx.policy().set_oneko_config(true, DEFAULT_SPEED)?;
+      self.active = true;
+      Ok(())
+   }
 
-    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
-        self.active = false;
-        let _ = cx.policy().set_oneko_config(false, DEFAULT_SPEED);
-    }
+   fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
+      self.active = false;
+      let _ = cx.policy().set_oneko_config(false, DEFAULT_SPEED);
+   }
 }
 
-#[cfg(test)]
-mod tests;
+#[cfg(test)] mod tests;

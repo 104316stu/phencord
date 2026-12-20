@@ -160,12 +160,16 @@ fn resolve_downloads_dir() -> Result<PathBuf, String> {
 }
 
 fn prepare_downloads_dir(dir: &Path) -> Result<(PathBuf, PhencordPaths), String> {
-   fs::create_dir_all(dir)
-      .map_err(|e| format!("failed to create Downloads directory {}: {e}", dir.display()))?;
+   fs::create_dir_all(dir).map_err(|e| {
+      format!(
+         "failed to create Downloads directory {}: {e}",
+         dir.display()
+      )
+   })?;
    let canon = fs::canonicalize(dir)
       .map_err(|e| format!("failed to canonicalize Downloads directory: {e}"))?;
-   let meta = fs::metadata(&canon)
-      .map_err(|e| format!("failed to stat Downloads directory: {e}"))?;
+   let meta =
+      fs::metadata(&canon).map_err(|e| format!("failed to stat Downloads directory: {e}"))?;
    if !meta.is_dir() {
       return Err("Downloads path is not a directory".to_owned());
    }
@@ -173,7 +177,11 @@ fn prepare_downloads_dir(dir: &Path) -> Result<(PathBuf, PhencordPaths), String>
    Ok((canon, paths))
 }
 
-fn check_contained_no_symlink(paths: &PhencordPaths, canon_dir: &Path, name: &str) -> Result<PathBuf, String> {
+fn check_contained_no_symlink(
+   paths: &PhencordPaths,
+   canon_dir: &Path,
+   name: &str,
+) -> Result<PathBuf, String> {
    let raw_path = canon_dir.join(name);
    if let Ok(meta) = fs::symlink_metadata(&raw_path) {
       if meta.file_type().is_symlink() {
@@ -196,7 +204,10 @@ pub(super) fn open_exclusive_file(path: &Path) -> io::Result<File> {
    opts.open(path)
 }
 
-fn create_part_file(canon_dir: &Path, paths: &PhencordPaths) -> Result<(File, PartFileGuard), String> {
+fn create_part_file(
+   canon_dir: &Path,
+   paths: &PhencordPaths,
+) -> Result<(File, PartFileGuard), String> {
    let pid = std::process::id();
    for _ in 0..MAX_UNIQUE_ATTEMPTS {
       let seq = PART_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -306,7 +317,10 @@ pub(super) fn filter_public_download_addrs(
          "host resolved to no addresses",
       ));
    }
-   if resolved.iter().any(|addr| is_blocked_download_ip(addr.ip())) {
+   if resolved
+      .iter()
+      .any(|addr| is_blocked_download_ip(addr.ip()))
+   {
       return Err(io::Error::new(
          io::ErrorKind::PermissionDenied,
          "host resolved to a blocked IP address",
@@ -412,7 +426,9 @@ pub(super) fn save_attachment_with_agent(
       .and_then(|v| v.trim().parse::<u64>().ok())
    {
       if cl > max_bytes {
-         return Err(format!("attachment Content-Length exceeds {max_bytes} bytes"));
+         return Err(format!(
+            "attachment Content-Length exceeds {max_bytes} bytes"
+         ));
       }
    }
    let (mut file, guard) = create_part_file(&canon_dir, &paths)?;

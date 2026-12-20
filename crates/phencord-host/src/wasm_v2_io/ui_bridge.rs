@@ -9,8 +9,7 @@ use std::sync::atomic::{
    Ordering,
 };
 
-#[cfg(test)]
-use phencord_sdk::types_v2_ui::ParentTarget;
+#[cfg(test)] use phencord_sdk::types_v2_ui::ParentTarget;
 use phencord_sdk::{
    types_v2::UiColor as WitUiColor,
    types_v2_rest::{
@@ -32,10 +31,12 @@ use phencord_sdk::{
 };
 #[cfg(test)]
 use phencord_wasm_host::security_v2_ops::MAX_UI_PARENT_DEPTH;
-use phencord_wasm_host::security_v2::MAX_URL_BYTES;
-use phencord_wasm_host::security_v2_ops::{
-   MAX_UPLOAD_FILENAME_BYTES,
-   sanitize_upload_filename,
+use phencord_wasm_host::{
+   security_v2::MAX_URL_BYTES,
+   security_v2_ops::{
+      MAX_UPLOAD_FILENAME_BYTES,
+      sanitize_upload_filename,
+   },
 };
 
 use super::state::{

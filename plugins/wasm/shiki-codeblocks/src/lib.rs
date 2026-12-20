@@ -93,18 +93,18 @@ impl ShikiCodeblocks {
       let css = build_css(palette, opacity, try_discord, use_dev_icon);
       let _ = cx.ui().set_css(&css);
       let snap = ShikiPanelSnapshot {
-         active:                  self.enabled,
-         theme_id:                &palette.id,
-         theme_name:              &palette.name,
-         source:                  if palette.is_custom {
+         active: self.enabled,
+         theme_id: &palette.id,
+         theme_name: &palette.name,
+         source: if palette.is_custom {
             "custom"
          } else {
             "builtin"
          },
-         custom_theme_url:        custom_url,
-         bg_hex:                  hex_rgb(palette.bg),
-         fg_hex:                  hex_rgb(palette.fg),
-         bg_opacity:              opacity,
+         custom_theme_url: custom_url,
+         bg_hex: hex_rgb(palette.bg),
+         fg_hex: hex_rgb(palette.fg),
+         bg_opacity: opacity,
          try_discord_highlighter: try_discord,
          use_dev_icon,
       };

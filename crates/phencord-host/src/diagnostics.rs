@@ -1,4 +1,5 @@
-//! Built-in host diagnostics report and local path redaction for Copy Debug Info.
+//! Built-in host diagnostics report and local path redaction for Copy Debug
+//! Info.
 
 use std::collections::BTreeMap;
 

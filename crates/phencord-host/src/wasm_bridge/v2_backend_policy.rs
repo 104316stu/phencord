@@ -50,8 +50,7 @@ use phencord_wasm_host::{
       validate_presence_filter_policy,
    },
 };
-#[path = "v2_backend_rpc.rs"]
-mod rpc;
+#[path = "v2_backend_rpc.rs"] mod rpc;
 use rpc::{
    push_custom_rpc,
    push_music_rpc,
@@ -446,17 +445,19 @@ pub(super) fn cancel_timer(plugin_id: &str, timer_id: u64) -> Result<(), HostErr
    v2_timers::cancel_timer(plugin_id, timer_id)
 }
 
-pub(super) fn get_media_snapshot(_plugin_id: &str) -> Result<Option<MediaTrackSnapshot>, HostError> {
+pub(super) fn get_media_snapshot(
+   _plugin_id: &str,
+) -> Result<Option<MediaTrackSnapshot>, HostError> {
    let Some(st) = crate::plugins::permissions_rpc_dev::get_spotify_track_state() else {
       return Ok(None);
    };
    let track_url = (!st.track_id.is_empty() && st.track_id.len() == 22)
       .then(|| format!("https://open.spotify.com/track/{}", st.track_id));
    Ok(Some(MediaTrackSnapshot {
-      is_playing:  st.is_playing,
-      title:       st.title,
-      artist:      st.artist,
-      album:       None,
+      is_playing: st.is_playing,
+      title: st.title,
+      artist: st.artist,
+      album: None,
       duration_ms: (st.duration_ms > 0).then_some(st.duration_ms),
       position_ms: (st.position_ms > 0).then_some(st.position_ms),
       track_url,

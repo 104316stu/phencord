@@ -305,9 +305,7 @@ unsafe extern "C" fn key_down_monitor_invoke(
       if evt_type == NSEVENT_TYPE_OTHER_MOUSE_DOWN {
          // NoMiddleClickPaste: swallow middle mouse button (buttonNumber == 2)
          // when active.
-         if msg0_isize(ns_event, c"buttonNumber") == 2
-            && super::is_no_middle_click_paste_active()
-         {
+         if msg0_isize(ns_event, c"buttonNumber") == 2 && super::is_no_middle_click_paste_active() {
             return ptr::null_mut();
          }
          return ns_event;
@@ -436,13 +434,15 @@ unsafe fn register_resign_active_observer() {
    }
    // SAFETY: `nc_cls` is `NSNotificationCenter`; `defaultCenter` returns `id`.
    let nc = unsafe { msg0_ptr(nc_cls, c"defaultCenter") };
-   // SAFETY: Converts a static UTF-8 notification name to an autoreleased `NSString*`.
+   // SAFETY: Converts a static UTF-8 notification name to an autoreleased
+   // `NSString*`.
    let name = unsafe { rust_to_nsstring("NSApplicationDidResignActiveNotification") };
    if nc.is_null() || name.is_null() {
       return;
    }
-   // SAFETY: Matches `-[NSNotificationCenter addObserverForName:object:queue:usingBlock:]`
-   // (`(id, id, id, block) -> id`) on the main thread.
+   // SAFETY: Matches `-[NSNotificationCenter
+   // addObserverForName:object:queue:usingBlock:]` (`(id, id, id, block) ->
+   // id`) on the main thread.
    let f: unsafe extern "C" fn(
       *mut c_void,
       *mut c_void,

@@ -25,13 +25,6 @@ mod text_detour;
 mod wasm_tap;
 mod wasm_tap_text;
 
-pub(super) use text_detour::text_model_detour;
-#[cfg(test)]
-use text_detour::{
-   after_text,
-   text_ancestors,
-};
-
 use frames::{
    FrameMeta,
    HasMeta,
@@ -43,6 +36,12 @@ use frames::{
 };
 use phencord_themes::ElementRules;
 use slots::ChildSlots;
+pub(super) use text_detour::text_model_detour;
+#[cfg(test)]
+use text_detour::{
+   after_text,
+   text_ancestors,
+};
 
 use super::{
    ACTIVE,
@@ -519,15 +518,7 @@ unsafe fn before_div_with(
          // live until `orig` runs.
          unsafe {
             wasm_tap::call_native_ui_plugins(
-               table,
-               syms,
-               div,
-               inter,
-               path,
-               live_stack,
-               &ancestors,
-               outer,
-               &hits,
+               table, syms, div, inter, path, live_stack, &ancestors, outer, &hits,
             );
          }
       }

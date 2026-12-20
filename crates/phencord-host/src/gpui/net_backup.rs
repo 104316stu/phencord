@@ -518,8 +518,8 @@ pub(super) fn apply_settings_json(paths: &PhencordPaths, raw: &str) -> Result<()
             (cfg, bundle.quickcss)
          },
          Err(_) => {
-            let mut cfg =
-               serde_json::from_value::<PhencordConfig>(raw_val.clone()).map_err(|e| e.to_string())?;
+            let mut cfg = serde_json::from_value::<PhencordConfig>(raw_val.clone())
+               .map_err(|e| e.to_string())?;
             cfg.migrate_legacy_from_json(&raw_val);
             (cfg, None)
          },

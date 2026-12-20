@@ -441,7 +441,10 @@ fn rejects_missing_suspicious_call_and_duplicate_gif_wrapper() {
       let (sigs, at) = scan_fixture(format, arch, &program, &vtables);
       assert_eq!(sigs.suspicious_download_rva, at("suspicious_download"));
       assert_eq!(sigs.link_open_checked_rva, None, "{format:?}/{arch:?}");
-      assert_eq!(sigs.gif_picker_load_favorites_rva, None, "{format:?}/{arch:?}");
+      assert_eq!(
+         sigs.gif_picker_load_favorites_rva, None,
+         "{format:?}/{arch:?}"
+      );
       assert_eq!(
          sigs.gif_picker_load_favorites_poll_rva, None,
          "{format:?}/{arch:?}"

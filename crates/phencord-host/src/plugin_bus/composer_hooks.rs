@@ -131,8 +131,7 @@ pub(super) unsafe fn sync_composer_hooks(
    let mut attached = HookCaps::NONE;
 
    let want_gif = effective_needed.contains(HookCaps::PICKER_SEND) && is_gif_paste_active();
-   let want_sticker =
-      effective_needed.contains(HookCaps::PICKER_SEND) && is_sticker_paste_active();
+   let want_sticker = effective_needed.contains(HookCaps::PICKER_SEND) && is_sticker_paste_active();
    if want_gif || crate::wasm_v2_io::wants_gif_picker() {
       if let (Some(site), Some(gif_url_off)) = (sigs.gif_picker_send, sigs.gif_url_off) {
          GIF_PICKER_STATE_OFF.store(site.state_offset as usize, Ordering::Release);
@@ -364,9 +363,9 @@ unsafe extern "C" fn detour_gif_picker_send(
                let queued =
                   crate::actions::with_plugin_scope("gifPaste", || handle_gif_picker_url(&url));
                if queued {
-                  // SAFETY: `out` is the caller's `Poll<Result<..>>` slot; leaving
-                  // state `0` lets Discord's drop glue free all captured fields
-                  // cleanly.
+                  // SAFETY: `out` is the caller's `Poll<Result<..>>` slot;
+                  // leaving state `0` lets Discord's drop glue free all
+                  // captured fields cleanly.
                   unsafe { out.write(POLL_READY_OK) };
                   return out;
                }
@@ -434,8 +433,8 @@ unsafe extern "C" fn detour_sticker_picker_send(
                handle_sticker_picker_id(sticker_id)
             });
             if queued {
-               // SAFETY: `out` holds `Poll<Result<..>>`; leaving state `0` drops
-               // `Arc<Client>`.
+               // SAFETY: `out` holds `Poll<Result<..>>`; leaving state `0`
+               // drops `Arc<Client>`.
                unsafe { out.write(POLL_READY_OK) };
                return out;
             }

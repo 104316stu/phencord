@@ -163,8 +163,8 @@ fn concurrent_and_cross_thread_alerts_do_not_mispair() {
    ORIG_SOUND_CMD_SEND.store(fake_send as *const () as usize, Ordering::Release);
    ORIG_MESSAGE_ALERT.store(fake_alert as *const () as usize, Ordering::Release);
 
-   // Two channel-900 alerts fire back-to-back before either async sound callback
-   // completes.
+   // Two channel-900 alerts fire back-to-back before either async sound
+   // callback completes.
    record_alert(900000000000000001, 1);
    record_alert(900000000000000001, 2);
 
@@ -175,7 +175,9 @@ fn concurrent_and_cross_thread_alerts_do_not_mispair() {
 
    // Alert recorded on another thread is still paired when sound fires on this
    // thread.
-   std::thread::spawn(|| record_alert(900000000000000001, 3)).join().unwrap();
+   std::thread::spawn(|| record_alert(900000000000000001, 3))
+      .join()
+      .unwrap();
    assert!((play_one_shot("sounds/message1.mp3", 1.0) - 0.0).abs() < 1.0e-6);
 }
 
@@ -247,7 +249,8 @@ fn macos_os_notification_sound_enforces_one_ping_and_notification_volume() {
       evaluate_os_notification_sound(Some("500"), Some(staged)),
       OsNotificationSoundAction::PassThrough
    );
-   // Muted channel 900000000000000001 ping still suppressed even at 100% volume.
+   // Muted channel 900000000000000001 ping still suppressed even at 100%
+   // volume.
    record_alert(900000000000000001, 3);
    assert_eq!(
       evaluate_os_notification_sound(Some("900000000000000001"), Some(staged)),
@@ -402,8 +405,8 @@ fn macos_notification_swizzle_stays_lazy_until_one_ping_or_volume_enabled() {
    super::ensure_caps(HookCaps::NONE);
    assert_eq!(take_sync_events_for_tests().last(), Some(&false));
 
-   // Enabling WASM MessageAlertPolicy alone also activates OS notification sound
-   // interception.
+   // Enabling WASM MessageAlertPolicy alone also activates OS notification
+   // sound interception.
    crate::wasm_bridge::set_message_alert_mute(
       "onePingPerDM",
       Some(&phencord_sdk::types_v2_system::MessageAlertPolicy {

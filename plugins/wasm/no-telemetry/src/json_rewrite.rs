@@ -56,10 +56,7 @@ fn scan_json_string(bytes: &[u8], start: usize) -> Option<usize> {
                } else {
                   i += 6;
                }
-            } else if matches!(
-               esc,
-               b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't'
-            ) {
+            } else if matches!(esc, b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') {
                i += 2;
             } else {
                return None;
@@ -198,10 +195,12 @@ fn skip_scalar(bytes: &[u8], i: usize) -> Option<usize> {
    match bytes.get(i)? {
       b'"' => scan_json_string(bytes, i),
       b't' => bytes.get(i..i + 4).filter(|s| *s == b"true").map(|_| i + 4),
-      b'f' => bytes
-         .get(i..i + 5)
-         .filter(|s| *s == b"false")
-         .map(|_| i + 5),
+      b'f' => {
+         bytes
+            .get(i..i + 5)
+            .filter(|s| *s == b"false")
+            .map(|_| i + 5)
+      },
       b'n' => bytes.get(i..i + 4).filter(|s| *s == b"null").map(|_| i + 4),
       b'-' | b'0'..=b'9' => scan_json_number(bytes, i),
       _ => None,

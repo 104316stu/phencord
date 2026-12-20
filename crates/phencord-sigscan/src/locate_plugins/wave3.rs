@@ -109,9 +109,11 @@ pub struct Wave3HookSigs {
    /// Guild-folder media badge mute gate (`MutedServersActivityBadge`).
    /// `None` when inlined without a standalone predicate function.
    pub guild_muted_badge_rva:              Option<u64>,
-   /// Chat sticky media PiP gate (`track_exposure = 1`, reads `chat_media_pip`).
+   /// Chat sticky media PiP gate (`track_exposure = 1`, reads
+   /// `chat_media_pip`).
    pub media_pip_gate_1_rva:               Option<u64>,
-   /// Chat sticky media PiP gate (`track_exposure = 0`, reads `chat_media_pip`).
+   /// Chat sticky media PiP gate (`track_exposure = 0`, reads
+   /// `chat_media_pip`).
    pub media_pip_gate_2_rva:               Option<u64>,
    /// Chat sticky media PiP settings toggle gate (`track_exposure = 0`).
    pub media_pip_gate_3_rva:               Option<u64>,
@@ -499,7 +501,9 @@ fn unique_future_poll(img: &BinaryImage<'_>, wrap_va: u64) -> Option<u64> {
          }
       }
    }
-   (polls.len() == 1).then(|| polls.into_iter().next()).flatten()
+   (polls.len() == 1)
+      .then(|| polls.into_iter().next())
+      .flatten()
 }
 
 fn unique_caller(

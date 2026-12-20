@@ -156,7 +156,10 @@ pub(super) fn tokenize(
          continue;
       }
 
-      if matches!(b, b'{' | b'}' | b'(' | b')' | b'[' | b']' | b',' | b';' | b'.') {
+      if matches!(
+         b,
+         b'{' | b'}' | b'(' | b')' | b'[' | b']' | b',' | b';' | b'.'
+      ) {
          if lang == LangId::Css {
             if b == b'{' {
                css_brace_depth += 1;
@@ -247,7 +250,15 @@ fn try_scan_sigil(
       let end = scan_ident_end(bytes, pos + 1, len, true);
       let is_hex = matches!(end - (pos + 1), 3 | 4 | 6 | 8)
          && bytes[pos + 1..end].iter().all(u8::is_ascii_hexdigit);
-      em.emit(pos, end, if is_hex { TokenKind::Number } else { TokenKind::Tag });
+      em.emit(
+         pos,
+         end,
+         if is_hex {
+            TokenKind::Number
+         } else {
+            TokenKind::Tag
+         },
+      );
       return Some(end);
    }
    if lang == LangId::Php {
@@ -259,7 +270,11 @@ fn try_scan_sigil(
          em.emit(pos, pos + 2, TokenKind::Tag);
          return Some(pos + 2);
       }
-      if b == b'$' && bytes.get(pos + 1).is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_') {
+      if b == b'$'
+         && bytes
+            .get(pos + 1)
+            .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+      {
          let end = scan_ident_end(bytes, pos + 2, len, false);
          em.emit(pos, end, TokenKind::Property);
          return Some(end);
@@ -271,7 +286,10 @@ fn try_scan_sigil(
          em.emit(pos, close, TokenKind::Property);
          return Some(close);
       }
-      if bytes.get(pos + 1).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') {
+      if bytes
+         .get(pos + 1)
+         .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+      {
          let end = scan_ident_end(bytes, pos + 2, len, false);
          em.emit(pos, end, TokenKind::Property);
          return Some(end);
@@ -279,7 +297,9 @@ fn try_scan_sigil(
    }
    if lang.has_at_decorators()
       && b == b'@'
-      && bytes.get(pos + 1).is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+      && bytes
+         .get(pos + 1)
+         .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
    {
       let end = scan_ident_end(bytes, pos + 2, len, lang == LangId::Css);
       em.emit(pos, end, TokenKind::Macro);
@@ -325,7 +345,10 @@ fn try_scan_literal(
       let (end, kind) = if lang == LangId::Rust {
          scan_rust_apostrophe(bytes, pos, len)
       } else {
-         (scan_quoted_string(bytes, pos, len, b'\'', lang == LangId::Sql), TokenKind::String)
+         (
+            scan_quoted_string(bytes, pos, len, b'\'', lang == LangId::Sql),
+            TokenKind::String,
+         )
       };
       em.emit(pos, end, kind);
       return Some(end);

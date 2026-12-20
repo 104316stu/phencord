@@ -366,9 +366,9 @@ fn targets_populate_guild_id_on_role_channel_and_media_url_with_freshness_guards
 
    record_msg_target_in_guild(11, 22, 800, 33);
    let img_sum = AppMenuSummary {
-      has_msg_action:        true,
+      has_msg_action: true,
       has_chat_image_action: true,
-      has_named_item_ids:    true,
+      has_named_item_ids: true,
       ..AppMenuSummary::default()
    };
    let targets = classify_app_menu(&img_sum, 2);

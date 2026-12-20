@@ -35,7 +35,7 @@ const S_PB_MOD: &str = "pb-mod";
 const S_MOD_TITLE: &str = "GUILD_MEMBER_MOD_VIEW_TITLE";
 
 const MODERATE_MEMBERS: u64 = 1u64 << 40;
-const MOD_VIEW_MASK: u64 = 0x0000_0100_1800_002e;
+const MOD_VIEW_MASK: u64 = 0x0000_0100_1800_002E;
 
 #[derive(Clone, Copy)]
 enum Op {
@@ -94,15 +94,20 @@ fn encode_op(format: BinaryFormat, arch: Arch, op: Op, pc: u64, target: u64) -> 
          ])
       },
       (Arch::Arm64, Op::MovArg2(v)) => words(&[0x5280_0000 | (((v as u32) & 0xFFFF) << 5) | 2]),
-      (Arch::Arm64, Op::MovMaskModView) => words(&[
-         0xD280_05C8, // mov  x8, #0x2e
-         0xF2A3_0008, // movk x8, #0x1800, lsl #16
-         0xF2C0_2008, // movk x8, #0x100, lsl #32
-      ]),
+      (Arch::Arm64, Op::MovMaskModView) => {
+         words(&[
+            0xD280_05C8, // mov  x8, #0x2e
+            0xF2A3_0008, // movk x8, #0x1800, lsl #16
+            0xF2C0_2008, // movk x8, #0x100, lsl #32
+         ])
+      },
       (Arch::Arm64, Op::MovMaskModMembers) => words(&[0xD2C0_2002]), // mov x2, #0x10000000000
       (Arch::Arm64, Op::LoadU64Pool(_)) => {
          let off = ((target & 0xFFF) as u32) / 8;
-         words(&[arm64_adrp(8, pc, target), 0xF940_0000 | (off << 10) | (8 << 5) | 8])
+         words(&[
+            arm64_adrp(8, pc, target),
+            0xF940_0000 | (off << 10) | (8 << 5) | 8,
+         ])
       },
       (Arch::Arm64, Op::OrrNonZeroBit40) => {
          // orr x3, x9, #0x10000000000 (rn = 9 != XZR)
@@ -309,8 +314,14 @@ fn full_wave3c_program(pad: usize, tail_toggle: bool, pool_masks: bool) -> Prog 
       ("perm_compute_guild", vec![Op::Pad(0x20)]),
       ("decoy_callee", vec![Op::Pad(0x80)]),
       // sortFriendRequests
-      ("req_sort", vec![Op::Pad(0x80 + pad), Op::Call("req_helper")]),
-      ("req_sort_decoy", vec![Op::Pad(0x80), Op::Call("req_helper")]),
+      ("req_sort", vec![
+         Op::Pad(0x80 + pad),
+         Op::Call("req_helper"),
+      ]),
+      ("req_sort_decoy", vec![
+         Op::Pad(0x80),
+         Op::Call("req_helper"),
+      ]),
       ("req_wrapper_decoy", vec![
          Op::Pad(0x80),
          Op::MovArg2(3),
@@ -380,7 +391,9 @@ fn full_wave3c_program(pad: usize, tail_toggle: bool, pool_masks: bool) -> Prog 
          Op::Call("perm_has_guild"),
          Op::OrrNonZeroBit40,
       ]),
-      ("timeout_perm_gate_thunk", vec![Op::TailJump("timeout_perm_gate")]),
+      ("timeout_perm_gate_thunk", vec![Op::TailJump(
+         "timeout_perm_gate",
+      )]),
       ("timeout_perm_gate", vec![
          Op::Pad(0x50 + pad),
          Op::Call("perm_get_timeout"),
@@ -398,7 +411,9 @@ fn full_wave3c_program(pad: usize, tail_toggle: bool, pool_masks: bool) -> Prog 
          Op::Pad(0x40),
       ]),
       // showHiddenThings Gate 3
-      ("mod_view_gate_thunk", vec![Op::TailJump("mod_view_perm_gate")]),
+      ("mod_view_gate_thunk", vec![Op::TailJump(
+         "mod_view_perm_gate",
+      )]),
       ("mod_view_perm_gate", vec![
          Op::Call("perm_compute_guild"),
          mod_view_op,
@@ -409,7 +424,10 @@ fn full_wave3c_program(pad: usize, tail_toggle: bool, pool_masks: bool) -> Prog 
          Op::Call("decoy_callee"),
          Op::Call("mod_view_perm_gate"),
       ]),
-      ("mod_title_owner_2", vec![Op::Text(S_MOD_TITLE), Op::Pad(0x40)]),
+      ("mod_title_owner_2", vec![
+         Op::Text(S_MOD_TITLE),
+         Op::Pad(0x40),
+      ]),
       ("pb_mod_owner", vec![Op::Text(S_PB_MOD), Op::Pad(0x40)]),
       ("pb_mod_caller", vec![
          Op::Call("pb_mod_owner"),
@@ -576,9 +594,13 @@ fn wave3c_defaults_and_field_count_match() {
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
 #[test]
 fn resolves_friend_requests_sort_across_split_win64_owners() {
-   // 1. Intersection beats an unrelated matching wrapper called by only one owner.
+   // 1. Intersection beats an unrelated matching wrapper called by only one
+   //    owner.
    let mut program = full_wave3c_program(0, false, false);
-   program.push(("req_sort_other", vec![Op::Pad(0x80), Op::Call("req_helper")]));
+   program.push(("req_sort_other", vec![
+      Op::Pad(0x80),
+      Op::Call("req_helper"),
+   ]));
    program.push(("req_wrapper_other", vec![
       Op::Pad(0x80),
       Op::MovArg2(3),
@@ -606,17 +628,26 @@ fn resolves_friend_requests_sort_across_split_win64_owners() {
    let (sigs, at) = scan_fixture(BinaryFormat::Pe, Arch::X64, &program);
    assert_eq!(sigs.friend_requests_sort_rva, at("req_sort"));
 
-   // 2. Union fallback finds a unique sort wrapper when owners don't share it directly.
+   // 2. Union fallback finds a unique sort wrapper when owners don't share it
+   //    directly.
    let (_, morph_ops) = program
       .iter_mut()
       .find(|(n, _)| *n == "fsb_morph_owner")
       .unwrap();
-   *morph_ops = vec![Op::Text(S_FSB_MORPH), Op::Call("req_wrapper_decoy"), Op::Pad(0x40)];
+   *morph_ops = vec![
+      Op::Text(S_FSB_MORPH),
+      Op::Call("req_wrapper_decoy"),
+      Op::Pad(0x40),
+   ];
    let (_, yours_ops) = program
       .iter_mut()
       .find(|(n, _)| *n == "friends_yours_owner")
       .unwrap();
-   *yours_ops = vec![Op::Text(S_FRIEND_YOURS), Op::Call("req_wrapper"), Op::Pad(0x40)];
+   *yours_ops = vec![
+      Op::Text(S_FRIEND_YOURS),
+      Op::Call("req_wrapper"),
+      Op::Pad(0x40),
+   ];
    let (sigs_union, at_union) = scan_fixture(BinaryFormat::Pe, Arch::X64, &program);
    assert_eq!(sigs_union.friend_requests_sort_rva, at_union("req_sort"));
 

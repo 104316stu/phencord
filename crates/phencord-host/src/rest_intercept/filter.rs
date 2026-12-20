@@ -10,7 +10,8 @@ pub(super) const MAX_PATH_BYTES: usize = 2048;
 /// Maximum observed response body size (`256 KiB`). Oversized payloads are
 /// skipped completely so partial/corrupt JSON is never forwarded.
 pub(crate) const MAX_INTERCEPT_BODY_BYTES: usize = 256 * 1024;
-/// `http::Method::Get` 1-byte discriminant in Discord Phoenix's `RequestFuture`.
+/// `http::Method::Get` 1-byte discriminant in Discord Phoenix's
+/// `RequestFuture`.
 pub(super) const METHOD_GET_TAG: u8 = 1;
 
 const BLACKLIST_FIRST_SEGMENTS: &[&str] = &[
@@ -213,9 +214,7 @@ fn is_blacklisted_segments(segs: &[&str]) -> bool {
    {
       return true;
    }
-   if view.len() >= 2
-      && first.eq_ignore_ascii_case("users")
-      && view[1].eq_ignore_ascii_case("@me")
+   if view.len() >= 2 && first.eq_ignore_ascii_case("users") && view[1].eq_ignore_ascii_case("@me")
    {
       return true;
    }

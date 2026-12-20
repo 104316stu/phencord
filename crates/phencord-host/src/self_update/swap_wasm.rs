@@ -62,7 +62,9 @@ pub(super) fn stage_wasm_artifacts(
 ) -> Result<StagedWasm> {
    let Some(bundle_bytes) = extracted.wasm_bundle_bytes.as_deref() else {
       if extracted.wasm_manifest_bytes.is_some() {
-         bail!("extracted update contains {WASM_MANIFEST_ASSET_NAME} without {WASM_BUNDLE_ASSET_NAME}");
+         bail!(
+            "extracted update contains {WASM_MANIFEST_ASSET_NAME} without {WASM_BUNDLE_ASSET_NAME}"
+         );
       }
       return Ok(StagedWasm {
          bundle:   None,
@@ -93,7 +95,8 @@ pub(super) fn stage_wasm_artifacts(
       },
       None => None,
    };
-   let bundle = write_atomic_file_with_mode(stage_dir, WASM_BUNDLE_ASSET_NAME, bundle_bytes, 0o600)?;
+   let bundle =
+      write_atomic_file_with_mode(stage_dir, WASM_BUNDLE_ASSET_NAME, bundle_bytes, 0o600)?;
    Ok(StagedWasm {
       bundle: Some(bundle),
       manifest,
@@ -118,8 +121,7 @@ pub(super) fn launcher_supports_apply_update_wasm(launcher: &Path) -> bool {
       cmd.creation_flags(CREATE_NO_WINDOW);
    }
    cmd.output().is_ok_and(|out| {
-      out.status.success()
-         && String::from_utf8_lossy(&out.stdout).contains("--wasm-bundle")
+      out.status.success() && String::from_utf8_lossy(&out.stdout).contains("--wasm-bundle")
    })
 }
 

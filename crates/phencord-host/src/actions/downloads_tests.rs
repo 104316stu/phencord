@@ -182,7 +182,10 @@ fn save_bytes_deduplicates_enforces_cap_mode_and_leaves_no_part_files() {
    #[cfg(unix)]
    {
       use std::os::unix::fs::PermissionsExt;
-      assert_eq!(fs::metadata(&p0).unwrap().permissions().mode() & 0o777, 0o600);
+      assert_eq!(
+         fs::metadata(&p0).unwrap().permissions().mode() & 0o777,
+         0o600
+      );
    }
 
    // Payload over 256 KiB is rejected before writing anything.
@@ -224,11 +227,7 @@ fn save_bytes_rejects_external_and_dangling_symlinks() {
    let secret = outside.join("secret.txt");
    fs::write(&secret, b"untouched").unwrap();
    symlink(&secret, downloads.join("escape.txt")).unwrap();
-   symlink(
-      outside.join("missing.txt"),
-      downloads.join("dangling.txt"),
-   )
-   .unwrap();
+   symlink(outside.join("missing.txt"), downloads.join("dangling.txt")).unwrap();
 
    assert!(save_bytes_to_downloads_in_dir(&downloads, "escape.txt", b"pwn").is_err());
    assert_eq!(fs::read(&secret).unwrap(), b"untouched");
@@ -371,15 +370,8 @@ fn streaming_attachment_download_commits_atomically_and_cleans_up_on_errors() {
    // 5. Already-expired deadline rejects cleanly.
    let (url_to, h_to) = spawn_http_server(200, Vec::new(), vec![3u8; 32], None);
    assert!(
-      save_attachment_with_agent(
-         &agent,
-         &dir.0,
-         &url_to,
-         "expired.png",
-         64,
-         Instant::now(),
-      )
-      .is_err()
+      save_attachment_with_agent(&agent, &dir.0, &url_to, "expired.png", 64, Instant::now(),)
+         .is_err()
    );
    h_to.join().unwrap();
 
@@ -409,10 +401,14 @@ fn open_exclusive_file_rejects_existing_regular_file_and_symlink() {
    #[cfg(unix)]
    {
       use std::os::unix::fs::PermissionsExt;
-      assert_eq!(fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, 0o600);
+      assert_eq!(
+         fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+         0o600
+      );
    }
 
-   // (b) Pre-existing symlinks (live and dangling) fail without touching targets.
+   // (b) Pre-existing symlinks (live and dangling) fail without touching
+   // targets.
    #[cfg(unix)]
    {
       use std::os::unix::fs::symlink;

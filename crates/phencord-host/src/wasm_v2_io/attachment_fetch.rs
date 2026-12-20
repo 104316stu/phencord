@@ -31,12 +31,12 @@ use phencord_sdk::{
    types::HostError,
    types_v2_rest::AttachmentPayload,
 };
+pub(crate) use phencord_wasm_host::security_v2::ALLOWED_ATTACHMENT_HOSTS as ALLOWED_CDN_HOSTS;
 use phencord_wasm_host::security_v2::{
    MAX_ATTACHMENT_BYTES,
    is_blocked_ipv4,
    is_blocked_ipv6,
 };
-pub(crate) use phencord_wasm_host::security_v2::ALLOWED_ATTACHMENT_HOSTS as ALLOWED_CDN_HOSTS;
 
 use super::state::{
    self,
@@ -79,7 +79,8 @@ impl Drop for WorkerPermit {
 }
 
 /// Validates that `url` is `https://` on port `443` (or default), has no
-/// userinfo, and targets an exact Discord CDN hostname in [`ALLOWED_CDN_HOSTS`].
+/// userinfo, and targets an exact Discord CDN hostname in
+/// [`ALLOWED_CDN_HOSTS`].
 pub(crate) fn is_valid_attachment_url(raw: &str) -> bool {
    phencord_wasm_host::security_v2::is_valid_attachment_url(raw)
 }
@@ -145,7 +146,9 @@ pub(crate) fn read_bounded_cancelable<R: Read>(
       }
       let remaining = max_bytes.saturating_sub(out.len());
       let want = (remaining.saturating_add(1)).min(chunk.len());
-      let n = reader.read(&mut chunk[..want]).map_err(|_| HostError::Internal)?;
+      let n = reader
+         .read(&mut chunk[..want])
+         .map_err(|_| HostError::Internal)?;
       if n == 0 {
          break;
       }
@@ -179,7 +182,7 @@ fn execute_fetch(
    }
    let resp = agent.get(url).call().map_err(|err| {
       match err {
-         ureq::Error::Status(_, _) => HostError::Unavailable,
+         ureq::Error::Status(..) => HostError::Unavailable,
          ureq::Error::Transport(_) => HostError::Internal,
       }
    })?;

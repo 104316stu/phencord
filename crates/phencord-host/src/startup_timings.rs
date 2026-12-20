@@ -26,7 +26,8 @@ static STARTUP_TIMING_MARKS: LazyLock<RwLock<Vec<StartupTimingMark>>> = LazyLock
    }])
 });
 
-/// Records a real monotonic startup/lifecycle timing mark relative to process boot.
+/// Records a real monotonic startup/lifecycle timing mark relative to process
+/// boot.
 pub fn record_startup_timing(label: &str) -> StartupTimingMark {
    let since_boot_us = PROCESS_BOOT_INSTANT.elapsed().as_micros() as u64;
    let clean_label = label.trim();

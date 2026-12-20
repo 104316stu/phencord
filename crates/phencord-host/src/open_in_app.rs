@@ -27,8 +27,7 @@ pub(crate) fn evaluate_external_url(raw: &str) -> OpenUrlAction {
       // Confirmation UI is not yet wired on the host; fall through to native
       // rewrites instead of skipping them (blocked schemes and private IPs are
       // already rejected by `validate_url_verdict`).
-      phencord_sdk::types_v2::UrlVerdict::Confirm(_)
-      | phencord_sdk::types_v2::UrlVerdict::Pass => {
+      phencord_sdk::types_v2::UrlVerdict::Confirm(_) | phencord_sdk::types_v2::UrlVerdict::Pass => {
          if matches!(verdict, phencord_sdk::types_v2::UrlVerdict::Confirm(_)) {
             log::debug!("open_in_app: UrlVerdict::Confirm has no host confirmation UI yet");
          }

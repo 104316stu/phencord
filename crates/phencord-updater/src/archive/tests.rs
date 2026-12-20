@@ -734,7 +734,7 @@ fn bounded_reader_clamps_underlying_read_to_remaining_budget_plus_one() {
    use std::io::Read as _;
 
    struct CountingReader {
-      remaining: usize,
+      remaining:  usize,
       read_total: usize,
    }
    impl Read for CountingReader {
@@ -748,16 +748,19 @@ fn bounded_reader_clamps_underlying_read_to_remaining_budget_plus_one() {
    }
 
    let inner = CountingReader {
-      remaining: 100_000,
+      remaining:  100_000,
       read_total: 0,
    };
    let mut bounded = BoundedReader::new(inner, 100);
    let mut buf = vec![0u8; 65_536];
-   assert_eq!(bounded.read(&mut buf).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+   assert_eq!(
+      bounded.read(&mut buf).unwrap_err().kind(),
+      std::io::ErrorKind::InvalidData
+   );
    assert_eq!(bounded.inner.read_total, 101);
 
    let inner_ok = CountingReader {
-      remaining: 100,
+      remaining:  100,
       read_total: 0,
    };
    let mut bounded_ok = BoundedReader::new(inner_ok, 100);

@@ -122,7 +122,10 @@ pub(crate) fn wasm_plugin_matches_search(plugin: &DiscoveredPlugin, query_lower:
       PluginHealth::NeedsRestart => contains_ascii_icase("needs restart", query_lower),
       PluginHealth::Tripped { reason } => {
          contains_ascii_icase("tripped", query_lower)
-            || contains_ascii_icase(&truncate_reason_to(reason, MAX_CARD_ERROR_BYTES), query_lower)
+            || contains_ascii_icase(
+               &truncate_reason_to(reason, MAX_CARD_ERROR_BYTES),
+               query_lower,
+            )
       },
       PluginHealth::Disabled | PluginHealth::Active => false,
    }

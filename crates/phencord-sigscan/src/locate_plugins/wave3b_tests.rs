@@ -123,10 +123,7 @@ fn encode_arm64_movz(rd: u32, val: u64) -> Vec<u8> {
    if hi == 0 {
       words(&[0x5280_0000 | (lo << 5) | rd])
    } else {
-      words(&[
-         0x5280_0000 | (lo << 5) | rd,
-         0x72A0_0000 | (hi << 5) | rd,
-      ])
+      words(&[0x5280_0000 | (lo << 5) | rd, 0x72A0_0000 | (hi << 5) | rd])
    }
 }
 
@@ -214,8 +211,15 @@ fn encode_op(
       (Arch::Arm64, Op::MovImm0(v)) => encode_arm64_movz(10, v),
       (Arch::Arm64, Op::CmpImmU32(v)) => encode_arm64_movz(9, v as u64),
       (Arch::Arm64, Op::F32Clamp12) => {
-         // fmov s1, #1.0; fcmp s0, s1; fmov s1, #2.0; fcmp s0, s1; str s0, [x0, #0x30]
-         words(&[0x1E2E_1001, 0x1E21_2000, 0x1E20_1001, 0x1E21_2000, 0xBD00_3000])
+         // fmov s1, #1.0; fcmp s0, s1; fmov s1, #2.0; fcmp s0, s1; str s0, [x0,
+         // #0x30]
+         words(&[
+            0x1E2E_1001,
+            0x1E21_2000,
+            0x1E20_1001,
+            0x1E21_2000,
+            0xBD00_3000,
+         ])
       },
       (Arch::Arm64, Op::LoadPtrArg0(off)) => {
          words(&[0xF940_0008 | ((off / 8) << 10)]) // ldr x8, [x0, #off]
@@ -275,7 +279,8 @@ fn encode_op(
          [&[0x3D][..], &v.to_le_bytes()].concat()
       },
       (Arch::X64, Op::F32Clamp12) => {
-         // comiss xmm0, [rip+1.0]; comiss xmm0, [rip+2.0]; movss [rbx+0x30], xmm0
+         // comiss xmm0, [rip+1.0]; comiss xmm0, [rip+2.0]; movss [rbx+0x30],
+         // xmm0
          let mut out = [&[0x0F, 0x2F, 0x05][..], &rel32(pc, 7, target)].concat();
          let pc2 = pc + out.len() as u64;
          out.extend_from_slice(&[0x0F, 0x2F, 0x05]);
@@ -329,10 +334,18 @@ fn encode_op(
    }
 }
 
-fn encode_data_ptr(format: BinaryFormat, slot_va: u64, target_va: u64, relocs: &mut Vec<RelativeReloc>) -> [u8; 8] {
+fn encode_data_ptr(
+   format: BinaryFormat,
+   slot_va: u64,
+   target_va: u64,
+   relocs: &mut Vec<RelativeReloc>,
+) -> [u8; 8] {
    match format {
       BinaryFormat::Elf => {
-         relocs.push(RelativeReloc { va: slot_va, target_va });
+         relocs.push(RelativeReloc {
+            va: slot_va,
+            target_va,
+         });
          0u64.to_le_bytes()
       },
       BinaryFormat::MachO => {
@@ -369,16 +382,17 @@ fn scan_fixture(
    let mut rodata = Vec::new();
    let mut str_vas: Vec<(&'static [u8], u64)> = Vec::new();
    let mut f32_vas: Vec<(u32, u64)> = Vec::new();
-   let intern_str = |ro: &mut Vec<u8>, map: &mut Vec<(&'static [u8], u64)>, s: &'static [u8]| -> u64 {
-      if let Some((_, v)) = map.iter().find(|(k, _)| *k == s) {
-         return *v;
-      }
-      let v = RODATA_VA + ro.len() as u64;
-      ro.extend_from_slice(s);
-      ro.push(0);
-      map.push((s, v));
-      v
-   };
+   let intern_str =
+      |ro: &mut Vec<u8>, map: &mut Vec<(&'static [u8], u64)>, s: &'static [u8]| -> u64 {
+         if let Some((_, v)) = map.iter().find(|(k, _)| *k == s) {
+            return *v;
+         }
+         let v = RODATA_VA + ro.len() as u64;
+         ro.extend_from_slice(s);
+         ro.push(0);
+         map.push((s, v));
+         v
+      };
    let intern_f32 = |ro: &mut Vec<u8>, map: &mut Vec<(u32, u64)>, bits: u32| -> u64 {
       if let Some((_, v)) = map.iter().find(|(k, _)| *k == bits) {
          return *v;
@@ -463,16 +477,31 @@ fn scan_fixture(
       for op in ops {
          let (t1, t2) = match *op {
             Op::Call(n) | Op::TailJump(n) => (fn_va(n), 0),
-            Op::Text(s) => (str_vas.iter().find(|(k, _)| *k == s.as_bytes()).unwrap().1, 0),
+            Op::Text(s) => {
+               (
+                  str_vas.iter().find(|(k, _)| *k == s.as_bytes()).unwrap().1,
+                  0,
+               )
+            },
             Op::Raw(s) => (str_vas.iter().find(|(k, _)| *k == s).unwrap().1, 0),
             Op::ExpHdr(s) => (exp_vas.iter().find(|(k, _)| *k == s).unwrap().1, 0),
             Op::LocSlot(s) => (loc_vas.iter().find(|(k, _)| *k == s).unwrap().1, 0),
             Op::Vtable(n) => (vt_vas.iter().find(|(k, _)| *k == n).unwrap().1, 0),
             Op::F32Const(bits) => (f32_vas.iter().find(|(k, _)| *k == bits).unwrap().1, 0),
-            Op::F32Clamp12 => (
-               f32_vas.iter().find(|(k, _)| *k == 1.0_f32.to_bits()).unwrap().1,
-               f32_vas.iter().find(|(k, _)| *k == 2.0_f32.to_bits()).unwrap().1,
-            ),
+            Op::F32Clamp12 => {
+               (
+                  f32_vas
+                     .iter()
+                     .find(|(k, _)| *k == 1.0_f32.to_bits())
+                     .unwrap()
+                     .1,
+                  f32_vas
+                     .iter()
+                     .find(|(k, _)| *k == 2.0_f32.to_bits())
+                     .unwrap()
+                     .1,
+               )
+            },
             _ => (pc, 0),
          };
          let bytes = encode_op(format, arch, *op, pc, t1, t2);
@@ -520,7 +549,10 @@ fn scan_fixture(
    };
 
    let anchors = Wave3Anchors::collect(&img);
-   let tooltip_hover_vas: HashSet<u64> = img.find_bytes_in_rodata(S_TOOLTIP_HOVER.as_bytes()).into_iter().collect();
+   let tooltip_hover_vas: HashSet<u64> = img
+      .find_bytes_in_rodata(S_TOOLTIP_HOVER.as_bytes())
+      .into_iter()
+      .collect();
    let div_rs_slots: HashSet<u64> = super::find_location_slots_by_suffix(&img, b"elements/div.rs");
    let mut targets_set = HashSet::new();
    anchors.extend_targets(&mut targets_set);
@@ -597,10 +629,7 @@ fn full_wave3b_program(shift: u32) -> (Prog, Vec<ClosureVt>) {
          Op::Call("hs_pair"),
          Op::Pad(0x30),
       ]),
-      ("spoiler_state", vec![
-         Op::Call("hs_pair"),
-         Op::Pad(0x30),
-      ]),
+      ("spoiler_state", vec![Op::Call("hs_pair"), Op::Pad(0x30)]),
       ("spoiler_app_owner", vec![
          Op::Raw(S_SPOILER_FILE),
          Op::Raw(S_SPOILER_AUDIO),
@@ -618,14 +647,20 @@ fn full_wave3b_program(shift: u32) -> (Prog, Vec<ClosureVt>) {
          Op::Call("spoiler_inline"),
       ]),
       // Avatar zoom
-      ("avatar_zoom_slider", vec![Op::Text(S_AVATAR_ZOOM), Op::Pad(0x80)]),
+      ("avatar_zoom_slider", vec![
+         Op::Text(S_AVATAR_ZOOM),
+         Op::Pad(0x80),
+      ]),
       ("avatar_zoom_set", vec![Op::F32Clamp12, Op::Pad(0x60)]),
       ("avatar_zoom_handler", vec![
          Op::Call("avatar_zoom_slider"),
          Op::Call("avatar_zoom_set"),
       ]),
       // Color sighted
-      ("status_geom", vec![Op::LocSlot(S_AVATAR_STATUS_RS), Op::Pad(0x240)]),
+      ("status_geom", vec![
+         Op::LocSlot(S_AVATAR_STATUS_RS),
+         Op::Pad(0x240),
+      ]),
       ("status_morph_owner", vec![
          Op::Text(S_STATUS_PULSE),
          Op::Text(S_STATUS_MORPH),
@@ -641,7 +676,10 @@ fn full_wave3b_program(shift: u32) -> (Prog, Vec<ClosureVt>) {
       // Shiki (two HLPK owners converging on one dispatch!)
       ("hlpk_supported", vec![Op::Text(S_HLPK), Op::Pad(0x40)]),
       ("hlpk_highlight", vec![Op::Text(S_HLPK), Op::Pad(0x80)]),
-      ("hlpk_wrap", vec![Op::Call("hlpk_supported"), Op::TailJump("hlpk_highlight")]),
+      ("hlpk_wrap", vec![
+         Op::Call("hlpk_supported"),
+         Op::TailJump("hlpk_highlight"),
+      ]),
       ("shiki_mid", vec![Op::Call("hlpk_wrap")]),
       ("shiki_dispatch", vec![
          Op::CmpImmU32(0x6973_6E61),
@@ -649,7 +687,10 @@ fn full_wave3b_program(shift: u32) -> (Prog, Vec<ClosureVt>) {
          Op::Call("shiki_mid"),
       ]),
       // Blocked row builders
-      ("blocked_fmt", vec![Op::Text(S_BLOCKED), Op::Text(S_IGNORED)]),
+      ("blocked_fmt", vec![
+         Op::Text(S_BLOCKED),
+         Op::Text(S_IGNORED),
+      ]),
       ("blocked_wrap_multi", vec![Op::Call("blocked_fmt")]),
       ("blocked_wrap_single", vec![Op::Call("blocked_fmt")]),
       ("hidden_classifier", vec![
@@ -658,8 +699,14 @@ fn full_wave3b_program(shift: u32) -> (Prog, Vec<ClosureVt>) {
          Op::CmpImmU32(0xFF),
          Op::Pad(0xA0),
       ]),
-      ("blocked_row_1", vec![Op::Call("blocked_wrap_multi"), Op::Call("hidden_classifier")]),
-      ("blocked_row_2", vec![Op::Call("blocked_wrap_multi"), Op::Call("blocked_wrap_single")]),
+      ("blocked_row_1", vec![
+         Op::Call("blocked_wrap_multi"),
+         Op::Call("hidden_classifier"),
+      ]),
+      ("blocked_row_2", vec![
+         Op::Call("blocked_wrap_multi"),
+         Op::Call("blocked_wrap_single"),
+      ]),
       ("blocked_other_1", vec![Op::Call("blocked_wrap_multi")]),
       // Tooltip offsets
       ("rust_alloc", vec![Op::Pad(0x20)]),
@@ -672,7 +719,10 @@ fn full_wave3b_program(shift: u32) -> (Prog, Vec<ClosureVt>) {
          Op::StorePtrPairAtArg0(tt_off),
          Op::Pad(0x80),
       ]),
-      ("tooltip_hover_owner", vec![Op::Text(S_TOOLTIP_HOVER), Op::Call("tooltip_setter")]),
+      ("tooltip_hover_owner", vec![
+         Op::Text(S_TOOLTIP_HOVER),
+         Op::Call("tooltip_setter"),
+      ]),
       ("div_consumer", vec![
          Op::LocSlot(S_DIV_RS),
          Op::LoadPairZeroAndHover(tt_off, hover_off),
@@ -689,8 +739,14 @@ fn full_wave3b_program(shift: u32) -> (Prog, Vec<ClosureVt>) {
       // Better upload button (null drop_in_place on inner vtable!)
       ("upload_drop", vec![Op::Pad(0x20)]),
       ("upload_target", vec![Op::Pad(0x20)]),
-      ("upload_inner_runner", vec![Op::Vtable("vt_inner"), Op::Pad(0x20)]),
-      ("upload_outer_once", vec![Op::Call("upload_inner_runner"), Op::Pad(0x20)]),
+      ("upload_inner_runner", vec![
+         Op::Vtable("vt_inner"),
+         Op::Pad(0x20),
+      ]),
+      ("upload_outer_once", vec![
+         Op::Call("upload_inner_runner"),
+         Op::Pad(0x20),
+      ]),
       ("upload_outer_mut", vec![Op::Pad(0x20)]),
       ("upload_ctor", vec![Op::Vtable("vt_outer"), Op::Pad(0x20)]),
       ("upload_translate", vec![Op::Pad(0x20)]),
@@ -746,23 +802,60 @@ fn resolves_all_wave3b_targets_across_formats_and_layout_shifts() {
          assert_eq!(sigs.media_pip_gate_3_rva, at("pip_gate_3"), "{ctx}");
          assert_eq!(sigs.voice_msg_recording_gate_rva, at("voice_gate"), "{ctx}");
          assert_eq!(sigs.voice_msg_recording_exp_rva, at("voice_exp"), "{ctx}");
-         assert_eq!(sigs.spoiler_inline_revealed_rva, at("spoiler_inline"), "{ctx}");
+         assert_eq!(
+            sigs.spoiler_inline_revealed_rva,
+            at("spoiler_inline"),
+            "{ctx}"
+         );
          assert_eq!(sigs.spoiler_app_revealed_rva, at("spoiler_app"), "{ctx}");
-         assert_eq!(sigs.spoiler_state_revealed_rva, at("spoiler_state"), "{ctx}");
-         assert_eq!(sigs.avatar_zoom_slider_rva, at("avatar_zoom_slider"), "{ctx}");
+         assert_eq!(
+            sigs.spoiler_state_revealed_rva,
+            at("spoiler_state"),
+            "{ctx}"
+         );
+         assert_eq!(
+            sigs.avatar_zoom_slider_rva,
+            at("avatar_zoom_slider"),
+            "{ctx}"
+         );
          assert_eq!(sigs.avatar_zoom_set_rva, at("avatar_zoom_set"), "{ctx}");
          assert_eq!(sigs.avatar_status_geom_rva, at("status_geom"), "{ctx}");
-         assert_eq!(sigs.profile_theme_render_rva, at("profile_theme_render"), "{ctx}");
-         assert_eq!(sigs.syntax_highlight_dispatch_rva, at("shiki_dispatch"), "{ctx}");
-         let mut expected_blocked = vec![at("blocked_row_1").unwrap(), at("blocked_row_2").unwrap()];
+         assert_eq!(
+            sigs.profile_theme_render_rva,
+            at("profile_theme_render"),
+            "{ctx}"
+         );
+         assert_eq!(
+            sigs.syntax_highlight_dispatch_rva,
+            at("shiki_dispatch"),
+            "{ctx}"
+         );
+         let mut expected_blocked =
+            vec![at("blocked_row_1").unwrap(), at("blocked_row_2").unwrap()];
          expected_blocked.sort_unstable();
          assert_eq!(sigs.blocked_row_builder_rvas, expected_blocked, "{ctx}");
-         assert_eq!(sigs.tooltip_builder_off, Some((0x4C0 + shift) as usize), "{ctx}");
-         assert_eq!(sigs.hoverable_tooltip_off, Some((0x4E9 + shift) as usize), "{ctx}");
+         assert_eq!(
+            sigs.tooltip_builder_off,
+            Some((0x4C0 + shift) as usize),
+            "{ctx}"
+         );
+         assert_eq!(
+            sigs.hoverable_tooltip_off,
+            Some((0x4E9 + shift) as usize),
+            "{ctx}"
+         );
          assert_eq!(sigs.media_viewer_zoom_rva, at("mv_zoom"), "{ctx}");
-         assert_eq!(sigs.media_viewer_zoom_off, Some((0x548 + shift) as usize), "{ctx}");
+         assert_eq!(
+            sigs.media_viewer_zoom_off,
+            Some((0x548 + shift) as usize),
+            "{ctx}"
+         );
          assert_eq!(sigs.upload_file_action_rva, at("upload_target"), "{ctx}");
-         assert_eq!(sigs.channel_attach_open_rva, at("channel_attach_open"), "{ctx}");
+         assert_eq!(
+            sigs.channel_attach_open_rva,
+            at("channel_attach_open"),
+            "{ctx}"
+         );
          assert_eq!(sigs.resolved_count(), 20, "{ctx}");
       }
    }
@@ -772,10 +865,25 @@ fn resolves_all_wave3b_targets_across_formats_and_layout_shifts() {
 fn fails_closed_on_ambiguous_wave3b_candidates() {
    for (format, arch) in targets() {
       let (mut program, vts) = full_wave3b_program(0);
-      program.push(("pip_gate_extra", vec![Op::ExpHdr(S_PIP_EXP), Op::Call("pip_hash"), Op::Pad(0x40)]));
-      program.push(("voice_extra", vec![Op::Text(S_VOICE_NAME), Op::ExpHdr(S_VOICE_EXP), Op::Pad(0x50)]));
-      program.push(("avatar_zoom_dup", vec![Op::Text(S_AVATAR_ZOOM), Op::Pad(0x80)]));
-      program.push(("profile_theme_dup", vec![Op::Text(S_THEME_IN), Op::LocSlot(S_PROFILE_THEME_RS), Op::Pad(0x420)]));
+      program.push(("pip_gate_extra", vec![
+         Op::ExpHdr(S_PIP_EXP),
+         Op::Call("pip_hash"),
+         Op::Pad(0x40),
+      ]));
+      program.push(("voice_extra", vec![
+         Op::Text(S_VOICE_NAME),
+         Op::ExpHdr(S_VOICE_EXP),
+         Op::Pad(0x50),
+      ]));
+      program.push(("avatar_zoom_dup", vec![
+         Op::Text(S_AVATAR_ZOOM),
+         Op::Pad(0x80),
+      ]));
+      program.push(("profile_theme_dup", vec![
+         Op::Text(S_THEME_IN),
+         Op::LocSlot(S_PROFILE_THEME_RS),
+         Op::Pad(0x420),
+      ]));
       program.push(("shiki_other_caller", vec![Op::Call("hlpk_wrap")]));
       program.push(("attach_open_dup", vec![Op::Call("attach_menu_builder")]));
       let (sigs, _) = scan_fixture(format, arch, &program, &vts);

@@ -3,9 +3,11 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeSet;
-use std::fs;
-use std::sync::Arc;
+use std::{
+   collections::BTreeSet,
+   fs,
+   sync::Arc,
+};
 
 use phencord_sdk::types::{
    GatewayEvent,
@@ -28,7 +30,10 @@ use serde_json::{
    Value,
    json,
 };
-use wasmparser::{Parser, Payload};
+use wasmparser::{
+   Parser,
+   Payload,
+};
 
 use crate::helpers::{
    EXPECTED_PILOT_IDS,
@@ -95,7 +100,9 @@ fn zero_wasmtime_discovery_loads_all_77_plugins_and_schemas() {
    let mut v1_count = 0usize;
    let mut v2_count = 0usize;
    for id in EXPECTED_PILOT_IDS {
-      let manifest = host.manifest(id).unwrap_or_else(|| panic!("missing manifest for {id}"));
+      let manifest = host
+         .manifest(id)
+         .unwrap_or_else(|| panic!("missing manifest for {id}"));
       let bytes = fx.pilot_bytes(id);
       if v1_set.contains(id) {
          assert_eq!(manifest.abi_version, 1, "expected ABI v1 for {id}");
@@ -209,7 +216,10 @@ fn all_77_plugins_enable_disable_smoke() {
          .unwrap_or_else(|e| panic!("enable_plugin({id}) failed: {e}"));
       assert!(host.is_active(id), "expected `{id}` active after enable");
       host.disable_plugin(id);
-      assert!(!host.is_active(id), "expected `{id}` inactive after disable");
+      assert!(
+         !host.is_active(id),
+         "expected `{id}` inactive after disable"
+      );
    }
 }
 
@@ -249,7 +259,13 @@ fn no_track_wasm_e2e_sets_telemetry_policy_and_strips_payload() {
    );
 
    host.disable_plugin("noTrack");
-   assert!(!backend.snapshot().v2.telemetry_policies.contains_key("noTrack"));
+   assert!(
+      !backend
+         .snapshot()
+         .v2
+         .telemetry_policies
+         .contains_key("noTrack")
+   );
 }
 
 #[test]

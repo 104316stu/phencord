@@ -86,9 +86,8 @@ pub(super) fn create_unique_staging_dir(paths: &PhencordPaths) -> Result<PathBuf
          Ok(()) => return Ok(staging_dir),
          Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
          Err(e) => {
-            return Err(e).with_context(|| {
-               format!("failed to create staging dir {}", staging_dir.display())
-            });
+            return Err(e)
+               .with_context(|| format!("failed to create staging dir {}", staging_dir.display()));
          },
       }
    }
@@ -350,10 +349,7 @@ pub fn remove_builtin_plugins(paths: &PhencordPaths) -> Result<bool> {
          );
       },
       Ok(meta) if !meta.is_dir() => {
-         bail!(
-            "plugins path is not a directory: {}",
-            plugins_dir.display()
-         );
+         bail!("plugins path is not a directory: {}", plugins_dir.display());
       },
       Ok(_) => {},
       Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),

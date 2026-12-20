@@ -6,18 +6,16 @@ use std::ffi::{
    c_void,
 };
 
+pub(super) use super::win32_helpers::set_window_transparent;
 pub(crate) use super::win32_helpers::{
    apply_rounded_corners,
+   create_dib_from_bgra,
    find_discord_host_hwnd,
    scale_px,
    set_dwm_border_color,
    visible_window_rect,
    window_dpi,
 };
-pub(crate) use super::win32_helpers::{
-   create_dib_from_bgra,
-};
-pub(super) use super::win32_helpers::set_window_transparent;
 
 pub(crate) const WS_POPUP: u32 = 0x8000_0000;
 pub(super) const WS_CLIPSIBLINGS: u32 = 0x0400_0000;

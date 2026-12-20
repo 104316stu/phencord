@@ -521,77 +521,280 @@ impl HostBackend for LoaderHostBackend {
          .remove_plugin(plugin_id);
    }
 
-   // ---- ABI v2 host methods (Stage 0C-1 policy/presence/system/timers/media/RPC) ----
+   // ---- ABI v2 host methods (Stage 0C-1
+   // policy/presence/system/timers/media/RPC) ----
 
-   fn set_url_intercept_enabled(&self, p: &str, en: bool) -> Result<(), HostError> { v2_backend_policy::set_url_intercept_enabled(p, en) }
-   fn set_url_confirm_policy(&self, p: &str, pol: Option<&UrlConfirmPolicy>) -> Result<(), HostError> { v2_backend_policy::set_url_confirm_policy(p, pol) }
-   fn publish_panel_snapshot(&self, p: &str, id: &str, json: &str) -> Result<(), HostError> { v2_backend_policy::publish_panel_snapshot(p, id, json) }
-   fn clear_panel_snapshot(&self, p: &str, id: &str) -> Result<(), HostError> { v2_backend_policy::clear_panel_snapshot(p, id) }
-   fn set_typing_suppression(&self, p: &str, en: bool, ex: &[String]) -> Result<(), HostError> { v2_backend_policy::set_typing_suppression(p, en, ex) }
-   fn set_message_alert_mute(&self, p: &str, pol: Option<&MessageAlertPolicy>) -> Result<(), HostError> { v2_backend_policy::set_message_alert_mute(p, pol) }
-   fn set_custom_idle_policy(&self, p: &str, pol: Option<&CustomIdlePolicy>) -> Result<(), HostError> { v2_backend_policy::set_custom_idle_policy(p, pol) }
-   fn set_presence_filter(&self, p: &str, pol: Option<&PresenceFilterPolicy>) -> Result<(), HostError> { v2_backend_policy::set_presence_filter(p, pol) }
-   fn set_auto_dnd_policy(&self, p: &str, pol: Option<&AutoDndPolicy>) -> Result<(), HostError> { v2_backend_policy::set_auto_dnd_policy(p, pol) }
-   fn set_status(&self, p: &str, st: UserStatus, dur: Option<u64>) -> Result<(), HostError> { v2_backend_policy::set_status(p, st, dur) }
-   fn restore_status_on_disable(&self, p: &str, st: Option<UserStatus>) -> Result<(), HostError> { v2_backend_policy::restore_status_on_disable(p, st) }
-   fn request_presence_publish(&self, p: &str) -> Result<(), HostError> { v2_backend_policy::request_presence_publish(p) }
-   fn own_rpc_app_ids(&self, p: &str) -> Result<Vec<String>, HostError> { v2_backend_policy::own_rpc_app_ids(p) }
-   fn set_client_ui_policy(&self, p: &str, patch: &ClientUiPolicyPatch) -> Result<(), HostError> { v2_backend_policy::set_client_ui_policy(p, patch) }
-   fn set_experiments_enabled(&self, p: &str, en: bool) -> Result<(), HostError> { v2_backend_policy::set_experiments_enabled(p, en) }
-   fn set_input_policy(&self, p: &str, f1: Option<bool>, mid: Option<bool>) -> Result<(), HostError> { v2_backend_policy::set_input_policy(p, f1, mid) }
-   fn set_system_badge_suppressed(&self, p: &str, sup: bool) -> Result<(), HostError> { v2_backend_policy::set_system_badge_suppressed(p, sup) }
-   fn show_typed_toast(&self, p: &str, body: &str, kind: ToastKind) -> Result<(), HostError> { v2_backend_policy::show_typed_toast(p, body, kind) }
-   fn copy_text(&self, p: &str, text: &str) -> Result<bool, HostError> { v2_backend_policy::copy_text(p, text) }
-   fn navigate(&self, p: &str, route: &NavRoute) -> Result<NavigateStatus, HostError> { v2_backend_policy::navigate(p, route) }
-   fn request_visible_channel(&self, p: &str) -> Result<u64, HostError> { v2_backend_policy::request_visible_channel(p) }
-   fn local_utc_offset_at(&self, unix_secs: i64) -> Result<Option<i32>, HostError> { v2_backend_policy::local_utc_offset_at(unix_secs) }
-   fn set_timer(&self, p: &str, ms: u64, rep: bool) -> Result<u64, HostError> { v2_backend_policy::set_timer(p, ms, rep) }
-   fn cancel_timer(&self, p: &str, id: u64) -> Result<(), HostError> { v2_backend_policy::cancel_timer(p, id) }
-   fn get_media_snapshot(&self, p: &str) -> Result<Option<MediaTrackSnapshot>, HostError> { v2_backend_policy::get_media_snapshot(p) }
-   fn request_media_refresh(&self, p: &str) -> Result<(), HostError> { v2_backend_policy::request_media_refresh(p) }
-   fn send_media_command(&self, p: &str, cmd: MediaCommand) -> Result<(), HostError> { v2_backend_policy::send_media_command(p, cmd) }
-   fn update_custom_rpc(&self, p: &str, s: Option<&CustomRpcSnapshot>) -> Result<(), HostError> { v2_backend_policy::update_custom_rpc(p, s) }
-   fn update_music_rpc(&self, p: &str, s: Option<&MusicRpcSnapshot>) -> Result<(), HostError> { v2_backend_policy::update_music_rpc(p, s) }
-   fn validate_listenbrainz_base(&self, url: &str) -> Result<Option<String>, HostError> { v2_backend_policy::validate_listenbrainz_base(url) }
-   fn send_local_overlay_notification(&self, p: &str, req: &LocalOverlayRequest) -> Result<(), HostError> { v2_backend_policy::send_local_overlay_notification(p, req) }
-   fn set_telemetry_policy(&self, p: &str, pol: Option<&TelemetryPolicy>) -> Result<(), HostError> { v2_backend_policy::set_telemetry_policy(p, pol) }
-   fn revoke_plugin_v2_resources(&self, p: &str) { v2_backend_policy::revoke_plugin_v2_resources(p); }
-
-   // ---- Stage 0C-2 delegation (ui_tap / menus / composer / rest / store-read) ----
-
-   fn set_ui_targets(&self, p: &str, t: &[UiTarget]) -> Result<(), HostError> { crate::wasm_v2_io::set_ui_targets(p, t) }
-   fn set_ui_text_scopes(&self, p: &str, s: &[UiTarget]) -> Result<(), HostError> { crate::wasm_v2_io::set_ui_text_scopes(p, s) }
-   fn notify_view(&self, _p: &str, v: u64) -> Result<(), HostError> {
-      if crate::actions::notify_view(v) { Ok(()) } else { Err(HostError::Unavailable) }
+   fn set_url_intercept_enabled(&self, p: &str, en: bool) -> Result<(), HostError> {
+      v2_backend_policy::set_url_intercept_enabled(p, en)
    }
-   fn register_menu_contributor(&self, p: &str, k: &[MenuKind]) -> Result<(), HostError> { crate::wasm_v2_io::register_menu_contributor(p, k) }
-   fn unregister_menu_contributors(&self, p: &str) -> Result<(), HostError> { crate::wasm_v2_io::unregister_menu_contributors(p) }
-   fn request_composer_text(&self, p: &str) -> Result<u64, HostError> { crate::wasm_v2_io::request_composer_text(p) }
-   fn composer_insert(&self, p: &str, t: &str, f: bool) -> Result<(), HostError> { crate::wasm_v2_io::composer_insert(p, t, f) }
-   fn composer_mention(&self, p: &str, c: &str, u: &str) -> Result<(), HostError> { crate::wasm_v2_io::composer_mention(p, c, u) }
-   fn composer_replace(&self, p: &str, t: &str) -> Result<(), HostError> { crate::wasm_v2_io::actions_bridge::composer_replace(p, t) }
-   fn set_picker_send_policy(&self, p: &str, g: bool, s: bool) -> Result<(), HostError> { crate::wasm_v2_io::set_picker_send_policy(p, g, s) }
-   fn set_upload_filename_policy(&self, p: &str, pol: Option<&UploadFilenamePolicy>) -> Result<(), HostError> { crate::wasm_v2_io::set_upload_filename_policy(p, pol) }
-   fn set_upload_filename_callback(&self, p: &str, en: bool) -> Result<(), HostError> { crate::wasm_v2_io::set_upload_filename_callback(p, en) }
-   fn rest_send(&self, p: &str, r: &RestRoute) -> Result<u64, HostError> { crate::wasm_v2_io::rest_send(p, r) }
-   fn cancel_request(&self, p: &str, id: u64) -> Result<(), HostError> { crate::wasm_v2_io::cancel_request(p, id) }
-   fn subscribe_rest_responses(&self, p: &str, c: &[RestInterceptClass]) -> Result<(), HostError> { crate::wasm_v2_io::subscribe_rest_responses(p, c) }
-   fn is_valid_attachment_url(&self, u: &str) -> bool { crate::wasm_v2_io::is_valid_attachment_url(u) }
-   fn fetch_attachment(&self, p: &str, u: &str) -> Result<u64, HostError> { crate::wasm_v2_io::fetch_attachment(p, u) }
-   fn store_read(&self, p: &str, q: &[StoreQuery]) -> Result<u64, HostError> { crate::wasm_v2_io::store_read(p, q) }
-   fn open_url(&self, p: &str, u: &str) -> Result<(), HostError> { crate::wasm_v2_io::actions_bridge::open_url(p, u) }
-   fn http_fetch(&self, p: &str, r: &phencord_sdk::types_v2_wave3::HttpRequest) -> Result<u64, HostError> { crate::wasm_v2_io::actions_bridge::http_fetch_submit(p, r) }
-   fn cancel_http(&self, p: &str, id: u64) -> Result<(), HostError> { crate::wasm_v2_io::actions_bridge::http_fetch_cancel(p, id) }
-   fn send_message(&self, p: &str, c: &str, t: &str, r: Option<&str>, g: Option<u64>) -> Result<u64, HostError> { crate::wasm_v2_io::actions_bridge::send_message(p, c, t, r, g) }
-   fn edit_message(&self, p: &str, c: &str, m: &str, t: &str, g: u64) -> Result<u64, HostError> { crate::wasm_v2_io::actions_bridge::edit_message(p, c, m, t, g) }
-   fn delete_message(&self, p: &str, c: &str, m: &str, g: u64) -> Result<u64, HostError> { crate::wasm_v2_io::actions_bridge::delete_message(p, c, m, g) }
-   fn set_reaction(&self, p: &str, c: &str, m: &str, e: &str, add: bool, g: Option<u64>) -> Result<u64, HostError> { crate::wasm_v2_io::actions_bridge::set_reaction(p, c, m, e, add, g) }
-   fn mark_channel_read(&self, p: &str, c: &str) -> Result<(), HostError> { crate::wasm_v2_io::actions_bridge::mark_channel_read(p, c) }
-   fn mark_guilds_read(&self, p: &str, gs: &[String]) -> Result<(), HostError> { crate::wasm_v2_io::actions_bridge::mark_guilds_read(p, gs) }
-   fn save_bytes_to_downloads(&self, p: &str, name: &str, d: &[u8]) -> Result<bool, HostError> { crate::wasm_v2_io::actions_bridge::save_bytes_to_downloads(p, name, d) }
-   fn save_attachment_to_downloads(&self, p: &str, u: &str, h: Option<&str>) -> Result<u64, HostError> { crate::wasm_v2_io::actions_bridge::save_attachment_to_downloads(p, u, h) }
-   fn set_keybinds(&self, p: &str, c: &[phencord_sdk::types_v2_wave3::KeyChord]) -> Result<(), HostError> { super::v2_backend_wave3::set_keybinds(p, c) }
-   fn is_action_key_held(&self, p: &str, k: phencord_sdk::types_v2_wave3::HeldActionKey) -> Result<bool, HostError> { super::v2_backend_wave3::is_action_key_held(p, k) }
-   fn set_wave3_client_policy(&self, p: &str, b: u32, z: Option<u32>, s: Option<u8>) -> Result<(), HostError> { super::v2_policy_wave3::set_wave3_client_policy(p, b, z, s) }
-   fn set_oneko_config(&self, p: &str, e: bool, sp: f32) -> Result<(), HostError> { super::v2_policy_wave3::set_oneko_config(p, e, sp) }
+   fn set_url_confirm_policy(
+      &self,
+      p: &str,
+      pol: Option<&UrlConfirmPolicy>,
+   ) -> Result<(), HostError> {
+      v2_backend_policy::set_url_confirm_policy(p, pol)
+   }
+   fn publish_panel_snapshot(&self, p: &str, id: &str, json: &str) -> Result<(), HostError> {
+      v2_backend_policy::publish_panel_snapshot(p, id, json)
+   }
+   fn clear_panel_snapshot(&self, p: &str, id: &str) -> Result<(), HostError> {
+      v2_backend_policy::clear_panel_snapshot(p, id)
+   }
+   fn set_typing_suppression(&self, p: &str, en: bool, ex: &[String]) -> Result<(), HostError> {
+      v2_backend_policy::set_typing_suppression(p, en, ex)
+   }
+   fn set_message_alert_mute(
+      &self,
+      p: &str,
+      pol: Option<&MessageAlertPolicy>,
+   ) -> Result<(), HostError> {
+      v2_backend_policy::set_message_alert_mute(p, pol)
+   }
+   fn set_custom_idle_policy(
+      &self,
+      p: &str,
+      pol: Option<&CustomIdlePolicy>,
+   ) -> Result<(), HostError> {
+      v2_backend_policy::set_custom_idle_policy(p, pol)
+   }
+   fn set_presence_filter(
+      &self,
+      p: &str,
+      pol: Option<&PresenceFilterPolicy>,
+   ) -> Result<(), HostError> {
+      v2_backend_policy::set_presence_filter(p, pol)
+   }
+   fn set_auto_dnd_policy(&self, p: &str, pol: Option<&AutoDndPolicy>) -> Result<(), HostError> {
+      v2_backend_policy::set_auto_dnd_policy(p, pol)
+   }
+   fn set_status(&self, p: &str, st: UserStatus, dur: Option<u64>) -> Result<(), HostError> {
+      v2_backend_policy::set_status(p, st, dur)
+   }
+   fn restore_status_on_disable(&self, p: &str, st: Option<UserStatus>) -> Result<(), HostError> {
+      v2_backend_policy::restore_status_on_disable(p, st)
+   }
+   fn request_presence_publish(&self, p: &str) -> Result<(), HostError> {
+      v2_backend_policy::request_presence_publish(p)
+   }
+   fn own_rpc_app_ids(&self, p: &str) -> Result<Vec<String>, HostError> {
+      v2_backend_policy::own_rpc_app_ids(p)
+   }
+   fn set_client_ui_policy(&self, p: &str, patch: &ClientUiPolicyPatch) -> Result<(), HostError> {
+      v2_backend_policy::set_client_ui_policy(p, patch)
+   }
+   fn set_experiments_enabled(&self, p: &str, en: bool) -> Result<(), HostError> {
+      v2_backend_policy::set_experiments_enabled(p, en)
+   }
+   fn set_input_policy(
+      &self,
+      p: &str,
+      f1: Option<bool>,
+      mid: Option<bool>,
+   ) -> Result<(), HostError> {
+      v2_backend_policy::set_input_policy(p, f1, mid)
+   }
+   fn set_system_badge_suppressed(&self, p: &str, sup: bool) -> Result<(), HostError> {
+      v2_backend_policy::set_system_badge_suppressed(p, sup)
+   }
+   fn show_typed_toast(&self, p: &str, body: &str, kind: ToastKind) -> Result<(), HostError> {
+      v2_backend_policy::show_typed_toast(p, body, kind)
+   }
+   fn copy_text(&self, p: &str, text: &str) -> Result<bool, HostError> {
+      v2_backend_policy::copy_text(p, text)
+   }
+   fn navigate(&self, p: &str, route: &NavRoute) -> Result<NavigateStatus, HostError> {
+      v2_backend_policy::navigate(p, route)
+   }
+   fn request_visible_channel(&self, p: &str) -> Result<u64, HostError> {
+      v2_backend_policy::request_visible_channel(p)
+   }
+   fn local_utc_offset_at(&self, unix_secs: i64) -> Result<Option<i32>, HostError> {
+      v2_backend_policy::local_utc_offset_at(unix_secs)
+   }
+   fn set_timer(&self, p: &str, ms: u64, rep: bool) -> Result<u64, HostError> {
+      v2_backend_policy::set_timer(p, ms, rep)
+   }
+   fn cancel_timer(&self, p: &str, id: u64) -> Result<(), HostError> {
+      v2_backend_policy::cancel_timer(p, id)
+   }
+   fn get_media_snapshot(&self, p: &str) -> Result<Option<MediaTrackSnapshot>, HostError> {
+      v2_backend_policy::get_media_snapshot(p)
+   }
+   fn request_media_refresh(&self, p: &str) -> Result<(), HostError> {
+      v2_backend_policy::request_media_refresh(p)
+   }
+   fn send_media_command(&self, p: &str, cmd: MediaCommand) -> Result<(), HostError> {
+      v2_backend_policy::send_media_command(p, cmd)
+   }
+   fn update_custom_rpc(&self, p: &str, s: Option<&CustomRpcSnapshot>) -> Result<(), HostError> {
+      v2_backend_policy::update_custom_rpc(p, s)
+   }
+   fn update_music_rpc(&self, p: &str, s: Option<&MusicRpcSnapshot>) -> Result<(), HostError> {
+      v2_backend_policy::update_music_rpc(p, s)
+   }
+   fn validate_listenbrainz_base(&self, url: &str) -> Result<Option<String>, HostError> {
+      v2_backend_policy::validate_listenbrainz_base(url)
+   }
+   fn send_local_overlay_notification(
+      &self,
+      p: &str,
+      req: &LocalOverlayRequest,
+   ) -> Result<(), HostError> {
+      v2_backend_policy::send_local_overlay_notification(p, req)
+   }
+   fn set_telemetry_policy(&self, p: &str, pol: Option<&TelemetryPolicy>) -> Result<(), HostError> {
+      v2_backend_policy::set_telemetry_policy(p, pol)
+   }
+   fn revoke_plugin_v2_resources(&self, p: &str) {
+      v2_backend_policy::revoke_plugin_v2_resources(p);
+   }
+
+   // ---- Stage 0C-2 delegation (ui_tap / menus / composer / rest / store-read)
+   // ----
+
+   fn set_ui_targets(&self, p: &str, t: &[UiTarget]) -> Result<(), HostError> {
+      crate::wasm_v2_io::set_ui_targets(p, t)
+   }
+   fn set_ui_text_scopes(&self, p: &str, s: &[UiTarget]) -> Result<(), HostError> {
+      crate::wasm_v2_io::set_ui_text_scopes(p, s)
+   }
+   fn notify_view(&self, _p: &str, v: u64) -> Result<(), HostError> {
+      if crate::actions::notify_view(v) {
+         Ok(())
+      } else {
+         Err(HostError::Unavailable)
+      }
+   }
+   fn register_menu_contributor(&self, p: &str, k: &[MenuKind]) -> Result<(), HostError> {
+      crate::wasm_v2_io::register_menu_contributor(p, k)
+   }
+   fn unregister_menu_contributors(&self, p: &str) -> Result<(), HostError> {
+      crate::wasm_v2_io::unregister_menu_contributors(p)
+   }
+   fn request_composer_text(&self, p: &str) -> Result<u64, HostError> {
+      crate::wasm_v2_io::request_composer_text(p)
+   }
+   fn composer_insert(&self, p: &str, t: &str, f: bool) -> Result<(), HostError> {
+      crate::wasm_v2_io::composer_insert(p, t, f)
+   }
+   fn composer_mention(&self, p: &str, c: &str, u: &str) -> Result<(), HostError> {
+      crate::wasm_v2_io::composer_mention(p, c, u)
+   }
+   fn composer_replace(&self, p: &str, t: &str) -> Result<(), HostError> {
+      crate::wasm_v2_io::actions_bridge::composer_replace(p, t)
+   }
+   fn set_picker_send_policy(&self, p: &str, g: bool, s: bool) -> Result<(), HostError> {
+      crate::wasm_v2_io::set_picker_send_policy(p, g, s)
+   }
+   fn set_upload_filename_policy(
+      &self,
+      p: &str,
+      pol: Option<&UploadFilenamePolicy>,
+   ) -> Result<(), HostError> {
+      crate::wasm_v2_io::set_upload_filename_policy(p, pol)
+   }
+   fn set_upload_filename_callback(&self, p: &str, en: bool) -> Result<(), HostError> {
+      crate::wasm_v2_io::set_upload_filename_callback(p, en)
+   }
+   fn rest_send(&self, p: &str, r: &RestRoute) -> Result<u64, HostError> {
+      crate::wasm_v2_io::rest_send(p, r)
+   }
+   fn cancel_request(&self, p: &str, id: u64) -> Result<(), HostError> {
+      crate::wasm_v2_io::cancel_request(p, id)
+   }
+   fn subscribe_rest_responses(&self, p: &str, c: &[RestInterceptClass]) -> Result<(), HostError> {
+      crate::wasm_v2_io::subscribe_rest_responses(p, c)
+   }
+   fn is_valid_attachment_url(&self, u: &str) -> bool {
+      crate::wasm_v2_io::is_valid_attachment_url(u)
+   }
+   fn fetch_attachment(&self, p: &str, u: &str) -> Result<u64, HostError> {
+      crate::wasm_v2_io::fetch_attachment(p, u)
+   }
+   fn store_read(&self, p: &str, q: &[StoreQuery]) -> Result<u64, HostError> {
+      crate::wasm_v2_io::store_read(p, q)
+   }
+   fn open_url(&self, p: &str, u: &str) -> Result<(), HostError> {
+      crate::wasm_v2_io::actions_bridge::open_url(p, u)
+   }
+   fn http_fetch(
+      &self,
+      p: &str,
+      r: &phencord_sdk::types_v2_wave3::HttpRequest,
+   ) -> Result<u64, HostError> {
+      crate::wasm_v2_io::actions_bridge::http_fetch_submit(p, r)
+   }
+   fn cancel_http(&self, p: &str, id: u64) -> Result<(), HostError> {
+      crate::wasm_v2_io::actions_bridge::http_fetch_cancel(p, id)
+   }
+   fn send_message(
+      &self,
+      p: &str,
+      c: &str,
+      t: &str,
+      r: Option<&str>,
+      g: Option<u64>,
+   ) -> Result<u64, HostError> {
+      crate::wasm_v2_io::actions_bridge::send_message(p, c, t, r, g)
+   }
+   fn edit_message(&self, p: &str, c: &str, m: &str, t: &str, g: u64) -> Result<u64, HostError> {
+      crate::wasm_v2_io::actions_bridge::edit_message(p, c, m, t, g)
+   }
+   fn delete_message(&self, p: &str, c: &str, m: &str, g: u64) -> Result<u64, HostError> {
+      crate::wasm_v2_io::actions_bridge::delete_message(p, c, m, g)
+   }
+   fn set_reaction(
+      &self,
+      p: &str,
+      c: &str,
+      m: &str,
+      e: &str,
+      add: bool,
+      g: Option<u64>,
+   ) -> Result<u64, HostError> {
+      crate::wasm_v2_io::actions_bridge::set_reaction(p, c, m, e, add, g)
+   }
+   fn mark_channel_read(&self, p: &str, c: &str) -> Result<(), HostError> {
+      crate::wasm_v2_io::actions_bridge::mark_channel_read(p, c)
+   }
+   fn mark_guilds_read(&self, p: &str, gs: &[String]) -> Result<(), HostError> {
+      crate::wasm_v2_io::actions_bridge::mark_guilds_read(p, gs)
+   }
+   fn save_bytes_to_downloads(&self, p: &str, name: &str, d: &[u8]) -> Result<bool, HostError> {
+      crate::wasm_v2_io::actions_bridge::save_bytes_to_downloads(p, name, d)
+   }
+   fn save_attachment_to_downloads(
+      &self,
+      p: &str,
+      u: &str,
+      h: Option<&str>,
+   ) -> Result<u64, HostError> {
+      crate::wasm_v2_io::actions_bridge::save_attachment_to_downloads(p, u, h)
+   }
+   fn set_keybinds(
+      &self,
+      p: &str,
+      c: &[phencord_sdk::types_v2_wave3::KeyChord],
+   ) -> Result<(), HostError> {
+      super::v2_backend_wave3::set_keybinds(p, c)
+   }
+   fn is_action_key_held(
+      &self,
+      p: &str,
+      k: phencord_sdk::types_v2_wave3::HeldActionKey,
+   ) -> Result<bool, HostError> {
+      super::v2_backend_wave3::is_action_key_held(p, k)
+   }
+   fn set_wave3_client_policy(
+      &self,
+      p: &str,
+      b: u32,
+      z: Option<u32>,
+      s: Option<u8>,
+   ) -> Result<(), HostError> {
+      super::v2_policy_wave3::set_wave3_client_policy(p, b, z, s)
+   }
+   fn set_oneko_config(&self, p: &str, e: bool, sp: f32) -> Result<(), HostError> {
+      super::v2_policy_wave3::set_oneko_config(p, e, sp)
+   }
 }

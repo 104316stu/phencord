@@ -60,7 +60,11 @@ impl WasmUiIndex {
          UiLeafTarget::IdPrefix(p) => self.id_prefix.push((p.clone(), hit)),
          UiLeafTarget::AutomationPrefix(p) => self.automation_prefix.push((p.clone(), hit)),
          UiLeafTarget::IdOrAutomation(s) => {
-            self.id_or_automation.entry(s.clone()).or_default().push(hit)
+            self
+               .id_or_automation
+               .entry(s.clone())
+               .or_default()
+               .push(hit)
          },
          UiLeafTarget::IdOrAutomationPrefix(p) => {
             self.id_or_automation_prefix.push((p.clone(), hit))
@@ -310,7 +314,9 @@ pub(super) fn publish(
    ui_text_scopes: &BTreeMap<String, Vec<WitUiTarget>>,
 ) {
    let next = WasmUiTable::build(ui_targets, ui_text_scopes).map(Arc::new);
-   *WASM_UI_TABLE.write().unwrap_or_else(PoisonError::into_inner) = next;
+   *WASM_UI_TABLE
+      .write()
+      .unwrap_or_else(PoisonError::into_inner) = next;
    WASM_UI_GEN.fetch_add(1, Ordering::AcqRel);
 }
 

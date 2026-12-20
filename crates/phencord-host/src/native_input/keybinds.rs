@@ -65,7 +65,8 @@ pub enum KeyCode {
    F12,
 }
 
-/// Modifier key bitmask (`PLATFORM` maps to Command on macOS and Win on Windows).
+/// Modifier key bitmask (`PLATFORM` maps to Command on macOS and Win on
+/// Windows).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModifierMask(u8);
 
@@ -529,7 +530,8 @@ pub fn clear_all_held_keys() {
    HELD_ACTION_KEYS.store(0, Ordering::Release);
 }
 
-/// Updates modifier bits in [`HELD_ACTION_KEYS`] without disturbing `Backspace`.
+/// Updates modifier bits in [`HELD_ACTION_KEYS`] without disturbing
+/// `Backspace`.
 #[inline]
 pub fn handle_os_flags_changed(modifiers: ModifierMask) {
    let new_mods = modifiers_to_held_mask(modifiers);
@@ -537,10 +539,13 @@ pub fn handle_os_flags_changed(modifiers: ModifierMask) {
    if (cur & MODIFIER_HELD_MASK) == new_mods {
       return;
    }
-   let _ = update_atomic_u32(&HELD_ACTION_KEYS, |v| Some((v & !MODIFIER_HELD_MASK) | new_mods));
+   let _ = update_atomic_u32(&HELD_ACTION_KEYS, |v| {
+      Some((v & !MODIFIER_HELD_MASK) | new_mods)
+   });
 }
 
-/// Records held-key state for an OS key-down event without dispatching keybinds.
+/// Records held-key state for an OS key-down event without dispatching
+/// keybinds.
 #[inline]
 pub(super) fn record_os_key_down(key: KeyCode, modifiers: ModifierMask) {
    if key == KeyCode::Backspace {

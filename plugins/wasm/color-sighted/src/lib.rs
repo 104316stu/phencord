@@ -4,7 +4,14 @@
 #![deny(unsafe_code)]
 
 use phencord_sdk::{
-    Cx, CxV2, NoSettings, Plugin, PluginError, PluginManifest, PluginManifestV2, PluginV2,
+   Cx,
+   CxV2,
+   NoSettings,
+   Plugin,
+   PluginError,
+   PluginManifest,
+   PluginManifestV2,
+   PluginV2,
 };
 
 /// Wave 3 client UI policy bit for `ColorSighted` (`1 << 6`).
@@ -41,49 +48,48 @@ pub const COLOR_SIGHTED_CSS: &str = ":root {\n\
 )]
 #[derive(Debug, Default)]
 pub struct ColorSighted {
-    enabled: bool,
+   enabled: bool,
 }
 
 impl ColorSighted {
-    pub fn is_enabled(&self) -> bool {
-        self.enabled
-    }
+   pub fn is_enabled(&self) -> bool {
+      self.enabled
+   }
 }
 
 impl Plugin for ColorSighted {
-    type Settings = NoSettings;
+   type Settings = NoSettings;
 
-    fn manifest() -> PluginManifest {
-        ColorSighted::manifest()
-    }
+   fn manifest() -> PluginManifest {
+      ColorSighted::manifest()
+   }
 
-    fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
-        Ok(())
-    }
+   fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
+      Ok(())
+   }
 }
 
 impl PluginV2 for ColorSighted {
-    fn manifest_v2() -> PluginManifestV2 {
-        ColorSighted::manifest_v2()
-    }
+   fn manifest_v2() -> PluginManifestV2 {
+      ColorSighted::manifest_v2()
+   }
 
-    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
-        cx.policy()
-            .set_client_ui_policy(POLICY_COLOR_SIGHTED, None, None)?;
-        if let Err(err) = cx.ui().set_css(COLOR_SIGHTED_CSS) {
-            let _ = cx.policy().set_client_ui_policy(0, None, None);
-            return Err(err.into());
-        }
-        self.enabled = true;
-        Ok(())
-    }
+   fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
+      cx.policy()
+         .set_client_ui_policy(POLICY_COLOR_SIGHTED, None, None)?;
+      if let Err(err) = cx.ui().set_css(COLOR_SIGHTED_CSS) {
+         let _ = cx.policy().set_client_ui_policy(0, None, None);
+         return Err(err.into());
+      }
+      self.enabled = true;
+      Ok(())
+   }
 
-    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
-        self.enabled = false;
-        let _ = cx.ui().clear_css();
-        let _ = cx.policy().set_client_ui_policy(0, None, None);
-    }
+   fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
+      self.enabled = false;
+      let _ = cx.ui().clear_css();
+      let _ = cx.policy().set_client_ui_policy(0, None, None);
+   }
 }
 
-#[cfg(test)]
-mod tests;
+#[cfg(test)] mod tests;

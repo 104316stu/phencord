@@ -14,7 +14,8 @@ use super::{
    },
 };
 
-/// Highlights unified diff / patch lines (`+`, `-`, `@@`, `diff `, `---`, `+++`).
+/// Highlights unified diff / patch lines (`+`, `-`, `@@`, `diff `, `---`,
+/// `+++`).
 pub(super) fn tokenize_diff(
    src: &str,
    default_fg: [u8; 3],
@@ -55,7 +56,8 @@ pub(super) fn tokenize_diff(
    em.finish()
 }
 
-/// Highlights Markdown headings, fences, blockquotes, comments, and inline code.
+/// Highlights Markdown headings, fences, blockquotes, comments, and inline
+/// code.
 pub(super) fn tokenize_markdown(
    src: &str,
    default_fg: [u8; 3],
@@ -152,7 +154,8 @@ pub(super) fn tokenize_html(
       let b = bytes[pos];
       if in_tag {
          if b.is_ascii_whitespace() {
-            // Advance past every ASCII whitespace byte including `\n` and `\x0C`.
+            // Advance past every ASCII whitespace byte including `\n` and
+            // `\x0C`.
             let mut end = pos + 1;
             while end < len && bytes[end].is_ascii_whitespace() {
                end += 1;
@@ -184,7 +187,15 @@ pub(super) fn tokenize_html(
             } else {
                pos + 1
             };
-            em.emit(pos, end, if b >= 0x80 { TokenKind::Plain } else { TokenKind::Punctuation });
+            em.emit(
+               pos,
+               end,
+               if b >= 0x80 {
+                  TokenKind::Plain
+               } else {
+                  TokenKind::Punctuation
+               },
+            );
             pos = end;
          }
          continue;

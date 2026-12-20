@@ -176,15 +176,7 @@ unsafe fn present_sprite(hwnd: *mut c_void, x: i32, y: i32, bgra: &[u8; FRAME_BY
             alpha_format:          AC_SRC_ALPHA,
          };
          updated = UpdateLayeredWindow(
-            hwnd,
-            screen_dc,
-            &dst,
-            &size,
-            mem_dc,
-            &src,
-            0,
-            &blend,
-            ULW_ALPHA,
+            hwnd, screen_dc, &dst, &size, mem_dc, &src, 0, &blend, ULW_ALPHA,
          ) != 0;
          SelectObject(mem_dc, old);
          DeleteObject(hbm);

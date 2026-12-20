@@ -228,7 +228,8 @@ fn untrusted_default_enabled_does_not_auto_exec_and_required_plugins_cannot_be_s
       .insert("_core/noTrack".to_owned(), false);
    assert!(!super::is_wasm_enabled(&legacy_core_off, "noTrack"));
 
-   // Booting native plugins keeps zero required host plugins and leaves `fakeNitro` unshadowed.
+   // Booting native plugins keeps zero required host plugins and leaves
+   // `fakeNitro` unshadowed.
    let mut forced = std::collections::HashSet::new();
    forced.insert("fakeNitro".to_owned());
    set_shadowed_snapshot(forced);
@@ -515,21 +516,22 @@ fn waiting_for_ready_clears_even_when_only_wasm_gateway_is_active() {
    let _g = TestGuard::acquire();
    let cfg = PhencordConfig::default();
    crate::plugins::init_at_boot(&cfg);
-   // Simulate a WASM plugin holding `Grant::Gateway` alongside a `HookCaps::GATEWAY` spec.
+   // Simulate a WASM plugin holding `Grant::Gateway` alongside a
+   // `HookCaps::GATEWAY` spec.
    super::WASM_ACTIVE_GRANTS.store(GrantSet::bit(Grant::Gateway), Ordering::Release);
    static TEST_GW_SPEC: crate::plugins::api::PluginSpec = crate::plugins::api::PluginSpec {
-      id: "testGatewayWasm",
-      name: "TestGatewayWasm",
-      description: "Test gateway spec",
-      authors: &[],
-      tags: &[],
-      required: false,
-      hidden: false,
-      default_enabled: false,
+      id:               "testGatewayWasm",
+      name:             "TestGatewayWasm",
+      description:      "Test gateway spec",
+      authors:          &[],
+      tags:             &[],
+      required:         false,
+      hidden:           false,
+      default_enabled:  false,
       requires_restart: false,
-      dependencies: &[],
-      settings: &[],
-      capabilities: crate::plugins::api::HookCaps::GATEWAY,
+      dependencies:     &[],
+      settings:         &[],
+      capabilities:     crate::plugins::api::HookCaps::GATEWAY,
    };
    crate::plugins::note_enabled_at_runtime_for_tests(&TEST_GW_SPEC);
    assert!(crate::plugins::waiting_for_ready_for_tests());

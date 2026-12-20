@@ -218,17 +218,17 @@ fn outgoing_message_enforces_payload_cap_and_raw_rewrite_edge_cases() {
    );
 
    // Single-field removal yields {}.
-   let Verdict::Modified(empty) =
-      plugin.with_cx(&mut host, |p, cx| {
-         p.on_outgoing_message_v2(cx, r#"{"telemetry":true}"#)
-      })
-   else {
+   let Verdict::Modified(empty) = plugin.with_cx(&mut host, |p, cx| {
+      p.on_outgoing_message_v2(cx, r#"{"telemetry":true}"#)
+   }) else {
       panic!("expected Modified for single telemetry field");
    };
    assert_eq!(empty, "{}");
 
-   // Duplicate keys, escaped keys, nested keys preserved, non-string content kept.
-   let tricky = r#"{"\u0074elemetry":1,"telemetry":2,"meta":{"telemetry":3},"content":123,"ok":"y"}"#;
+   // Duplicate keys, escaped keys, nested keys preserved, non-string content
+   // kept.
+   let tricky =
+      r#"{"\u0074elemetry":1,"telemetry":2,"meta":{"telemetry":3},"content":123,"ok":"y"}"#;
    let Verdict::Modified(raw_tricky) =
       plugin.with_cx(&mut host, |p, cx| p.on_outgoing_message_v2(cx, tricky))
    else {
@@ -253,7 +253,8 @@ fn outgoing_message_enforces_payload_cap_and_raw_rewrite_edge_cases() {
       Some("https://discord.com/channels/1/2?k=1")
    );
 
-   // Malformed, non-object, lone surrogate, and over-nested payloads pass untouched.
+   // Malformed, non-object, lone surrogate, and over-nested payloads pass
+   // untouched.
    let deep = format!(
       r#"{{"telemetry":true,"x":{}{}}}"#,
       "[".repeat(130),

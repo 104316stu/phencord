@@ -66,7 +66,8 @@ fn bootstrap_run_plugin_boot_publishes_scan_gates_fakenitro_and_records_health()
    set_runtime_scan_for_tests(None);
    let mut no_settings = full_report.clone();
    no_settings.settings = Err("missing settings hooks".to_owned());
-   let _ = crate::bootstrap::run_plugin_boot(&no_settings, &cfg, |_| Ok("10 nitro hooks".to_owned()));
+   let _ =
+      crate::bootstrap::run_plugin_boot(&no_settings, &cfg, |_| Ok("10 nitro hooks".to_owned()));
    assert!(find_spec("_core/settings").is_none());
 
    // 3. Partial FakeNitro (missing outgoing + custom themes): still installs,
@@ -303,9 +304,9 @@ fn expand_dependencies_skips_non_native_dependencies_and_registry_has_none() {
       match id {
          "gameActivityToggle" => {
             &[
-               "themeAttributes",   // UnsupportedOnPhoenix
-               "pinDms",            // BuiltIntoDiscord
-               "vcDoubleClick",     // UnavailableOnPlatform (missing voice_join_guard)
+               "themeAttributes", // UnsupportedOnPhoenix
+               "pinDms",          // BuiltIntoDiscord
+               "vcDoubleClick",   // UnavailableOnPlatform (missing voice_join_guard)
             ]
          },
          _ => &[],

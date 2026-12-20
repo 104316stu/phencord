@@ -18,7 +18,8 @@ pub const MAX_TABLES: usize = 16;
 pub const MAX_TABLE_ELEMENTS: usize = 10_000;
 /// Maximum component/core instances per plugin store.
 pub const MAX_INSTANCES: usize = 8;
-/// Maximum bytes lifted from guest to host per component hostcall (256 KiB payload + 32 KiB framing headroom).
+/// Maximum bytes lifted from guest to host per component hostcall (256 KiB
+/// payload + 32 KiB framing headroom).
 pub const HOSTCALL_FUEL_BYTES: usize = 288 * 1024;
 /// Maximum live component-model handle-table slots permitted per plugin store.
 pub const MAX_COMPONENT_HANDLES: usize = 256;

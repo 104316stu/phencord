@@ -145,27 +145,90 @@ fn language_alias_resolution_covers_all_supported_languages() {
 #[test]
 fn highlights_all_20_languages_with_valid_spans_and_distinct_tokens() {
    let samples = [
-      ("rust", "#[derive(Debug)]\npub fn greet<'a>(name: &'a str) -> String {\n   // comment\n   let x: usize = 0xFF_u8 as usize;\n   if x > 0 { println!(\"hi {name}\"); }\n   'z'.to_string()\n}\nlet raw = r#\"a\"b\"#;"),
-      ("js", "// JS sample\nexport async function fetchData(url) {\n  const res = await fetch(`${url}`);\n  return res ?? null;\n}"),
-      ("ts", "interface User { id: number; name: string; }\nexport const get = (u: User): boolean => u.id > 0;"),
-      ("py", "@decorator\ndef run(items: list[str]) -> bool:\n    \"\"\"doc\"\"\"\n    # comment\n    if not items:\n        return False\n    return True"),
-      ("go", "package main\n// greet\nfunc main() {\n\ts := `raw`\n\tfor i := 0; i < 10; i++ { println(s, i, nil) }\n}"),
-      ("c", "#include <stdio.h>\n/* block */\nint main(void) {\n  const int n = 42;\n  return n;\n}"),
-      ("cpp", "#pragma once\nnamespace demo {\nconstexpr auto count = 100;\nclass Foo { public: void bar() {} };\n}"),
-      ("java", "@Override\npublic class App {\n  public static void main(String[] args) {\n    System.out.println(\"ok\");\n  }\n}"),
-      ("cs", "[Attribute]\npublic class Service {\n  public async Task<int> RunAsync() => await Task.FromResult(1);\n}"),
-      ("json", "{\n  // jsonc comment\n  \"name\": \"phencord\",\n  \"version\": 2,\n  \"enabled\": true\n}"),
-      ("html", "<!-- header -->\n<!DOCTYPE html>\n<div class=\"card\" data-id='7'>Hello &amp; world</div>"),
-      ("css", "@media (min-width: 600px) {\n  #app .card {\n    color: #1e1e2e;\n    font-size: 14px;\n  }\n}"),
-      ("sql", "-- fetch active users\nSELECT id, COUNT(*) FROM users WHERE active = TRUE AND note = 'it''s fine';"),
-      ("bash", "#!/bin/bash\nexport MODE=\"prod\"\nif [ -n \"$MODE\" ]; then\n  echo \"${MODE}\"\nfi"),
-      ("yaml", "# config\nserver:\n  host: \"localhost\" # inline\n  port: 8080\n  enabled: true\n  - item"),
-      ("toml", "# pkg\n[package]\nname = \"phencord\"\nversion = 1\nenabled = true\nnote = \"\"\"\nmulti\nline\n\"\"\""),
-      ("md", "# Heading\n> quote\nUse `inline_code` and <!-- note -->\n```rust\nlet x = 1;\n```"),
-      ("diff", "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n-old\n+new\n ctx"),
-      ("lua", "--[[ block ]]\nlocal function add(a, b)\n  if a == nil then return 0 end\n  return a + b\nend"),
-      ("rb", "# ruby\nclass Bot\n  def ready?\n    return true if @ok\n  end\nend"),
-      ("php", "<?php\n// greet\nfunction hello($name) {\n  if ($name === null) { return false; }\n  echo \"hi\";\n}\n?>"),
+      (
+         "rust",
+         "#[derive(Debug)]\npub fn greet<'a>(name: &'a str) -> String {\n   // comment\n   let x: usize = 0xFF_u8 as usize;\n   if x > 0 { println!(\"hi {name}\"); }\n   'z'.to_string()\n}\nlet raw = r#\"a\"b\"#;",
+      ),
+      (
+         "js",
+         "// JS sample\nexport async function fetchData(url) {\n  const res = await fetch(`${url}`);\n  return res ?? null;\n}",
+      ),
+      (
+         "ts",
+         "interface User { id: number; name: string; }\nexport const get = (u: User): boolean => u.id > 0;",
+      ),
+      (
+         "py",
+         "@decorator\ndef run(items: list[str]) -> bool:\n    \"\"\"doc\"\"\"\n    # comment\n    if not items:\n        return False\n    return True",
+      ),
+      (
+         "go",
+         "package main\n// greet\nfunc main() {\n\ts := `raw`\n\tfor i := 0; i < 10; i++ { println(s, i, nil) }\n}",
+      ),
+      (
+         "c",
+         "#include <stdio.h>\n/* block */\nint main(void) {\n  const int n = 42;\n  return n;\n}",
+      ),
+      (
+         "cpp",
+         "#pragma once\nnamespace demo {\nconstexpr auto count = 100;\nclass Foo { public: void bar() {} };\n}",
+      ),
+      (
+         "java",
+         "@Override\npublic class App {\n  public static void main(String[] args) {\n    System.out.println(\"ok\");\n  }\n}",
+      ),
+      (
+         "cs",
+         "[Attribute]\npublic class Service {\n  public async Task<int> RunAsync() => await Task.FromResult(1);\n}",
+      ),
+      (
+         "json",
+         "{\n  // jsonc comment\n  \"name\": \"phencord\",\n  \"version\": 2,\n  \"enabled\": true\n}",
+      ),
+      (
+         "html",
+         "<!-- header -->\n<!DOCTYPE html>\n<div class=\"card\" data-id='7'>Hello &amp; world</div>",
+      ),
+      (
+         "css",
+         "@media (min-width: 600px) {\n  #app .card {\n    color: #1e1e2e;\n    font-size: 14px;\n  }\n}",
+      ),
+      (
+         "sql",
+         "-- fetch active users\nSELECT id, COUNT(*) FROM users WHERE active = TRUE AND note = 'it''s fine';",
+      ),
+      (
+         "bash",
+         "#!/bin/bash\nexport MODE=\"prod\"\nif [ -n \"$MODE\" ]; then\n  echo \"${MODE}\"\nfi",
+      ),
+      (
+         "yaml",
+         "# config\nserver:\n  host: \"localhost\" # inline\n  port: 8080\n  enabled: true\n  - item",
+      ),
+      (
+         "toml",
+         "# pkg\n[package]\nname = \"phencord\"\nversion = 1\nenabled = true\nnote = \"\"\"\nmulti\nline\n\"\"\"",
+      ),
+      (
+         "md",
+         "# Heading\n> quote\nUse `inline_code` and <!-- note -->\n```rust\nlet x = 1;\n```",
+      ),
+      (
+         "diff",
+         "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n-old\n+new\n ctx",
+      ),
+      (
+         "lua",
+         "--[[ block ]]\nlocal function add(a, b)\n  if a == nil then return 0 end\n  return a + b\nend",
+      ),
+      (
+         "rb",
+         "# ruby\nclass Bot\n  def ready?\n    return true if @ok\n  end\nend",
+      ),
+      (
+         "php",
+         "<?php\n// greet\nfunction hello($name) {\n  if ($name === null) { return false; }\n  echo \"hi\";\n}\n?>",
+      ),
    ];
 
    assert!(samples.len() >= 20);
@@ -190,15 +253,42 @@ fn rust_distinguishes_keywords_control_flow_macros_lifetimes_and_raw_strings() {
    let spans = highlight_code("rust", code, &DARK_PLUS);
    assert_valid_spans(code, &spans);
 
-   assert_eq!(span_for(code, &spans, "#[").and_then(|s| s.fg), fg_of(&DARK_PLUS, TokenKind::Macro));
-   assert_eq!(span_for(code, &spans, "pub").and_then(|s| s.fg), fg_of(&DARK_PLUS, TokenKind::Keyword));
-   assert_eq!(span_for(code, &spans, "if").and_then(|s| s.fg), fg_of(&DARK_PLUS, TokenKind::ControlFlow));
-   assert_eq!(span_for(code, &spans, "println!").and_then(|s| s.fg), fg_of(&DARK_PLUS, TokenKind::Macro));
-   assert_eq!(span_for(code, &spans, "'static").and_then(|s| s.fg), fg_of(&DARK_PLUS, TokenKind::TypeName));
-   assert_eq!(span_for(code, &spans, "r#\"a\"b\"#").and_then(|s| s.fg), fg_of(&DARK_PLUS, TokenKind::String));
-   assert_eq!(span_for(code, &spans, "'\\n'").and_then(|s| s.fg), fg_of(&DARK_PLUS, TokenKind::String));
-   assert_eq!(span_for(code, &spans, "0xDEAD_BEEF").and_then(|s| s.fg), fg_of(&DARK_PLUS, TokenKind::Number));
-   assert_eq!(span_for(code, &spans, "!=").and_then(|s| s.fg), fg_of(&DARK_PLUS, TokenKind::Operator));
+   assert_eq!(
+      span_for(code, &spans, "#[").and_then(|s| s.fg),
+      fg_of(&DARK_PLUS, TokenKind::Macro)
+   );
+   assert_eq!(
+      span_for(code, &spans, "pub").and_then(|s| s.fg),
+      fg_of(&DARK_PLUS, TokenKind::Keyword)
+   );
+   assert_eq!(
+      span_for(code, &spans, "if").and_then(|s| s.fg),
+      fg_of(&DARK_PLUS, TokenKind::ControlFlow)
+   );
+   assert_eq!(
+      span_for(code, &spans, "println!").and_then(|s| s.fg),
+      fg_of(&DARK_PLUS, TokenKind::Macro)
+   );
+   assert_eq!(
+      span_for(code, &spans, "'static").and_then(|s| s.fg),
+      fg_of(&DARK_PLUS, TokenKind::TypeName)
+   );
+   assert_eq!(
+      span_for(code, &spans, "r#\"a\"b\"#").and_then(|s| s.fg),
+      fg_of(&DARK_PLUS, TokenKind::String)
+   );
+   assert_eq!(
+      span_for(code, &spans, "'\\n'").and_then(|s| s.fg),
+      fg_of(&DARK_PLUS, TokenKind::String)
+   );
+   assert_eq!(
+      span_for(code, &spans, "0xDEAD_BEEF").and_then(|s| s.fg),
+      fg_of(&DARK_PLUS, TokenKind::Number)
+   );
+   assert_eq!(
+      span_for(code, &spans, "!=").and_then(|s| s.fg),
+      fg_of(&DARK_PLUS, TokenKind::Operator)
+   );
 }
 
 #[test]
@@ -318,36 +408,73 @@ fn parses_custom_vscode_theme_json_and_rejects_oversized_payload() {
    assert_eq!(theme.name, "Phencord Neon");
    assert_eq!(theme.bg, [0x10, 0x12, 0x18]);
    assert_eq!(theme.fg, [0xEA, 0xEA, 0xEA]);
-   assert_eq!(theme.style_for(TokenKind::Comment).fg, Some([0x55, 0x66, 0x77]));
+   assert_eq!(
+      theme.style_for(TokenKind::Comment).fg,
+      Some([0x55, 0x66, 0x77])
+   );
    assert!(theme.style_for(TokenKind::Comment).italic);
-   // Higher specificity (`keyword.control`) wins even though `keyword` comes later.
-   assert_eq!(theme.style_for(TokenKind::ControlFlow).fg, Some([0xFF, 0x00, 0xAA]));
+   // Higher specificity (`keyword.control`) wins even though `keyword` comes
+   // later.
+   assert_eq!(
+      theme.style_for(TokenKind::ControlFlow).fg,
+      Some([0xFF, 0x00, 0xAA])
+   );
    assert!(theme.style_for(TokenKind::ControlFlow).bold);
-   assert_eq!(theme.style_for(TokenKind::Keyword).fg, Some([0x00, 0xAA, 0xFF]));
-   assert_eq!(theme.style_for(TokenKind::String).fg, Some([0x00, 0xFF, 0x99]));
+   assert_eq!(
+      theme.style_for(TokenKind::Keyword).fg,
+      Some([0x00, 0xAA, 0xFF])
+   );
+   assert_eq!(
+      theme.style_for(TokenKind::String).fg,
+      Some([0x00, 0xFF, 0x99])
+   );
 
    let code = "// привет\nif true { let s = \"ok\"; }";
    let spans = theme.highlight_code("rust", code);
    assert_valid_spans(code, &spans);
-   assert_eq!(span_for(code, &spans, "if").and_then(|s| s.fg), Some([0xFF, 0x00, 0xAA]));
+   assert_eq!(
+      span_for(code, &spans, "if").and_then(|s| s.fg),
+      Some([0xFF, 0x00, 0xAA])
+   );
 
    let oversized = format!("{{\"name\":\"{}\"}}", "x".repeat(MAX_THEME_JSON_BYTES));
    assert!(oversized.len() > MAX_THEME_JSON_BYTES);
    let err = parse_vscode_theme_json(&oversized).expect_err("must reject > 128 KiB");
-   assert!(err.contains("exceeds maximum allowed size"), "unexpected err: {err}");
+   assert!(
+      err.contains("exceeds maximum allowed size"),
+      "unexpected err: {err}"
+   );
    assert!(parse_vscode_theme_json("{not json").is_err());
 }
 
 #[test]
 fn utf8_multibyte_and_emoji_strings_keep_char_boundaries() {
    let cases = [
-      ("rust", "// Привет мир 🚀🦀\nlet msg = \"日本語テスト ✨ \\\"🔥\\\"\";\nlet ch = '🦀';\nlet raw = r#\"héllo 🌍\"#;"),
-      ("py", "# Привет 🐍\ns = \"\"\"émoji 🎉 \\\"Ω\\\"\"\"\"\nprint(s)"),
-      ("js", "/* こんにちは 🌟 */\nconst x = `тест ${1} 😀`; // نهاية"),
+      (
+         "rust",
+         "// Привет мир 🚀🦀\nlet msg = \"日本語テスト ✨ \\\"🔥\\\"\";\nlet ch = '🦀';\nlet raw = r#\"héllo 🌍\"#;",
+      ),
+      (
+         "py",
+         "# Привет 🐍\ns = \"\"\"émoji 🎉 \\\"Ω\\\"\"\"\"\nprint(s)",
+      ),
+      (
+         "js",
+         "/* こんにちは 🌟 */\nconst x = `тест ${1} 😀`; // نهاية",
+      ),
       ("sql", "-- Запрос 🔍\nSELECT 'café ☕ ''тест''';"),
-      ("html", "<!-- 🌈 коммент -->\n<p title=\"日本語 🚀\">Привет &amp; 👋</p>"),
-      ("yaml", "# ⚙ конфиг\nпривет: значение\nmsg: \"Привет 🌍\" # комментарий"),
-      ("toml", "title = \"Привет 🌍\" # 🚀\nnote = \"\"\"日本語\n🔥\"\"\""),
+      (
+         "html",
+         "<!-- 🌈 коммент -->\n<p title=\"日本語 🚀\">Привет &amp; 👋</p>",
+      ),
+      (
+         "yaml",
+         "# ⚙ конфиг\nпривет: значение\nmsg: \"Привет 🌍\" # комментарий",
+      ),
+      (
+         "toml",
+         "title = \"Привет 🌍\" # 🚀\nnote = \"\"\"日本語\n🔥\"\"\"",
+      ),
       ("md", "# Заголовок 🚀\nInline `код 🔥` и <!-- 🌙 -->"),
       ("diff", "@@ -1 +1 @@\n-старое 😢\n+новое 😄"),
    ];
@@ -424,12 +551,18 @@ fn multiline_html_xml_svg_tags_and_form_feed_terminate_with_valid_spans() {
       let elapsed = start.elapsed();
       assert_valid_spans(code, &spans);
       assert!(!spans.is_empty(), "expected spans for {lang}: {code:?}");
-      assert!(elapsed.as_millis() < 50, "slow highlight on {lang}: {elapsed:?}");
+      assert!(
+         elapsed.as_millis() < 50,
+         "slow highlight on {lang}: {elapsed:?}"
+      );
    }
 
    let div = "<div\n  class=\"a\"\n>hi</div>";
    let spans = highlight_code("html", div, &DARK_PLUS);
-   assert_eq!(span_for(div, &spans, "div").and_then(|s| s.fg), fg_of(&DARK_PLUS, TokenKind::Tag));
+   assert_eq!(
+      span_for(div, &spans, "div").and_then(|s| s.fg),
+      fg_of(&DARK_PLUS, TokenKind::Tag)
+   );
    assert_eq!(
       span_for(div, &spans, "class").and_then(|s| s.fg),
       fg_of(&DARK_PLUS, TokenKind::Attribute)
@@ -460,13 +593,17 @@ fn all_21_languages_terminate_on_adversarial_control_and_whitespace_bytes() {
       let elapsed = start.elapsed();
       assert_valid_spans(&payload, &spans);
       assert!(!spans.is_empty(), "expected spans for {lang}");
-      assert!(elapsed.as_millis() < 50, "slow control-byte highlight for {lang}: {elapsed:?}");
+      assert!(
+         elapsed.as_millis() < 50,
+         "slow control-byte highlight for {lang}: {elapsed:?}"
+      );
    }
 }
 
 #[test]
 fn toml_quoted_keys_highlight_as_property() {
-   let code = "\"foo.bar\" = 1\n'single.key' = true\n\"a\\\"b\".c = \"val\"\n\"unclosed = 1\n\"bad\\\" = 2";
+   let code =
+      "\"foo.bar\" = 1\n'single.key' = true\n\"a\\\"b\".c = \"val\"\n\"unclosed = 1\n\"bad\\\" = 2";
    let spans = highlight_code("toml", code, &DARK_PLUS);
    assert_valid_spans(code, &spans);
 

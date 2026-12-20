@@ -231,7 +231,11 @@ fn gesture_tokens_are_single_use_expiring_ring_bounded_and_plugin_bound() {
    let tok = mint_gesture_token_at("plugin-a", t0).unwrap();
    assert_ne!(tok.0, 0);
    // Empty or wrong plugin must neither succeed nor consume plugin-a's token.
-   assert!(!consume_gesture_token_at("", tok.0, t0 + Duration::from_millis(100)));
+   assert!(!consume_gesture_token_at(
+      "",
+      tok.0,
+      t0 + Duration::from_millis(100)
+   ));
    assert!(!consume_gesture_token_at(
       "plugin-b",
       tok.0,
@@ -413,7 +417,11 @@ fn macos_key_translation_allowlist_and_modifiers() {
       (0x6F, KeyCode::F12),
    ];
    for (raw, code) in expected {
-      assert_eq!(translate_macos_key_code(raw), Some(code), "mac key {raw:#x}");
+      assert_eq!(
+         translate_macos_key_code(raw),
+         Some(code),
+         "mac key {raw:#x}"
+      );
    }
 
    // Printable letters, digits, space, and punctuation must be rejected.
@@ -423,11 +431,18 @@ fn macos_key_translation_allowlist_and_modifiers() {
       0x22, 0x23, 0x25, 0x26, 0x28, 0x2D, 0x2E, 0x2F, 0x31,
    ];
    for raw in rejected {
-      assert_eq!(translate_macos_key_code(raw), None, "mac printable {raw:#x}");
+      assert_eq!(
+         translate_macos_key_code(raw),
+         None,
+         "mac printable {raw:#x}"
+      );
    }
 
    // Modifier mapping ignores unrelated flags (CapsLock 1<<16, Fn 1<<23).
-   assert_eq!(modifiers_from_macos((1 << 16) | (1 << 23)), ModifierMask::NONE);
+   assert_eq!(
+      modifiers_from_macos((1 << 16) | (1 << 23)),
+      ModifierMask::NONE
+   );
    assert_eq!(modifiers_from_macos(MOD_CTRL), ModifierMask::CTRL);
    assert_eq!(modifiers_from_macos(MOD_SHIFT), ModifierMask::SHIFT);
    assert_eq!(modifiers_from_macos(MOD_OPT), ModifierMask::ALT);
@@ -476,12 +491,30 @@ fn windows_key_translation_allowlist_and_modifiers() {
    assert_eq!(translate_win_vk(0xBA), None); // VK_OEM_1
    assert_eq!(translate_win_vk(0xBF), None); // VK_OEM_2
 
-   assert_eq!(modifiers_from_flags(false, false, false, false), ModifierMask::NONE);
-   assert_eq!(modifiers_from_flags(true, false, false, false), ModifierMask::SHIFT);
-   assert_eq!(modifiers_from_flags(false, true, false, false), ModifierMask::CTRL);
-   assert_eq!(modifiers_from_flags(false, false, true, false), ModifierMask::ALT);
-   assert_eq!(modifiers_from_flags(false, false, false, true), ModifierMask::PLATFORM);
-   assert_eq!(modifiers_from_flags(true, true, true, true), ModifierMask::ALL);
+   assert_eq!(
+      modifiers_from_flags(false, false, false, false),
+      ModifierMask::NONE
+   );
+   assert_eq!(
+      modifiers_from_flags(true, false, false, false),
+      ModifierMask::SHIFT
+   );
+   assert_eq!(
+      modifiers_from_flags(false, true, false, false),
+      ModifierMask::CTRL
+   );
+   assert_eq!(
+      modifiers_from_flags(false, false, true, false),
+      ModifierMask::ALT
+   );
+   assert_eq!(
+      modifiers_from_flags(false, false, false, true),
+      ModifierMask::PLATFORM
+   );
+   assert_eq!(
+      modifiers_from_flags(true, true, true, true),
+      ModifierMask::ALL
+   );
 
    // Left/right modifier pairs stay held until both sides release.
    assert_eq!(

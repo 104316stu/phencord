@@ -51,8 +51,9 @@ pub(crate) use net_backup::{
 };
 use page_backup::render_backup_page;
 use page_general::render_general_page;
+#[cfg(test)]
+pub(crate) use page_plugins::plugin_matches_search;
 use page_plugins::render_plugins_page;
-#[cfg(test)] pub(crate) use page_plugins::plugin_matches_search;
 use page_themes::render_themes_page;
 use page_updater::render_updater_page;
 use phencord_common::PhencordPaths;

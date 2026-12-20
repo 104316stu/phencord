@@ -241,7 +241,11 @@ fn all_sprites_render_valid_premultiplied_rgba_and_bgra_with_transparent_bg() {
       for idx in (0..FRAME_BYTES).step_by(4) {
          let [r, g, b, a] = [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]];
          let [b2, g2, r2, a2] = [bgra[idx], bgra[idx + 1], bgra[idx + 2], bgra[idx + 3]];
-         assert_eq!((r, g, b, a), (r2, g2, b2, a2), "BGRA must swap only R and B");
+         assert_eq!(
+            (r, g, b, a),
+            (r2, g2, b2, a2),
+            "BGRA must swap only R and B"
+         );
          assert!(
             r <= a && g <= a && b <= a,
             "pixel must be premultiplied for {sprite:?}"
@@ -254,9 +258,15 @@ fn all_sprites_render_valid_premultiplied_rgba_and_bgra_with_transparent_bg() {
       }
 
       // Top-left and bottom-left corners stay transparent.
-      assert_eq!(rgba[3], 0, "top-left corner must be transparent for {sprite:?}");
+      assert_eq!(
+         rgba[3], 0,
+         "top-left corner must be transparent for {sprite:?}"
+      );
       let bl_alpha = rgba[((SPRITE_DIM - 1) * SPRITE_DIM) * 4 + 3];
-      assert_eq!(bl_alpha, 0, "bottom-left corner must be transparent for {sprite:?}");
+      assert_eq!(
+         bl_alpha, 0,
+         "bottom-left corner must be transparent for {sprite:?}"
+      );
       assert!(opaque_count > 100, "sprite {sprite:?} unexpectedly empty");
       assert!(
          transparent_count > 100,

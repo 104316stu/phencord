@@ -12,7 +12,10 @@ use crate::plugins::voice_audio::NarratorUtterance;
 pub(crate) const MAX_QUEUED_UTTERANCES: usize = 16;
 
 /// Whether `utterance` carries audible, non-blank speech text.
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
+#[cfg_attr(
+   not(any(target_os = "macos", target_os = "windows", test)),
+   allow(dead_code)
+)]
 pub(crate) fn is_speakable(utterance: &NarratorUtterance) -> bool {
    !utterance.text.trim().is_empty() && utterance.volume.is_finite() && utterance.volume > 0.0
 }

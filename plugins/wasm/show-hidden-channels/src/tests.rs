@@ -2,15 +2,32 @@
 
 #![forbid(unsafe_code)]
 
-use phencord_sdk::testing::TestHarnessV2;
 use phencord_sdk::{
-    GatewayEvent, Grant, GrantV2, ImplementedHooks, MenuKind, MenuTarget, SettingKind,
-    SettingValue, UiElement, UiLeafElement, UiNodeSnapshot, UiOp,
+   GatewayEvent,
+   Grant,
+   GrantV2,
+   ImplementedHooks,
+   MenuKind,
+   MenuTarget,
+   SettingKind,
+   SettingValue,
+   UiElement,
+   UiLeafElement,
+   UiNodeSnapshot,
+   UiOp,
+   testing::TestHarnessV2,
 };
-use serde_json::{json, Value};
+use serde_json::{
+   Value,
+   json,
+};
 
 use crate::{
-    hidden_channels_ui_targets, ShowHiddenChannels, PANEL_ID, PERM_ADMINISTRATOR, PERM_VIEW_CHANNEL,
+   PANEL_ID,
+   PERM_ADMINISTRATOR,
+   PERM_VIEW_CHANNEL,
+   ShowHiddenChannels,
+   hidden_channels_ui_targets,
 };
 
 const SELF_ID: &str = "100000000000000020";
@@ -25,72 +42,76 @@ const CH_SECRET_VOICE: &str = "300000000000000022";
 const CH_VIP_ONLY: &str = "300000000000000023";
 
 fn gw(name: &str, payload: Value) -> GatewayEvent {
-    GatewayEvent {
-        name: name.to_owned(),
-        payload_json: payload.to_string(),
-        current_user_id: Some(SELF_ID.to_owned()),
-    }
+   GatewayEvent {
+      name:            name.to_owned(),
+      payload_json:    payload.to_string(),
+      current_user_id: Some(SELF_ID.to_owned()),
+   }
 }
 
 fn node(id_name: &str) -> UiNodeSnapshot {
-    UiNodeSnapshot {
-        node_handle: 1,
-        matched_target_idx: 0,
-        id_name: Some(id_name.to_owned()),
-        id_number: None,
-        automation_id: None,
-        label: None,
-        child_count: 0,
-        background_rgba: None,
-        view_id: None,
-        nearest_id: None,
-        ancestors: Vec::new(),
-    }
+   UiNodeSnapshot {
+      node_handle:        1,
+      matched_target_idx: 0,
+      id_name:            Some(id_name.to_owned()),
+      id_number:          None,
+      automation_id:      None,
+      label:              None,
+      child_count:        0,
+      background_rgba:    None,
+      view_id:            None,
+      nearest_id:         None,
+      ancestors:          Vec::new(),
+   }
 }
 
 #[test]
 fn manifest_matches_catalog_exactly() {
-    let m = ShowHiddenChannels::manifest_v2();
-    assert_eq!(m.base.abi_version, 2);
-    assert_eq!(m.base.id, "showHiddenChannels");
-    assert_eq!(m.base.name, "ShowHiddenChannels");
-    assert_eq!(
-        m.base.description,
-        "Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings."
-    );
-    assert_eq!(m.base.authors, vec!["aerosstube"]);
-    assert_eq!(m.base.tags, vec!["Servers", "Utility"]);
-    assert!(!m.base.default_enabled);
-    assert!(m.base.requires_restart);
-    assert_eq!(m.base.settings.len(), 2);
-    assert_eq!(m.base.settings[0].key, "channelFilter");
-    assert!(m.base.settings[0].requires_restart);
-    assert!(matches!(
-        &m.base.settings[0].kind,
-        SettingKind::Select(s) if s.default_val == "0" && s.options.len() == 3
-    ));
-    assert_eq!(m.base.settings[1].key, "showMode");
-    assert!(m.base.settings[1].requires_restart);
-    assert!(matches!(
-        &m.base.settings[1].kind,
-        SettingKind::Select(s) if s.default_val == "0" && s.options.len() == 2
-    ));
-    assert!(m.base.needs.contains(&Grant::Gateway));
-    assert!(m.base.needs.contains(&Grant::UiSurface));
-    assert!(m.needs_v2.contains(&GrantV2::UiTapLayout));
-    assert!(m.needs_v2.contains(&GrantV2::ContextMenus));
-    assert!(m.hooks.contains(ImplementedHooks::GATEWAY_EVENT));
-    assert!(m.hooks.contains(ImplementedHooks::MENU_CONTRIBUTOR));
-    assert!(m.gateway_events.iter().any(|e| e == "GUILD_DELETE"));
-    assert!(m.gateway_events.iter().any(|e| e == "VOICE_STATE_UPDATE_BATCH"));
-    assert_eq!(hidden_channels_ui_targets().len(), 1);
+   let m = ShowHiddenChannels::manifest_v2();
+   assert_eq!(m.base.abi_version, 2);
+   assert_eq!(m.base.id, "showHiddenChannels");
+   assert_eq!(m.base.name, "ShowHiddenChannels");
+   assert_eq!(
+      m.base.description,
+      "Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings."
+   );
+   assert_eq!(m.base.authors, vec!["aerosstube"]);
+   assert_eq!(m.base.tags, vec!["Servers", "Utility"]);
+   assert!(!m.base.default_enabled);
+   assert!(m.base.requires_restart);
+   assert_eq!(m.base.settings.len(), 2);
+   assert_eq!(m.base.settings[0].key, "channelFilter");
+   assert!(m.base.settings[0].requires_restart);
+   assert!(matches!(
+       &m.base.settings[0].kind,
+       SettingKind::Select(s) if s.default_val == "0" && s.options.len() == 3
+   ));
+   assert_eq!(m.base.settings[1].key, "showMode");
+   assert!(m.base.settings[1].requires_restart);
+   assert!(matches!(
+       &m.base.settings[1].kind,
+       SettingKind::Select(s) if s.default_val == "0" && s.options.len() == 2
+   ));
+   assert!(m.base.needs.contains(&Grant::Gateway));
+   assert!(m.base.needs.contains(&Grant::UiSurface));
+   assert!(m.needs_v2.contains(&GrantV2::UiTapLayout));
+   assert!(m.needs_v2.contains(&GrantV2::ContextMenus));
+   assert!(m.hooks.contains(ImplementedHooks::GATEWAY_EVENT));
+   assert!(m.hooks.contains(ImplementedHooks::MENU_CONTRIBUTOR));
+   assert!(m.gateway_events.iter().any(|e| e == "GUILD_DELETE"));
+   assert!(
+      m.gateway_events
+         .iter()
+         .any(|e| e == "VOICE_STATE_UPDATE_BATCH")
+   );
+   assert_eq!(hidden_channels_ui_targets().len(), 1);
 }
 
 #[test]
 fn computes_view_channel_overwrite_precedence_and_filters() {
-    let mut h = TestHarnessV2::<ShowHiddenChannels>::new();
-    h.enable().expect("enable");
-    h.dispatch_gateway(&gw(
+   let mut h = TestHarnessV2::<ShowHiddenChannels>::new();
+   h.enable().expect("enable");
+   h.dispatch_gateway(&gw(
         "READY",
         json!({
             "user": { "id": SELF_ID },
@@ -142,149 +163,153 @@ fn computes_view_channel_overwrite_precedence_and_filters() {
         }),
     ));
 
-    // Filter 0: all 3 restricted channels hidden.
-    let all = h.plugin().store().hidden_in_guild(GUILD_ID, "0");
-    assert_eq!(all.len(), 3);
-    let vip = all.iter().find(|c| c.id == CH_VIP_ONLY).expect("vip");
-    assert!(vip.allowed_roles.contains(&"VIP".to_owned()));
-    assert!(vip.allowed_roles.contains(&"Mods".to_owned()));
-    // Filter 1: voice & stage only -> 1 channel.
-    assert_eq!(h.plugin().store().hidden_in_guild(GUILD_ID, "1").len(), 1);
-    // Filter 2: voice & stage with connected users -> 1 channel.
-    assert_eq!(h.plugin().store().hidden_in_guild(GUILD_ID, "2").len(), 1);
+   // Filter 0: all 3 restricted channels hidden.
+   let all = h.plugin().store().hidden_in_guild(GUILD_ID, "0");
+   assert_eq!(all.len(), 3);
+   let vip = all.iter().find(|c| c.id == CH_VIP_ONLY).expect("vip");
+   assert!(vip.allowed_roles.contains(&"VIP".to_owned()));
+   assert!(vip.allowed_roles.contains(&"Mods".to_owned()));
+   // Filter 1: voice & stage only -> 1 channel.
+   assert_eq!(h.plugin().store().hidden_in_guild(GUILD_ID, "1").len(), 1);
+   // Filter 2: voice & stage with connected users -> 1 channel.
+   assert_eq!(h.plugin().store().hidden_in_guild(GUILD_ID, "2").len(), 1);
 
-    // Leaving voice removes channel from filter 2.
-    h.dispatch_gateway(&gw(
-        "VOICE_STATE_UPDATE",
-        json!({ "guild_id": GUILD_ID, "user_id": OTHER_USER, "channel_id": null }),
-    ));
-    assert!(h.plugin().store().hidden_in_guild(GUILD_ID, "2").is_empty());
+   // Leaving voice removes channel from filter 2.
+   h.dispatch_gateway(&gw(
+      "VOICE_STATE_UPDATE",
+      json!({ "guild_id": GUILD_ID, "user_id": OTHER_USER, "channel_id": null }),
+   ));
+   assert!(h.plugin().store().hidden_in_guild(GUILD_ID, "2").is_empty());
 
-    // Member overwrite allows SELF_ID into CH_SECRET_TEXT even with @everyone denied.
-    h.dispatch_gateway(&gw(
-        "CHANNEL_UPDATE",
-        json!({
-            "id": CH_SECRET_TEXT,
-            "guild_id": GUILD_ID,
-            "name": "staff-chat",
-            "topic": "now visible",
-            "type": 0,
-            "permission_overwrites": [
-                { "id": GUILD_ID, "type": 0, "allow": "0", "deny": PERM_VIEW_CHANNEL.to_string() },
-                { "id": SELF_ID, "type": 1, "allow": PERM_VIEW_CHANNEL.to_string(), "deny": "0" }
-            ]
-        }),
-    ));
-    assert_eq!(h.plugin().store().hidden_in_guild(GUILD_ID, "0").len(), 2);
+   // Member overwrite allows SELF_ID into CH_SECRET_TEXT even with @everyone
+   // denied.
+   h.dispatch_gateway(&gw(
+      "CHANNEL_UPDATE",
+      json!({
+          "id": CH_SECRET_TEXT,
+          "guild_id": GUILD_ID,
+          "name": "staff-chat",
+          "topic": "now visible",
+          "type": 0,
+          "permission_overwrites": [
+              { "id": GUILD_ID, "type": 0, "allow": "0", "deny": PERM_VIEW_CHANNEL.to_string() },
+              { "id": SELF_ID, "type": 1, "allow": PERM_VIEW_CHANNEL.to_string(), "deny": "0" }
+          ]
+      }),
+   ));
+   assert_eq!(h.plugin().store().hidden_in_guild(GUILD_ID, "0").len(), 2);
 
-    // Granting VIP_ROLE via GUILD_MEMBER_UPDATE reveals CH_VIP_ONLY.
-    h.dispatch_gateway(&gw(
-        "GUILD_MEMBER_UPDATE",
-        json!({ "guild_id": GUILD_ID, "user": { "id": SELF_ID }, "roles": [VIP_ROLE] }),
-    ));
-    assert_eq!(h.plugin().store().hidden_in_guild(GUILD_ID, "0").len(), 1);
+   // Granting VIP_ROLE via GUILD_MEMBER_UPDATE reveals CH_VIP_ONLY.
+   h.dispatch_gateway(&gw(
+      "GUILD_MEMBER_UPDATE",
+      json!({ "guild_id": GUILD_ID, "user": { "id": SELF_ID }, "roles": [VIP_ROLE] }),
+   ));
+   assert_eq!(h.plugin().store().hidden_in_guild(GUILD_ID, "0").len(), 1);
 
-    // Granting ADMINISTRATOR role reveals everything including CH_SECRET_VOICE.
-    h.dispatch_gateway(&gw(
-        "GUILD_MEMBER_UPDATE",
-        json!({ "guild_id": GUILD_ID, "user": { "id": SELF_ID }, "roles": [MOD_ROLE] }),
-    ));
-    assert!(h.plugin().store().hidden_in_guild(GUILD_ID, "0").is_empty());
+   // Granting ADMINISTRATOR role reveals everything including CH_SECRET_VOICE.
+   h.dispatch_gateway(&gw(
+      "GUILD_MEMBER_UPDATE",
+      json!({ "guild_id": GUILD_ID, "user": { "id": SELF_ID }, "roles": [MOD_ROLE] }),
+   ));
+   assert!(h.plugin().store().hidden_in_guild(GUILD_ID, "0").is_empty());
 
-    // Deleting a role removes it cleanly.
-    h.dispatch_gateway(&gw(
-        "GUILD_ROLE_DELETE",
-        json!({ "guild_id": GUILD_ID, "role_id": MOD_ROLE }),
-    ));
-    assert_eq!(h.plugin().store().hidden_in_guild(GUILD_ID, "0").len(), 2);
+   // Deleting a role removes it cleanly.
+   h.dispatch_gateway(&gw(
+      "GUILD_ROLE_DELETE",
+      json!({ "guild_id": GUILD_ID, "role_id": MOD_ROLE }),
+   ));
+   assert_eq!(h.plugin().store().hidden_in_guild(GUILD_ID, "0").len(), 2);
 }
 
 #[test]
 fn ui_tap_guild_menu_and_cleanup() {
-    let mut h = TestHarnessV2::<ShowHiddenChannels>::new();
-    h.enable().expect("enable");
-    assert_eq!(h.host().ui_targets, hidden_channels_ui_targets());
-    assert_eq!(h.host().menu_contributors, vec![MenuKind::Guild]);
+   let mut h = TestHarnessV2::<ShowHiddenChannels>::new();
+   h.enable().expect("enable");
+   assert_eq!(h.host().ui_targets, hidden_channels_ui_targets());
+   assert_eq!(h.host().menu_contributors, vec![MenuKind::Guild]);
 
-    h.dispatch_gateway(&gw(
-        "GUILD_CREATE",
-        json!({
-            "id": GUILD_ID,
-            "name": "Vault",
-            "owner_id": OWNER_ID,
-            "roles": [{ "id": GUILD_ID, "name": "@everyone", "permissions": "0" }],
-            "channels": [{
-                "id": CH_SECRET_TEXT,
-                "name": "vault-log",
-                "topic": "audit",
-                "type": 0,
-                "permission_overwrites": []
-            }]
-        }),
-    ));
+   h.dispatch_gateway(&gw(
+      "GUILD_CREATE",
+      json!({
+          "id": GUILD_ID,
+          "name": "Vault",
+          "owner_id": OWNER_ID,
+          "roles": [{ "id": GUILD_ID, "name": "@everyone", "permissions": "0" }],
+          "channels": [{
+              "id": CH_SECRET_TEXT,
+              "name": "vault-log",
+              "topic": "audit",
+              "type": 0,
+              "permission_overwrites": []
+          }]
+      }),
+   ));
 
-    // Mode 0 -> Locked with EyeSlash icon.
-    let ops = h.dispatch_ui(&node(&format!("channel-row-{GUILD_ID}-{CH_SECRET_TEXT}")));
-    assert_eq!(ops.len(), 1);
-    match &ops[0] {
-        UiOp::PushElement(UiElement::Row(spec)) => {
-            assert!(matches!(&spec.children[0], UiLeafElement::Icon(i) if i.icon_name == "EyeSlash"));
-            assert!(matches!(&spec.children[1], UiLeafElement::Text(t) if t.text == "Locked" && t.bold));
-        }
-        other => panic!("unexpected op: {other:?}"),
-    }
+   // Mode 0 -> Locked with EyeSlash icon.
+   let ops = h.dispatch_ui(&node(&format!("channel-row-{GUILD_ID}-{CH_SECRET_TEXT}")));
+   assert_eq!(ops.len(), 1);
+   match &ops[0] {
+      UiOp::PushElement(UiElement::Row(spec)) => {
+         assert!(matches!(&spec.children[0], UiLeafElement::Icon(i) if i.icon_name == "EyeSlash"));
+         assert!(
+            matches!(&spec.children[1], UiLeafElement::Text(t) if t.text == "Locked" && t.bold)
+         );
+      },
+      other => panic!("unexpected op: {other:?}"),
+   }
 
-    // Mode 1 -> Hidden muted.
-    h.set_setting("showMode", SettingValue::String("1".to_owned()));
-    let ops_m1 = h.dispatch_ui(&node(&format!("channel-row-{GUILD_ID}-{CH_SECRET_TEXT}")));
-    assert!(matches!(
-        &ops_m1[0],
-        UiOp::PushElement(UiElement::Row(spec)) if matches!(&spec.children[1], UiLeafElement::Text(t) if t.text == "Hidden" && !t.bold)
-    ));
+   // Mode 1 -> Hidden muted.
+   h.set_setting("showMode", SettingValue::String("1".to_owned()));
+   let ops_m1 = h.dispatch_ui(&node(&format!("channel-row-{GUILD_ID}-{CH_SECRET_TEXT}")));
+   assert!(matches!(
+       &ops_m1[0],
+       UiOp::PushElement(UiElement::Row(spec)) if matches!(&spec.children[1], UiLeafElement::Text(t) if t.text == "Hidden" && !t.bold)
+   ));
 
-    // Guild context menu builds item and click copies + toasts report.
-    let target = MenuTarget {
-        kind: MenuKind::Guild,
-        guild_id: Some(GUILD_ID.to_owned()),
-        channel_id: None,
-        message_id: None,
-        user_id: None,
-        role_id: None,
-        query_text: None,
-        url: None,
-    };
-    let items = h.dispatch_build_menu_items(&target);
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].label, "View Hidden Channels");
-    h.dispatch_menu_click(&items[0].item_id, &target);
-    assert_eq!(h.host().clipboard_writes.len(), 1);
-    assert!(h.host().clipboard_writes[0].contains("vault-log"));
-    assert!(!h.host().typed_toasts.is_empty());
+   // Guild context menu builds item and click copies + toasts report.
+   let target = MenuTarget {
+      kind:       MenuKind::Guild,
+      guild_id:   Some(GUILD_ID.to_owned()),
+      channel_id: None,
+      message_id: None,
+      user_id:    None,
+      role_id:    None,
+      query_text: None,
+      url:        None,
+   };
+   let items = h.dispatch_build_menu_items(&target);
+   assert_eq!(items.len(), 1);
+   assert_eq!(items[0].label, "View Hidden Channels");
+   h.dispatch_menu_click(&items[0].item_id, &target);
+   assert_eq!(h.host().clipboard_writes.len(), 1);
+   assert!(h.host().clipboard_writes[0].contains("vault-log"));
+   assert!(!h.host().typed_toasts.is_empty());
 
-    // Disable cleans up everything.
-    h.disable();
-    assert!(h.host().ui_targets.is_empty());
-    assert!(h.host().menu_contributors.is_empty());
-    assert!(!h.host().panel_snapshots.contains_key(PANEL_ID));
-    assert!(h.host().v1.badges.is_empty());
-    assert_eq!(h.plugin().store().guild_count(), 0);
+   // Disable cleans up everything.
+   h.disable();
+   assert!(h.host().ui_targets.is_empty());
+   assert!(h.host().menu_contributors.is_empty());
+   assert!(!h.host().panel_snapshots.contains_key(PANEL_ID));
+   assert!(h.host().v1.badges.is_empty());
+   assert_eq!(h.plugin().store().guild_count(), 0);
 }
 
 #[test]
 fn finds_self_past_64_members_guards_everyone_overwrite_and_handles_batch_and_delete() {
-    let mut h = TestHarnessV2::<ShowHiddenChannels>::new();
-    h.enable().expect("enable");
+   let mut h = TestHarnessV2::<ShowHiddenChannels>::new();
+   h.enable().expect("enable");
 
-    let mut members: Vec<Value> = (0..100)
-        .map(|i| {
-            let id = format!("{:018}", 500_000_000_000_000_000u64 + i as u64);
-            json!({ "user": { "id": id }, "roles": [] })
-        })
-        .collect();
-    // Place SELF_ID past index 64 and include GUILD_ID inside self_roles to test @everyone guard.
-    members.push(json!({ "user": { "id": SELF_ID }, "roles": [GUILD_ID, VIP_ROLE] }));
+   let mut members: Vec<Value> = (0..100)
+      .map(|i| {
+         let id = format!("{:018}", 500_000_000_000_000_000u64 + i as u64);
+         json!({ "user": { "id": id }, "roles": [] })
+      })
+      .collect();
+   // Place SELF_ID past index 64 and include GUILD_ID inside self_roles to test
+   // @everyone guard.
+   members.push(json!({ "user": { "id": SELF_ID }, "roles": [GUILD_ID, VIP_ROLE] }));
 
-    h.dispatch_gateway(&gw(
+   h.dispatch_gateway(&gw(
         "READY",
         json!({
             "user": { "id": SELF_ID },
@@ -320,64 +345,63 @@ fn finds_self_past_64_members_guards_everyone_overwrite_and_handles_batch_and_de
         }),
     ));
 
-    // SELF_ID received VIP_ROLE even though it was at index 100.
-    let hidden = h.plugin().store().hidden_in_guild(GUILD_ID, "0");
-    assert_eq!(hidden.len(), 1);
-    assert_eq!(hidden[0].id, CH_SECRET_VOICE);
+   // SELF_ID received VIP_ROLE even though it was at index 100.
+   let hidden = h.plugin().store().hidden_in_guild(GUILD_ID, "0");
+   assert_eq!(hidden.len(), 1);
+   assert_eq!(hidden[0].id, CH_SECRET_VOICE);
 
-    // VOICE_STATE_UPDATE_BATCH populates connected users.
-    h.dispatch_gateway(&gw(
-        "VOICE_STATE_UPDATE_BATCH",
-        json!({
-            "voice_states": [
-                { "guild_id": GUILD_ID, "user_id": OTHER_USER, "channel_id": CH_SECRET_VOICE }
-            ]
-        }),
-    ));
-    assert_eq!(h.plugin().store().hidden_in_guild(GUILD_ID, "2").len(), 1);
+   // VOICE_STATE_UPDATE_BATCH populates connected users.
+   h.dispatch_gateway(&gw(
+      "VOICE_STATE_UPDATE_BATCH",
+      json!({
+          "voice_states": [
+              { "guild_id": GUILD_ID, "user_id": OTHER_USER, "channel_id": CH_SECRET_VOICE }
+          ]
+      }),
+   ));
+   assert_eq!(h.plugin().store().hidden_in_guild(GUILD_ID, "2").len(), 1);
 
-    // GUILD_DELETE removes guild and clears its hidden channel count.
-    h.dispatch_gateway(&gw("GUILD_DELETE", json!({ "id": GUILD_ID })));
-    assert_eq!(h.plugin().store().guild_count(), 0);
-    assert!(h.plugin().store().hidden_in_guild(GUILD_ID, "0").is_empty());
+   // GUILD_DELETE removes guild and clears its hidden channel count.
+   h.dispatch_gateway(&gw("GUILD_DELETE", json!({ "id": GUILD_ID })));
+   assert_eq!(h.plugin().store().guild_count(), 0);
+   assert!(h.plugin().store().hidden_in_guild(GUILD_ID, "0").is_empty());
 
-    // Direct permission check: @everyone deny is not double-applied in role overwrite pass.
-    let mut g = crate::GuildPermState {
-        id: GUILD_ID.to_owned(),
-        name: "Perm Check".to_owned(),
-        owner_id: Some(OWNER_ID.to_owned()),
-        ..crate::GuildPermState::default()
-    };
-    g.roles.insert(
-        GUILD_ID.to_owned(),
-        crate::CachedRole {
-            id: GUILD_ID.to_owned(),
-            name: "@everyone".to_owned(),
-            permissions: PERM_VIEW_CHANNEL,
-        },
-    );
-    g.self_roles.insert(GUILD_ID.to_owned());
-    g.self_roles.insert(VIP_ROLE.to_owned());
-    let ch = crate::CachedChannel {
-        id: CH_VIP_ONLY.to_owned(),
-        name: "vip".to_owned(),
-        topic: None,
-        kind: 0,
-        overwrites: vec![
-            crate::CachedOverwrite {
-                id: GUILD_ID.to_owned(),
-                kind: 0,
-                allow: PERM_VIEW_CHANNEL,
-                deny: 0,
-            },
-            crate::CachedOverwrite {
-                id: VIP_ROLE.to_owned(),
-                kind: 0,
-                allow: 0,
-                deny: PERM_VIEW_CHANNEL,
-            },
-        ],
-    };
-    // Because @everyone overwrite is skipped in the role overwrite pass, VIP deny must win.
-    assert!(!g.can_view_channel(&ch, Some(SELF_ID)));
+   // Direct permission check: @everyone deny is not double-applied in role
+   // overwrite pass.
+   let mut g = crate::GuildPermState {
+      id: GUILD_ID.to_owned(),
+      name: "Perm Check".to_owned(),
+      owner_id: Some(OWNER_ID.to_owned()),
+      ..crate::GuildPermState::default()
+   };
+   g.roles.insert(GUILD_ID.to_owned(), crate::CachedRole {
+      id:          GUILD_ID.to_owned(),
+      name:        "@everyone".to_owned(),
+      permissions: PERM_VIEW_CHANNEL,
+   });
+   g.self_roles.insert(GUILD_ID.to_owned());
+   g.self_roles.insert(VIP_ROLE.to_owned());
+   let ch = crate::CachedChannel {
+      id:         CH_VIP_ONLY.to_owned(),
+      name:       "vip".to_owned(),
+      topic:      None,
+      kind:       0,
+      overwrites: vec![
+         crate::CachedOverwrite {
+            id:    GUILD_ID.to_owned(),
+            kind:  0,
+            allow: PERM_VIEW_CHANNEL,
+            deny:  0,
+         },
+         crate::CachedOverwrite {
+            id:    VIP_ROLE.to_owned(),
+            kind:  0,
+            allow: 0,
+            deny:  PERM_VIEW_CHANNEL,
+         },
+      ],
+   };
+   // Because @everyone overwrite is skipped in the role overwrite pass, VIP
+   // deny must win.
+   assert!(!g.can_view_channel(&ch, Some(SELF_ID)));
 }

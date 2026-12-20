@@ -35,7 +35,9 @@ use super::{
 
 /// Publishes updated hook atomics and returns deferred UI/health notifications
 /// only when a slot's health or active state actually flipped.
-pub(super) fn publish_after_dispatch(st: &mut WasmBridgeState) -> Option<(health::HookState, String, bool)> {
+pub(super) fn publish_after_dispatch(
+   st: &mut WasmBridgeState,
+) -> Option<(health::HookState, String, bool)> {
    let prev_caps = active_hook_caps();
    st.publish_atomics();
    if active_hook_caps() != prev_caps {
@@ -193,18 +195,12 @@ pub(super) fn apply_incoming_verdict(
 /// when the author is known and not one of the signed-in accounts (`own`).
 /// Keeps structural envelope fields intact so `from_str_message` always parses
 /// a valid `Message`.
-pub(crate) fn suppress_blocked_foreign_message(
-   msg: &mut serde_json::Value,
-   own: &[u64],
-) -> bool {
-   let author_id = msg
-      .get("author")
-      .and_then(|a| a.get("id"))
-      .and_then(|v| {
-         v.as_str()
-            .and_then(|s| s.parse::<u64>().ok())
-            .or_else(|| v.as_u64())
-      });
+pub(crate) fn suppress_blocked_foreign_message(msg: &mut serde_json::Value, own: &[u64]) -> bool {
+   let author_id = msg.get("author").and_then(|a| a.get("id")).and_then(|v| {
+      v.as_str()
+         .and_then(|s| s.parse::<u64>().ok())
+         .or_else(|| v.as_u64())
+   });
    if !author_id.is_some_and(|a| a != 0 && !own.is_empty() && !own.contains(&a)) {
       return false;
    }

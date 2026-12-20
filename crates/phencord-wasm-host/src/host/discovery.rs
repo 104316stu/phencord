@@ -49,7 +49,8 @@ pub(super) struct StagedPlugin {
    pub(super) source:   PluginSource,
 }
 
-/// Returns `true` when `path` resides under any canonical or raw root in `roots`.
+/// Returns `true` when `path` resides under any canonical or raw root in
+/// `roots`.
 pub(super) fn path_under_any(path: &Path, roots: &[(PathBuf, PathBuf)]) -> bool {
    roots
       .iter()
@@ -59,9 +60,9 @@ pub(super) fn path_under_any(path: &Path, roots: &[(PathBuf, PathBuf)]) -> bool 
 /// Scans one or more `(dir, base_source)` pairs in precedence order.
 ///
 /// Entries from a later directory with the same plugin ID as an earlier
-/// [`PluginSource::Builtin`] entry override it as [`PluginSource::UserOverride`].
-/// Duplicate IDs within the same directory or across two user directories are
-/// rejected.
+/// [`PluginSource::Builtin`] entry override it as
+/// [`PluginSource::UserOverride`]. Duplicate IDs within the same directory or
+/// across two user directories are rejected.
 pub(super) fn stage_scan_dirs(
    dirs: &[(&Path, PluginSource)],
    existing_external: &BTreeMap<String, Option<PathBuf>>,
@@ -123,7 +124,9 @@ pub(super) fn stage_scan_dirs(
          }
 
          let effective_source = match staged.get(&id) {
-            Some(prev) if base_source == PluginSource::User && prev.source == PluginSource::Builtin => {
+            Some(prev)
+               if base_source == PluginSource::User && prev.source == PluginSource::Builtin =>
+            {
                if prev.path == resolved {
                   seen_in_dir.insert(id);
                   continue;
@@ -153,15 +156,12 @@ pub(super) fn stage_scan_dirs(
          let digest = sha256_bytes(&bytes);
          seen_in_dir.insert(id.clone());
          discovered_ids.insert(id.clone());
-         staged.insert(
-            id,
-            StagedPlugin {
-               manifest,
-               sha256: digest,
-               path: resolved,
-               source: effective_source,
-            },
-         );
+         staged.insert(id, StagedPlugin {
+            manifest,
+            sha256: digest,
+            path: resolved,
+            source: effective_source,
+         });
       }
    }
 

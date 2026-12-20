@@ -192,7 +192,7 @@ fn channel_icon_and_permission_overwrites_decode_and_reject_mismatches() {
       FAKE_CHANNEL_ENTRY = chan.0.as_ptr() as usize;
       let addrs = ResolvedStoreActions {
          channels_off: Some(0),
-         channel_get:  Some(fake_channel_get as *const () as usize),
+         channel_get: Some(fake_channel_get as *const () as usize),
          ..Default::default()
       };
       let ch = read_channel(0x20_0000, &addrs, 777_888_999).expect("channel");

@@ -309,12 +309,14 @@ fn migrates_legacy_startup_timings_and_reads_legacy_no_track_settings() {
    fs::create_dir_all(&dir).unwrap();
    let path = dir.join("config.json");
 
-   // Missing `show_startup_timings` + legacy `startupTimings: true` migrates on.
+   // Missing `show_startup_timings` + legacy `startupTimings: true` migrates
+   // on.
    fs::write(&path, r#"{ "plugins": { "startupTimings": true } }"#).unwrap();
    let loaded = PhencordConfig::load_or_default(&path).unwrap();
    assert!(loaded.show_startup_timings);
 
-   // Explicit `show_startup_timings: false` wins over legacy `startupTimings: true`.
+   // Explicit `show_startup_timings: false` wins over legacy `startupTimings:
+   // true`.
    fs::write(
       &path,
       r#"{ "show_startup_timings": false, "plugins": { "startupTimings": true } }"#,

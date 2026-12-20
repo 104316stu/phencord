@@ -62,14 +62,13 @@ pub(super) fn text_ancestors() -> (Vec<*mut u8>, Option<IdPath>, TextContext) {
 
 pub(super) unsafe fn after_text(model: *mut u8) {
    let (mask, theme_color, wasm_mask) = STACK.with_borrow(|s| {
-      s.last()
-         .map_or((0, None, 0), |f| {
-            (f.meta.scopes, f.meta.theme_text_color, f.meta.wasm_scopes)
-         })
+      s.last().map_or((0, None, 0), |f| {
+         (f.meta.scopes, f.meta.theme_text_color, f.meta.wasm_scopes)
+      })
    });
-   if let Some(color) = theme_color
-      .filter(|_| !super::super::element_rules_poisoned() && !crate::theme_paint::paint_glyph_handled())
-   {
+   if let Some(color) = theme_color.filter(|_| {
+      !super::super::element_rules_poisoned() && !crate::theme_paint::paint_glyph_handled()
+   }) {
       // SAFETY: `model` is the text model the original just built.
       unsafe { super::super::text::apply_text_color(model, color.to_hsla_f32()) };
    }

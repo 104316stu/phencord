@@ -179,12 +179,30 @@ mod tests {
       let targets = HashSet::from([t1, t2, t3, t4, t5, t6, t_ignored]);
       let refs = find_references(&sec, &targets);
       assert_eq!(refs, vec![
-         CodeRef { insn_va: va1, target_va: t1 },
-         CodeRef { insn_va: va2, target_va: t2 },
-         CodeRef { insn_va: va3, target_va: t3 },
-         CodeRef { insn_va: va4, target_va: t4 },
-         CodeRef { insn_va: va5, target_va: t5 },
-         CodeRef { insn_va: va6, target_va: t6 },
+         CodeRef {
+            insn_va:   va1,
+            target_va: t1,
+         },
+         CodeRef {
+            insn_va:   va2,
+            target_va: t2,
+         },
+         CodeRef {
+            insn_va:   va3,
+            target_va: t3,
+         },
+         CodeRef {
+            insn_va:   va4,
+            target_va: t4,
+         },
+         CodeRef {
+            insn_va:   va5,
+            target_va: t5,
+         },
+         CodeRef {
+            insn_va:   va6,
+            target_va: t6,
+         },
       ]);
    }
 }

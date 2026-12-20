@@ -40,6 +40,7 @@ use super::{
 };
 use crate::{
    macos::objc::{
+      _dispatch_main_q,
       AutoreleasePool,
       CGPoint,
       CGRect,
@@ -47,7 +48,6 @@ use crate::{
       Id,
       OwnedId,
       Sel,
-      _dispatch_main_q,
       cls,
       msg_send,
       msg_send_rect,
@@ -228,7 +228,8 @@ unsafe fn timer_target() -> Id {
 unsafe fn stop_timer() {
    let raw = ONEKO_TIMER.swap(0, Ordering::AcqRel) as Id;
    if !raw.is_null() {
-      // SAFETY: Main thread; invalidates and releases our +1 retained `NSTimer`.
+      // SAFETY: Main thread; invalidates and releases our +1 retained
+      // `NSTimer`.
       unsafe {
          msg_send!(raw, sel(c"invalidate") => ());
          msg_send!(raw, sel(c"release") => ());
@@ -411,7 +412,8 @@ unsafe fn ensure_overlay_window(app: Id, host_win: Id, origin: CGPoint) -> Optio
             height: size,
          },
       };
-      let view = OwnedId(msg_send!(view_alloc, sel(c"initWithFrame:"); (local_frame, CGRect) => Id));
+      let view =
+         OwnedId(msg_send!(view_alloc, sel(c"initWithFrame:"); (local_frame, CGRect) => Id));
       if view.is_null() {
          msg_send!(win.get(), sel(c"close") => ());
          return None;

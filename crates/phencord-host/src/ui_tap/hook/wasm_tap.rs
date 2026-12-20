@@ -23,20 +23,20 @@ use phencord_sdk::types_v2_ui::{
 use phencord_wasm_host::security_v2_ops::MAX_UI_ANCESTORS;
 
 use super::{
+   super::{
+      TapSyms,
+      node::UiNode,
+      raw::IdPath,
+      table::{
+         Hit,
+         Learned,
+         MAX_PARENT_LEVELS,
+         Names,
+      },
+   },
    LOCAL,
    Local,
    frames::wrapper_depths,
-};
-use super::super::{
-   TapSyms,
-   node::UiNode,
-   raw::IdPath,
-   table::{
-      Hit,
-      Learned,
-      MAX_PARENT_LEVELS,
-      Names,
-   },
 };
 use crate::{
    plugins::api::MouseButton as HostMouseButton,
@@ -229,7 +229,8 @@ pub(super) fn eval_wasm_div(
                   } else {
                      p.len()
                   };
-                  // SAFETY: `p` is live for this layout pass and `i < end <= len`.
+                  // SAFETY: `p` is live for this layout pass and `i < end <=
+                  // len`.
                   (0..end).filter_map(move |i| unsafe { p.get(i) })
                })
                .fold(0u64, |mask, a| {
@@ -259,7 +260,8 @@ pub(super) fn eval_wasm_div(
                   } else {
                      p.len()
                   };
-                  // SAFETY: `p` is live for this layout pass and `i < end <= len`.
+                  // SAFETY: `p` is live for this layout pass and `i < end <=
+                  // len`.
                   (0..end).filter_map(move |i| unsafe { p.get(i) })
                })
                .fold(0u64, |mask, a| {
@@ -297,7 +299,9 @@ fn build_node_snapshot(node: &UiNode<'_>, matched_target_idx: u16) -> UiNodeSnap
          UiAncestorInfo {
             id_name:       a.id_name.map(|s| clamp_utf8(s, MAX_SNAPSHOT_STR_BYTES)),
             id_number:     a.id_number,
-            automation_id: a.automation_id.map(|s| clamp_utf8(s, MAX_SNAPSHOT_STR_BYTES)),
+            automation_id: a
+               .automation_id
+               .map(|s| clamp_utf8(s, MAX_SNAPSHOT_STR_BYTES)),
             label:         a.label.map(|s| clamp_utf8(s, MAX_SNAPSHOT_STR_BYTES)),
          }
       })
@@ -305,7 +309,9 @@ fn build_node_snapshot(node: &UiNode<'_>, matched_target_idx: u16) -> UiNodeSnap
    UiNodeSnapshot {
       node_handle: 0,
       matched_target_idx,
-      id_name: node.id_name().map(|s| clamp_utf8(s, MAX_SNAPSHOT_STR_BYTES)),
+      id_name: node
+         .id_name()
+         .map(|s| clamp_utf8(s, MAX_SNAPSHOT_STR_BYTES)),
       id_number: node.id_number(),
       automation_id: node
          .automation_id()

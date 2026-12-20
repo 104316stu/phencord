@@ -245,7 +245,8 @@ fn locate_media_pip_gates(
          let others: Vec<usize> = (0..3).filter(|&j| j != i).collect();
          !callee_sets[i].is_empty()
             && others.iter().all(|&j| {
-               callee_sets[i].is_subset(&callee_sets[j]) && callee_sets[i].len() < callee_sets[j].len()
+               callee_sets[i].is_subset(&callee_sets[j])
+                  && callee_sets[i].len() < callee_sets[j].len()
             })
       })
       .collect();
@@ -544,7 +545,10 @@ fn locate_avatar_status_geom(
    anchors: &Wave3bAnchors,
    all_refs: &[CodeRef],
 ) -> Option<u64> {
-   let owner = unique_owner_all(img, all_refs, &[&anchors.status_pulse, &anchors.status_morph])?;
+   let owner = unique_owner_all(img, all_refs, &[
+      &anchors.status_pulse,
+      &anchors.status_morph,
+   ])?;
    let slot_owners: HashSet<u64> = owner_funcs_all(img, all_refs, &[&anchors.avatar_status_slots])
       .into_iter()
       .map(|f| f.0)
@@ -569,10 +573,12 @@ fn locate_profile_theme_render(
    anchors: &Wave3bAnchors,
    all_refs: &[CodeRef],
 ) -> Option<u64> {
-   let matches: Vec<Func> =
-      owner_funcs_all(img, all_refs, &[&anchors.theme_in, &anchors.profile_theme_slots])
-         .into_iter()
-         .filter(|f| (0x400..=0x4000).contains(&size(*f)))
-         .collect();
+   let matches: Vec<Func> = owner_funcs_all(img, all_refs, &[
+      &anchors.theme_in,
+      &anchors.profile_theme_slots,
+   ])
+   .into_iter()
+   .filter(|f| (0x400..=0x4000).contains(&size(*f)))
+   .collect();
    (matches.len() == 1).then(|| matches[0].0)
 }

@@ -247,16 +247,14 @@ pub fn build_bundle_manifest_any(
 
    for (file, bytes, manifest) in entries {
       let (base, wit_version, grants) = match manifest {
-         ExtractedManifest::V1(m) => (
-            m,
-            WIT_PACKAGE_VERSION,
-            m.needs.iter().map(|g| g.as_str().to_owned()).collect(),
-         ),
-         ExtractedManifest::V2(m) => (
-            &m.base,
-            WIT_V2_PACKAGE_VERSION,
-            manifest_v2_grants(m),
-         ),
+         ExtractedManifest::V1(m) => {
+            (
+               m,
+               WIT_PACKAGE_VERSION,
+               m.needs.iter().map(|g| g.as_str().to_owned()).collect(),
+            )
+         },
+         ExtractedManifest::V2(m) => (&m.base, WIT_V2_PACKAGE_VERSION, manifest_v2_grants(m)),
       };
       plugins.push(build_entry(
          file,
@@ -379,7 +377,10 @@ mod tests {
          &build_bundle_manifest(&order_2, Some("0.1.0"), WIT_PACKAGE_VERSION).unwrap(),
       )
       .unwrap();
-      assert_eq!(j1, j2, "manifest JSON must be deterministic regardless of order");
+      assert_eq!(
+         j1, j2,
+         "manifest JSON must be deterministic regardless of order"
+      );
 
       let parsed = phencord_updater::parse_and_validate_manifest(&j1)
          .expect("emitted manifest must pass phencord-updater validator");
@@ -407,10 +408,10 @@ mod tests {
       let mut base_v2 = mk_manifest("betaV2", "0.2.0", vec![Grant::Gateway]);
       base_v2.abi_version = ABI_VERSION_V2;
       let m_v2 = ExtractedManifest::V2(PluginManifestV2 {
-         base: base_v2,
-         needs_v2: vec![GrantV2::MediaControl, GrantV2::OpenUrl],
+         base:           base_v2,
+         needs_v2:       vec![GrantV2::MediaControl, GrantV2::OpenUrl],
          gateway_events: vec!["PRESENCE_UPDATE".to_owned()],
-         hooks: ImplementedHooks::URL_EVAL,
+         hooks:          ImplementedHooks::URL_EVAL,
       });
       let b1 = b"\x00asm\x0d\x00\x01\x00v1";
       let b2 = b"\x00asm\x0d\x00\x01\x00v2";
@@ -428,10 +429,11 @@ mod tests {
       assert_eq!(parsed.plugins[0].wit_version, WIT_PACKAGE_VERSION);
       assert_eq!(parsed.plugins[0].grants, vec!["time"]);
       assert_eq!(parsed.plugins[1].wit_version, WIT_V2_PACKAGE_VERSION);
-      assert_eq!(
-         parsed.plugins[1].grants,
-         vec!["gateway", "media-control", "open-url"]
-      );
+      assert_eq!(parsed.plugins[1].grants, vec![
+         "gateway",
+         "media-control",
+         "open-url"
+      ]);
    }
 
    #[test]

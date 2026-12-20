@@ -80,8 +80,13 @@ fn strict_lazy_loading_activates_zero_registry_plugins_and_disabled_plugins_neve
    // `init_at_boot` itself never attaches inline hooks in test mode.
    assert_eq!(crate::plugin_bus::attached_caps(), caps_before);
 
-   // With core/api pseudo-plugins removed, zero registry plugins activate at boot.
-   assert_eq!(active_count(), 0, "expected zero active registry plugins at boot");
+   // With core/api pseudo-plugins removed, zero registry plugins activate at
+   // boot.
+   assert_eq!(
+      active_count(),
+      0,
+      "expected zero active registry plugins at boot"
+   );
 
    for spec in all_native_specs() {
       assert!(
@@ -196,7 +201,10 @@ fn requires_restart_plugins_set_banner_and_defer_activation_until_relaunch() {
       );
       cfg.plugins.insert(restart_id.to_owned(), true);
       apply_config(&cfg);
-      assert!(!needs_restart(&cfg), "non-Native '{restart_id}' must not ask for restart");
+      assert!(
+         !needs_restart(&cfg),
+         "non-Native '{restart_id}' must not ask for restart"
+      );
       assert!(!is_active(restart_id));
       cfg.plugins.insert(restart_id.to_owned(), false);
       apply_config(&cfg);

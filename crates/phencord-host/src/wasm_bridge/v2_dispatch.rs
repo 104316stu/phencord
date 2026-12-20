@@ -202,9 +202,11 @@ fn dispatch_http_response(
       headers: resp
          .headers
          .into_iter()
-         .map(|h| HttpHeader {
-            name: h.name,
-            value: h.value,
+         .map(|h| {
+            HttpHeader {
+               name:  h.name,
+               value: h.value,
+            }
          })
          .collect(),
       body: resp.body,
@@ -224,7 +226,8 @@ pub(super) fn dispatch_keybind(plugin_id: &str, ev: &KeybindEvent) {
    });
 }
 
-/// Registers all `wasm_bridge` dispatchers into `wasm_v2_io` and `native_input::keybinds`.
+/// Registers all `wasm_bridge` dispatchers into `wasm_v2_io` and
+/// `native_input::keybinds`.
 pub(super) fn register_io_callbacks() {
    wasm_v2_io::http_fetch::set_http_response_callback(Some(Arc::new(dispatch_http_response)));
    super::v2_backend_wave3::register_keybind_dispatch();

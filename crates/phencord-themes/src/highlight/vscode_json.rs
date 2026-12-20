@@ -220,7 +220,8 @@ fn apply_font_style(style: &mut TokenStyle, raw: &str) {
 /// Higher specificity wins regardless of rule order in the JSON array.
 fn map_scope(scope: &str) -> Option<(TokenKind, u8)> {
    let s = scope.to_ascii_lowercase();
-   if s == "comment" || s.starts_with("comment.") || s.starts_with("punctuation.definition.comment") {
+   if s == "comment" || s.starts_with("comment.") || s.starts_with("punctuation.definition.comment")
+   {
       let spec = if s == "comment" { 2 } else { 3 };
       return Some((TokenKind::Comment, spec));
    }

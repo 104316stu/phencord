@@ -64,7 +64,8 @@ pub(super) fn tokenize_yaml(
    em.finish()
 }
 
-/// Highlights TOML tables, keys, comments, strings (including multiline), numbers, and bools.
+/// Highlights TOML tables, keys, comments, strings (including multiline),
+/// numbers, and bools.
 pub(super) fn tokenize_toml(
    src: &str,
    default_fg: [u8; 3],

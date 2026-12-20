@@ -469,7 +469,9 @@ fn incoming_block_verdict_suppresses_only_foreign_messages_and_preserves_own_pro
 
    let mut second_own = msg.clone();
    second_own["author"]["id"] = json!("43");
-   assert!(!suppress_blocked_foreign_message(&mut second_own, &[42, 43]));
+   assert!(!suppress_blocked_foreign_message(&mut second_own, &[
+      42, 43
+   ]));
    assert_eq!(second_own["content"], "blocked body");
 
    assert!(!suppress_blocked_foreign_message(&mut msg, &[]));
