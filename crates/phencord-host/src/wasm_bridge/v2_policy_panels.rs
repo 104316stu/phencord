@@ -231,9 +231,29 @@ mod tests {
 
    use super::*;
 
+   struct PanelTestGuard {
+      _lock: std::sync::MutexGuard<'static, ()>,
+   }
+
+   impl PanelTestGuard {
+      fn enter() -> Self {
+         let lock = crate::plugins::api::THEME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+         reset_panels_for_tests();
+         Self { _lock: lock }
+      }
+   }
+
+   impl Drop for PanelTestGuard {
+      fn drop(&mut self) {
+         reset_panels_for_tests();
+      }
+   }
+
    #[test]
    fn shiki_snapshot_updates_theme_only_for_owning_plugin_and_resets_on_revoke() {
-      reset_panels_for_tests();
+      let _guard = PanelTestGuard::enter();
       let dracula_idx = available_themes()
          .iter()
          .position(|t| t.id == theme_by_name("dracula").id)
@@ -273,7 +293,7 @@ mod tests {
 
    #[test]
    fn image_zoom_snapshot_updates_settings_only_for_owning_plugin_and_resets() {
-      reset_panels_for_tests();
+      let _guard = PanelTestGuard::enter();
 
       sync_panel_published(
          "otherPlugin",
