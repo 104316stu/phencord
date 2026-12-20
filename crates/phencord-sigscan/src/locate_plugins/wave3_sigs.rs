@@ -172,10 +172,18 @@ pub struct Wave3HookSigs {
    /// `user-mention:` binder reachable at minimum call depth from the
    /// `message-content` renderer (`mentionAvatars`).
    pub bind_user_mention_rva:              Option<u64>,
+   /// Chat `message-content` `user-mention:` `Rc<dyn Fn() -> SharedString>`
+   /// closure vtable (`size == 8, align == 8`, `mentionAvatars` direct capture
+   /// read).
+   pub user_mention_vtable_rva:            Option<u64>,
+   /// Chat `message-content` `role-mention:` `Rc<dyn Fn() -> SharedString>`
+   /// closure vtable (`size == 8, align == 8`, `mentionAvatars` direct capture
+   /// read).
+   pub role_mention_vtable_rva:            Option<u64>,
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 57;
+   pub const TOTAL_FIELDS: usize = 59;
    pub const TOTAL_OFFSET_FIELDS: usize = 5;
 
    /// Returns every scalar Wave 3/4 RVA field paired with its optional RVA.
@@ -286,6 +294,8 @@ impl Wave3HookSigs {
          ),
          ("mention_div_children_rva", self.mention_div_children_rva),
          ("bind_user_mention_rva", self.bind_user_mention_rva),
+         ("user_mention_vtable_rva", self.user_mention_vtable_rva),
+         ("role_mention_vtable_rva", self.role_mention_vtable_rva),
       ]
    }
 

@@ -9,10 +9,14 @@
 //!   call depth from the unique `message-content` + `message-text ` renderer,
 //!   disambiguating across monomorphized copies such as `gift-promotions` and
 //!   `discord-desktop-markup/src/chat/tree.rs`)
+//! - `user_mention_vtable_rva` and `role_mention_vtable_rva` (the unique chat
+//!   `message-content` `Rc<dyn Fn() -> SharedString>` closure vtables with
+//!   `size == 8, align == 8` for direct capture reads)
 
 #![forbid(unsafe_code)]
 
 use std::collections::{
+   BTreeMap,
    BTreeSet,
    HashSet,
 };
@@ -50,6 +54,8 @@ const WORD_SPLITS: &[u8] = b"{}/word-splits";
 const LINK_TARGET: &[u8] = b"{}/link-target";
 const USER_MENTION_FMT: &[u8] = b"\ruser-mention:\xc0\x00";
 const USER_MENTION_PLAIN: &[u8] = b"user-mention:";
+const ROLE_MENTION_FMT: &[u8] = b"\rrole-mention:\xc0\x00";
+const ROLE_MENTION_PLAIN: &[u8] = b"role-mention:";
 const MESSAGE_CONTENT: &[u8] = b"message-content";
 const MESSAGE_TEXT: &[u8] = b"message-text ";
 
@@ -59,9 +65,9 @@ const STYLE_COPY_BYTES: u64 = 0x2A0;
 const MIN_STYLE_COPY_HELPERS: usize = 3;
 const DIV_CHILDREN_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x20..=0x100;
 
-const CLOSURE_VTABLE_SIZE_RANGE: std::ops::RangeInclusive<u64> = 8..=0x40;
+const CLOSURE_CAPTURE_SIZE: u64 = 8;
 const CLOSURE_VTABLE_SLOTS: [u64; 3] = [0x18, 0x20, 0x28];
-const BIND_USER_MENTION_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x80..=0x600;
+const BIND_MENTION_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x80..=0x600;
 const MAX_BIND_BFS_DEPTH: usize = 6;
 const MAX_BFS_VISITED: usize = 16_384;
 
@@ -72,6 +78,8 @@ pub(crate) struct Wave4MentionSubfuncAnchors {
    link_target:        HashSet<u64>,
    user_mention_fmt:   HashSet<u64>,
    user_mention_plain: HashSet<u64>,
+   role_mention_fmt:   HashSet<u64>,
+   role_mention_plain: HashSet<u64>,
    message_content:    HashSet<u64>,
    message_text:       HashSet<u64>,
 }
@@ -83,6 +91,8 @@ impl Wave4MentionSubfuncAnchors {
          link_target:        direct_and_slots(img, LINK_TARGET),
          user_mention_fmt:   direct_and_slots(img, USER_MENTION_FMT),
          user_mention_plain: direct_and_slots(img, USER_MENTION_PLAIN),
+         role_mention_fmt:   direct_and_slots(img, ROLE_MENTION_FMT),
+         role_mention_plain: direct_and_slots(img, ROLE_MENTION_PLAIN),
          message_content:    direct_and_slots(img, MESSAGE_CONTENT),
          message_text:       direct_and_slots(img, MESSAGE_TEXT),
       }
@@ -94,6 +104,8 @@ impl Wave4MentionSubfuncAnchors {
          &self.link_target,
          &self.user_mention_fmt,
          &self.user_mention_plain,
+         &self.role_mention_fmt,
+         &self.role_mention_plain,
          &self.message_content,
          &self.message_text,
       ] {
@@ -102,8 +114,9 @@ impl Wave4MentionSubfuncAnchors {
    }
 }
 
-/// Populates `mention_bounds_overlay_rva`, `mention_div_children_rva`, and
-/// `bind_user_mention_rva` on `out`.
+/// Populates `mention_bounds_overlay_rva`, `mention_div_children_rva`,
+/// `bind_user_mention_rva`, `user_mention_vtable_rva`, and
+/// `role_mention_vtable_rva` on `out`.
 pub(crate) fn populate_wave4_mention_subfuncs(
    img: &BinaryImage<'_>,
    anchors: &Wave4MentionSubfuncAnchors,
@@ -113,8 +126,28 @@ pub(crate) fn populate_wave4_mention_subfuncs(
    let (overlay_va, div_children_va) = locate_mention_bounds_and_children(img, anchors, all_refs);
    out.mention_bounds_overlay_rva = overlay_va.map(|va| img.va_to_rva(va));
    out.mention_div_children_rva = div_children_va.map(|va| img.va_to_rva(va));
-   out.bind_user_mention_rva =
-      locate_bind_user_mention(img, anchors, all_refs).map(|va| img.va_to_rva(va));
+   let root = unique_owner_all(img, all_refs, &[
+      &anchors.message_content,
+      &anchors.message_text,
+   ])
+   .map(|(s, _)| s);
+   let (bind_user_va, user_vtbl_va) = locate_mention_binder_and_vtable(
+      img,
+      &anchors.user_mention_fmt,
+      &anchors.user_mention_plain,
+      root,
+      all_refs,
+   );
+   let (_, role_vtbl_va) = locate_mention_binder_and_vtable(
+      img,
+      &anchors.role_mention_fmt,
+      &anchors.role_mention_plain,
+      root,
+      all_refs,
+   );
+   out.bind_user_mention_rva = bind_user_va.map(|va| img.va_to_rva(va));
+   out.user_mention_vtable_rva = user_vtbl_va.map(|va| img.va_to_rva(va));
+   out.role_mention_vtable_rva = role_vtbl_va.map(|va| img.va_to_rva(va));
 }
 
 fn locate_mention_bounds_and_children(
@@ -216,45 +249,55 @@ fn is_div_children_fn(img: &BinaryImage<'_>, overlay_va: u64, fn_va: u64) -> boo
       && !func_calls(img, fr.start, fr.end).is_empty()
 }
 
-fn locate_bind_user_mention(
+fn locate_mention_binder_and_vtable(
    img: &BinaryImage<'_>,
-   anchors: &Wave4MentionSubfuncAnchors,
+   fmt_anchors: &HashSet<u64>,
+   plain_anchors: &HashSet<u64>,
+   root: Option<u64>,
    all_refs: &[CodeRef],
-) -> Option<u64> {
-   let mut user_owners = owner_funcs_all(img, all_refs, &[&anchors.user_mention_fmt]);
-   if user_owners.is_empty() {
-      user_owners = owner_funcs_all(img, all_refs, &[&anchors.user_mention_plain]);
+) -> (Option<u64>, Option<u64>) {
+   let mut owners = owner_funcs_all(img, all_refs, &[fmt_anchors]);
+   if owners.is_empty() {
+      owners = owner_funcs_all(img, all_refs, &[plain_anchors]);
    }
-   if user_owners.is_empty() {
-      return None;
+   if owners.is_empty() {
+      return (None, None);
    }
-   let owner_starts: HashSet<u64> = user_owners.into_iter().map(|(s, _)| s).collect();
-   let vtable_vas = find_user_mention_vtables(img, &owner_starts);
+   let owner_starts: HashSet<u64> = owners.into_iter().map(|(s, _)| s).collect();
+   let vtable_vas = find_closure_vtables(img, &owner_starts);
    if vtable_vas.is_empty() {
-      return None;
+      return (None, None);
    }
 
-   let mut candidates = BTreeSet::new();
+   let mut candidates: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
    for r in find_code_refs(img, &vtable_vas) {
       let Some(fr) = img.find_function(r.insn_va) else {
          continue;
       };
-      if BIND_USER_MENTION_SIZE_RANGE.contains(&size((fr.start, fr.end))) {
-         candidates.insert(fr.start);
+      if BIND_MENTION_SIZE_RANGE.contains(&size((fr.start, fr.end))) {
+         candidates.entry(fr.start).or_default().insert(r.target_va);
       }
    }
    if candidates.is_empty() {
-      return None;
+      return (None, None);
    }
-   if candidates.len() == 1 {
-      return candidates.into_iter().next();
-   }
-
-   let root = unique_owner_all(img, all_refs, &[
-      &anchors.message_content,
-      &anchors.message_text,
-   ])?;
-   find_nearest_callee(img, root.0, &candidates)
+   let binder_va = if candidates.len() == 1 {
+      candidates.keys().next().copied()
+   } else {
+      let Some(root_va) = root else {
+         return (None, None);
+      };
+      let cand_keys: BTreeSet<u64> = candidates.keys().copied().collect();
+      find_nearest_callee(img, root_va, &cand_keys)
+   };
+   let Some(binder_va) = binder_va else {
+      return (None, None);
+   };
+   let vtbls = &candidates[&binder_va];
+   let vtbl_va = (vtbls.len() == 1)
+      .then(|| vtbls.iter().next().copied())
+      .flatten();
+   (Some(binder_va), vtbl_va)
 }
 
 fn read_ptr_fast(img: &BinaryImage<'_>, va: u64) -> Option<u64> {
@@ -266,7 +309,7 @@ fn read_ptr_fast(img: &BinaryImage<'_>, va: u64) -> Option<u64> {
    img.decode_pointer(read_u64(img, va)?)
 }
 
-fn find_user_mention_vtables(img: &BinaryImage<'_>, owner_starts: &HashSet<u64>) -> HashSet<u64> {
+fn find_closure_vtables(img: &BinaryImage<'_>, owner_starts: &HashSet<u64>) -> HashSet<u64> {
    let mut out = HashSet::new();
    let mut check_slot = |slot_va: u64| {
       for back in CLOSURE_VTABLE_SLOTS {
@@ -330,7 +373,7 @@ fn is_closure_vtable(img: &BinaryImage<'_>, base: u64, owner_starts: &HashSet<u6
    // On Mach-O `DYLD_CHAINED_PTR_64_OFFSET`, a raw 0 slot decodes to
    // `text_base`, so test the raw word for a null `drop_in_place` entry.
    (raw_drop == 0 || drop_fn == 0 || in_text(drop_fn))
-      && CLOSURE_VTABLE_SIZE_RANGE.contains(&obj_size)
+      && obj_size == CLOSURE_CAPTURE_SIZE
       && align == 8
       && in_text(call_once)
       && in_text(call_mut)

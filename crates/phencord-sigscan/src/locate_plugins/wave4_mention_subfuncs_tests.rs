@@ -31,6 +31,9 @@ const S_WORD_SPLITS: &[u8] = b"{}/word-splits";
 const S_LINK_TARGET: &[u8] = b"{}/link-target";
 const S_USER_MENTION_FMT: &[u8] = b"\ruser-mention:\xc0\x00";
 const S_USER_MENTION_PLAIN: &[u8] = b"user-mention:";
+const S_ROLE_MENTION_FMT: &[u8] = b"\rrole-mention:\xc0\x00";
+const S_ROLE_MENTION_PLAIN: &[u8] = b"role-mention:";
+const S_EVERYONE_MENTION: &[u8] = b"role-mention:everyone";
 const S_MESSAGE_CONTENT: &[u8] = b"message-content";
 const S_MESSAGE_TEXT: &[u8] = b"message-text ";
 
@@ -127,7 +130,11 @@ fn scan_fixture(
    arch: Arch,
    program: &Prog,
    vtables: &[ClosureVt],
-) -> (Wave3HookSigs, impl Fn(&str) -> Option<u64>) {
+) -> (
+   Wave3HookSigs,
+   impl Fn(&str) -> Option<u64>,
+   impl Fn(&str) -> Option<u64>,
+) {
    let mut starts = Vec::new();
    let mut va = TEXT_VA;
    for (_, ops) in program {
@@ -248,10 +255,11 @@ fn scan_fixture(
       let idx = names.iter().position(|n| *n == name)?;
       Some(starts[idx])
    };
-   (sigs, lookup)
+   let vt_lookup = move |name: &str| vt_vas.iter().find(|(k, _)| *k == name).map(|(_, va)| *va);
+   (sigs, lookup, vt_lookup)
 }
 
-fn full_fixture(user_needle: &'static [u8]) -> (Prog, Vec<ClosureVt>) {
+fn full_fixture(user_needle: &'static [u8], role_needle: &'static [u8]) -> (Prog, Vec<ClosureVt>) {
    let program: Prog = vec![
       ("fake_memcpy", vec![Op::Pad(0x20)]),
       // Tiny style helpers (`<= 0x20` B) tail-jump to `memcpy`, matching real
@@ -315,10 +323,36 @@ fn full_fixture(user_needle: &'static [u8]) -> (Prog, Vec<ClosureVt>) {
          Op::Bytes(user_needle),
          Op::Pad(0x20),
       ]),
+      ("rm_gift_closure", vec![
+         Op::Bytes(role_needle),
+         Op::Pad(0x20),
+      ]),
+      ("rm_chat_closure", vec![
+         Op::Bytes(role_needle),
+         Op::Pad(0x20),
+      ]),
+      ("rm_everyone_closure", vec![
+         Op::Bytes(S_EVERYONE_MENTION),
+         Op::Pad(0x20),
+      ]),
       ("bind_gift_decoy", vec![Op::Vt("vt_gift"), Op::Pad(0x120)]),
       ("bind_chat", vec![Op::Vt("vt_chat"), Op::Pad(0x120)]),
       ("bind_tree_deeper", vec![Op::Vt("vt_tree"), Op::Pad(0x120)]),
-      ("chat_hop1", vec![Op::Call("bind_chat"), Op::Pad(0x20)]),
+      ("bind_role_gift_decoy", vec![
+         Op::Vt("vt_role_gift"),
+         Op::Pad(0x120),
+      ]),
+      ("bind_role_chat", vec![
+         Op::Vt("vt_role_chat"),
+         Op::Pad(0x120),
+      ]),
+      ("bind_everyone", vec![Op::Vt("vt_everyone"), Op::Pad(0x120)]),
+      ("chat_hop1", vec![
+         Op::Call("bind_chat"),
+         Op::Call("bind_role_chat"),
+         Op::Call("bind_everyone"),
+         Op::Pad(0x20),
+      ]),
       ("tree_hop1", vec![Op::Call("tree_hop2"), Op::Pad(0x20)]),
       ("tree_hop2", vec![
          Op::Call("bind_tree_deeper"),
@@ -360,6 +394,33 @@ fn full_fixture(user_needle: &'static [u8]) -> (Prog, Vec<ClosureVt>) {
          call_mut:  "um_tree_closure",
          call:      None,
       },
+      ClosureVt {
+         name:      "vt_role_gift",
+         size:      8,
+         align:     8,
+         drop_fn:   None,
+         call_once: "rm_gift_closure",
+         call_mut:  "rm_gift_closure",
+         call:      Some("rm_gift_closure"),
+      },
+      ClosureVt {
+         name:      "vt_role_chat",
+         size:      8,
+         align:     8,
+         drop_fn:   None,
+         call_once: "rm_chat_closure",
+         call_mut:  "rm_chat_closure",
+         call:      Some("rm_chat_closure"),
+      },
+      ClosureVt {
+         name:      "vt_everyone",
+         size:      0,
+         align:     1,
+         drop_fn:   None,
+         call_once: "rm_everyone_closure",
+         call_mut:  "rm_everyone_closure",
+         call:      Some("rm_everyone_closure"),
+      },
    ];
    (program, vtables)
 }
@@ -367,10 +428,17 @@ fn full_fixture(user_needle: &'static [u8]) -> (Prog, Vec<ClosureVt>) {
 #[test]
 fn resolves_mention_subfuncs_across_os_formats() {
    for (format, arch) in targets() {
-      for needle in [S_USER_MENTION_FMT, S_USER_MENTION_PLAIN] {
-         let (program, vtables) = full_fixture(needle);
-         let (sigs, at) = scan_fixture(format, arch, &program, &vtables);
-         let ctx = format!("{format:?}/{arch:?} needle_len={}", needle.len());
+      for (user_needle, role_needle) in [
+         (S_USER_MENTION_FMT, S_ROLE_MENTION_FMT),
+         (S_USER_MENTION_PLAIN, S_ROLE_MENTION_PLAIN),
+      ] {
+         let (program, vtables) = full_fixture(user_needle, role_needle);
+         let (sigs, at, vt_at) = scan_fixture(format, arch, &program, &vtables);
+         let ctx = format!(
+            "{format:?}/{arch:?} u={} r={}",
+            user_needle.len(),
+            role_needle.len()
+         );
          assert_eq!(
             sigs.mention_bounds_overlay_rva,
             at("bounds_overlay"),
@@ -378,7 +446,9 @@ fn resolves_mention_subfuncs_across_os_formats() {
          );
          assert_eq!(sigs.mention_div_children_rva, at("div_children"), "{ctx}");
          assert_eq!(sigs.bind_user_mention_rva, at("bind_chat"), "{ctx}");
-         assert_eq!(sigs.resolved_count(), 3, "{ctx}");
+         assert_eq!(sigs.user_mention_vtable_rva, vt_at("vt_chat"), "{ctx}");
+         assert_eq!(sigs.role_mention_vtable_rva, vt_at("vt_role_chat"), "{ctx}");
+         assert_eq!(sigs.resolved_count(), 5, "{ctx}");
       }
    }
 }
@@ -387,33 +457,35 @@ fn resolves_mention_subfuncs_across_os_formats() {
 fn fails_closed_on_missing_ambiguous_and_bad_vtables() {
    for (format, arch) in targets() {
       // Missing link-target anchor -> overlay and div_children both None.
-      let (mut no_link, vtables) = full_fixture(S_USER_MENTION_FMT);
+      let (mut no_link, vtables) = full_fixture(S_USER_MENTION_FMT, S_ROLE_MENTION_FMT);
       no_link
          .iter_mut()
          .find(|(n, _)| *n == "leyline_pill_owner")
          .unwrap()
          .1
          .retain(|op| !matches!(op, Op::Bytes(S_LINK_TARGET)));
-      let (sigs, at) = scan_fixture(format, arch, &no_link, &vtables);
+      let (sigs, at, vt_at) = scan_fixture(format, arch, &no_link, &vtables);
       assert_eq!(sigs.mention_bounds_overlay_rva, None);
       assert_eq!(sigs.mention_div_children_rva, None);
       assert_eq!(sigs.bind_user_mention_rva, at("bind_chat"));
+      assert_eq!(sigs.user_mention_vtable_rva, vt_at("vt_chat"));
+      assert_eq!(sigs.role_mention_vtable_rva, vt_at("vt_role_chat"));
 
       // Two call sites to overlay -> overlay resolves, div_children fails
       // closed.
-      let (mut two_sites, vtables) = full_fixture(S_USER_MENTION_FMT);
+      let (mut two_sites, vtables) = full_fixture(S_USER_MENTION_FMT, S_ROLE_MENTION_FMT);
       two_sites
          .iter_mut()
          .find(|(n, _)| *n == "leyline_pill_owner")
          .unwrap()
          .1
          .push(Op::Call("bounds_overlay"));
-      let (sigs, at) = scan_fixture(format, arch, &two_sites, &vtables);
+      let (sigs, at, _) = scan_fixture(format, arch, &two_sites, &vtables);
       assert_eq!(sigs.mention_bounds_overlay_rva, at("bounds_overlay"));
       assert_eq!(sigs.mention_div_children_rva, None);
 
       // Ambiguous overlay callees -> both None.
-      let (mut amb_overlay, vtables) = full_fixture(S_USER_MENTION_FMT);
+      let (mut amb_overlay, vtables) = full_fixture(S_USER_MENTION_FMT, S_ROLE_MENTION_FMT);
       amb_overlay.push(("bounds_overlay_dup", vec![
          Op::Call("style_pos"),
          Op::Call("style_top"),
@@ -426,34 +498,54 @@ fn fails_closed_on_missing_ambiguous_and_bad_vtables() {
          .unwrap()
          .1
          .push(Op::Call("bounds_overlay_dup"));
-      let (sigs, _) = scan_fixture(format, arch, &amb_overlay, &vtables);
+      let (sigs, ..) = scan_fixture(format, arch, &amb_overlay, &vtables);
       assert_eq!(sigs.mention_bounds_overlay_rva, None);
       assert_eq!(sigs.mention_div_children_rva, None);
 
       // Two binders tied at minimum BFS depth -> None.
-      let (mut tie_bind, vtables) = full_fixture(S_USER_MENTION_FMT);
+      let (mut tie_bind, vtables) = full_fixture(S_USER_MENTION_FMT, S_ROLE_MENTION_FMT);
       tie_bind
          .iter_mut()
          .find(|(n, _)| *n == "chat_hop1")
          .unwrap()
          .1
          .push(Op::Call("bind_tree_deeper"));
-      let (sigs, _) = scan_fixture(format, arch, &tie_bind, &vtables);
+      let (sigs, ..) = scan_fixture(format, arch, &tie_bind, &vtables);
       assert_eq!(sigs.bind_user_mention_rva, None);
+      assert_eq!(sigs.user_mention_vtable_rva, None);
 
       // Missing message-content root with multiple binders -> None.
-      let (mut no_root, vtables) = full_fixture(S_USER_MENTION_FMT);
+      let (mut no_root, vtables) = full_fixture(S_USER_MENTION_FMT, S_ROLE_MENTION_FMT);
       no_root.retain(|(n, _)| *n != "message_content_root");
-      let (sigs, _) = scan_fixture(format, arch, &no_root, &vtables);
+      let (sigs, ..) = scan_fixture(format, arch, &no_root, &vtables);
       assert_eq!(sigs.bind_user_mention_rva, None);
+      assert_eq!(sigs.user_mention_vtable_rva, None);
+      assert_eq!(sigs.role_mention_vtable_rva, None);
 
-      // Bad vtable alignment/size rejected.
-      let (program, mut bad_vt) = full_fixture(S_USER_MENTION_FMT);
+      // Ambiguous vtable inside a single binder -> binder resolves, vtable
+      // None.
+      let (mut amb_vt, vtables) = full_fixture(S_USER_MENTION_FMT, S_ROLE_MENTION_FMT);
+      amb_vt
+         .iter_mut()
+         .find(|(n, _)| *n == "bind_role_chat")
+         .unwrap()
+         .1
+         .push(Op::Vt("vt_role_gift"));
+      let (sigs, _, vt_at) = scan_fixture(format, arch, &amb_vt, &vtables);
+      assert_eq!(sigs.user_mention_vtable_rva, vt_at("vt_chat"));
+      assert_eq!(sigs.role_mention_vtable_rva, None);
+
+      // Bad vtable alignment/size (including non-8 size 16) rejected.
+      let (program, mut bad_vt) = full_fixture(S_USER_MENTION_FMT, S_ROLE_MENTION_FMT);
       bad_vt[1].align = 16;
       bad_vt[0].size = 0x80;
-      bad_vt[2].size = 0x80;
-      let (sigs, _) = scan_fixture(format, arch, &program, &bad_vt);
+      bad_vt[2].size = 16;
+      bad_vt[3].size = 16;
+      bad_vt[4].size = 16;
+      let (sigs, ..) = scan_fixture(format, arch, &program, &bad_vt);
       assert_eq!(sigs.bind_user_mention_rva, None);
+      assert_eq!(sigs.user_mention_vtable_rva, None);
+      assert_eq!(sigs.role_mention_vtable_rva, None);
    }
 }
 
@@ -476,17 +568,21 @@ fn single_binder_resolves_without_message_content_root() {
          call_mut:  "um_only",
          call:      Some("um_only"),
       }];
-      let (sigs, at) = scan_fixture(format, arch, &program, &vtables);
+      let (sigs, at, vt_at) = scan_fixture(format, arch, &program, &vtables);
       assert_eq!(sigs.bind_user_mention_rva, at("bind_only"));
+      assert_eq!(sigs.user_mention_vtable_rva, vt_at("vt_only"));
+      assert_eq!(sigs.role_mention_vtable_rva, None);
    }
 }
 
 #[test]
 fn mention_subfunc_defaults_and_field_count_match() {
    let d = Wave3HookSigs::default();
-   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 48);
+   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 50);
    assert_eq!(d.all_fields().len(), Wave3HookSigs::TOTAL_FIELDS);
    assert_eq!(d.mention_bounds_overlay_rva, None);
    assert_eq!(d.mention_div_children_rva, None);
    assert_eq!(d.bind_user_mention_rva, None);
+   assert_eq!(d.user_mention_vtable_rva, None);
+   assert_eq!(d.role_mention_vtable_rva, None);
 }
