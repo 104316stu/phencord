@@ -166,7 +166,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
    "imageZoom",
    "mentionAvatars",
    "messageClickActions",
-   "noServerEmojis",
    "revealAllSpoilers",
    "shikiCodeblocks.desktop",
    "vencordToolbox",
