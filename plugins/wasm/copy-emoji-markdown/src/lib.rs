@@ -70,6 +70,8 @@ const MAX_LABEL_BYTES: usize = 120;
         "MESSAGE_DELETE",
         "MESSAGE_REACTION_ADD",
         "MESSAGE_REACTION_REMOVE",
+        "MESSAGE_REACTION_REMOVE_EMOJI",
+        "MESSAGE_REACTION_REMOVE_ALL",
     ],
     hooks = [GatewayEvent, MenuContributor, AsyncCallbacks],
 )]
@@ -203,6 +205,16 @@ impl PluginV2 for CopyEmojiMarkdown {
          "MESSAGE_REACTION_REMOVE" => {
             if let Ok(rx) = serde_json::from_str::<ReactionEventPayload>(&event.payload_json) {
                self.cache.remove_reaction(&rx);
+            }
+         },
+         "MESSAGE_REACTION_REMOVE_EMOJI" => {
+            if let Ok(rx) = serde_json::from_str::<ReactionEventPayload>(&event.payload_json) {
+               self.cache.remove_reaction_emoji(&rx);
+            }
+         },
+         "MESSAGE_REACTION_REMOVE_ALL" => {
+            if let Ok(rx) = serde_json::from_str::<ReactionEventPayload>(&event.payload_json) {
+               self.cache.remove_all_reactions(&rx);
             }
          },
          _ => {},

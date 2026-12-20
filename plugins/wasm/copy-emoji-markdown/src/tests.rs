@@ -369,3 +369,79 @@ fn reaction_remove_and_partial_update_keep_content_and_reactions_distinct() {
    ));
    assert!(h.plugin().cached_emojis(mid).is_none());
 }
+
+#[test]
+fn reaction_count_keeps_emoji_until_last_reactor_removes() {
+   let mut h = TestHarnessV2::<CopyEmojiMarkdown>::new();
+   h.enable().unwrap();
+
+   let mid = "910000000000000001";
+   let add_fire = r#"{"message_id":"910000000000000001","emoji":{"id":null,"name":"🔥"}}"#;
+   for _ in 0..3 {
+      h.dispatch_gateway(&gw_event("MESSAGE_REACTION_ADD", add_fire));
+   }
+   assert_eq!(h.plugin().cached_emojis(mid).unwrap().len(), 1);
+
+   // 1 of 3 removes: emoji stays available.
+   h.dispatch_gateway(&gw_event("MESSAGE_REACTION_REMOVE", add_fire));
+   assert_eq!(h.plugin().cached_emojis(mid).unwrap(), &[
+      CachedEmoji::Unicode {
+         text: "🔥".to_owned(),
+      }
+   ]);
+
+   // 2 of 3 removes: emoji stays available.
+   h.dispatch_gateway(&gw_event("MESSAGE_REACTION_REMOVE", add_fire));
+   assert_eq!(h.plugin().cached_emojis(mid).unwrap(), &[
+      CachedEmoji::Unicode {
+         text: "🔥".to_owned(),
+      }
+   ]);
+
+   // 3 of 3 removes: count reaches 0, emoji evicted.
+   h.dispatch_gateway(&gw_event("MESSAGE_REACTION_REMOVE", add_fire));
+   assert!(h.plugin().cached_emojis(mid).is_none());
+
+   // MESSAGE_REACTION_REMOVE_EMOJI evicts immediately regardless of count.
+   for _ in 0..3 {
+      h.dispatch_gateway(&gw_event("MESSAGE_REACTION_ADD", add_fire));
+   }
+   h.dispatch_gateway(&gw_event("MESSAGE_REACTION_REMOVE_EMOJI", add_fire));
+   assert!(h.plugin().cached_emojis(mid).is_none());
+
+   // MESSAGE_REACTION_REMOVE_ALL clears all reactions immediately while keeping
+   // content emojis.
+   h.dispatch_gateway(&gw_event(
+      "MESSAGE_CREATE",
+      r#"{
+          "id": "910000000000000002",
+          "content": "hello <:keep:1026533070955872341>",
+          "reactions": [
+              {"emoji": {"id": null, "name": "🔥"}, "count": 5},
+              {"emoji": {"id": null, "name": "👽"}, "count": 2}
+          ]
+      }"#,
+   ));
+   h.dispatch_gateway(&gw_event(
+      "MESSAGE_REACTION_REMOVE",
+      r#"{"message_id":"910000000000000002","emoji":{"id":null,"name":"🔥"}}"#,
+   ));
+   assert_eq!(
+      h.plugin()
+         .cached_emojis("910000000000000002")
+         .unwrap()
+         .len(),
+      3
+   );
+   h.dispatch_gateway(&gw_event(
+      "MESSAGE_REACTION_REMOVE_ALL",
+      r#"{"message_id":"910000000000000002"}"#,
+   ));
+   assert_eq!(h.plugin().cached_emojis("910000000000000002").unwrap(), &[
+      CachedEmoji::Custom {
+         id:       "1026533070955872341".to_owned(),
+         name:     "keep".to_owned(),
+         animated: false,
+      }
+   ]);
+}

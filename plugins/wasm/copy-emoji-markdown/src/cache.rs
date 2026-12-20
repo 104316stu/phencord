@@ -59,6 +59,8 @@ pub(crate) struct EmojiField {
 pub(crate) struct ReactionField {
    #[serde(default)]
    pub(crate) emoji: Option<EmojiField>,
+   #[serde(default)]
+   pub(crate) count: Option<u32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -185,14 +187,18 @@ pub(crate) fn parse_channel_messages_json(raw: &str) -> Vec<MessagePayload> {
 #[derive(Debug, Default)]
 struct CachedMessageEmojis {
    content:   Vec<CachedEmoji>,
-   reactions: Vec<CachedEmoji>,
+   reactions: Vec<(CachedEmoji, u32)>,
    combined:  Vec<CachedEmoji>,
 }
 
 impl CachedMessageEmojis {
    fn rebuild_combined(&mut self) {
       self.combined.clear();
-      for emoji in self.content.iter().chain(self.reactions.iter()) {
+      for emoji in self
+         .content
+         .iter()
+         .chain(self.reactions.iter().map(|(e, _)| e))
+      {
          if self.combined.len() >= MAX_EMOJIS_PER_MESSAGE {
             break;
          }
@@ -264,16 +270,19 @@ impl EmojiCache {
       })
    }
 
-   fn extract_reaction_emojis(&self, reactions: &[ReactionField]) -> Vec<CachedEmoji> {
-      let mut out = Vec::new();
+   fn extract_reaction_emojis(&self, reactions: &[ReactionField]) -> Vec<(CachedEmoji, u32)> {
+      let mut out: Vec<(CachedEmoji, u32)> = Vec::new();
       for rx in reactions {
          if out.len() >= MAX_REACTIONS_PER_MESSAGE {
             break;
          }
          if let Some(field) = rx.emoji.as_ref() {
             if let Some(emoji) = self.resolve_emoji_field(field) {
-               if !out.contains(&emoji) {
-                  out.push(emoji);
+               let count = rx.count.unwrap_or(1).max(1);
+               if let Some((_, existing_count)) = out.iter_mut().find(|(e, _)| e == &emoji) {
+                  *existing_count = existing_count.saturating_add(count);
+               } else {
+                  out.push((emoji, count));
                }
             }
          }
@@ -341,15 +350,17 @@ impl EmojiCache {
          return;
       };
       if let Some(entry) = self.messages.get_mut(mid) {
-         if entry.reactions.len() < MAX_REACTIONS_PER_MESSAGE && !entry.reactions.contains(&emoji) {
-            entry.reactions.push(emoji);
+         if let Some((_, count)) = entry.reactions.iter_mut().find(|(e, _)| e == &emoji) {
+            *count = count.saturating_add(1);
+         } else if entry.reactions.len() < MAX_REACTIONS_PER_MESSAGE {
+            entry.reactions.push((emoji, 1));
             entry.rebuild_combined();
          }
          return;
       }
       let mut entry = CachedMessageEmojis {
          content:   Vec::new(),
-         reactions: vec![emoji],
+         reactions: vec![(emoji, 1)],
          combined:  Vec::new(),
       };
       entry.rebuild_combined();
@@ -367,7 +378,55 @@ impl EmojiCache {
          return;
       };
       let should_drop = if let Some(entry) = self.messages.get_mut(mid) {
-         entry.reactions.retain(|existing| existing != &target);
+         let mut removed = false;
+         if let Some(idx) = entry.reactions.iter().position(|(e, _)| e == &target) {
+            if entry.reactions[idx].1 > 1 {
+               entry.reactions[idx].1 -= 1;
+            } else {
+               entry.reactions.remove(idx);
+               removed = true;
+            }
+         }
+         if removed {
+            entry.rebuild_combined();
+         }
+         entry.combined.is_empty()
+      } else {
+         false
+      };
+      if should_drop {
+         self.remove_message(mid);
+      }
+   }
+
+   pub(crate) fn remove_reaction_emoji(&mut self, payload: &ReactionEventPayload) {
+      let Some(mid) = payload.message_id.as_deref().and_then(validate_snowflake) else {
+         return;
+      };
+      let Some(field) = payload.emoji.as_ref() else {
+         return;
+      };
+      let Some(target) = self.resolve_emoji_field(field) else {
+         return;
+      };
+      let should_drop = if let Some(entry) = self.messages.get_mut(mid) {
+         entry.reactions.retain(|(existing, _)| existing != &target);
+         entry.rebuild_combined();
+         entry.combined.is_empty()
+      } else {
+         false
+      };
+      if should_drop {
+         self.remove_message(mid);
+      }
+   }
+
+   pub(crate) fn remove_all_reactions(&mut self, payload: &ReactionEventPayload) {
+      let Some(mid) = payload.message_id.as_deref().and_then(validate_snowflake) else {
+         return;
+      };
+      let should_drop = if let Some(entry) = self.messages.get_mut(mid) {
+         entry.reactions.clear();
          entry.rebuild_combined();
          entry.combined.is_empty()
       } else {
