@@ -27,7 +27,7 @@ pub(super) static SPECS: &[PluginSpec] = &[
    spec!(
       "addAttachments",
       "AddAttachments",
-      "Allows you to add new attachments while editing messages",
+      "Allows you to add new attachments while editing messages (unsupported on Phoenix: text-only edit UI and no upload-slot/file-picker bridge)",
       ["aerosstube"],
       [],
       (false, false, false, false),
