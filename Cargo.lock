@@ -2510,8 +2510,6 @@ name = "phencord-plugin-dont-round-my-timestamps"
 version = "0.2.0"
 dependencies = [
  "phencord-sdk",
- "serde",
- "serde_json",
 ]
 
 [[package]]

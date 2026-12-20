@@ -32,19 +32,14 @@ pub use relative::{
 };
 
 /// Text scopes registered with `UiTapText` using verified triple-OS GPUI
-/// message-header timestamp anchors (`message-time-`, `message-time-text`,
-/// `message-time-line`).
+/// message-header timestamp anchor (`message-time-`).
 ///
 /// Intentionally omits `message-content-` to avoid hot per-frame fan-out and
 /// misattributing inline `<t:unix:R>` epochs to the message snowflake.
 pub fn timestamp_text_scopes() -> Vec<UiTarget> {
-   vec![
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         "message-time-".to_owned(),
-      )),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomation("message-time-text".to_owned())),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomation("message-time-line".to_owned())),
-   ]
+   vec![UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
+      "message-time-".to_owned(),
+   ))]
 }
 
 #[phencord_sdk::plugin_v2(

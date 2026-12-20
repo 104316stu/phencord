@@ -50,13 +50,9 @@ fn manifest_matches_catalog_and_least_privilege() {
    assert!(m.gateway_events.is_empty());
    assert_eq!(m.hooks, ImplementedHooks::UI_TEXT);
    let scopes = timestamp_text_scopes();
-   assert_eq!(scopes, vec![
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         "message-time-".to_owned()
-      )),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomation("message-time-text".to_owned())),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomation("message-time-line".to_owned())),
-   ]);
+   assert_eq!(scopes, vec![UiTarget::Leaf(
+      UiLeafTarget::IdOrAutomationPrefix("message-time-".to_owned())
+   )]);
    assert!(!scopes.iter().any(|t| {
       match t {
          UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(p)) => p.starts_with("message-content-"),
