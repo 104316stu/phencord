@@ -51,6 +51,7 @@ use phencord_sdk::{
 };
 
 const MAX_IN_FLIGHT_HTTP: usize = 2;
+const MAX_REVIEWS_TOAST_BYTES: usize = 512;
 const RATE_LIMIT_BACKOFF_MS: u64 = 15_000;
 const ACTION_VIEW: &str = "reviewdb.view";
 const ACTION_AUTH: &str = "reviewdb.auth";
@@ -98,6 +99,7 @@ fn resolve_profile_user_id(node: &UiNodeSnapshot) -> Option<String> {
 struct PendingFetch {
    user_id:        String,
    is_self_notify: bool,
+   show_on_load:   bool,
 }
 
 #[phencord_sdk::plugin_v2(
@@ -117,6 +119,7 @@ struct PendingFetch {
 pub struct ReviewDb {
    enabled:          bool,
    cache:            BoundedCache<ReviewList>,
+   expanded_users:   BoundedCache<bool>,
    pending_http:     BTreeMap<u64, PendingFetch>,
    backoff_until_ms: Option<u64>,
    notified_once:    bool,
@@ -127,6 +130,7 @@ impl Default for ReviewDb {
       Self {
          enabled:          false,
          cache:            BoundedCache::new(MAX_CACHE_ENTRIES),
+         expanded_users:   BoundedCache::new(MAX_CACHE_ENTRIES),
          pending_http:     BTreeMap::new(),
          backoff_until_ms: None,
          notified_once:    false,
@@ -144,6 +148,7 @@ impl ReviewDb {
       cx: &mut CxV2<'_, ReviewDbSettings>,
       user_id: &str,
       is_self_notify: bool,
+      show_on_load: bool,
    ) {
       if self.pending_http.len() >= MAX_IN_FLIGHT_HTTP
          || self.pending_http.values().any(|p| p.user_id == user_id)
@@ -182,6 +187,7 @@ impl ReviewDb {
             self.pending_http.insert(req_id, PendingFetch {
                user_id: user_id.to_owned(),
                is_self_notify,
+               show_on_load,
             });
          },
          Err(HostError::LimitExceeded) => {
@@ -189,6 +195,47 @@ impl ReviewDb {
          },
          Err(_) => {},
       }
+   }
+
+   fn format_review_line(rev: &api::ReviewItem, hide_timestamps: bool) -> String {
+      let author = if rev.sender_name.is_empty() {
+         "User"
+      } else {
+         &rev.sender_name
+      };
+      if hide_timestamps {
+         format!("{author}: {}", rev.comment)
+      } else if let Some(ts) = rev.timestamp {
+         format!("{author} [{ts}]: {}", rev.comment)
+      } else {
+         format!("{author}: {}", rev.comment)
+      }
+   }
+
+   fn format_reviews_toast(list: &ReviewList, settings: &ReviewDbSettings) -> String {
+      let visible: Vec<String> = list
+         .reviews
+         .iter()
+         .filter(|r| !settings.hide_blocked_users || !r.is_blocked)
+         .map(|r| Self::format_review_line(r, settings.hide_timestamps))
+         .collect();
+      if visible.is_empty() {
+         return if list.review_count == 0 {
+            "ReviewDB: no reviews yet".to_owned()
+         } else {
+            "ReviewDB: all reviews hidden by your filters".to_owned()
+         };
+      }
+      let header = format!("ReviewDB ({} review(s)):", list.review_count);
+      let mut out = header;
+      for line in visible {
+         let next = format!("\n- {line}");
+         if out.len().saturating_add(next.len()) > MAX_REVIEWS_TOAST_BYTES {
+            break;
+         }
+         out.push_str(&next);
+      }
+      truncate_utf8_bytes(&out, MAX_REVIEWS_TOAST_BYTES)
    }
 
    fn build_profile_widget(&self, user_id: &str, settings: &ReviewDbSettings) -> UiOp {
@@ -214,24 +261,18 @@ impl ReviewDb {
          }));
       }
       if let Some(list) = self.cache.get(user_id) {
+         let limit = if self.expanded_users.contains_key(user_id) {
+            api::MAX_REVIEWS_STORED
+         } else {
+            3
+         };
          for rev in list
             .reviews
             .iter()
             .filter(|r| !settings.hide_blocked_users || !r.is_blocked)
-            .take(3)
+            .take(limit)
          {
-            let author = if rev.sender_name.is_empty() {
-               "User"
-            } else {
-               &rev.sender_name
-            };
-            let line = if settings.hide_timestamps {
-               format!("{author}: {}", rev.comment)
-            } else if let Some(ts) = rev.timestamp {
-               format!("{author} [{ts}]: {}", rev.comment)
-            } else {
-               format!("{author}: {}", rev.comment)
-            };
+            let line = Self::format_review_line(rev, settings.hide_timestamps);
             children.push(UiLeafElement::Text(UiTextSpec {
                text:         truncate_utf8_bytes(&line, 180),
                color:        Some(UiColor::SemanticToken("muted".to_owned())),
@@ -244,7 +285,7 @@ impl ReviewDb {
       children.push(UiLeafElement::Button(UiButtonSpec {
          action_id:    ACTION_VIEW.to_owned(),
          label:        "View Reviews".to_owned(),
-         tooltip:      Some(clamp_tooltip("Open full reviews list in browser")),
+         tooltip:      Some(clamp_tooltip("Show fetched reviews")),
          target_id:    Some(user_id.to_owned()),
          payload_json: None,
       }));
@@ -305,6 +346,7 @@ impl PluginV2 for ReviewDb {
       }
       self.pending_http.clear();
       self.cache.clear();
+      self.expanded_users.clear();
       self.backoff_until_ms = None;
       self.notified_once = false;
       let _ = cx.ui_tap().set_ui_targets(&[]);
@@ -324,7 +366,7 @@ impl PluginV2 for ReviewDb {
          .or_else(|| cx.gateway().current_user_id().ok().flatten());
       if let Some(id) = uid.filter(|s| is_snowflake(s)) {
          self.notified_once = true;
-         self.fetch_reviews(cx, &id, true);
+         self.fetch_reviews(cx, &id, true, false);
       }
    }
 
@@ -340,7 +382,7 @@ impl PluginV2 for ReviewDb {
          return Vec::new();
       };
       if !self.cache.contains_key(&user_id) {
-         self.fetch_reviews(cx, &user_id, false);
+         self.fetch_reviews(cx, &user_id, false, false);
       }
       let settings = cx.settings().clone();
       vec![self.build_profile_widget(&user_id, &settings)]
@@ -362,9 +404,21 @@ impl PluginV2 for ReviewDb {
             }
          },
          ACTION_VIEW => {
-            if let Some(uid) = ev.target_id.as_deref() {
-               if let Some(url) = user_reviews_url(uid) {
-                  let _ = cx.system().open_url(&url);
+            if let Some(uid) = ev.target_id.as_deref().filter(|s| is_snowflake(s)) {
+               self.expanded_users.insert(uid.to_owned(), true);
+               if let Some(list) = self.cache.get(uid) {
+                  let summary = Self::format_reviews_toast(list, cx.settings());
+                  let _ = cx.system().show_typed_toast(&summary, ToastKind::Info);
+                  let _ = cx.ui().request_refresh();
+               } else {
+                  if let Some(pending) = self.pending_http.values_mut().find(|p| p.user_id == uid) {
+                     pending.show_on_load = true;
+                  } else {
+                     self.fetch_reviews(cx, uid, false, true);
+                  }
+                  let _ = cx
+                     .system()
+                     .show_typed_toast("ReviewDB: loading reviews...", ToastKind::Info);
                }
             }
             UiMouseVerdict {
@@ -394,8 +448,13 @@ impl PluginV2 for ReviewDb {
          return;
       };
       let count = list.review_count;
+      let toast_summary = pending
+         .show_on_load
+         .then(|| Self::format_reviews_toast(&list, cx.settings()));
       self.cache.insert(pending.user_id, list);
-      if pending.is_self_notify && count > 0 {
+      if let Some(summary) = toast_summary {
+         let _ = cx.system().show_typed_toast(&summary, ToastKind::Info);
+      } else if pending.is_self_notify && count > 0 {
          let _ = cx.system().show_typed_toast(
             &format!("ReviewDB: you have {count} review(s)"),
             ToastKind::Info,

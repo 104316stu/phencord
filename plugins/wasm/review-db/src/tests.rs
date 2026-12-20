@@ -215,16 +215,95 @@ fn ready_notify_profile_widget_filters_and_open_url() {
       payload_json: None,
       clicks:       1,
    });
-   assert_eq!(h.host().open_urls.len(), 2);
+   assert_eq!(h.host().open_urls.len(), 1);
    assert!(h.host().open_urls[0].starts_with("https://discord.com/api/oauth2/authorize"));
    assert!(
-      h.host().open_urls[1]
-         .starts_with("https://manti.vendicated.dev/api/reviewdb/users/110000000000000001/reviews")
+      h.host()
+         .open_urls
+         .iter()
+         .all(|u| !u.contains("/api/reviewdb/users/"))
+   );
+   assert!(
+      h.host()
+         .typed_toasts
+         .last()
+         .is_some_and(|(msg, _)| msg.contains("Great friend") && msg.contains("BlockedUser"))
    );
 
    assert!(clamp_tooltip(&"r".repeat(400)).len() <= MAX_TOOLTIP_BYTES);
    h.disable();
    assert!(h.host().ui_targets.is_empty());
+}
+
+#[test]
+fn view_reviews_fetches_and_renders_natively_without_opening_api_url() {
+   let uid = "110000000000000009";
+   let mut h = TestHarnessV2::<ReviewDb>::new();
+   h.enable().unwrap();
+
+   h.dispatch_ui_mouse_action(&UiMouseEvent {
+      action_id:    "reviewdb.view".to_owned(),
+      target_id:    Some(uid.to_owned()),
+      button:       MouseButton::Left,
+      phase:        DispatchPhase::Bubble,
+      shift:        false,
+      ctrl:         false,
+      alt:          false,
+      meta:         false,
+      payload_json: None,
+      clicks:       1,
+   });
+
+   assert!(h.host().open_urls.is_empty());
+   assert_eq!(h.host().http_requests.len(), 1);
+   let (req_id, _) = h.host().http_requests[0].clone();
+
+   let reviews: Vec<_> = (0..5)
+      .map(|i| {
+         json!({
+             "sender": {"username": format!("Reviewer{i}")},
+             "comment": format!("Comment {i}"),
+             "isBlocked": false
+         })
+      })
+      .collect();
+   h.dispatch_http_response(&HttpResponseEvent {
+      req_id,
+      status: 200,
+      headers: Vec::new(),
+      body: json!({
+          "reviewCount": 5,
+          "reviews": reviews
+      })
+      .to_string()
+      .into_bytes(),
+      error: None,
+   });
+
+   assert!(h.host().open_urls.is_empty());
+   assert!(
+      h.host()
+         .typed_toasts
+         .last()
+         .is_some_and(|(msg, _)| msg.contains("Reviewer0") && msg.contains("Reviewer4"))
+   );
+
+   // Expanded profile widget shows all 5 reviews instead of truncating at 3.
+   let ops = h.dispatch_ui(&profile_node(uid));
+   let UiOp::PushElement(UiElement::Column(box_spec)) = &ops[0] else {
+      panic!("expected Column widget");
+   };
+   let texts: Vec<&str> = box_spec
+      .children
+      .iter()
+      .filter_map(|c| {
+         match c {
+            UiLeafElement::Text(t) => Some(t.text.as_str()),
+            _ => None,
+         }
+      })
+      .collect();
+   assert!(texts.iter().any(|t| t.contains("Reviewer4")));
 }
 
 #[test]
