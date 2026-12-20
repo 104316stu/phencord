@@ -3,19 +3,17 @@
 #![forbid(unsafe_code)]
 
 use phencord_sdk::{
-   DispatchPhase,
    GatewayEvent,
    Grant,
    GrantV2,
    HttpResponseEvent,
    ImplementedHooks,
-   MouseButton,
    PluginV2,
    SettingValue,
+   UiActionEvent,
    UiAncestorInfo,
    UiElement,
    UiLeafElement,
-   UiMouseEvent,
    UiNodeSnapshot,
    UiOp,
    testing::TestHarnessV2,
@@ -63,8 +61,12 @@ fn manifest_matches_catalog_and_redacts_token() {
    assert_eq!(m.base.tags, vec!["Friends", "Servers"]);
    assert!(m.base.dependencies.is_empty());
    assert!(!m.base.needs.contains(&Grant::LocalStore));
+   assert!(m.base.needs.contains(&Grant::UiSurface));
    assert!(m.needs_v2.contains(&GrantV2::HttpFetch));
    assert!(m.needs_v2.contains(&GrantV2::OpenUrl));
+   assert!(!m.needs_v2.contains(&GrantV2::UiTapMouse));
+   assert!(m.hooks.contains(ImplementedHooks::UI_ACTION));
+   assert!(!m.hooks.contains(ImplementedHooks::UI_MOUSE));
    assert!(m.hooks.contains(ImplementedHooks::HTTP_RESPONSE));
 
    let keys: Vec<&str> = m.base.settings.iter().map(|s| s.key.as_str()).collect();
@@ -74,7 +76,6 @@ fn manifest_matches_catalog_and_redacts_token() {
       "showWarning",
       "hideTimestamps",
       "hideBlockedUsers",
-      "buttons",
    ]);
 
    let s = ReviewDbSettings {
@@ -83,7 +84,6 @@ fn manifest_matches_catalog_and_redacts_token() {
       show_warning:       true,
       hide_timestamps:    false,
       hide_blocked_users: true,
-      buttons:            String::new(),
    };
    let dbg = format!("{s:?}");
    assert!(!dbg.contains("rdb-secret-token"));
@@ -190,30 +190,16 @@ fn ready_notify_profile_widget_filters_and_open_url() {
    assert!(texts2.iter().all(|t| !t.contains("1700000000")));
    assert!(texts2.iter().any(|t| t.contains("BlockedUser")));
 
-   // OAuth & view-reviews buttons invoke `open_url`.
-   h.dispatch_ui_mouse_action(&UiMouseEvent {
+   // OAuth opens authorize URL; View Reviews shows toast without opening URL.
+   h.dispatch_ui_action(&UiActionEvent {
       action_id:    "reviewdb.auth".to_owned(),
       target_id:    None,
-      button:       MouseButton::Left,
-      phase:        DispatchPhase::Bubble,
-      shift:        false,
-      ctrl:         false,
-      alt:          false,
-      meta:         false,
       payload_json: None,
-      clicks:       1,
    });
-   h.dispatch_ui_mouse_action(&UiMouseEvent {
+   h.dispatch_ui_action(&UiActionEvent {
       action_id:    "reviewdb.view".to_owned(),
       target_id:    Some("110000000000000001".to_owned()),
-      button:       MouseButton::Left,
-      phase:        DispatchPhase::Bubble,
-      shift:        false,
-      ctrl:         false,
-      alt:          false,
-      meta:         false,
       payload_json: None,
-      clicks:       1,
    });
    assert_eq!(h.host().open_urls.len(), 1);
    assert!(h.host().open_urls[0].starts_with("https://discord.com/api/oauth2/authorize"));
@@ -241,17 +227,10 @@ fn view_reviews_fetches_and_renders_natively_without_opening_api_url() {
    let mut h = TestHarnessV2::<ReviewDb>::new();
    h.enable().unwrap();
 
-   h.dispatch_ui_mouse_action(&UiMouseEvent {
+   h.dispatch_ui_action(&UiActionEvent {
       action_id:    "reviewdb.view".to_owned(),
       target_id:    Some(uid.to_owned()),
-      button:       MouseButton::Left,
-      phase:        DispatchPhase::Bubble,
-      shift:        false,
-      ctrl:         false,
-      alt:          false,
-      meta:         false,
       payload_json: None,
-      clicks:       1,
    });
 
    assert!(h.host().open_urls.is_empty());

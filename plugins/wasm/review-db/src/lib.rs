@@ -36,14 +36,13 @@ use phencord_sdk::{
    PluginManifestV2,
    PluginV2,
    ToastKind,
+   UiActionEvent,
    UiBoxSpec,
    UiButtonSpec,
    UiColor,
    UiElement,
    UiLeafElement,
    UiLeafTarget,
-   UiMouseEvent,
-   UiMouseVerdict,
    UiNodeSnapshot,
    UiOp,
    UiTarget,
@@ -110,10 +109,10 @@ struct PendingFetch {
     tags = ["Friends", "Servers"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, Notifications, DynamicTheme, Time],
-    needs_v2 = [HttpFetch, OpenUrl, UiTapLayout, UiTapMouse],
+    needs = [Gateway, Notifications, UiSurface, DynamicTheme, Time],
+    needs_v2 = [HttpFetch, OpenUrl, UiTapLayout],
     gateway_events = ["READY"],
-    hooks = [GatewayEvent, UiLayout, UiMouse, HttpResponse],
+    hooks = [GatewayEvent, UiLayout, UiAction, HttpResponse],
 )]
 #[derive(Debug)]
 pub struct ReviewDb {
@@ -388,23 +387,16 @@ impl PluginV2 for ReviewDb {
       vec![self.build_profile_widget(&user_id, &settings)]
    }
 
-   fn on_ui_mouse_action(
-      &mut self,
-      cx: &mut CxV2<'_, Self::Settings>,
-      ev: &UiMouseEvent,
-   ) -> UiMouseVerdict {
+   fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
       if !self.enabled {
-         return UiMouseVerdict::default();
+         return;
       }
-      match ev.action_id.as_str() {
+      match action.action_id.as_str() {
          ACTION_AUTH => {
             let _ = cx.system().open_url(REVIEWDB_OAUTH_URL);
-            UiMouseVerdict {
-               stop_propagation: true,
-            }
          },
          ACTION_VIEW => {
-            if let Some(uid) = ev.target_id.as_deref().filter(|s| is_snowflake(s)) {
+            if let Some(uid) = action.target_id.as_deref().filter(|s| is_snowflake(s)) {
                self.expanded_users.insert(uid.to_owned(), true);
                if let Some(list) = self.cache.get(uid) {
                   let summary = Self::format_reviews_toast(list, cx.settings());
@@ -421,11 +413,8 @@ impl PluginV2 for ReviewDb {
                      .show_typed_toast("ReviewDB: loading reviews...", ToastKind::Info);
                }
             }
-            UiMouseVerdict {
-               stop_propagation: true,
-            }
          },
-         _ => UiMouseVerdict::default(),
+         _ => {},
       }
    }
 

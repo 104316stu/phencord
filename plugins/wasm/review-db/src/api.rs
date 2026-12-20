@@ -15,7 +15,7 @@ pub const MAX_REVIEWS_STORED: usize = 20;
 pub const MAX_COMMENT_BYTES: usize = 200;
 pub const MAX_TOOLTIP_BYTES: usize = 256;
 
-/// Exact 6 catalog settings from `plugins/catalog/entries_c.rs`.
+/// Active catalog settings from `plugins/catalog/entries_c.rs`.
 /// `authorize` is redacted in `Debug` and never logged or persisted to KV
 /// store.
 #[derive(Clone, PartialEq, Eq, Settings)]
@@ -61,15 +61,6 @@ pub struct ReviewDbSettings {
       requires_restart = false
    )]
    pub hide_blocked_users: bool,
-   #[setting(
-      key = "buttons",
-      label = "Buttons",
-      description = "",
-      default = "",
-      placeholder = "ReviewDB profile action",
-      requires_restart = false
-   )]
-   pub buttons:            String,
 }
 
 impl fmt::Debug for ReviewDbSettings {
@@ -87,7 +78,6 @@ impl fmt::Debug for ReviewDbSettings {
          .field("show_warning", &self.show_warning)
          .field("hide_timestamps", &self.hide_timestamps)
          .field("hide_blocked_users", &self.hide_blocked_users)
-         .field("buttons", &self.buttons)
          .finish()
    }
 }
