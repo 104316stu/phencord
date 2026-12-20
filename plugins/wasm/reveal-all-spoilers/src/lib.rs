@@ -269,7 +269,7 @@ impl PluginV2 for RevealAllSpoilersPlugin {
       if node.matched_target_idx == SPOILER_PREFIX_TARGET_IDX && is_spoiler_cover_node(node) {
          return Vec::new();
       }
-      vec![UiOp::AttachClick(UiMouseBinding {
+      vec![UiOp::AttachMouseDown(UiMouseBinding {
          action_id:    ACTION_REVEAL_SPOILERS.to_owned(),
          button:       MouseButton::Left,
          phase:        DispatchPhase::Capture,

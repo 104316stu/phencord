@@ -190,8 +190,8 @@ fn registers_all_verified_spoiler_anchors_and_dedups_spoiler_cover() {
    ] {
       let ops = h.dispatch_ui(&node_with_id(anchor, idx, ancestor));
       assert_eq!(ops.len(), 1, "anchor {anchor}");
-      let UiOp::AttachClick(binding) = &ops[0] else {
-         panic!("expected AttachClick for {anchor}");
+      let UiOp::AttachMouseDown(binding) = &ops[0] else {
+         panic!("expected AttachMouseDown for {anchor}");
       };
       assert_eq!(binding.action_id, ACTION_REVEAL_SPOILERS);
       assert_eq!(binding.button, MouseButton::Left);
