@@ -12,7 +12,14 @@ use std::{
 use serde_json::json;
 
 use super::{
+   ACTIVE_GATEWAY,
+   ORIG_GATEWAY_DISPATCH,
+   presence::{
+      detour_gateway_dispatch,
+      is_observed_gateway_event,
+   },
    spoiler_reveal::{
+      MAX_SPOILER_EVENT_LEN,
       global_counts,
       is_spoiler_revealed,
       record_gateway_message_bytes,
@@ -162,4 +169,91 @@ fn gateway_and_message_json_feed_channel_map_only_when_enabled() {
 
    reset_policy_state();
    assert_eq!(global_counts(), (0, 0, 0));
+}
+
+#[test]
+fn gateway_dispatch_tracks_spoiler_ids_without_broadcasting_message_events() {
+   #[allow(clippy::too_many_arguments)]
+   unsafe extern "C" fn noop_dispatch(
+      _observers: usize,
+      _len: usize,
+      _state: usize,
+      _event: *const u8,
+      _event_len: usize,
+      _payload: *const u8,
+      _payload_len: usize,
+      _extra0: usize,
+      _extra1: usize,
+   ) {
+   }
+
+   let _lock = crate::plugins::api::THEME_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let prev_orig =
+      ORIG_GATEWAY_DISPATCH.swap(noop_dispatch as *const () as usize, Ordering::AcqRel);
+   let prev_gw = ACTIVE_GATEWAY.swap(true, Ordering::AcqRel);
+   crate::plugins::reset_for_tests();
+   crate::wasm_bridge::reset_for_tests();
+   reset_policy_state();
+   set_policy_state(POLICY_REVEAL_ALL_SPOILERS, 200, 0);
+
+   assert!(
+      !is_observed_gateway_event("MESSAGE_CREATE"),
+      "POLICY_REVEAL_ALL_SPOILERS must not mark MESSAGE_CREATE observed for all gateway plugins"
+   );
+   assert!(
+      !is_observed_gateway_event("MESSAGE_UPDATE"),
+      "POLICY_REVEAL_ALL_SPOILERS must not mark MESSAGE_UPDATE observed for all gateway plugins"
+   );
+
+   for (ev, body) in [
+      ("MESSAGE_CREATE", r#"{"id":"501","channel_id":"55"}"#),
+      ("MESSAGE_UPDATE", r#"{"id":"502","channel_id":"55"}"#),
+   ] {
+      // SAFETY: `ORIG_GATEWAY_DISPATCH` holds `noop_dispatch`; slices remain
+      // live across the call.
+      unsafe {
+         detour_gateway_dispatch(
+            0,
+            0,
+            0,
+            ev.as_ptr(),
+            ev.len(),
+            body.as_ptr(),
+            body.len(),
+            0,
+            0,
+         );
+      }
+   }
+
+   // Oversized unobserved MESSAGE_CREATE payload is skipped safely.
+   let pad = "x".repeat(MAX_SPOILER_EVENT_LEN);
+   let oversized = format!(r#"{{"id":"503","channel_id":"55","pad":"{pad}"}}"#);
+   // SAFETY: `ORIG_GATEWAY_DISPATCH` holds `noop_dispatch`; slices remain
+   // live across the call.
+   unsafe {
+      detour_gateway_dispatch(
+         0,
+         0,
+         0,
+         b"MESSAGE_CREATE".as_ptr(),
+         b"MESSAGE_CREATE".len(),
+         oversized.as_ptr(),
+         oversized.len(),
+         0,
+         0,
+      );
+   }
+
+   assert_eq!(global_counts().2, 2);
+   assert!(reveal_channel(55));
+   assert!(is_spoiler_revealed(501));
+   assert!(is_spoiler_revealed(502));
+   assert!(!is_spoiler_revealed(503));
+
+   reset_policy_state();
+   ACTIVE_GATEWAY.store(prev_gw, Ordering::Release);
+   ORIG_GATEWAY_DISPATCH.store(prev_orig, Ordering::Release);
 }
