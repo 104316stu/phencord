@@ -95,19 +95,6 @@ impl WasmPluginHost {
          .0
    }
 
-   /// Chains outgoing message inspection without aborting on
-   /// [`Verdict::Block`], preserving earlier [`Verdict::Modified`] edits and
-   /// reporting whether any plugin requested a block.
-   pub fn dispatch_outgoing_message_nonblocking(&mut self, payload_json: &str) -> (Verdict, bool) {
-      self.dispatch_message_hook(
-         Grant::OutgoingMessage,
-         ImplementedHooks::OUTGOING_MESSAGE,
-         payload_json,
-         false,
-         |inst, wd, s| inst.call_on_outgoing_message(wd, s),
-      )
-   }
-
    /// Chains edited message inspection across active plugins holding
    /// [`Grant::EditMessage`].
    pub fn dispatch_edit_message(&mut self, content: &str) -> Verdict {

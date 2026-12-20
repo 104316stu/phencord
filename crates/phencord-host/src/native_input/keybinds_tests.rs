@@ -302,7 +302,7 @@ fn gesture_tokens_are_single_use_expiring_ring_bounded_and_plugin_bound() {
 }
 
 #[test]
-fn dispatch_respects_subscriptions_focus_sensitive_guard_and_settings() {
+fn dispatch_respects_subscriptions_focus_and_settings() {
    static CALL_COUNT: AtomicUsize = AtomicUsize::new(0);
    static LAST_TOKEN: AtomicU64 = AtomicU64::new(0);
    static LAST_CHORD: Mutex<Option<KeyChord>> = Mutex::new(None);

@@ -199,7 +199,6 @@ pub(super) fn set_url_confirm_policy(
       validate_url_confirm_policy(p)?;
    }
    v2_policy_state::set_url_confirm_policy(plugin_id, policy);
-   mark_bus_sync_dirty();
    Ok(())
 }
 

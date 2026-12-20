@@ -92,11 +92,6 @@ pub(crate) fn is_url_intercept_active() -> bool {
    URL_INTERCEPT_ACTIVE.load(Ordering::Acquire)
 }
 
-#[inline]
-pub(crate) fn is_url_confirm_policy_active() -> bool {
-   URL_CONFIRM_POLICY_ACTIVE.load(Ordering::Acquire)
-}
-
 /// Returns `true` when an active `url-confirm-policy` explicitly skips link
 /// confirmation for `raw_url`. Never bypasses blocked schemes or private IPs.
 pub(crate) fn should_skip_url_confirm(raw_url: &str) -> bool {

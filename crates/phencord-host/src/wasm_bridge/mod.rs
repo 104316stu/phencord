@@ -158,7 +158,6 @@ pub(crate) use v2_policy_state::{
    is_no_mosaic_active,
    is_no_unblock_to_jump_active,
    is_typing_animation_disabled,
-   is_url_confirm_policy_active,
    message_alert_policy_for,
    quick_reaction_count,
    search_query_policy,

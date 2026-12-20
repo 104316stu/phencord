@@ -72,7 +72,6 @@ pub(crate) use queries::{
    is_no_mosaic_active,
    is_no_unblock_to_jump_active,
    is_typing_animation_disabled,
-   is_url_confirm_policy_active,
    is_url_intercept_active,
    message_alert_policy_for,
    quick_reaction_count,
