@@ -119,9 +119,7 @@ pub(super) fn handle_upsert_panel_item(
       RevealCommand::Channel(channel_id) => crate::plugin_bus::reveal_channel(channel_id),
    };
    if changed {
-      crate::wasm_v2_io::deferred::mark_io_dirty(
-         crate::wasm_v2_io::deferred::IO_DIRTY_UI_REFRESH,
-      );
+      crate::wasm_v2_io::deferred::mark_io_dirty(crate::wasm_v2_io::deferred::IO_DIRTY_UI_REFRESH);
    }
    Some(Ok(()))
 }
@@ -134,9 +132,7 @@ pub(super) fn handle_remove_panel_item(plugin_id: &str, id: &str) -> bool {
    }
    if plugin_id == REVEAL_SPOILERS_PLUGIN_ID {
       crate::plugin_bus::clear_revealed_spoilers();
-      crate::wasm_v2_io::deferred::mark_io_dirty(
-         crate::wasm_v2_io::deferred::IO_DIRTY_UI_REFRESH,
-      );
+      crate::wasm_v2_io::deferred::mark_io_dirty(crate::wasm_v2_io::deferred::IO_DIRTY_UI_REFRESH);
    }
    true
 }
@@ -145,9 +141,7 @@ pub(super) fn handle_remove_panel_item(plugin_id: &str, id: &str) -> bool {
 pub(super) fn revoke_plugin(plugin_id: &str) {
    if plugin_id == REVEAL_SPOILERS_PLUGIN_ID {
       crate::plugin_bus::clear_revealed_spoilers();
-      crate::wasm_v2_io::deferred::mark_io_dirty(
-         crate::wasm_v2_io::deferred::IO_DIRTY_UI_REFRESH,
-      );
+      crate::wasm_v2_io::deferred::mark_io_dirty(crate::wasm_v2_io::deferred::IO_DIRTY_UI_REFRESH);
    }
 }
 

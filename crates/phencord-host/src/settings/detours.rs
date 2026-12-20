@@ -591,8 +591,8 @@ mod tests {
       assert!(!OPEN.load(Ordering::Acquire));
       assert!(!take_pending_open());
 
-      // Closing from a Discord Settings tab (OPEN=false, window captured) clears
-      // pending too.
+      // Closing from a Discord Settings tab (OPEN=false, window captured)
+      // clears pending too.
       SETTINGS_WINDOW_PTR.store(0x1234, Ordering::Release);
       arm_pending_open();
       clear_settings_state_on_overlay_close();
