@@ -377,8 +377,12 @@ mod tests {
    #[test]
    fn resolve_reload_toast_reports_error_on_config_load_failure() {
       let mut fallback = PhencordConfig::default();
+      fallback.plugins.clear();
+      fallback.fake_nitro.enabled = false;
       fallback.plugins.insert("other".to_owned(), true);
       let mut fresh = PhencordConfig::default();
+      fresh.plugins.clear();
+      fresh.fake_nitro.enabled = false;
       fresh.plugins.insert("a".to_owned(), true);
       fresh.plugins.insert("b".to_owned(), true);
 
@@ -406,6 +410,7 @@ mod tests {
    #[test]
    fn collect_status_summary_deduplicates_fake_nitro() {
       let mut cfg = PhencordConfig::default();
+      cfg.plugins.clear();
       cfg.fake_nitro.enabled = true;
       assert_eq!(collect_status_summary(&cfg).enabled_plugins, 1);
 
