@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 
 pub mod api;
+mod parse;
 
 use std::collections::BTreeMap;
 
