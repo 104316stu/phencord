@@ -483,9 +483,7 @@ struct X64OpenProfileFixture {
 }
 
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
-fn build_open_profile_x64_fixture(
-   spec: &X64OpenProfileFixture,
-) -> (
+type X64OpenProfileImage = (
    Vec<u8>,
    Vec<u8>,
    Vec<RelativeReloc>,
@@ -493,7 +491,10 @@ fn build_open_profile_x64_fixture(
    u64,
    u64,
    u64,
-) {
+);
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+fn build_open_profile_x64_fixture(spec: &X64OpenProfileFixture) -> X64OpenProfileImage {
    let mut text = vec![0u8; 0x440];
    let mut data = vec![0u8; 0x180];
    let mut relocs: Vec<RelativeReloc> = Vec::new();
