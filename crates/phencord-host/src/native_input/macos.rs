@@ -155,8 +155,11 @@ unsafe fn msg0_ptr(obj: *mut c_void, s: &CStr) -> *mut c_void {
 
 #[inline]
 unsafe fn msg0_u8(obj: *mut c_void, s: &CStr) -> u8 {
+   // SAFETY: Caller guarantees `obj` is a live Objective-C object responding
+   // to selector `s` with signature `() -> BOOL/u8` on this thread.
    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u8 =
       unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+   // SAFETY: `f` matches `objc_msgSend`'s ABI for zero-arg `u8`-returning `s`.
    unsafe { f(obj, sel(s)) }
 }
 
@@ -274,15 +277,19 @@ unsafe extern "C" fn resign_active_invoke(_block: *const c_void, _note: *mut c_v
 }
 
 unsafe fn active_key_window() -> *mut c_void {
-   // SAFETY: Queries `[NSApplication sharedApplication].keyWindow` on main thread.
+   // SAFETY: Queries `NSApplication` class on the main thread.
    let app_cls = unsafe { objc_getClass(c"NSApplication".as_ptr()) };
    if app_cls.is_null() {
       return ptr::null_mut();
    }
+   // SAFETY: `app_cls` is the live `NSApplication` class responding to
+   // `sharedApplication` (`() -> id`) on the main thread.
    let app = unsafe { msg0_ptr(app_cls, c"sharedApplication") };
    if app.is_null() {
       return ptr::null_mut();
    }
+   // SAFETY: `app` is the live `NSApplication` singleton responding to
+   // `keyWindow` (`() -> id`) on the main thread.
    unsafe { msg0_ptr(app, c"keyWindow") }
 }
 
@@ -422,15 +429,20 @@ unsafe extern "C" fn key_down_monitor_invoke(
 }
 
 unsafe fn register_resign_active_observer() {
+   // SAFETY: Called on the main queue inside an active autorelease pool.
    let nc_cls = unsafe { objc_getClass(c"NSNotificationCenter".as_ptr()) };
    if nc_cls.is_null() {
       return;
    }
+   // SAFETY: `nc_cls` is `NSNotificationCenter`; `defaultCenter` returns `id`.
    let nc = unsafe { msg0_ptr(nc_cls, c"defaultCenter") };
+   // SAFETY: Converts a static UTF-8 notification name to an autoreleased `NSString*`.
    let name = unsafe { rust_to_nsstring("NSApplicationDidResignActiveNotification") };
    if nc.is_null() || name.is_null() {
       return;
    }
+   // SAFETY: Matches `-[NSNotificationCenter addObserverForName:object:queue:usingBlock:]`
+   // (`(id, id, id, block) -> id`) on the main thread.
    let f: unsafe extern "C" fn(
       *mut c_void,
       *mut c_void,
@@ -439,6 +451,9 @@ unsafe fn register_resign_active_observer() {
       *mut c_void,
       *const c_void,
    ) -> *mut c_void = unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+   // SAFETY: `nc` and `name` are live Objective-C objects in this autorelease
+   // pool, `object`/`queue` may be nil, and `RESIGN_ACTIVE_BLOCK` is `'static`
+   // with matching `(id) -> void` block signature.
    let observer = unsafe {
       f(
          nc,

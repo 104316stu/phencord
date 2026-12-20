@@ -127,8 +127,17 @@ fn wave3_keybinds_scope_held_keys_to_mouse_actions_and_require_gestures() {
         actions_bridge::delete_message("p", ch, msg, 999_999),
         Err(HostError::PermissionDenied)
     );
-    let tok = keybinds::mint_gesture_token().0;
-    // First call consumes `tok` (returning Unavailable in unit tests without live addrs).
+    let tok = keybinds::mint_gesture_token("p").unwrap().0;
+    // Cross-plugin replay MUST fail without consuming `p`'s token.
+    assert_eq!(
+        actions_bridge::delete_message("other", ch, msg, tok),
+        Err(HostError::PermissionDenied)
+    );
+    assert_eq!(
+        actions_bridge::edit_message("other", ch, msg, "hi", tok),
+        Err(HostError::PermissionDenied)
+    );
+    // First valid call consumes `tok` (returning Unavailable in unit tests without live addrs).
     assert_eq!(
         actions_bridge::delete_message("p", ch, msg, tok),
         Err(HostError::Unavailable)

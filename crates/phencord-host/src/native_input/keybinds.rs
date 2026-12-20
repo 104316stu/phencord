@@ -23,7 +23,6 @@ use std::{
       atomic::{
          AtomicBool,
          AtomicU32,
-         AtomicU64,
          Ordering,
       },
    },
@@ -219,8 +218,8 @@ pub fn is_sensitive_input_active() -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GestureToken(pub u64);
 
-#[derive(Clone, Copy)]
 struct GestureSlot {
+   plugin_id: String,
    token:     u64,
    minted_at: Instant,
 }
@@ -233,27 +232,32 @@ struct GestureStore {
 impl GestureStore {
    const fn new() -> Self {
       Self {
-         slots: [None; GESTURE_TOKEN_SLOTS],
+         slots: [const { None }; GESTURE_TOKEN_SLOTS],
          head:  0,
       }
    }
 
-   fn insert(&mut self, token: u64, now: Instant) {
+   fn insert(&mut self, plugin_id: &str, token: u64, now: Instant) {
       self.slots[self.head] = Some(GestureSlot {
+         plugin_id: plugin_id.to_owned(),
          token,
          minted_at: now,
       });
       self.head = (self.head + 1) % GESTURE_TOKEN_SLOTS;
    }
 
-   fn consume(&mut self, token: u64, now: Instant) -> bool {
-      if token == 0 {
+   fn consume(&mut self, plugin_id: &str, token: u64, now: Instant) -> bool {
+      if token == 0 || plugin_id.is_empty() {
          return false;
       }
       for entry in &mut self.slots {
-         if let Some(slot) = *entry {
-            if slot.token == token {
-               *entry = None;
+         // Check ownership before comparing the token so wrong-plugin callers
+         // never consume another plugin's slot.
+         let matches = entry
+            .as_ref()
+            .is_some_and(|slot| slot.plugin_id == plugin_id && slot.token == token);
+         if matches {
+            if let Some(slot) = entry.take() {
                return now.saturating_duration_since(slot.minted_at) < GESTURE_TOKEN_TTL;
             }
          }
@@ -263,71 +267,62 @@ impl GestureStore {
 
    #[cfg(test)]
    fn clear(&mut self) {
-      self.slots = [None; GESTURE_TOKEN_SLOTS];
+      self.slots = [const { None }; GESTURE_TOKEN_SLOTS];
       self.head = 0;
    }
 }
 
-static TOKEN_EPOCH_SALT: LazyLock<u64> = LazyLock::new(|| {
-   use std::{
-      collections::hash_map::RandomState,
-      hash::{
-         BuildHasher,
-         Hasher,
-      },
-   };
-   let mut hasher = RandomState::new().build_hasher();
-   hasher.write_u32(std::process::id());
-   hasher.finish()
-});
-static NEXT_GESTURE_NONCE: AtomicU64 = AtomicU64::new(1);
+const MAX_ZERO_RETRIES: usize = 8;
+
 static GESTURE_STORE: Mutex<GestureStore> = Mutex::new(GestureStore::new());
 
-fn splitmix64(mut x: u64) -> u64 {
-   x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-   x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-   x ^ (x >> 31)
-}
-
-fn next_nonzero_token() -> u64 {
-   let salt = *TOKEN_EPOCH_SALT;
-   loop {
-      let nonce = NEXT_GESTURE_NONCE.fetch_add(1, Ordering::Relaxed);
-      let candidate = splitmix64(nonce ^ salt);
+fn next_nonzero_token() -> Option<u64> {
+   let mut buf = [0u8; 8];
+   for _ in 0..MAX_ZERO_RETRIES {
+      getrandom::getrandom(&mut buf).ok()?;
+      let candidate = u64::from_ne_bytes(buf);
       if candidate != 0 {
-         return candidate;
+         return Some(candidate);
       }
    }
+   None
 }
 
-pub(super) fn mint_gesture_token_at(now: Instant) -> GestureToken {
-   let token = next_nonzero_token();
+pub(super) fn mint_gesture_token_at(plugin_id: &str, now: Instant) -> Option<GestureToken> {
+   if plugin_id.is_empty() {
+      return None;
+   }
+   let token = next_nonzero_token()?;
    let mut store = GESTURE_STORE.lock().unwrap_or_else(PoisonError::into_inner);
-   store.insert(token, now);
-   GestureToken(token)
+   store.insert(plugin_id, token, now);
+   Some(GestureToken(token))
 }
 
-pub(super) fn consume_gesture_token_at(token: u64, now: Instant) -> bool {
-   if token == 0 {
+pub(super) fn consume_gesture_token_at(plugin_id: &str, token: u64, now: Instant) -> bool {
+   if token == 0 || plugin_id.is_empty() {
       return false;
    }
    let mut store = GESTURE_STORE.lock().unwrap_or_else(PoisonError::into_inner);
-   store.consume(token, now)
+   store.consume(plugin_id, token, now)
 }
 
-/// Mints a single-use gesture token valid for [`GESTURE_TOKEN_TTL`].
-pub fn mint_gesture_token() -> GestureToken {
-   mint_gesture_token_at(Instant::now())
+/// Mints a `plugin_id`-bound single-use gesture token valid for
+/// [`GESTURE_TOKEN_TTL`], returning `None` if `plugin_id` is empty or the OS
+/// CSPRNG fails.
+pub fn mint_gesture_token(plugin_id: &str) -> Option<GestureToken> {
+   mint_gesture_token_at(plugin_id, Instant::now())
 }
 
-/// Consumes `token` if it was recently minted and has not expired or been used.
+/// Consumes `token` only if it was recently minted for `plugin_id` and has not
+/// expired or been used.
 #[allow(dead_code)]
-pub fn consume_gesture_token(token: u64) -> bool {
-   consume_gesture_token_at(token, Instant::now())
+pub fn consume_gesture_token(plugin_id: &str, token: u64) -> bool {
+   consume_gesture_token_at(plugin_id, token, Instant::now())
 }
 
 /// Callback invoked off-lock when an allowlisted subscribed chord matches.
-pub type DispatchCallback = fn(KeyChord, GestureToken);
+/// Subscribers mint their own `plugin_id`-bound [`GestureToken`].
+pub type DispatchCallback = fn(KeyChord);
 
 #[derive(Default)]
 struct RegistryInner {
@@ -567,8 +562,7 @@ pub(super) fn dispatch_os_key_down(chord: KeyChord) -> bool {
    let Some(cb) = REGISTRY.try_lookup_dispatch(clean) else {
       return false;
    };
-   let token = mint_gesture_token();
-   let _ = catch_unwind(AssertUnwindSafe(|| cb(clean, token)));
+   let _ = catch_unwind(AssertUnwindSafe(|| cb(clean)));
    true
 }
 

@@ -1,4 +1,5 @@
 use std::{
+   collections::BTreeSet,
    sync::{
       Mutex,
       MutexGuard,
@@ -24,7 +25,6 @@ use super::{
       self,
       GESTURE_TOKEN_SLOTS,
       GESTURE_TOKEN_TTL,
-      GestureToken,
       HeldActionKey,
       KeyChord,
       KeyCode,
@@ -203,43 +203,90 @@ fn held_action_keys_track_press_release_flags_and_focus_loss() {
    assert!(!is_action_key_held(HeldActionKey::Platform));
 }
 
+fn splitmix64_inv(mut z: u64) -> u64 {
+   z = (z ^ (z >> 31) ^ (z >> 62)).wrapping_mul(0x3196_42B2_D24D_8EC3);
+   z = (z ^ (z >> 27) ^ (z >> 54)).wrapping_mul(0x96DE_1B17_3F11_9089);
+   z ^ (z >> 30) ^ (z >> 60)
+}
+
 #[test]
-fn gesture_tokens_are_single_use_expiring_and_ring_bounded() {
+fn gesture_tokens_are_single_use_expiring_ring_bounded_and_plugin_bound() {
    let _env = KeybindTestEnv::acquire();
-   assert!(!consume_gesture_token(0));
-   assert!(!consume_gesture_token(u64::MAX));
+   assert!(mint_gesture_token("").is_none());
+   assert!(!consume_gesture_token("plugin-a", 0));
+   assert!(!consume_gesture_token("plugin-a", u64::MAX));
 
    let t0 = Instant::now();
-   let tok = mint_gesture_token_at(t0);
+   assert!(mint_gesture_token_at("", t0).is_none());
+   let tok = mint_gesture_token_at("plugin-a", t0).unwrap();
    assert_ne!(tok.0, 0);
-   assert!(consume_gesture_token_at(tok.0, t0 + Duration::from_millis(500)));
+   // Empty or wrong plugin must neither succeed nor consume plugin-a's token.
+   assert!(!consume_gesture_token_at("", tok.0, t0 + Duration::from_millis(100)));
+   assert!(!consume_gesture_token_at(
+      "plugin-b",
+      tok.0,
+      t0 + Duration::from_millis(100)
+   ));
+   assert!(consume_gesture_token_at(
+      "plugin-a",
+      tok.0,
+      t0 + Duration::from_millis(500)
+   ));
    // Replay fails.
-   assert!(!consume_gesture_token_at(tok.0, t0 + Duration::from_millis(500)));
+   assert!(!consume_gesture_token_at(
+      "plugin-a",
+      tok.0,
+      t0 + Duration::from_millis(500)
+   ));
 
    // Expired token fails strictly at GESTURE_TOKEN_TTL (2000 ms).
-   let exp_tok = mint_gesture_token_at(t0);
-   assert!(!consume_gesture_token_at(exp_tok.0, t0 + GESTURE_TOKEN_TTL));
-   assert!(!consume_gesture_token_at(exp_tok.0, t0));
+   let exp_tok = mint_gesture_token_at("plugin-a", t0).unwrap();
+   assert!(!consume_gesture_token_at(
+      "plugin-a",
+      exp_tok.0,
+      t0 + GESTURE_TOKEN_TTL
+   ));
+   assert!(!consume_gesture_token_at("plugin-a", exp_tok.0, t0));
 
    // Ring buffer keeps the last 16 unconsumed tokens and evicts older ones.
    let mut tokens = Vec::new();
    for _ in 0..(GESTURE_TOKEN_SLOTS + 3) {
-      tokens.push(mint_gesture_token_at(t0));
+      tokens.push(mint_gesture_token_at("plugin-a", t0).unwrap());
    }
    assert_ne!(tokens[0], tokens[1]);
    assert_ne!(tokens[1].0, tokens[0].0.wrapping_add(1));
    for evicted in &tokens[..3] {
-      assert!(!consume_gesture_token_at(evicted.0, t0));
+      assert!(!consume_gesture_token_at("plugin-a", evicted.0, t0));
    }
    for retained in &tokens[3..] {
-      assert!(consume_gesture_token_at(retained.0, t0));
-      assert!(!consume_gesture_token_at(retained.0, t0));
+      assert!(!consume_gesture_token_at("plugin-b", retained.0, t0));
+      assert!(consume_gesture_token_at("plugin-a", retained.0, t0));
+      assert!(!consume_gesture_token_at("plugin-a", retained.0, t0));
    }
 
+   // Tokens minted back-to-back are non-zero, unique, and do not follow a
+   // sequential splitmix64(nonce ^ salt) progression.
+   let mut unique = BTreeSet::new();
+   let mut batch = Vec::with_capacity(GESTURE_TOKEN_SLOTS);
+   for _ in 0..GESTURE_TOKEN_SLOTS {
+      let t = mint_gesture_token_at("plugin-a", t0).unwrap().0;
+      assert_ne!(t, 0);
+      assert!(unique.insert(t), "duplicate gesture token minted");
+      batch.push(t);
+   }
+   let non_sequential_preimage = batch
+      .windows(2)
+      .any(|w| ((splitmix64_inv(w[0]) ^ splitmix64_inv(w[1])) >> 8) != 0);
+   assert!(
+      non_sequential_preimage,
+      "tokens appear to come from sequential splitmix64"
+   );
+
    // Real wall-clock mint + consume smoke test.
-   let live = mint_gesture_token();
-   assert!(consume_gesture_token(live.0));
-   assert!(!consume_gesture_token(live.0));
+   let live = mint_gesture_token("plugin-a").unwrap();
+   assert!(!consume_gesture_token("plugin-b", live.0));
+   assert!(consume_gesture_token("plugin-a", live.0));
+   assert!(!consume_gesture_token("plugin-a", live.0));
 }
 
 #[test]
@@ -248,7 +295,8 @@ fn dispatch_respects_subscriptions_focus_sensitive_guard_and_settings() {
    static LAST_TOKEN: AtomicU64 = AtomicU64::new(0);
    static LAST_CHORD: Mutex<Option<KeyChord>> = Mutex::new(None);
 
-   fn on_chord(chord: KeyChord, token: GestureToken) {
+   fn on_chord(chord: KeyChord) {
+      let token = mint_gesture_token("quickReply").unwrap();
       CALL_COUNT.fetch_add(1, Ordering::Relaxed);
       LAST_TOKEN.store(token.0, Ordering::Release);
       *LAST_CHORD.lock().unwrap_or_else(PoisonError::into_inner) = Some(chord);
@@ -273,7 +321,7 @@ fn dispatch_respects_subscriptions_focus_sensitive_guard_and_settings() {
    assert!(!handle_os_key_down(down_chord));
    assert_eq!(CALL_COUNT.load(Ordering::Relaxed), 0);
 
-   // Subscribed chord fires with a valid single-use GestureToken.
+   // Subscribed chord fires and callback mints a valid plugin-bound token.
    assert!(handle_os_key_down(up_chord));
    assert_eq!(CALL_COUNT.load(Ordering::Relaxed), 1);
    assert_eq!(
@@ -281,8 +329,9 @@ fn dispatch_respects_subscriptions_focus_sensitive_guard_and_settings() {
       Some(up_chord)
    );
    let tok = LAST_TOKEN.load(Ordering::Acquire);
-   assert!(consume_gesture_token(tok));
-   assert!(!consume_gesture_token(tok));
+   assert!(!consume_gesture_token("otherPlugin", tok));
+   assert!(consume_gesture_token("quickReply", tok));
+   assert!(!consume_gesture_token("quickReply", tok));
 
    // Suppressed while a Phencord text input is focused.
    focus(InputField::PluginSearch, "abc");
@@ -314,11 +363,12 @@ fn dispatch_respects_subscriptions_focus_sensitive_guard_and_settings() {
    assert!(handle_os_key_down(up_chord));
    assert_eq!(CALL_COUNT.load(Ordering::Relaxed), 2);
    let tok2 = LAST_TOKEN.load(Ordering::Acquire);
-   assert!(consume_gesture_token(tok2));
+   assert!(consume_gesture_token("quickReply", tok2));
 
    // Re-entrant callback clearing plugin keybinds does not deadlock.
-   fn self_clearing_cb(_chord: KeyChord, token: GestureToken) {
-      assert!(consume_gesture_token(token.0));
+   fn self_clearing_cb(_chord: KeyChord) {
+      let token = mint_gesture_token("quickReply").unwrap();
+      assert!(consume_gesture_token("quickReply", token.0));
       clear_plugin_keybinds("quickReply");
    }
    set_dispatch_callback(self_clearing_cb);

@@ -21,55 +21,46 @@ use crate::types_v2_ui::{MenuKind, UiTarget};
 /// Context passed into ABI v2 callbacks with access to both v0.1 and v0.2 host handles.
 pub struct CxV2<'a, S: Settings> {
     host: &'a mut dyn HostApiV2,
-    settings: Option<S>,
+    settings: S,
 }
 
 impl<'a, S: Settings> CxV2<'a, S> {
     pub fn new(host: &'a mut dyn HostApiV2) -> Self {
         let settings = S::load(host);
-        Self {
-            host,
-            settings: Some(settings),
-        }
+        Self { host, settings }
     }
 
     pub fn with_settings(host: &'a mut dyn HostApiV2, settings: S) -> Self {
-        Self {
-            host,
-            settings: Some(settings),
-        }
+        Self { host, settings }
     }
 
     pub fn settings(&self) -> &S {
-        self.settings
-            .as_ref()
-            .expect("CxV2 settings missing after with_v1")
+        &self.settings
     }
 
     pub fn settings_mut(&mut self) -> &mut S {
-        self.settings
-            .as_mut()
-            .expect("CxV2 settings missing after with_v1")
+        &mut self.settings
     }
 
     pub fn reload_settings(&mut self) {
-        self.settings = Some(S::load(self.host));
+        self.settings = S::load(self.host);
     }
 
     pub fn into_settings(self) -> S {
-        self.settings.expect("CxV2 settings missing after with_v1")
+        self.settings
     }
 
     /// Temporarily lends `self` as a v0.1 [`Cx`] so default `*_v2` methods can forward safely.
     pub fn with_v1<R>(&mut self, f: impl FnOnce(&mut Cx<'_, S>) -> R) -> R {
-        let settings = self
-            .settings
-            .take()
-            .expect("CxV2 settings missing after with_v1");
+        let placeholder = S::load(self.host);
+        let settings = std::mem::replace(&mut self.settings, placeholder);
         let mut v1 = Cx::with_settings(self.host, settings);
-        let out = f(&mut v1);
-        self.settings = Some(v1.into_settings());
-        out
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut v1)));
+        self.settings = v1.into_settings();
+        match out {
+            Ok(val) => val,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
 
     pub fn log(&mut self) -> LogHandle<'_> {
@@ -433,5 +424,49 @@ impl SystemHandle<'_> {
 
     pub fn open_url(&mut self, url: &str) -> Result<(), HostError> {
         self.host.open_url(url)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{read_bool, SettingReader};
+    use crate::testing::MockHostV2;
+    use crate::types::SettingDef;
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct TestSettings {
+        flag: bool,
+    }
+
+    impl Settings for TestSettings {
+        fn schema() -> Vec<SettingDef> {
+            Vec::new()
+        }
+
+        fn load(reader: &dyn SettingReader) -> Self {
+            Self {
+                flag: read_bool(reader, "flag", false),
+            }
+        }
+    }
+
+    #[test]
+    fn with_v1_restores_settings_on_unwind() {
+        let mut host = MockHostV2::default();
+        let mut cx = CxV2::with_settings(&mut host, TestSettings { flag: true });
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cx.with_v1(|v1| {
+                assert!(v1.settings().flag);
+                panic!("simulated callback panic");
+            });
+        }));
+        assert!(res.is_err());
+
+        assert!(cx.settings().flag);
+        cx.settings_mut().flag = false;
+        assert!(!cx.with_v1(|v1| v1.settings().flag));
+        assert_eq!(cx.into_settings(), TestSettings { flag: false });
     }
 }

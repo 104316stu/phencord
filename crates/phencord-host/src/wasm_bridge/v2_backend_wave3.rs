@@ -14,8 +14,8 @@ use phencord_sdk::types_v2_wave3::{
 use phencord_wasm_host::security_v2_wave3::validate_keybinds;
 
 use crate::native_input::keybinds::{
-    self, GestureToken, HeldActionKey as HostHeldKey, KeyChord as HostKeyChord,
-    KeyCode as HostKeyCode, ModifierMask,
+    self, HeldActionKey as HostHeldKey, KeyChord as HostKeyChord, KeyCode as HostKeyCode,
+    ModifierMask,
 };
 
 static KEYBIND_SUBS: LazyLock<RwLock<BTreeMap<String, Vec<HostKeyChord>>>> =
@@ -140,7 +140,7 @@ pub(super) fn is_action_key_held(_plugin_id: &str, key: HeldActionKey) -> Result
     Ok(keybinds::is_action_key_held(held_key_to_host(key)))
 }
 
-fn on_os_keybind(chord: HostKeyChord, token: GestureToken) {
+fn on_os_keybind(chord: HostKeyChord) {
     let subscribers: Vec<String> = {
         let subs = KEYBIND_SUBS.read().unwrap_or_else(PoisonError::into_inner);
         subs.iter()
@@ -149,15 +149,16 @@ fn on_os_keybind(chord: HostKeyChord, token: GestureToken) {
             .collect()
     };
     let sdk_chord = key_chord_from_host(chord);
-    for (idx, plugin_id) in subscribers.into_iter().enumerate() {
-        let tok = if idx == 0 {
-            token.0
-        } else {
-            keybinds::mint_gesture_token().0
+    for plugin_id in subscribers {
+        let Some(tok) = keybinds::mint_gesture_token(&plugin_id) else {
+            log::warn!(
+                "keybinds: OS CSPRNG unavailable; dropping gesture dispatch for '{plugin_id}'"
+            );
+            continue;
         };
         let ev = KeybindEvent {
             chord: sdk_chord,
-            gesture_token: tok,
+            gesture_token: tok.0,
         };
         super::v2_dispatch::dispatch_keybind(&plugin_id, &ev);
     }

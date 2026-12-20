@@ -193,17 +193,17 @@ fn dispatch_rest_action(
     Ok(req_id)
 }
 
-fn consume_required_gesture(token: u64) -> Result<(), HostError> {
-    if crate::native_input::keybinds::consume_gesture_token(token) {
+fn consume_required_gesture(plugin_id: &str, token: u64) -> Result<(), HostError> {
+    if crate::native_input::keybinds::consume_gesture_token(plugin_id, token) {
         Ok(())
     } else {
         Err(HostError::PermissionDenied)
     }
 }
 
-fn consume_optional_gesture(token: Option<u64>) -> Result<(), HostError> {
+fn consume_optional_gesture(plugin_id: &str, token: Option<u64>) -> Result<(), HostError> {
     match token {
-        Some(t) => consume_required_gesture(t),
+        Some(t) => consume_required_gesture(plugin_id, t),
         None => Ok(()),
     }
 }
@@ -269,7 +269,7 @@ pub(crate) fn send_message(
         return Err(HostError::InvalidArgument);
     }
     validate_message_content(content)?;
-    consume_optional_gesture(gesture_token)?;
+    consume_optional_gesture(plugin_id, gesture_token)?;
     let mut payload = json!({
         "content": content,
         "allowed_mentions": { "parse": [], "replied_user": false },
@@ -299,7 +299,7 @@ pub(crate) fn edit_message(
         return Err(HostError::InvalidArgument);
     }
     validate_message_content(content)?;
-    consume_required_gesture(gesture_token)?;
+    consume_required_gesture(plugin_id, gesture_token)?;
     let path = format!("/channels/{channel_id}/messages/{message_id}");
     dispatch_rest_action(plugin_id, Method::Patch, path, Some(json!({ "content": content })))
 }
@@ -313,7 +313,7 @@ pub(crate) fn delete_message(
     if !is_valid_snowflake(channel_id) || !is_valid_snowflake(message_id) {
         return Err(HostError::InvalidArgument);
     }
-    consume_required_gesture(gesture_token)?;
+    consume_required_gesture(plugin_id, gesture_token)?;
     let path = format!("/channels/{channel_id}/messages/{message_id}");
     dispatch_rest_action(plugin_id, Method::Delete, path, None)
 }
@@ -332,7 +332,7 @@ pub(crate) fn set_reaction(
     {
         return Err(HostError::InvalidArgument);
     }
-    consume_optional_gesture(gesture_token)?;
+    consume_optional_gesture(plugin_id, gesture_token)?;
     let encoded = encode_reaction_emoji_segment(emoji);
     if encoded.is_empty() {
         return Err(HostError::InvalidArgument);
