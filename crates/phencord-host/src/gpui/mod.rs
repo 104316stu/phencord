@@ -153,16 +153,21 @@ pub fn render_phencord_page(sret: *mut RawAnyElement) -> bool {
    true
 }
 
-/// Appends a native GPUI `Img` for `url` into `parent` without interning
-/// `url` or the static element ID literal.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn push_img_url(
-   parent: RawDiv,
-   url: &str,
-   size_px: f32,
-   radius_px: f32,
-) -> Option<RawDiv> {
+/// Builds a native GPUI `Img` element for `url` without interning `url` or
+/// the static element ID literal.
+#[cfg_attr(
+   not(any(test, all(target_os = "macos", target_arch = "aarch64"))),
+   allow(dead_code)
+)]
+pub(crate) fn build_img_element(url: &str, size_px: f32, radius_px: f32) -> Option<RawAnyElement> {
    let sym = SYMBOLS.get()?;
    let b = Builder::new(sym);
-   b.push_img_url(parent, builder::UI_IMG_ELEMENT_ID, url, size_px, radius_px)
+   let div = b.push_img_url(
+      b.raw_div(),
+      builder::UI_IMG_ELEMENT_ID,
+      url,
+      size_px,
+      radius_px,
+   )?;
+   Some(b.div_into_any(div))
 }

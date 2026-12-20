@@ -10,6 +10,7 @@ mod expressions_bridge;
 #[cfg(test)] mod expressions_bridge_tests;
 mod host_impl;
 mod host_ui;
+mod mention_avatars_bridge;
 mod registry;
 mod settings_diff;
 mod snapshot;

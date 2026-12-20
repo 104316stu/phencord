@@ -19,6 +19,8 @@ mod gif_picker_hook;
 mod install;
 mod install_plugin_hooks;
 mod mac_notifications;
+mod mention_avatars_cache;
+mod mention_avatars_hook;
 mod message_gates;
 mod messages;
 mod presence;
@@ -83,6 +85,15 @@ pub(crate) fn sync_mac_notifications() {
    mac_notifications::sync_active(want_os_notif_sound);
 }
 #[allow(unused_imports)]
+pub use mention_avatars_cache::{
+   MENTION_AVATARS_PANEL_ID,
+   MENTION_AVATARS_PLUGIN_ID,
+   apply_mention_avatars_snapshot_json,
+   clear_mention_avatars,
+   lookup_role_icon,
+   lookup_user_avatar,
+};
+#[allow(unused_imports)]
 pub use messages::{
    dispatch_edit_content,
    dispatch_forum_post_json,
@@ -136,6 +147,7 @@ pub use wave3_policy::{
    POLICY_FORUM_SORT_POSTED,
    POLICY_FORUM_SORT_RECENT,
    POLICY_IMAGE_ZOOM,
+   POLICY_MENTION_AVATARS,
    POLICY_MUTED_SERVERS_BADGE,
    POLICY_NO_BLOCKED_MESSAGES,
    POLICY_NO_PROFILE_THEMES,
@@ -158,9 +170,12 @@ pub use wave3_policy::{
    forum_sort_override,
    friend_sort_mode,
    is_policy_enabled,
+   mention_avatars_show_at,
+   mention_avatars_show_role_icons,
    no_server_emojis_mode,
    policy_bits,
    reset_policy_state,
+   set_mention_avatars_options,
    set_policy_state,
 };
 

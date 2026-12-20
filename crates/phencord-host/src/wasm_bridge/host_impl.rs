@@ -329,6 +329,7 @@ impl HostBackend for LoaderHostBackend {
       if super::v2_spoiler_bridge::handle_remove_panel_item(plugin_id, id) {
          return Ok(());
       }
+      v2_backend_policy::clear_mention_avatars_panel(plugin_id, id);
       self
          .ui_descriptors
          .lock()
@@ -389,6 +390,7 @@ impl HostBackend for LoaderHostBackend {
       self.theme_owners.revoke(plugin_id);
       voice_hooks::clear_voice_policies_for(plugin_id);
       super::v2_spoiler_bridge::revoke_plugin(plugin_id);
+      v2_backend_policy::clear_mention_avatars_owner(plugin_id);
 
       let used_narrator = self
          .narrator_users
