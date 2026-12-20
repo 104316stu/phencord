@@ -182,6 +182,21 @@ pub(crate) fn relocate_prologue_at(
             && !insn.has_lock_prefix()
          {
             let slot_addr = insn.ip_rel_memory_address();
+            let stolen_end = target.saturating_add(stolen as u64);
+            if slot_addr
+               .checked_add(8)
+               .is_none_or(|slot_end| slot_addr < stolen_end && slot_end > target)
+            {
+               return Err(HookError::UnsupportedInstruction {
+                  addr: insn.ip() as usize,
+                  word: u32::from_le_bytes([
+                     raw[0],
+                     *raw.get(1).unwrap_or(&0),
+                     *raw.get(2).unwrap_or(&0),
+                     *raw.get(3).unwrap_or(&0),
+                  ]),
+               });
+            }
             emit_rip_indirect_branch(
                &mut tramp_code,
                insn.mnemonic() == Mnemonic::Call,

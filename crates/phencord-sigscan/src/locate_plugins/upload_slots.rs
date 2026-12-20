@@ -209,7 +209,7 @@ fn detect_upload_return_layout(
    let drop_is_bare_value = ins_idx < drop_idx
       && caller_steps[ins_idx + 1..drop_idx]
          .iter()
-         .any(|s| matches!(s.op, StepOp::CondBranch));
+         .any(|s| matches!(s.op, StepOp::CondBranch { .. }));
    let insert_steps = decode_func_at(img, map_insert_va);
    // `IndexMap::insert_full` hashes with `self.hash_builder` at `map + 0x38`
    // and forwards `sret` directly (`(usize, Option<Value>)`), whereas
@@ -358,7 +358,7 @@ fn is_outlined_leaf_ret(img: &BinaryImage<'_>, fn_va: u64) -> bool {
    let mut saw_ret = false;
    for s in &steps {
       match s.op {
-         StepOp::Call { .. } | StepOp::Jump { .. } | StepOp::CondBranch => return false,
+         StepOp::Call { .. } | StepOp::Jump { .. } | StepOp::CondBranch { .. } => return false,
          StepOp::Ret => {
             saw_ret = true;
             break;
@@ -394,7 +394,7 @@ fn outlined_thunk_has_len_imm(img: &BinaryImage<'_>, mut target: u64, want_len: 
                next_tail = Some(dst);
                break;
             },
-            StepOp::Call { .. } | StepOp::Ret | StepOp::CondBranch => return false,
+            StepOp::Call { .. } | StepOp::Ret | StepOp::CondBranch { .. } => return false,
             _ => {},
          }
       }

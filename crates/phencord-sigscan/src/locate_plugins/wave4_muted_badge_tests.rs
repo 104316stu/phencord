@@ -36,6 +36,8 @@ enum Op {
    Text(&'static str),
    ImmFF,
    Imm100400,
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   JsFwd(u8),
    Pad(usize),
    Ret,
 }
@@ -101,6 +103,10 @@ fn encode_op(arch: Arch, op: Op, pc: u64, target: u64, got_call: bool) -> Vec<u8
          // test eax, 0x100400
          vec![0xA9, 0x00, 0x04, 0x10, 0x00]
       },
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      (Arch::X64, Op::JsFwd(off)) => vec![0x78, off],
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      (Arch::Arm64, Op::JsFwd(_)) => unreachable!("x64-only branch op"),
       (Arch::X64, Op::Pad(n)) => vec![0x90; n],
       (Arch::X64, Op::Ret) => vec![0xC3],
    }
@@ -382,6 +388,47 @@ fn pe_x64_handles_pdataless_tail_called_ugs_is_muted() {
    ]);
    assert_eq!(sigs.guild_activity_badge_rva, at("guild_activity_badge"));
    assert_eq!(sigs.guild_muted_badge_rva, at("is_guild_muted"));
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn pe_x64_rejects_early_ret_non_leaf_and_short_tail_jump_wrapper() {
+   // 1) A `> 0x30`-byte PE non-leaf with an early-return fast path must NOT be
+   //    misclassified as a small pure leaf, preserving unique `is_guild_muted`.
+   let mut early_ret_prog = muted_badge_program(false, false);
+   if let Some((_, ops)) = early_ret_prog.iter_mut().find(|(n, _)| *n == "now_ms") {
+      ops.clear();
+      // `js +0x0b` skips `Pad(0x0a) + Ret(1)` and lands on
+      // `Call("tiny_inner")`.
+      ops.extend_from_slice(&[
+         Op::JsFwd(0x0B),
+         Op::Pad(0x0A),
+         Op::Ret,
+         Op::Call("tiny_inner"),
+         Op::Pad(0x40),
+      ]);
+   }
+   let (sigs, at) = scan_fixture(BinaryFormat::Pe, Arch::X64, &early_ret_prog, &[], &[]);
+   assert_eq!(sigs.guild_activity_badge_rva, at("guild_activity_badge"));
+   assert_eq!(sigs.guild_muted_badge_rva, at("is_guild_muted"));
+
+   // 2) A `<= 0x30`-byte wrapper that tail-jumps outside its bounds must NOT
+   //    count as a pure leaf in `is_guild_muted_candidate`.
+   let mut tail_wrap_prog = muted_badge_program(false, false);
+   tail_wrap_prog.push(("short_tail_wrapper", vec![
+      Op::Pad(0x08),
+      Op::TailJump("tiny_inner"),
+   ]));
+   if let Some((_, ops)) = tail_wrap_prog
+      .iter_mut()
+      .find(|(n, _)| *n == "is_guild_muted")
+   {
+      ops.retain(|op| !matches!(op, Op::TailJump("ugs_is_muted")));
+      ops.push(Op::TailJump("short_tail_wrapper"));
+   }
+   let (sigs_tail, _) = scan_fixture(BinaryFormat::Pe, Arch::X64, &tail_wrap_prog, &[], &[]);
+   assert_eq!(sigs_tail.guild_activity_badge_rva, None);
+   assert_eq!(sigs_tail.guild_muted_badge_rva, None);
 }
 
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
