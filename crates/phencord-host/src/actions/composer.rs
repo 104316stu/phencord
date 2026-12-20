@@ -32,9 +32,11 @@ fn has_pane_addrs(a: &ResolvedActions) -> bool {
       && a.pane_layout().is_some()
 }
 
-/// Reads the channel ID of the visible chat pane and invokes `cb` on the UI
-/// thread outside any update.
-pub(crate) fn visible_channel(cb: impl FnOnce(Option<u64>) + Send + 'static) -> bool {
+pub(super) fn has_visible_channel_addrs() -> bool {
+   app::addrs_if_ready().is_some_and(|a| has_pane_addrs(&a))
+}
+
+fn visible_channel_inner(unowned: bool, cb: impl FnOnce(Option<u64>) + Send + 'static) -> bool {
    let Some(addrs) = app::addrs_if_ready() else {
       return false;
    };
@@ -45,32 +47,63 @@ pub(crate) fn visible_channel(cb: impl FnOnce(Option<u64>) + Send + 'static) -> 
       );
       return false;
    }
-   jobs::enqueue(Box::new(move || {
-      let result = app::with_app_update(|app_ptr, a| {
-         #[cfg(test)]
-         if let Some(ch) = super::tests::fake_visible_channel() {
-            return ch;
-         }
-         let layout = a.pane_layout()?;
-         // SAFETY: UI thread inside App update wrapper; derived `channel_slot`
-         // returns `(tag, id)`.
-         unsafe {
-            with_visible_pane(app_ptr, a, layout, |pane| {
-               let f = *((pane.pane_vt + layout.channel_slot) as *const usize);
-               if f == 0 {
-                  return None;
-               }
-               let (tag, ch) = abi::call_ret2_2(f, pane.pane_obj, app_ptr);
-               (tag != 0 && ch != 0).then_some(ch as u64)
-            })
-            .flatten()
-         }
-      })
-      .flatten();
+   let job = Box::new(move || {
+      let sampled = app::with_app_update(|app_ptr, a| {
+         let ch = read_visible_pane_channel(app_ptr, a);
+         let guild_update =
+            ch.and_then(|id| super::store::lookup_channel_guild_in_update(app_ptr, a, id));
+         (ch, guild_update)
+      });
+      // Only overwrite the cached location when `with_app_update` actually ran;
+      // a skipped update must preserve valid IDs seen by
+      // `detour_select_channel`.
+      let result = match sampled {
+         Some((ch, guild_update)) => {
+            super::active_channel::record_active_location(ch, guild_update);
+            ch
+         },
+         None => None,
+      };
       // Run callback on UI thread strictly AFTER `with_app_update` has dropped
       // `[App - 8]`.
       cb(result);
-   }))
+   });
+   if unowned {
+      jobs::enqueue_unowned(job)
+   } else {
+      jobs::enqueue(job)
+   }
+}
+
+fn read_visible_pane_channel(app_ptr: usize, a: &ResolvedActions) -> Option<u64> {
+   #[cfg(test)]
+   if let Some(ch) = super::tests::fake_visible_channel() {
+      return ch;
+   }
+   let layout = a.pane_layout()?;
+   // SAFETY: UI thread inside App update wrapper; derived `channel_slot`
+   // returns `(tag, id)`.
+   unsafe {
+      with_visible_pane(app_ptr, a, layout, |pane| {
+         let f = *((pane.pane_vt + layout.channel_slot) as *const usize);
+         if f == 0 {
+            return None;
+         }
+         let (tag, ch) = abi::call_ret2_2(f, pane.pane_obj, app_ptr);
+         (tag != 0 && ch != 0).then_some(ch as u64)
+      })
+      .flatten()
+   }
+}
+
+/// Reads the channel ID of the visible chat pane, refreshes the cached active
+/// channel/guild atomics, and invokes `cb` on the UI thread outside any update.
+pub(crate) fn visible_channel(cb: impl FnOnce(Option<u64>) + Send + 'static) -> bool {
+   visible_channel_inner(false, cb)
+}
+
+pub(super) fn refresh_active_channel(guard: super::active_channel::RefreshGuard) -> bool {
+   visible_channel_inner(true, move |_| drop(guard))
 }
 
 /// Inserts `text` at the cursor / over the selection in the visible chat pane

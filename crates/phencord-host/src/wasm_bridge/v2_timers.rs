@@ -158,7 +158,12 @@ fn timer_loop() {
    }
 }
 
-fn set_timer_inner(plugin_id: &str, interval_ms: u64, repeating: bool, min_ms: u64) -> Result<u64, HostError> {
+fn set_timer_inner(
+   plugin_id: &str,
+   interval_ms: u64,
+   repeating: bool,
+   min_ms: u64,
+) -> Result<u64, HostError> {
    if !(min_ms..=MAX_TIMER_INTERVAL_MS).contains(&interval_ms) {
       return Err(HostError::InvalidArgument);
    }
@@ -177,16 +182,13 @@ fn set_timer_inner(plugin_id: &str, interval_ms: u64, repeating: bool, min_ms: u
       }
       let timer_id = st.next_id;
       st.next_id = st.next_id.wrapping_add(1).max(1);
-      st.entries.insert(
+      st.entries.insert(timer_id, TimerEntry {
+         plugin_id: plugin_id.to_owned(),
          timer_id,
-         TimerEntry {
-            plugin_id: plugin_id.to_owned(),
-            timer_id,
-            interval,
-            repeating,
-            next_fire,
-         },
-      );
+         interval,
+         repeating,
+         next_fire,
+      });
       timer_id
    };
 
@@ -201,7 +203,11 @@ fn set_timer_inner(plugin_id: &str, interval_ms: u64, repeating: bool, min_ms: u
 }
 
 /// Registers a one-shot or repeating monotonic timer owned by `plugin_id`.
-pub(super) fn set_timer(plugin_id: &str, interval_ms: u64, repeating: bool) -> Result<u64, HostError> {
+pub(super) fn set_timer(
+   plugin_id: &str,
+   interval_ms: u64,
+   repeating: bool,
+) -> Result<u64, HostError> {
    set_timer_inner(plugin_id, interval_ms, repeating, MIN_TIMER_INTERVAL_MS)
 }
 
@@ -258,7 +264,10 @@ pub(super) fn active_timer_count(plugin_id: &str) -> usize {
 }
 
 #[cfg(test)]
-pub(super) fn checked_deadline_for_tests(now: Instant, interval: Duration) -> Result<Instant, HostError> {
+pub(super) fn checked_deadline_for_tests(
+   now: Instant,
+   interval: Duration,
+) -> Result<Instant, HostError> {
    checked_deadline(now, interval)
 }
 

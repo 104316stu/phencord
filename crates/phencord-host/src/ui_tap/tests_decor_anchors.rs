@@ -424,12 +424,8 @@ fn node_and_text_resolve_ancestor_infos_message_id_member_id_and_legacy_fallback
       ),
       Some(140_000_000_000_000_011)
    );
-   let mut msg_content_auto = make_inter(
-      None,
-      None,
-      Some("message-content-140000000000000011"),
-      None,
-   );
+   let mut msg_content_auto =
+      make_inter(None, None, Some("message-content-140000000000000011"), None);
    let content_ancestors = [msg_content_auto.as_mut_ptr()];
    // SAFETY: Synthetic buffers live across `content_node`.
    let content_node = unsafe {
@@ -444,9 +440,7 @@ fn node_and_text_resolve_ancestor_infos_message_id_member_id_and_legacy_fallback
          None,
       )
    };
-   assert!(
-      content_node.has_ancestor(UiTarget::IdOrAutomationPrefix(
-         anchors::MESSAGE_CONTENT_PREFIX
-      ))
-   );
+   assert!(content_node.has_ancestor(UiTarget::IdOrAutomationPrefix(
+      anchors::MESSAGE_CONTENT_PREFIX
+   )));
 }

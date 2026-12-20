@@ -6,7 +6,14 @@
 use std::collections::BTreeMap;
 
 use phencord_sdk::{
-    Cx, CxV2, NoSettings, Plugin, PluginError, PluginManifest, PluginManifestV2, PluginV2,
+   Cx,
+   CxV2,
+   NoSettings,
+   Plugin,
+   PluginError,
+   PluginManifest,
+   PluginManifestV2,
+   PluginV2,
 };
 use serde_json::json;
 
@@ -28,88 +35,88 @@ const STORE_KEY_STATE: &str = "state";
 )]
 #[derive(Default)]
 pub struct ExperimentsPlugin {
-    active: bool,
-    overrides: BTreeMap<String, i32>,
+   active:    bool,
+   overrides: BTreeMap<String, i32>,
 }
 
 impl ExperimentsPlugin {
-    pub fn is_active(&self) -> bool {
-        self.active
-    }
+   pub fn is_active(&self) -> bool {
+      self.active
+   }
 
-    pub fn dynamic_css(&self) -> &'static str {
-        EXPERIMENTS_CSS
-    }
+   pub fn dynamic_css(&self) -> &'static str {
+      EXPERIMENTS_CSS
+   }
 
-    /// Records a local client-side developer experiment bucket override (capped at 256 entries).
-    pub fn set_local_experiment_bucket(&mut self, experiment_id: &str, bucket: i32) {
-        let key = experiment_id.trim();
-        if key.is_empty() || key.len() > MAX_EXPERIMENT_ID_BYTES {
-            return;
-        }
-        if !self.overrides.contains_key(key) && self.overrides.len() >= MAX_EXPERIMENT_OVERRIDES {
-            let _ = self.overrides.pop_first();
-        }
-        self.overrides.insert(key.to_owned(), bucket);
-    }
+   /// Records a local client-side developer experiment bucket override (capped
+   /// at 256 entries).
+   pub fn set_local_experiment_bucket(&mut self, experiment_id: &str, bucket: i32) {
+      let key = experiment_id.trim();
+      if key.is_empty() || key.len() > MAX_EXPERIMENT_ID_BYTES {
+         return;
+      }
+      if !self.overrides.contains_key(key) && self.overrides.len() >= MAX_EXPERIMENT_OVERRIDES {
+         let _ = self.overrides.pop_first();
+      }
+      self.overrides.insert(key.to_owned(), bucket);
+   }
 
-    /// Reads a local client-side developer experiment bucket override if set.
-    pub fn get_local_experiment_bucket(&self, experiment_id: &str) -> Option<i32> {
-        self.overrides.get(experiment_id.trim()).copied()
-    }
+   /// Reads a local client-side developer experiment bucket override if set.
+   pub fn get_local_experiment_bucket(&self, experiment_id: &str) -> Option<i32> {
+      self.overrides.get(experiment_id.trim()).copied()
+   }
 
-    /// Clears all local client-side developer experiment overrides.
-    pub fn clear_local_experiment_buckets(&mut self) {
-        self.overrides.clear();
-    }
+   /// Clears all local client-side developer experiment overrides.
+   pub fn clear_local_experiment_buckets(&mut self) {
+      self.overrides.clear();
+   }
 }
 
 impl Plugin for ExperimentsPlugin {
-    type Settings = NoSettings;
+   type Settings = NoSettings;
 
-    fn manifest() -> PluginManifest {
-        ExperimentsPlugin::manifest()
-    }
+   fn manifest() -> PluginManifest {
+      ExperimentsPlugin::manifest()
+   }
 
-    fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
-        Ok(())
-    }
+   fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
+      Ok(())
+   }
 }
 
 impl PluginV2 for ExperimentsPlugin {
-    fn manifest_v2() -> PluginManifestV2 {
-        ExperimentsPlugin::manifest_v2()
-    }
+   fn manifest_v2() -> PluginManifestV2 {
+      ExperimentsPlugin::manifest_v2()
+   }
 
-    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
-        cx.system().set_experiments_enabled(true)?;
-        if let Err(err) = cx.ui().set_css(EXPERIMENTS_CSS) {
-            let _ = cx.system().set_experiments_enabled(false);
-            return Err(err.into());
-        }
-        let payload = json!({
-            "developerUiVisible": true,
-            "overrides": self.overrides,
-        })
-        .to_string();
-        if let Err(err) = cx.store().set(STORE_KEY_STATE, &payload) {
-            let _ = cx.ui().clear_css();
-            let _ = cx.system().set_experiments_enabled(false);
-            return Err(err.into());
-        }
-        self.active = true;
-        Ok(())
-    }
+   fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
+      cx.system().set_experiments_enabled(true)?;
+      if let Err(err) = cx.ui().set_css(EXPERIMENTS_CSS) {
+         let _ = cx.system().set_experiments_enabled(false);
+         return Err(err.into());
+      }
+      let payload = json!({
+          "developerUiVisible": true,
+          "overrides": self.overrides,
+      })
+      .to_string();
+      if let Err(err) = cx.store().set(STORE_KEY_STATE, &payload) {
+         let _ = cx.ui().clear_css();
+         let _ = cx.system().set_experiments_enabled(false);
+         return Err(err.into());
+      }
+      self.active = true;
+      Ok(())
+   }
 
-    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
-        self.active = false;
-        self.clear_local_experiment_buckets();
-        let _ = cx.system().set_experiments_enabled(false);
-        let _ = cx.ui().clear_css();
-        let payload = json!({ "developerUiVisible": false }).to_string();
-        let _ = cx.store().set(STORE_KEY_STATE, &payload);
-    }
+   fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
+      self.active = false;
+      self.clear_local_experiment_buckets();
+      let _ = cx.system().set_experiments_enabled(false);
+      let _ = cx.ui().clear_css();
+      let payload = json!({ "developerUiVisible": false }).to_string();
+      let _ = cx.store().set(STORE_KEY_STATE, &payload);
+   }
 }
 
-#[cfg(test)]
-mod tests;
+#[cfg(test)] mod tests;

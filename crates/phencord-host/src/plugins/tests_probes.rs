@@ -34,33 +34,61 @@ pub(super) fn availability_probe(id: &'static str) -> PluginSpec {
    let capabilities = match id {
       "alwaysExpandRoles" => HookCaps::DYNAMIC_THEME.union(HookCaps::EXPAND_ROLES),
       "anonymiseFileNames" => HookCaps::OUTGOING_MESSAGE,
-      "autoDndWhilePlaying.discordDesktop" => HookCaps::PRESENCE .union(HookCaps::GATEWAY) .union(HookCaps::LOCAL_STORE),
+      "autoDndWhilePlaying.discordDesktop" => {
+         HookCaps::PRESENCE
+            .union(HookCaps::GATEWAY)
+            .union(HookCaps::LOCAL_STORE)
+      },
       "betterGifAltText" => HookCaps::INCOMING_MESSAGE,
       "betterRoleContext" => HookCaps::NONE,
       "betterRoleDot" => HookCaps(HookCaps::UI.0 | HookCaps::DYNAMIC_THEME.0),
       "betterSearch" => HookCaps::UI.union(HookCaps::DYNAMIC_THEME),
-      "betterSessions" => HookCaps( HookCaps::GATEWAY.0 | HookCaps::DYNAMIC_THEME.0 | HookCaps::LOCAL_STORE.0 | HookCaps::NOTIFICATIONS.0, ),
+      "betterSessions" => {
+         HookCaps(
+            HookCaps::GATEWAY.0
+               | HookCaps::DYNAMIC_THEME.0
+               | HookCaps::LOCAL_STORE.0
+               | HookCaps::NOTIFICATIONS.0,
+         )
+      },
       "betterSettings" => HookCaps::NONE,
       "characterCounter" => HookCaps::UI,
       "clearURLs" => HookCaps(HookCaps::OUTGOING_MESSAGE.0 | HookCaps::EDIT_MESSAGE.0),
       "clientTheme" => HookCaps::DYNAMIC_THEME,
       "copyFileContents" => HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::UI.0),
-      "customCommands" => HookCaps( HookCaps::OUTGOING_MESSAGE.0 | HookCaps::EDIT_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0 | HookCaps::LOCAL_STORE.0, ),
+      "customCommands" => {
+         HookCaps(
+            HookCaps::OUTGOING_MESSAGE.0
+               | HookCaps::EDIT_MESSAGE.0
+               | HookCaps::DYNAMIC_THEME.0
+               | HookCaps::LOCAL_STORE.0,
+         )
+      },
       "customIdle" => HookCaps::PRESENCE.union(HookCaps::LOCAL_STORE),
       "disableCallIdle" => HookCaps::CALL_IDLE,
-      "experiments" => HookCaps::EXPERIMENTS .union(HookCaps::DYNAMIC_THEME) .union(HookCaps::LOCAL_STORE),
+      "experiments" => {
+         HookCaps::EXPERIMENTS
+            .union(HookCaps::DYNAMIC_THEME)
+            .union(HookCaps::LOCAL_STORE)
+      },
       "fullSearchContext" => HookCaps::DYNAMIC_THEME,
       "gameActivityToggle" => HookCaps::PRESENCE.union(HookCaps::LOCAL_STORE),
       "gifPaste" => HookCaps::PICKER_SEND,
       "hideAttachments" => HookCaps(HookCaps::UI.0 | HookCaps::LOCAL_STORE.0),
       "ircColors" => HookCaps(HookCaps::UI.0 | HookCaps::GATEWAY.0),
-      "keepCurrentChannel" => HookCaps(HookCaps::LOCAL_STORE.0 | HookCaps::GATEWAY.0 | HookCaps::UI.0),
+      "keepCurrentChannel" => {
+         HookCaps(HookCaps::LOCAL_STORE.0 | HookCaps::GATEWAY.0 | HookCaps::UI.0)
+      },
       "loadingQuotes" => HookCaps(HookCaps::DYNAMIC_THEME.0 | HookCaps::LOADING_QUOTES.0),
       "memberCount" => HookCaps::GATEWAY.union(HookCaps::DYNAMIC_THEME),
       "messageLatency" => HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
       "messageLogger" => HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
       "moreQuickReactions" => HookCaps::CLIENT_GATES,
-      "musicRichPresence" => HookCaps::RPC_IPC .union(HookCaps::PRESENCE) .union(HookCaps::LOCAL_STORE),
+      "musicRichPresence" => {
+         HookCaps::RPC_IPC
+            .union(HookCaps::PRESENCE)
+            .union(HookCaps::LOCAL_STORE)
+      },
       "newGuildSettings" => HookCaps(HookCaps::GATEWAY.0 | HookCaps::NOTIFICATIONS.0),
       "noF1" => HookCaps::DYNAMIC_THEME,
       "noMaskedUrlPaste" => HookCaps::CLIENT_GATES,
@@ -70,29 +98,53 @@ pub(super) fn availability_probe(id: &'static str) -> PluginSpec {
       "noTypingAnimation" => HookCaps(HookCaps::DYNAMIC_THEME.0 | HookCaps::TYPING_ANIMATION.0),
       "noUnblockToJump" => HookCaps::CLIENT_GATES,
       "notificationVolume" => HookCaps(HookCaps::NOTIFICATIONS.0 | HookCaps::SOUND.0),
-      "onePingPerDM" => HookCaps( HookCaps::INCOMING_MESSAGE.0 | HookCaps::NOTIFICATIONS.0 | HookCaps::SOUND.0 | HookCaps::GATEWAY.0 | HookCaps::MESSAGE_ALERT.0, ),
+      "onePingPerDM" => {
+         HookCaps(
+            HookCaps::INCOMING_MESSAGE.0
+               | HookCaps::NOTIFICATIONS.0
+               | HookCaps::SOUND.0
+               | HookCaps::GATEWAY.0
+               | HookCaps::MESSAGE_ALERT.0,
+         )
+      },
       "openInApp" => HookCaps::OPEN_URL,
-      "plainFolderIcon" => HookCaps(HookCaps::UI.0 | HookCaps::GATEWAY.0 | HookCaps::DYNAMIC_THEME.0),
+      "plainFolderIcon" => {
+         HookCaps(HookCaps::UI.0 | HookCaps::GATEWAY.0 | HookCaps::DYNAMIC_THEME.0)
+      },
       "quickMention" => HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::UI.0),
-      "relationshipNotifier" => HookCaps( HookCaps::LOCAL_STORE.0 | HookCaps::NOTIFICATIONS.0 | HookCaps::GATEWAY.0, ),
+      "relationshipNotifier" => {
+         HookCaps(HookCaps::LOCAL_STORE.0 | HookCaps::NOTIFICATIONS.0 | HookCaps::GATEWAY.0)
+      },
       "replaceGoogleSearch" => HookCaps::OPEN_URL,
       "secretRingTone" => HookCaps(HookCaps::NOTIFICATIONS.0 | HookCaps::SOUND.0),
-      "sendTimestamps" => HookCaps( HookCaps::OUTGOING_MESSAGE.0 | HookCaps::EDIT_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0, ),
+      "sendTimestamps" => {
+         HookCaps(
+            HookCaps::OUTGOING_MESSAGE.0 | HookCaps::EDIT_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0,
+         )
+      },
       "serverInfo" => HookCaps::GATEWAY.union(HookCaps::DYNAMIC_THEME),
       "showAllMessageButtons" => HookCaps::CLIENT_GATES,
       "silentTyping" => HookCaps::DYNAMIC_THEME.union(HookCaps::TYPING),
       "spotifyControls" => HookCaps::NONE,
       "stickerPaste" => HookCaps(HookCaps::PICKER_SEND.0 | HookCaps::OUTGOING_MESSAGE.0),
-      "streamerModeOnStream" => HookCaps( HookCaps::GATEWAY.0 | HookCaps::NOTIFICATIONS.0 | HookCaps::STREAMER_MODE.0, ),
+      "streamerModeOnStream" => {
+         HookCaps(HookCaps::GATEWAY.0 | HookCaps::NOTIFICATIONS.0 | HookCaps::STREAMER_MODE.0)
+      },
       "superReactionTweaks" => HookCaps::CLIENT_GATES,
       "textReplace" => HookCaps(HookCaps::OUTGOING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
-      "typingIndicator" => HookCaps(HookCaps::UI.0 | HookCaps::DYNAMIC_THEME.0 | HookCaps::GATEWAY.0),
+      "typingIndicator" => {
+         HookCaps(HookCaps::UI.0 | HookCaps::DYNAMIC_THEME.0 | HookCaps::GATEWAY.0)
+      },
       "typingTweaks" => HookCaps(HookCaps::UI.0 | HookCaps::GATEWAY.0 | HookCaps::DYNAMIC_THEME.0),
       "unindent" => HookCaps(HookCaps::OUTGOING_MESSAGE.0 | HookCaps::EDIT_MESSAGE.0),
-      "unsuppressEmbeds" => HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::GATEWAY.0 | HookCaps::UI.0),
+      "unsuppressEmbeds" => {
+         HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::GATEWAY.0 | HookCaps::UI.0)
+      },
       "vcDoubleClick" => HookCaps::VOICE_JOIN,
       "vcNarrator" => HookCaps(HookCaps::NOTIFICATIONS.0 | HookCaps::GATEWAY.0),
-      "viewRaw" => HookCaps( HookCaps::INCOMING_MESSAGE.0 | HookCaps::UI.0 | HookCaps::DYNAMIC_THEME.0, ),
+      "viewRaw" => {
+         HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::UI.0 | HookCaps::DYNAMIC_THEME.0)
+      },
       "volumeBooster" => HookCaps(HookCaps::DYNAMIC_THEME.0 | HookCaps::VOICE_VOLUME.0),
       "whoReacted" => HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::GATEWAY.0 | HookCaps::UI.0),
       other => panic!("missing availability probe for plugin id '{other}'"),

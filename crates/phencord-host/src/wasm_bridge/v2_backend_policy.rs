@@ -31,6 +31,7 @@ use phencord_sdk::{
       NavRoute,
       NavigateStatus,
       PresenceFilterPolicy,
+      TelemetryPolicy,
       UserStatus,
    },
 };
@@ -49,8 +50,7 @@ use phencord_wasm_host::{
       validate_presence_filter_policy,
    },
 };
-#[path = "v2_backend_rpc.rs"]
-mod rpc;
+#[path = "v2_backend_rpc.rs"] mod rpc;
 use rpc::{
    push_custom_rpc,
    push_music_rpc,
@@ -74,6 +74,7 @@ static LOCAL_ZONE: OnceLock<Option<LocalZone>> = OnceLock::new();
 static POLICY_BUS_SYNC_DIRTY: AtomicBool = AtomicBool::new(false);
 static POLICY_NOTIF_SYNC_DIRTY: AtomicBool = AtomicBool::new(false);
 static POLICY_INPUT_SYNC_DIRTY: AtomicBool = AtomicBool::new(false);
+static POLICY_TELEMETRY_SYNC_DIRTY: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
 static FAKENITRO_MSG_CAPS_ACTIVE: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
@@ -119,6 +120,10 @@ fn mark_input_sync_dirty() {
    POLICY_INPUT_SYNC_DIRTY.store(true, Ordering::Release);
 }
 
+fn mark_telemetry_sync_dirty() {
+   POLICY_TELEMETRY_SYNC_DIRTY.store(true, Ordering::Release);
+}
+
 #[cfg(not(test))]
 pub(super) fn refresh_bus_caps_if_live() {
    let mut caps = crate::plugins::active_caps();
@@ -142,6 +147,7 @@ pub(crate) fn flush_deferred_policy_side_effects() {
       .take();
    let sync_input = POLICY_INPUT_SYNC_DIRTY.swap(false, Ordering::AcqRel);
    let sync_notif = POLICY_NOTIF_SYNC_DIRTY.swap(false, Ordering::AcqRel);
+   let sync_telemetry = POLICY_TELEMETRY_SYNC_DIRTY.swap(false, Ordering::AcqRel);
    let sync_bus = POLICY_BUS_SYNC_DIRTY.swap(false, Ordering::AcqRel);
 
    #[cfg(not(test))]
@@ -156,6 +162,14 @@ pub(crate) fn flush_deferred_policy_side_effects() {
       #[cfg(not(test))]
       crate::plugin_bus::sync_mac_notifications();
    }
+   if sync_telemetry {
+      // Only `block_uploads` applies live via an atomic flag. Crash-report env
+      // suppression (`block_crash_reports`) is applied synchronously at boot in
+      // `bootstrap_entry()` so `std::env::set_var`/`remove_var` never runs on
+      // `wasm-worker`; policy updates take effect on the next boot.
+      let (_has_policy, block_uploads, _block_crash_reports) = v2_policy_state::telemetry_policy();
+      crate::plugin_bus::telemetry::set_blocking(block_uploads);
+   }
    if sync_bus {
       #[cfg(not(test))]
       {
@@ -167,6 +181,7 @@ pub(crate) fn flush_deferred_policy_side_effects() {
       }
    }
    crate::wasm_v2_io::flush_deferred_io_side_effects();
+   super::v2_policy_wave3::flush_deferred_oneko_side_effects();
 }
 
 pub(super) fn set_url_intercept_enabled(plugin_id: &str, enabled: bool) -> Result<(), HostError> {
@@ -373,14 +388,20 @@ pub(super) fn copy_text(_plugin_id: &str, text: &str) -> Result<bool, HostError>
    }
 }
 
+pub(super) fn nav_route_path(route: &NavRoute) -> Option<String> {
+   match route {
+      NavRoute::GuildChannel(g, c) => Some(format!("/channels/{g}/{c}")),
+      NavRoute::GuildMessage(g, c, m) => Some(format!("/channels/{g}/{c}/{m}")),
+      NavRoute::DmChannel(c) => Some(format!("/channels/@me/{c}")),
+      NavRoute::DmMessage(c, m) => Some(format!("/channels/@me/{c}/{m}")),
+      NavRoute::SettingsSection(_) => None,
+   }
+}
+
 pub(super) fn navigate(_plugin_id: &str, route: &NavRoute) -> Result<NavigateStatus, HostError> {
    validate_nav_route(route)?;
-   let path = match route {
-      NavRoute::GuildChannel(g, c) => format!("/channels/{g}/{c}"),
-      NavRoute::DmChannel(c) => format!("/channels/@me/{c}"),
-      NavRoute::GuildMessage(_, _, _) | NavRoute::DmMessage(_, _) | NavRoute::SettingsSection(_) => {
-         return Ok(NavigateStatus::Unavailable);
-      },
+   let Some(path) = nav_route_path(route) else {
+      return Ok(NavigateStatus::Unavailable);
    };
    #[cfg(test)]
    {
@@ -423,17 +444,19 @@ pub(super) fn cancel_timer(plugin_id: &str, timer_id: u64) -> Result<(), HostErr
    v2_timers::cancel_timer(plugin_id, timer_id)
 }
 
-pub(super) fn get_media_snapshot(_plugin_id: &str) -> Result<Option<MediaTrackSnapshot>, HostError> {
+pub(super) fn get_media_snapshot(
+   _plugin_id: &str,
+) -> Result<Option<MediaTrackSnapshot>, HostError> {
    let Some(st) = crate::plugins::permissions_rpc_dev::get_spotify_track_state() else {
       return Ok(None);
    };
    let track_url = (!st.track_id.is_empty() && st.track_id.len() == 22)
       .then(|| format!("https://open.spotify.com/track/{}", st.track_id));
    Ok(Some(MediaTrackSnapshot {
-      is_playing:  st.is_playing,
-      title:       st.title,
-      artist:      st.artist,
-      album:       None,
+      is_playing: st.is_playing,
+      title: st.title,
+      artist: st.artist,
+      album: None,
       duration_ms: (st.duration_ms > 0).then_some(st.duration_ms),
       position_ms: (st.position_ms > 0).then_some(st.position_ms),
       track_url,
@@ -491,8 +514,23 @@ pub(super) fn send_local_overlay_notification(
    v2_overlay::enqueue(req)
 }
 
+/// Records a plugin's telemetry policy. `block_uploads` applies live via an
+/// atomic flag; `block_crash_reports` stays tracked in policy state and takes
+/// effect on the next boot via `bootstrap_entry()`.
+pub(crate) fn set_telemetry_policy(
+   plugin_id: &str,
+   policy: Option<&TelemetryPolicy>,
+) -> Result<(), HostError> {
+   if v2_policy_state::set_telemetry_policy(plugin_id, policy) {
+      mark_telemetry_sync_dirty();
+   }
+   Ok(())
+}
+
 pub(crate) fn revoke_plugin_v2_resources(plugin_id: &str) {
    v2_timers::cancel_all_for_plugin(plugin_id);
+   super::v2_backend_wave3::clear_plugin_keybinds(plugin_id);
+   super::v2_policy_wave3::revoke_plugin(plugin_id);
    crate::wasm_v2_io::revoke_plugin(plugin_id);
    let effects = v2_policy_state::revoke_plugin(plugin_id);
    if let Some(status) = effects.restore_status {
@@ -516,6 +554,9 @@ pub(crate) fn revoke_plugin_v2_resources(plugin_id: &str) {
    if effects.notif_changed {
       mark_notif_sync_dirty();
    }
+   if effects.telemetry_changed {
+      mark_telemetry_sync_dirty();
+   }
    if effects.policy_caps_changed {
       mark_bus_sync_dirty();
    }
@@ -531,10 +572,16 @@ pub(super) fn dirty_flags_for_tests() -> (bool, bool, bool) {
 }
 
 #[cfg(test)]
+pub(super) fn telemetry_dirty_for_tests() -> bool {
+   POLICY_TELEMETRY_SYNC_DIRTY.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
 pub(super) fn reset_for_tests() {
    POLICY_BUS_SYNC_DIRTY.store(false, Ordering::Release);
    POLICY_NOTIF_SYNC_DIRTY.store(false, Ordering::Release);
    POLICY_INPUT_SYNC_DIRTY.store(false, Ordering::Release);
+   POLICY_TELEMETRY_SYNC_DIRTY.store(false, Ordering::Release);
 }
 
 #[cfg(test)]

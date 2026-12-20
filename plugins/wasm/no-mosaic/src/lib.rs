@@ -3,15 +3,22 @@
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
-#[cfg(test)]
-mod tests;
+#[cfg(test)] mod tests;
 
 use phencord_sdk::{
-    ClientUiPolicyPatch, Cx, CxV2, NoSettings, Plugin, PluginError, PluginManifest,
-    PluginManifestV2, PluginV2,
+   ClientUiPolicyPatch,
+   Cx,
+   CxV2,
+   NoSettings,
+   Plugin,
+   PluginError,
+   PluginManifest,
+   PluginManifestV2,
+   PluginV2,
 };
 
-/// Dynamic CSS matching native `ui_rendering_b::mosaic_onboarding_forum::NoMosaicPlugin`.
+/// Dynamic CSS matching native
+/// `ui_rendering_b::mosaic_onboarding_forum::NoMosaicPlugin`.
 pub const NO_MOSAIC_CSS: &str = "\
 :root { --phencord-no-mosaic: 1; }\n\
 [class*=\"mediaAttachmentsContainer\"] [class*=\"oneByOneGrid\"],\n\
@@ -39,7 +46,8 @@ pub const NO_MOSAIC_CSS: &str = "\
   max-height: 350px !important;\n\
 }\n";
 
-/// Removes Discord image mosaic via both `ClientUiPolicyPatch::NoMosaic` and dynamic CSS.
+/// Removes Discord image mosaic via both `ClientUiPolicyPatch::NoMosaic` and
+/// dynamic CSS.
 #[phencord_sdk::plugin_v2(
     id = "noMosaic",
     name = "NoMosaic",
@@ -53,33 +61,33 @@ pub const NO_MOSAIC_CSS: &str = "\
 pub struct NoMosaicPlugin;
 
 impl Plugin for NoMosaicPlugin {
-    type Settings = NoSettings;
+   type Settings = NoSettings;
 
-    fn manifest() -> PluginManifest {
-        NoMosaicPlugin::manifest()
-    }
+   fn manifest() -> PluginManifest {
+      NoMosaicPlugin::manifest()
+   }
 
-    fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
-        Ok(())
-    }
+   fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
+      Ok(())
+   }
 }
 
 impl PluginV2 for NoMosaicPlugin {
-    fn manifest_v2() -> PluginManifestV2 {
-        NoMosaicPlugin::manifest_v2()
-    }
+   fn manifest_v2() -> PluginManifestV2 {
+      NoMosaicPlugin::manifest_v2()
+   }
 
-    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
-        cx.ui().set_css(NO_MOSAIC_CSS)?;
-        cx.system()
-            .set_client_ui_policy(&ClientUiPolicyPatch::NoMosaic(true))?;
-        Ok(())
-    }
+   fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
+      cx.ui().set_css(NO_MOSAIC_CSS)?;
+      cx.system()
+         .set_client_ui_policy(&ClientUiPolicyPatch::NoMosaic(true))?;
+      Ok(())
+   }
 
-    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
-        let _ = cx.ui().clear_css();
-        let _ = cx
-            .system()
-            .set_client_ui_policy(&ClientUiPolicyPatch::NoMosaic(false));
-    }
+   fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
+      let _ = cx.ui().clear_css();
+      let _ = cx
+         .system()
+         .set_client_ui_policy(&ClientUiPolicyPatch::NoMosaic(false));
+   }
 }

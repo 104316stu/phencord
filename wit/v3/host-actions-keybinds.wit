@@ -1,0 +1,155 @@
+package phencord:plugin@0.3.0;
+
+/// Typed Discord message actions, read-state acknowledgements, and bounded
+/// Downloads saves. Reuses existing `actions::rest`, `actions::ops`, and
+/// `actions::downloads`.
+interface host-actions {
+    use phencord:plugin/types@0.1.0.{host-error};
+
+    /// Requires `grant-v2::message-actions`. Sends a message with
+    /// `allowed_mentions.parse = []` so plugins cannot mass-ping.
+    /// Result arrives via `guest-async::on-rest-response`.
+    send-message: func(
+        channel-id: string,
+        content: string,
+        reply-to-message-id: option<string>,
+        gesture-token: option<u64>,
+    ) -> result<u64, host-error>;
+
+    /// Requires `grant-v2::message-actions` and a valid single-use `gesture-token`.
+    /// Result arrives via `guest-async::on-rest-response`.
+    edit-message: func(
+        channel-id: string,
+        message-id: string,
+        content: string,
+        gesture-token: u64,
+    ) -> result<u64, host-error>;
+
+    /// Requires `grant-v2::message-actions` and a valid single-use `gesture-token`.
+    /// Result arrives via `guest-async::on-rest-response`.
+    delete-message: func(
+        channel-id: string,
+        message-id: string,
+        gesture-token: u64,
+    ) -> result<u64, host-error>;
+
+    /// Requires `grant-v2::message-actions`. Adds (`add = true`) or removes own
+    /// (`add = false`) reaction. Result arrives via `guest-async::on-rest-response`.
+    set-reaction: func(
+        channel-id: string,
+        message-id: string,
+        emoji: string,
+        add: bool,
+        gesture-token: option<u64>,
+    ) -> result<u64, host-error>;
+
+    /// Requires `grant-v2::read-state-actions`. Queues native `mark_channel_read`.
+    mark-channel-read: func(channel-id: string) -> result<_, host-error>;
+
+    /// Requires `grant-v2::read-state-actions`. Queues native `mark_guilds_read`
+    /// for 1..=256 unique valid guild snowflakes.
+    mark-guilds-read: func(guild-ids: list<string>) -> result<_, host-error>;
+
+    /// Requires `grant-v2::downloads-write`. Asynchronously writes plugin bytes
+    /// (`<= 256 KiB`) to a sanitized unique file in `~/Downloads`.
+    save-bytes-to-downloads: func(filename: string, data: list<u8>) -> result<bool, host-error>;
+
+    /// Requires `grant-v2::downloads-write`. Asynchronously streams a validated
+    /// Discord CDN URL directly to `~/Downloads`. Result arrives via
+    /// `guest-async::on-rest-response` with JSON `{"saved":true|false}`.
+    save-attachment-to-downloads: func(
+        url: string,
+        filename-hint: option<string>,
+    ) -> result<u64, host-error>;
+}
+
+/// Non-keylogging allowlisted keybind subscriptions and click-scoped held-key
+/// queries backed by `native_input::keybinds`.
+interface host-keybinds {
+    use phencord:plugin/types@0.1.0.{host-error};
+
+    /// Closed allowlist of non-printable navigation, editing, and function keys.
+    enum chord-key {
+        arrow-up,
+        arrow-down,
+        escape,
+        backspace,
+        delete,
+        enter,
+        tab,
+        f1,
+        f2,
+        f3,
+        f4,
+        f5,
+        f6,
+        f7,
+        f8,
+        f9,
+        f10,
+        f11,
+        f12,
+    }
+
+    flags key-modifiers {
+        ctrl,
+        shift,
+        alt,
+        meta,
+    }
+
+    record key-chord {
+        key: chord-key,
+        modifiers: key-modifiers,
+    }
+
+    enum held-action-key {
+        backspace,
+        shift,
+        ctrl,
+        alt,
+        meta,
+    }
+
+    /// Requires `grant-v2::keybind`. Replaces subscribed chords (max 8 per plugin).
+    /// Non-function keys other than `escape` (and `f1`) require at least one of
+    /// `{ctrl, alt, meta}`.
+    set-keybinds: func(chords: list<key-chord>) -> result<_, host-error>;
+
+    /// Requires `grant-v2::keybind`. Returns `ok(true)` only while executing
+    /// inside an active `on-ui-mouse-action` callback and `key` is physically held.
+    is-action-key-held: func(key: held-action-key) -> result<bool, host-error>;
+}
+
+interface guest-keybinds {
+    use host-keybinds.{key-chord};
+
+    record keybind-event {
+        chord: key-chord,
+        gesture-token: u64,
+    }
+
+    /// Fired when a subscribed allowlisted chord matches outside Settings focus.
+    on-keybind: func(ev: keybind-event);
+}
+
+/// Declarative Wave 3 client UI policy flags and click-through `oneko` config.
+interface host-policy {
+    use phencord:plugin/types@0.1.0.{host-error};
+
+    /// Requires `grant-v2::client-policy`. Aggregates `bits` via bitwise OR,
+    /// `zoom-x100` via max (clamped `100..=1600`), and `friend-sort-mode` via last
+    /// non-zero value (`0..=2`). Auto-revoked on disable or trap.
+    /// `zoom-x100` and `friend-sort-mode` only take effect when their
+    /// corresponding policy bits (`POLICY_UNLOCKED_AVATAR_ZOOM = 1 << 5` and
+    /// `POLICY_SORT_FRIEND_REQUESTS = 1 << 9`) are set in `bits`.
+    set-client-ui-policy: func(
+        bits: u32,
+        zoom-x100: option<u32>,
+        friend-sort-mode: option<u8>,
+    ) -> result<_, host-error>;
+
+    /// Requires `grant-v2::client-policy`. Aggregates `oneko` overlay state across
+    /// active plugins (`speed` clamped `1.0..=100.0`). Auto-revoked on disable or trap.
+    set-oneko-config: func(enabled: bool, speed: f32) -> result<_, host-error>;
+}

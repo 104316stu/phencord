@@ -151,11 +151,7 @@ fn wait_until(timeout: Duration, pred: impl Fn() -> bool) -> bool {
    pred()
 }
 
-fn spawn_http_once(
-   status: &str,
-   headers: &[(&str, &str)],
-   body: Vec<u8>,
-) -> String {
+fn spawn_http_once(status: &str, headers: &[(&str, &str)], body: Vec<u8>) -> String {
    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
    let addr = listener.local_addr().expect("local addr");
    let status = status.to_owned();
@@ -193,8 +189,10 @@ fn fast_path_flags_start_clear_and_revoke_cleanly() {
    assert!(!state::has_upload_filename_hook());
    assert_eq!(state::subscribed_rest_classes(), 0);
 
-   backend::set_ui_targets("p1", &[UiTarget::Leaf(UiLeafTarget::Id("account-row".into()))])
-      .unwrap();
+   backend::set_ui_targets("p1", &[UiTarget::Leaf(UiLeafTarget::Id(
+      "account-row".into(),
+   ))])
+   .unwrap();
    backend::set_ui_text_scopes("p1", &[UiTarget::Leaf(UiLeafTarget::IdPrefix(
       "message-row-".into(),
    ))])
@@ -256,7 +254,10 @@ fn rest_subscriptions_union_and_drainer_delivers_then_stops() {
    let expected_union =
       HostInterceptClass::ChannelMessages.bit() | HostInterceptClass::GuildProfile.bit();
    assert_eq!(state::subscribed_rest_classes(), expected_union);
-   assert!(wait_until(Duration::from_secs(2), rest_drainer::is_drainer_running));
+   assert!(wait_until(
+      Duration::from_secs(2),
+      rest_drainer::is_drainer_running
+   ));
 
    push_observed_for_tests(ObservedRestEvent {
       class:          HostInterceptClass::GuildProfile,
@@ -321,7 +322,10 @@ fn attachment_fetch_validates_ssrf_and_bounds_loopback_stream() {
       "https://localhost/a.png",
       "file:///etc/passwd",
    ] {
-      assert!(!backend::is_valid_attachment_url(bad), "expected reject: {bad}");
+      assert!(
+         !backend::is_valid_attachment_url(bad),
+         "expected reject: {bad}"
+      );
    }
 
    assert_eq!(
@@ -354,7 +358,11 @@ fn attachment_fetch_validates_ssrf_and_bounds_loopback_stream() {
    );
 
    // Real loopback server tests: ok, >512 KiB reject, 302 reject, cancel.
-   let ok_url = spawn_http_once("200 OK", &[("Content-Type", "image/png")], b"PNGDATA".to_vec());
+   let ok_url = spawn_http_once(
+      "200 OK",
+      &[("Content-Type", "image/png")],
+      b"PNGDATA".to_vec(),
+   );
    let ok = attachment_fetch::fetch_loopback_for_tests(
       &ok_url,
       MAX_ATTACHMENT_BYTES,
@@ -443,16 +451,18 @@ fn ui_tap_matching_op_bounds_and_action_slot_roundtrip() {
    ])
    .unwrap();
    assert_eq!(
-      backend::set_ui_targets("p1", &vec![UiTarget::Leaf(UiLeafTarget::Id("x".into())); 33]),
+      backend::set_ui_targets("p1", &vec![
+         UiTarget::Leaf(UiLeafTarget::Id("x".into()));
+         33
+      ]),
       Err(HostError::LimitExceeded)
    );
 
-   let hits = dispatch::match_ui_targets(
+   let hits = dispatch::match_ui_targets(None, Some("message-row-12345"), None, &[(
+      Some("account-row"),
       None,
-      Some("message-row-12345"),
       None,
-      &[(Some("account-row"), None, None)],
-   );
+   )]);
    assert_eq!(hits, vec![("p1".to_owned(), 0), ("p1".to_owned(), 2)]);
 
    // Check icon allowlist and conversion.
@@ -604,7 +614,10 @@ fn menus_composer_picker_and_upload_filename_adapters() {
    assert_eq!(items.len(), 1);
    assert!(items[0].danger);
    (items[0].on_click)(target.clone());
-   assert_eq!(*clicks.lock().unwrap(), vec![("m1".into(), "copy-id".into())]);
+   assert_eq!(*clicks.lock().unwrap(), vec![(
+      "m1".into(),
+      "copy-id".into()
+   )]);
 
    // Explicit unregister clears menu contributor without revoking other slots.
    backend::unregister_menu_contributors("m1").unwrap();
@@ -665,14 +678,15 @@ fn rest_send_store_read_and_scan_availability_rest_intercept() {
    actions_guard.set_full_addrs();
    actions_guard.enable_rest_intercept();
 
-   let (m, p, b) = rest_store_bridge::build_rest_request(&RestRoute::GetReactions(GetReactionsRoute {
-      channel_id: "123456789012345678".into(),
-      message_id: "234567890123456789".into(),
-      emoji:      "🔥".into(),
-      limit:      50,
-      kind:       ReactionKind::Burst,
-   }))
-   .unwrap();
+   let (m, p, b) =
+      rest_store_bridge::build_rest_request(&RestRoute::GetReactions(GetReactionsRoute {
+         channel_id: "123456789012345678".into(),
+         message_id: "234567890123456789".into(),
+         emoji:      "🔥".into(),
+         limit:      50,
+         kind:       ReactionKind::Burst,
+      }))
+      .unwrap();
    assert_eq!(m, crate::plugins::api::actions::Method::Get);
    assert_eq!(
       p,
@@ -680,26 +694,31 @@ fn rest_send_store_read_and_scan_availability_rest_intercept() {
    );
    assert!(b.is_none());
 
-   let (m2, p2, b2) =
-      rest_store_bridge::build_rest_request(&RestRoute::PatchMessageEmbeds(PatchMessageEmbedsRoute {
+   let (m2, p2, b2) = rest_store_bridge::build_rest_request(&RestRoute::PatchMessageEmbeds(
+      PatchMessageEmbedsRoute {
          channel_id:      "123456789012345678".into(),
          message_id:      "234567890123456789".into(),
          suppress_embeds: true,
-      }))
-      .unwrap();
+      },
+   ))
+   .unwrap();
    assert_eq!(m2, crate::plugins::api::actions::Method::Patch);
-   assert_eq!(p2, "/channels/123456789012345678/messages/234567890123456789");
+   assert_eq!(
+      p2,
+      "/channels/123456789012345678/messages/234567890123456789"
+   );
    assert_eq!(b2, Some(serde_json::json!({ "flags": 4 })));
 
-   let (_, gp, gb) =
-      rest_store_bridge::build_rest_request(&RestRoute::PatchGuildSettings(PatchGuildSettingsRoute {
+   let (_, gp, gb) = rest_store_bridge::build_rest_request(&RestRoute::PatchGuildSettings(
+      PatchGuildSettingsRoute {
          guild_id: "345678901234567890".into(),
          patch:    GuildNotificationPatch {
             muted: Some(true),
             ..GuildNotificationPatch::default()
          },
-      }))
-      .unwrap();
+      },
+   ))
+   .unwrap();
    assert_eq!(gp, "/users/@me/guilds/345678901234567890/settings");
    assert_eq!(gb, Some(serde_json::json!({ "muted": true })));
 
@@ -770,13 +789,15 @@ fn rest_send_store_read_and_scan_availability_rest_intercept() {
    let uid = 333_333_333_333_333_333u64;
    let rid = 444_444_444_444_444_444u64;
    mock.users.insert(uid, StoreUser {
-      id:            uid,
-      username:      "alice".into(),
-      global_name:   Some("Alice".into()),
-      avatar:        None,
-      bot:           false,
-      discriminator: "0".into(),
-      public_flags:  0,
+      id:                      uid,
+      username:                "alice".into(),
+      global_name:             Some("Alice".into()),
+      avatar:                  None,
+      banner:                  None,
+      avatar_decoration_asset: None,
+      bot:                     false,
+      discriminator:           "0".into(),
+      public_flags:            0,
    });
    mock.guilds.insert(gid, StoreGuild {
       id: gid,
@@ -819,7 +840,10 @@ fn rest_send_store_read_and_scan_availability_rest_intercept() {
    }]);
    actions_guard.set_mock_store(mock);
 
-   assert_eq!(backend::store_read("s1", &[]), Err(HostError::InvalidArgument));
+   assert_eq!(
+      backend::store_read("s1", &[]),
+      Err(HostError::InvalidArgument)
+   );
    let queries = vec![
       StoreQuery::User(uid.to_string()),
       StoreQuery::Member(gid.to_string(), uid.to_string()),
@@ -837,9 +861,19 @@ fn rest_send_store_read_and_scan_availability_rest_intercept() {
    actions_guard.drain();
    let entries = store_out.lock().unwrap().pop().unwrap().unwrap();
    assert_eq!(entries.len(), 11);
-   assert!(entries[..10].iter().all(|e| e.found && e.snapshot_json.is_some()));
+   assert!(
+      entries[..10]
+         .iter()
+         .all(|e| e.found && e.snapshot_json.is_some())
+   );
    assert!(!entries[10].found && entries[10].snapshot_json.is_none());
-   assert!(entries[0].snapshot_json.as_deref().unwrap().contains("\"alice\""));
+   assert!(
+      entries[0]
+         .snapshot_json
+         .as_deref()
+         .unwrap()
+         .contains("\"alice\"")
+   );
 }
 
 #[test]
@@ -900,7 +934,9 @@ fn rest_drainer_no_deadlock_with_bridge_lock_and_reentrant_subscribe() {
       done_bg.store(true, Ordering::Release);
    });
 
-   assert!(wait_until(Duration::from_secs(5), || done.load(Ordering::Acquire)));
+   assert!(wait_until(Duration::from_secs(5), || {
+      done.load(Ordering::Acquire)
+   }));
    handle.join().unwrap();
    state::revoke_plugin("p-race");
    state::revoke_plugin("reentrant");
@@ -966,9 +1002,13 @@ fn mouse_slots_content_addressed_and_per_plugin_isolated() {
       target_id:    Some("msg-1".into()),
       payload_json: Some(r#"{"k":1}"#.into()),
    };
-   let first = ui_bridge::convert_mouse_binding("stable", &binding).action.arg;
+   let first = ui_bridge::convert_mouse_binding("stable", &binding)
+      .action
+      .arg;
    for _ in 0..500 {
-      let again = ui_bridge::convert_mouse_binding("stable", &binding).action.arg;
+      let again = ui_bridge::convert_mouse_binding("stable", &binding)
+         .action
+         .arg;
       assert_eq!(again, first, "identical binding must reuse slot_id");
    }
    assert_eq!(state::mouse_slot_count_for_plugin("stable"), 1);
@@ -1081,7 +1121,10 @@ fn wasm_ui_button_dispatch_unique_ids_grant_gate_and_stop_propagation() {
    };
    let mut used = 0;
    assert!(dispatch::dispatch_on_ui("denied", &snap, &mut used).is_empty());
-   assert_eq!(dispatch::dispatch_on_ui("granted", &snap, &mut used).len(), 1);
+   assert_eq!(
+      dispatch::dispatch_on_ui("granted", &snap, &mut used).len(),
+      1
+   );
 }
 
 #[test]
@@ -1092,9 +1135,8 @@ fn attachment_fetch_enforces_overall_deadline_and_https_only() {
       if let Ok((mut stream, _)) = listener.accept() {
          let mut req = [0u8; 512];
          let _ = stream.read(&mut req);
-         let _ = stream.write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n",
-         );
+         let _ = stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n");
          for _ in 0..20 {
             if stream.write_all(b"x").is_err() {
                break;
@@ -1174,7 +1216,10 @@ fn store_read_caps_lists_and_enforces_entry_and_batch_byte_limits() {
    let roles_json: Vec<serde_json::Value> =
       serde_json::from_str(serialized[0].snapshot_json.as_deref().unwrap()).unwrap();
    assert_eq!(roles_json.len(), rest_store_bridge::MAX_GUILD_ROLES);
-   assert!(serialized[1].found, "single Role lookup must still find role 999");
+   assert!(
+      serialized[1].found,
+      "single Role lookup must still find role 999"
+   );
    let guild_json: serde_json::Value =
       serde_json::from_str(serialized[2].snapshot_json.as_deref().unwrap()).unwrap();
    assert_eq!(
@@ -1197,7 +1242,10 @@ fn store_read_caps_lists_and_enforces_entry_and_batch_byte_limits() {
       name: "a".repeat(2000),
       ..StoreRole::default()
    };
-   let oversized = vec![rest_store_bridge::RawStoreResult::GuildRoles(vec![huge_role; 200])];
+   let oversized = vec![rest_store_bridge::RawStoreResult::GuildRoles(vec![
+      huge_role;
+      200
+   ])];
    assert_eq!(
       rest_store_bridge::serialize_store_snapshots(oversized),
       Err(HostError::LimitExceeded)
@@ -1254,7 +1302,10 @@ fn upload_filename_policy_strict_lazy_and_preserves_extension() {
       anonymise_by_default: true,
    };
    let renamed = ui_bridge::apply_upload_filename_policy(&long_pol, "secret.png").unwrap();
-   assert!(renamed.ends_with(".png"), "expected .png preserved: {renamed}");
+   assert!(
+      renamed.ends_with(".png"),
+      "expected .png preserved: {renamed}"
+   );
    assert!(renamed.len() <= 128);
 
    // name_length == 3 always yields a valid sanitized filename.
@@ -1276,9 +1327,27 @@ fn parent_of_child_helper_and_wasm_ui_table_indexing() {
       child: UiLeafTarget::Label("Reply".into()),
       depth: 2,
    };
-   assert!(ui_bridge::matches_parent_of_child(&parent, None, None, Some("Reply"), 2));
-   assert!(!ui_bridge::matches_parent_of_child(&parent, None, None, Some("Reply"), 1));
-   assert!(!ui_bridge::matches_parent_of_child(&parent, None, None, Some("Other"), 2));
+   assert!(ui_bridge::matches_parent_of_child(
+      &parent,
+      None,
+      None,
+      Some("Reply"),
+      2
+   ));
+   assert!(!ui_bridge::matches_parent_of_child(
+      &parent,
+      None,
+      None,
+      Some("Reply"),
+      1
+   ));
+   assert!(!ui_bridge::matches_parent_of_child(
+      &parent,
+      None,
+      None,
+      Some("Other"),
+      2
+   ));
 
    let before = super::ui_table_generation();
    backend::set_ui_targets("p1", &[
@@ -1425,7 +1494,16 @@ fn button_and_icon_button_route_to_ui_action_without_ui_mouse_grant() {
 
 #[test]
 fn allowlisted_icons_cover_at_and_all_wasm_plugin_icons() {
-   for icon in ["At", "AngleBrackets", "Copy", "Eye", "EyeSlash", "Folder"] {
+   for icon in [
+      "At",
+      "AngleBrackets",
+      "BellSlash",
+      "Copy",
+      "Crown",
+      "Eye",
+      "EyeSlash",
+      "Folder",
+   ] {
       assert_eq!(
          ui_bridge::allowlisted_icon_name(icon),
          Some(icon),
@@ -1466,12 +1544,18 @@ fn deferred_io_side_effects_mark_dirty_and_flush_cleanly() {
    assert_eq!(state::dirty_io_flags_for_tests(), 0);
 
    backend::set_picker_send_policy("p1", true, false).unwrap();
-   assert_eq!(state::dirty_io_flags_for_tests(), state::IO_DIRTY_BUS_RESYNC);
+   assert_eq!(
+      state::dirty_io_flags_for_tests(),
+      state::IO_DIRTY_BUS_RESYNC
+   );
    state::flush_deferred_io_side_effects();
    assert_eq!(state::dirty_io_flags_for_tests(), 0);
 
    backend::set_upload_filename_callback("p1", true).unwrap();
-   assert_eq!(state::dirty_io_flags_for_tests(), state::IO_DIRTY_BUS_RESYNC);
+   assert_eq!(
+      state::dirty_io_flags_for_tests(),
+      state::IO_DIRTY_BUS_RESYNC
+   );
    state::flush_deferred_io_side_effects();
    assert_eq!(state::dirty_io_flags_for_tests(), 0);
 
@@ -1483,7 +1567,10 @@ fn deferred_io_side_effects_mark_dirty_and_flush_cleanly() {
    );
    state::flush_deferred_io_side_effects();
    assert_eq!(state::dirty_io_flags_for_tests(), 0);
-   assert!(wait_until(Duration::from_secs(2), rest_drainer::is_drainer_running));
+   assert!(wait_until(
+      Duration::from_secs(2),
+      rest_drainer::is_drainer_running
+   ));
 
    state::revoke_plugin("p1");
    assert_eq!(

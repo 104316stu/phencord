@@ -98,7 +98,8 @@ pub fn transform_outbound_presence_status(status: u8, has_playing_game: bool) ->
       };
       let _ = crate::actions::set_status(mapped, None);
    }
-   if let Some(overridden) = crate::wasm_bridge::auto_dnd_status_override(has_playing_game, status) {
+   if let Some(overridden) = crate::wasm_bridge::auto_dnd_status_override(has_playing_game, status)
+   {
       return overridden;
    }
    crate::plugins::permissions_rpc_dev::auto_dnd_on_presence_game(has_playing_game, status);
@@ -654,10 +655,7 @@ mod tests {
          SERIALIZE_RET.with(Cell::get) as *mut c_void
       }
 
-      unsafe extern "C" fn fake_to_value(
-         sret: *mut c_void,
-         presence: *const u8,
-      ) -> *mut c_void {
+      unsafe extern "C" fn fake_to_value(sret: *mut c_void, presence: *const u8) -> *mut c_void {
          // SAFETY: `presence` points to `RawPresenceUpdate` passed by the test.
          let raw = unsafe { presence.cast::<RawPresenceUpdate>().read_unaligned() };
          TO_VALUE_SEEN.with(|c| {
@@ -706,8 +704,9 @@ mod tests {
       .unwrap();
       ACTIVE_PRESENCE.store(true, Ordering::Release);
 
-      // 1. `Serialize::serialize`: preserves `serializer` verbatim, passes copy,
-      //    and returns `orig`'s exact `*mut c_void` (both null and error ptr).
+      // 1. `Serialize::serialize`: preserves `serializer` verbatim, passes
+      //    copy, and returns `orig`'s exact `*mut c_void` (both null and error
+      //    ptr).
       ORIG_PRESENCE_UPDATE.store(fake_serialize as *const () as usize, Ordering::Release);
       SERIALIZE_RET.with(|c| c.set(0));
       // SAFETY: `ORIG_PRESENCE_UPDATE` holds `fake_serialize`.
@@ -715,8 +714,14 @@ mod tests {
       assert!(ret_ok.is_null());
       let (seen_p, seen_ser, seen_status, seen_len) =
          SERIALIZE_SEEN.with(Cell::get).expect("fake_serialize ran");
-      assert_ne!(seen_p, input_ptr as usize, "rewritten presence must use copy");
-      assert_eq!(seen_ser, ser_ptr as usize, "serializer pointer must be unchanged");
+      assert_ne!(
+         seen_p, input_ptr as usize,
+         "rewritten presence must use copy"
+      );
+      assert_eq!(
+         seen_ser, ser_ptr as usize,
+         "serializer pointer must be unchanged"
+      );
       assert_eq!((seen_status, seen_len), (2, 1));
 
       let err_sentinel = 0xDEAD_BEEFusize;

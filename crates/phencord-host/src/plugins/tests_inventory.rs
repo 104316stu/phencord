@@ -1,5 +1,5 @@
-//! Unit tests for the 180-plugin inventory, schema validation, dependencies,
-//! and legacy aliases.
+//! Unit tests for the host-resident + catalog inventory, schema validation,
+//! dependencies, and legacy aliases.
 
 use std::collections::HashSet;
 
@@ -12,17 +12,17 @@ use crate::plugins::api::{
 };
 
 #[test]
-fn inventory_has_106_host_entries_and_valid_schema() {
+fn inventory_has_36_host_entries_and_valid_schema() {
    let native = all_native_specs();
    let all = all_specs_including_fakenitro();
 
    assert_eq!(
       all.len(),
-      106,
-      "expected 106 host entries (17 host-resident Native + 88 catalog + 1 hidden noMiddleClickPaste), got {}",
+      36,
+      "expected 36 host entries (1 FakeNitro + 34 user catalog + 1 hidden noMiddleClickPaste), got {}",
       all.len()
    );
-   assert_eq!(native.len(), 105);
+   assert_eq!(native.len(), 35);
 
    let mut seen_ids = HashSet::with_capacity(all.len());
    let mut duplicate_ids = Vec::new();
@@ -181,34 +181,18 @@ fn inventory_has_106_host_entries_and_valid_schema() {
    );
    assert_eq!(
       required_ids.len(),
-      9,
-      "expected exactly 9 required plugins (AccessGate + 8 Vencord required), got {}: {:?}",
+      0,
+      "expected zero required plugins in registry, got {}: {:?}",
       required_ids.len(),
       required_ids
    );
    assert_eq!(
       non_required_api_ids.len(),
-      11,
-      "expected 11 non-required hidden _api/* dependency plugins, got {}: {:?}",
+      0,
+      "expected zero _api/* pseudo-plugins in registry, got {}: {:?}",
       non_required_api_ids.len(),
       non_required_api_ids
    );
-   for expected in [
-      "_core/accessGate",
-      "_core/settings",
-      "_core/noTrack",
-      "_core/fixDiscordCss",
-      "_core/concatenatedComponentExtractor",
-      "_core/supportHelper",
-      "_api/badges",
-      "_api/contextMenu",
-      "_api/notices",
-   ] {
-      assert!(
-         required_ids.contains(&expected),
-         "missing required plugin '{expected}'"
-      );
-   }
 }
 
 #[test]
@@ -232,14 +216,16 @@ fn inventory_all_plugin_dependencies_resolve_via_find_spec() {
 fn legacy_aliases_resolve_cleanly_in_canonical_id_find_spec_and_is_enabled() {
    assert_eq!(canonical_plugin_id("fakenitro"), "fakeNitro");
    assert_eq!(canonical_plugin_id("message-logger"), "messageLogger");
-   assert_eq!(canonical_plugin_id("no-telemetry"), "_core/noTrack");
+   assert_eq!(canonical_plugin_id("no-telemetry"), "noTrack");
+   assert_eq!(canonical_plugin_id("_core/noTrack"), "noTrack");
    assert_eq!(canonical_plugin_id("silent-typing"), "silentTyping");
    assert_eq!(canonical_plugin_id("clearURLs"), "clearURLs");
 
    let fn_spec = find_spec("fakenitro").expect("fakenitro alias");
    assert_eq!(fn_spec.id, "fakeNitro");
-   let nt_spec = find_spec("no-telemetry").expect("no-telemetry alias");
-   assert_eq!(nt_spec.id, "_core/noTrack");
+   assert!(find_spec("no-telemetry").is_none());
+   assert!(find_spec("_core/noTrack").is_none());
+   assert!(find_spec("startupTimings").is_none());
    assert!(find_spec("message-logger").is_none());
    assert!(find_spec("silent-typing").is_none());
 
@@ -251,10 +237,6 @@ fn legacy_aliases_resolve_cleanly_in_canonical_id_find_spec_and_is_enabled() {
    assert!(is_enabled(&cfg, fn_spec));
    cfg.fake_nitro.enabled = false;
    assert!(!is_enabled(&cfg, fn_spec));
-
-   // Required `_core/noTrack` stays enabled even if legacy key is false.
-   cfg.plugins.insert("no-telemetry".to_owned(), false);
-   assert!(is_enabled(&cfg, nt_spec));
 }
 
 #[test]
@@ -325,16 +307,28 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
       assert!(!plugin_support(id).is_working());
       assert_eq!(plugin_support(id).card_badge(), Some("Built into Discord"));
    }
-   // Discord already saves voice messages; colorSighted has no status dot
-   // painter yet.
+   // Reclassified Wave 3 findings: Discord already saves voice messages and
+   // renders onboarding with zero click delay; cross-origin WebView embeds are
+   // unsupported on Phoenix.
    assert_eq!(
       plugin_support("voiceDownload"),
       PluginSupport::BuiltIntoDiscord
    );
-   assert_eq!(plugin_support("colorSighted"), PluginSupport::NotYetWorking);
+   assert_eq!(
+      plugin_support("noOnboardingDelay"),
+      PluginSupport::BuiltIntoDiscord
+   );
+   assert_eq!(
+      plugin_support("betterYoutubeEmbeds.desktop"),
+      PluginSupport::UnsupportedOnPhoenix
+   );
+   assert_eq!(
+      plugin_support("fixSpotifyEmbeds.desktop"),
+      PluginSupport::UnsupportedOnPhoenix
+   );
 
-   // Spot-check host-resident native plugins after Stage 6 cutover.
-   for id in ["fakeNitro", "fakenitro", "startupTimings"] {
+   // Spot-check the sole host-resident native plugin after core/api cleanup.
+   for id in ["fakeNitro", "fakenitro"] {
       assert_eq!(
          plugin_support(id),
          PluginSupport::Native,
@@ -351,11 +345,30 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
       "noMiddleClickPaste should be unavailable on this platform"
    );
 
-   // Retired WASM-only plugin IDs must not remain in the native registry.
-   for id in ["noF1", "openInApp", "spotifyControls", "silentTyping"] {
+   // Retired native/pseudo-plugin IDs and Wave 3 WASM-migrated IDs must not
+   // remain in the native registry.
+   for id in [
+      "noF1",
+      "openInApp",
+      "spotifyControls",
+      "silentTyping",
+      "startupTimings",
+      "biggerStreamPreview",
+      "callTimer",
+      "colorSighted",
+      "dearrow",
+      "greetStickerPicker",
+      "noProfileThemes",
+      "translate",
+      "unlockedAvatarZoom",
+      "_core/accessGate",
+      "_core/settings",
+      "_core/noTrack",
+      "_core/supportHelper",
+   ] {
       assert!(
          !by_id.contains_key(id),
-         "{id} should have been retired from native REGISTRY"
+         "{id} should have been removed from native REGISTRY"
       );
    }
 }

@@ -31,7 +31,7 @@ def _fill(fields: tuple[str, ...], start: int = 100) -> dict[str, int]:
     return {name: start + idx for idx, name in enumerate(fields)}
 
 
-def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 42) -> dict[str, Any]:
+def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 43) -> dict[str, Any]:
     gpui: dict[str, Any] = _fill(cpr.GPUI_REQUIRED_INTS, 1000)
     gpui["style"] = {"bytes": 648, "display": 631, "flex_direction": 632, "align_self": 634}
     ui_tap = _fill(cpr.UI_TAP_FIELDS, 2000)
@@ -71,6 +71,11 @@ def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 42) -> di
     mg: dict[str, Any] = _fill(cpr.PH_MESSAGE_GATE_FIELDS, 5700)
     mg.update(upload_string_from_rva=None, upload_slot_req_rva=5800, upload_value_from_str_rva=5801)
     ph["message_gates"] = mg
+    w3: dict[str, Any] = _fill(cpr.PH_WAVE3_REQUIRED_FIELDS, 5900)
+    w3["blocked_row_builder_rvas"] = [5950, 5951]
+    for k in cpr.PH_WAVE3_OPTIONAL_FIELDS:
+        w3[k] = None
+    ph["wave3"] = w3
     actions: dict[str, Any] = _fill(cpr.ACTIONS_CORE_FIELDS + cpr.ACTIONS_LAYOUT_FIELDS, 7000)
     rest = _fill(cpr.ACTIONS_REST_FIELDS, 7100)
     rest.update(_fill(cpr.ACTIONS_REST_INTERCEPT_FIELDS, 7150))
@@ -183,6 +188,48 @@ class CheckPhoenixReportTests(unittest.TestCase):
         del missing["plugin_hooks"]["Ok"]["presence_update_is_sret"]
         self.assertTrue(self._validate(missing))
 
+    def test_schema_v43_requires_wave3_and_keeps_v42_compatible(self) -> None:
+        v42_ok = make_report(schema=42)
+        del v42_ok["plugin_hooks"]["Ok"]["wave3"]
+        self.assertEqual(self._validate(v42_ok), [])
+
+        missing = make_report(schema=43)
+        del missing["plugin_hooks"]["Ok"]["wave3"]
+        self.assertTrue(self._validate(missing))
+
+        bad_type = make_report(schema=43)
+        bad_type["plugin_hooks"]["Ok"]["wave3"] = []
+        self.assertTrue(self._validate(bad_type))
+
+        for field in (
+            "friend_requests_sort_rva",
+            "folder_toggle_rva",
+            "folder_collapse_all_rva",
+            "timeout_perm_gate_rva",
+            "mod_view_perm_gate_rva",
+        ):
+            self.assertIn(field, cpr.PH_WAVE3_REQUIRED_FIELDS)
+
+        for field in cpr.PH_WAVE3_REQUIRED_FIELDS:
+            bad = make_report(schema=43)
+            bad["plugin_hooks"]["Ok"]["wave3"][field] = None
+            self.assertTrue(self._validate(bad), f"expected failure for wave3.{field}=None")
+
+        bad_blocked = make_report(schema=43)
+        bad_blocked["plugin_hooks"]["Ok"]["wave3"]["blocked_row_builder_rvas"] = []
+        self.assertTrue(self._validate(bad_blocked))
+        bad_blocked["plugin_hooks"]["Ok"]["wave3"]["blocked_row_builder_rvas"] = [0]
+        self.assertTrue(self._validate(bad_blocked))
+
+        zero_off_w3 = make_report(schema=43)
+        zero_off_w3["plugin_hooks"]["Ok"]["wave3"]["tooltip_builder_off"] = 0
+        self.assertEqual(self._validate(zero_off_w3), [])
+
+        for bad_val in (0, -1, True, "0x10"):
+            bad = make_report(schema=43)
+            bad["plugin_hooks"]["Ok"]["wave3"]["chat_start_edit_rva"] = bad_val
+            self.assertTrue(self._validate(bad), f"expected failure for optional wave3={bad_val!r}")
+
     def test_rejects_zero_negative_bool_rvas_and_bad_code_patches(self) -> None:
         # Zero offset is allowed.
         zero_off = make_report()
@@ -211,7 +258,7 @@ class CheckPhoenixReportTests(unittest.TestCase):
 
     def test_valid_linux_elf_and_base_va_rules(self) -> None:
         def make_elf(arch: str) -> dict[str, Any]:
-            rep = make_report("elf", arch, schema=42)
+            rep = make_report("elf", arch, schema=43)
             rep["base_va"] = 0
             fn = rep["fake_nitro"]["Ok"]
             for missing in ("has_premium_feature_rva", "from_str_message_rva", "channel_perms_rva"):
@@ -265,6 +312,13 @@ class CheckPhoenixReportTests(unittest.TestCase):
         req_composer = cpr.default_expect("linux-x64")
         req_composer["require_composer_hooks"] = True
         self.assertTrue(self._validate(make_elf("x64"), "linux-x64", req_composer))
+
+        elf_opt_w3 = make_elf("x64")
+        elf_opt_w3["plugin_hooks"]["Ok"]["wave3"] = {
+            k: None for k in cpr.PH_WAVE3_REQUIRED_FIELDS + cpr.PH_WAVE3_OPTIONAL_FIELDS
+        }
+        elf_opt_w3["plugin_hooks"]["Ok"]["wave3"]["blocked_row_builder_rvas"] = []
+        self.assertEqual(self._validate(elf_opt_w3, "linux-x64"), [])
 
     def test_honors_lower_actions_total_min_without_hardcoded_75(self) -> None:
         rep = copy.deepcopy(make_report())

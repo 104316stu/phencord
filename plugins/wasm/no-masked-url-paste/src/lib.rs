@@ -3,15 +3,22 @@
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
-#[cfg(test)]
-mod tests;
+#[cfg(test)] mod tests;
 
 use phencord_sdk::{
-    ClientUiPolicyPatch, Cx, CxV2, NoSettings, Plugin, PluginError, PluginManifest,
-    PluginManifestV2, PluginV2,
+   ClientUiPolicyPatch,
+   Cx,
+   CxV2,
+   NoSettings,
+   Plugin,
+   PluginError,
+   PluginManifest,
+   PluginManifestV2,
+   PluginV2,
 };
 
-/// Prevents pasting a URL while text is selected from creating a masked markdown link.
+/// Prevents pasting a URL while text is selected from creating a masked
+/// markdown link.
 #[phencord_sdk::plugin_v2(
     id = "noMaskedUrlPaste",
     name = "NoMaskedUrlPaste",
@@ -22,44 +29,44 @@ use phencord_sdk::{
 )]
 #[derive(Default)]
 pub struct NoMaskedUrlPastePlugin {
-    active: bool,
+   active: bool,
 }
 
 impl NoMaskedUrlPastePlugin {
-    /// Returns whether this plugin instance is currently active.
-    pub fn is_active(&self) -> bool {
-        self.active
-    }
+   /// Returns whether this plugin instance is currently active.
+   pub fn is_active(&self) -> bool {
+      self.active
+   }
 }
 
 impl Plugin for NoMaskedUrlPastePlugin {
-    type Settings = NoSettings;
+   type Settings = NoSettings;
 
-    fn manifest() -> PluginManifest {
-        NoMaskedUrlPastePlugin::manifest()
-    }
+   fn manifest() -> PluginManifest {
+      NoMaskedUrlPastePlugin::manifest()
+   }
 
-    fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
-        Ok(())
-    }
+   fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
+      Ok(())
+   }
 }
 
 impl PluginV2 for NoMaskedUrlPastePlugin {
-    fn manifest_v2() -> PluginManifestV2 {
-        NoMaskedUrlPastePlugin::manifest_v2()
-    }
+   fn manifest_v2() -> PluginManifestV2 {
+      NoMaskedUrlPastePlugin::manifest_v2()
+   }
 
-    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
-        cx.system()
-            .set_client_ui_policy(&ClientUiPolicyPatch::NoMaskedUrlPaste(true))?;
-        self.active = true;
-        Ok(())
-    }
+   fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
+      cx.system()
+         .set_client_ui_policy(&ClientUiPolicyPatch::NoMaskedUrlPaste(true))?;
+      self.active = true;
+      Ok(())
+   }
 
-    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
-        self.active = false;
-        let _ = cx
-            .system()
-            .set_client_ui_policy(&ClientUiPolicyPatch::NoMaskedUrlPaste(false));
-    }
+   fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
+      self.active = false;
+      let _ = cx
+         .system()
+         .set_client_ui_policy(&ClientUiPolicyPatch::NoMaskedUrlPaste(false));
+   }
 }

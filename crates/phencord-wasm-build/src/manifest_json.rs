@@ -42,6 +42,8 @@ pub const BUNDLE_SCHEMA_VERSION: u32 = 1;
 pub const WIT_PACKAGE_VERSION: &str = "0.1.0";
 /// WIT package version matching `wit/v2/`.
 pub const WIT_V2_PACKAGE_VERSION: &str = "0.2.0";
+/// WIT package version matching `wit/v3/`.
+pub const WIT_V3_PACKAGE_VERSION: &str = "0.3.0";
 
 const MAX_BUNDLE_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_BUNDLE_PLUGINS: usize = 512;
@@ -226,7 +228,7 @@ pub fn build_bundle_manifest(
 }
 
 /// Builds a validated, deterministically sorted schema-v1 [`BundleManifest`]
-/// supporting both ABI v1 (`0.1.0`) and ABI v2 (`0.2.0`) packaged components.
+/// supporting `@0.1.0`, frozen `@0.2.0`, and `@0.3.0` packaged components.
 pub fn build_bundle_manifest_any(
    entries: &[(String, &[u8], &ExtractedManifest)],
    phencord_version: Option<&str>,
@@ -247,16 +249,15 @@ pub fn build_bundle_manifest_any(
 
    for (file, bytes, manifest) in entries {
       let (base, wit_version, grants) = match manifest {
-         ExtractedManifest::V1(m) => (
-            m,
-            WIT_PACKAGE_VERSION,
-            m.needs.iter().map(|g| g.as_str().to_owned()).collect(),
-         ),
-         ExtractedManifest::V2(m) => (
-            &m.base,
-            WIT_V2_PACKAGE_VERSION,
-            manifest_v2_grants(m),
-         ),
+         ExtractedManifest::V1(m) => {
+            (
+               m,
+               WIT_PACKAGE_VERSION,
+               m.needs.iter().map(|g| g.as_str().to_owned()).collect(),
+            )
+         },
+         ExtractedManifest::V2(m) => (&m.base, WIT_V2_PACKAGE_VERSION, manifest_v2_grants(m)),
+         ExtractedManifest::V3(m) => (&m.base, WIT_V3_PACKAGE_VERSION, manifest_v2_grants(m)),
       };
       plugins.push(build_entry(
          file,
@@ -379,7 +380,10 @@ mod tests {
          &build_bundle_manifest(&order_2, Some("0.1.0"), WIT_PACKAGE_VERSION).unwrap(),
       )
       .unwrap();
-      assert_eq!(j1, j2, "manifest JSON must be deterministic regardless of order");
+      assert_eq!(
+         j1, j2,
+         "manifest JSON must be deterministic regardless of order"
+      );
 
       let parsed = phencord_updater::parse_and_validate_manifest(&j1)
          .expect("emitted manifest must pass phencord-updater validator");
@@ -407,31 +411,46 @@ mod tests {
       let mut base_v2 = mk_manifest("betaV2", "0.2.0", vec![Grant::Gateway]);
       base_v2.abi_version = ABI_VERSION_V2;
       let m_v2 = ExtractedManifest::V2(PluginManifestV2 {
-         base: base_v2,
-         needs_v2: vec![GrantV2::MediaControl, GrantV2::OpenUrl],
+         base:           base_v2,
+         needs_v2:       vec![GrantV2::MediaControl, GrantV2::OpenUrl],
          gateway_events: vec!["PRESENCE_UPDATE".to_owned()],
-         hooks: ImplementedHooks::URL_EVAL,
+         hooks:          ImplementedHooks::URL_EVAL,
+      });
+      let m_v3 = ExtractedManifest::V3(PluginManifestV2 {
+         base:           {
+            let mut b = mk_manifest("gammaV3", "0.3.0", vec![Grant::Gateway]);
+            b.abi_version = ABI_VERSION_V2;
+            b
+         },
+         needs_v2:       vec![GrantV2::HttpFetch],
+         gateway_events: vec!["USER_UPDATE".to_owned()],
+         hooks:          ImplementedHooks::HTTP_RESPONSE,
       });
       let b1 = b"\x00asm\x0d\x00\x01\x00v1";
       let b2 = b"\x00asm\x0d\x00\x01\x00v2";
+      let b3 = b"\x00asm\x0d\x00\x01\x00v3";
       let bundle = build_bundle_manifest_any(
          &[
             ("alpha.wasm".to_owned(), b1.as_slice(), &m_v1),
             ("beta.wasm".to_owned(), b2.as_slice(), &m_v2),
+            ("gamma.wasm".to_owned(), b3.as_slice(), &m_v3),
          ],
-         Some("0.2.0"),
+         Some("0.3.0"),
       )
       .unwrap();
       let json = encode_bundle_manifest_json(&bundle).unwrap();
       let parsed = phencord_updater::parse_and_validate_manifest(&json).unwrap();
-      assert_eq!(parsed.plugins.len(), 2);
+      assert_eq!(parsed.plugins.len(), 3);
       assert_eq!(parsed.plugins[0].wit_version, WIT_PACKAGE_VERSION);
       assert_eq!(parsed.plugins[0].grants, vec!["time"]);
       assert_eq!(parsed.plugins[1].wit_version, WIT_V2_PACKAGE_VERSION);
-      assert_eq!(
-         parsed.plugins[1].grants,
-         vec!["gateway", "media-control", "open-url"]
-      );
+      assert_eq!(parsed.plugins[1].grants, vec![
+         "gateway",
+         "media-control",
+         "open-url"
+      ]);
+      assert_eq!(parsed.plugins[2].wit_version, WIT_V3_PACKAGE_VERSION);
+      assert_eq!(parsed.plugins[2].grants, vec!["gateway", "http-fetch"]);
    }
 
    #[test]

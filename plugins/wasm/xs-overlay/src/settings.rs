@@ -1,8 +1,15 @@
 //! XSOverlay settings schema matching native `XSOVERLAY_SETTINGS` 1-to-1.
 
 use phencord_sdk::{
-    read_bool, read_number, read_string, NumberRange, SettingDef, SettingKind, SettingReader,
-    Settings, StringSpec,
+   NumberRange,
+   SettingDef,
+   SettingKind,
+   SettingReader,
+   Settings,
+   StringSpec,
+   read_bool,
+   read_number,
+   read_string,
 };
 
 pub const MIN_LOOPBACK_PORT: u16 = 1_024;
@@ -12,46 +19,46 @@ pub const DEFAULT_WS_PORT: u16 = 42_070;
 /// Active settings snapshot for `XSOverlay`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct XsOverlaySettings {
-    pub web_socket_port: f64,
-    pub prefer_udp: bool,
-    pub bot_notifications: bool,
-    pub server_notifications: bool,
-    pub dm_notifications: bool,
-    pub group_dm_notifications: bool,
-    pub call_notifications: bool,
-    pub ping_color: String,
-    pub channel_ping_color: String,
-    pub sound_path: String,
-    pub timeout: f64,
-    pub length_based_timeout: bool,
-    pub opacity: f64,
-    pub volume: f64,
+   pub web_socket_port:        f64,
+   pub prefer_udp:             bool,
+   pub bot_notifications:      bool,
+   pub server_notifications:   bool,
+   pub dm_notifications:       bool,
+   pub group_dm_notifications: bool,
+   pub call_notifications:     bool,
+   pub ping_color:             String,
+   pub channel_ping_color:     String,
+   pub sound_path:             String,
+   pub timeout:                f64,
+   pub length_based_timeout:   bool,
+   pub opacity:                f64,
+   pub volume:                 f64,
 }
 
 impl Default for XsOverlaySettings {
-    fn default() -> Self {
-        Self {
-            web_socket_port: f64::from(DEFAULT_WS_PORT),
-            prefer_udp: false,
-            bot_notifications: false,
-            server_notifications: true,
-            dm_notifications: true,
-            group_dm_notifications: true,
-            call_notifications: false,
-            ping_color: "#7289da".to_owned(),
-            channel_ping_color: "#8a2be2".to_owned(),
-            sound_path: "default".to_owned(),
-            timeout: 3.0,
-            length_based_timeout: true,
-            opacity: 1.0,
-            volume: 0.2,
-        }
-    }
+   fn default() -> Self {
+      Self {
+         web_socket_port:        f64::from(DEFAULT_WS_PORT),
+         prefer_udp:             false,
+         bot_notifications:      false,
+         server_notifications:   true,
+         dm_notifications:       true,
+         group_dm_notifications: true,
+         call_notifications:     false,
+         ping_color:             "#7289da".to_owned(),
+         channel_ping_color:     "#8a2be2".to_owned(),
+         sound_path:             "default".to_owned(),
+         timeout:                3.0,
+         length_based_timeout:   true,
+         opacity:                1.0,
+         volume:                 0.2,
+      }
+   }
 }
 
 impl Settings for XsOverlaySettings {
-    fn schema() -> Vec<SettingDef> {
-        vec![
+   fn schema() -> Vec<SettingDef> {
+      vec![
             SettingDef {
                 key: "webSocketPort".to_owned(),
                 label: "Web Socket Port".to_owned(),
@@ -178,30 +185,30 @@ impl Settings for XsOverlaySettings {
                 requires_restart: false,
             },
         ]
-    }
+   }
 
-    fn load(reader: &dyn SettingReader) -> Self {
-        Self {
-            web_socket_port: read_number(
-                reader,
-                "webSocketPort",
-                f64::from(DEFAULT_WS_PORT),
-                f64::from(MIN_LOOPBACK_PORT),
-                65_535.0,
-            ),
-            prefer_udp: read_bool(reader, "preferUDP", false),
-            bot_notifications: read_bool(reader, "botNotifications", false),
-            server_notifications: read_bool(reader, "serverNotifications", true),
-            dm_notifications: read_bool(reader, "dmNotifications", true),
-            group_dm_notifications: read_bool(reader, "groupDmNotifications", true),
-            call_notifications: read_bool(reader, "callNotifications", false),
-            ping_color: read_string(reader, "pingColor", "#7289da"),
-            channel_ping_color: read_string(reader, "channelPingColor", "#8a2be2"),
-            sound_path: read_string(reader, "soundPath", "default"),
-            timeout: read_number(reader, "timeout", 3.0, 0.5, 60.0),
-            length_based_timeout: read_bool(reader, "lengthBasedTimeout", true),
-            opacity: read_number(reader, "opacity", 1.0, 0.0, 1.0),
-            volume: read_number(reader, "volume", 0.2, 0.0, 1.0),
-        }
-    }
+   fn load(reader: &dyn SettingReader) -> Self {
+      Self {
+         web_socket_port:        read_number(
+            reader,
+            "webSocketPort",
+            f64::from(DEFAULT_WS_PORT),
+            f64::from(MIN_LOOPBACK_PORT),
+            65_535.0,
+         ),
+         prefer_udp:             read_bool(reader, "preferUDP", false),
+         bot_notifications:      read_bool(reader, "botNotifications", false),
+         server_notifications:   read_bool(reader, "serverNotifications", true),
+         dm_notifications:       read_bool(reader, "dmNotifications", true),
+         group_dm_notifications: read_bool(reader, "groupDmNotifications", true),
+         call_notifications:     read_bool(reader, "callNotifications", false),
+         ping_color:             read_string(reader, "pingColor", "#7289da"),
+         channel_ping_color:     read_string(reader, "channelPingColor", "#8a2be2"),
+         sound_path:             read_string(reader, "soundPath", "default"),
+         timeout:                read_number(reader, "timeout", 3.0, 0.5, 60.0),
+         length_based_timeout:   read_bool(reader, "lengthBasedTimeout", true),
+         opacity:                read_number(reader, "opacity", 1.0, 0.0, 1.0),
+         volume:                 read_number(reader, "volume", 0.2, 0.0, 1.0),
+      }
+   }
 }

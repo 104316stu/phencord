@@ -29,6 +29,11 @@ pub(crate) mod telemetry;
 #[cfg(test)] mod tests_mac_notifications;
 #[cfg(test)] mod tests_startup;
 mod wave2_ui;
+mod wave3_hooks;
+mod wave3_hooks_part2;
+mod wave3_hooks_part3;
+#[cfg(test)] mod wave3_hooks_tests;
+mod wave3_policy;
 
 use std::sync::{
    LazyLock,
@@ -86,6 +91,46 @@ pub use presence_loop::request_presence_publish;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub use tests_gateway::observe_ready_for_tests;
+#[allow(unused_imports)]
+pub(crate) use wave3_hooks::{
+   Wave3InstallSummary,
+   install_wave3_hooks,
+};
+#[allow(unused_imports)]
+pub use wave3_policy::{
+   DEFAULT_AVATAR_ZOOM_X100,
+   FRIEND_SORT_ASC,
+   FRIEND_SORT_DEFAULT,
+   FRIEND_SORT_DESC,
+   MAX_AVATAR_ZOOM_X100,
+   MIN_AVATAR_ZOOM_X100,
+   POLICY_ALWAYS_TRUST,
+   POLICY_BETTER_FOLDERS_CLOSE_OTHERS,
+   POLICY_BETTER_GIF_PICKER,
+   POLICY_BETTER_UPLOAD_BUTTON,
+   POLICY_COLOR_SIGHTED,
+   POLICY_IMAGE_ZOOM,
+   POLICY_NO_BLOCKED_MESSAGES,
+   POLICY_NO_PROFILE_THEMES,
+   POLICY_PICTURE_IN_PICTURE,
+   POLICY_REVEAL_ALL_SPOILERS,
+   POLICY_SHIKI_CODEBLOCKS,
+   POLICY_SHOW_HIDDEN_MOD_VIEW,
+   POLICY_SHOW_HIDDEN_TIMEOUT_PERM,
+   POLICY_SORT_FRIEND_REQUESTS,
+   POLICY_UNLOCKED_AVATAR_ZOOM,
+   POLICY_VOICE_MESSAGES,
+   avatar_zoom_f32_to_x100,
+   avatar_zoom_max,
+   clamp_avatar_zoom,
+   clamp_friend_sort_mode,
+   clamp_zoom_x100,
+   friend_sort_mode,
+   is_policy_enabled,
+   policy_bits,
+   reset_policy_state,
+   set_policy_state,
+};
 
 pub(super) struct BusTargets {
    pub(super) base_live: usize,

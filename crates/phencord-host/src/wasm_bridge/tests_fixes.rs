@@ -174,11 +174,13 @@ fn untrusted_default_enabled_does_not_auto_exec_and_required_plugins_cannot_be_s
       ])),
    )
    .unwrap();
-   // Attempt to shadow required `_core/noTrack` and `fakeNitro` must be
-   // rejected.
+   // Attempt to shadow `fakeNitro` must be rejected, while `noTrack` /
+   // `_core/noTrack` / `no-telemetry` are allowed as the external WASM plugin.
    fs::write(
       paths.plugins_dir.join("noTrack.wasm"),
-      encode_manifest_wasm(&test_manifest("_core/noTrack", true, vec![Grant::Gateway])),
+      encode_manifest_wasm(&test_manifest("noTrack", true, vec![
+         Grant::OutgoingMessage,
+      ])),
    )
    .unwrap();
    fs::write(
@@ -189,28 +191,51 @@ fn untrusted_default_enabled_does_not_auto_exec_and_required_plugins_cannot_be_s
    )
    .unwrap();
 
-   assert!(is_shadow_forbidden("_core/noTrack"));
-   assert!(is_shadow_forbidden("no-telemetry"));
+   assert!(!is_shadow_forbidden("noTrack"));
+   assert!(!is_shadow_forbidden("_core/noTrack"));
+   assert!(!is_shadow_forbidden("no-telemetry"));
+   assert!(is_shadow_forbidden("_core/test"));
    assert!(is_shadow_forbidden("_api/test"));
    assert!(is_shadow_forbidden("fakeNitro"));
    assert!(is_shadow_forbidden("fakenitro"));
    assert!(!is_shadow_forbidden("disableCallIdle"));
 
-   let cfg = PhencordConfig::default();
+   let mut cfg = PhencordConfig::default();
+   // Clear default `"no-telemetry": true` so this test verifies untrusted
+   // `default_enabled: true` alone never starts Wasmtime.
+   cfg.plugins.clear();
    reload_from_disk(&paths, &cfg);
    assert!(!super::has_engine_for_tests());
-   assert_eq!(shadowed_count(), 1);
+   assert_eq!(shadowed_count(), 2);
    assert!(is_shadowed("disableCallIdle"));
-   assert!(!is_shadowed("_core/noTrack"));
+   assert!(is_shadowed("noTrack"));
    assert!(!is_shadowed("fakeNitro"));
 
-   // Booting native plugins must keep required `_core/noTrack` active even if
-   // shadow set is forced.
+   // `is_wasm_enabled` recognizes `noTrack`, `no-telemetry` (default config),
+   // and `_core/noTrack`, and explicit `noTrack: false` wins over legacy alias.
+   let def_cfg = PhencordConfig::default();
+   assert!(super::is_wasm_enabled(&def_cfg, "noTrack"));
+   let mut explicit_off = def_cfg.clone();
+   explicit_off.plugins.insert("noTrack".to_owned(), false);
+   assert!(!super::is_wasm_enabled(&explicit_off, "noTrack"));
+   let mut legacy_core = PhencordConfig::default();
+   legacy_core.plugins.clear();
+   legacy_core.plugins.insert("_core/noTrack".to_owned(), true);
+   assert!(super::is_wasm_enabled(&legacy_core, "noTrack"));
+   let mut legacy_core_off = PhencordConfig::default();
+   legacy_core_off
+      .plugins
+      .insert("_core/noTrack".to_owned(), false);
+   assert!(!super::is_wasm_enabled(&legacy_core_off, "noTrack"));
+
+   // Booting native plugins keeps zero required host plugins and leaves
+   // `fakeNitro` unshadowed.
    let mut forced = std::collections::HashSet::new();
-   forced.insert("_core/noTrack".to_owned());
+   forced.insert("fakeNitro".to_owned());
    set_shadowed_snapshot(forced);
    crate::plugins::init_at_boot(&cfg);
-   assert!(crate::plugins::is_active("_core/noTrack"));
+   assert!(crate::plugins::find_spec("fakeNitro").is_some());
+   assert!(crate::plugins::find_spec("_core/noTrack").is_none());
 }
 
 #[test]
@@ -251,6 +276,39 @@ fn settings_diff_tracks_updates_and_resets_to_defaults() {
       ("gain".to_owned(), SettingValue::Number(3.0)),
    ]);
    assert!(diff_plugin_settings(&next, &next, "p1", &defs).is_empty());
+
+   // Legacy `noTrack` aliases must trigger `diff_plugin_settings` even when the
+   // canonical `"noTrack"` settings map is absent in both snapshots.
+   let no_track_defs = vec![SettingDef {
+      key:              "enableSentry".to_owned(),
+      label:            "Enable Sentry".to_owned(),
+      description:      String::new(),
+      kind:             SettingKind::Bool(false),
+      requires_restart: true,
+   }];
+   for alias in ["_core/noTrack", "no-telemetry"] {
+      let mut p = PhencordConfig::default();
+      p.set_plugin_setting(alias, "enableSentry", json!(false));
+      let mut n = PhencordConfig::default();
+      n.set_plugin_setting(alias, "enableSentry", json!(true));
+      assert_eq!(
+         diff_plugin_settings(&p, &n, "noTrack", &no_track_defs),
+         vec![("enableSentry".to_owned(), SettingValue::Bool(true))],
+         "alias {alias} edit must not be skipped"
+      );
+
+      // Canonical setting still shadows legacy alias changes.
+      p.set_plugin_setting("noTrack", "enableSentry", json!(false));
+      n.set_plugin_setting("noTrack", "enableSentry", json!(false));
+      assert!(diff_plugin_settings(&p, &n, "noTrack", &no_track_defs).is_empty());
+   }
+   let mut p_reset = PhencordConfig::default();
+   p_reset.set_plugin_setting("_core/noTrack", "enableSentry", json!(true));
+   let n_reset = PhencordConfig::default();
+   assert_eq!(
+      diff_plugin_settings(&p_reset, &n_reset, "noTrack", &no_track_defs),
+      vec![("enableSentry".to_owned(), SettingValue::Bool(false))]
+   );
 }
 
 #[test]
@@ -458,21 +516,22 @@ fn waiting_for_ready_clears_even_when_only_wasm_gateway_is_active() {
    let _g = TestGuard::acquire();
    let cfg = PhencordConfig::default();
    crate::plugins::init_at_boot(&cfg);
-   // Simulate a WASM plugin holding `Grant::Gateway` alongside a `HookCaps::GATEWAY` spec.
+   // Simulate a WASM plugin holding `Grant::Gateway` alongside a
+   // `HookCaps::GATEWAY` spec.
    super::WASM_ACTIVE_GRANTS.store(GrantSet::bit(Grant::Gateway), Ordering::Release);
    static TEST_GW_SPEC: crate::plugins::api::PluginSpec = crate::plugins::api::PluginSpec {
-      id: "testGatewayWasm",
-      name: "TestGatewayWasm",
-      description: "Test gateway spec",
-      authors: &[],
-      tags: &[],
-      required: false,
-      hidden: false,
-      default_enabled: false,
+      id:               "testGatewayWasm",
+      name:             "TestGatewayWasm",
+      description:      "Test gateway spec",
+      authors:          &[],
+      tags:             &[],
+      required:         false,
+      hidden:           false,
+      default_enabled:  false,
       requires_restart: false,
-      dependencies: &[],
-      settings: &[],
-      capabilities: crate::plugins::api::HookCaps::GATEWAY,
+      dependencies:     &[],
+      settings:         &[],
+      capabilities:     crate::plugins::api::HookCaps::GATEWAY,
    };
    crate::plugins::note_enabled_at_runtime_for_tests(&TEST_GW_SPEC);
    assert!(crate::plugins::waiting_for_ready_for_tests());

@@ -26,6 +26,10 @@ use anyhow::{
 };
 use flate2::read::GzDecoder;
 #[cfg(test)] use fs_ops::swap_dir_with_rename;
+pub use fs_ops::{
+   cleanup_stale_builtin_plugin_temps,
+   remove_builtin_plugins,
+};
 use fs_ops::{
    commit_staged_dir,
    create_unique_staging_dir,
@@ -33,10 +37,6 @@ use fs_ops::{
    read_regular_capped,
    set_dir_mode_0700,
    write_exclusive_0600,
-};
-pub use fs_ops::{
-   cleanup_stale_builtin_plugin_temps,
-   remove_builtin_plugins,
 };
 pub use manifest::{
    BUNDLE_SHA256_STAMP_FILE,

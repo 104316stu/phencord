@@ -77,7 +77,7 @@ pub(super) fn toast_window_spec(
    }
 }
 
-unsafe fn is_window_in_app(app: Id, target: Id) -> bool {
+pub(crate) unsafe fn is_window_in_app(app: Id, target: Id) -> bool {
    if app.is_null() || target.is_null() {
       return false;
    }

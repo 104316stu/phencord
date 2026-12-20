@@ -338,13 +338,23 @@ impl Builder {
    pub(super) fn wasm_source_pill(&self, source: phencord_wasm_host::PluginSource) -> RawDiv {
       match source {
          phencord_wasm_host::PluginSource::Builtin => {
-            self.status_pill("Built-in", self.pal.card_bg, self.pal.modal_border, self.pal.text_muted)
+            self.status_pill(
+               "Built-in",
+               self.pal.card_bg,
+               self.pal.modal_border,
+               self.pal.text_muted,
+            )
          },
          phencord_wasm_host::PluginSource::User => {
             self.status_pill("User", NOTICE_BG, NOTICE_BORDER, TAB_ACTIVE_LINE)
          },
          phencord_wasm_host::PluginSource::UserOverride => {
-            self.status_pill("Override", self.pal.warn_bg, self.pal.warn_border, AMBER_BTN_BG)
+            self.status_pill(
+               "Override",
+               self.pal.warn_bg,
+               self.pal.warn_border,
+               AMBER_BTN_BG,
+            )
          },
       }
    }

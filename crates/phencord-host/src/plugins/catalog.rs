@@ -1,4 +1,4 @@
-//! Declarative catalog integration for the 88 non-Native plugin stubs and the
+//! Declarative catalog integration for the 23 non-Native plugin stubs and the
 //! hidden `noMiddleClickPaste` platform-unavailable marker.
 
 #[forbid(unsafe_code)]

@@ -18,7 +18,10 @@ use crate::plugins::voice_audio::NarratorUtterance;
 
 /// Enqueues a `VcNarrator` utterance for asynchronous native OS speech
 /// playback.
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
+#[cfg_attr(
+   not(any(target_os = "macos", target_os = "windows", test)),
+   allow(dead_code)
+)]
 pub fn speak(utterance: NarratorUtterance) {
    if !queue::is_speakable(&utterance) {
       return;

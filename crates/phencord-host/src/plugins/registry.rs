@@ -18,8 +18,6 @@ use super::{
       PluginSpec,
    },
    catalog,
-   core_api,
-   startup_timings,
 };
 
 /// Returns `true` when the native `NoF1` plugin is currently enabled (always
@@ -42,21 +40,21 @@ pub fn canonical_plugin_id(id: &str) -> &str {
    match id {
       "fakenitro" => "fakeNitro",
       "message-logger" => "messageLogger",
-      "no-telemetry" => "_core/noTrack",
+      "no-telemetry" | "_core/noTrack" => "noTrack",
       "silent-typing" => "silentTyping",
       other => other,
    }
 }
 
-/// Returns legacy alias key (if any) for reading backwards-compatible
-/// `config.plugins` maps.
-fn legacy_alias(canonical: &str) -> Option<&'static str> {
+/// Returns legacy alias keys (if any) for reading backwards-compatible
+/// `config.plugins` and `config.plugin_settings` maps.
+pub(crate) fn legacy_aliases(canonical: &str) -> &'static [&'static str] {
    match canonical {
-      "fakeNitro" => Some("fakenitro"),
-      "messageLogger" => Some("message-logger"),
-      "_core/noTrack" => Some("no-telemetry"),
-      "silentTyping" => Some("silent-typing"),
-      _ => None,
+      "fakeNitro" => &["fakenitro"],
+      "messageLogger" => &["message-logger"],
+      "noTrack" => &["_core/noTrack", "no-telemetry"],
+      "silentTyping" => &["silent-typing"],
+      _ => &[],
    }
 }
 
@@ -91,10 +89,7 @@ pub(super) struct Registry {
 
 impl Registry {
    fn build() -> Self {
-      let mut plugins: Vec<Box<dyn NativePlugin>> = Vec::with_capacity(112);
-      plugins.extend(core_api::native_plugins());
-      plugins.extend(startup_timings::plugins());
-      plugins.extend(catalog::plugins());
+      let plugins: Vec<Box<dyn NativePlugin>> = catalog::plugins();
 
       let mut by_id = HashMap::with_capacity(plugins.len());
       for (idx, p) in plugins.iter().enumerate() {
@@ -148,7 +143,7 @@ pub fn is_enabled(cfg: &PhencordConfig, spec: &PluginSpec) -> bool {
    if let Some(&v) = cfg.plugins.get(spec.id) {
       return v;
    }
-   if let Some(alias) = legacy_alias(spec.id) {
+   for &alias in legacy_aliases(spec.id) {
       if let Some(&v) = cfg.plugins.get(alias) {
          return v;
       }

@@ -89,6 +89,13 @@ fn apply_text_ops(text: &mut UiText<'_>, ops: Vec<UiTextOp>) {
             let host_color: HostUiColor = convert_ui_color(&run.color);
             let _ = text.set_run_color(run.run_index as usize, host_color);
          },
+         UiTextOp::SetText(next) => {
+            let clamped = clamp_utf8(
+               &next,
+               phencord_wasm_host::security_v2_ops::MAX_UI_ELEMENT_TEXT_BYTES,
+            );
+            let _ = text.set_text(&clamped);
+         },
       }
    }
 }

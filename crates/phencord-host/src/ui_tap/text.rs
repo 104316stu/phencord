@@ -238,7 +238,8 @@ impl<'a> UiText<'a> {
       let mut out = Vec::with_capacity(limit);
       let mut start = 0usize;
       for i in 0..limit {
-         // SAFETY: `ptr` points at `n` initialized `TextRun`s and `i < limit <= n`.
+         // SAFETY: `ptr` points at `n` initialized `TextRun`s and `i < limit <=
+         // n`.
          let (len, hsla) = unsafe {
             let base = ptr.add(i * RUN_SIZE);
             (

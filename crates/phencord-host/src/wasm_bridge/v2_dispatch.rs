@@ -34,6 +34,11 @@ use phencord_sdk::{
       UiTextOp,
       UiTextSnapshot,
    },
+   types_v2_wave3::{
+      HttpHeader,
+      HttpResponseEvent,
+      KeybindEvent,
+   },
 };
 
 use super::{
@@ -97,6 +102,7 @@ fn dispatch_ui_mouse_action(plugin_id: &str, ev: &UiMouseEvent) -> UiMouseVerdic
    if !plugin_has_ui_mouse_grant(plugin_id) {
       return UiMouseVerdict::default();
    }
+   let _scope = super::v2_backend_wave3::enter_mouse_action_scope();
    with_host(UiMouseVerdict::default(), |host| {
       host.dispatch_ui_mouse_action(plugin_id, ev)
    })
@@ -185,8 +191,46 @@ fn dispatch_visible_channel(plugin_id: &str, req_id: u64, channel_id: Option<Str
    });
 }
 
-/// Registers all `wasm_bridge` dispatchers into `wasm_v2_io`.
+fn dispatch_http_response(
+   plugin_id: &str,
+   req_id: u64,
+   resp: phencord_wasm_host::security_v2_http::HttpFetchResponse,
+) {
+   let ev = HttpResponseEvent {
+      req_id,
+      status: resp.status,
+      headers: resp
+         .headers
+         .into_iter()
+         .map(|h| {
+            HttpHeader {
+               name:  h.name,
+               value: h.value,
+            }
+         })
+         .collect(),
+      body: resp.body,
+      error: resp.error,
+   };
+   with_host((), |host| {
+      host.dispatch_http_response(plugin_id, &ev);
+   });
+}
+
+pub(super) fn dispatch_keybind(plugin_id: &str, ev: &KeybindEvent) {
+   if !has_active_grant_v2(GrantV2::Keybind) {
+      return;
+   }
+   with_host((), |host| {
+      host.dispatch_keybind(plugin_id, ev);
+   });
+}
+
+/// Registers all `wasm_bridge` dispatchers into `wasm_v2_io` and
+/// `native_input::keybinds`.
 pub(super) fn register_io_callbacks() {
+   wasm_v2_io::http_fetch::set_http_response_callback(Some(Arc::new(dispatch_http_response)));
+   super::v2_backend_wave3::register_keybind_dispatch();
    wasm_v2_io::set_callbacks(IoCallbacks {
       on_ui:                  Some(Arc::new(dispatch_ui_node)),
       on_ui_text:             Some(Arc::new(dispatch_ui_text)),

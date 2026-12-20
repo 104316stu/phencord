@@ -507,16 +507,23 @@ fn sanitize_imported_config(
 }
 
 pub(super) fn apply_settings_json(paths: &PhencordPaths, raw: &str) -> Result<(), String> {
-   let parsed_bundle = serde_json::from_str::<SettingsBundle>(raw).ok();
-   let (imported_cfg, imported_quickcss) = match parsed_bundle {
-      Some(bundle) => (bundle.config, bundle.quickcss),
-      None => {
-         (
-            serde_json::from_str::<PhencordConfig>(raw).map_err(|e| e.to_string())?,
-            None,
-         )
-      },
-   };
+   let raw_val: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+   let (imported_cfg, imported_quickcss) =
+      match serde_json::from_value::<SettingsBundle>(raw_val.clone()) {
+         Ok(bundle) => {
+            let mut cfg = bundle.config;
+            if let Some(cfg_val) = raw_val.get("config") {
+               cfg.migrate_legacy_from_json(cfg_val);
+            }
+            (cfg, bundle.quickcss)
+         },
+         Err(_) => {
+            let mut cfg = serde_json::from_value::<PhencordConfig>(raw_val.clone())
+               .map_err(|e| e.to_string())?;
+            cfg.migrate_legacy_from_json(&raw_val);
+            (cfg, None)
+         },
+      };
 
    let qcss_path = paths.root.join("quickcss.css");
    if let Some(ref qcss) = imported_quickcss {

@@ -337,7 +337,10 @@ impl<R> BoundedReader<R> {
 
 impl<R: Read> Read for BoundedReader<R> {
    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-      let remaining = self.limit.saturating_sub(self.read_so_far).saturating_add(1);
+      let remaining = self
+         .limit
+         .saturating_sub(self.read_so_far)
+         .saturating_add(1);
       let max_read = (buf.len() as u64).min(remaining) as usize;
       if max_read == 0 {
          return Ok(0);

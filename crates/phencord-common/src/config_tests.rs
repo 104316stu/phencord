@@ -298,3 +298,41 @@ fn set_theme_param_rejects_invalid_inputs_and_enforces_caps() {
    cfg.set_theme_param("t00.theme.css", "p31", "replaced".to_owned());
    assert_eq!(cfg.theme_param("t00.theme.css", "p31"), Some("replaced"));
 }
+
+#[test]
+fn migrates_legacy_startup_timings_and_reads_legacy_no_track_settings() {
+   let dir = std::env::temp_dir().join(format!(
+      "phencord-config-legacy-startup-timings-{}",
+      std::process::id()
+   ));
+   let _ = fs::remove_dir_all(&dir);
+   fs::create_dir_all(&dir).unwrap();
+   let path = dir.join("config.json");
+
+   // Missing `show_startup_timings` + legacy `startupTimings: true` migrates
+   // on.
+   fs::write(&path, r#"{ "plugins": { "startupTimings": true } }"#).unwrap();
+   let loaded = PhencordConfig::load_or_default(&path).unwrap();
+   assert!(loaded.show_startup_timings);
+
+   // Explicit `show_startup_timings: false` wins over legacy `startupTimings:
+   // true`.
+   fs::write(
+      &path,
+      r#"{ "show_startup_timings": false, "plugins": { "startupTimings": true } }"#,
+   )
+   .unwrap();
+   let explicit_off = PhencordConfig::load_or_default(&path).unwrap();
+   assert!(!explicit_off.show_startup_timings);
+
+   // Legacy `noTrack` settings fallback and reset.
+   let mut cfg = PhencordConfig::default();
+   cfg.set_plugin_setting("_core/noTrack", "enableSentry", serde_json::json!(true));
+   assert!(cfg.plugin_setting_bool("noTrack", "enableSentry", false));
+   cfg.set_plugin_setting("noTrack", "enableSentry", serde_json::json!(false));
+   assert!(!cfg.plugin_setting_bool("noTrack", "enableSentry", true));
+   cfg.reset_plugin_settings("noTrack");
+   assert!(!cfg.plugin_settings.contains_key("_core/noTrack"));
+
+   let _ = fs::remove_dir_all(&dir);
+}

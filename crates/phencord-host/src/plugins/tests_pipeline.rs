@@ -1,6 +1,5 @@
 //! Post-cutover plugin bus isolation tests verifying that retired native
-//! plugins leave outgoing/edit/incoming/sound/voice/gateway pipelines inert
-//! while host-resident `startupTimings` stays functional.
+//! plugins leave outgoing/edit/incoming/sound/voice/gateway pipelines inert.
 
 use serde_json::json;
 
@@ -52,7 +51,10 @@ fn retired_native_plugins_leave_message_sound_voice_and_gateway_pipelines_inert(
    let outgoing =
       br#"{"channel_id":"555","content":"omw https://example.com?utm_source=ig","flags":0}"#;
    assert!(crate::plugin_bus::dispatch_outgoing_json(outgoing).is_none());
-   assert!(crate::plugin_bus::dispatch_edit_content("omw https://example.com?utm_medium=social").is_none());
+   assert!(
+      crate::plugin_bus::dispatch_edit_content("omw https://example.com?utm_medium=social")
+         .is_none()
+   );
    let incoming = json!({"id":"77","channel_id":"555","author":{"id":"7"},"content":"hi"});
    assert!(crate::plugin_bus::dispatch_incoming_json(incoming.to_string().as_bytes()).is_none());
    assert_eq!(
@@ -72,16 +74,27 @@ fn retired_native_plugins_leave_message_sound_voice_and_gateway_pipelines_inert(
 }
 
 #[test]
-fn host_resident_startup_timings_records_monotonic_marks_when_enabled() {
-   let _env = TestEnvGuard::acquire();
-   let mut cfg = base_config_matching_boot_fakenitro();
-   init_at_boot(&cfg);
-   let before = permissions_rpc_dev::startup_timings_snapshot().len();
+fn combine_outgoing_outcome_lets_wasm_block_override_earlier_native_edit() {
+   use crate::wasm_bridge::OutgoingDispatchOutcome;
 
-   cfg.plugins.insert("startupTimings".to_owned(), true);
-   apply_config(&cfg);
-   assert!(is_active("startupTimings"));
-   let after = permissions_rpc_dev::startup_timings_snapshot();
-   assert!(after.len() > before);
-   assert!(after.last().is_some_and(|m| m.label.contains("enabled")));
+   assert_eq!(
+      dispatch::combine_outgoing_outcome(true, OutgoingDispatchOutcome::Blocked),
+      OutgoingDispatchOutcome::Blocked
+   );
+   assert_eq!(
+      dispatch::combine_outgoing_outcome(false, OutgoingDispatchOutcome::Blocked),
+      OutgoingDispatchOutcome::Blocked
+   );
+   assert_eq!(
+      dispatch::combine_outgoing_outcome(true, OutgoingDispatchOutcome::Unchanged),
+      OutgoingDispatchOutcome::Modified
+   );
+   assert_eq!(
+      dispatch::combine_outgoing_outcome(false, OutgoingDispatchOutcome::Modified),
+      OutgoingDispatchOutcome::Modified
+   );
+   assert_eq!(
+      dispatch::combine_outgoing_outcome(false, OutgoingDispatchOutcome::Unchanged),
+      OutgoingDispatchOutcome::Unchanged
+   );
 }

@@ -154,8 +154,11 @@ fn toggle_plugin(id: &str, _cfg: &PhencordConfig, enable: bool) {
    };
    match id {
       "noUnblockToJump" => {
-         crate::wasm_bridge::set_client_ui_policy(id, &ClientUiPolicyPatch::NoUnblockToJump(enable))
-            .unwrap();
+         crate::wasm_bridge::set_client_ui_policy(
+            id,
+            &ClientUiPolicyPatch::NoUnblockToJump(enable),
+         )
+         .unwrap();
       },
       "noMaskedUrlPaste" => {
          crate::wasm_bridge::set_client_ui_policy(

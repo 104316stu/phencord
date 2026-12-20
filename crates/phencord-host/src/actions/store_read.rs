@@ -1,7 +1,10 @@
 //! Low-level `State` entry decoders copying owned Rust snapshots while
 //! `StoreReadGuard` is held.
 
-use super::store_addrs::ResolvedStoreActions;
+use super::{
+   store_addrs::ResolvedStoreActions,
+   store_read_ext,
+};
 use crate::plugins::api::actions::{
    StoreChannel,
    StoreGuild,
@@ -143,6 +146,8 @@ unsafe fn decode_user_entry(entry: usize) -> Option<StoreUser> {
          username: copy_arc_str(entry + 0x18).unwrap_or_default(),
          global_name: copy_arc_str(entry + 0x30).filter(|s| !s.is_empty()),
          avatar: copy_arc_str(entry + 0x40).filter(|s| !s.is_empty()),
+         banner: store_read_ext::read_user_banner(entry),
+         avatar_decoration_asset: store_read_ext::read_user_avatar_decoration_asset(entry),
          bot: *((entry + 0x82) as *const u8) != 0,
          discriminator: std::str::from_utf8(&disc_raw[..disc_len])
             .unwrap_or("0")
@@ -216,6 +221,7 @@ pub(super) unsafe fn read_channel(
       };
       let mut recipients = Vec::new();
       let rec_arc = *((entry + 0x90) as *const usize);
+      let mut icon = None;
       if rec_arc >= MIN_PTR {
          let rec_ptr = *((rec_arc + 0x18) as *const usize);
          let rec_len = *((rec_arc + 0x20) as *const usize);
@@ -223,7 +229,9 @@ pub(super) unsafe fn read_channel(
             recipients
                .extend_from_slice(std::slice::from_raw_parts(rec_ptr as *const u64, rec_len));
          }
+         icon = store_read_ext::read_channel_dm_icon(rec_arc);
       }
+      let permission_overwrites = store_read_ext::read_channel_permission_overwrites(entry);
       let ch_id = *((entry + 0x58) as *const u64);
       Some(StoreChannel {
          id: if ch_id != 0 { ch_id } else { id },
@@ -232,7 +240,9 @@ pub(super) unsafe fn read_channel(
          last_message_id: opt_u64(0x20),
          owner_id: opt_u64(0x30),
          name: copy_arc_str(entry + 0x60).filter(|s| !s.is_empty()),
+         icon,
          recipients,
+         permission_overwrites,
          position: *((entry + 0xB8) as *const u32),
          kind: *((entry + 0xBC) as *const u8),
          nsfw: *((entry + 0xBE) as *const u8) != 0,

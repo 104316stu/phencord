@@ -22,20 +22,39 @@ use std::{
 use clipboard::read_clipboard;
 pub(super) use clipboard::write_clipboard;
 
-use super::state::{
-   KeyEdit,
-   apply_edit,
-   blur,
-   decode_win_utf16_unit,
-   ensure_settings_open_for_key_event,
-   has_any_focus,
+use super::{
+   keybinds::{
+      self,
+      KeyChord,
+   },
+   state::{
+      KeyEdit,
+      apply_edit,
+      blur,
+      decode_win_utf16_unit,
+      ensure_settings_open_for_key_event,
+      has_any_focus,
+   },
+   win_keys::{
+      self,
+      VK_BACK,
+      VK_CONTROL,
+      VK_DELETE,
+      VK_ESCAPE,
+      VK_MENU,
+      VK_RETURN,
+   },
 };
 
 const SUBCLASS_ID: usize = 0x5048_454E; // "PHEN"
+const WM_KILLFOCUS: u32 = 0x0008;
 const WM_NCDESTROY: u32 = 0x0082;
 const WM_KEYDOWN: u32 = 0x0100;
+const WM_KEYUP: u32 = 0x0101;
 const WM_CHAR: u32 = 0x0102;
 const WM_DEADCHAR: u32 = 0x0103;
+const WM_SYSKEYDOWN: u32 = 0x0104;
+const WM_SYSKEYUP: u32 = 0x0105;
 const WM_MBUTTONDOWN: u32 = 0x0207;
 const WM_IME_CHAR: u32 = 0x0286;
 const WM_PHENCORD_REFRESH: u32 = 0x8000 + 0x0417; // WM_APP + 0x417
@@ -44,12 +63,6 @@ const WM_PHENCORD_SYNC_NO_F1: u32 = 0x8000 + 0x0418; // WM_APP + 0x418
 const PM_NOREMOVE: u32 = 0x0000;
 const GW_OWNER: u32 = 4;
 
-const VK_BACK: usize = 0x08;
-const VK_RETURN: usize = 0x0D;
-const VK_CONTROL: i32 = 0x11;
-const VK_MENU: i32 = 0x12;
-const VK_ESCAPE: usize = 0x1B;
-const VK_DELETE: usize = 0x2E;
 const VK_A: usize = 0x41;
 const VK_C: usize = 0x43;
 const VK_V: usize = 0x56;
@@ -203,6 +216,29 @@ unsafe fn find_ui_thread_hwnd() -> *mut c_void {
    }
 }
 
+unsafe fn current_win_modifiers(vk: usize, is_down: bool) -> keybinds::ModifierMask {
+   // SAFETY: `GetKeyState` queries the thread's synchronous key state for
+   // virtual keys.
+   win_keys::resolve_win_modifiers(vk, is_down, |k| unsafe {
+      (GetKeyState(k as i32) as u16 & 0x8000) != 0
+   })
+}
+
+unsafe fn handle_win_key_down(wparam: usize, lparam: isize, allow_dispatch: bool) {
+   // SAFETY: `current_win_modifiers` only invokes `GetKeyState` on the UI
+   // thread.
+   let mods = unsafe { current_win_modifiers(wparam, true) };
+   let is_repeat = (lparam & (1isize << 30)) != 0;
+   if let Some(key) = win_keys::translate_win_vk(wparam) {
+      keybinds::record_os_key_down(key, mods);
+      if allow_dispatch && !is_repeat {
+         let _ = keybinds::dispatch_os_key_down(KeyChord::new(key, mods));
+      }
+   } else {
+      keybinds::handle_os_flags_changed(mods);
+   }
+}
+
 unsafe extern "system" fn subclass_proc(
    hwnd: *mut c_void,
    msg: u32,
@@ -220,6 +256,7 @@ unsafe extern "system" fn subclass_proc(
       let cur = hwnd as usize;
       let _ = ATTACHED_HWND.compare_exchange(cur, 0, Ordering::AcqRel, Ordering::Acquire);
       PENDING_HIGH_SURROGATE.with(|c| c.set(0));
+      keybinds::clear_all_held_keys();
       blur();
       crate::ui_tap::input_window_destroyed();
       crate::actions::on_host_window_changed();
@@ -264,9 +301,28 @@ unsafe extern "system" fn subclass_proc(
    // calls use the live `hwnd`.
    let handled = std::panic::catch_unwind(|| unsafe {
       match msg {
+         WM_KILLFOCUS => {
+            keybinds::clear_all_held_keys();
+            false
+         },
+         WM_KEYUP | WM_SYSKEYUP => {
+            let mods = current_win_modifiers(wparam, false);
+            keybinds::handle_os_flags_changed(mods);
+            if let Some(key) = win_keys::translate_win_vk(wparam) {
+               keybinds::handle_os_key_up(key);
+            }
+            false
+         },
+         WM_SYSKEYDOWN => {
+            let allow_dispatch = !ensure_settings_open_for_key_event();
+            handle_win_key_down(wparam, lparam, allow_dispatch);
+            false
+         },
          WM_MBUTTONDOWN => super::is_no_middle_click_paste_active(),
          WM_KEYDOWN => {
-            if !ensure_settings_open_for_key_event() {
+            let settings_open = ensure_settings_open_for_key_event();
+            handle_win_key_down(wparam, lparam, !settings_open);
+            if !settings_open {
                return false;
             }
             if !has_any_focus() {
@@ -278,8 +334,8 @@ unsafe extern "system" fn subclass_proc(
                return false;
             }
 
-            let ctrl = (GetKeyState(VK_CONTROL) as u16 & 0x8000) != 0;
-            let alt = (GetKeyState(VK_MENU) as u16 & 0x8000) != 0;
+            let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+            let alt = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
             // Preserve AltGr (Ctrl+Alt on European layouts) for printable text.
             let ctrl_shortcut = ctrl && !alt;
 
@@ -397,14 +453,17 @@ pub fn ensure_attached_on_ui_thread() {
       if prev == hwnd as usize {
          return;
       }
-      if prev != 0 && IsWindow(prev as *mut c_void) != 0 {
-         if !ui_tap::is_watched_hwnd(prev) {
-            ui_tap::stop_timer(prev as *mut c_void);
+      if prev != 0 {
+         if IsWindow(prev as *mut c_void) != 0 {
+            if !ui_tap::is_watched_hwnd(prev) {
+               ui_tap::stop_timer(prev as *mut c_void);
+            }
+            if prev != actions::actions_hwnd() {
+               actions::stop_timer(prev as *mut c_void);
+            }
+            let _ = RemoveWindowSubclass(prev as *mut c_void, subclass_proc, SUBCLASS_ID);
          }
-         if prev != actions::actions_hwnd() {
-            actions::stop_timer(prev as *mut c_void);
-         }
-         let _ = RemoveWindowSubclass(prev as *mut c_void, subclass_proc, SUBCLASS_ID);
+         keybinds::clear_all_held_keys();
       }
       if SetWindowSubclass(hwnd, subclass_proc, SUBCLASS_ID, 0) != 0 {
          ATTACHED_HWND.store(hwnd as usize, Ordering::Release);

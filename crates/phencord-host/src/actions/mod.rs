@@ -5,10 +5,13 @@
 //! client ops, and attachment download helpers.
 
 mod abi;
+mod active_channel;
 mod addrs;
 mod app;
 mod clipboard;
 mod composer;
+mod downloads;
+#[cfg(test)] mod downloads_tests;
 mod files;
 mod jobs;
 mod nav;
@@ -20,18 +23,33 @@ mod rest_decode;
 mod store;
 mod store_addrs;
 mod store_read;
+mod store_read_ext;
 #[cfg(test)] pub(crate) mod tests;
 #[cfg(test)] mod tests_101686;
 #[cfg(test)] mod tests_ffi;
 #[cfg(test)] mod tests_ffi_heap;
 #[cfg(test)] mod tests_ffi_workspace;
 #[cfg(test)] pub(crate) mod tests_store;
+#[cfg(test)] mod tests_store_ext;
 #[cfg(test)] mod tests_store_extra;
 #[cfg(test)] mod tests_store_ffi;
 mod workspace;
 
 use std::ffi::c_void;
 
+pub(crate) use active_channel::{
+   active_channel_id,
+   active_guild_id,
+   mark_active_channel_stale,
+   record_selected_channel,
+   request_active_channel_refresh_if_stale,
+   set_active_channel_tracking,
+};
+#[cfg(test)]
+pub(crate) use active_channel::{
+   record_active_location_for_tests,
+   reset_for_tests as reset_active_channel_for_tests,
+};
 pub(crate) use addrs::{
    ACTIONS_ENABLED_ON_MACOS,
    has_composer_insert_sigs,
@@ -48,6 +66,11 @@ pub(crate) use composer::{
    composer_replace,
    composer_text,
    visible_channel,
+};
+#[allow(unused_imports)]
+pub(crate) use downloads::{
+   save_attachment_to_downloads,
+   save_bytes_to_downloads,
 };
 pub(crate) use files::{
    fetch_attachment,

@@ -23,7 +23,7 @@ pub(super) enum Action {
    // Switches
    ToggleCustomCss,
    ToggleBackdrop,
-   ToggleBlockAnalytics,
+   ToggleStartupTimings,
    ToggleSafeMode,
    ToggleAutoUpdate,
    ToggleNotifyOnUpdate,

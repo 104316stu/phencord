@@ -13,9 +13,11 @@ mod settings_diff;
 mod snapshot;
 mod store;
 mod v2_backend_policy;
+mod v2_backend_wave3;
 mod v2_dispatch;
 mod v2_overlay;
 mod v2_policy_state;
+mod v2_policy_wave3;
 mod v2_timers;
 pub(crate) mod voice_hooks;
 mod worker;
@@ -25,6 +27,7 @@ mod worker;
 #[cfg(test)] mod tests_store;
 #[cfg(test)] mod tests_ui;
 #[cfg(test)] mod v2_policy_tests;
+#[cfg(test)] mod v2_wave3_tests;
 
 use std::{
    collections::{
@@ -50,10 +53,11 @@ use dispatch::{
 };
 #[allow(unused_imports)]
 pub(crate) use dispatch::{
+   OutgoingDispatchOutcome,
    dispatch_edit_message,
    dispatch_gateway_event,
    dispatch_incoming_message,
-   dispatch_outgoing_message,
+   dispatch_outgoing_message_outcome,
    dispatch_timer,
    evaluate_open_url,
 };
@@ -89,36 +93,6 @@ pub(crate) use registry::{
    is_plugin_active,
    is_shadow_forbidden,
    shadowed_ids_snapshot,
-};
-#[allow(unused_imports)]
-pub(crate) use v2_policy_state::{
-   active_custom_idle_timeout_ms,
-   active_loading_quote_static,
-   all_panel_snapshots,
-   auto_dnd_on_presence_game,
-   auto_dnd_status_override,
-   get_panel_snapshot,
-   is_always_expand_roles_active,
-   is_experiments_enabled,
-   is_gateway_event_observed,
-   is_message_alert_active,
-   is_motion_fade_disabled,
-   is_no_f1_active,
-   is_no_masked_url_paste_active,
-   is_no_middle_click_paste_active,
-   is_no_mosaic_active,
-   is_no_unblock_to_jump_active,
-   is_typing_animation_disabled,
-   message_alert_policy_for,
-   quick_reaction_count,
-   search_query_policy,
-   should_filter_outbound_activity,
-   should_mute_message_alert,
-   should_skip_url_confirm,
-   should_suppress_system_badge,
-   should_suppress_typing,
-   show_all_message_buttons_policy,
-   super_reaction_policy,
 };
 #[cfg(test)]
 pub(crate) use registry::{
@@ -162,10 +136,44 @@ pub(crate) use v2_backend_policy::{
    set_input_policy,
    set_message_alert_mute,
    set_system_badge_suppressed,
+   set_telemetry_policy,
    set_typing_suppression,
 };
+#[allow(unused_imports)]
+pub(crate) use v2_policy_state::{
+   active_custom_idle_timeout_ms,
+   active_loading_quote_static,
+   all_panel_snapshots,
+   auto_dnd_on_presence_game,
+   auto_dnd_status_override,
+   get_panel_snapshot,
+   is_always_expand_roles_active,
+   is_experiments_enabled,
+   is_gateway_event_observed,
+   is_message_alert_active,
+   is_motion_fade_disabled,
+   is_no_f1_active,
+   is_no_masked_url_paste_active,
+   is_no_middle_click_paste_active,
+   is_no_mosaic_active,
+   is_no_unblock_to_jump_active,
+   is_typing_animation_disabled,
+   message_alert_policy_for,
+   quick_reaction_count,
+   search_query_policy,
+   should_filter_outbound_activity,
+   should_mute_message_alert,
+   should_skip_url_confirm,
+   should_suppress_system_badge,
+   should_suppress_typing,
+   show_all_message_buttons_policy,
+   super_reaction_policy,
+};
+#[allow(unused_imports)]
+pub(crate) use v2_policy_wave3::client_ui_policy_snapshot;
 #[cfg(test)]
-pub(crate) use worker::drain_worker_for_tests;
+pub(crate) use v2_policy_wave3::take_flushed_oneko_for_tests;
+#[cfg(test)] pub(crate) use worker::drain_worker_for_tests;
 pub(crate) use worker::{
    enqueue_rescan,
    enqueue_sync_config,
@@ -266,9 +274,15 @@ impl WasmBridgeState {
          }
          combined
       });
-      v2_policy_state::set_active_gateway_events_mask(v2_policy_state::compute_gateway_events_mask(
-         &gw_events,
-      ));
+      v2_policy_state::set_active_gateway_events_mask(
+         v2_policy_state::compute_gateway_events_mask(&gw_events),
+      );
+      let track_channel = grants.contains(Grant::OutgoingMessage)
+         || grants.contains(Grant::EditMessage)
+         || grants.contains(Grant::IncomingMessage)
+         || grants.contains_v2(phencord_sdk::types_v2::GrantV2::Keybind)
+         || grants.contains_v2(phencord_sdk::types_v2::GrantV2::Navigation);
+      crate::actions::set_active_channel_tracking(track_channel);
       publish_active_snapshot(active_set, ui_mouse_ids, grants);
    }
 
@@ -735,8 +749,11 @@ pub(crate) fn reset_for_tests() {
    voice_hooks::reset_for_tests();
    v2_timers::reset_for_tests();
    v2_policy_state::reset_for_tests();
+   v2_policy_wave3::reset_for_tests();
+   v2_backend_wave3::reset_for_tests();
    v2_backend_policy::reset_for_tests();
    crate::wasm_v2_io::reset_for_tests();
+   crate::actions::set_active_channel_tracking(false);
 }
 
 #[cfg(test)]

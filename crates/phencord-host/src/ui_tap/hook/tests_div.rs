@@ -933,7 +933,7 @@ fn wasm_parent_of_within_wrapper_and_deep_text_scopes_use_cached_table() {
 
    // Text scope and Within propagate across >16 Divs without truncation.
    let (mut s_mask, mut w_mask) = (0u64, 0u64);
-   let (s0, w0, _, _) = super::wasm_tap::eval_wasm_div(
+   let (s0, w0, ..) = super::wasm_tap::eval_wasm_div(
       &mut local,
       &wtable,
       crate::ui_tap::table::Names {
@@ -951,7 +951,7 @@ fn wasm_parent_of_within_wrapper_and_deep_text_scopes_use_cached_table() {
    );
    s_mask |= s0;
    w_mask |= w0;
-   let (s1, w1, _, _) = super::wasm_tap::eval_wasm_div(
+   let (s1, w1, ..) = super::wasm_tap::eval_wasm_div(
       &mut local,
       &wtable,
       crate::ui_tap::table::Names {

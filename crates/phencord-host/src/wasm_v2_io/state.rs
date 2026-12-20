@@ -107,6 +107,7 @@ pub(crate) struct IoCallbacks {
 pub(crate) enum RequestKind {
    Rest,
    Attachment,
+   Download,
    StoreRead,
    #[allow(dead_code)]
    ComposerText,
@@ -194,7 +195,8 @@ pub(crate) struct IoState {
 }
 
 static STATE: LazyLock<Mutex<IoState>> = LazyLock::new(|| Mutex::new(IoState::default()));
-static CALLBACKS: LazyLock<RwLock<IoCallbacks>> = LazyLock::new(|| RwLock::new(IoCallbacks::default()));
+static CALLBACKS: LazyLock<RwLock<IoCallbacks>> =
+   LazyLock::new(|| RwLock::new(IoCallbacks::default()));
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_MOUSE_SLOT: AtomicU64 = AtomicU64::new(1);
 
@@ -326,12 +328,20 @@ pub(crate) fn update_callbacks(f: impl FnOnce(&mut IoCallbacks)) {
 pub(super) fn menu_kind_is_pipeline1(kind: MenuKind) -> bool {
    matches!(
       kind,
-      MenuKind::Role | MenuKind::SearchResult | MenuKind::Guild | MenuKind::Message | MenuKind::Channel
+      MenuKind::Role
+         | MenuKind::SearchResult
+         | MenuKind::Guild
+         | MenuKind::Message
+         | MenuKind::Channel
+         | MenuKind::ChatImage
    )
 }
 
 pub(super) fn menu_kind_is_pipeline2(kind: MenuKind) -> bool {
-   matches!(kind, MenuKind::User)
+   matches!(
+      kind,
+      MenuKind::User | MenuKind::MediaViewer | MenuKind::ExpressionPicker
+   )
 }
 
 pub(super) fn publish_ui_table(st: &IoState) {
@@ -435,9 +445,7 @@ pub(crate) fn register_mouse_action(action: BoundMouseAction) -> u64 {
       ..
    } = &mut *st;
    let key = mouse_slot_key(&action);
-   let ps = mouse_by_plugin
-      .entry(action.plugin_id.clone())
-      .or_default();
+   let ps = mouse_by_plugin.entry(action.plugin_id.clone()).or_default();
    if let Some(&slot_id) = ps.key_to_slot.get(&key) {
       if ps.lru_order.back() != Some(&slot_id) {
          if let Some(pos) = ps.lru_order.iter().position(|&id| id == slot_id) {
@@ -493,6 +501,7 @@ pub(crate) fn is_menu_contributor_active(plugin_id: &str, kind: MenuKind) -> boo
 /// Deterministically revokes every v0.2 UI/menu/composer/REST registration and
 /// cancels all in-flight requests owned by `plugin_id`.
 pub(crate) fn revoke_plugin(plugin_id: &str) {
+   super::http_fetch::revoke_http_plugin(plugin_id);
    let (prev_combined, combined, had_ui) = {
       let mut st = lock_state();
       let had_targets = st.ui_targets.remove(plugin_id).is_some();
@@ -574,15 +583,20 @@ pub(crate) fn dispatch_composer_text(plugin_id: &str, req_id: u64, text: Option<
    }
 }
 
-/// Dispatches an async visible channel response to the registered callback sink.
+/// Dispatches an async visible channel response to the registered callback
+/// sink.
 pub(crate) fn dispatch_visible_channel(plugin_id: &str, req_id: u64, channel_id: Option<String>) {
    if let Some(cb) = callbacks().on_visible_channel {
       cb(plugin_id, req_id, channel_id);
    }
 }
 
+/// Shared with `THEME_TEST_LOCK` because `wasm_bridge::reset_for_tests()`
+/// (called by `THEME_TEST_LOCK` holders) resets `wasm_v2_io` and
+/// `v2_policy_wave3` state. Lock order: `INPUT_TEST_LOCK` before
+/// `THEME_TEST_LOCK` / `TEST_LOCK`.
 #[cfg(test)]
-pub(crate) static TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+pub(crate) use crate::plugins::api::THEME_TEST_LOCK as TEST_LOCK;
 
 #[cfg(test)]
 pub(crate) fn reset_for_tests() {

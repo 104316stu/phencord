@@ -269,8 +269,7 @@ fn apply_update_rejects_external_wasm_paths_and_leaves_files_untouched() {
 
    let real_bin = fs::read(env::current_exe().unwrap()).unwrap();
    let comp = fake_component(b"containment-v1");
-   let (bundle_bytes, manifest_bytes) =
-      build_valid_wasm_tar_gz(&[("demo", "demo.wasm", comp)]);
+   let (bundle_bytes, manifest_bytes) = build_valid_wasm_tar_gz(&[("demo", "demo.wasm", comp)]);
    let bundle_sha = sha256_hex(&bundle_bytes);
 
    let src = stage.join("new.bin");
@@ -299,10 +298,14 @@ fn apply_update_rejects_external_wasm_paths_and_leaves_files_untouched() {
       wasm_sha256:   Some(bundle_sha.clone()),
    };
    assert!(run_apply_update_with_paths(&ext_args, &paths).is_err());
-   assert!(external_bundle.exists(), "external bundle must never be deleted");
+   assert!(
+      external_bundle.exists(),
+      "external bundle must never be deleted"
+   );
    assert_eq!(fs::read(&dst).unwrap(), b"OLD-LIVE-LOADER");
 
-   // Staged bundle paired with external manifest must fail without touching either.
+   // Staged bundle paired with external manifest must fail without touching
+   // either.
    let staged_bundle = stage.join("phencord-plugins-wasm.tar.gz");
    fs::write(&staged_bundle, &bundle_bytes).unwrap();
    let ext_manifest_args = ApplyUpdateArgs {
@@ -317,7 +320,10 @@ fn apply_update_rejects_external_wasm_paths_and_leaves_files_untouched() {
       wasm_sha256:   Some(bundle_sha.clone()),
    };
    assert!(run_apply_update_with_paths(&ext_manifest_args, &paths).is_err());
-   assert!(external_manifest.exists(), "external manifest must never be deleted");
+   assert!(
+      external_manifest.exists(),
+      "external manifest must never be deleted"
+   );
    assert!(staged_bundle.exists());
    assert_eq!(fs::read(&dst).unwrap(), b"OLD-LIVE-LOADER");
 
@@ -327,7 +333,8 @@ fn apply_update_rejects_external_wasm_paths_and_leaves_files_untouched() {
    assert!(external_bundle.exists());
    assert!(decoy_dir.exists());
 
-   // Symlink inside `cache/staged-update` pointing to external bundle is rejected.
+   // Symlink inside `cache/staged-update` pointing to external bundle is
+   // rejected.
    #[cfg(unix)]
    {
       let link_bundle = stage.join("link.tar.gz");

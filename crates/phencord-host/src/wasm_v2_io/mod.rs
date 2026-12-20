@@ -7,10 +7,12 @@
 //! can plug `wasm_bridge` callbacks in via [`set_callbacks`] /
 //! [`update_callbacks`] with zero merge conflicts.
 
+pub(crate) mod actions_bridge;
 pub(crate) mod attachment_fetch;
 pub(crate) mod backend;
 pub(crate) mod deferred;
 pub(crate) mod dispatch;
+pub(crate) mod http_fetch;
 pub(crate) mod rest_drainer;
 pub(crate) mod rest_store_bridge;
 pub(crate) mod state;
@@ -66,6 +68,7 @@ pub(crate) use rest_drainer::{
    notify_rest_observed,
    sync_drainer_active,
 };
+#[cfg(test)] pub(crate) use state::reset_for_tests;
 #[allow(unused_imports)]
 pub(crate) use state::{
    ActionKind,
@@ -88,7 +91,6 @@ pub(crate) use state::{
    wants_gif_picker,
    wants_sticker_picker,
 };
-#[cfg(test)] pub(crate) use state::reset_for_tests;
 #[allow(unused_imports)]
 pub(crate) use ui_table::{
    WasmUiHit,

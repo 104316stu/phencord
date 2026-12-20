@@ -21,6 +21,7 @@ members = [
 exclude = [
     "crates/phencord-wasm-host/test-fixtures/faulty-plugin",
     "crates/phencord-wasm-host/test-fixtures/faulty-plugin-v2",
+    "crates/phencord-wasm-host/test-fixtures/frozen-v2-compat",
     "crates/phencord-wasm-host/test-fixtures/slim-plugin-v2",
 ]
 

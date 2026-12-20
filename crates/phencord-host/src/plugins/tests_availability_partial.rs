@@ -252,72 +252,6 @@ fn partial_availability_keeps_plugins_native_and_describes_missing_parts() {
       );
    }
 
-   // 3. Required `_core/noTrack`: never unavailable (crash-report blocking
-   //    needs no hook). 1, 2, or all 3 missing telemetry hooks stay Native with
-   //    a settings-aware partial note.
-   let nt = find_spec("_core/noTrack").unwrap();
-   for (label, mutate, expected_ep) in [
-      (
-         "science only",
-         (|s: &mut ScanAvailability| s.telemetry_science = false) as fn(&mut ScanAvailability),
-         "/science",
-      ),
-      (
-         "science+beaker",
-         |s| {
-            s.telemetry_science = false;
-            s.telemetry_beaker = false;
-         },
-         "/beaker",
-      ),
-      (
-         "science+metrics",
-         |s| {
-            s.telemetry_science = false;
-            s.telemetry_metrics = false;
-         },
-         "/metrics/v2",
-      ),
-      (
-         "beaker+metrics",
-         |s| {
-            s.telemetry_beaker = false;
-            s.telemetry_metrics = false;
-         },
-         "/beaker, /metrics/v2",
-      ),
-   ] {
-      let mut s = full;
-      mutate(&mut s);
-      let e = support_entry(nt, TargetPlatform::WINDOWS_X64, Some(&s));
-      assert_eq!(e.support, PluginSupport::Native, "{label}");
-      let note = e.partial.unwrap();
-      assert!(
-         note.body.contains(expected_ep)
-            && note.body.contains("Disable Analytics")
-            && note.body.contains("Enable Sentry")
-            && !note.body.contains("remain active"),
-         "{label}: {}",
-         note.body
-      );
-   }
-   let mut no_telemetry = full;
-   no_telemetry.telemetry_science = false;
-   no_telemetry.telemetry_beaker = false;
-   no_telemetry.telemetry_metrics = false;
-   let e = support_entry(nt, TargetPlatform::WINDOWS_X64, Some(&no_telemetry));
-   assert_eq!(e.support, PluginSupport::Native);
-   let nt_all_missing = e.partial.unwrap();
-   assert!(
-      nt_all_missing
-         .body
-         .contains("analytics uploads are not blocked")
-         && nt_all_missing.body.contains("Crash-report blocking")
-         && nt_all_missing.body.contains("Enable Sentry"),
-      "all-3-missing note: {}",
-      nt_all_missing.body
-   );
-
    // 4. `noSystemBadge.discordDesktop` on Windows: missing only tray OR only
    //    taskbar is partial.
    let badge = &super::tests_probes::availability_probe("noSystemBadge.discordDesktop");
@@ -419,9 +353,9 @@ fn partial_availability_keeps_plugins_native_and_describes_missing_parts() {
 #[test]
 fn static_marks_stay_primary_even_for_plugins_with_missing_scan_backed_hooks() {
    let empty = ScanAvailability::default();
-   // These plugins declare real scan-backed hooks (OUTGOING, INCOMING,
-   // GATEWAY); static marks must still win.
-   for id in ["gifProviderSwitcher", "dearrow", "callTimer"] {
+   // These plugins declare real scan-backed hooks (EDIT_MESSAGE, INCOMING);
+   // static marks must still win.
+   for id in ["addAttachments", "alwaysAnimate"] {
       let spec = find_spec(id).unwrap();
       assert!(
          !spec.capabilities.is_empty(),

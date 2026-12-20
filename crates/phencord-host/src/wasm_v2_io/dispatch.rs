@@ -92,9 +92,9 @@ pub(crate) fn dispatch_on_ui_text(plugin_id: &str, snap: &UiTextSnapshot) -> Vec
 
 /// Dispatches a button or mouse listener attached by a WASM plugin.
 /// `ActionKind::UiAction` slots (`Button`/`IconButton`) route directly to
-/// `on_ui_action` without requiring `GrantV2::UiTapMouse`; `ActionKind::UiMouse`
-/// slots (`AttachClick`/`AttachMouseDown`) enforce mouse grant and return
-/// `UiMouseVerdict::stop_propagation`.
+/// `on_ui_action` without requiring `GrantV2::UiTapMouse`;
+/// `ActionKind::UiMouse` slots (`AttachClick`/`AttachMouseDown`) enforce mouse
+/// grant and return `UiMouseVerdict::stop_propagation`.
 pub(crate) fn dispatch_ui_action(action: UiAction) -> bool {
    let Some(slot) = state::lookup_mouse_action(action.arg) else {
       return false;
@@ -128,6 +128,7 @@ pub(crate) fn dispatch_ui_action(action: UiAction) -> bool {
             alt:          (action.modifiers & MOD_ALT) != 0,
             meta:         (action.modifiers & MOD_PLATFORM) != 0,
             payload_json: slot.payload_json,
+            clicks:       action.clicks,
          };
          cb(&slot.plugin_id, &ev).stop_propagation
       },

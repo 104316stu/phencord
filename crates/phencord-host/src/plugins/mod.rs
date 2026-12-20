@@ -1,16 +1,13 @@
 //! Unified Host-Resident Plugin Registry, Compact Declarative Catalog &
 //! Strictly Lazy Lifecycle Manager.
 //!
-//! Host-resident `Native` plugins (17 total):
+//! Host-resident `Native` plugin (1 total):
 //! - `plugins/fakenitro/mod.rs` — native FakeNitro (emoji/sticker/GoLive/client
 //!   themes)
-//! - `plugins/core_api/mod.rs` — 15 host-resident `Native` core & lazy `_api/*`
-//!   dependency modules
-//! - `startup_timings.rs` — monotonic `StartupTimings` diagnostics plugin
 //!
 //! Compact declarative catalog (`plugins/catalog/`):
-//! - 88 non-Native stub entries (`10` `UnsupportedOnPhoenix`, `75`
-//!   `NotYetWorking`, `3` `BuiltIntoDiscord`) preserving all 115 `SettingDef`
+//! - 34 non-Native user stub entries (`12` `UnsupportedOnPhoenix`, `18`
+//!   `NotYetWorking`, `4` `BuiltIntoDiscord`) preserving all 39 `SettingDef`
 //!   keys
 //! - 1 hidden platform-unavailable marker (`noMiddleClickPaste`)
 //!
@@ -25,17 +22,12 @@ pub mod api;
 #[path = "../../../../plugins/fakenitro/mod.rs"]
 pub mod fakenitro;
 
-#[forbid(unsafe_code)]
-#[path = "../../../../plugins/core_api/mod.rs"]
-pub mod core_api;
-
 #[forbid(unsafe_code)] mod availability;
 #[forbid(unsafe_code)] mod catalog;
 #[forbid(unsafe_code)] mod dispatch;
 #[forbid(unsafe_code)] mod host_helpers;
 #[forbid(unsafe_code)] mod lifecycle;
 #[forbid(unsafe_code)] mod registry;
-#[forbid(unsafe_code)] mod startup_timings;
 #[forbid(unsafe_code)] mod support;
 #[cfg(test)]
 #[forbid(unsafe_code)]
@@ -75,23 +67,13 @@ mod tests_probes;
 mod tests_support_marks;
 #[forbid(unsafe_code)] mod ui_dispatch;
 
-pub use host_helpers::{
-   chat_input,
-   message_pipeline,
-   network_urls,
-   notifications_state,
-   permissions_rpc_dev,
-   ui_rendering_a,
-   ui_rendering_b,
-   voice_audio,
-};
-
 pub use availability::set_runtime_scan;
 #[cfg(test)]
 pub(crate) use availability::{
    TargetPlatform,
    set_platform_for_tests,
 };
+pub(crate) use dispatch::dispatch_outgoing_message_outcome;
 #[allow(unused_imports)]
 pub use dispatch::{
    dispatch_edit_message,
@@ -106,6 +88,16 @@ pub use dispatch::{
 pub(crate) use dispatch::{
    note_enabled_at_runtime_for_tests,
    waiting_for_ready_for_tests,
+};
+pub use host_helpers::{
+   chat_input,
+   message_pipeline,
+   network_urls,
+   notifications_state,
+   permissions_rpc_dev,
+   ui_rendering_a,
+   ui_rendering_b,
+   voice_audio,
 };
 #[allow(unused_imports)]
 pub use lifecycle::{
@@ -128,6 +120,7 @@ pub use lifecycle::{
    reset_for_tests,
 };
 #[allow(unused_imports)] pub use registry::all_native_specs;
+pub(crate) use registry::legacy_aliases;
 pub use registry::{
    FAKENITRO_SPEC,
    all_specs_including_fakenitro,

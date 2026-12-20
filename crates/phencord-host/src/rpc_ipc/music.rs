@@ -183,12 +183,18 @@ pub fn music_activity_from_typed(
       "placeholder"
    };
    let mut assets = serde_json::Map::new();
-   assets.insert("large_image".to_owned(), Value::String(large_image.to_owned()));
+   assets.insert(
+      "large_image".to_owned(),
+      Value::String(large_image.to_owned()),
+   );
    if album.chars().count() >= 2 {
       assets.insert("large_text".to_owned(), Value::String(album.to_owned()));
    }
    if typed.show_logo && lastfm {
-      assets.insert("small_image".to_owned(), Value::String("lastfm-small".to_owned()));
+      assets.insert(
+         "small_image".to_owned(),
+         Value::String("lastfm-small".to_owned()),
+      );
       assets.insert("small_text".to_owned(), Value::String("Last.fm".to_owned()));
    }
    let mut buttons = Vec::new();
@@ -214,7 +220,11 @@ pub fn music_activity_from_typed(
       )));
    }
    if typed.clickable_links {
-      if let Some(t_url) = track.track_url.as_deref().filter(|u| is_safe_music_api_url(u)) {
+      if let Some(t_url) = track
+         .track_url
+         .as_deref()
+         .filter(|u| is_safe_music_api_url(u))
+      {
          buttons.push(Value::String("View Track".to_owned()));
          button_urls.push(Value::String(t_url.to_owned()));
       }

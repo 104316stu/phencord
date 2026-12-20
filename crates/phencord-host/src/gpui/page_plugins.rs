@@ -1,5 +1,5 @@
-//! Plugins tab renderer: search/filter bar, native plugin 2-column grid, and
-//! Required Plugins.
+//! Plugins tab renderer: search/filter bar and unified native + WASM plugin
+//! 2-column grid.
 
 use std::sync::PoisonError;
 
@@ -122,7 +122,10 @@ pub(crate) fn wasm_plugin_matches_search(plugin: &DiscoveredPlugin, query_lower:
       PluginHealth::NeedsRestart => contains_ascii_icase("needs restart", query_lower),
       PluginHealth::Tripped { reason } => {
          contains_ascii_icase("tripped", query_lower)
-            || contains_ascii_icase(&truncate_reason_to(reason, MAX_CARD_ERROR_BYTES), query_lower)
+            || contains_ascii_icase(
+               &truncate_reason_to(reason, MAX_CARD_ERROR_BYTES),
+               query_lower,
+            )
       },
       PluginHealth::Disabled | PluginHealth::Active => false,
    }
@@ -168,35 +171,6 @@ pub(super) fn format_rejected_wasm_body(rejected: &[RejectedWasmFile]) -> String
       ));
    }
    lines.join("\n")
-}
-
-/// Selects and sorts visible Required Plugins cards matching `query_lower`.
-/// Returns `(spec, support, show_on_switch)` where non-Native required cards
-/// omit the ON switch.
-pub(crate) fn required_cards(
-   query_lower: &str,
-) -> Vec<(
-   &'static crate::plugins::api::PluginSpec,
-   PluginSupport,
-   bool,
-)> {
-   let mut req: Vec<_> = crate::plugins::all_specs_including_fakenitro()
-      .into_iter()
-      .filter(|s| s.required && !s.hidden)
-      .map(|s| (s, plugin_support(s.id)))
-      .filter(|(s, support)| plugin_matches_search(s, support, query_lower))
-      .map(|(s, support)| {
-         let show_on_switch = support.is_working();
-         (s, support, show_on_switch)
-      })
-      .collect();
-   req.sort_by(|(a, ..), (b, ..)| {
-      a.name
-         .bytes()
-         .map(|c| c.to_ascii_lowercase())
-         .cmp(b.name.bytes().map(|c| c.to_ascii_lowercase()))
-   });
-   req
 }
 
 pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordConfig) -> RawDiv {
@@ -448,31 +422,6 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
    } else {
       let cards: Vec<RawDiv> = entries.into_iter().map(|e| e.card).collect();
       root = b.push_div(root, b.two_col_grid(cards, None));
-   }
-
-   root = b.push_div(root, b.divider());
-
-   // 4. Required Plugins (always-on core modules from registry, sorted
-   //    alphabetically, matching Vencord)
-   root = b.push_div(root, b.section_heading("Required Plugins"));
-   let req_specs = required_cards(&query);
-   let mut req_cards = Vec::with_capacity(req_specs.len());
-   for (spec, support, show_on_switch) in req_specs {
-      req_cards.push(b.vencord_plugin_card(
-         &format!("req-{}", spec.id),
-         spec.name,
-         spec.description,
-         show_on_switch.then_some((true, Action::Noop)),
-         !spec.settings.is_empty(),
-         Action::OpenPluginInfo(spec.id.to_owned()),
-         &support,
-         None,
-      ));
-   }
-   if req_cards.is_empty() {
-      root = b.push_div(root, b.muted_text("No plugins meet the search criteria."));
-   } else {
-      root = b.push_div(root, b.two_col_grid(req_cards, Some(0.62)));
    }
 
    root

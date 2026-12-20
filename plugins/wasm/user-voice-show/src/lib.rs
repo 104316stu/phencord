@@ -55,7 +55,6 @@ const MAX_HOST_BADGES: usize = 256;
     tags = ["Voice", "Appearance", "Friends"],
     default_enabled = false,
     requires_restart = false,
-    deps = ["_api/memberListDecorators", "_api/messageDecorations"],
     needs = [Gateway, IncomingMessage, DynamicTheme, UiSurface],
 )]
 #[derive(Debug)]

@@ -174,6 +174,69 @@ pub(crate) fn build_rest_request(
          let path = format!("/users/@me/guilds/{}/settings", g.guild_id);
          Ok((Method::Patch, path, Some(guild_patch_to_json(&g.patch))))
       },
+      RestRoute::GetUser(uid) => {
+         let path = format!("/users/{uid}");
+         if crate::rest_intercept::is_blacklisted_path(&path) {
+            return Err(HostError::PermissionDenied);
+         }
+         Ok((Method::Get, path, None))
+      },
+      RestRoute::GetUserProfile(uid, gid) => {
+         let path = match gid {
+            Some(g) => format!("/users/{uid}/profile?guild_id={g}"),
+            None => format!("/users/{uid}/profile"),
+         };
+         if crate::rest_intercept::is_blacklisted_path(&path) {
+            return Err(HostError::PermissionDenied);
+         }
+         Ok((Method::Get, path, None))
+      },
+      RestRoute::ListFriendInvites => Ok((Method::Get, "/users/@me/invites".to_owned(), None)),
+      RestRoute::CreateFriendInvite => {
+         Ok((
+            Method::Post,
+            "/users/@me/invites".to_owned(),
+            Some(json!({})),
+         ))
+      },
+      RestRoute::RevokeFriendInvite(code) => {
+         Ok((Method::Delete, format!("/users/@me/invites/{code}"), None))
+      },
+      RestRoute::PutGuildIncidents(gid, inv, dms) => {
+         let path = format!("/guilds/{gid}/incident-actions");
+         if crate::rest_intercept::is_blacklisted_path(&path) {
+            return Err(HostError::PermissionDenied);
+         }
+         let body = json!({
+            "invites_disabled_until": inv,
+            "dms_disabled_until": dms,
+         });
+         Ok((Method::Put, path, Some(body)))
+      },
+      RestRoute::GreetChannel(cid, sid, reply) => {
+         let path = format!("/channels/{cid}/greet");
+         if crate::rest_intercept::is_blacklisted_path(&path) {
+            return Err(HostError::PermissionDenied);
+         }
+         let mut body = json!({
+            "sticker_ids": [sid],
+         });
+         if let (Some(reply_id), Some(obj)) = (reply, body.as_object_mut()) {
+            obj.insert(
+               "allowed_mentions".to_owned(),
+               json!({ "parse": [], "replied_user": false }),
+            );
+            obj.insert(
+               "message_reference".to_owned(),
+               json!({
+                  "channel_id": cid,
+                  "message_id": reply_id,
+                  "fail_if_not_exists": false,
+               }),
+            );
+         }
+         Ok((Method::Post, path, Some(body)))
+      },
    }
 }
 
@@ -223,6 +286,7 @@ pub(crate) fn snapshot_store_queries(
             let c = cid.parse().unwrap_or(0);
             RawStoreResult::Channel(view.channel(c).map(|mut ch| {
                ch.recipients.truncate(MAX_CHANNEL_RECIPIENTS);
+               ch.permission_overwrites.truncate(128);
                ch
             }))
          },
@@ -237,9 +301,7 @@ pub(crate) fn snapshot_store_queries(
          },
          StoreQuery::VoiceState(gid, uid) => {
             let (g, u) = (gid.parse().unwrap_or(0), uid.parse().unwrap_or(0));
-            let states = voice_cache
-               .entry(g)
-               .or_insert_with(|| view.voice_states(g));
+            let states = voice_cache.entry(g).or_insert_with(|| view.voice_states(g));
             RawStoreResult::VoiceState(states.iter().find(|vs| vs.user_id == u).cloned())
          },
          StoreQuery::GuildList => {
@@ -274,34 +336,36 @@ pub(crate) fn serialize_store_snapshots(
    let mut total_bytes = 0usize;
 
    for (idx, item) in raw.into_iter().enumerate() {
-      let val = match item {
-         RawStoreResult::User(u) => {
-            u.map(|u| {
-               json!({
-                  "id": u.id.to_string(),
-                  "username": u.username,
-                  "global_name": u.global_name,
-                  "avatar": u.avatar,
-                  "bot": u.bot,
-                  "discriminator": u.discriminator,
-                  "public_flags": u.public_flags,
+      let val =
+         match item {
+            RawStoreResult::User(u) => {
+               u.map(|u| {
+                  json!({
+                     "id": u.id.to_string(),
+                     "username": u.username,
+                     "global_name": u.global_name,
+                     "avatar": u.avatar,
+                     "banner": u.banner,
+                     "avatar_decoration_asset": u.avatar_decoration_asset,
+                     "bot": u.bot,
+                     "discriminator": u.discriminator,
+                     "public_flags": u.public_flags,
+                  })
                })
-            })
-         },
-         RawStoreResult::Member(m) => {
-            m.map(|m| {
-               json!({
-                  "user_id": m.user_id.to_string(),
-                  "nick": m.nick,
-                  "roles": m.roles.iter().map(u64::to_string).collect::<Vec<_>>(),
-                  "joined_at_us": m.joined_at_us,
-                  "communication_disabled_until_us": m.communication_disabled_until_us,
+            },
+            RawStoreResult::Member(m) => {
+               m.map(|m| {
+                  json!({
+                     "user_id": m.user_id.to_string(),
+                     "nick": m.nick,
+                     "roles": m.roles.iter().map(u64::to_string).collect::<Vec<_>>(),
+                     "joined_at_us": m.joined_at_us,
+                     "communication_disabled_until_us": m.communication_disabled_until_us,
+                  })
                })
-            })
-         },
-         RawStoreResult::Role(r) => r.as_ref().map(role_to_json),
-         RawStoreResult::Guild(g) => {
-            g.map(|guild| {
+            },
+            RawStoreResult::Role(r) => r.as_ref().map(role_to_json),
+            RawStoreResult::Guild(g) => g.map(|guild| {
                json!({
                   "id": guild.id.to_string(),
                   "name": guild.name,
@@ -314,62 +378,70 @@ pub(crate) fn serialize_store_snapshots(
                   "joined_at_ms": guild.joined_at_ms,
                   "channel_ids": guild.channel_ids.iter().map(u64::to_string).collect::<Vec<_>>(),
                })
-            })
-         },
-         RawStoreResult::GuildRoles(roles) => {
-            Some(Value::Array(roles.iter().map(role_to_json).collect()))
-         },
-         RawStoreResult::Channel(c) => {
-            c.map(|ch| {
-               json!({
-                  "id": ch.id.to_string(),
-                  "guild_id": ch.guild_id.map(|id| id.to_string()),
-                  "parent_id": ch.parent_id.map(|id| id.to_string()),
-                  "last_message_id": ch.last_message_id.map(|id| id.to_string()),
-                  "owner_id": ch.owner_id.map(|id| id.to_string()),
-                  "name": ch.name,
-                  "recipients": ch.recipients.iter().map(u64::to_string).collect::<Vec<_>>(),
-                  "position": ch.position,
-                  "kind": ch.kind,
-                  "nsfw": ch.nsfw,
+            }),
+            RawStoreResult::GuildRoles(roles) => {
+               Some(Value::Array(roles.iter().map(role_to_json).collect()))
+            },
+            RawStoreResult::Channel(c) => {
+               c.map(|ch| {
+                  json!({
+                     "id": ch.id.to_string(),
+                     "guild_id": ch.guild_id.map(|id| id.to_string()),
+                     "parent_id": ch.parent_id.map(|id| id.to_string()),
+                     "last_message_id": ch.last_message_id.map(|id| id.to_string()),
+                     "owner_id": ch.owner_id.map(|id| id.to_string()),
+                     "name": ch.name,
+                     "icon": ch.icon,
+                     "recipients": ch.recipients.iter().map(u64::to_string).collect::<Vec<_>>(),
+                     "permission_overwrites": ch.permission_overwrites.iter().map(|ow| {
+                        json!({
+                           "id": ow.id.to_string(),
+                           "kind": ow.kind,
+                           "allow": ow.allow.to_string(),
+                           "deny": ow.deny.to_string(),
+                        })
+                     }).collect::<Vec<_>>(),
+                     "position": ch.position,
+                     "kind": ch.kind,
+                     "nsfw": ch.nsfw,
+                  })
                })
-            })
-         },
-         RawStoreResult::Relationship(r) => {
-            r.map(|r| {
-               json!({
-                  "user_id": r.user_id.to_string(),
-                  "kind": r.kind,
-                  "nickname": r.nickname,
-                  "since": r.since,
+            },
+            RawStoreResult::Relationship(r) => {
+               r.map(|r| {
+                  json!({
+                     "user_id": r.user_id.to_string(),
+                     "kind": r.kind,
+                     "nickname": r.nickname,
+                     "since": r.since,
+                  })
                })
-            })
-         },
-         RawStoreResult::ReadState(rs) => {
-            rs.map(|rs| {
-               json!({
-                  "channel_id": rs.channel_id.to_string(),
-                  "last_message_id": rs.last_message_id.map(|id| id.to_string()),
-                  "last_pin_us": rs.last_pin_us,
-                  "mention_count": rs.mention_count,
+            },
+            RawStoreResult::ReadState(rs) => {
+               rs.map(|rs| {
+                  json!({
+                     "channel_id": rs.channel_id.to_string(),
+                     "last_message_id": rs.last_message_id.map(|id| id.to_string()),
+                     "last_pin_us": rs.last_pin_us,
+                     "mention_count": rs.mention_count,
+                  })
                })
-            })
-         },
-         RawStoreResult::VoiceState(vs) => {
-            vs.map(|vs| {
-               json!({
-                  "user_id": vs.user_id.to_string(),
-                  "channel_id": vs.channel_id.to_string(),
-                  "self_mute": vs.self_mute,
-                  "self_stream": vs.self_stream,
+            },
+            RawStoreResult::VoiceState(vs) => {
+               vs.map(|vs| {
+                  json!({
+                     "user_id": vs.user_id.to_string(),
+                     "channel_id": vs.channel_id.to_string(),
+                     "self_mute": vs.self_mute,
+                     "self_stream": vs.self_stream,
+                  })
                })
-            })
-         },
-         RawStoreResult::GuildList(ids) => {
-            let strs: Vec<String> = ids.into_iter().map(|id| id.to_string()).collect();
-            Some(json!(strs))
-         },
-      };
+            },
+            RawStoreResult::GuildList(ids) => {
+               let strs: Vec<String> = ids.into_iter().map(|id| id.to_string()).collect();
+               Some(json!(strs))
+            },
+         };
       let (found, snapshot_json) = match val {
          Some(v) => {
             let json_str = serde_json::to_string(&v).map_err(|_| HostError::Internal)?;

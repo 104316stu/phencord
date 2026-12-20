@@ -318,6 +318,63 @@ fn targets_enforce_freshness_superseded_sequence_and_locale_independence() {
 }
 
 #[test]
+fn targets_leave_unverified_guild_and_media_url_none() {
+   let _g = MenuTestGuard::new();
+
+   // A guild menu capture must NOT leak into subsequent Role, Channel, or
+   // Message targets because right-clicking a guild icon does not change the
+   // active guild.
+   record_guild_target(500);
+   let guild = classify_app_menu(
+      &AppMenuSummary {
+         has_guild_action: true,
+         has_named_item_ids: true,
+         ..AppMenuSummary::default()
+      },
+      4,
+   );
+   assert_eq!(guild[0].kind, MenuKind::Guild);
+   assert_eq!(guild[0].guild_id, Some(500));
+
+   record_role_target(8888);
+   let role = classify_app_menu(&AppMenuSummary::default(), 1);
+   assert_eq!(role[0].kind, MenuKind::Role);
+   assert_eq!(role[0].guild_id, None);
+
+   record_channel_target(7070);
+   let chan = classify_app_menu(&AppMenuSummary::default(), 6);
+   assert_eq!(chan[0].kind, MenuKind::Channel);
+   assert_eq!(chan[0].guild_id, None);
+
+   record_msg_target(11, 22, 33);
+   let img_sum = AppMenuSummary {
+      has_msg_action: true,
+      has_chat_image_action: true,
+      has_named_item_ids: true,
+      ..AppMenuSummary::default()
+   };
+   let targets = classify_app_menu(&img_sum, 2);
+   assert_eq!(targets[0].kind, MenuKind::Message);
+   assert_eq!(targets[0].guild_id, None);
+   assert_eq!(targets[0].url, None);
+   assert_eq!(targets[1].kind, MenuKind::ChatImage);
+   assert_eq!(targets[1].guild_id, None);
+   assert_eq!(targets[1].url, None);
+
+   let mv = classify_hosted_menu("media-viewer-more", &HashSet::new()).unwrap();
+   assert_eq!(mv.kind, MenuKind::MediaViewer);
+   assert_eq!(mv.url, None);
+   let mv_img = classify_hosted_menu("image-context", &HashSet::new()).unwrap();
+   assert_eq!(mv_img.kind, MenuKind::MediaViewer);
+   assert_eq!(mv_img.url, None);
+
+   record_search_target(101, 202, 303, 404);
+   let search = classify_app_menu(&AppMenuSummary::default(), 3);
+   assert_eq!(search[0].kind, MenuKind::SearchResult);
+   assert_eq!(search[0].guild_id, Some(303));
+}
+
+#[test]
 fn raii_guards_release_allocations_and_restore_search_bytes_on_unwind() {
    let _g = MenuTestGuard::new();
    registry::set_active_override_for_tests("unwind_test", Some(true));

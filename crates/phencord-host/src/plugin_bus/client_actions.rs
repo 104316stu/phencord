@@ -146,6 +146,13 @@ pub(super) unsafe extern "C" fn detour_select_channel(
    // SAFETY: Forwarding the original host arguments to the trampoline.
    unsafe { orig(this, channel_id, join, window, app) };
    ROW_CLICK_JOIN.with(|c| c.set(outer));
+   if channel_id != 0 {
+      if join == 0 {
+         crate::actions::record_selected_channel(channel_id);
+      } else {
+         crate::actions::mark_active_channel_stale();
+      }
+   }
 }
 
 type VoiceTickFn =

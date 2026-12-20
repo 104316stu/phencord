@@ -30,12 +30,12 @@ use std::{
    },
 };
 
+#[cfg(not(test))]
+use phencord_sdk::types_v2_system::LocalOverlayTransport;
 use phencord_sdk::{
    types::HostError,
    types_v2_system::LocalOverlayRequest,
 };
-#[cfg(not(test))]
-use phencord_sdk::types_v2_system::LocalOverlayTransport;
 use phencord_wasm_host::security_v2_ops::validate_local_overlay_request;
 
 #[cfg(not(test))]

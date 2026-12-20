@@ -719,7 +719,9 @@ fn refuses_symlinked_builtin_plugins_dir_on_sync_and_remove() {
    let real_home = base.join("real-home");
    let real_home_paths = PhencordPaths::from_root(real_home.clone());
    real_home_paths.ensure_dirs().unwrap();
-   let stale = real_home_paths.plugins_dir.join(".plugins-builtin-new.7.0.deadbeef");
+   let stale = real_home_paths
+      .plugins_dir
+      .join(".plugins-builtin-new.7.0.deadbeef");
    fs::create_dir_all(&stale).unwrap();
    let sym_home = base.join("sym-home");
    symlink(&real_home, &sym_home).unwrap();
@@ -760,8 +762,8 @@ fn rejects_case_insensitive_collisions_and_windows_illegal_or_reserved_names() {
    assert!(sync_builtin_plugins_from_bundle(&paths, &ci_bundle, None, None, false).is_err());
    assert!(parse_and_validate_manifest(&ci_manifest).is_err());
 
-   // Windows reserved device names, forbidden chars, trailing dot/space, control
-   // chars, and non-ASCII names.
+   // Windows reserved device names, forbidden chars, trailing dot/space,
+   // control chars, and non-ASCII names.
    let bad_names = [
       "CON.wasm",
       "con.wasm",
@@ -801,7 +803,12 @@ fn rejects_case_insensitive_collisions_and_windows_illegal_or_reserved_names() {
 
    // Safe names including words that merely start with reserved prefixes stay
    // accepted.
-   for good in ["console.wasm", "auxiliary.wasm", "com10.wasm", "a_b-1.0.wasm"] {
+   for good in [
+      "console.wasm",
+      "auxiliary.wasm",
+      "com10.wasm",
+      "a_b-1.0.wasm",
+   ] {
       assert!(
          manifest::is_safe_plain_wasm_filename(good),
          "expected safe filename {good:?} to pass"
@@ -822,7 +829,9 @@ fn rejects_case_insensitive_collisions_and_windows_illegal_or_reserved_names() {
       let outside = root.join("outside-temp");
       fs::create_dir_all(&outside).unwrap();
       fs::write(outside.join("keep.txt"), b"SAFE").unwrap();
-      let sym_tmp = paths.plugins_dir.join(".plugins-builtin-old.123.0.deadbeef");
+      let sym_tmp = paths
+         .plugins_dir
+         .join(".plugins-builtin-old.123.0.deadbeef");
       std::os::unix::fs::symlink(&outside, &sym_tmp).unwrap();
       cleanup_stale_builtin_plugin_temps(&paths);
       assert!(!d1.exists());

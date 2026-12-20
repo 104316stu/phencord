@@ -22,12 +22,35 @@ use super::{
    registry::REGISTRY,
 };
 
-/// Dispatches an outgoing Discord message JSON object through every currently
-/// active subscriber.
-pub fn dispatch_outgoing_message(msg: &mut serde_json::Value) -> bool {
+pub(super) fn combine_outgoing_outcome(
+   native_modified: bool,
+   wasm_outcome: crate::wasm_bridge::OutgoingDispatchOutcome,
+) -> crate::wasm_bridge::OutgoingDispatchOutcome {
+   use crate::wasm_bridge::OutgoingDispatchOutcome;
+
+   match wasm_outcome {
+      OutgoingDispatchOutcome::Blocked => OutgoingDispatchOutcome::Blocked,
+      OutgoingDispatchOutcome::Modified => OutgoingDispatchOutcome::Modified,
+      OutgoingDispatchOutcome::Unchanged => {
+         if native_modified {
+            OutgoingDispatchOutcome::Modified
+         } else {
+            OutgoingDispatchOutcome::Unchanged
+         }
+      },
+   }
+}
+
+/// Dispatches an outgoing Discord message JSON object through active native and
+/// WASM subscribers, preserving `Verdict::Block`.
+pub(crate) fn dispatch_outgoing_message_outcome(
+   msg: &mut serde_json::Value,
+) -> crate::wasm_bridge::OutgoingDispatchOutcome {
+   use crate::wasm_bridge::OutgoingDispatchOutcome;
+
    let (indices, cfg) = {
       let Ok(st) = STATE.read() else {
-         return false;
+         return OutgoingDispatchOutcome::Unchanged;
       };
       (st.active_outgoing.clone(), Arc::clone(&st.last_config))
    };
@@ -42,10 +65,20 @@ pub fn dispatch_outgoing_message(msg: &mut serde_json::Value) -> bool {
          }
       }
    }
-   if crate::wasm_bridge::dispatch_outgoing_message(msg) {
-      modified = true;
-   }
-   modified
+   combine_outgoing_outcome(
+      modified,
+      crate::wasm_bridge::dispatch_outgoing_message_outcome(msg),
+   )
+}
+
+/// Dispatches an outgoing Discord message JSON object through every currently
+/// active subscriber.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn dispatch_outgoing_message(msg: &mut serde_json::Value) -> bool {
+   matches!(
+      dispatch_outgoing_message_outcome(msg),
+      crate::wasm_bridge::OutgoingDispatchOutcome::Modified
+   )
 }
 
 /// Dispatches an edited Discord message string through every currently active

@@ -91,7 +91,10 @@ pub(crate) fn set_ui_targets(plugin_id: &str, targets: &[UiTarget]) -> Result<()
       }
       state::publish_ui_table(&st);
       state::publish_flags(&st);
-      (!st.ui_targets.is_empty() || !st.ui_text_scopes.is_empty(), had_ui)
+      (
+         !st.ui_targets.is_empty() || !st.ui_text_scopes.is_empty(),
+         had_ui,
+      )
    };
    let mut dirty = state::IO_DIRTY_UI_SYNC;
    if any_ui || had_ui {
@@ -118,7 +121,10 @@ pub(crate) fn set_ui_text_scopes(plugin_id: &str, scopes: &[UiTarget]) -> Result
       }
       state::publish_ui_table(&st);
       state::publish_flags(&st);
-      (!st.ui_targets.is_empty() || !st.ui_text_scopes.is_empty(), had_ui)
+      (
+         !st.ui_targets.is_empty() || !st.ui_text_scopes.is_empty(),
+         had_ui,
+      )
    };
    let mut dirty = state::IO_DIRTY_UI_SYNC;
    if any_ui || had_ui {
@@ -147,7 +153,8 @@ pub(crate) fn register_menu_contributor(
       if dedup.is_empty() {
          st.menu_contributors.remove(plugin_id);
       } else {
-         st.menu_contributors.insert(plugin_id.to_owned(), dedup.clone());
+         st.menu_contributors
+            .insert(plugin_id.to_owned(), dedup.clone());
       }
       state::publish_flags(&st);
       (
@@ -231,8 +238,12 @@ pub(crate) fn composer_mention(
    if !is_valid_snowflake(channel_id) || !is_valid_snowflake(user_id) {
       return Err(HostError::InvalidArgument);
    }
-   let ch = channel_id.parse::<u64>().map_err(|_| HostError::InvalidArgument)?;
-   let uid = user_id.parse::<u64>().map_err(|_| HostError::InvalidArgument)?;
+   let ch = channel_id
+      .parse::<u64>()
+      .map_err(|_| HostError::InvalidArgument)?;
+   let uid = user_id
+      .parse::<u64>()
+      .map_err(|_| HostError::InvalidArgument)?;
    if crate::actions::composer_mention(ch, uid) {
       Ok(())
    } else {
@@ -384,7 +395,8 @@ pub(crate) fn cancel_request(plugin_id: &str, req_id: u64) -> Result<(), HostErr
 }
 
 /// Updates `plugin_id`'s REST response observation bitmask, syncs the combined
-/// union mask into `rest_intercept`, and starts/stops the lazy cross-OS drainer.
+/// union mask into `rest_intercept`, and starts/stops the lazy cross-OS
+/// drainer.
 pub(crate) fn subscribe_rest_responses(
    plugin_id: &str,
    classes: &[RestInterceptClass],
@@ -392,9 +404,9 @@ pub(crate) fn subscribe_rest_responses(
    if classes.len() > MAX_REST_INTERCEPT_CLASSES {
       return Err(HostError::LimitExceeded);
    }
-   let mask = classes
-      .iter()
-      .fold(0u32, |acc, &c| acc | rest_store_bridge::rest_intercept_class_bit(c));
+   let mask = classes.iter().fold(0u32, |acc, &c| {
+      acc | rest_store_bridge::rest_intercept_class_bit(c)
+   });
    let (prev_combined, combined) = {
       let mut st = state::lock_state();
       if mask == 0 {

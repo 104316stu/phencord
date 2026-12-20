@@ -457,4 +457,5 @@ pub(super) fn set_ui_thread_for_tests(tid: Option<ThreadId>) {
 pub(super) fn reset_runtime_for_tests() {
    addrs::reset_addrs_for_tests();
    set_app_ptr_for_tests(0);
+   super::active_channel::reset_for_tests();
 }

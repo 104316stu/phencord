@@ -1,7 +1,6 @@
 //! Safe native context-menu, search-query, and floating-motion API for built-in
 //! plugins.
 #![allow(dead_code)]
-//!
 //! All hooks behind this API are strictly lazy: if no enabled plugin registers
 //! a menu contributor, search policy, or motion fade override, zero hooks are
 //! attached.

@@ -1,5 +1,8 @@
 use std::{
-   cell::Cell,
+   cell::{
+      Cell,
+      RefCell,
+   },
    ffi::c_void,
 };
 
@@ -9,13 +12,39 @@ use serde_json::{
 };
 
 use super::{
+   OUTGOING_BLOCK_SENTINEL,
+   OUTGOING_MODE_FORUM_POST,
+   OUTGOING_MODE_MESSAGE,
+   OUTGOING_MODE_NONE,
+   OutgoingJsonOutcome,
    capture_source_ptr,
+   dispatch_and_call_parse_json_value,
+   dispatch_forum_post_json_with,
+   dispatch_outgoing_json_with,
    parse_rewritten_message,
    run_keeping_own_text,
 };
+use crate::wasm_bridge::OutgoingDispatchOutcome;
 
 thread_local! {
     static PARSED: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static PARSED_BYTES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+unsafe extern "C" fn fake_parse_json_value(
+   sret: *mut c_void,
+   ptr: *const u8,
+   len: usize,
+) -> *mut c_void {
+   PARSED.with(|p| p.set((ptr as usize, len)));
+   let bytes = if ptr.is_null() || len == 0 {
+      Vec::new()
+   } else {
+      // SAFETY: Test callers pass live slices or `OUTGOING_BLOCK_SENTINEL`.
+      unsafe { std::slice::from_raw_parts(ptr, len).to_vec() }
+   };
+   PARSED_BYTES.with(|b| *b.borrow_mut() = bytes);
+   sret
 }
 
 /// Stands in for Discord's parser: remembers which buffer it was handed (the
@@ -135,4 +164,176 @@ fn own_reply_target_text_is_undone_foreign_one_stays() {
 fn untouched_message_reports_no_change() {
    let mut msg = json!({ "id": "1", "author": { "id": "42" }, "content": "mine" });
    assert!(!run_keeping_own_text(&mut msg, &[42], |_| false));
+}
+
+#[test]
+fn parse_json_detour_passes_bang_sentinel_when_outgoing_message_is_blocked() {
+   let raw = br#"{"content":"/edituser test"}"#;
+   let mut sret_slot = 0usize;
+   let sret = (&raw mut sret_slot).cast::<c_void>();
+   let forum_called = Cell::new(false);
+
+   // SAFETY: `fake_parse_json_value` only records the slice and returns `sret`.
+   let ret = unsafe {
+      dispatch_and_call_parse_json_value(
+         fake_parse_json_value,
+         sret,
+         raw.as_ptr(),
+         raw.len(),
+         OUTGOING_MODE_MESSAGE,
+         |bytes| {
+            assert_eq!(bytes, raw);
+            OutgoingJsonOutcome::Blocked
+         },
+         |_| {
+            forum_called.set(true);
+            OutgoingJsonOutcome::Unchanged
+         },
+      )
+   };
+
+   assert_eq!(ret, sret);
+   assert!(!forum_called.get());
+   assert_eq!(PARSED.with(Cell::get).1, 1);
+   assert_eq!(
+      PARSED_BYTES.with(|b| b.borrow().clone()),
+      OUTGOING_BLOCK_SENTINEL
+   );
+   assert_eq!(PARSED_BYTES.with(|b| b.borrow().clone()), b"!");
+}
+
+#[test]
+fn parse_json_detour_passes_bang_sentinel_when_forum_post_is_blocked() {
+   let raw = br#"{"name":"Topic","message":{"content":"/petpet"}}"#;
+   let mut sret_slot = 0usize;
+   let sret = (&raw mut sret_slot).cast::<c_void>();
+   let msg_called = Cell::new(false);
+
+   // SAFETY: `fake_parse_json_value` only records the slice and returns `sret`.
+   let ret = unsafe {
+      dispatch_and_call_parse_json_value(
+         fake_parse_json_value,
+         sret,
+         raw.as_ptr(),
+         raw.len(),
+         OUTGOING_MODE_FORUM_POST,
+         |_| {
+            msg_called.set(true);
+            OutgoingJsonOutcome::Unchanged
+         },
+         |bytes| {
+            assert_eq!(bytes, raw);
+            dispatch_forum_post_json_with(bytes, |inner| {
+               let parsed: Value = serde_json::from_slice(inner).expect("inner json");
+               assert_eq!(parsed["content"], "/petpet");
+               OutgoingJsonOutcome::Blocked
+            })
+         },
+      )
+   };
+
+   assert_eq!(ret, sret);
+   assert!(!msg_called.get());
+   assert_eq!(PARSED.with(Cell::get).1, 1);
+   assert_eq!(PARSED_BYTES.with(|b| b.borrow().clone()), b"!");
+}
+
+#[test]
+fn parse_json_detour_forwards_modified_unchanged_and_panic_fallback() {
+   let raw = br#"{"content":"hello"}"#;
+   let rewritten = br#"{"content":"clean"}"#.to_vec();
+   let mut sret_slot = 0usize;
+   let sret = (&raw mut sret_slot).cast::<c_void>();
+
+   // Modified forwards rewritten bytes.
+   // SAFETY: `fake_parse_json_value` only records the slice and returns `sret`.
+   let _ = unsafe {
+      dispatch_and_call_parse_json_value(
+         fake_parse_json_value,
+         sret,
+         raw.as_ptr(),
+         raw.len(),
+         OUTGOING_MODE_MESSAGE,
+         |_| OutgoingJsonOutcome::Modified(rewritten.clone()),
+         |_| OutgoingJsonOutcome::Unchanged,
+      )
+   };
+   assert_eq!(PARSED_BYTES.with(|b| b.borrow().clone()), rewritten);
+
+   // Unchanged forwards original pointer and length.
+   // SAFETY: `fake_parse_json_value` only records the slice and returns `sret`.
+   let _ = unsafe {
+      dispatch_and_call_parse_json_value(
+         fake_parse_json_value,
+         sret,
+         raw.as_ptr(),
+         raw.len(),
+         OUTGOING_MODE_MESSAGE,
+         |_| OutgoingJsonOutcome::Unchanged,
+         |_| OutgoingJsonOutcome::Unchanged,
+      )
+   };
+   assert_eq!(PARSED.with(Cell::get), (raw.as_ptr() as usize, raw.len()));
+
+   // MODE_NONE skips both dispatchers and forwards original bytes.
+   // SAFETY: `fake_parse_json_value` only records the slice and returns `sret`.
+   let _ = unsafe {
+      dispatch_and_call_parse_json_value(
+         fake_parse_json_value,
+         sret,
+         raw.as_ptr(),
+         raw.len(),
+         OUTGOING_MODE_NONE,
+         |_| panic!("must not dispatch when mode is NONE"),
+         |_| panic!("must not dispatch forum post when mode is NONE"),
+      )
+   };
+   assert_eq!(PARSED.with(Cell::get), (raw.as_ptr() as usize, raw.len()));
+
+   // Panic in dispatcher fails open safely with original bytes.
+   // SAFETY: `fake_parse_json_value` only records the slice and returns `sret`.
+   let _ = unsafe {
+      dispatch_and_call_parse_json_value(
+         fake_parse_json_value,
+         sret,
+         raw.as_ptr(),
+         raw.len(),
+         OUTGOING_MODE_MESSAGE,
+         |_| panic!("boom"),
+         |_| OutgoingJsonOutcome::Unchanged,
+      )
+   };
+   assert_eq!(PARSED.with(Cell::get), (raw.as_ptr() as usize, raw.len()));
+}
+
+#[test]
+fn outgoing_block_overrides_earlier_fakenitro_and_forum_wrapper_rewrites() {
+   let raw = br#"{"content":"nitro /edituser"}"#;
+   let blocked = dispatch_outgoing_json_with(
+      raw,
+      |_| Some(br#"{"content":"rewritten /edituser"}"#.to_vec()),
+      true,
+      |val| {
+         assert_eq!(val["content"], "rewritten /edituser");
+         OutgoingDispatchOutcome::Blocked
+      },
+   );
+   assert_eq!(blocked, OutgoingJsonOutcome::Blocked);
+
+   let forum_raw = br#"{"name":"Thread","message":{"content":"hi"}}"#;
+   let forum_mod = dispatch_forum_post_json_with(forum_raw, |_| {
+      OutgoingJsonOutcome::Modified(br#"{"content":"edited"}"#.to_vec())
+   });
+   let OutgoingJsonOutcome::Modified(bytes) = forum_mod else {
+      panic!("expected Modified forum payload");
+   };
+   let parsed: Value = serde_json::from_slice(&bytes).expect("forum json");
+   assert_eq!(parsed["name"], "Thread");
+   assert_eq!(parsed["message"]["content"], "edited");
+
+   let missing_msg = br#"{"name":"Thread"}"#;
+   assert_eq!(
+      dispatch_forum_post_json_with(missing_msg, |_| OutgoingJsonOutcome::Blocked),
+      OutgoingJsonOutcome::Unchanged
+   );
 }

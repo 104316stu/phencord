@@ -15,7 +15,10 @@ use serde_json::{
 
 fn to_ipc_custom_rpc(snap: &CustomRpcSnapshot) -> crate::rpc_ipc::CustomRpcSnapshot {
    let mut activity = Map::new();
-   activity.insert("application_id".to_owned(), Value::String(snap.app_id.clone()));
+   activity.insert(
+      "application_id".to_owned(),
+      Value::String(snap.app_id.clone()),
+   );
    if !snap.app_name.is_empty() {
       activity.insert("name".to_owned(), Value::String(snap.app_name.clone()));
    }
@@ -75,7 +78,10 @@ fn to_ipc_custom_rpc(snap: &CustomRpcSnapshot) -> crate::rpc_ipc::CustomRpcSnaps
 
 fn to_ipc_music_rpc(
    snap: &MusicRpcSnapshot,
-) -> (crate::rpc_ipc::MusicRpcSnapshot, crate::rpc_ipc::MusicTypedConfig) {
+) -> (
+   crate::rpc_ipc::MusicRpcSnapshot,
+   crate::rpc_ipc::MusicTypedConfig,
+) {
    let ipc = crate::rpc_ipc::MusicRpcSnapshot {
       active:           !snap.username.trim().is_empty(),
       backend:          snap.provider.clone(),
@@ -108,9 +114,10 @@ fn to_ipc_music_rpc(
 
 pub(super) fn push_custom_rpc(next: Option<&CustomRpcSnapshot>) {
    #[cfg(not(test))]
-   crate::rpc_ipc::update_custom_rpc(
-      next.map_or_else(crate::rpc_ipc::CustomRpcSnapshot::default, to_ipc_custom_rpc),
-   );
+   crate::rpc_ipc::update_custom_rpc(next.map_or_else(
+      crate::rpc_ipc::CustomRpcSnapshot::default,
+      to_ipc_custom_rpc,
+   ));
    #[cfg(test)]
    let _ = next.map(to_ipc_custom_rpc);
 }

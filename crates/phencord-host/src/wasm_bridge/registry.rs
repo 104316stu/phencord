@@ -58,9 +58,8 @@ pub(super) fn publish_active_snapshot(
    grants: GrantSet,
 ) {
    #[cfg(test)]
-   let grants = GrantSet::from_bits_u64(
-      grants.bits_u64() | TEST_EXTRA_GRANTS_U64.load(Ordering::Acquire),
-   );
+   let grants =
+      GrantSet::from_bits_u64(grants.bits_u64() | TEST_EXTRA_GRANTS_U64.load(Ordering::Acquire));
    let caps = grants_to_hook_caps(grants);
    let active_len = active_set.len();
    *ACTIVE_IDS.write().unwrap_or_else(PoisonError::into_inner) = active_set;

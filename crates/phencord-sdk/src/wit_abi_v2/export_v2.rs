@@ -1,8 +1,10 @@
-//! Declarative `export_plugin_v2!` macro wiring all `plugin-v2` guest interfaces.
+//! Declarative `export_plugin_v2!` macro wiring all `plugin-v2` guest
+//! interfaces.
 
 #![forbid(unsafe_code)]
 
-/// Exports a [`crate::plugin_v2::PluginV2`] implementation as a WebAssembly Component v0.2 guest.
+/// Exports a [`crate::plugin_v2::PluginV2`] implementation as a WebAssembly
+/// Component v0.2 guest.
 #[macro_export]
 macro_rules! export_plugin_v2 {
     ($plugin_ty:ty) => {
@@ -175,12 +177,23 @@ macro_rules! export_plugin_v2 {
                 __PHENCORD_PLUGIN_V2_STATE
                     .with(|s| $crate::wit_abi_v2::bridge_v2_on_visible_channel(s, req_id, channel_id))
             }
+            fn on_http_response(ev: $crate::wit_abi_v2::guest_async::HttpResponseEvent) {
+                __PHENCORD_PLUGIN_V2_STATE
+                    .with(|s| $crate::wit_abi_v2::bridge_v2_on_http_response(s, ev))
+            }
         }
 
         impl $crate::wit_abi_v2::guest_timers::Guest for __PhencordPluginV2Guest {
             fn on_timer(timer_id: u64, now_ms: u64) {
                 __PHENCORD_PLUGIN_V2_STATE
                     .with(|s| $crate::wit_abi_v2::bridge_v2_on_timer(s, timer_id, now_ms))
+            }
+        }
+
+        impl $crate::wit_abi_v2::guest_keybinds::Guest for __PhencordPluginV2Guest {
+            fn on_keybind(ev: $crate::wit_abi_v2::guest_keybinds::KeybindEvent) {
+                __PHENCORD_PLUGIN_V2_STATE
+                    .with(|s| $crate::wit_abi_v2::bridge_v2_on_keybind(s, ev))
             }
         }
 

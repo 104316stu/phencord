@@ -4,6 +4,7 @@
 //! Draws only when the wallpaper, settings, or window bounds change (~0% CPU
 //! and GPU in idle).
 
+pub mod oneko;
 #[forbid(unsafe_code)] pub mod picture;
 #[cfg(any(target_os = "windows", test))]
 #[forbid(unsafe_code)]

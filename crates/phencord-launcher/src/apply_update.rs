@@ -395,7 +395,12 @@ fn swap_binary_file_keep_backup(src: &Path, dst: &Path, bytes: &[u8]) -> Result<
    })
 }
 
-fn swap_binary_file(src: &Path, dst: &Path, bytes: &[u8], canon_stage: Option<&Path>) -> Result<()> {
+fn swap_binary_file(
+   src: &Path,
+   dst: &Path,
+   bytes: &[u8],
+   canon_stage: Option<&Path>,
+) -> Result<()> {
    swap_binary_file_keep_backup(src, dst, bytes)?.finish(canon_stage);
    Ok(())
 }
@@ -512,9 +517,7 @@ fn run_apply_update_with_paths(parsed: &ApplyUpdateArgs, paths: &PhencordPaths) 
       .map(|p| p.stage_dir.clone())
       .or_else(|| resolve_contained_stage_dir(paths).ok());
    let wasm_bundle_canon = prepared_wasm.as_ref().map(|p| p.bundle_path.clone());
-   let wasm_manifest_canon = prepared_wasm
-      .as_ref()
-      .and_then(|p| p.manifest_path.clone());
+   let wasm_manifest_canon = prepared_wasm.as_ref().and_then(|p| p.manifest_path.clone());
    let staged_wasm = prepared_wasm.map(|p| p.staged);
 
    if parsed.pid != 0 && parsed.pid != std::process::id() {

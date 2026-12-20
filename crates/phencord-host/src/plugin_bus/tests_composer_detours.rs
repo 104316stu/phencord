@@ -306,7 +306,8 @@ fn gif_and_sticker_picker_detours_intercept_state_zero_and_fallback_otherwise() 
       format!("true:{url}")
    )]);
 
-   // Revoking gifPaste before the next click forwards straight to original poll.
+   // Revoking gifPaste before the next click forwards straight to original
+   // poll.
    disable_plugin("gifPaste");
    unsafe { detour_gif_picker_send(&raw mut out, gif_fut.as_ptr(), std::ptr::null_mut()) };
    assert_eq!(ORIG_CALLS.load(Ordering::Acquire), 1);

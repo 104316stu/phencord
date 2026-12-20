@@ -1,0 +1,243 @@
+//! Lock-free Wave 3 client UI policy flags and pure clamping/sorting helpers.
+//!
+//! Bit positions match Wave 3a `set-client-ui-policy`. Writers store
+//! `AVATAR_ZOOM_X100` and `FRIEND_SORT_MODE` with `Ordering::Release` before
+//! publishing `POLICY_BITS` with `Ordering::Release`, and readers load
+//! `POLICY_BITS` with `Ordering::Acquire` so dependent fields stay ordered.
+
+#![forbid(unsafe_code)]
+#![allow(dead_code)]
+
+use std::sync::atomic::{
+   AtomicU8,
+   AtomicU32,
+   Ordering,
+};
+
+pub const POLICY_ALWAYS_TRUST: u32 = 1 << 0;
+pub const POLICY_BETTER_GIF_PICKER: u32 = 1 << 1;
+pub const POLICY_PICTURE_IN_PICTURE: u32 = 1 << 2;
+pub const POLICY_VOICE_MESSAGES: u32 = 1 << 3;
+pub const POLICY_REVEAL_ALL_SPOILERS: u32 = 1 << 4;
+pub const POLICY_UNLOCKED_AVATAR_ZOOM: u32 = 1 << 5;
+pub const POLICY_COLOR_SIGHTED: u32 = 1 << 6;
+pub const POLICY_NO_PROFILE_THEMES: u32 = 1 << 7;
+pub const POLICY_NO_BLOCKED_MESSAGES: u32 = 1 << 8;
+pub const POLICY_SORT_FRIEND_REQUESTS: u32 = 1 << 9;
+pub const POLICY_BETTER_FOLDERS_CLOSE_OTHERS: u32 = 1 << 10;
+pub const POLICY_SHOW_HIDDEN_TIMEOUT_PERM: u32 = 1 << 11;
+pub const POLICY_SHOW_HIDDEN_MOD_VIEW: u32 = 1 << 12;
+pub const POLICY_SHIKI_CODEBLOCKS: u32 = 1 << 13;
+pub const POLICY_IMAGE_ZOOM: u32 = 1 << 14;
+pub const POLICY_BETTER_UPLOAD_BUTTON: u32 = 1 << 15;
+
+pub const DEFAULT_AVATAR_ZOOM_X100: u32 = 200;
+pub const MIN_AVATAR_ZOOM_X100: u32 = 100;
+pub const MAX_AVATAR_ZOOM_X100: u32 = 1600;
+
+pub const FRIEND_SORT_DEFAULT: u8 = 0;
+pub const FRIEND_SORT_ASC: u8 = 1;
+pub const FRIEND_SORT_DESC: u8 = 2;
+
+static POLICY_BITS: AtomicU32 = AtomicU32::new(0);
+static AVATAR_ZOOM_X100: AtomicU32 = AtomicU32::new(DEFAULT_AVATAR_ZOOM_X100);
+static FRIEND_SORT_MODE: AtomicU8 = AtomicU8::new(FRIEND_SORT_DEFAULT);
+
+/// Clamps an integer `zoom * 100` multiplier into `100..=1600`.
+#[inline]
+pub const fn clamp_zoom_x100(zoom_x100: u32) -> u32 {
+   if zoom_x100 < MIN_AVATAR_ZOOM_X100 {
+      MIN_AVATAR_ZOOM_X100
+   } else if zoom_x100 > MAX_AVATAR_ZOOM_X100 {
+      MAX_AVATAR_ZOOM_X100
+   } else {
+      zoom_x100
+   }
+}
+
+/// Converts a floating-point zoom limit into a clamped `zoom * 100` value in
+/// `100..=1600`. Non-finite `NaN` or negative inputs clamp to `100`.
+#[inline]
+pub fn avatar_zoom_f32_to_x100(zoom: f32) -> u32 {
+   if !zoom.is_finite() {
+      return if zoom.is_sign_positive() && zoom.is_infinite() {
+         MAX_AVATAR_ZOOM_X100
+      } else {
+         MIN_AVATAR_ZOOM_X100
+      };
+   }
+   let scaled = (zoom * 100.0).round();
+   if scaled <= MIN_AVATAR_ZOOM_X100 as f32 {
+      MIN_AVATAR_ZOOM_X100
+   } else if scaled >= MAX_AVATAR_ZOOM_X100 as f32 {
+      MAX_AVATAR_ZOOM_X100
+   } else {
+      scaled as u32
+   }
+}
+
+/// Clamps a runtime avatar zoom factor into `1.0..=max_zoom` (`NaN` -> `1.0`).
+#[inline]
+pub fn clamp_avatar_zoom(zoom: f32, max_zoom: f32) -> f32 {
+   let hi = if max_zoom.is_finite() {
+      max_zoom.max(1.0)
+   } else {
+      1.0
+   };
+   if !zoom.is_finite() {
+      return 1.0;
+   }
+   zoom.clamp(1.0, hi)
+}
+
+/// Clamps a friend-request sort mode into `0..=2`.
+#[inline]
+pub const fn clamp_friend_sort_mode(mode: u8) -> u8 {
+   if mode > FRIEND_SORT_DESC {
+      FRIEND_SORT_DESC
+   } else {
+      mode
+   }
+}
+
+/// Atomically updates all Wave 3 policy flags and scalar parameters.
+pub fn set_policy_state(bits: u32, zoom_x100: u32, friend_sort_mode: u8) {
+   AVATAR_ZOOM_X100.store(clamp_zoom_x100(zoom_x100), Ordering::Release);
+   FRIEND_SORT_MODE.store(clamp_friend_sort_mode(friend_sort_mode), Ordering::Release);
+   POLICY_BITS.store(bits, Ordering::Release);
+}
+
+/// Returns the current Wave 3 policy bitmask.
+#[inline]
+pub fn policy_bits() -> u32 {
+   POLICY_BITS.load(Ordering::Acquire)
+}
+
+/// Returns `true` when every bit in non-zero `bit` is enabled.
+#[inline]
+pub fn is_policy_enabled(bit: u32) -> bool {
+   bit != 0 && (POLICY_BITS.load(Ordering::Acquire) & bit) == bit
+}
+
+/// Returns the configured maximum avatar crop zoom (`1.0..=16.0`).
+#[inline]
+pub fn avatar_zoom_max() -> f32 {
+   AVATAR_ZOOM_X100.load(Ordering::Acquire) as f32 / 100.0
+}
+
+/// Returns the configured friend-request sort mode (`0..=2`).
+#[inline]
+pub fn friend_sort_mode() -> u8 {
+   FRIEND_SORT_MODE.load(Ordering::Acquire)
+}
+
+/// Resets all Wave 3 policy flags and parameters to defaults.
+pub fn reset_policy_state() {
+   set_policy_state(0, DEFAULT_AVATAR_ZOOM_X100, FRIEND_SORT_DEFAULT);
+}
+
+/// Returns `true` only for `http://` or `https://` URLs (case-insensitive).
+/// Prevents `POLICY_ALWAYS_TRUST` from bypassing checks on non-web schemes.
+#[inline]
+pub(super) fn is_http_or_https_url(url: &str) -> bool {
+   let bytes = url.as_bytes();
+   (bytes.len() >= 8 && bytes[..8].eq_ignore_ascii_case(b"https://"))
+      || (bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"http://"))
+}
+
+/// Exact output of `set_zoom` pan-bound recomputation:
+/// `(max_y, min_y, min_x, max_x, pan_x, pan_y, clamped_zoom)`.
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   test
+))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_avatar_zoom_pan(
+   zoom: f32,
+   max_zoom: f32,
+   img_w: f32,
+   img_h: f32,
+   crop_w: f32,
+   crop_h: f32,
+   pan_x: f32,
+   pan_y: f32,
+) -> Option<[f32; 7]> {
+   if !img_w.is_finite()
+      || !img_h.is_finite()
+      || !crop_w.is_finite()
+      || !crop_h.is_finite()
+      || !pan_x.is_finite()
+      || !pan_y.is_finite()
+   {
+      return None;
+   }
+   let clamped = clamp_avatar_zoom(zoom, max_zoom);
+   let dx = clamped * img_w - crop_w;
+   let dy = clamped * img_h - crop_h;
+   let half_x = dx * 0.5;
+   let half_y = dy * 0.5;
+   let (min_x, max_x) = if dx != 0.0 {
+      (-half_x.abs(), half_x)
+   } else {
+      (0.0, 0.0)
+   };
+   let (max_y, min_y) = if dy != 0.0 {
+      (half_y, -half_y.abs())
+   } else {
+      (0.0, 0.0)
+   };
+   let next_x = pan_x.max(min_x).min(max_x);
+   let next_y = pan_y.max(min_y).min(max_y);
+   Some([max_y, min_y, min_x, max_x, next_x, next_y, clamped])
+}
+
+/// Reads `since: Option<u64>` from a compacted 32-byte friend-request entry
+/// verified on macOS `arm64` `2.0.101686` (`+0x00` tag == 1, `+0x08` value).
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   test
+))]
+#[inline]
+fn entry_since(entry: &[u8; 32]) -> Option<u64> {
+   let tag = u64::from_ne_bytes([
+      entry[0], entry[1], entry[2], entry[3], entry[4], entry[5], entry[6], entry[7],
+   ]);
+   if tag != 1 {
+      return None;
+   }
+   Some(u64::from_ne_bytes([
+      entry[8], entry[9], entry[10], entry[11], entry[12], entry[13], entry[14], entry[15],
+   ]))
+}
+
+/// Stably sorts compacted 32-byte friend-request entries by `since` while
+/// placing entries without a timestamp at the end.
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   test
+))]
+pub(super) fn sort_friend_request_entries(entries: &mut [[u8; 32]], mode: u8) {
+   use std::cmp::Ordering as CmpOrdering;
+
+   if mode == FRIEND_SORT_DEFAULT || entries.len() < 2 {
+      return;
+   }
+   let asc = mode == FRIEND_SORT_ASC;
+   entries.sort_by(|a, b| {
+      match (entry_since(a), entry_since(b)) {
+         (Some(x), Some(y)) => {
+            if asc {
+               x.cmp(&y)
+            } else {
+               y.cmp(&x)
+            }
+         },
+         (Some(_), None) => CmpOrdering::Less,
+         (None, Some(_)) => CmpOrdering::Greater,
+         (None, None) => CmpOrdering::Equal,
+      }
+   });
+}

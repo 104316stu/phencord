@@ -281,10 +281,13 @@ fn message_sounds_follow_notification_volume_and_one_ping_per_dm() {
    publish(&ORIG_SOUND_CMD_SEND, fake_send as *const () as usize);
    publish(&ORIG_MESSAGE_ALERT, fake_alert as *const () as usize);
 
-   // Muted channel `900000000000000001` is silent; server channel `500` and alert-less sounds
-   // are scaled to 50%.
+   // Muted channel `900000000000000001` is silent; server channel `500` and
+   // alert-less sounds are scaled to 50%.
    assert_eq!(
-      play(&mut one_shot("sounds/message1.mp3", 1.0), Some((900000000000000001, 1))),
+      play(
+         &mut one_shot("sounds/message1.mp3", 1.0),
+         Some((900000000000000001, 1))
+      ),
       (1, 0.0)
    );
    assert_eq!(
@@ -297,7 +300,10 @@ fn message_sounds_follow_notification_volume_and_one_ping_per_dm() {
    );
    // A voice sound interleaving during an async alert hop is scaled, not muted,
    // and does not steal the pending alert for channel `900000000000000001`.
-   let (_, vol) = play(&mut one_shot("sounds/user_join.mp3", 0.4), Some((900000000000000001, 4)));
+   let (_, vol) = play(
+      &mut one_shot("sounds/user_join.mp3", 0.4),
+      Some((900000000000000001, 4)),
+   );
    assert!((vol - 0.2).abs() < 1.0e-6);
    assert_eq!(
       play(&mut one_shot("sounds/message1.mp3", 1.0), None),
@@ -364,8 +370,8 @@ fn vc_double_click_holds_only_sidebar_row_joins() {
       GUARD_RESULT.with(Cell::get).expect("guard ran")
    };
 
-   // Without an active WASM Grant::VoiceJoin plugin, all joins pass through cleanly.
-   // SAFETY: `ORIG_VOICE_JOIN_GUARD` holds `fake_guard`.
+   // Without an active WASM Grant::VoiceJoin plugin, all joins pass through
+   // cleanly. SAFETY: `ORIG_VOICE_JOIN_GUARD` holds `fake_guard`.
    assert_eq!(unsafe { detour_voice_join_guard(p, 777, 0, p) }, 0);
    assert_eq!(row_click(777, 1), 0);
    assert_eq!(row_click(778, 0), 0);
