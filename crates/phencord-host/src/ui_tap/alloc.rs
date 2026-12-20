@@ -28,6 +28,14 @@ pub(super) unsafe fn set(alloc: usize, dealloc: usize) {
    DEALLOC.store(dealloc, Ordering::Release);
 }
 
+pub(super) fn is_set() -> bool {
+   #[cfg(test)]
+   if test_hooks::is_active() {
+      return true;
+   }
+   ALLOC.load(Ordering::Acquire) != 0 && DEALLOC.load(Ordering::Acquire) != 0
+}
+
 fn alloc(size: usize, align: usize) -> Option<*mut u8> {
    #[cfg(test)]
    if let Some(ptr) = test_hooks::try_alloc(size, align) {
@@ -274,6 +282,10 @@ pub(super) mod test_hooks {
             )
          })
       }
+   }
+
+   pub(super) fn is_active() -> bool {
+      TRACKER.with(|t| t.borrow().active)
    }
 
    impl Drop for Guard {

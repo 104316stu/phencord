@@ -402,13 +402,25 @@ pub(super) unsafe fn install_shiki_hook(
    sigs: &Wave3HookSigs,
    outcome: &mut SyncOutcome,
 ) {
+   if !enabled || ORIG_SYNTAX_HIGHLIGHT_DISPATCH.load(Ordering::Acquire) != 0 {
+      return;
+   }
+   if !ui_tap::has_allocator() {
+      if sigs.syntax_highlight_dispatch_rva.is_some() {
+         summary.skipped += 1;
+         log::warn!(
+            "shiki_hook: Discord allocator unavailable, skipping syntax_highlight_dispatch hook"
+         );
+      }
+      return;
+   }
    // SAFETY: `attach_sret_into` exposes the hidden `0x30`-byte `sret` slot as
    // arg 0 on ARM64 (`x8` <-> `x0` thunk), SysV x86_64 (`rdi`), and Win64
    // (`rcx`), matching `detour_syntax_highlight_dispatch`.
    unsafe {
       attach_if_needed(
          summary,
-         enabled,
+         true,
          base_live,
          sigs.syntax_highlight_dispatch_rva,
          detour_syntax_highlight_dispatch as *const () as usize,

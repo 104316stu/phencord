@@ -247,6 +247,9 @@ pub(super) static DISCORD_DEALLOC_FN: AtomicUsize = AtomicUsize::new(0);
 pub unsafe fn set_discord_allocator(alloc: usize, dealloc: usize) {
    DISCORD_ALLOC_FN.store(alloc, Ordering::Release);
    DISCORD_DEALLOC_FN.store(dealloc, Ordering::Release);
+   // SAFETY: Caller guarantees `alloc`/`dealloc` are Discord's verified
+   // `__rust_alloc` and `__rust_dealloc` in the live process image.
+   unsafe { crate::ui_tap::set_allocator(alloc, dealloc) };
 }
 
 pub(super) fn discord_alloc(size: usize, align: usize) -> Option<*mut u8> {

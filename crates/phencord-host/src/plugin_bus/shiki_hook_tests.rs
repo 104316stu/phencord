@@ -551,3 +551,46 @@ fn live_attach_sret_into_matches_by_value_abi() {
    }
    assert_eq!(alloc.stats(), (2, 2, 0, 0));
 }
+
+#[test]
+fn install_shiki_hook_skips_without_allocator_and_syncs_from_plugin_bus() {
+   struct AllocResetGuard;
+   impl Drop for AllocResetGuard {
+      fn drop(&mut self) {
+         // SAFETY: Clears dummy test addresses on exit.
+         unsafe { crate::plugin_bus::set_discord_allocator(0, 0) };
+      }
+   }
+
+   let _lock = crate::plugins::api::THEME_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let _state = StateGuard::enter();
+   let _alloc_reset = AllocResetGuard;
+   // SAFETY: Ensure both allocator registries start empty without installing
+   // `AllocTestGuard`.
+   unsafe { crate::plugin_bus::set_discord_allocator(0, 0) };
+   assert!(!crate::ui_tap::has_allocator());
+
+   let sigs = phencord_sigscan::Wave3HookSigs {
+      syntax_highlight_dispatch_rva: Some(sample_by_value_dispatch as *const () as usize as u64),
+      ..phencord_sigscan::Wave3HookSigs::default()
+   };
+   let mut summary = super::wave3_hooks::Wave3InstallSummary::default();
+   let mut outcome = super::retry::SyncOutcome::default();
+   // SAFETY: Early return on missing allocator never attaches `sigs` target.
+   unsafe {
+      super::shiki_hook::install_shiki_hook(&mut summary, true, 0, &sigs, &mut outcome);
+   }
+   assert_eq!(summary.installed, 0);
+   assert_eq!(summary.failed, 0);
+   assert_eq!(summary.skipped, 1);
+   assert_eq!(ORIG_SYNTAX_HIGHLIGHT_DISPATCH.load(Ordering::Acquire), 0);
+
+   // Populating via `plugin_bus::set_discord_allocator` must satisfy
+   // `ui_tap::has_allocator()` without running `ui_tap::init`.
+   // SAFETY: Non-zero dummy addresses are never called and are cleared by
+   // `_alloc_reset` on drop.
+   unsafe { crate::plugin_bus::set_discord_allocator(0x1000, 0x2000) };
+   assert!(crate::ui_tap::has_allocator());
+}
