@@ -3,7 +3,6 @@
 #![forbid(unsafe_code)]
 
 use phencord_sdk::{
-   GatewayEvent,
    Grant,
    GrantV2,
    ImplementedHooks,
@@ -21,11 +20,6 @@ use phencord_sdk::{
 use super::{
    DISCORD_EPOCH_MS,
    DontRoundMyTimestamps,
-   cache::{
-      MAX_CACHED_ENTITIES,
-      MAX_READY_GUILDS,
-      ReadyPayload,
-   },
    decode_snowflake_ms,
    extract_timestamp_entity_id,
    floor_relative_text,
@@ -51,17 +45,10 @@ fn manifest_matches_catalog_and_least_privilege() {
    assert!(!m.base.default_enabled);
    assert!(!m.base.requires_restart);
    assert!(m.base.settings.is_empty());
-   assert_eq!(m.base.needs, vec![Grant::Gateway, Grant::Time]);
+   assert_eq!(m.base.needs, vec![Grant::Time]);
    assert_eq!(m.needs_v2, vec![GrantV2::UiTapText]);
-   assert_eq!(m.gateway_events, vec![
-      "READY",
-      "MESSAGE_CREATE",
-      "MESSAGE_UPDATE"
-   ]);
-   assert_eq!(
-      m.hooks,
-      ImplementedHooks::GATEWAY_EVENT | ImplementedHooks::UI_TEXT
-   );
+   assert!(m.gateway_events.is_empty());
+   assert_eq!(m.hooks, ImplementedHooks::UI_TEXT);
    let scopes = timestamp_text_scopes();
    assert_eq!(scopes, vec![
       UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
@@ -241,27 +228,17 @@ fn floor_relative_text_prevents_rounding_up() {
 }
 
 #[test]
-fn lifecycle_gateway_cache_and_ui_text_scope() {
+fn lifecycle_decodes_snowflake_directly_for_ui_text_scope() {
    let mut host = MockHostV2::for_plugin::<DontRoundMyTimestamps>();
    let base_ms = DISCORD_EPOCH_MS + 10_000_000_000;
    let delta_7_6y = (7.6 * 365.0 * 86_400.0) as u64 * 1_000;
    host.v1.unix_ms = base_ms + delta_7_6y;
 
    let msg_sf = make_snowflake(base_ms, 7);
-   let guild_sf = make_snowflake(base_ms + 5_000, 1);
    let mut h = TestHarnessV2::<DontRoundMyTimestamps>::with_host(host);
    h.enable().unwrap();
    assert_eq!(h.host().ui_text_scopes, timestamp_text_scopes());
    assert!(h.host().v1.css.is_none());
-
-   h.dispatch_gateway(&GatewayEvent {
-      name:            "READY".to_owned(),
-      payload_json:    format!(
-         r#"{{"user":{{"id":"{msg_sf}"}},"guilds":[{{"id":"{guild_sf}"}}]}}"#
-      ),
-      current_user_id: None,
-   });
-   assert_eq!(h.plugin().cached_len(), 2);
 
    let snap = UiTextSnapshot {
       matched_scope_idx: 0,
@@ -283,25 +260,14 @@ fn lifecycle_gateway_cache_and_ui_text_scope() {
    assert_eq!(ops, vec![UiTextOp::SetText("7 years ago".to_owned())]);
    assert_eq!(h.plugin().last_floored_text(), Some("7 years ago"));
 
-   // Cache remains strictly bounded under flood.
-   for i in 0..(MAX_CACHED_ENTITIES + 64) {
-      let id = make_snowflake(base_ms + i as u64, 1);
-      h.dispatch_gateway(&GatewayEvent {
-         name:            "MESSAGE_CREATE".to_owned(),
-         payload_json:    format!(r#"{{"id":"{id}"}}"#),
-         current_user_id: None,
-      });
-   }
-   assert_eq!(h.plugin().cached_len(), MAX_CACHED_ENTITIES);
-
    h.disable();
    assert!(h.host().ui_text_scopes.is_empty());
    assert!(h.host().v1.css.is_none());
-   assert_eq!(h.plugin().cached_len(), 0);
+   assert_eq!(h.plugin().last_floored_text(), None);
 }
 
 #[test]
-fn short_numeric_prefixes_rejected_and_ready_guilds_bounded() {
+fn short_numeric_prefixes_are_rejected() {
    assert_eq!(
       extract_timestamp_entity_id(&["chat-row-1".to_owned()]),
       None
@@ -315,22 +281,5 @@ fn short_numeric_prefixes_rejected_and_ready_guilds_bounded() {
    assert_eq!(
       extract_timestamp_entity_id(&[format!("chat-row-{valid_sf}.3.0")]),
       valid_sf.parse().ok()
-   );
-
-   let guilds_json: String = (0..(MAX_READY_GUILDS + 40))
-      .map(|i| {
-         format!(
-            r#"{{"id":"{}"}}"#,
-            make_snowflake(DISCORD_EPOCH_MS + 10_000_000_000 + i as u64, 1)
-         )
-      })
-      .collect::<Vec<_>>()
-      .join(",");
-   let raw = format!(r#"{{"guilds":[{guilds_json}],"user":{{"id":"{valid_sf}"}}}}"#);
-   let ready: ReadyPayload = serde_json::from_str(&raw).unwrap();
-   assert_eq!(ready.guilds.len(), MAX_READY_GUILDS);
-   assert_eq!(
-      ready.user.as_ref().and_then(|u| u.id.as_deref()),
-      Some(valid_sf.as_str())
    );
 }

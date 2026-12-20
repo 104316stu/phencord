@@ -3,18 +3,11 @@
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
-mod cache;
 pub mod relative;
 
-use cache::{
-   MessagePayload,
-   ReadyPayload,
-   TimestampCache,
-};
 use phencord_sdk::{
    Cx,
    CxV2,
-   GatewayEvent,
    NoSettings,
    Plugin,
    PluginError,
@@ -62,29 +55,19 @@ pub fn timestamp_text_scopes() -> Vec<UiTarget> {
     tags = ["Appearance", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, Time],
+    needs = [Time],
     needs_v2 = [UiTapText],
-    gateway_events = ["READY", "MESSAGE_CREATE", "MESSAGE_UPDATE"],
-    hooks = [GatewayEvent, UiText],
+    hooks = [UiText],
 )]
 #[derive(Debug, Default)]
 pub struct DontRoundMyTimestamps {
    enabled:      bool,
-   cache:        TimestampCache,
    last_floored: Option<String>,
 }
 
 impl DontRoundMyTimestamps {
-   pub fn cached_len(&self) -> usize {
-      self.cache.len()
-   }
-
    pub fn last_floored_text(&self) -> Option<&str> {
       self.last_floored.as_deref()
-   }
-
-   pub fn resolve_entity_ms(&self, entity_id: u64) -> Option<u64> {
-      self.cache.resolve_ms(entity_id)
    }
 
    pub fn apply_enable(&mut self, cx: &mut CxV2<'_, NoSettings>) -> Result<(), PluginError> {
@@ -95,7 +78,6 @@ impl DontRoundMyTimestamps {
 
    pub fn apply_disable(&mut self, cx: &mut CxV2<'_, NoSettings>) {
       self.enabled = false;
-      self.cache.clear();
       self.last_floored = None;
       let _ = cx.ui_tap().set_ui_text_scopes(&[]);
    }
@@ -126,25 +108,6 @@ impl PluginV2 for DontRoundMyTimestamps {
       self.apply_disable(cx);
    }
 
-   fn on_gateway_event_v2(&mut self, _cx: &mut CxV2<'_, Self::Settings>, event: &GatewayEvent) {
-      if !self.enabled {
-         return;
-      }
-      match event.name.as_str() {
-         "READY" => {
-            if let Ok(ready) = serde_json::from_str::<ReadyPayload>(&event.payload_json) {
-               self.cache.ingest_ready(&ready);
-            }
-         },
-         "MESSAGE_CREATE" | "MESSAGE_UPDATE" => {
-            if let Ok(msg) = serde_json::from_str::<MessagePayload>(&event.payload_json) {
-               self.cache.ingest_message(&msg);
-            }
-         },
-         _ => {},
-      }
-   }
-
    fn on_ui_text(
       &mut self,
       cx: &mut CxV2<'_, Self::Settings>,
@@ -156,7 +119,7 @@ impl PluginV2 for DontRoundMyTimestamps {
       let Some(entity_id) = extract_timestamp_entity_id(&snap.id_path) else {
          return Vec::new();
       };
-      let Some(target_ms) = self.cache.resolve_ms(entity_id) else {
+      let Some(target_ms) = decode_snowflake_u64_ms(entity_id) else {
          return Vec::new();
       };
       let Ok(now_ms) = cx.time().unix_ms() else {
