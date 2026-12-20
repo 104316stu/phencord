@@ -204,8 +204,7 @@ fn gateway_rest_menu_and_click_flow() {
    h.enable().unwrap();
    assert_eq!(h.host().menu_contributors, vec![
       MenuKind::Message,
-      MenuKind::ChatImage,
-      MenuKind::MediaViewer
+      MenuKind::ChatImage
    ]);
    assert!(!h.host().url_intercept);
    assert_eq!(h.host().rest_intercept_subs, vec![
@@ -255,8 +254,8 @@ fn gateway_rest_menu_and_click_flow() {
       Some(&("Opened SauceNAO search".to_owned(), ToastKind::Success))
    );
 
-   // ChatImage and MediaViewer menus use target.url directly and reject unsafe
-   // URLs.
+   // ChatImage uses target.url directly and rejects unsafe URLs; MediaViewer is
+   // unregistered and ignored.
    let direct_url = "https://media.discordapp.net/attachments/1/2/direct.png";
    let chat_img = image_target(MenuKind::ChatImage, Some(direct_url));
    let chat_items = h.dispatch_build_menu_items(&chat_img);
@@ -268,7 +267,10 @@ fn gateway_rest_menu_and_click_flow() {
       build_search_url(SearchEngine::TinEye, direct_url).as_deref()
    );
    let viewer_target = image_target(MenuKind::MediaViewer, Some(direct_url));
-   assert_eq!(h.dispatch_build_menu_items(&viewer_target).len(), 6);
+   assert!(h.dispatch_build_menu_items(&viewer_target).is_empty());
+   let open_count = h.host().open_urls.len();
+   h.dispatch_menu_click(SearchEngine::TinEye.item_id(), &viewer_target);
+   assert_eq!(h.host().open_urls.len(), open_count);
    let bad_img = image_target(MenuKind::ChatImage, Some("http://insecure.example/x.png"));
    assert!(h.dispatch_build_menu_items(&bad_img).is_empty());
    // Unsafe target.url must not fall back to cached message image.
@@ -450,7 +452,7 @@ fn open_url_error_falls_back_to_clipboard_and_toast() {
    h.host_mut().grants_v2.remove(&GrantV2::OpenUrl);
 
    let url = "https://cdn.discordapp.com/1/fallback.png";
-   let target = image_target(MenuKind::MediaViewer, Some(url));
+   let target = image_target(MenuKind::ChatImage, Some(url));
    h.dispatch_menu_click(SearchEngine::GoogleLens.item_id(), &target);
    assert!(h.host().open_urls.is_empty());
    assert_eq!(

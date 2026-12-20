@@ -72,11 +72,8 @@ impl ReverseImageSearch {
 
    pub fn apply_enable(&mut self, cx: &mut CxV2<'_, NoSettings>) -> Result<(), PluginError> {
       self.enabled = true;
-      cx.ui_tap().register_menu_contributor(&[
-         MenuKind::Message,
-         MenuKind::ChatImage,
-         MenuKind::MediaViewer,
-      ])?;
+      cx.ui_tap()
+         .register_menu_contributor(&[MenuKind::Message, MenuKind::ChatImage])?;
       cx.rest()
          .subscribe_rest_responses(&[RestInterceptClass::ChannelMessages])?;
       Ok(())
@@ -90,10 +87,7 @@ impl ReverseImageSearch {
    }
 
    fn is_supported_menu_kind(kind: MenuKind) -> bool {
-      matches!(
-         kind,
-         MenuKind::Message | MenuKind::ChatImage | MenuKind::MediaViewer
-      )
+      matches!(kind, MenuKind::Message | MenuKind::ChatImage)
    }
 
    fn resolve_target_urls(&self, target: &MenuTarget) -> Option<Vec<String>> {
