@@ -298,6 +298,13 @@ impl PluginV2 for RevealAllSpoilersPlugin {
             }
          },
          RevealScope::Chat => {
+            let msg_revealed = ev
+               .target_id
+               .as_deref()
+               .and_then(parse_nonzero_u64)
+               .is_some_and(|msg_id| {
+                  emit_reveal_payload(cx, format!(r#"{{"msg_id":"{msg_id}"}}"#))
+               });
             match cx.system().request_visible_channel() {
                Ok(req_id) => {
                   self.pending_visible_req = Some(req_id);
@@ -305,7 +312,11 @@ impl PluginV2 for RevealAllSpoilersPlugin {
                      stop_propagation: true,
                   }
                },
-               Err(_) => UiMouseVerdict::default(),
+               Err(_) => {
+                  UiMouseVerdict {
+                     stop_propagation: msg_revealed,
+                  }
+               },
             }
          },
       }
