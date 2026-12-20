@@ -377,6 +377,16 @@ pub(super) fn has_pipeline2_contributors() -> bool {
          .any(|c| c.kinds.iter().any(|k| k.is_pipeline2()))
 }
 
+/// Returns `true` when at least one contributor is registered for
+/// `MenuKind::ExpressionPicker`.
+pub(super) fn has_expr_picker_contributors() -> bool {
+   crate::wasm_v2_io::has_expr_picker_contributors()
+      || lock_reg()
+         .contributors
+         .iter()
+         .any(|c| c.kinds.contains(&MenuKind::ExpressionPicker))
+}
+
 #[cfg(test)]
 pub(super) fn collect_items_for_tests(target: &MenuTarget) -> Vec<MenuItemSpec> {
    let mut seen_ids = HashSet::new();

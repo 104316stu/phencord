@@ -43,6 +43,7 @@ const HOOK_BIT_P1: u8 = 1 << 0;
 const HOOK_BIT_P2: u8 = 1 << 1;
 const HOOK_BIT_SEARCH: u8 = 1 << 2;
 const HOOK_BIT_MOTION: u8 = 1 << 3;
+const HOOK_BIT_EXPR_PICKER: u8 = 1 << 4;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct MenuAddrs {
@@ -135,6 +136,13 @@ fn ensure_hook_bits(want: u8) {
          next |= HOOK_BIT_P2;
       }
    }
+   if (want & HOOK_BIT_EXPR_PICKER) != 0 && (current & HOOK_BIT_EXPR_PICKER) == 0 {
+      // SAFETY: `addrs` came from `init` with verified live Discord process
+      // addresses.
+      if unsafe { pipeline2::attach_expr_picker_menu(addrs) } {
+         next |= HOOK_BIT_EXPR_PICKER;
+      }
+   }
    if (want & HOOK_BIT_SEARCH) != 0 && (current & HOOK_BIT_SEARCH) == 0 {
       // SAFETY: `addrs` came from `init` with verified live Discord process
       // addresses.
@@ -167,6 +175,9 @@ pub(crate) fn register_contributor(
    if needs_p2 {
       want |= HOOK_BIT_P2;
    }
+   if kinds.contains(&MenuKind::ExpressionPicker) {
+      want |= HOOK_BIT_EXPR_PICKER;
+   }
    if want != 0 {
       ensure_hook_bits(want);
    }
@@ -175,13 +186,16 @@ pub(crate) fn register_contributor(
 /// Lazily attaches menu pipeline hook(s) requested by WASM v0.2 menu
 /// contributors.
 #[allow(dead_code)]
-pub(crate) fn ensure_wasm_hooks(needs_p1: bool, needs_p2: bool) {
+pub(crate) fn ensure_wasm_hooks(needs_p1: bool, needs_p2: bool, needs_expr_picker: bool) {
    let mut want = 0u8;
    if needs_p1 {
       want |= HOOK_BIT_P1;
    }
    if needs_p2 {
       want |= HOOK_BIT_P2;
+   }
+   if needs_expr_picker {
+      want |= HOOK_BIT_EXPR_PICKER;
    }
    if want != 0 {
       ensure_hook_bits(want);

@@ -215,11 +215,18 @@ fn member_menu_prefix_and_explicit_nsfw_flag_are_handled_accurately() {
    assert_eq!(member.menu_id.as_deref(), Some("member-menu-777888"));
 
    crate::actions::record_active_location_for_tests(Some(1), Some(Some(987_654_321_098_765_432)));
-   let user_in_guild =
-      classify_hosted_menu("user-menu-777888", &HashSet::new()).expect("user menu");
-   assert_eq!(user_in_guild.kind, MenuKind::User);
-   assert_eq!(user_in_guild.user_id, Some(777888));
-   assert_eq!(user_in_guild.guild_id, Some(987_654_321_098_765_432));
+   let member_in_guild =
+      classify_hosted_menu("member-menu-777888", &HashSet::new()).expect("member menu");
+   assert_eq!(member_in_guild.kind, MenuKind::User);
+   assert_eq!(member_in_guild.user_id, Some(777888));
+   assert_eq!(member_in_guild.guild_id, Some(987_654_321_098_765_432));
+
+   // `user-menu-<uid>` opens from DMs/Friends/Inbox as well, so it must NOT
+   // inherit a background active guild ID.
+   let user_menu = classify_hosted_menu("user-menu-777888", &HashSet::new()).expect("user menu");
+   assert_eq!(user_menu.kind, MenuKind::User);
+   assert_eq!(user_menu.user_id, Some(777888));
+   assert_eq!(user_menu.guild_id, None);
    crate::actions::reset_active_channel_for_tests();
 
    // Explicit `orig_nsfw` (`0` = Some(false), `1` = Some(true)) must NOT be
@@ -684,6 +691,20 @@ fn expr_picker_metadata_populates_url_and_id_without_dev_mode_and_guards_stalene
    assert_eq!(mismatch.message_id, Some(999_999_999_999_999_999));
    assert_eq!(mismatch.url, None);
 
+   // Dev Mode ON with unparsed meta URL (`meta_id == None`) must NOT pair
+   // the unverified URL with the Dev Mode snowflake.
+   record_expr_picker_meta(
+      false,
+      0,
+      None,
+      Some("https://example.invalid/unverified.png".to_owned()),
+   );
+   let unverified = classify_hosted_menu("expression-picker", &matching).expect("expr menu");
+   assert_eq!(unverified.message_id, Some(123_456_789_012_345_678));
+   assert_eq!(unverified.url, None);
+
+   // Restore valid emoji URL before testing expiry.
+   record_expr_picker_meta(false, 0, None, Some(emoji_url.to_owned()));
    // Expired metadata is ignored completely.
    expire_expr_picker_for_tests();
    let stale = classify_hosted_menu("expression-picker", &no_dev_ids).expect("expr menu");
@@ -880,6 +901,25 @@ fn expr_picker_menu_detour_forwards_args_and_captures_metadata() {
 
    let cb_data = 0x1122_3344_5566_7788usize;
    let cb_vtable = 0xDEAD_BEEF_CAFE_BABEusize;
+   // With no `ExpressionPicker` contributor active, detour must forward args
+   // without recording metadata.
+   let out0 = fake_expr_picker_menu(
+      target.0.as_ptr(),
+      (&raw const sticker_opt).cast(),
+      cb_data,
+      cb_vtable,
+   );
+   assert_eq!(out0.0[0], 0xA5);
+   assert!(fresh_expr_picker_meta().is_none());
+
+   // Register an active `ExpressionPicker` contributor so metadata capture runs.
+   registry::set_active_override_for_tests("expr_detour_test", Some(true));
+   register_contributor(
+      "expr_detour_test",
+      &[MenuKind::ExpressionPicker],
+      Arc::new(|_| Vec::new()),
+   );
+
    let out1 = fake_expr_picker_menu(
       target.0.as_ptr(),
       (&raw const sticker_opt).cast(),
@@ -954,4 +994,12 @@ fn expr_picker_menu_detour_forwards_args_and_captures_metadata() {
    let classified = classify_hosted_menu("expression-picker", &HashSet::new()).expect("expr menu");
    assert_eq!(classified.message_id, Some(223_456_789_012_345_678));
    assert_eq!(classified.url.as_deref(), Some(emoji_url));
+
+   // Right-clicking an ID-less Unicode emoji (`id = None`, `image_url = None`)
+   // must clear prior custom emoji metadata so it never leaks.
+   let _out3 = fake_expr_picker_menu(target.0.as_ptr(), std::ptr::null(), cb_data2, cb_vtable2);
+   assert!(fresh_expr_picker_meta().is_none());
+   let unicode = classify_hosted_menu("expression-picker", &HashSet::new()).expect("expr menu");
+   assert_eq!(unicode.message_id, None);
+   assert_eq!(unicode.url, None);
 }

@@ -4,9 +4,9 @@
 
 use std::collections::HashSet;
 #[cfg(any(
-   all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "linux", target_arch = "x86_64")
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(test, target_os = "linux", target_arch = "x86_64")
 ))]
 use std::sync::atomic::{
    AtomicUsize,
@@ -14,24 +14,25 @@ use std::sync::atomic::{
 };
 
 #[cfg(any(
-   all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "linux", target_arch = "x86_64")
+   all(target_os = "macos", target_arch = "aarch64")
 ))]
 use phencord_hook::InlineHook;
 
 #[cfg(any(
-   all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "linux", target_arch = "x86_64")
+   all(target_os = "macos", target_arch = "aarch64")
 ))]
 use super::MenuAddrs;
 #[cfg(any(
-   all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "linux", target_arch = "x86_64")
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(test, target_os = "linux", target_arch = "x86_64")
 ))]
-use super::targets::record_expr_picker_meta;
+use super::targets::{
+   clear_expr_picker_meta,
+   record_expr_picker_meta,
+};
 use super::{
    layout::{
       self,
@@ -57,9 +58,9 @@ use crate::plugins::api::menus::{
 ))]
 static ORIG_HOSTED_MENU_RENDER: AtomicUsize = AtomicUsize::new(0);
 #[cfg(any(
-   all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "linux", target_arch = "x86_64")
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(test, target_os = "linux", target_arch = "x86_64")
 ))]
 static ORIG_EXPR_PICKER_MENU: AtomicUsize = AtomicUsize::new(0);
 
@@ -75,12 +76,14 @@ pub(super) fn orig_expr_picker_menu_slot() -> &'static AtomicUsize {
    &ORIG_EXPR_PICKER_MENU
 }
 
+/// Installs the Pipeline 2 `expr_picker_menu` metadata hook lazily only when
+/// an `ExpressionPicker` contributor is registered.
 #[cfg(any(
-   all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "linux", target_arch = "x86_64")
+   all(target_os = "macos", target_arch = "aarch64")
 ))]
-fn attach_expr_picker_menu(addr: usize) -> bool {
+pub(super) unsafe fn attach_expr_picker_menu(addrs: &MenuAddrs) -> bool {
+   let addr = addrs.expr_picker_menu;
    if addr == 0 {
       return false;
    }
@@ -88,10 +91,9 @@ fn attach_expr_picker_menu(addr: usize) -> bool {
       return true;
    }
    // SAFETY: `expr_picker_menu` is verified on Discord Phoenix `2.0.101686`
-   // across macOS arm64 (`0x2625000`, `x8` sret), Windows x64 (`0x369158b`,
-   // 14B detour safe / 19B stolen, `rcx` sret -> `rax`), and Linux x64
-   // (`0xd0e9928`, 14B detour safe / 17B stolen, `rdi` sret -> `rax`);
-   // `attach_sret_into` publishes the trampoline before patching.
+   // across macOS arm64 (`0x2625000`, `x8` sret) and Windows x64 (`0x369158b`,
+   // 14B detour safe / 19B stolen, `rcx` sret -> `rax`); `attach_sret_into`
+   // publishes the trampoline before patching.
    match unsafe {
       InlineHook::attach_sret_into(
          addr,
@@ -111,6 +113,14 @@ fn attach_expr_picker_menu(addr: usize) -> bool {
    }
 }
 
+#[cfg(not(any(
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "macos", target_arch = "aarch64")
+)))]
+pub(super) unsafe fn attach_expr_picker_menu(_addrs: &super::MenuAddrs) -> bool {
+   false
+}
+
 #[cfg(any(
    all(target_os = "windows", target_arch = "x86_64"),
    all(target_os = "macos", target_arch = "aarch64")
@@ -125,50 +135,33 @@ pub(super) unsafe fn attach(addrs: &MenuAddrs) -> bool {
    if addrs.hosted_menu_render == 0 || addrs.alloc == 0 || addrs.dealloc == 0 {
       return false;
    }
-   let rendered_ok = if ORIG_HOSTED_MENU_RENDER.load(Ordering::Acquire) != 0 {
-      true
-   } else {
-      // SAFETY: `hosted_menu_render` is verified against the live Discord
-      // image; `attach_sret_into` publishes the trampoline atomically before
-      // overwriting target prologue bytes.
-      match unsafe {
-         InlineHook::attach_sret_into(
-            addrs.hosted_menu_render,
-            hosted_menu_render_detour as *const () as usize,
-            &ORIG_HOSTED_MENU_RENDER,
-         )
-      } {
-         Ok(hook) => {
-            std::mem::forget(hook);
-            log::info!("menus: attached pipeline2 hook 'hosted_menu_render'");
-            true
-         },
-         Err(e) => {
-            log::warn!("menus: pipeline2 hook 'hosted_menu_render' failed: {e}");
-            false
-         },
-      }
-   };
-   if rendered_ok {
-      let _ = attach_expr_picker_menu(addrs.expr_picker_menu);
+   if ORIG_HOSTED_MENU_RENDER.load(Ordering::Acquire) != 0 {
+      return true;
    }
-   rendered_ok
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-/// Installs the verified Linux x64 `expr_picker_menu` metadata hook lazily on
-/// first Pipeline 2 contributor registration.
-///
-/// # Safety
-/// `addrs.expr_picker_menu` must be zero or a valid function entry in the live
-/// Discord image.
-pub(super) unsafe fn attach(addrs: &MenuAddrs) -> bool {
-   attach_expr_picker_menu(addrs.expr_picker_menu)
+   // SAFETY: `hosted_menu_render` is verified against the live Discord
+   // image; `attach_sret_into` publishes the trampoline atomically before
+   // overwriting target prologue bytes.
+   match unsafe {
+      InlineHook::attach_sret_into(
+         addrs.hosted_menu_render,
+         hosted_menu_render_detour as *const () as usize,
+         &ORIG_HOSTED_MENU_RENDER,
+      )
+   } {
+      Ok(hook) => {
+         std::mem::forget(hook);
+         log::info!("menus: attached pipeline2 hook 'hosted_menu_render'");
+         true
+      },
+      Err(e) => {
+         log::warn!("menus: pipeline2 hook 'hosted_menu_render' failed: {e}");
+         false
+      },
+   }
 }
 
 #[cfg(not(any(
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "linux", target_arch = "x86_64"),
    all(target_os = "macos", target_arch = "aarch64")
 )))]
 pub(super) unsafe fn attach(_addrs: &super::MenuAddrs) -> bool {
@@ -181,18 +174,24 @@ pub(super) fn classify_hosted_menu(
    menu_id: &str,
    existing_ids: &HashSet<String>,
 ) -> Option<MenuTarget> {
-   if let Some(uid_str) = menu_id
-      .strip_prefix("user-menu-")
-      .or_else(|| menu_id.strip_prefix("member-menu-"))
+   if let Some((is_member, uid_str)) = menu_id
+      .strip_prefix("member-menu-")
+      .map(|s| (true, s))
+      .or_else(|| menu_id.strip_prefix("user-menu-").map(|s| (false, s)))
    {
       let mut t = MenuTarget::new(MenuKind::User);
       t.user_id = uid_str.parse::<u64>().ok();
-      t.guild_id = crate::actions::active_guild_id();
+      if is_member {
+         crate::actions::request_active_channel_refresh_if_stale();
+         t.guild_id = crate::actions::active_guild_id();
+      }
       t.menu_id = Some(menu_id.to_owned());
       return Some(t);
    }
    if menu_id == "expression-picker" {
       let mut t = MenuTarget::new(MenuKind::ExpressionPicker);
+      crate::actions::request_active_channel_refresh_if_stale();
+      t.guild_id = crate::actions::active_guild_id();
       t.menu_id = Some(menu_id.to_owned());
       // When Dev Mode is enabled, Discord embeds the emoji/sticker snowflake in
       // the row ID.
@@ -216,7 +215,7 @@ pub(super) fn classify_hosted_menu(
                   .as_deref()
                   .and_then(parse_expression_snowflake_from_url)
             });
-            if meta_id.is_none() || meta_id == Some(sn) {
+            if meta_id == Some(sn) {
                t.url = meta.url;
             }
          }
@@ -338,7 +337,7 @@ unsafe extern "C-unwind" fn hosted_menu_render_detour(
 #[cfg(any(
    all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "linux", target_arch = "x86_64")
+   all(test, target_os = "linux", target_arch = "x86_64")
 ))]
 pub(super) unsafe fn read_opt_rust_string<'a>(p: *const u8) -> Option<&'a str> {
    if (p as usize) <= 0x10000 {
@@ -363,7 +362,7 @@ pub(super) unsafe fn read_opt_rust_string<'a>(p: *const u8) -> Option<&'a str> {
 #[cfg(any(
    all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
-   all(target_os = "linux", target_arch = "x86_64")
+   all(test, target_os = "linux", target_arch = "x86_64")
 ))]
 pub(super) unsafe extern "C-unwind" fn expr_picker_menu_detour(
    out: *mut u8,
@@ -372,33 +371,38 @@ pub(super) unsafe extern "C-unwind" fn expr_picker_menu_detour(
    handler_data: usize,
    handler_vtbl: usize,
 ) -> *mut u8 {
-   // Verified on Discord Phoenix `2.0.101686`:
-   // - macOS arm64 (`0x2625000`): `x8=out`, `x0=target`, `x1=image_url`,
-   //   `x2=cb_data`, `x3=cb_vtable`
-   // - Windows PE x86_64 (`0x369158b`): `rcx=out`, `rdx=target`,
-   //   `r8=image_url`, `r9=cb_data`, `[rsp+0x28]=cb_vtable`, `rax=out`
-   // - Linux ELF x86_64 (`0xd0e9928`): `rdi=out`, `rsi=target`,
-   //   `rdx=image_url`, `rcx=cb_data`, `r8=cb_vtable`, `rax=out`
-   // Identical `ExprTarget` (`0x68` B) & `Option<String>` offsets on all 3
-   // OSes:
-   // - `target + 0x18`: `Option<String>` entity ID (formatted into
-   //   `devmode-copy-id-{}`)
-   // - `target + 0x60`: `u8` `is_sticker` (0 = emoji, 1 = sticker)
-   // - `target + 0x61`: `u8` `fav_state` (0 = favorite, 1 = unfavorite, 2 =
-   //   omit)
-   // Always read `image_url` from arg 3 (`*const Option<String>`), never from
-   // `target + 0x48` (which is a 2-niche enum).
-   if (target as usize) > 0x10000 {
-      // SAFETY: `target` and `image_url` are live borrowed arguments for the
-      // duration of `expr_picker_menu_rva`.
-      unsafe {
-         let is_sticker = *target.add(0x60) != 0;
-         let fav_state = *target.add(0x61);
-         let id = read_opt_rust_string(target.add(0x18)).and_then(|s| s.parse::<u64>().ok());
-         let url = read_opt_rust_string(image_url).map(str::to_owned);
-         if id.is_some() || url.is_some() {
-            record_expr_picker_meta(is_sticker, fav_state, id, url);
+   // Fast path: do zero work beyond forwarding when no `ExpressionPicker`
+   // contributor is registered.
+   if registry::has_expr_picker_contributors() {
+      // Verified on Discord Phoenix `2.0.101686`:
+      // - macOS arm64 (`0x2625000`): `x8=out`, `x0=target`, `x1=image_url`,
+      //   `x2=cb_data`, `x3=cb_vtable`
+      // - Windows PE x86_64 (`0x369158b`): `rcx=out`, `rdx=target`,
+      //   `r8=image_url`, `r9=cb_data`, `[rsp+0x28]=cb_vtable`, `rax=out`
+      // Identical `ExprTarget` (`0x68` B) & `Option<String>` offsets:
+      // - `target + 0x18`: `Option<String>` entity ID (formatted into
+      //   `devmode-copy-id-{}`)
+      // - `target + 0x60`: `u8` `is_sticker` (0 = emoji, 1 = sticker)
+      // - `target + 0x61`: `u8` `fav_state` (0 = favorite, 1 = unfavorite, 2 =
+      //   omit)
+      // Always read `image_url` from arg 3 (`*const Option<String>`), never from
+      // `target + 0x48` (which is a 2-niche enum).
+      if (target as usize) > 0x10000 {
+         // SAFETY: `target` and `image_url` are live borrowed arguments for the
+         // duration of `expr_picker_menu_rva`.
+         unsafe {
+            let is_sticker = *target.add(0x60) != 0;
+            let fav_state = *target.add(0x61);
+            let id = read_opt_rust_string(target.add(0x18)).and_then(|s| s.parse::<u64>().ok());
+            let url = read_opt_rust_string(image_url).map(str::to_owned);
+            if id.is_some() || url.is_some() {
+               record_expr_picker_meta(is_sticker, fav_state, id, url);
+            } else {
+               clear_expr_picker_meta();
+            }
          }
+      } else {
+         clear_expr_picker_meta();
       }
    }
    let orig_ptr = ORIG_EXPR_PICKER_MENU.load(Ordering::Acquire);

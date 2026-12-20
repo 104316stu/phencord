@@ -148,6 +148,12 @@ pub(super) fn record_expr_picker_meta(
       .unwrap_or_else(PoisonError::into_inner) = Some(meta);
 }
 
+pub(super) fn clear_expr_picker_meta() {
+   *LAST_EXPR_PICKER
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 pub(super) fn fresh_expr_picker_meta() -> Option<ExprPickerMeta> {
    let now = now_ms();
    let guard = LAST_EXPR_PICKER
