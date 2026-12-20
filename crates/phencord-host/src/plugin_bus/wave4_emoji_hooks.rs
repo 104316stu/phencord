@@ -141,6 +141,17 @@ fn set_captured_favorites(snapshot: Vec<Vec<u8>>) {
 }
 
 #[inline]
+fn clear_captured_favorites() {
+   let _ = CAPTURED_FAVORITES.try_with(|c| {
+      if let Ok(mut slot) = c.try_borrow_mut() {
+         if !slot.is_empty() {
+            *slot = Vec::new();
+         }
+      }
+   });
+}
+
+#[inline]
 fn take_captured_favorites() -> Vec<Vec<u8>> {
    CAPTURED_FAVORITES
       .try_with(|c| {
@@ -249,19 +260,19 @@ unsafe extern "C" fn detour_frecency_lookup(
    mode: u64,
    arg: u64,
 ) -> *mut c_void {
-   let policy_on = is_policy_enabled(POLICY_FAV_EMOJI_FIRST);
-   if policy_on && mode == 0 {
-      let snapshot = if should_capture_frecency_state(policy_on, mode, !state.is_null()) {
-         panic::catch_unwind(AssertUnwindSafe(|| {
+   if mode == 0 {
+      let policy_on = is_policy_enabled(POLICY_FAV_EMOJI_FIRST);
+      if should_capture_frecency_state(policy_on, mode, !state.is_null()) {
+         let snapshot = panic::catch_unwind(AssertUnwindSafe(|| {
             // SAFETY: `state` is actively borrowed/read-locked for this call,
             // and `STATE_*_OFF` were published with Release before hooking.
             unsafe { snapshot_favorite_emojis(state as usize) }
          }))
-         .unwrap_or_default()
+         .unwrap_or_default();
+         set_captured_favorites(snapshot);
       } else {
-         Vec::new()
-      };
-      set_captured_favorites(snapshot);
+         clear_captured_favorites();
+      }
    }
    let tramp = ORIG_EMOJI_FRECENCY_LOOKUP.load(Ordering::Acquire);
    if tramp == 0 {

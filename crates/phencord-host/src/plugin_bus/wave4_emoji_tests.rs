@@ -649,6 +649,19 @@ fn missing_drop_fn_offsets_niche_none_and_non_zero_mode_fail_closed() {
       invoke_frecency_detour_for_tests(std::ptr::null_mut(), std::ptr::null(), 0, 0);
       assert!(peek_captured_favorites_for_tests().is_empty());
 
+      // Disabling `POLICY_FAV_EMOJI_FIRST` then calling `mode == 0` clears any
+      // previously snapshotted TLS favorites without allocating.
+      invoke_frecency_detour_for_tests(std::ptr::null_mut(), valid_state.ptr(), 0, 0);
+      assert_eq!(peek_captured_favorites_for_tests(), vec![
+         b"fav_uni".to_vec()
+      ]);
+      reset_policy_state();
+      invoke_frecency_detour_for_tests(std::ptr::null_mut(), valid_state.ptr(), 0, 0);
+      assert!(peek_captured_favorites_for_tests().is_empty());
+      let mut v_disabled = OwnedEmojiVec::new(&specs);
+      invoke_sort_detour_for_tests(&raw mut v_disabled.hdr, 0);
+      assert_eq!(v_disabled.kept_ids(), vec![1, 2]);
+
       // Null vec must pass through without panic.
       invoke_sort_detour_for_tests(std::ptr::null_mut(), 0);
    }
