@@ -76,6 +76,10 @@ enum Op {
    SaveArg0ToCallee,
    LoadPairZeroAndHover(u32, u32),
    LoadByteArg0Branch(u32),
+   #[cfg_attr(
+      not(any(target_arch = "x86_64", feature = "all-targets")),
+      allow(dead_code)
+   )]
    Win64SpoilerPrologue(u32),
    Pad(usize),
    Ret,
