@@ -291,6 +291,19 @@ fn full_program(pad: usize) -> (Program, Vec<FutVtable>) {
          Op::Pad(0x100 + pad),
          Op::Call("gif_fav_wrap"),
       ]),
+      ("gif_fav_dispatch", vec![
+         Op::Pad(0x120 + pad),
+         Op::Call("gif_fav_launcher"),
+      ]),
+      ("gif_picker_new_decoy", vec![
+         Op::Pad(0x200),
+         Op::Call("gif_front_launcher"),
+      ]),
+      ("gif_picker_new", vec![
+         Op::Pad(0x200 + pad),
+         Op::Call("gif_front_launcher"),
+         Op::Call("gif_fav_dispatch"),
+      ]),
    ];
    let vtables = vec![
       FutVtable {
@@ -347,9 +360,14 @@ fn resolves_wave3_targets_across_formats_and_layout_shifts() {
             at("poll_fav"),
             "{format:?}/{arch:?} pad={pad}"
          );
+         assert_eq!(
+            sigs.gif_picker_new_rva,
+            at("gif_picker_new"),
+            "{format:?}/{arch:?} pad={pad}"
+         );
          assert!(sigs.has_always_trust());
          assert!(sigs.has_better_gif_picker());
-         assert_eq!(sigs.resolved_count(), 6);
+         assert_eq!(sigs.resolved_count(), 7);
          assert_eq!(sigs.chat_start_edit_rva, None);
          assert_eq!(sigs.chat_set_reply_rva, None);
          assert_eq!(sigs.emoji_autocomplete_rva, None);
@@ -459,4 +477,47 @@ fn wave3_sigs_default_starts_empty() {
    assert_eq!(parsed.resolved_count(), 0);
    assert!(!parsed.has_always_trust());
    assert!(!parsed.has_better_gif_picker());
+   assert_eq!(parsed.gif_picker_new_rva, None);
+}
+
+#[test]
+fn resolves_direct_gif_picker_new_and_rejects_ambiguous_or_incomplete() {
+   for (format, arch) in targets() {
+      // 1. Direct intersection (`fetch_front_page` + `load_favorites`).
+      let (mut direct_prog, vtables) = full_program(0);
+      direct_prog.retain(|(n, _)| *n != "gif_fav_dispatch" && *n != "gif_picker_new");
+      direct_prog.push(("gif_picker_new_direct", vec![
+         Op::Pad(0x200),
+         Op::Call("gif_front_launcher"),
+         Op::Call("gif_fav_launcher"),
+      ]));
+      let (sigs, at) = scan_fixture(format, arch, &direct_prog, &vtables);
+      assert_eq!(
+         sigs.gif_picker_new_rva,
+         at("gif_picker_new_direct"),
+         "{format:?}/{arch:?}"
+      );
+
+      // 2. Ambiguous indirect callers fail closed to `None`.
+      let (mut dup_prog, vtables) = full_program(0);
+      dup_prog.push(("gif_picker_new_dup", vec![
+         Op::Pad(0x200),
+         Op::Call("gif_front_launcher"),
+         Op::Call("gif_fav_dispatch"),
+      ]));
+      let (sigs_dup, _) = scan_fixture(format, arch, &dup_prog, &vtables);
+      assert_eq!(sigs_dup.gif_picker_new_rva, None, "{format:?}/{arch:?}");
+
+      // 3. Missing `gif_fav_dispatch` call fails closed even when front caller
+      //    exists.
+      let (mut missing_prog, vtables) = full_program(0);
+      if let Some((_, ops)) = missing_prog
+         .iter_mut()
+         .find(|(n, _)| *n == "gif_picker_new")
+      {
+         ops.retain(|op| !matches!(op, Op::Call("gif_fav_dispatch")));
+      }
+      let (sigs_missing, _) = scan_fixture(format, arch, &missing_prog, &vtables);
+      assert_eq!(sigs_missing.gif_picker_new_rva, None, "{format:?}/{arch:?}");
+   }
 }

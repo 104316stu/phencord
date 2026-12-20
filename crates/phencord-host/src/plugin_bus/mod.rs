@@ -15,6 +15,7 @@
 mod audio_voice;
 mod client_actions;
 pub(crate) mod composer_hooks;
+mod gif_picker_hook;
 mod install;
 mod install_plugin_hooks;
 mod mac_notifications;

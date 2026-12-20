@@ -31,7 +31,7 @@ def _fill(fields: tuple[str, ...], start: int = 100) -> dict[str, int]:
     return {name: start + idx for idx, name in enumerate(fields)}
 
 
-def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 45) -> dict[str, Any]:
+def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 46) -> dict[str, Any]:
     gpui: dict[str, Any] = _fill(cpr.GPUI_REQUIRED_INTS, 1000)
     gpui["style"] = {"bytes": 648, "display": 631, "flex_direction": 632, "align_self": 634}
     ui_tap = _fill(cpr.UI_TAP_FIELDS, 2000)
@@ -72,7 +72,10 @@ def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 45) -> di
     mg.update(upload_string_from_rva=None, upload_slot_req_rva=5800, upload_value_from_str_rva=5801)
     ph["message_gates"] = mg
     w3: dict[str, Any] = _fill(
-        cpr.PH_WAVE3_REQUIRED_FIELDS + cpr.PH_WAVE4_REQUIRED_FIELDS + cpr.PH_WAVE4B_REQUIRED_FIELDS,
+        cpr.PH_WAVE3_REQUIRED_FIELDS
+        + cpr.PH_WAVE4_REQUIRED_FIELDS
+        + cpr.PH_WAVE4B_REQUIRED_FIELDS
+        + cpr.PH_WAVE4C_REQUIRED_FIELDS,
         5900,
     )
     w3["blocked_row_builder_rvas"] = [5950, 5951]
@@ -342,6 +345,51 @@ class CheckPhoenixReportTests(unittest.TestCase):
         act["ops"] = {k: None for k in cpr.ACTIONS_OPS_FIELDS}
         elf_v45["actions"]["Ok"] = act
         self.assertEqual(self._validate(elf_v45, "linux-x64"), [])
+
+    def test_schema_v46_requires_gif_picker_new_and_keeps_v45_compatible(self) -> None:
+        v45_ok = make_report(schema=45)
+        for field in cpr.PH_WAVE4C_REQUIRED_FIELDS:
+            v45_ok["plugin_hooks"]["Ok"]["wave3"][field] = None
+        self.assertEqual(self._validate(v45_ok), [])
+
+        for bad_val in (None, 0, -1, True, "0x10"):
+            bad_gif = make_report(schema=46)
+            bad_gif["plugin_hooks"]["Ok"]["wave3"]["gif_picker_new_rva"] = bad_val
+            self.assertTrue(self._validate(bad_gif), f"expected failure for gif_picker_new_rva={bad_val!r}")
+        ok_gif = make_report(schema=46)
+        ok_gif["plugin_hooks"]["Ok"]["wave3"]["gif_picker_new_rva"] = 0x2604FB4
+        self.assertEqual(self._validate(ok_gif), [])
+
+        elf_v46 = make_report("elf", "x64", schema=46)
+        elf_v46["base_va"] = 0
+        for missing in ("has_premium_feature_rva", "from_str_message_rva", "channel_perms_rva"):
+            elf_v46["fake_nitro"]["Ok"][missing] = None
+        ph = elf_v46["plugin_hooks"]["Ok"]
+        for opt in cpr.PLUGIN_HOOKS_ELF_OPTIONAL_INTS | cpr.PLUGIN_HOOKS_ELF_OPTIONAL_PATCHES:
+            ph[opt] = None
+        ph["client"] = {k: None for k in cpr.PH_CLIENT_FIELDS}
+        comp: dict[str, Any] = {k: None for k in cpr.PH_COMPOSER_FIELDS + cpr.PH_COMPOSER_SITES}
+        comp["toggle_burst_takes_picker"] = False
+        ph["composer"] = comp
+        ph["wave3"] = {
+            k: None
+            for k in (
+                cpr.PH_WAVE3_REQUIRED_FIELDS
+                + cpr.PH_WAVE3_OPTIONAL_FIELDS
+                + cpr.PH_WAVE4_REQUIRED_FIELDS
+                + cpr.PH_WAVE4B_REQUIRED_FIELDS
+                + cpr.PH_WAVE4C_REQUIRED_FIELDS
+            )
+        }
+        ph["wave3"]["blocked_row_builder_rvas"] = []
+        act: dict[str, Any] = {k: None for k in cpr.ACTIONS_CORE_FIELDS + cpr.ACTIONS_LAYOUT_FIELDS}
+        rest = {k: None for k in cpr.ACTIONS_REST_FIELDS}
+        rest.update(_fill(cpr.ACTIONS_REST_INTERCEPT_FIELDS, 7150))
+        act["rest"] = rest
+        act["store"] = {k: None for k in cpr.ACTIONS_STORE_FIELDS}
+        act["ops"] = {k: None for k in cpr.ACTIONS_OPS_FIELDS}
+        elf_v46["actions"]["Ok"] = act
+        self.assertEqual(self._validate(elf_v46, "linux-x64"), [])
 
     def test_rejects_zero_negative_bool_rvas_and_bad_code_patches(self) -> None:
         # Zero offset is allowed.
