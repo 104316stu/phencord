@@ -12,17 +12,17 @@ use crate::plugins::api::{
 };
 
 #[test]
-fn inventory_has_36_host_entries_and_valid_schema() {
+fn inventory_has_35_host_entries_and_valid_schema() {
    let native = all_native_specs();
    let all = all_specs_including_fakenitro();
 
    assert_eq!(
       all.len(),
-      36,
-      "expected 36 host entries (1 FakeNitro + 34 user catalog + 1 hidden noMiddleClickPaste), got {}",
+      35,
+      "expected 35 host entries (1 FakeNitro + 33 user catalog + 1 hidden noMiddleClickPaste), got {}",
       all.len()
    );
-   assert_eq!(native.len(), 35);
+   assert_eq!(native.len(), 34);
 
    let mut seen_ids = HashSet::with_capacity(all.len());
    let mut duplicate_ids = Vec::new();

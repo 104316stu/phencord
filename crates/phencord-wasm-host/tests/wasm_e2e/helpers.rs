@@ -60,6 +60,7 @@ pub const EXPECTED_V1_PLUGIN_IDS: &[&str] = &[
 ];
 
 pub const EXPECTED_PILOT_IDS: &[&str] = &[
+   "alwaysAnimate",
    "alwaysExpandRoles",
    "alwaysTrust",
    "anonymiseFileNames",
@@ -273,7 +274,7 @@ fn compile_all_fixtures() -> BuiltFixtures {
       .join("wave3a-dl-only-v2")
       .join("Cargo.toml");
 
-   // Remove stale top-level .wasm files so scan_dir tests see only the 124
+   // Remove stale top-level .wasm files so scan_dir tests see only the 125
    // built plugins.
    if let Ok(entries) = fs::read_dir(&out_dir) {
       for entry in entries.flatten() {
@@ -285,11 +286,11 @@ fn compile_all_fixtures() -> BuiltFixtures {
    }
 
    let built_pilots = build_all_pilots(&root, &out_dir, &pilot_target_dir, None)
-      .expect("build all 124 wasm components");
+      .expect("build all 125 wasm components");
    assert_eq!(
       built_pilots.len(),
       EXPECTED_PILOT_IDS.len(),
-      "expected exactly 124 compiled plugins"
+      "expected exactly 125 compiled plugins"
    );
 
    println!("=== Compiled WASM Component Sizes ===");

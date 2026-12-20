@@ -353,19 +353,18 @@ fn partial_availability_keeps_plugins_native_and_describes_missing_parts() {
 #[test]
 fn static_marks_stay_primary_even_for_plugins_with_missing_scan_backed_hooks() {
    let empty = ScanAvailability::default();
-   // These plugins declare real scan-backed hooks (EDIT_MESSAGE, INCOMING);
-   // static marks must still win.
-   for id in ["addAttachments", "alwaysAnimate"] {
-      let spec = find_spec(id).unwrap();
-      assert!(
-         !spec.capabilities.is_empty(),
-         "{id} must carry scan-backed caps so this test can fail"
-      );
-      assert_eq!(
-         support_entry(spec, TargetPlatform::WINDOWS_X64, Some(&empty)).support,
-         PluginSupport::NotYetWorking
-      );
-   }
+   // This plugin declares real scan-backed hooks (EDIT_MESSAGE); static marks
+   // must still win.
+   let id = "addAttachments";
+   let spec = find_spec(id).unwrap();
+   assert!(
+      !spec.capabilities.is_empty(),
+      "{id} must carry scan-backed caps so this test can fail"
+   );
+   assert_eq!(
+      support_entry(spec, TargetPlatform::WINDOWS_X64, Some(&empty)).support,
+      PluginSupport::NotYetWorking
+   );
    assert_eq!(
       support_entry(
          find_spec("crashHandler").unwrap(),

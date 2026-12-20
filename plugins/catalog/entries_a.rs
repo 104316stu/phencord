@@ -1,4 +1,4 @@
-//! Declarative catalog entries (14 specs: `accountPanelServerProfile` ..
+//! Declarative catalog entries (13 specs: `accountPanelServerProfile` ..
 //! `favEmojiFirst`).
 
 use crate::plugins::api::{
@@ -33,17 +33,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       (false, false, false, false),
       [],
       HookCaps(HookCaps::EDIT_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
-      [],
-   ),
-   spec!(
-      "alwaysAnimate",
-      "AlwaysAnimate",
-      "Animates anything that can be animated",
-      ["aerosstube"],
-      ["Appearance", "Fun"],
-      (false, false, false, false),
-      [],
-      HookCaps(HookCaps::DYNAMIC_THEME.0 | HookCaps::INCOMING_MESSAGE.0),
       [],
    ),
    spec!(
