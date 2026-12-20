@@ -96,8 +96,8 @@ pub(crate) fn install_wave3_hooks(base_live: usize, sigs: &Wave3HookSigs) -> Wav
 }
 
 /// Lazily attaches only those ABI-verified Wave 3 detours whose own policy bit
-/// (or `url_confirm_policy` for `suspicious_download`) is currently active and
-/// whose trampoline slot is still `0`, preserving `HookError::Busy` retries.
+/// is currently active and whose trampoline slot is still `0`, preserving
+/// `HookError::Busy` retries.
 ///
 /// # Safety
 /// Every `Some(rva)` in `sigs` must point to the matching validated Discord
@@ -213,9 +213,7 @@ unsafe fn sync_wave3_hooks_inner(
          all(target_os = "windows", target_arch = "x86_64")
       ))]
       {
-         let trust_on = attach_all
-            || is_policy_enabled(super::wave3_policy::POLICY_ALWAYS_TRUST)
-            || crate::wasm_bridge::is_url_confirm_policy_active();
+         let trust_on = attach_all || is_policy_enabled(super::wave3_policy::POLICY_ALWAYS_TRUST);
          attach_if_needed(
             &mut summary,
             trust_on,
@@ -439,6 +437,21 @@ unsafe extern "C" fn detour_mod_view_perm_gate(store: *const c_void, guild_id: u
    unsafe { orig(store, guild_id) }
 }
 
+/// Returns `true` iff the `alwaysTrust` `file` policy bit is enabled and
+/// `url` uses an HTTP or HTTPS scheme. Never consults `url_confirm_policy`.
+#[cfg(any(
+   test,
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64")
+))]
+pub(super) fn should_bypass_suspicious_download(url: &str) -> bool {
+   use super::wave3_policy::{
+      POLICY_ALWAYS_TRUST,
+      is_http_or_https_url,
+   };
+   is_policy_enabled(POLICY_ALWAYS_TRUST) && is_http_or_https_url(url)
+}
+
 #[cfg(any(
    all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64")
@@ -453,14 +466,9 @@ unsafe extern "C" fn detour_suspicious_download(
       AssertUnwindSafe,
    };
 
-   use super::wave3_policy::{
-      POLICY_ALWAYS_TRUST,
-      is_http_or_https_url,
-   };
+   use super::wave3_policy::POLICY_ALWAYS_TRUST;
 
-   let always_trust = is_policy_enabled(POLICY_ALWAYS_TRUST);
-   let url_confirm = crate::wasm_bridge::is_url_confirm_policy_active();
-   if (always_trust || url_confirm)
+   if is_policy_enabled(POLICY_ALWAYS_TRUST)
       && !sret.is_null()
       && !url_ptr.is_null()
       && url_len > 0
@@ -473,8 +481,7 @@ unsafe extern "C" fn detour_suspicious_download(
          let Ok(url) = std::str::from_utf8(bytes) else {
             return false;
          };
-         (always_trust && is_http_or_https_url(url))
-            || (url_confirm && crate::wasm_bridge::should_skip_url_confirm(url))
+         should_bypass_suspicious_download(url)
       }))
       .unwrap_or(false);
       if skip {

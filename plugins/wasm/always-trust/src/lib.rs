@@ -66,17 +66,10 @@ impl Default for AlwaysTrustSettings {
 /// Builds the push-based `host-urls::set-url-confirm-policy` payload for
 /// `domain`.
 ///
-/// The host `url-confirm-policy` record on `origin/main` exposes only
-/// `trusted-domains` and `trust-all-public-https` (no separate download-warning
-/// field yet). Blocked schemes and non-public hosts remain strictly guarded by
-/// the host regardless.
-pub fn build_url_confirm_policy(settings: AlwaysTrustSettings) -> Option<UrlConfirmPolicy> {
-   settings.domain.then(|| {
-      UrlConfirmPolicy {
-         trusted_domains:        Vec::new(),
-         trust_all_public_https: true,
-      }
-   })
+/// Always returns `None` until a dedicated link-open confirmation hook exists:
+/// pushing `trust_all_public_https: true` must never affect download warnings.
+pub fn build_url_confirm_policy(_settings: AlwaysTrustSettings) -> Option<UrlConfirmPolicy> {
+   None
 }
 
 /// Evaluates whether a link request would be eligible to skip Discord's

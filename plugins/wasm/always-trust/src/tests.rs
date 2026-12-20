@@ -9,7 +9,6 @@ use phencord_sdk::{
    OpenUrlRequest,
    SettingKind,
    SettingValue,
-   UrlConfirmPolicy,
    testing::{
       MockHostV2,
       TestHarnessV2,
@@ -65,16 +64,10 @@ fn manifest_matches_catalog_and_least_privilege_grants() {
 }
 
 #[test]
-fn enable_pushes_policy_and_disable_clears_it() {
+fn enable_pushes_file_policy_only_and_disable_clears_it() {
    let mut harness = TestHarnessV2::<AlwaysTrust>::new();
    harness.enable().expect("enable");
-   assert_eq!(
-      harness.host().url_confirm_policy,
-      Some(UrlConfirmPolicy {
-         trusted_domains:        Vec::new(),
-         trust_all_public_https: true,
-      })
-   );
+   assert_eq!(harness.host().url_confirm_policy, None);
    assert!(harness.plugin().file_suppression_enabled());
    assert_eq!(
       harness.host().wave3_client_policy,
@@ -89,7 +82,7 @@ fn enable_pushes_policy_and_disable_clears_it() {
 }
 
 #[test]
-fn toggling_domain_updates_confirm_policy_and_keeps_file_state() {
+fn toggling_domain_keeps_url_confirm_policy_disabled_and_file_isolated() {
    let mut harness = TestHarnessV2::<AlwaysTrust>::new();
    harness.enable().expect("enable");
 
@@ -103,13 +96,8 @@ fn toggling_domain_updates_confirm_policy_and_keeps_file_state() {
    assert!(!harness.plugin().file_suppression_enabled());
 
    harness.set_setting("domain", SettingValue::Bool(true));
-   assert_eq!(
-      harness.host().url_confirm_policy,
-      Some(UrlConfirmPolicy {
-         trusted_domains:        Vec::new(),
-         trust_all_public_https: true,
-      })
-   );
+   assert_eq!(harness.host().url_confirm_policy, None);
+   assert_eq!(harness.host().wave3_client_policy, Some((0, None, None)));
    assert!(!harness.plugin().file_suppression_enabled());
 
    harness.set_setting("file", SettingValue::Bool(true));
@@ -118,6 +106,25 @@ fn toggling_domain_updates_confirm_policy_and_keeps_file_state() {
       Some((1 << 0, None, None))
    );
    assert!(harness.plugin().file_suppression_enabled());
+}
+
+#[test]
+fn domain_true_with_file_false_sets_zero_policy_bits_and_no_url_confirm() {
+   let mut host = MockHostV2::for_plugin::<AlwaysTrust>();
+   host
+      .v1
+      .settings
+      .insert("domain".to_owned(), SettingValue::Bool(true));
+   host
+      .v1
+      .settings
+      .insert("file".to_owned(), SettingValue::Bool(false));
+
+   let mut harness = TestHarnessV2::<AlwaysTrust>::with_host(host);
+   harness.enable().expect("enable");
+   assert_eq!(harness.host().url_confirm_policy, None);
+   assert_eq!(harness.host().wave3_client_policy, Some((0, None, None)));
+   assert!(!harness.plugin().file_suppression_enabled());
 }
 
 #[test]
@@ -148,16 +155,20 @@ fn enable_fails_gracefully_without_open_url_grant() {
 }
 
 #[test]
-fn policy_builder_maps_domain_flag_exclusively() {
+fn policy_builder_returns_none_until_link_open_hook_exists() {
    assert_eq!(
       build_url_confirm_policy(AlwaysTrustSettings {
          domain: true,
          file:   false,
       }),
-      Some(UrlConfirmPolicy {
-         trusted_domains:        Vec::new(),
-         trust_all_public_https: true,
-      })
+      None
+   );
+   assert_eq!(
+      build_url_confirm_policy(AlwaysTrustSettings {
+         domain: true,
+         file:   true,
+      }),
+      None
    );
    assert_eq!(
       build_url_confirm_policy(AlwaysTrustSettings {

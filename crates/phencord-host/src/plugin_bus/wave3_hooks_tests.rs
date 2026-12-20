@@ -11,6 +11,7 @@ use super::{
    wave3_hooks::{
       Wave3InstallSummary,
       install_wave3_hooks,
+      should_bypass_suspicious_download,
    },
    wave3_policy::{
       DEFAULT_AVATAR_ZOOM_X100,
@@ -238,6 +239,37 @@ fn color_sighted_status_geom_maps_only_non_typing_shapes_1_to_4() {
    }
    assert_eq!(map_avatar_status_geom_args(true, 0, 1, 0), (0, 1, 0));
    assert_eq!(map_avatar_status_geom_args(true, 5, 0, 0), (5, 0, 0));
+}
+
+#[test]
+fn suspicious_download_bypass_requires_always_trust_file_policy_bit() {
+   let _lock = crate::plugins::api::THEME_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   reset_policy_state();
+
+   assert_eq!(policy_bits(), 0);
+   assert!(!should_bypass_suspicious_download(
+      "https://example.com/setup.exe"
+   ));
+   assert!(!should_bypass_suspicious_download(
+      "http://example.com/setup.exe"
+   ));
+
+   set_policy_state(POLICY_ALWAYS_TRUST, 200, 0);
+   assert!(should_bypass_suspicious_download(
+      "https://example.com/setup.exe"
+   ));
+   assert!(should_bypass_suspicious_download(
+      "http://example.com/setup.exe"
+   ));
+   assert!(!should_bypass_suspicious_download("file:///etc/passwd"));
+   assert!(!should_bypass_suspicious_download("javascript:alert(1)"));
+
+   reset_policy_state();
+   assert!(!should_bypass_suspicious_download(
+      "https://example.com/setup.exe"
+   ));
 }
 
 #[test]
