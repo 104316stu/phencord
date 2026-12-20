@@ -389,7 +389,7 @@ impl PluginV2 for Dearrow {
          self
             .toggled_original
             .insert(vid.to_owned(), currently_dearrow);
-         if currently_dearrow && !self.entries.contains_key(vid) {
+         if !currently_dearrow && !self.entries.contains_key(vid) {
             self.maybe_fetch_video(cx, vid);
          }
          let _ = cx.ui().request_refresh();

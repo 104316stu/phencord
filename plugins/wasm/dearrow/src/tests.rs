@@ -380,3 +380,80 @@ fn streaming_parsers_stay_aligned_on_wrong_types_and_cap_depth() {
    );
    assert_eq!(rewrite_youtube_embeds(&deep, &entries, true, false), None);
 }
+
+#[test]
+fn toggle_fetches_on_first_click_when_dearrow_by_default_is_false() {
+   let mut h = TestHarnessV2::<Dearrow>::new();
+   h.set_setting("dearrowByDefault", SettingValue::Bool(false));
+   h.enable().unwrap();
+
+   let msg = json!({
+       "id": "140000000000000002",
+       "embeds": [{
+           "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+           "title": "CLICKBAIT!!!"
+       }]
+   })
+   .to_string();
+
+   // Incoming message does not prefetch when dearrowByDefault = false.
+   assert_eq!(h.dispatch_incoming(&msg), Verdict::Pass);
+   assert!(h.host().http_requests.is_empty());
+
+   // First toggle click switches to Dearrow and fetches immediately.
+   h.dispatch_ui_mouse_action(&UiMouseEvent {
+      action_id:    "dearrow.toggle".to_owned(),
+      target_id:    Some("dQw4w9WgXcQ".to_owned()),
+      button:       MouseButton::Left,
+      phase:        DispatchPhase::Bubble,
+      shift:        false,
+      ctrl:         false,
+      alt:          false,
+      meta:         false,
+      payload_json: None,
+      clicks:       1,
+   });
+   assert_eq!(h.host().http_requests.len(), 1);
+   let (req_id, req) = h.host().http_requests[0].clone();
+   assert_eq!(
+      req.url,
+      "https://sponsor.ajay.app/api/branding?videoID=dQw4w9WgXcQ"
+   );
+
+   h.dispatch_http_response(&HttpResponseEvent {
+      req_id,
+      status: 200,
+      headers: Vec::new(),
+      body: json!({
+          "titles": [{"title": "Clean Title", "original": false, "votes": 10, "locked": true}]
+      })
+      .to_string()
+      .into_bytes(),
+      error: None,
+   });
+
+   // DeArrow replacement is active right after the first click's response.
+   match h.dispatch_incoming(&msg) {
+      Verdict::Modified(out) => {
+         let v: Value = serde_json::from_str(&out).unwrap();
+         assert_eq!(v["embeds"][0]["title"], "Clean Title");
+      },
+      other => panic!("expected Modified, got {other:?}"),
+   }
+
+   // Clicking again switches back to original without issuing another fetch.
+   h.dispatch_ui_mouse_action(&UiMouseEvent {
+      action_id:    "dearrow.toggle".to_owned(),
+      target_id:    Some("dQw4w9WgXcQ".to_owned()),
+      button:       MouseButton::Left,
+      phase:        DispatchPhase::Bubble,
+      shift:        false,
+      ctrl:         false,
+      alt:          false,
+      meta:         false,
+      payload_json: None,
+      clicks:       1,
+   });
+   assert_eq!(h.host().http_requests.len(), 1);
+   assert_eq!(h.dispatch_incoming(&msg), Verdict::Pass);
+}
