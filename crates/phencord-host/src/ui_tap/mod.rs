@@ -30,9 +30,10 @@ mod text;
 mod theme_rules;
 
 #[cfg(test)]
-pub(crate) use alloc::dealloc_bytes as dealloc_raw;
+pub(crate) use alloc::test_hooks::Guard as AllocTestGuard;
 pub(crate) use alloc::{
    alloc_bytes as alloc_raw,
+   dealloc_bytes as dealloc_raw,
    owned_shared_string,
    rc_box,
 };

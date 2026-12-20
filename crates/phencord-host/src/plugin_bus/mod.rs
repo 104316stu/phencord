@@ -23,6 +23,8 @@ mod messages;
 mod presence;
 mod presence_loop;
 #[forbid(unsafe_code)] mod retry;
+mod shiki_hook;
+#[cfg(test)] mod shiki_hook_tests;
 pub(crate) mod telemetry;
 #[cfg(test)] mod tests_detours;
 #[cfg(test)] mod tests_gateway;
@@ -90,6 +92,12 @@ pub use presence::{
 };
 #[cfg_attr(test, allow(unused_imports))]
 pub use presence_loop::request_presence_publish;
+#[allow(unused_imports)]
+pub use shiki_hook::{
+   clear_shiki_theme,
+   set_shiki_custom_theme,
+   set_shiki_theme_by_name,
+};
 #[cfg(test)]
 #[allow(unused_imports)]
 pub use tests_gateway::observe_ready_for_tests;
