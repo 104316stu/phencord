@@ -188,20 +188,18 @@ impl Builder {
       self.on_mouse_down_vtable(d, &RESTART_MD_VTBL)
    }
 
-   /// Renders a native GPUI `Img` from an `https://` URL directly into `parent`
-   /// without interning `url` or `id`.
-   ///
-   /// `img_from_url` copies/refcounts `url` via `SharedString::from`, while
-   /// `img_into_element` stores `id` as `SharedString::Static` (requiring a
-   /// `'static` literal).
-   pub(super) fn push_img_url(
+   /// Validates URL/symbols and constructs the native `RawImg` handle strictly
+   /// before allocating a `RawDiv` so failure never leaks Discord-heap state.
+   fn prepare_img(
       &self,
-      mut parent: RawDiv,
       id: &'static str,
       url: &str,
       size_px: f32,
       radius_px: f32,
-   ) -> Option<RawDiv> {
+   ) -> Option<(
+      unsafe extern "C" fn(*mut RawDiv, *mut RawDiv, *mut RawImg) -> *mut RawDiv,
+      RawImg,
+   )> {
       if url.is_empty() {
          return None;
       }
@@ -227,6 +225,38 @@ impl Builder {
          style.corner_radii(radius, radius, radius, radius);
          style.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
       }
+      Some((child_img, raw_img))
+   }
+
+   /// Builds a new `RawDiv` containing a native GPUI `Img` for `url`, calling
+   /// `self.raw_div()` strictly after `img_from_url` succeeds so no `RawDiv`
+   /// leaks on missing symbols or null handles.
+   pub(super) fn new_img_div(
+      &self,
+      id: &'static str,
+      url: &str,
+      size_px: f32,
+      radius_px: f32,
+   ) -> Option<RawDiv> {
+      let (child_img, mut raw_img) = self.prepare_img(id, url, size_px, radius_px)?;
+      let mut parent = self.raw_div();
+      let mut out = RawDiv::zeroed();
+      unsafe { child_img(&raw mut out, &raw mut parent, &raw mut raw_img) };
+      Some(out)
+   }
+
+   /// Renders a native GPUI `Img` from an `https://` URL directly into `parent`
+   /// without interning `url` or `id`.
+   #[cfg(test)]
+   pub(super) fn push_img_url(
+      &self,
+      mut parent: RawDiv,
+      id: &'static str,
+      url: &str,
+      size_px: f32,
+      radius_px: f32,
+   ) -> Option<RawDiv> {
+      let (child_img, mut raw_img) = self.prepare_img(id, url, size_px, radius_px)?;
       let mut out = RawDiv::zeroed();
       unsafe { child_img(&raw mut out, &raw mut parent, &raw mut raw_img) };
       Some(out)

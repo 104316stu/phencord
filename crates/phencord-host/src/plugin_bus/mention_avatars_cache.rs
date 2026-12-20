@@ -266,13 +266,14 @@ pub fn apply_mention_avatars_snapshot_json(json: &str) -> Result<(bool, bool, bo
       }
    }
 
-   super::wave3_policy::set_mention_avatars_options(snap.show_at_symbol, snap.show_role_icons);
    let mut cache = CACHE.write().unwrap_or_else(|e| e.into_inner());
    if !snap.enabled {
       cache.clear_all();
       HAS_CACHE_ENTRIES.store(false, Ordering::Release);
+      super::wave3_policy::set_mention_avatars_options(true, true);
       return Ok((false, true, true));
    }
+   super::wave3_policy::set_mention_avatars_options(snap.show_at_symbol, snap.show_role_icons);
    if snap.replace {
       cache.clear_all();
    }

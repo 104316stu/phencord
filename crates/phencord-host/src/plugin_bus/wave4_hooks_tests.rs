@@ -17,6 +17,7 @@ use super::{
       POLICY_FORUM_LAYOUT_LIST,
       POLICY_FORUM_SORT_POSTED,
       POLICY_FORUM_SORT_RECENT,
+      POLICY_MENTION_AVATARS,
       POLICY_MUTED_SERVERS_BADGE,
       POLICY_NO_SERVER_EMOJIS,
       POLICY_NO_SERVER_EMOJIS_CURRENT,
@@ -41,6 +42,7 @@ fn wave4_policy_bits_are_distinct_and_disjoint_from_wave3() {
       POLICY_FAV_EMOJI_FIRST,
       POLICY_NO_SERVER_EMOJIS,
       POLICY_NO_SERVER_EMOJIS_CURRENT,
+      POLICY_MENTION_AVATARS,
    ];
    let mut union = 0u32;
    for bit in wave4 {
@@ -49,7 +51,7 @@ fn wave4_policy_bits_are_distinct_and_disjoint_from_wave3() {
       assert_eq!(union & bit, 0, "duplicate bit {bit:#x}");
       union |= bit;
    }
-   assert_eq!(union, 0x01FF_0000);
+   assert_eq!(union, 0x03FF_0000);
 }
 
 #[test]

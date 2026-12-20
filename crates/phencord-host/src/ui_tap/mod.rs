@@ -29,12 +29,16 @@ mod text;
 #[cfg(test)] mod text_fixture;
 mod theme_rules;
 
-#[cfg(test)]
-pub(crate) use alloc::dealloc_bytes as dealloc_raw;
 pub(crate) use alloc::{
    alloc_bytes as alloc_raw,
+   drop_shared_string,
    owned_shared_string,
    rc_box,
+};
+#[cfg(test)]
+pub(crate) use alloc::{
+   dealloc_bytes as dealloc_raw,
+   test_hooks::Guard as AllocGuardForTests,
 };
 use std::sync::{
    Arc,

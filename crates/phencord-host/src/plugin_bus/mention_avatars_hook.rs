@@ -42,6 +42,8 @@ const SHARED_STR_MAX_INLINE: u8 = 23;
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 const SHARED_STR_STATIC: u8 = 0x18;
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+const SHARED_STR_ARC: u8 = 0x19;
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 const RC_CAPTURE_ID_OFF: usize = 0x10;
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 const SMALLVEC_INLINE_CAP: usize = 2;
@@ -252,7 +254,7 @@ pub(super) fn strip_leading_at_in_shared_string(ss: &mut [u8; 24]) -> bool {
 }
 
 /// Strips a single leading `'@'` byte from a live `gpui::SharedString` pointer
-/// (`inline` or `static`). Returns `true` when mutated.
+/// (`inline`, `static`, or `arc`). Returns `true` when mutated.
 ///
 /// # Safety
 /// `ss` must point to a valid, uniquely writable 24-byte `gpui::SharedString`.
@@ -284,6 +286,34 @@ pub(super) unsafe fn strip_leading_at_shared_ptr(ss: *mut [u8; 24]) -> bool {
       let next_len = len - 1;
       raw[8..16].copy_from_slice(&next_ptr.to_ne_bytes());
       raw[16..24].copy_from_slice(&next_len.to_ne_bytes());
+      return true;
+   }
+   if tag == SHARED_STR_ARC {
+      let inner = usize::from_ne_bytes(raw[8..16].try_into().unwrap_or([0; 8]));
+      let len = usize::from_ne_bytes(raw[16..24].try_into().unwrap_or([0; 8]));
+      if inner < 0x10000 || !inner.is_multiple_of(8) || len == 0 || len > 1024 * 1024 {
+         return false;
+      }
+      // SAFETY: `tag == 0x19` marks an owned `ArcInner<str>` with 16-byte
+      // refcount header followed by `len` UTF-8 bytes.
+      let bytes = unsafe { std::slice::from_raw_parts((inner + 16) as *const u8, len) };
+      if bytes.first() != Some(&b'@') {
+         return false;
+      }
+      let Ok(stripped) = std::str::from_utf8(&bytes[1..]) else {
+         return false;
+      };
+      // Build replacement strictly before dropping the old `Arc<str>` so
+      // allocation failure fails closed leaving `ss` untouched.
+      let Some(replacement) = crate::ui_tap::owned_shared_string(stripped) else {
+         return false;
+      };
+      // SAFETY: `ss` holds an owned `SharedString::ARC` and `replacement` is
+      // a fully initialized 24-byte `SharedString`.
+      unsafe {
+         crate::ui_tap::drop_shared_string(ss.cast());
+         std::ptr::copy_nonoverlapping((&raw const replacement).cast::<u8>(), ss.cast::<u8>(), 24);
+      }
       return true;
    }
    false
@@ -424,9 +454,10 @@ mod arm64 {
          .and_then(|rva| base_live.checked_add(rva))
          .unwrap_or(0);
       // SAFETY: Verified `sret` ABIs on macOS `arm64` `2.0.101686`; vtable
-      // addresses are published with `Release` strictly before attaching
-      // `bounds_overlay`, and `attach_if_needed` publishes each trampoline via
-      // `InlineHook::attach_sret_into` strictly before patching.
+      // addresses are published with `Release` before attaching
+      // `bounds_overlay`, and `div_children` (consumer) is attached strictly
+      // before `bounds_overlay` (producer) so `PENDING_MENTION` can never go
+      // undrained during a partial-attach retry window.
       unsafe {
          if user_vtbl != 0
             && targets.bounds_overlay_rva.is_some()
@@ -438,20 +469,20 @@ mod arm64 {
                summary,
                true,
                base_live,
-               targets.bounds_overlay_rva,
-               detour_bounds_overlay as *const () as usize,
-               &ORIG_BOUNDS_OVERLAY,
+               targets.div_children_rva,
+               detour_div_children as *const () as usize,
+               &ORIG_DIV_CHILDREN,
                true,
                outcome,
             );
-            if ORIG_BOUNDS_OVERLAY.load(Ordering::Acquire) != 0 {
+            if ORIG_DIV_CHILDREN.load(Ordering::Acquire) != 0 {
                attach_if_needed(
                   summary,
                   true,
                   base_live,
-                  targets.div_children_rva,
-                  detour_div_children as *const () as usize,
-                  &ORIG_DIV_CHILDREN,
+                  targets.bounds_overlay_rva,
+                  detour_bounds_overlay as *const () as usize,
+                  &ORIG_BOUNDS_OVERLAY,
                   true,
                   outcome,
                );
@@ -499,7 +530,7 @@ mod arm64 {
       } else {
          None
       };
-      PENDING_MENTION.with(|c| c.set(mention));
+      PENDING_MENTION.with(|c| c.set(None));
       let tramp = ORIG_BOUNDS_OVERLAY.load(Ordering::Acquire);
       if tramp == 0 {
          return sret;
@@ -507,7 +538,11 @@ mod arm64 {
       // SAFETY: Published by `InlineHook::attach_sret_into` before patching.
       let orig: BoundsOverlayFn = unsafe { std::mem::transmute(tramp) };
       // SAFETY: Forwarding Discord's original arguments unchanged.
-      unsafe { orig(sret, id_fn_pair, inset, app) }
+      let ret = unsafe { orig(sret, id_fn_pair, inset, app) };
+      // Arm `PENDING_MENTION` strictly after `orig` returns so no nested
+      // `Div::children` call inside `bounds_overlay` consumes it.
+      PENDING_MENTION.with(|c| c.set(mention));
+      ret
    }
 
    unsafe extern "C" fn detour_div_children(
@@ -525,7 +560,7 @@ mod arm64 {
       // SAFETY: Forwarding Discord's original arguments unchanged.
       let ret = unsafe { orig(sret, div, opt_elem) };
       if let Some(kind) = pending {
-         if !sret.is_null() {
+         if !sret.is_null() && crate::gpui::supports_img_child() {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
                if let Some(url) = lookup_mention_icon_url(kind) {
                   if let Some(elem) =
@@ -588,6 +623,37 @@ pub(super) fn sync_mention_avatars_for_tests(
    // targets, so `base_live = 0` is never dereferenced or patched.
    unsafe { sync_mention_avatars_hooks(0, targets, attach_all, &mut outcome, &mut summary) };
    summary
+}
+
+#[cfg(test)]
+pub(super) fn strip_arc_at_for_tests(s: &str) -> Option<String> {
+   let ss = crate::ui_tap::owned_shared_string(s)?;
+   // SAFETY: `ss` is a freshly allocated owned `SharedString` (inline or ARC).
+   let mut raw = unsafe { std::mem::transmute::<crate::gpui::SharedString, [u8; 24]>(ss) };
+   // SAFETY: `raw` owns the `SharedString` built above.
+   let mutated = unsafe { strip_leading_at_shared_ptr(&raw mut raw) };
+   let result = if mutated {
+      let tag = raw[0];
+      if tag > 0 && tag <= SHARED_STR_MAX_INLINE {
+         std::str::from_utf8(&raw[1..=usize::from(tag)])
+            .ok()
+            .map(str::to_owned)
+      } else if tag == SHARED_STR_ARC {
+         let inner = usize::from_ne_bytes(raw[8..16].try_into().unwrap_or([0; 8]));
+         let len = usize::from_ne_bytes(raw[16..24].try_into().unwrap_or([0; 8]));
+         // SAFETY: `tag == 0x19` points to our owned `ArcInner<str>`.
+         let bytes = unsafe { std::slice::from_raw_parts((inner + 16) as *const u8, len) };
+         std::str::from_utf8(bytes).ok().map(str::to_owned)
+      } else {
+         None
+      }
+   } else {
+      None
+   };
+   // SAFETY: Releasing the owned `SharedString` once so tests assert zero
+   // leaks and zero double-frees.
+   unsafe { crate::ui_tap::drop_shared_string(raw.as_mut_ptr()) };
+   result
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ use super::{
    lookup_mention_icon_url,
    parse_mention_id,
    rotate_smallvec_for_tests,
+   strip_arc_at_for_tests,
    strip_leading_at,
    strip_leading_at_in_shared_string,
    strip_static_at_for_tests,
@@ -188,6 +189,21 @@ fn snapshot_json_updates_clears_and_rejects_oversized_batches() {
    assert!(mention_avatars_show_role_icons());
    assert_eq!(cache_counts(), (0, 0));
 
+   // Disabled snapshot carrying false options must keep atomics at `(true,
+   // true)`.
+   let off_false_opts = serde_json::json!({
+      "enabled": false,
+      "show_at_symbol": false,
+      "show_role_icons": false,
+   })
+   .to_string();
+   assert_eq!(
+      apply_mention_avatars_snapshot_json(&off_false_opts),
+      Ok((false, true, true))
+   );
+   assert!(mention_avatars_show_at());
+   assert!(mention_avatars_show_role_icons());
+
    assert!(apply_mention_avatars_snapshot_json("not-json").is_err());
    let mut huge_users = serde_json::Map::new();
    for i in 1..=(MAX_USER_AVATARS + 1) {
@@ -254,6 +270,32 @@ fn mention_id_parsing_and_at_stripping_behave_accurately() {
       Some((lit.as_ptr() as usize + 1, 3))
    );
    assert_eq!(strip_static_at_for_tests("bob"), None);
+
+   // ARC (`0x19`) names (>= 24 UTF-8 bytes) strip leading `@` and balance
+   // alloc/dealloc with zero leaks and zero double-frees.
+   let alloc_guard = crate::ui_tap::AllocGuardForTests::install();
+   // 25-byte ASCII name -> strips to 24 bytes (stays ARC).
+   assert_eq!(
+      strip_arc_at_for_tests("@abcdefghijklmnopqrstuvwx").as_deref(),
+      Some("abcdefghijklmnopqrstuvwx")
+   );
+   // 24-byte ASCII name -> strips to 23 bytes (demotes cleanly to inline).
+   assert_eq!(
+      strip_arc_at_for_tests("@abcdefghijklmnopqrstuvw").as_deref(),
+      Some("abcdefghijklmnopqrstuvw")
+   );
+   // Multi-byte Cyrillic name >= 24 bytes.
+   assert_eq!(
+      strip_arc_at_for_tests("@Константинопольский").as_deref(),
+      Some("Константинопольский")
+   );
+   // Non-`@` ARC string leaves string untouched.
+   assert_eq!(strip_arc_at_for_tests("abcdefghijklmnopqrstuvwx"), None);
+   let (allocs, deallocs, live, mismatched) = alloc_guard.stats();
+   assert!(allocs >= 4);
+   assert_eq!(allocs, deallocs);
+   assert_eq!(live, 0);
+   assert_eq!(mismatched, 0);
 }
 
 #[test]
