@@ -49,6 +49,14 @@ enum Op {
    SaveRdxToRsi,
    #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
    CmpRsiStateOff(u32, i8),
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   LeaMul5Shl4,
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   Shl4LeaMul5,
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   LeaDisp50,
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   LeaMul5Shl4Mismatch,
    Pad(usize),
    Ret,
 }
@@ -180,7 +188,36 @@ fn encode_op(
          ]
       },
       #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
-      (Arch::Arm64, Op::CmpStateOffArg0(..) | Op::SaveRdxToRsi | Op::CmpRsiStateOff(..)) => {
+      (Arch::X64, Op::LeaMul5Shl4) => {
+         // lea rax, [rsi + rsi*4]; shl rax, 4
+         vec![0x48, 0x8D, 0x04, 0xB6, 0x48, 0xC1, 0xE0, 0x04]
+      },
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      (Arch::X64, Op::Shl4LeaMul5) => {
+         // shl rax, 4; lea rax, [rax + rax*4]
+         vec![0x48, 0xC1, 0xE0, 0x04, 0x48, 0x8D, 0x04, 0x80]
+      },
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      (Arch::X64, Op::LeaDisp50) => {
+         // lea r14, [rdi + 0x50]
+         vec![0x4C, 0x8D, 0x77, 0x50]
+      },
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      (Arch::X64, Op::LeaMul5Shl4Mismatch) => {
+         // lea rax, [rsi + rsi*4]; shl rcx, 4 (mismatched regs)
+         vec![0x48, 0x8D, 0x04, 0xB6, 0x48, 0xC1, 0xE1, 0x04]
+      },
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      (
+         Arch::Arm64,
+         Op::CmpStateOffArg0(..)
+         | Op::SaveRdxToRsi
+         | Op::CmpRsiStateOff(..)
+         | Op::LeaMul5Shl4
+         | Op::Shl4LeaMul5
+         | Op::LeaDisp50
+         | Op::LeaMul5Shl4Mismatch,
+      ) => {
          unreachable!("x64-only op")
       },
       (Arch::X64, Op::Pad(n)) => vec![0x90; n],
@@ -580,6 +617,56 @@ fn pe_x64_handles_arg0_prev_pdata_gap_leaf_and_callee_saved_rsi() {
    assert_eq!(sigs2.emoji_frecency_lookup_rva, at2("frecency_lookup"));
    assert_eq!(sigs2.state_frecency_off, Some(FREC_OFF));
    assert_eq!(sigs2.state_favorite_emojis_off, Some(FAV_OFF));
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn x64_resolves_llvm_lea_shl_and_lea_disp_50_stride() {
+   for format in [BinaryFormat::Pe, BinaryFormat::Elf] {
+      for sort_op in [Op::LeaMul5Shl4, Op::Shl4LeaMul5] {
+         let mut program = emoji_program(format == BinaryFormat::Pe);
+         if let Some((_, ops)) = program
+            .iter_mut()
+            .find(|(n, _)| *n == "sort_and_truncate_emojis")
+         {
+            for op in ops.iter_mut() {
+               if matches!(op, Op::Imm50) {
+                  *op = sort_op;
+               }
+            }
+         }
+         if let Some((_, ops)) = program
+            .iter_mut()
+            .find(|(n, _)| *n == "drop_scored_emoji_slice")
+         {
+            for op in ops.iter_mut() {
+               if matches!(op, Op::Imm50) {
+                  *op = Op::LeaDisp50;
+               }
+            }
+         }
+         let (sigs, at) = scan_fixture(format, Arch::X64, &program, &[]);
+         assert_eq!(sigs.emoji_sort_truncate_rva, at("sort_and_truncate_emojis"));
+         assert_eq!(sigs.emoji_drop_slice_rva, at("drop_scored_emoji_slice"));
+      }
+
+      // Mismatched `lea rax, [rsi + rsi*4]; shl rcx, 4` must not satisfy
+      // stride.
+      let mut bad = emoji_program(format == BinaryFormat::Pe);
+      if let Some((_, ops)) = bad
+         .iter_mut()
+         .find(|(n, _)| *n == "sort_and_truncate_emojis")
+      {
+         for op in ops.iter_mut() {
+            if matches!(op, Op::Imm50) {
+               *op = Op::LeaMul5Shl4Mismatch;
+            }
+         }
+      }
+      let (sigs_bad, _) = scan_fixture(format, Arch::X64, &bad, &[]);
+      assert_eq!(sigs_bad.emoji_sort_truncate_rva, None);
+      assert_eq!(sigs_bad.emoji_drop_slice_rva, None);
+   }
 }
 
 #[test]

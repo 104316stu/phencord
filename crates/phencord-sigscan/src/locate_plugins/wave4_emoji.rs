@@ -146,7 +146,7 @@ fn locate_sort_and_drop(img: &BinaryImage<'_>, ac_func: Func) -> Option<(u64, u6
          continue;
       }
       let s_callees = ordered_outgoing_calls_and_tails(img, s);
-      if s_callees.len() < 2 || !has_u32_imm_wide(img, s, SCORED_EMOJI_STRIDE_IMM) {
+      if s_callees.len() < 2 || !has_scored_emoji_stride(img, s) {
          continue;
       }
       let drop_va = *s_callees.last().unwrap();
@@ -154,14 +154,158 @@ fn locate_sort_and_drop(img: &BinaryImage<'_>, ac_func: Func) -> Option<(u64, u6
          continue;
       };
       let d = (fr_d.start, fr_d.end);
-      if fr_d.start == drop_va
-         && size(d) <= DROP_SLICE_MAX_SIZE
-         && has_u32_imm_wide(img, d, SCORED_EMOJI_STRIDE_IMM)
+      if fr_d.start == drop_va && size(d) <= DROP_SLICE_MAX_SIZE && has_scored_emoji_stride(img, d)
       {
          pairs.insert((s_va, drop_va));
       }
    }
    (pairs.len() == 1).then(|| *pairs.iter().next().unwrap())
+}
+
+fn has_scored_emoji_stride(img: &BinaryImage<'_>, f: Func) -> bool {
+   has_u32_imm_wide(img, f, SCORED_EMOJI_STRIDE_IMM)
+      || (img.arch == Arch::X64 && has_x64_scored_emoji_stride(img, f))
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+fn x64_reg_id(r: iced_x86::Register) -> Option<usize> {
+   use iced_x86::Register;
+   match r {
+      Register::RAX | Register::EAX => Some(0),
+      Register::RCX | Register::ECX => Some(1),
+      Register::RDX | Register::EDX => Some(2),
+      Register::RBX | Register::EBX => Some(3),
+      Register::RSP | Register::ESP => Some(4),
+      Register::RBP | Register::EBP => Some(5),
+      Register::RSI | Register::ESI => Some(6),
+      Register::RDI | Register::EDI => Some(7),
+      Register::R8 | Register::R8D => Some(8),
+      Register::R9 | Register::R9D => Some(9),
+      Register::R10 | Register::R10D => Some(10),
+      Register::R11 | Register::R11D => Some(11),
+      Register::R12 | Register::R12D => Some(12),
+      Register::R13 | Register::R13D => Some(13),
+      Register::R14 | Register::R14D => Some(14),
+      Register::R15 | Register::R15D => Some(15),
+      _ => None,
+   }
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+fn x64_imm_signed(insn: &iced_x86::Instruction, op: u32) -> Option<i64> {
+   use iced_x86::OpKind;
+   match insn.op_kind(op) {
+      OpKind::Immediate8 => Some(insn.immediate8() as i8 as i64),
+      OpKind::Immediate8to16 => Some(insn.immediate8to16() as i64),
+      OpKind::Immediate8to32 => Some(insn.immediate8to32() as i64),
+      OpKind::Immediate8to64 => Some(insn.immediate8to64()),
+      OpKind::Immediate32 => Some(insn.immediate32() as i32 as i64),
+      OpKind::Immediate32to64 => Some(insn.immediate32to64()),
+      OpKind::Immediate64 => Some(insn.immediate64() as i64),
+      _ => None,
+   }
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+fn has_x64_scored_emoji_stride(img: &BinaryImage<'_>, f: Func) -> bool {
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      Mnemonic,
+      OpKind,
+      Register,
+   };
+
+   let Some(bytes) = img.text.slice_at(f.0, size(f) as usize) else {
+      return false;
+   };
+   let mut factor = [0u8; 16];
+   for insn in Decoder::with_ip(64, bytes, f.0, DecoderOptions::NONE) {
+      let mn = insn.mnemonic();
+      match mn {
+         Mnemonic::Ret => factor = [0; 16],
+         Mnemonic::Call => {
+            let clobbered: &[usize] = if img.format == BinaryFormat::Pe {
+               &[0, 1, 2, 8, 9, 10, 11]
+            } else {
+               &[0, 1, 2, 6, 7, 8, 9, 10, 11]
+            };
+            for &r in clobbered {
+               factor[r] = 0;
+            }
+         },
+         Mnemonic::Lea
+            if insn.op0_kind() == OpKind::Register && insn.op1_kind() == OpKind::Memory =>
+         {
+            let base = insn.memory_base();
+            let idx = insn.memory_index();
+            let disp = insn.memory_displacement64();
+            if base != Register::None
+               && base != Register::RIP
+               && idx == Register::None
+               && disp == u64::from(SCORED_EMOJI_STRIDE_IMM)
+            {
+               return true;
+            }
+            let Some(rd) = x64_reg_id(insn.op0_register()) else {
+               continue;
+            };
+            if base != Register::None && base == idx && insn.memory_index_scale() == 4 && disp == 0
+            {
+               if let Some(rn) = x64_reg_id(base) {
+                  if factor[rn] == 16 {
+                     return true;
+                  }
+                  factor[rd] = 5;
+               } else {
+                  factor[rd] = 0;
+               }
+            } else {
+               factor[rd] = 0;
+            }
+         },
+         Mnemonic::Shl if insn.op_count() == 2 && insn.op0_kind() == OpKind::Register => {
+            let Some(rd) = x64_reg_id(insn.op0_register()) else {
+               continue;
+            };
+            if x64_imm_signed(&insn, 1) == Some(4) {
+               if factor[rd] == 5 {
+                  return true;
+               }
+               factor[rd] = 16;
+            } else {
+               factor[rd] = 0;
+            }
+         },
+         Mnemonic::Mov if insn.op0_kind() == OpKind::Register => {
+            let Some(rd) = x64_reg_id(insn.op0_register()) else {
+               continue;
+            };
+            factor[rd] = if insn.op1_kind() == OpKind::Register {
+               x64_reg_id(insn.op1_register()).map_or(0, |rm| factor[rm])
+            } else {
+               0
+            };
+         },
+         Mnemonic::Mul | Mnemonic::Div | Mnemonic::Idiv => {
+            factor[0] = 0;
+            factor[2] = 0;
+         },
+         Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Push | Mnemonic::Bt | Mnemonic::Jmp => {},
+         _ if insn.op_count() >= 1 && insn.op0_kind() == OpKind::Register => {
+            if let Some(rd) = x64_reg_id(insn.op0_register()) {
+               factor[rd] = 0;
+            }
+         },
+         _ => {},
+      }
+   }
+   false
+}
+
+#[cfg(not(any(target_arch = "x86_64", feature = "all-targets")))]
+fn has_x64_scored_emoji_stride(_img: &BinaryImage<'_>, _f: Func) -> bool {
+   false
 }
 
 fn locate_frecency_and_offsets(img: &BinaryImage<'_>, ac_func: Func) -> Option<(u64, u32, u32)> {
@@ -305,46 +449,11 @@ fn state_off_cmps_x64(
       Register,
    };
 
-   fn reg_id(r: Register) -> Option<usize> {
-      match r {
-         Register::RAX | Register::EAX => Some(0),
-         Register::RCX | Register::ECX => Some(1),
-         Register::RDX | Register::EDX => Some(2),
-         Register::RBX | Register::EBX => Some(3),
-         Register::RSP | Register::ESP => Some(4),
-         Register::RBP | Register::EBP => Some(5),
-         Register::RSI | Register::ESI => Some(6),
-         Register::RDI | Register::EDI => Some(7),
-         Register::R8 | Register::R8D => Some(8),
-         Register::R9 | Register::R9D => Some(9),
-         Register::R10 | Register::R10D => Some(10),
-         Register::R11 | Register::R11D => Some(11),
-         Register::R12 | Register::R12D => Some(12),
-         Register::R13 | Register::R13D => Some(13),
-         Register::R14 | Register::R14D => Some(14),
-         Register::R15 | Register::R15D => Some(15),
-         _ => None,
-      }
-   }
-
-   fn imm_signed(insn: &iced_x86::Instruction, op: u32) -> Option<i64> {
-      match insn.op_kind(op) {
-         OpKind::Immediate8 => Some(insn.immediate8() as i8 as i64),
-         OpKind::Immediate8to16 => Some(insn.immediate8to16() as i64),
-         OpKind::Immediate8to32 => Some(insn.immediate8to32() as i64),
-         OpKind::Immediate8to64 => Some(insn.immediate8to64()),
-         OpKind::Immediate32 => Some(insn.immediate32() as i32 as i64),
-         OpKind::Immediate32to64 => Some(insn.immediate32to64()),
-         OpKind::Immediate64 => Some(insn.immediate64() as i64),
-         _ => None,
-      }
-   }
-
    fn base_disp_off(insn: &iced_x86::Instruction, base_offs: &[Option<u32>; 16]) -> Option<u32> {
       if insn.memory_index() != Register::None || insn.memory_base() == Register::RIP {
          return None;
       }
-      let base = reg_id(insn.memory_base())?;
+      let base = x64_reg_id(insn.memory_base())?;
       let base_off = base_offs[base]?;
       let disp = u32::try_from(insn.memory_displacement64()).ok()?;
       base_off.checked_add(disp)
@@ -385,19 +494,19 @@ fn state_off_cmps_x64(
          Mnemonic::Lea
             if insn.op0_kind() == OpKind::Register && insn.op1_kind() == OpKind::Memory =>
          {
-            let Some(rd) = reg_id(insn.op0_register()) else {
+            let Some(rd) = x64_reg_id(insn.op0_register()) else {
                continue;
             };
             base_offs[rd] = base_disp_off(&insn, &base_offs);
             loaded_off[rd] = None;
          },
          Mnemonic::Mov if insn.op0_kind() == OpKind::Register => {
-            let Some(rd) = reg_id(insn.op0_register()) else {
+            let Some(rd) = x64_reg_id(insn.op0_register()) else {
                continue;
             };
             match insn.op1_kind() {
                OpKind::Register => {
-                  if let Some(rm) = reg_id(insn.op1_register()) {
+                  if let Some(rm) = x64_reg_id(insn.op1_register()) {
                      base_offs[rd] = base_offs[rm];
                      loaded_off[rd] = loaded_off[rm];
                   } else {
@@ -419,14 +528,14 @@ fn state_off_cmps_x64(
             }
          },
          Mnemonic::Cmp if insn.op_count() == 2 => {
-            let Some(imm) = imm_signed(&insn, 1) else {
+            let Some(imm) = x64_imm_signed(&insn, 1) else {
                continue;
             };
             if imm != -2 && imm != -1 {
                continue;
             }
             let off_opt = match insn.op0_kind() {
-               OpKind::Register => reg_id(insn.op0_register()).and_then(|r| loaded_off[r]),
+               OpKind::Register => x64_reg_id(insn.op0_register()).and_then(|r| loaded_off[r]),
                OpKind::Memory => {
                   (insn.memory_size().size() == 8)
                      .then(|| base_disp_off(&insn, &base_offs))
