@@ -120,7 +120,10 @@ pub fn derive_clone_emoji_name(cached_name: Option<&str>, emoji_id: &str) -> Str
          return out;
       }
    }
-   let suffix_start = emoji_id.len().saturating_sub(8);
+   let mut suffix_start = emoji_id.len().saturating_sub(8);
+   while suffix_start < emoji_id.len() && !emoji_id.is_char_boundary(suffix_start) {
+      suffix_start += 1;
+   }
    let suffix = &emoji_id[suffix_start..];
    let fallback = format!("emoji_{suffix}");
    if let Some(valid) = validate_emoji_name(&fallback) {
