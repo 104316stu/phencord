@@ -228,6 +228,9 @@ fn url_policies_validate_and_never_downgrade_blocked_schemes() {
          }),
       )
       .unwrap();
+   // Setting url_confirm_policy alone (`domain = true, file = false`) must NOT
+   // raise `CLIENT_GATES`; only `POLICY_ALWAYS_TRUST` (`file = true`) does.
+   assert!(!v2_policy_state::active_policy_hook_caps().contains(HookCaps::CLIENT_GATES));
    assert!(v2_policy_state::should_skip_url_confirm(
       "https://rust-lang.org"
    ));
@@ -240,6 +243,7 @@ fn url_policies_validate_and_never_downgrade_blocked_schemes() {
 
    backend.revoke_plugin_v2_resources("openInApp");
    assert!(!v2_policy_state::is_url_intercept_active());
+   assert!(!v2_policy_state::active_policy_hook_caps().contains(HookCaps::CLIENT_GATES));
    assert!(v2_policy_state::should_skip_url_confirm(
       "https://rust-lang.org"
    ));
@@ -247,6 +251,11 @@ fn url_policies_validate_and_never_downgrade_blocked_schemes() {
    assert!(!v2_policy_state::should_skip_url_confirm(
       "https://rust-lang.org"
    ));
+
+   super::v2_policy_wave3::set_wave3_client_policy("alwaysTrust", 1 << 0, None, None).unwrap();
+   assert!(v2_policy_state::active_policy_hook_caps().contains(HookCaps::CLIENT_GATES));
+   backend.revoke_plugin_v2_resources("alwaysTrust");
+   assert!(!v2_policy_state::active_policy_hook_caps().contains(HookCaps::CLIENT_GATES));
 }
 
 #[test]

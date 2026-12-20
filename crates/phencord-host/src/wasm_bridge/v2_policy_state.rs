@@ -337,9 +337,7 @@ pub(crate) fn active_policy_hook_caps() -> HookCaps {
    if SYSTEM_BADGE_SUPPRESSED.load(Ordering::Acquire) {
       caps = caps.union(HookCaps::SYSTEM_BADGE);
    }
-   if super::v2_policy_wave3::client_ui_policy_snapshot().0 != 0
-      || URL_CONFIRM_POLICY_ACTIVE.load(Ordering::Acquire)
-   {
+   if super::v2_policy_wave3::client_ui_policy_snapshot().0 != 0 {
       caps = caps.union(HookCaps::CLIENT_GATES);
    }
    caps
