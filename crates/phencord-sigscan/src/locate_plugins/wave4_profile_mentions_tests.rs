@@ -324,7 +324,16 @@ fn arm64_add_imm(rd: u32, rn: u32, imm: u32) -> u32 {
    0x9100_0000 | ((imm & 0xFFF) << 10) | (rn << 5) | rd
 }
 
-fn build_open_profile_arm64_image(slot_off: u32) -> (Vec<u8>, Vec<u8>, Vec<u64>, u64, u64, u64) {
+fn arm64_br(rn: u32) -> u32 {
+   0xD61F_0000 | (rn << 5)
+}
+
+fn build_open_profile_arm64_image_with(
+   has_call: bool,
+   base_reg: u32,
+   slot_off: u32,
+   add_br: bool,
+) -> (Vec<u8>, Vec<u8>, Vec<u64>, u64, u64, u64) {
    let mut text = vec![0u8; 0x300];
    let mut data = vec![0u8; 0x100];
    let mut write_words = |off: usize, ws: &[u32]| {
@@ -384,8 +393,15 @@ fn build_open_profile_arm64_image(slot_off: u32) -> (Vec<u8>, Vec<u8>, Vec<u64>,
       0xD65F_03C0,
    ]);
    let mut open_ws = vec![0xD503_201F; 12];
-   open_ws[0] = arm64_bl(va(open_off), va(lookup_off));
-   open_ws[1] = arm64_ldr_x_off(9, 0, slot_off);
+   let mut idx = 0usize;
+   if has_call {
+      open_ws[idx] = arm64_bl(va(open_off), va(lookup_off));
+      idx += 1;
+   }
+   open_ws[idx] = arm64_ldr_x_off(9, base_reg, slot_off);
+   if add_br {
+      open_ws[idx + 1] = arm64_br(9);
+   }
    open_ws[11] = 0xD65F_03C0;
    write_words(open_off, &open_ws);
    write_words(lookup_off, &[0xD65F_03C0]);
@@ -408,6 +424,10 @@ fn build_open_profile_arm64_image(slot_off: u32) -> (Vec<u8>, Vec<u8>, Vec<u64>,
       va(drop_off + 0x20),
    ];
    (text, data, starts, va(menu_off), va(open_off), va(drop_off))
+}
+
+fn build_open_profile_arm64_image(slot_off: u32) -> (Vec<u8>, Vec<u8>, Vec<u64>, u64, u64, u64) {
+   build_open_profile_arm64_image_with(true, 0, slot_off, false)
 }
 
 #[test]
@@ -469,6 +489,54 @@ fn locates_open_user_profile_and_drop_from_menu_chain_and_rejects_wrong_slot() {
       super::wave4_profile_mentions::locate_open_user_profile(&bad_img, (bad_fr.start, bad_fr.end)),
       (None, None)
    );
+}
+
+#[test]
+fn rejects_arm64_open_user_profile_load_without_call_or_from_stack_base() {
+   let run = |has_call: bool, base_reg: u32, slot_off: u32| {
+      let (text, data, starts, menu_va, open_va, drop_va) =
+         build_open_profile_arm64_image_with(has_call, base_reg, slot_off, true);
+      let img = BinaryImage {
+         format:          BinaryFormat::MachO,
+         arch:            Arch::Arm64,
+         base_va:         0,
+         slide:           0,
+         text:            Section {
+            name:       "__text".to_owned(),
+            va:         TEXT_VA,
+            bytes:      &text,
+            executable: true,
+         },
+         rodata:          Vec::new(),
+         data:            vec![Section {
+            name:       "__const".to_owned(),
+            va:         DATA_VA,
+            bytes:      &data,
+            executable: false,
+         }],
+         pointer_mode:    PointerMode::Direct,
+         relocs:          Vec::new(),
+         function_starts: starts,
+      };
+      let menu_fr = img.find_function(menu_va).unwrap();
+      let got = super::wave4_profile_mentions::locate_open_user_profile(
+         &img,
+         (menu_fr.start, menu_fr.end),
+      );
+      (got, open_va, drop_va)
+   };
+
+   // Positive control: `bl lookup; ldr x9, [x0, #0x190]; br x9`.
+   let (good, open_va, drop_va) = run(true, 0, 0x190);
+   assert_eq!(good, (Some(open_va), Some(drop_va)));
+
+   // Reject `ldr x9, [sp, #0x190]; br x9` and `ldr x9, [fp, #0x190]; br x9`
+   // even after `bl lookup`.
+   assert_eq!(run(true, 31, 0x190).0, (None, None), "arm64 sp base");
+   assert_eq!(run(true, 29, 0x190).0, (None, None), "arm64 fp base");
+
+   // Reject `ldr x9, [x0, #0x190]; br x9` without a preceding `bl`.
+   assert_eq!(run(false, 0, 0x190).0, (None, None), "arm64 no prior call");
 }
 
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
@@ -809,6 +877,12 @@ fn rejects_ambiguous_pairs_and_invalid_x64_indirect_branches() {
          ("indexed", true, &[0xFF, 0xA4, 0xC8, 0x90, 0x01, 0x00, 0x00]),
          ("slot-0x188", true, &[0xFF, 0xA0, 0x88, 0x01, 0x00, 0x00]),
          ("no-call", false, &[0xFF, 0xA0, 0x90, 0x01, 0x00, 0x00]),
+         ("mov-rsp", true, &[
+            0x48, 0x8B, 0x84, 0x24, 0x90, 0x01, 0x00, 0x00, 0xFF, 0xE0,
+         ]),
+         ("mov-no-call", false, &[
+            0x48, 0x8B, 0x81, 0x90, 0x01, 0x00, 0x00, 0xFF, 0xE0,
+         ]),
       ];
       for &(label, thunk_call, tail) in bad_tails {
          let (got_open, got_drop, ..) = run_open_profile_x64_fixture(&X64OpenProfileFixture {
