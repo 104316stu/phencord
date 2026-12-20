@@ -113,6 +113,10 @@ pub(crate) fn set_active_channel_tracking(enabled: bool) {
    let was_enabled = TRACKING_ENABLED.swap(enabled, Ordering::AcqRel);
    if enabled && !was_enabled {
       mark_active_channel_stale();
+   } else if !enabled && was_enabled {
+      // Drop cached IDs when tracking turns off so re-enabling later never
+      // serves a stale channel/guild before the async refresh finishes.
+      record_active_location(None, None);
    }
 }
 
@@ -245,9 +249,15 @@ mod tests {
       set_active_channel_tracking(true);
       assert_eq!(LAST_REFRESH_MS.load(Ordering::Acquire), stamped);
 
-      // Disabling and re-enabling transitions `false -> true` and marks stale.
+      // Disabling clears cached location so a later re-enable never serves
+      // stale IDs, and re-enabling transitions `false -> true` and marks stale.
+      record_active_location(Some(707), Some(Some(808)));
+      assert_eq!(active_channel_id(), Some(707));
+      assert_eq!(active_guild_id(), Some(808));
       set_active_channel_tracking(false);
       assert_eq!(LAST_REFRESH_MS.load(Ordering::Acquire), stamped);
+      assert_eq!(active_channel_id(), None);
+      assert_eq!(active_guild_id(), None);
       set_active_channel_tracking(true);
       assert_eq!(LAST_REFRESH_MS.load(Ordering::Acquire), 0);
 
