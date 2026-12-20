@@ -3310,6 +3310,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-vencord-toolbox"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "phencord-plugin-view-icons"
 version = "0.2.0"
 dependencies = [

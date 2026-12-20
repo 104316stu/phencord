@@ -18,7 +18,7 @@ use super::{
    *,
 };
 
-const REMAINING_NOT_YET_WORKING_10: &[&str] = &[
+const REMAINING_NOT_YET_WORKING_9: &[&str] = &[
    "accountPanelServerProfile",
    "betterUploadButton",
    "dontRoundMyTimestamps",
@@ -28,14 +28,13 @@ const REMAINING_NOT_YET_WORKING_10: &[&str] = &[
    "mentionAvatars",
    "messageClickActions",
    "shikiCodeblocks.desktop",
-   "vencordToolbox",
 ];
 
 #[test]
 fn remaining_unmigrated_plugins_are_marked_not_yet_working() {
    let _env = TestEnvGuard::acquire();
-   assert_eq!(REMAINING_NOT_YET_WORKING_10.len(), 10);
-   for &id in REMAINING_NOT_YET_WORKING_10 {
+   assert_eq!(REMAINING_NOT_YET_WORKING_9.len(), 9);
+   for &id in REMAINING_NOT_YET_WORKING_9 {
       assert!(
          NOT_YET_WORKING_IDS.contains(&id),
          "{id} must be listed in NOT_YET_WORKING_IDS"
@@ -80,6 +79,8 @@ fn remaining_unmigrated_plugins_are_marked_not_yet_working() {
       "anonymiseFileNames",
       "copyFileContents",
       "betterGifPicker",
+      "revealAllSpoilers",
+      "vencordToolbox",
    ] {
       assert!(
          !NOT_YET_WORKING_IDS.contains(&working),

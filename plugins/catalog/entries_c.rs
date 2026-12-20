@@ -1,4 +1,4 @@
-//! Declarative catalog entries (6 specs: `reactErrorDecoder` ..
+//! Declarative catalog entries (5 specs: `reactErrorDecoder` ..
 //! `voiceDownload`) plus the hidden `noMiddleClickPaste` marker.
 
 use crate::plugins::api::{
@@ -363,23 +363,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       [],
       HookCaps::DYNAMIC_THEME,
       [],
-   ),
-   spec!(
-      "vencordToolbox",
-      "VencordToolbox",
-      "Adds a button to the titlebar that houses Vencord quick actions",
-      ["aerosstube"],
-      ["Utility", "Developers"],
-      (false, false, false, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
-      [s_bool!(
-         "showPluginMenu",
-         "Show Plugin Menu",
-         "Show the plugins menu in the toolbox",
-         true,
-         false
-      ),],
    ),
    spec!(
       "voiceDownload",
