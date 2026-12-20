@@ -52,6 +52,7 @@ pub fn validate_custom_theme_url(raw: &str) -> Option<String> {
    if trimmed.is_empty()
       || trimmed.len() > MAX_CUSTOM_URL_BYTES
       || trimmed.contains('#')
+      || trimmed.contains('\\')
       || trimmed.chars().any(char::is_whitespace)
       || has_ctrl_or_bidi(trimmed)
    {

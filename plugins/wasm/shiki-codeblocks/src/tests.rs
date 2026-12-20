@@ -4,11 +4,24 @@
 #![forbid(unsafe_code)]
 
 use phencord_sdk::{
+   CxV2,
    GrantV2,
+   HostApi,
+   HostApiV2,
+   HostError,
+   HttpRequest,
    HttpResponseEvent,
    ImplementedHooks,
+   LogLevel,
+   NarratorUtterance,
+   PluginV2,
    SettingKind,
+   SettingReader,
    SettingValue,
+   ThemeToken,
+   UiBadge,
+   UiMenuItem,
+   UiPanelItem,
    testing::{
       MockHostV2,
       TestHarnessV2,
@@ -87,6 +100,14 @@ fn custom_theme_url_validation_rejects_non_allowlisted_and_traversal() {
    );
    assert_eq!(
       validate_custom_theme_url("https://user@raw.githubusercontent.com/a/b.json"),
+      None
+   );
+   assert_eq!(
+      validate_custom_theme_url("https://raw.githubusercontent.com/a\\b.json"),
+      None
+   );
+   assert_eq!(
+      validate_custom_theme_url("https://raw.githubusercontent.com\\@evil.example/a.json"),
       None
    );
 }
@@ -233,4 +254,210 @@ fn disable_cancels_inflight_custom_theme_fetch() {
    h.disable();
    assert_eq!(h.host().cancelled_http, vec![req_id]);
    assert_eq!(h.host().wave3_client_policy, Some((0, None, None)));
+}
+
+struct SelectiveHttpHost {
+   inner:         MockHostV2,
+   reject_substr: &'static str,
+}
+
+impl SettingReader for SelectiveHttpHost {
+   fn get_bool(&self, k: &str) -> Option<bool> {
+      self.inner.get_bool(k)
+   }
+   fn get_string(&self, k: &str) -> Option<String> {
+      self.inner.get_string(k)
+   }
+   fn get_number(&self, k: &str) -> Option<f64> {
+      self.inner.get_number(k)
+   }
+}
+
+impl HostApi for SelectiveHttpHost {
+   fn log(&mut self, level: LogLevel, msg: &str) {
+      self.inner.log(level, msg);
+   }
+   fn now_ms(&mut self) -> Result<u64, HostError> {
+      self.inner.now_ms()
+   }
+   fn unix_ms(&mut self) -> Result<u64, HostError> {
+      self.inner.unix_ms()
+   }
+   fn store_get(&mut self, k: &str) -> Result<Option<String>, HostError> {
+      self.inner.store_get(k)
+   }
+   fn store_set(&mut self, k: &str, v: &str) -> Result<(), HostError> {
+      self.inner.store_set(k, v)
+   }
+   fn store_remove(&mut self, k: &str) -> Result<(), HostError> {
+      self.inner.store_remove(k)
+   }
+   fn store_clear(&mut self) -> Result<(), HostError> {
+      self.inner.store_clear()
+   }
+   fn current_user_id(&mut self) -> Result<Option<String>, HostError> {
+      self.inner.current_user_id()
+   }
+   fn is_own_account(&mut self, id: &str) -> Result<bool, HostError> {
+      self.inner.is_own_account(id)
+   }
+   fn is_foreign_user(&mut self, id: &str) -> Result<bool, HostError> {
+      self.inner.is_foreign_user(id)
+   }
+   fn active_channel_id(&mut self) -> Result<Option<String>, HostError> {
+      self.inner.active_channel_id()
+   }
+   fn active_guild_id(&mut self) -> Result<Option<String>, HostError> {
+      self.inner.active_guild_id()
+   }
+   fn emit_local_notice(&mut self, title: &str, body: &str) -> Result<(), HostError> {
+      self.inner.emit_local_notice(title, body)
+   }
+   fn set_call_idle_policy(&mut self, a: bool, b: bool) -> Result<(), HostError> {
+      self.inner.set_call_idle_policy(a, b)
+   }
+   fn set_notification_volume_scale(&mut self, s: Option<f32>) -> Result<(), HostError> {
+      self.inner.set_notification_volume_scale(s)
+   }
+   fn set_volume_boost(&mut self, s: Option<f64>) -> Result<(), HostError> {
+      self.inner.set_volume_boost(s)
+   }
+   fn os_double_click_ms(&mut self) -> Result<Option<u64>, HostError> {
+      self.inner.os_double_click_ms()
+   }
+   fn request_streamer_mode(&mut self, enabled: bool) -> Result<(), HostError> {
+      self.inner.request_streamer_mode(enabled)
+   }
+   fn narrator_speak(&mut self, u: &NarratorUtterance) -> Result<(), HostError> {
+      self.inner.narrator_speak(u)
+   }
+   fn narrator_stop(&mut self) -> Result<(), HostError> {
+      self.inner.narrator_stop()
+   }
+   fn show_toast(&mut self, msg: &str, kind: &str) -> Result<(), HostError> {
+      self.inner.show_toast(msg, kind)
+   }
+   fn upsert_badge(&mut self, b: &UiBadge) -> Result<(), HostError> {
+      self.inner.upsert_badge(b)
+   }
+   fn remove_badge(&mut self, id: &str) -> Result<(), HostError> {
+      self.inner.remove_badge(id)
+   }
+   fn upsert_panel_item(&mut self, item: &UiPanelItem) -> Result<(), HostError> {
+      self.inner.upsert_panel_item(item)
+   }
+   fn remove_panel_item(&mut self, id: &str) -> Result<(), HostError> {
+      self.inner.remove_panel_item(id)
+   }
+   fn register_menu_item(&mut self, item: &UiMenuItem) -> Result<(), HostError> {
+      self.inner.register_menu_item(item)
+   }
+   fn unregister_menu_item(&mut self, id: &str) -> Result<(), HostError> {
+      self.inner.unregister_menu_item(id)
+   }
+   fn set_css(&mut self, css: &str) -> Result<(), HostError> {
+      self.inner.set_css(css)
+   }
+   fn clear_css(&mut self) -> Result<(), HostError> {
+      self.inner.clear_css()
+   }
+   fn set_semantic_tokens(&mut self, tokens: &[ThemeToken]) -> Result<(), HostError> {
+      self.inner.set_semantic_tokens(tokens)
+   }
+   fn clear_semantic_tokens(&mut self) -> Result<(), HostError> {
+      self.inner.clear_semantic_tokens()
+   }
+   fn request_refresh(&mut self) -> Result<(), HostError> {
+      self.inner.request_refresh()
+   }
+}
+
+impl HostApiV2 for SelectiveHttpHost {
+   fn set_wave3_client_policy(
+      &mut self,
+      bits: u32,
+      zoom_x100: Option<u32>,
+      friend_sort_mode: Option<u8>,
+   ) -> Result<(), HostError> {
+      self
+         .inner
+         .set_wave3_client_policy(bits, zoom_x100, friend_sort_mode)
+   }
+   fn is_allowed_http_url(&mut self, url: &str) -> bool {
+      !url.contains(self.reject_substr) && self.inner.is_allowed_http_url(url)
+   }
+   fn http_fetch(&mut self, req: &HttpRequest) -> Result<u64, HostError> {
+      self.inner.http_fetch(req)
+   }
+   fn cancel_http(&mut self, req_id: u64) -> Result<(), HostError> {
+      self.inner.cancel_http(req_id)
+   }
+   fn publish_panel_snapshot(&mut self, id: &str, json: &str) -> Result<(), HostError> {
+      self.inner.publish_panel_snapshot(id, json)
+   }
+   fn clear_panel_snapshot(&mut self, id: &str) -> Result<(), HostError> {
+      self.inner.clear_panel_snapshot(id)
+   }
+}
+
+#[test]
+fn host_rejected_custom_url_cancels_pending_and_ignores_stale_response() {
+   let mut inner = MockHostV2::for_plugin::<ShikiCodeblocks>();
+   inner
+      .v1
+      .settings
+      .insert("theme".to_owned(), SettingValue::String("nord".to_owned()));
+   inner.v1.settings.insert(
+      "customTheme".to_owned(),
+      SettingValue::String("https://raw.githubusercontent.com/u/r/main/ok.json".to_owned()),
+   );
+   let mut host = SelectiveHttpHost {
+      inner,
+      reject_substr: "host-rejected.json",
+   };
+   let mut plugin = ShikiCodeblocks::default();
+   {
+      let mut cx = CxV2::new(&mut host);
+      plugin.enable_v2(&mut cx).expect("enable");
+   }
+   assert_eq!(host.inner.http_requests.len(), 1);
+   let req_id = host.inner.http_requests[0].0;
+
+   let rejected = "https://raw.githubusercontent.com/u/r/main/host-rejected.json".to_owned();
+   host.inner.v1.settings.insert(
+      "customTheme".to_owned(),
+      SettingValue::String(rejected.clone()),
+   );
+   {
+      let mut cx = CxV2::new(&mut host);
+      plugin.on_setting_changed_v2(&mut cx, "customTheme", &SettingValue::String(rejected));
+   }
+   assert_eq!(host.inner.cancelled_http, vec![req_id]);
+   assert_eq!(host.inner.http_requests.len(), 1);
+   let fallback_snap = host
+      .inner
+      .panel_snapshots
+      .get(PANEL_ID)
+      .expect("fallback snapshot");
+   assert!(fallback_snap.contains("\"source\":\"builtin\""));
+
+   // A late response for the cancelled request must not overwrite fallback.
+   let body = br##"{"name":"Stale Theme","colors":{"editor.background":"#010203","editor.foreground":"#abcdef"},"tokenColors":[{"scope":"keyword","settings":{"foreground":"#ff0000"}}]}"##;
+   {
+      let mut cx = CxV2::new(&mut host);
+      plugin.on_http_response(&mut cx, &HttpResponseEvent {
+         req_id,
+         status: 200,
+         headers: Vec::new(),
+         body: body.to_vec(),
+         error: None,
+      });
+   }
+   let after = host
+      .inner
+      .panel_snapshots
+      .get(PANEL_ID)
+      .expect("snapshot after stale response");
+   assert!(after.contains("\"source\":\"builtin\""));
+   assert!(!after.contains("Stale Theme"));
 }

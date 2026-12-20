@@ -147,6 +147,8 @@ impl ShikiCodeblocks {
                   },
                }
             }
+         } else {
+            self.cancel_pending(cx);
          }
       } else {
          self.cancel_pending(cx);
