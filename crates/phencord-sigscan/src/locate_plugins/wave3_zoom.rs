@@ -367,7 +367,7 @@ fn stores_f32_at_offset_x64(start: u64, bytes: &[u8], offset: usize) -> bool {
             && insn.op0_kind() == OpKind::Memory
             && !matches!(
                insn.memory_base(),
-               Register::RSP | Register::RBP | Register::RIP | Register::None
+               Register::RSP | Register::RIP | Register::None
             )
             && insn.memory_displacement64() == offset as u64
       })

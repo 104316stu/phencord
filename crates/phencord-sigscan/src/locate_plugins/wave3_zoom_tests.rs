@@ -495,3 +495,166 @@ fn ignores_leaves_outside_module_window_and_missing_anchors() {
       assert_eq!(far_sigs.zoom_out_step_rva, None);
    }
 }
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn resolves_elf_x64_image_zoom_with_rbp_self_pointer() {
+   use std::collections::HashSet;
+
+   use super::wave3::{
+      Wave3Anchors,
+      locate_wave3_with_gpui,
+   };
+   use crate::locate::find_code_refs;
+
+   let mut rodata = Vec::new();
+   let mut push_str = |s: &str| -> u64 {
+      let va = RODATA_VA + rodata.len() as u64;
+      rodata.extend_from_slice(s.as_bytes());
+      rodata.push(0);
+      va
+   };
+   let s_mv = push_str("media-viewer-zoom");
+   let s_out = push_str("MEDIA_VIEWER_CTA_ZOOM_OUT");
+   let s_in = push_str("MEDIA_VIEWER_CTA_ZOOM_IN");
+   let mut push_f32 = |bits: u32| -> u64 {
+      while !rodata.len().is_multiple_of(4) {
+         rodata.push(0);
+      }
+      let va = RODATA_VA + rodata.len() as u64;
+      rodata.extend_from_slice(&bits.to_le_bytes());
+      va
+   };
+   let c_1_0 = push_f32(F32_1_0);
+   let c_1_001 = push_f32(F32_1_001);
+   let c_1_25 = push_f32(F32_1_25);
+   let c_2_5 = push_f32(F32_2_5);
+   let c_2_51 = push_f32(F32_2_51);
+   let c_0_01 = push_f32(F32_0_01);
+   let c_4096 = push_f32(F32_4096);
+
+   let mut text = Vec::new();
+   let mut starts = Vec::new();
+   let pc = |buf: &[u8]| TEXT_VA + buf.len() as u64;
+   let emit_lea = |buf: &mut Vec<u8>, target: u64| {
+      let p = pc(buf);
+      buf.extend_from_slice(&[0x48, 0x8D, 0x15]);
+      buf.extend_from_slice(&rel32(p, 7, target));
+   };
+   let emit_movss_load = |buf: &mut Vec<u8>, target: u64| {
+      let p = pc(buf);
+      buf.extend_from_slice(&[0xF3, 0x0F, 0x10, 0x05]);
+      buf.extend_from_slice(&rel32(p, 8, target));
+   };
+   let emit_comiss_rip = |buf: &mut Vec<u8>, target: u64| {
+      let p = pc(buf);
+      buf.extend_from_slice(&[0x0F, 0x2F, 0x05]);
+      buf.extend_from_slice(&rel32(p, 7, target));
+   };
+   let emit_mulss_rip = |buf: &mut Vec<u8>, target: u64| {
+      let p = pc(buf);
+      buf.extend_from_slice(&[0xF3, 0x0F, 0x59, 0x05]);
+      buf.extend_from_slice(&rel32(p, 8, target));
+   };
+   let emit_call = |buf: &mut Vec<u8>, target: u64| {
+      let p = pc(buf);
+      buf.push(0xE8);
+      buf.extend_from_slice(&rel32(p, 5, target));
+   };
+
+   // expf_stub
+   let expf_va = pc(&text);
+   starts.push(expf_va);
+   text.resize(text.len() + 0x20, 0x90);
+   text.push(0xC3);
+
+   // mv_render: holds `self` in `rbp`, reads `movss xmm0, [rbp + 0x548]` and
+   // compares against `1.001_f32` (matches live Linux ELF 2.0.101686).
+   starts.push(pc(&text));
+   emit_lea(&mut text, s_mv);
+   emit_lea(&mut text, s_out);
+   emit_lea(&mut text, s_in);
+   text.extend_from_slice(&[0xF3, 0x0F, 0x10, 0x85]);
+   text.extend_from_slice(&ZOOM_OFF.to_le_bytes());
+   emit_comiss_rip(&mut text, c_1_001);
+   text.push(0xC3);
+
+   // max_zoom_formula (pure leaf, 0x40..=0x300)
+   let max_va = pc(&text);
+   starts.push(max_va);
+   emit_movss_load(&mut text, c_4096);
+   emit_movss_load(&mut text, c_1_0);
+   emit_movss_load(&mut text, c_2_5);
+   text.resize(text.len() + 0x40, 0x90);
+   text.push(0xC3);
+
+   // clamp_zoom (0x20..=0x200)
+   let clamp_va = pc(&text);
+   starts.push(clamp_va);
+   emit_movss_load(&mut text, c_1_0);
+   emit_movss_load(&mut text, c_1_001);
+   text.resize(text.len() + 0x40, 0x90);
+   text.push(0xC3);
+
+   // set_zoom (0x60..=0xA00): stores `movss [rbp + 0x548], xmm0`
+   starts.push(pc(&text));
+   text.resize(text.len() + 0x80, 0x90);
+   emit_call(&mut text, max_va);
+   emit_call(&mut text, clamp_va);
+   text.extend_from_slice(&[0xF3, 0x0F, 0x11, 0x85]);
+   text.extend_from_slice(&ZOOM_OFF.to_le_bytes());
+   text.push(0xC3);
+
+   // zoom_wheel_step (0x18..=0x180): 1 call + 2 muls + 0.01_f32
+   let wheel_va = pc(&text);
+   starts.push(wheel_va);
+   emit_mulss_rip(&mut text, c_0_01);
+   emit_call(&mut text, expf_va);
+   text.extend_from_slice(&[0xF3, 0x0F, 0x59, 0xC1]); // mulss xmm0, xmm1
+   text.resize(text.len() + 0x18, 0x90);
+   text.push(0xC3);
+
+   // zoom_out_step (0x18..=0x180): 0 calls + {2.51, 1.25, 2.5, 1.0}
+   let out_va = pc(&text);
+   starts.push(out_va);
+   emit_movss_load(&mut text, c_2_51);
+   emit_movss_load(&mut text, c_1_25);
+   emit_movss_load(&mut text, c_2_5);
+   emit_movss_load(&mut text, c_1_0);
+   text.resize(text.len() + 0x18, 0x90);
+   text.push(0xC3);
+
+   let img = BinaryImage {
+      format:          BinaryFormat::Elf,
+      arch:            Arch::X64,
+      base_va:         0,
+      slide:           0,
+      pointer_mode:    PointerMode::Direct,
+      text:            Section {
+         name:       ".text".to_owned(),
+         va:         TEXT_VA,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata:          vec![Section {
+         name:       ".rodata".to_owned(),
+         va:         RODATA_VA,
+         bytes:      &rodata,
+         executable: false,
+      }],
+      data:            vec![],
+      function_starts: starts,
+      relocs:          vec![],
+   };
+
+   let anchors = Wave3Anchors::collect(&img);
+   let mut targets_set = HashSet::new();
+   anchors.extend_targets(&mut targets_set);
+   let refs = find_code_refs(&img, &targets_set);
+   let empty = HashSet::new();
+   let sigs = locate_wave3_with_gpui(&img, &anchors, &refs, &empty, &empty);
+   assert_eq!(sigs.media_viewer_zoom_off, Some(ZOOM_OFF as usize));
+   assert_eq!(sigs.max_zoom_formula_rva, Some(max_va));
+   assert_eq!(sigs.zoom_wheel_step_rva, Some(wheel_va));
+   assert_eq!(sigs.zoom_out_step_rva, Some(out_va));
+}

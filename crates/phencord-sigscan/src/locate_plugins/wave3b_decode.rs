@@ -277,8 +277,9 @@ fn has_f32_clamp_1_2_x64(img: &BinaryImage<'_>, start: u64, bytes: &[u8]) -> boo
          && insn.op0_kind() == OpKind::Memory
          && !matches!(
             insn.memory_base(),
-            Register::RSP | Register::RBP | Register::RIP | Register::None
+            Register::RSP | Register::RIP | Register::None
          )
+         && (insn.memory_base() != Register::RBP || (insn.memory_displacement64() as i64) >= 0)
       {
          has_store = true;
       }
@@ -326,7 +327,7 @@ fn decode_zoom_off_x64(img: &BinaryImage<'_>, start: u64, bytes: &[u8]) -> Optio
          && insn.op1_kind() == OpKind::Memory
          && !matches!(
             insn.memory_base(),
-            Register::RSP | Register::RBP | Register::RIP | Register::None
+            Register::RSP | Register::RIP | Register::None
          )
       {
          let disp = insn.memory_displacement64();
