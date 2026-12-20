@@ -33,11 +33,14 @@ use super::{
    BUS_HEALTH_REPORTED,
    DESIRED_CAPS,
    ORIG_EDIT_MSG_POLL,
+   attach_caps_for,
    attach_edit_message_poll,
    ensure_caps,
 };
 use crate::{
    plugin_bus::{
+      ACTIVE_ACCOUNTS,
+      ACTIVE_INCOMING,
       ATTACHED_CAPS,
       ORIG_AFK_DISCONNECT,
       ORIG_AFK_MOVE,
@@ -52,6 +55,11 @@ use crate::{
          wait_worker_idle,
       },
       set_active_caps,
+      wave3_policy::{
+         POLICY_REVEAL_ALL_SPOILERS,
+         reset_policy_state,
+         set_policy_state,
+      },
    },
    plugins::api::HookCaps,
 };
@@ -407,4 +415,44 @@ fn companion_hooks_busy_retry_attaches_and_marks_active_only_when_complete() {
       Some(HookState::Active),
       "plugin_bus health must transition to Active once all companion hooks attach"
    );
+}
+
+#[test]
+fn reveal_all_spoilers_attaches_gateway_and_incoming_without_enabling_dispatch() {
+   let _theme_lock = crate::plugins::api::THEME_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   assert!(
+      !attach_caps_for(HookCaps::CLIENT_GATES, false, false).contains(HookCaps::GATEWAY),
+      "baseline CLIENT_GATES must not attach GATEWAY"
+   );
+   assert!(
+      !attach_caps_for(HookCaps::CLIENT_GATES, false, false).contains(HookCaps::INCOMING_MESSAGE),
+      "baseline CLIENT_GATES must not attach INCOMING_MESSAGE"
+   );
+   let spoiler_attach = attach_caps_for(HookCaps::CLIENT_GATES, false, true);
+   assert!(spoiler_attach.contains(HookCaps::GATEWAY));
+   assert!(spoiler_attach.contains(HookCaps::INCOMING_MESSAGE));
+   assert!(spoiler_attach.contains(HookCaps::CLIENT_GATES));
+
+   let prev_desired = DESIRED_CAPS.load(Ordering::Acquire);
+   crate::plugins::reset_for_tests();
+   crate::wasm_bridge::reset_for_tests();
+   reset_policy_state();
+   set_policy_state(POLICY_REVEAL_ALL_SPOILERS, 200, 0);
+
+   ensure_caps(HookCaps::CLIENT_GATES);
+   assert!(
+      !ACTIVE_INCOMING.load(Ordering::Acquire),
+      "POLICY_REVEAL_ALL_SPOILERS alone must not enable ACTIVE_INCOMING dispatch"
+   );
+   assert!(
+      !ACTIVE_ACCOUNTS.load(Ordering::Acquire),
+      "POLICY_REVEAL_ALL_SPOILERS alone must not enable ACTIVE_ACCOUNTS"
+   );
+
+   reset_policy_state();
+   DESIRED_CAPS.store(prev_desired, Ordering::Release);
+   set_active_caps(HookCaps::NONE);
+   ACTIVE_ACCOUNTS.store(false, Ordering::Release);
 }
