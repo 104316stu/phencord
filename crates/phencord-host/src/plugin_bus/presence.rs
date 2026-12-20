@@ -372,11 +372,6 @@ pub fn is_observed_gateway_event(event: &str) -> bool {
    if crate::wasm_bridge::is_gateway_event_observed(event) {
       return true;
    }
-   if super::wave3_policy::is_policy_enabled(super::wave3_policy::POLICY_REVEAL_ALL_SPOILERS)
-      && matches!(event, "MESSAGE_CREATE" | "MESSAGE_UPDATE")
-   {
-      return true;
-   }
    match event {
       // High-volume or single-plugin events stay gated on the specific plugin
       // that reads them.
@@ -534,6 +529,12 @@ pub(super) unsafe extern "C" fn detour_gateway_dispatch(
          return;
       };
       if !is_observed_gateway_event(event) {
+         if spoilers_on && payload_len <= super::spoiler_reveal::MAX_SPOILER_EVENT_LEN {
+            // SAFETY: `payload_ptr`/`payload_len` is a valid bounded byte
+            // slice borrowed from the caller.
+            let raw = unsafe { std::slice::from_raw_parts(payload_ptr, payload_len) };
+            super::spoiler_reveal::record_gateway_message_bytes(ev_bytes, raw);
+         }
          return;
       }
       let max_len = if matches!(event, "READY" | "READY_SUPPLEMENTAL") {
