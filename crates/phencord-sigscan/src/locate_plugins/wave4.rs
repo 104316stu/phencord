@@ -128,24 +128,28 @@ fn locate_always_animate(
 }
 
 fn is_small_pure_leaf(img: &BinaryImage<'_>, target_va: u64) -> bool {
+   is_small_pure_leaf_max(img, target_va, ANIMATE_LEAF_MAX_SIZE)
+}
+
+pub(super) fn is_small_pure_leaf_max(img: &BinaryImage<'_>, target_va: u64, max_size: u64) -> bool {
    if let Some(fr) = img.find_function(target_va) {
       let f: Func = (fr.start, fr.end);
-      if fr.start == target_va && size(f) <= ANIMATE_LEAF_MAX_SIZE {
+      if fr.start == target_va && size(f) <= max_size {
          return func_calls(img, f.0, f.1).is_empty();
       }
       if img.format != BinaryFormat::Pe {
          return false;
       }
    }
-   is_small_pure_leaf_prefix(img, target_va)
+   is_small_pure_leaf_prefix_max(img, target_va, max_size)
 }
 
-fn is_small_pure_leaf_prefix(img: &BinaryImage<'_>, target_va: u64) -> bool {
+fn is_small_pure_leaf_prefix_max(img: &BinaryImage<'_>, target_va: u64, max_size: u64) -> bool {
    if !img.text.contains_va(target_va) {
       return false;
    }
    let avail = img.text.end_va().saturating_sub(target_va);
-   let limit = avail.min(ANIMATE_LEAF_MAX_SIZE);
+   let limit = avail.min(max_size);
    if limit == 0 || img.read_va(target_va, limit as usize).is_none() {
       return false;
    }
@@ -162,7 +166,7 @@ fn is_small_pure_leaf_prefix(img: &BinaryImage<'_>, target_va: u64) -> bool {
          },
          StepOp::Ret => {
             let ret_end = s.va.saturating_add(u64::from(s.len));
-            if !seen_non_ret || ret_end.saturating_sub(target_va) > ANIMATE_LEAF_MAX_SIZE {
+            if !seen_non_ret || ret_end.saturating_sub(target_va) > max_size {
                return false;
             }
             return jumps.iter().all(|&dst| dst >= target_va && dst < ret_end);

@@ -38,6 +38,8 @@ mod wave3b_part2;
 mod wave3c;
 #[cfg(test)] mod wave3c_tests;
 mod wave4;
+mod wave4_muted_badge;
+#[cfg(test)] mod wave4_muted_badge_tests;
 #[cfg(test)] mod wave4_tests;
 
 use std::collections::{

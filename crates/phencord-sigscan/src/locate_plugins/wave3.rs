@@ -110,8 +110,9 @@ pub struct Wave3HookSigs {
    /// `None` when inlined without a standalone count function.
    pub pending_count_rva:                  Option<u64>,
    /// Guild-folder media badge mute gate (`MutedServersActivityBadge`).
-   /// `None` when inlined without a standalone predicate function.
    pub guild_muted_badge_rva:              Option<u64>,
+   /// Guild activity badge builder (`MutedServersActivityBadge`).
+   pub guild_activity_badge_rva:           Option<u64>,
    /// Chat sticky media PiP gate (`track_exposure = 1`, reads
    /// `chat_media_pip`).
    pub media_pip_gate_1_rva:               Option<u64>,
@@ -168,7 +169,7 @@ pub struct Wave3HookSigs {
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 38;
+   pub const TOTAL_FIELDS: usize = 39;
    pub const TOTAL_OFFSET_FIELDS: usize = 3;
 
    /// Returns every scalar Wave 3/3b RVA field paired with its optional RVA.
@@ -203,6 +204,7 @@ impl Wave3HookSigs {
          ),
          ("pending_count_rva", self.pending_count_rva),
          ("guild_muted_badge_rva", self.guild_muted_badge_rva),
+         ("guild_activity_badge_rva", self.guild_activity_badge_rva),
          ("media_pip_gate_1_rva", self.media_pip_gate_1_rva),
          ("media_pip_gate_2_rva", self.media_pip_gate_2_rva),
          ("media_pip_gate_3_rva", self.media_pip_gate_3_rva),
@@ -293,6 +295,7 @@ pub(crate) struct Wave3Anchors {
    wave3b:                super::wave3b::Wave3bAnchors,
    wave3c:                super::wave3c::Wave3cAnchors,
    wave4:                 super::wave4::Wave4Anchors,
+   wave4_muted_badge:     super::wave4_muted_badge::Wave4MutedBadgeAnchors,
 }
 
 pub(super) fn direct_and_slots(img: &BinaryImage<'_>, needle: &[u8]) -> HashSet<u64> {
@@ -318,6 +321,7 @@ impl Wave3Anchors {
          wave3b:                super::wave3b::Wave3bAnchors::collect(img),
          wave3c:                super::wave3c::Wave3cAnchors::collect(img),
          wave4:                 super::wave4::Wave4Anchors::collect(img),
+         wave4_muted_badge:     super::wave4_muted_badge::Wave4MutedBadgeAnchors::collect(img),
       }
    }
 
@@ -337,6 +341,7 @@ impl Wave3Anchors {
       self.wave3b.extend_targets(out);
       self.wave3c.extend_targets(out);
       self.wave4.extend_targets(out);
+      self.wave4_muted_badge.extend_targets(out);
    }
 }
 
@@ -454,6 +459,12 @@ pub(crate) fn locate_wave3_with_gpui(
    );
    super::wave3c::populate_wave3c(img, &anchors.wave3c, all_refs, &mut sigs);
    super::wave4::populate_wave4(img, &anchors.wave4, all_refs, &mut sigs);
+   super::wave4_muted_badge::populate_wave4_muted_badge(
+      img,
+      &anchors.wave4_muted_badge,
+      all_refs,
+      &mut sigs,
+   );
    sigs
 }
 

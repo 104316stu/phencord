@@ -359,6 +359,7 @@ fn resolves_wave3_targets_across_formats_and_layout_shifts() {
          assert_eq!(sigs.forum_default_sort_rva, None);
          assert_eq!(sigs.pending_count_rva, None);
          assert_eq!(sigs.guild_muted_badge_rva, None);
+         assert_eq!(sigs.guild_activity_badge_rva, None);
       }
    }
 }
