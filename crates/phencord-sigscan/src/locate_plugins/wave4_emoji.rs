@@ -33,6 +33,7 @@ use crate::{
    func_decode,
    image::{
       Arch,
+      BinaryFormat,
       BinaryImage,
       CodeRef,
    },
@@ -179,8 +180,16 @@ fn locate_frecency_and_offsets(img: &BinaryImage<'_>, ac_func: Func) -> Option<(
    let prev_start = img.function_starts[idx - 1];
    let prev_func = (prev_start, frec_va);
 
-   let (frec_neg2, _) = state_off_cmps(img, frec_func);
-   let (prev_neg2, prev_neg1) = state_off_cmps(img, prev_func);
+   let frec_seeds: &[u8] = match img.arch {
+      Arch::Arm64 => &[func_decode::arg0_reg(img)],
+      Arch::X64 => &[func_decode::arg1_reg(img)],
+   };
+   let prev_seeds: &[u8] = match img.arch {
+      Arch::Arm64 => &[func_decode::arg0_reg(img)],
+      Arch::X64 => &[func_decode::arg0_reg(img), func_decode::arg1_reg(img)],
+   };
+   let (frec_neg2, _) = state_off_cmps(img, frec_func, frec_seeds);
+   let (prev_neg2, prev_neg1) = state_off_cmps(img, prev_func, prev_seeds);
 
    let matches: Vec<u32> = frec_neg2
       .into_iter()
@@ -197,25 +206,30 @@ fn locate_frecency_and_offsets(img: &BinaryImage<'_>, ac_func: Func) -> Option<(
    Some((frec_va, *frec_off, *frec_off + FAVORITE_EMOJIS_DELTA))
 }
 
-/// Extracts `State` field offsets in `STATE_OFF_RANGE` loaded from `arg0` (or
-/// an alias) and compared against `-2` or `-1`.
-fn state_off_cmps(img: &BinaryImage<'_>, f: Func) -> (BTreeSet<u32>, BTreeSet<u32>) {
+/// Extracts `State` field offsets in `STATE_OFF_RANGE` loaded from `seed_regs`
+/// (or aliases / split base offsets) and compared against `-2` or `-1`.
+fn state_off_cmps(
+   img: &BinaryImage<'_>,
+   f: Func,
+   seed_regs: &[u8],
+) -> (BTreeSet<u32>, BTreeSet<u32>) {
    let Some(bytes) = img.text.slice_at(f.0, size(f) as usize) else {
       return (BTreeSet::new(), BTreeSet::new());
    };
-   let arg0 = func_decode::arg0_reg(img);
    match img.arch {
-      Arch::Arm64 => state_off_cmps_arm64(bytes, arg0),
-      Arch::X64 => state_off_cmps_x64(f.0, bytes, arg0),
+      Arch::Arm64 => state_off_cmps_arm64(bytes, seed_regs),
+      Arch::X64 => state_off_cmps_x64(f.0, bytes, img.format, seed_regs),
    }
 }
 
-fn state_off_cmps_arm64(bytes: &[u8], arg0: u8) -> (BTreeSet<u32>, BTreeSet<u32>) {
+fn state_off_cmps_arm64(bytes: &[u8], seed_regs: &[u8]) -> (BTreeSet<u32>, BTreeSet<u32>) {
    let mut neg2 = BTreeSet::new();
    let mut neg1 = BTreeSet::new();
-   let mut base_regs = [false; 32];
-   if (arg0 as usize) < 32 {
-      base_regs[arg0 as usize] = true;
+   let mut base_offs = [None::<u32>; 32];
+   for &r in seed_regs {
+      if (r as usize) < 32 {
+         base_offs[r as usize] = Some(0);
+      }
    }
    let mut loaded_off = [None::<u32>; 32];
 
@@ -225,16 +239,23 @@ fn state_off_cmps_arm64(bytes: &[u8], arg0: u8) -> (BTreeSet<u32>, BTreeSet<u32>
       if (w & 0xFFE0_FFE0) == 0xAA00_03E0 {
          // MOV Xd, Xm
          let rm = ((w >> 16) & 31) as usize;
-         base_regs[rd] = base_regs[rm];
+         base_offs[rd] = base_offs[rm];
          loaded_off[rd] = loaded_off[rm];
+      } else if (w & 0xFF80_0000) == 0x9100_0000 && rd < 31 {
+         // ADD Xd, Xn, #imm12[, lsl #12]
+         let rn = ((w >> 5) & 31) as usize;
+         let shift = if ((w >> 22) & 1) != 0 { 12 } else { 0 };
+         let imm = ((w >> 10) & 0xFFF) << shift;
+         base_offs[rd] = base_offs[rn].and_then(|b| b.checked_add(imm));
+         loaded_off[rd] = None;
       } else if (w & 0xFFC0_0000) == 0xF940_0000 {
          // LDR Xt, [Xn, #imm12 * 8]
          let rn = ((w >> 5) & 31) as usize;
-         let off = ((w >> 10) & 0xFFF) * 8;
-         loaded_off[rd] =
-            (base_regs[rn] && STATE_OFF_RANGE.contains(&off) && off.is_multiple_of(8))
-               .then_some(off);
-         base_regs[rd] = false;
+         let imm = ((w >> 10) & 0xFFF) * 8;
+         loaded_off[rd] = base_offs[rn]
+            .and_then(|b| b.checked_add(imm))
+            .filter(|off| STATE_OFF_RANGE.contains(off) && off.is_multiple_of(8));
+         base_offs[rd] = None;
       } else if (w & 0xFFE0_001F) == 0xB100_001F {
          // CMN Xn, #imm12 (sh == 0, Rd == XZR)
          let rn = ((w >> 5) & 31) as usize;
@@ -249,13 +270,20 @@ fn state_off_cmps_arm64(bytes: &[u8], arg0: u8) -> (BTreeSet<u32>, BTreeSet<u32>
       } else if (w & 0xFC00_0000) == 0x9400_0000 {
          // BL clears caller-saved state registers
          for r in 0..19 {
-            base_regs[r] = false;
+            base_offs[r] = None;
             loaded_off[r] = None;
          }
       } else if w == 0xD65F_03C0 {
-         break;
+         // Keep callee-saved aliases across early-return blocks and re-seed
+         // entry argument regs for subsequent leaves in a gap.
+         loaded_off = [None; 32];
+         for &r in seed_regs {
+            if (r as usize) < 32 {
+               base_offs[r as usize] = Some(0);
+            }
+         }
       } else if (w & 0x7F80_0000) == 0x5280_0000 || (w & 0x7F80_0000) == 0x1280_0000 {
-         base_regs[rd] = false;
+         base_offs[rd] = None;
          loaded_off[rd] = None;
       }
    }
@@ -263,7 +291,12 @@ fn state_off_cmps_arm64(bytes: &[u8], arg0: u8) -> (BTreeSet<u32>, BTreeSet<u32>
 }
 
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
-fn state_off_cmps_x64(start: u64, bytes: &[u8], arg0: u8) -> (BTreeSet<u32>, BTreeSet<u32>) {
+fn state_off_cmps_x64(
+   start: u64,
+   bytes: &[u8],
+   format: BinaryFormat,
+   seed_regs: &[u8],
+) -> (BTreeSet<u32>, BTreeSet<u32>) {
    use iced_x86::{
       Decoder,
       DecoderOptions,
@@ -307,23 +340,56 @@ fn state_off_cmps_x64(start: u64, bytes: &[u8], arg0: u8) -> (BTreeSet<u32>, BTr
       }
    }
 
+   fn base_disp_off(insn: &iced_x86::Instruction, base_offs: &[Option<u32>; 16]) -> Option<u32> {
+      if insn.memory_index() != Register::None || insn.memory_base() == Register::RIP {
+         return None;
+      }
+      let base = reg_id(insn.memory_base())?;
+      let base_off = base_offs[base]?;
+      let disp = u32::try_from(insn.memory_displacement64()).ok()?;
+      base_off.checked_add(disp)
+   }
+
    let mut neg2 = BTreeSet::new();
    let mut neg1 = BTreeSet::new();
-   let mut base_regs = [false; 16];
-   if (arg0 as usize) < 16 {
-      base_regs[arg0 as usize] = true;
+   let mut base_offs = [None::<u32>; 16];
+   for &r in seed_regs {
+      if (r as usize) < 16 {
+         base_offs[r as usize] = Some(0);
+      }
    }
    let mut loaded_off = [None::<u32>; 16];
 
    for insn in Decoder::with_ip(64, bytes, start, DecoderOptions::NONE) {
       let mn = insn.mnemonic();
       match mn {
-         Mnemonic::Ret => break,
+         Mnemonic::Ret => {
+            loaded_off = [None; 16];
+            for &r in seed_regs {
+               if (r as usize) < 16 {
+                  base_offs[r as usize] = Some(0);
+               }
+            }
+         },
          Mnemonic::Call => {
-            for r in [0usize, 1, 2, 6, 7, 8, 9, 10, 11] {
-               base_regs[r] = false;
+            let clobbered: &[usize] = if format == BinaryFormat::Pe {
+               &[0, 1, 2, 8, 9, 10, 11]
+            } else {
+               &[0, 1, 2, 6, 7, 8, 9, 10, 11]
+            };
+            for &r in clobbered {
+               base_offs[r] = None;
                loaded_off[r] = None;
             }
+         },
+         Mnemonic::Lea
+            if insn.op0_kind() == OpKind::Register && insn.op1_kind() == OpKind::Memory =>
+         {
+            let Some(rd) = reg_id(insn.op0_register()) else {
+               continue;
+            };
+            base_offs[rd] = base_disp_off(&insn, &base_offs);
+            loaded_off[rd] = None;
          },
          Mnemonic::Mov if insn.op0_kind() == OpKind::Register => {
             let Some(rd) = reg_id(insn.op0_register()) else {
@@ -332,25 +398,22 @@ fn state_off_cmps_x64(start: u64, bytes: &[u8], arg0: u8) -> (BTreeSet<u32>, BTr
             match insn.op1_kind() {
                OpKind::Register => {
                   if let Some(rm) = reg_id(insn.op1_register()) {
-                     base_regs[rd] = base_regs[rm];
+                     base_offs[rd] = base_offs[rm];
                      loaded_off[rd] = loaded_off[rm];
                   } else {
-                     base_regs[rd] = false;
+                     base_offs[rd] = None;
                      loaded_off[rd] = None;
                   }
                },
                OpKind::Memory => {
-                  let base = reg_id(insn.memory_base());
-                  let disp = insn.memory_displacement64();
-                  let is_valid = base.is_some_and(|b| base_regs[b])
-                     && insn.memory_size().size() == 8
-                     && u32::try_from(disp)
-                        .is_ok_and(|d| STATE_OFF_RANGE.contains(&d) && d.is_multiple_of(8));
-                  loaded_off[rd] = is_valid.then_some(disp as u32);
-                  base_regs[rd] = false;
+                  loaded_off[rd] = (insn.memory_size().size() == 8)
+                     .then(|| base_disp_off(&insn, &base_offs))
+                     .flatten()
+                     .filter(|off| STATE_OFF_RANGE.contains(off) && off.is_multiple_of(8));
+                  base_offs[rd] = None;
                },
                _ => {
-                  base_regs[rd] = false;
+                  base_offs[rd] = None;
                   loaded_off[rd] = None;
                },
             }
@@ -365,13 +428,10 @@ fn state_off_cmps_x64(start: u64, bytes: &[u8], arg0: u8) -> (BTreeSet<u32>, BTr
             let off_opt = match insn.op0_kind() {
                OpKind::Register => reg_id(insn.op0_register()).and_then(|r| loaded_off[r]),
                OpKind::Memory => {
-                  let base = reg_id(insn.memory_base());
-                  let disp = insn.memory_displacement64();
-                  let ok = base.is_some_and(|b| base_regs[b])
-                     && insn.memory_size().size() == 8
-                     && u32::try_from(disp)
-                        .is_ok_and(|d| STATE_OFF_RANGE.contains(&d) && d.is_multiple_of(8));
-                  ok.then_some(disp as u32)
+                  (insn.memory_size().size() == 8)
+                     .then(|| base_disp_off(&insn, &base_offs))
+                     .flatten()
+                     .filter(|off| STATE_OFF_RANGE.contains(off) && off.is_multiple_of(8))
                },
                _ => None,
             };
@@ -390,6 +450,11 @@ fn state_off_cmps_x64(start: u64, bytes: &[u8], arg0: u8) -> (BTreeSet<u32>, BTr
 }
 
 #[cfg(not(any(target_arch = "x86_64", feature = "all-targets")))]
-fn state_off_cmps_x64(_start: u64, _bytes: &[u8], _arg0: u8) -> (BTreeSet<u32>, BTreeSet<u32>) {
+fn state_off_cmps_x64(
+   _start: u64,
+   _bytes: &[u8],
+   _format: BinaryFormat,
+   _seed_regs: &[u8],
+) -> (BTreeSet<u32>, BTreeSet<u32>) {
    (BTreeSet::new(), BTreeSet::new())
 }
