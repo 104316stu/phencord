@@ -41,6 +41,17 @@ fn menu_item(id: &str, label: &str) -> DynamicMenuItem {
    }
 }
 
+fn resolve_guild_for_user<'a>(
+   cache: &'a AssetCache,
+   target: &'a MenuTarget,
+   uid: &str,
+) -> Option<&'a str> {
+   match target.guild_id.as_deref() {
+      Some(raw) => validate_snowflake(raw),
+      None => cache.unique_member_for_user(uid).map(|(gid, _)| gid),
+   }
+}
+
 pub(crate) fn build_items(cache: &AssetCache, target: &MenuTarget) -> Vec<DynamicMenuItem> {
    let mut items = Vec::new();
    match target.kind {
@@ -48,7 +59,7 @@ pub(crate) fn build_items(cache: &AssetCache, target: &MenuTarget) -> Vec<Dynami
          let Some(uid) = target.user_id.as_deref().and_then(validate_snowflake) else {
             return items;
          };
-         let gid = target.guild_id.as_deref().and_then(validate_snowflake);
+         let gid = resolve_guild_for_user(cache, target, uid);
          items.push(menu_item(ITEM_USER_AVATAR, "View Icon"));
          if gid.is_some_and(|g| cache.member(g, uid).is_some_and(|m| m.avatar.is_some())) {
             items.push(menu_item(ITEM_MEMBER_AVATAR, "View Server Avatar"));
@@ -112,15 +123,13 @@ pub(crate) fn handle_click(
          }
       },
       ITEM_MEMBER_AVATAR => {
-         let (Some(gid), Some(uid)) = (
-            target.guild_id.as_deref().and_then(validate_snowflake),
-            target.user_id.as_deref().and_then(validate_snowflake),
-         ) else {
+         let Some(uid) = target.user_id.as_deref().and_then(validate_snowflake) else {
             return;
          };
+         let gid = resolve_guild_for_user(&plugin.cache, target, uid);
          ViewIcons::view_url(
             cx,
-            plugin.resolved_member_avatar(Some(gid), uid, &settings),
+            plugin.resolved_member_avatar(gid, uid, &settings),
             "Server Avatar",
          );
       },
@@ -128,17 +137,18 @@ pub(crate) fn handle_click(
          let Some(uid) = target.user_id.as_deref().and_then(validate_snowflake) else {
             return;
          };
-         let gid = target.guild_id.as_deref().and_then(validate_snowflake);
+         let gid = resolve_guild_for_user(&plugin.cache, target, uid);
          if let Some(url) = plugin.resolved_user_banner(gid, uid, &settings) {
             ViewIcons::view_url(cx, Some(url), "Banner");
          } else {
             let owned = uid.to_owned();
+            let owned_gid = gid.map(str::to_owned);
             plugin.enqueue_store_read(
                cx,
                StoreQuery::User(owned.clone()),
                PendingLookup::UserBanner {
                   user_id:  owned,
-                  guild_id: gid.map(str::to_owned),
+                  guild_id: owned_gid,
                },
             );
          }

@@ -640,3 +640,65 @@ fn asset_caches_are_strictly_bounded() {
       (MAX_USERS, MAX_MEMBERS, MAX_GUILDS, MAX_CHANNELS)
    );
 }
+
+#[test]
+fn user_menu_resolves_unambiguous_member_assets_without_guild_id() {
+   let mut h = TestHarnessV2::<ViewIcons>::new();
+   h.enable().unwrap();
+
+   let gid_two = "777777777777777777";
+   let uid_only = "888888888888888888";
+   h.dispatch_gateway(&gw(
+      "GUILD_MEMBER_UPDATE",
+      &format!(
+         r#"{{"guild_id":"{GID}","user":{{"id":"{uid_only}","avatar":"uav"}},"avatar":"mav1","banner":"mbn1"}}"#
+      ),
+   ));
+
+   // Single cached guild member record resolves both server avatar and banner.
+   let no_gid = user_menu(uid_only, None);
+   let items = h.dispatch_build_menu_items(&no_gid);
+   let ids: Vec<&str> = items.iter().map(|i| i.item_id.as_str()).collect();
+   assert_eq!(ids, vec![
+      "phencord-vi-user-avatar",
+      "phencord-vi-member-avatar",
+      "phencord-vi-user-banner",
+   ]);
+   h.dispatch_menu_click("phencord-vi-member-avatar", &no_gid);
+   assert_eq!(
+      h.host().open_urls.last().map(String::as_str),
+      Some(
+         "https://cdn.discordapp.com/guilds/222222222222222222/users/888888888888888888/avatars/mav1.webp?size=1024"
+      )
+   );
+   h.dispatch_menu_click("phencord-vi-user-banner", &no_gid);
+   assert_eq!(
+      h.host().open_urls.last().map(String::as_str),
+      Some(
+         "https://cdn.discordapp.com/guilds/222222222222222222/users/888888888888888888/banners/mbn1.webp?size=1024"
+      )
+   );
+
+   // Once a second guild member record exists for the same user, missing
+   // guild_id must not guess or fabricate an asset URL.
+   h.dispatch_gateway(&gw(
+      "GUILD_MEMBER_UPDATE",
+      &format!(
+         r#"{{"guild_id":"{gid_two}","user":{{"id":"{uid_only}"}},"avatar":"mav2","banner":"mbn2"}}"#
+      ),
+   ));
+   let amb_items = h.dispatch_build_menu_items(&no_gid);
+   let amb_ids: Vec<&str> = amb_items.iter().map(|i| i.item_id.as_str()).collect();
+   assert_eq!(amb_ids, vec!["phencord-vi-user-avatar"]);
+
+   let prev_urls = h.host().open_urls.len();
+   h.dispatch_menu_click("phencord-vi-member-avatar", &no_gid);
+   assert_eq!(h.host().open_urls.len(), prev_urls);
+   assert_eq!(
+      h.host().typed_toasts.last(),
+      Some(&(
+         "Server Avatar is unavailable".to_owned(),
+         ToastKind::Failure
+      ))
+   );
+}

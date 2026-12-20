@@ -496,6 +496,16 @@ impl AssetCache {
       self.members.get(&(guild_id.to_owned(), user_id.to_owned()))
    }
 
+   pub(crate) fn unique_member_for_user(&self, user_id: &str) -> Option<(&str, &MemberAssets)> {
+      let mut iter = self
+         .members
+         .iter()
+         .filter(|((_, uid), _)| uid == user_id)
+         .map(|((gid, _), assets)| (gid.as_str(), assets));
+      let first = iter.next()?;
+      iter.next().is_none().then_some(first)
+   }
+
    pub(crate) fn guild(&self, id: &str) -> Option<&GuildAssets> {
       self.guilds.get(id)
    }
