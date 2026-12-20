@@ -393,6 +393,15 @@ class CheckPhoenixReportTests(unittest.TestCase):
         self.assertEqual(self._validate(elf_v46, "linux-x64"), [])
 
     def test_schema_v47_requires_wave4d_profile_and_keeps_v46_compatible(self) -> None:
+        self.assertEqual(
+            cpr.PH_WAVE4D_REQUIRED_FIELDS,
+            (
+                "view_server_profile_menu_rva",
+                "open_user_profile_rva",
+                "open_user_profile_drop_rva",
+                "user_panel_account_trigger_rva",
+            ),
+        )
         v46_ok = make_report(schema=46)
         for field in cpr.PH_WAVE4D_REQUIRED_FIELDS:
             v46_ok["plugin_hooks"]["Ok"]["wave3"][field] = None

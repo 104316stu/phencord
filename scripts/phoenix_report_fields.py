@@ -188,7 +188,8 @@ PH_WAVE4C_REQUIRED_FIELDS = (
     "gif_picker_new_rva",
 )
 PH_WAVE4D_REQUIRED_FIELDS = (
-    "view_server_profile_menu_rva", "user_panel_account_trigger_rva",
+    "view_server_profile_menu_rva", "open_user_profile_rva",
+    "open_user_profile_drop_rva", "user_panel_account_trigger_rva",
 )
 
 DEFAULT_EXPECT_BY_OS = {"osx": ("macho", False), "win": ("pe", True), "linux": ("elf", False)}
