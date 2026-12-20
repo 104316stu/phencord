@@ -251,6 +251,37 @@ impl PermissionsStore {
       self.guilds.contains_key(guild_id)
    }
 
+   pub fn channel_guild_id(&self, channel_id: &str) -> Option<&str> {
+      self.channels.get(channel_id).map(|ch| ch.guild_id.as_str())
+   }
+
+   pub fn find_guild_for_role(&self, role_id: &str) -> Option<&str> {
+      let mut iter = self
+         .guilds
+         .iter()
+         .filter(|(_, guild)| guild.roles.contains_key(role_id))
+         .map(|(gid, _)| gid.as_str());
+      let first = iter.next()?;
+      iter.next().is_none().then_some(first)
+   }
+
+   pub fn find_unique_guild_for_user(&self, user_id: &str) -> Option<&str> {
+      let mut matched: Option<&str> = None;
+      for (gid, guild) in &self.guilds {
+         let is_owner = guild.owner_id.as_deref() == Some(user_id);
+         let is_member = self
+            .members
+            .contains_key(&(gid.clone(), user_id.to_owned()));
+         if is_owner || is_member {
+            if matched.is_some() {
+               return None;
+            }
+            matched = Some(gid.as_str());
+         }
+      }
+      matched
+   }
+
    /// Computes effective permissions and granting-role attribution for a user
    /// (optionally in a channel).
    pub fn evaluate_user(

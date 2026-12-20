@@ -24,8 +24,19 @@ pub(crate) fn apply_gateway_event(store: &mut PermissionsStore, event: &GatewayE
       "READY" => {
          if let Ok(ready) = serde_json::from_str::<ReadyPayload>(&event.payload_json) {
             store.clear();
-            for guild in ready.guilds {
+            let mut merged_iter = ready.merged_members.into_iter();
+            for guild_opt in ready.guilds {
+               let merged = merged_iter.next().unwrap_or_default();
+               let Some(guild) = guild_opt else {
+                  continue;
+               };
+               let gid = guild.id.clone().filter(|s| !s.is_empty());
                store.ingest_guild(guild);
+               if let Some(gid) = gid {
+                  for member in merged {
+                     store.upsert_member(&gid, member);
+                  }
+               }
             }
          }
       },

@@ -4,12 +4,21 @@
 #![deny(unsafe_code)]
 
 mod gateway;
+mod menu;
 mod parse;
 mod perms;
 mod state;
 
 use std::collections::HashMap;
 
+use menu::{
+   ITEM_COPY_CHANNEL_PERMS,
+   ITEM_COPY_USER_PERMS,
+   ITEM_VIEW_CHANNEL_PERMS,
+   ITEM_VIEW_ROLE_PERMS,
+   ITEM_VIEW_ROLES,
+   ITEM_VIEW_USER_PERMS,
+};
 use parse::{
    ChannelPayload,
    MemberPayload,
@@ -55,19 +64,11 @@ use phencord_sdk::{
    PluginManifestV2,
    PluginV2,
    Settings,
-   StoreQuery,
    StoreSnapshotEntry,
    ToastKind,
    UiPanelItem,
 };
 use state::PermissionsStore;
-
-const ITEM_VIEW_USER_PERMS: &str = "phencord-pv-view-user-perms";
-const ITEM_COPY_USER_PERMS: &str = "phencord-pv-copy-user-perms";
-const ITEM_VIEW_CHANNEL_PERMS: &str = "phencord-pv-view-channel-perms";
-const ITEM_COPY_CHANNEL_PERMS: &str = "phencord-pv-copy-channel-perms";
-const ITEM_VIEW_ROLES: &str = "phencord-pv-view-roles";
-const ITEM_VIEW_ROLE_PERMS: &str = "phencord-pv-view-role-perms";
 const PANEL_ID: &str = "permissions-viewer";
 const MAX_TOAST_BYTES: usize = 512;
 const MAX_CLIPBOARD_BYTES: usize = 16 * 1024;
@@ -89,18 +90,10 @@ pub struct PermissionsViewerSettings {
    pub permissions_sort_order: String,
 }
 
-fn validate_snowflake(raw: Option<&str>) -> Option<&str> {
-   let s = raw?.trim();
-   ((17..=22).contains(&s.len())
-      && s.bytes().all(|b| b.is_ascii_digit())
-      && s.parse::<u64>().is_ok_and(|n| n > 0))
-   .then_some(s)
-}
-
 #[derive(Debug)]
 enum PendingQuery {
    Channel {
-      guild_id: String,
+      guild_id: Option<String>,
       copy:     bool,
    },
    Member {
@@ -226,46 +219,6 @@ impl PermissionsViewer {
       true
    }
 
-   fn handle_user_perms(
-      &mut self,
-      cx: &mut CxV2<'_, PermissionsViewerSettings>,
-      target: &MenuTarget,
-      copy: bool,
-   ) {
-      let (Some(gid), Some(uid)) = (
-         validate_snowflake(target.guild_id.as_deref()),
-         validate_snowflake(target.user_id.as_deref()),
-      ) else {
-         return;
-      };
-      let cid = validate_snowflake(target.channel_id.as_deref());
-      if self.show_user_perms(cx, gid, uid, cid, copy) {
-         return;
-      }
-      if !self.store.has_guild(gid) {
-         let _ = cx
-            .system()
-            .show_typed_toast("No cached guild data for permissions", ToastKind::Warning);
-         return;
-      }
-      if self.pending_channels.len() < MAX_PENDING_CHANNELS {
-         if let Ok(req_id) = cx
-            .rest()
-            .store_read(&[StoreQuery::Member(gid.to_owned(), uid.to_owned())])
-         {
-            self.pending_channels.insert(req_id, PendingQuery::Member {
-               guild_id: gid.to_owned(),
-               channel_id: cid.map(str::to_owned),
-               copy,
-            });
-            return;
-         }
-      }
-      let _ = cx
-         .system()
-         .show_typed_toast("No cached member data for permissions", ToastKind::Warning);
-   }
-
    pub fn ingest_store_channel_json(&mut self, fallback_guild_id: Option<&str>, raw: &str) -> bool {
       let Ok(ch) = serde_json::from_str::<ChannelPayload>(raw) else {
          return false;
@@ -292,84 +245,6 @@ impl PermissionsViewer {
       let report = copy.then(|| format_detailed_report(&header, mask, &[]));
       self.notify_and_panel(cx, &header, &toast, report.as_deref());
       true
-   }
-
-   fn handle_channel_perms(
-      &mut self,
-      cx: &mut CxV2<'_, PermissionsViewerSettings>,
-      target: &MenuTarget,
-      copy: bool,
-   ) {
-      let (Some(gid), Some(cid)) = (
-         validate_snowflake(target.guild_id.as_deref()),
-         validate_snowflake(target.channel_id.as_deref()),
-      ) else {
-         return;
-      };
-      if self.show_channel_perms(cx, gid, cid, copy) {
-         return;
-      }
-      if self.pending_channels.len() < MAX_PENDING_CHANNELS {
-         if let Ok(req_id) = cx.rest().store_read(&[StoreQuery::Channel(cid.to_owned())]) {
-            self.pending_channels.insert(req_id, PendingQuery::Channel {
-               guild_id: gid.to_owned(),
-               copy,
-            });
-            return;
-         }
-      }
-      let _ = cx
-         .system()
-         .show_typed_toast("No cached channel data for permissions", ToastKind::Warning);
-   }
-
-   fn handle_view_roles(&self, cx: &mut CxV2<'_, PermissionsViewerSettings>, target: &MenuTarget) {
-      let Some(gid) = validate_snowflake(target.guild_id.as_deref()) else {
-         return;
-      };
-      let order = RoleSortOrder::from_setting(&cx.settings().permissions_sort_order);
-      let roles = self.store.sorted_roles(gid, order);
-      if roles.is_empty() {
-         let _ = cx
-            .system()
-            .show_typed_toast("No cached roles for this server", ToastKind::Warning);
-         return;
-      }
-      let gname = self.store.guild_name(gid).unwrap_or(gid);
-      let names: Vec<&str> = roles.iter().take(10).map(|r| r.name.as_str()).collect();
-      let extra = roles.len().saturating_sub(names.len());
-      let summary = if extra > 0 {
-         format!(
-            "{gname} roles ({}): {}, +{extra} more",
-            roles.len(),
-            names.join(", ")
-         )
-      } else {
-         format!("{gname} roles ({}): {}", roles.len(), names.join(", "))
-      };
-      self.notify_and_panel(cx, &format!("{gname} Roles"), &summary, None);
-   }
-
-   fn handle_view_role_perms(
-      &self,
-      cx: &mut CxV2<'_, PermissionsViewerSettings>,
-      target: &MenuTarget,
-   ) {
-      let (Some(gid), Some(rid)) = (
-         validate_snowflake(target.guild_id.as_deref()),
-         validate_snowflake(target.role_id.as_deref()),
-      ) else {
-         return;
-      };
-      let Some(role) = self.store.role_info(gid, rid) else {
-         let _ = cx
-            .system()
-            .show_typed_toast("No cached data for this role", ToastKind::Warning);
-         return;
-      };
-      let header = format!("Role @{}", role.name);
-      let toast = format_toast_summary(&header, role.permissions, MAX_TOAST_BYTES);
-      self.notify_and_panel(cx, &header, &toast, None);
    }
 }
 
@@ -423,66 +298,10 @@ impl PluginV2 for PermissionsViewer {
       _cx: &mut CxV2<'_, Self::Settings>,
       target: &MenuTarget,
    ) -> Vec<DynamicMenuItem> {
-      if !self.enabled || validate_snowflake(target.guild_id.as_deref()).is_none() {
+      if !self.enabled {
          return Vec::new();
       }
-      match target.kind {
-         MenuKind::User if validate_snowflake(target.user_id.as_deref()).is_some() => {
-            vec![
-               DynamicMenuItem {
-                  item_id:  ITEM_VIEW_USER_PERMS.to_owned(),
-                  label:    "View Permissions".to_owned(),
-                  sublabel: None,
-                  danger:   false,
-                  disabled: false,
-               },
-               DynamicMenuItem {
-                  item_id:  ITEM_COPY_USER_PERMS.to_owned(),
-                  label:    "Copy Permissions".to_owned(),
-                  sublabel: None,
-                  danger:   false,
-                  disabled: false,
-               },
-            ]
-         },
-         MenuKind::Channel if validate_snowflake(target.channel_id.as_deref()).is_some() => {
-            vec![
-               DynamicMenuItem {
-                  item_id:  ITEM_VIEW_CHANNEL_PERMS.to_owned(),
-                  label:    "View Permissions".to_owned(),
-                  sublabel: None,
-                  danger:   false,
-                  disabled: false,
-               },
-               DynamicMenuItem {
-                  item_id:  ITEM_COPY_CHANNEL_PERMS.to_owned(),
-                  label:    "Copy Permissions".to_owned(),
-                  sublabel: None,
-                  danger:   false,
-                  disabled: false,
-               },
-            ]
-         },
-         MenuKind::Guild => {
-            vec![DynamicMenuItem {
-               item_id:  ITEM_VIEW_ROLES.to_owned(),
-               label:    "View Roles".to_owned(),
-               sublabel: None,
-               danger:   false,
-               disabled: false,
-            }]
-         },
-         MenuKind::Role if validate_snowflake(target.role_id.as_deref()).is_some() => {
-            vec![DynamicMenuItem {
-               item_id:  ITEM_VIEW_ROLE_PERMS.to_owned(),
-               label:    "View Permissions".to_owned(),
-               sublabel: None,
-               danger:   false,
-               disabled: false,
-            }]
-         },
-         _ => Vec::new(),
-      }
+      menu::build_items(target)
    }
 
    fn on_menu_click(
@@ -534,7 +353,12 @@ impl PluginV2 for PermissionsViewer {
             let Some(cid) = ch.id.clone().filter(|s| !s.is_empty()) else {
                return;
             };
-            let eff_gid = ch.guild_id.clone().unwrap_or(guild_id);
+            let Some(eff_gid) = ch.guild_id.clone().or(guild_id) else {
+               let _ = cx
+                  .system()
+                  .show_typed_toast("No cached channel data for permissions", ToastKind::Warning);
+               return;
+            };
             self.store.upsert_channel(Some(&eff_gid), ch);
             if !self.show_channel_perms(cx, &eff_gid, &cid, copy) {
                let _ = cx

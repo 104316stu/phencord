@@ -152,13 +152,69 @@ where
    deserializer.deserialize_any(OptU8Visitor)
 }
 
+fn deserialize_merged_members<'de, D>(deserializer: D) -> Result<Vec<Vec<MemberPayload>>, D::Error>
+where
+   D: Deserializer<'de>,
+{
+   struct InnerMembers(Vec<MemberPayload>);
+
+   impl<'de> Deserialize<'de> for InnerMembers {
+      fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+         struct InnerVisitor;
+         impl<'de> Visitor<'de> for InnerVisitor {
+            type Value = InnerMembers;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+               f.write_str("a bounded member sequence or null")
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+               Ok(InnerMembers(Vec::new()))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+               Ok(InnerMembers(Vec::new()))
+            }
+
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+               d.deserialize_any(self)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+               let mut out = Vec::new();
+               while out.len() < MAX_MEMBERS {
+                  let Some(item) = seq.next_element::<Option<MemberPayload>>()? else {
+                     return Ok(InnerMembers(out));
+                  };
+                  if let Some(member) = item {
+                     out.push(member);
+                  }
+               }
+               while seq.next_element::<IgnoredAny>()?.is_some() {}
+               Ok(InnerMembers(out))
+            }
+         }
+         d.deserialize_any(InnerVisitor)
+      }
+   }
+
+   let groups: Vec<Option<InnerMembers>> =
+      deserialize_bounded_vec::<_, Option<InnerMembers>, MAX_GUILDS>(deserializer)?;
+   Ok(groups
+      .into_iter()
+      .map(|g| g.map_or_else(Vec::new, |inner| inner.0))
+      .collect())
+}
+
 #[derive(Deserialize)]
 pub(crate) struct ReadyPayload {
    #[serde(
       default,
       deserialize_with = "deserialize_bounded_vec::<_, _, MAX_GUILDS>"
    )]
-   pub guilds: Vec<GuildPayload>,
+   pub guilds:         Vec<Option<GuildPayload>>,
+   #[serde(default, deserialize_with = "deserialize_merged_members")]
+   pub merged_members: Vec<Vec<MemberPayload>>,
 }
 
 #[derive(Deserialize)]

@@ -642,3 +642,204 @@ fn uncached_non_owner_member_does_not_fall_back_to_everyone() {
    assert_eq!(h.host().clipboard_writes.len(), 1);
    assert!(h.host().clipboard_writes[0].contains("Mod (Admin)"));
 }
+
+#[test]
+fn menus_resolve_missing_guild_id_and_warn_when_ambiguous() {
+   let mut h = TestHarnessV2::<PermissionsViewer>::new();
+   h.enable().expect("enable ok");
+
+   let gid_a = "100000000000000011";
+   let gid_b = "100000000000000012";
+   let uid_unique = "200000000000000011";
+   let uid_shared = "200000000000000012";
+   let cid_a = "400000000000000011";
+   let cid_uncached = "400000000000000099";
+   let rid_a = "300000000000000011";
+   let rid_shared = "300000000000000099";
+
+   h.dispatch_gateway(&gw(
+      "GUILD_CREATE",
+      &format!(
+         r#"{{
+            "id":"{gid_a}",
+            "name":"Alpha",
+            "roles":[
+               {{"id":"{gid_a}","name":"@everyone","position":0,"permissions":"{VIEW_CHANNEL}"}},
+               {{"id":"{rid_a}","name":"Helper","position":2,"permissions":"{MANAGE_MESSAGES}"}},
+               {{"id":"{rid_shared}","name":"Shared","position":1,"permissions":"{SEND_MESSAGES}"}}
+            ],
+            "members":[
+               {{"user":{{"id":"{uid_unique}"}},"roles":["{rid_a}"]}},
+               {{"user":{{"id":"{uid_shared}"}},"roles":["{rid_a}"]}}
+            ],
+            "channels":[
+               {{"id":"{cid_a}","name":"alpha-chat","permission_overwrites":[]}}
+            ]
+         }}"#
+      ),
+   ));
+   h.dispatch_gateway(&gw(
+      "GUILD_CREATE",
+      &format!(
+         r#"{{
+            "id":"{gid_b}",
+            "name":"Beta",
+            "roles":[
+               {{"id":"{gid_b}","name":"@everyone","position":0,"permissions":"{VIEW_CHANNEL}"}},
+               {{"id":"{rid_shared}","name":"Shared","position":1,"permissions":"{BAN_MEMBERS}"}}
+            ],
+            "members":[
+               {{"user":{{"id":"{uid_shared}"}},"roles":[]}}
+            ]
+         }}"#
+      ),
+   ));
+
+   // Guild menu still requires guild_id.
+   assert!(
+      h.dispatch_build_menu_items(&target(MenuKind::Guild, None, None, None, None))
+         .is_empty()
+   );
+
+   // Channel menu appears and resolves cached guild_id when target.guild_id is
+   // None.
+   let ch_t = target(MenuKind::Channel, None, Some(cid_a), None, None);
+   assert_eq!(h.dispatch_build_menu_items(&ch_t).len(), 2);
+   h.dispatch_menu_click(ITEM_COPY_CHANNEL_PERMS, &ch_t);
+   assert!(
+      h.host()
+         .clipboard_writes
+         .last()
+         .unwrap()
+         .contains("#alpha-chat (@everyone)")
+   );
+
+   // Uncached channel with guild_id: None falls back to StoreQuery::Channel.
+   let uncached_ch_t = target(MenuKind::Channel, None, Some(cid_uncached), None, None);
+   assert_eq!(h.dispatch_build_menu_items(&uncached_ch_t).len(), 2);
+   h.dispatch_menu_click(ITEM_COPY_CHANNEL_PERMS, &uncached_ch_t);
+   let (req_id, queries) = h.host().store_reads.last().unwrap().clone();
+   assert_eq!(queries, vec![StoreQuery::Channel(cid_uncached.to_owned())]);
+   h.dispatch_store_response(
+      req_id,
+      Ok(&[StoreSnapshotEntry {
+         query_index:   0,
+         found:         true,
+         snapshot_json: Some(format!(
+            r#"{{"id":"{cid_uncached}","guild_id":"{gid_a}","name":"late-ch","permission_overwrites":[
+               {{"id":"{gid_a}","kind":0,"allow":"{SEND_MESSAGES}","deny":"0"}}
+            ]}}"#
+         )),
+      }]),
+   );
+   assert!(
+      h.host()
+         .clipboard_writes
+         .last()
+         .unwrap()
+         .contains("#late-ch (@everyone)")
+   );
+
+   // Role menu appears and resolves unique owning guild when guild_id is None.
+   let role_t = target(MenuKind::Role, None, None, None, Some(rid_a));
+   assert_eq!(h.dispatch_build_menu_items(&role_t).len(), 1);
+   h.dispatch_menu_click(ITEM_VIEW_ROLE_PERMS, &role_t);
+   let role_toast = h.host().typed_toasts.last().unwrap();
+   assert_eq!(role_toast.1, ToastKind::Info);
+   assert!(role_toast.0.contains("Role @Helper"));
+
+   // Ambiguous role across two guilds warns cleanly instead of guessing.
+   let amb_role_t = target(MenuKind::Role, None, None, None, Some(rid_shared));
+   h.dispatch_menu_click(ITEM_VIEW_ROLE_PERMS, &amb_role_t);
+   let amb_role_toast = h.host().typed_toasts.last().unwrap();
+   assert_eq!(amb_role_toast.1, ToastKind::Warning);
+   assert_eq!(amb_role_toast.0, "No cached data for this role");
+
+   // User menu resolves via channel_id even when user is in multiple guilds.
+   let user_via_ch = target(MenuKind::User, None, Some(cid_a), Some(uid_shared), None);
+   assert_eq!(h.dispatch_build_menu_items(&user_via_ch).len(), 2);
+   h.dispatch_menu_click(ITEM_COPY_USER_PERMS, &user_via_ch);
+   let shared_report = h.host().clipboard_writes.last().unwrap();
+   assert!(shared_report.contains("via Helper"));
+
+   // User menu resolves via unambiguous cached guild membership when both
+   // guild_id and channel_id are None.
+   let user_unique = target(MenuKind::User, None, None, Some(uid_unique), None);
+   assert_eq!(h.dispatch_build_menu_items(&user_unique).len(), 2);
+   h.dispatch_menu_click(ITEM_COPY_USER_PERMS, &user_unique);
+   assert!(
+      h.host()
+         .clipboard_writes
+         .last()
+         .unwrap()
+         .contains("via Helper")
+   );
+
+   // Ambiguous user across two guilds without channel_id warns cleanly and does
+   // not guess.
+   let prev_clips = h.host().clipboard_writes.len();
+   let user_amb = target(MenuKind::User, None, None, Some(uid_shared), None);
+   assert_eq!(h.dispatch_build_menu_items(&user_amb).len(), 2);
+   h.dispatch_menu_click(ITEM_COPY_USER_PERMS, &user_amb);
+   assert_eq!(h.host().clipboard_writes.len(), prev_clips);
+   let amb_user_toast = h.host().typed_toasts.last().unwrap();
+   assert_eq!(amb_user_toast.1, ToastKind::Warning);
+   assert_eq!(amb_user_toast.0, "No cached guild data for permissions");
+}
+
+#[test]
+fn ready_tolerates_null_guilds_and_seeds_merged_members_aligned_by_index() {
+   let mut h = TestHarnessV2::<PermissionsViewer>::new();
+   h.enable().expect("enable ok");
+
+   let gid = "100000000000000021";
+   let self_uid = "200000000000000021";
+   let other_uid = "200000000000000022";
+   let mod_role = "300000000000000021";
+
+   h.dispatch_gateway(&gw(
+      "READY",
+      &format!(
+         r#"{{
+            "guilds": [
+               null,
+               {{
+                  "id": "{gid}",
+                  "name": "Aligned Guild",
+                  "roles": [
+                     {{"id": "{gid}", "name": "@everyone", "position": 0, "permissions": "{VIEW_CHANNEL}"}},
+                     {{"id": "{mod_role}", "name": "Mod", "position": 5, "permissions": "{BAN_MEMBERS}"}}
+                  ],
+                  "members": []
+               }},
+               null
+            ],
+            "merged_members": [
+               null,
+               [
+                  null,
+                  {{"user_id": "{self_uid}", "roles": ["{mod_role}"]}},
+                  {{"user": {{"id": "{other_uid}"}}, "roles": []}}
+               ]
+            ]
+         }}"#
+      ),
+   ));
+
+   assert_eq!(h.plugin().guild_count(), 1);
+   let (mask, sources) = h
+      .plugin()
+      .evaluate_user_permissions(gid, self_uid, None, RoleSortOrder::HighestFirst)
+      .expect("self roles seeded from aligned merged_members");
+   assert_ne!(mask & BAN_MEMBERS, 0);
+   assert!(
+      sources
+         .iter()
+         .any(|(n, s)| *n == "Ban Members" && s == "Mod")
+   );
+   assert!(
+      h.plugin()
+         .evaluate_user_permissions(gid, other_uid, None, RoleSortOrder::HighestFirst)
+         .is_some()
+   );
+}
