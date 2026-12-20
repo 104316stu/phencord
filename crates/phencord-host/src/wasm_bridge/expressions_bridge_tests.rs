@@ -396,6 +396,9 @@ fn revoke_clears_pending_ops_and_base64_mime_helpers_reject_non_images() {
    assert!(!is_valid_emoji_cdn_url(
       "https://cdn.discordapp.com/emojis/234567890123456789.png?a=\x7f"
    ));
+   assert!(!is_valid_emoji_cdn_url(
+      "https://cdn.discordapp.com?x=/emojis/234567890123456789.png"
+   ));
    let huge_q = format!(
       "https://cdn.discordapp.com/emojis/234567890123456789.png?q={}",
       "x".repeat(2_048)
