@@ -36,6 +36,8 @@ mod wave3_hooks_part3;
 mod wave3_policy;
 mod wave4_hooks;
 #[cfg(test)] mod wave4_hooks_tests;
+mod wave4_muted_badge_hooks;
+#[cfg(test)] mod wave4_muted_badge_tests;
 
 use std::sync::{
    LazyLock,
@@ -117,6 +119,7 @@ pub use wave3_policy::{
    POLICY_FORUM_SORT_POSTED,
    POLICY_FORUM_SORT_RECENT,
    POLICY_IMAGE_ZOOM,
+   POLICY_MUTED_SERVERS_BADGE,
    POLICY_NO_BLOCKED_MESSAGES,
    POLICY_NO_PROFILE_THEMES,
    POLICY_PICTURE_IN_PICTURE,

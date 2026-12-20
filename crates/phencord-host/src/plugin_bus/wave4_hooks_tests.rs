@@ -16,6 +16,7 @@ use super::{
       POLICY_FORUM_LAYOUT_LIST,
       POLICY_FORUM_SORT_POSTED,
       POLICY_FORUM_SORT_RECENT,
+      POLICY_MUTED_SERVERS_BADGE,
       forum_layout_override,
       forum_sort_override,
       is_policy_enabled,
@@ -32,6 +33,7 @@ fn wave4_policy_bits_are_distinct_and_disjoint_from_wave3() {
       POLICY_FORUM_LAYOUT_GALLERY,
       POLICY_FORUM_SORT_RECENT,
       POLICY_FORUM_SORT_POSTED,
+      POLICY_MUTED_SERVERS_BADGE,
    ];
    let mut union = 0u32;
    for bit in wave4 {
@@ -40,7 +42,7 @@ fn wave4_policy_bits_are_distinct_and_disjoint_from_wave3() {
       assert_eq!(union & bit, 0, "duplicate bit {bit:#x}");
       union |= bit;
    }
-   assert_eq!(union, 0x001F_0000);
+   assert_eq!(union, 0x003F_0000);
 }
 
 #[test]
@@ -95,6 +97,8 @@ fn sync_wave4_hooks_is_lazy_when_disabled_and_skips_none_when_forced() {
       animate_stickers_rva: Some(0x3000),
       forum_default_sort_rva: Some(0x4000),
       forum_default_layout_rva: Some(0x5000),
+      guild_activity_badge_rva: Some(0x6000),
+      guild_muted_badge_rva: Some(0x7000),
       ..Wave3HookSigs::default()
    };
    // SAFETY: `attach_all` is `false` and all Wave 4 policy bits are `0`, so
@@ -118,7 +122,32 @@ fn sync_wave4_hooks_is_lazy_when_disabled_and_skips_none_when_forced() {
    }
    assert_eq!(forced_summary, Wave3InstallSummary {
       installed: 0,
-      skipped:   5,
+      skipped:   6,
       failed:    0,
    });
+
+   for (activity, muted) in [(Some(0x6000), None), (None, Some(0x7000)), (None, None)] {
+      let mut partial_summary = Wave3InstallSummary::default();
+      let partial_sigs = Wave3HookSigs {
+         guild_activity_badge_rva: activity,
+         guild_muted_badge_rva: muted,
+         ..Wave3HookSigs::default()
+      };
+      // SAFETY: Incomplete `(activity, muted)` pair skips without touching
+      // `base_live`.
+      unsafe {
+         super::wave4_muted_badge_hooks::sync_muted_badge_hooks(
+            0,
+            &partial_sigs,
+            true,
+            &mut outcome,
+            &mut partial_summary,
+         );
+      }
+      assert_eq!(partial_summary, Wave3InstallSummary {
+         installed: 0,
+         skipped:   1,
+         failed:    0,
+      });
+   }
 }
