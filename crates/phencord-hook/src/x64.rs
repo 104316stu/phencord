@@ -9,6 +9,8 @@ use std::{
 use iced_x86::{
    Decoder,
    DecoderOptions,
+   Encoder,
+   Instruction,
    Mnemonic,
    OpKind,
    Register,
@@ -103,6 +105,215 @@ fn gpr64_encoding(reg: Register) -> Option<(u8, u8)> {
    })
 }
 
+fn is_relocatable_rip_mem_mnemonic(m: Mnemonic) -> bool {
+   matches!(
+      m,
+      // Scalar/packed SSE floating-point and integer SIMD ops.
+      Mnemonic::Movss
+         | Mnemonic::Mulss
+         | Mnemonic::Divss
+         | Mnemonic::Addss
+         | Mnemonic::Subss
+         | Mnemonic::Maxss
+         | Mnemonic::Minss
+         | Mnemonic::Sqrtss
+         | Mnemonic::Ucomiss
+         | Mnemonic::Comiss
+         | Mnemonic::Movsd
+         | Mnemonic::Mulsd
+         | Mnemonic::Divsd
+         | Mnemonic::Addsd
+         | Mnemonic::Subsd
+         | Mnemonic::Maxsd
+         | Mnemonic::Minsd
+         | Mnemonic::Sqrtsd
+         | Mnemonic::Ucomisd
+         | Mnemonic::Comisd
+         | Mnemonic::Movaps
+         | Mnemonic::Movups
+         | Mnemonic::Movapd
+         | Mnemonic::Movupd
+         | Mnemonic::Movdqa
+         | Mnemonic::Movdqu
+         | Mnemonic::Mulps
+         | Mnemonic::Divps
+         | Mnemonic::Addps
+         | Mnemonic::Subps
+         | Mnemonic::Maxps
+         | Mnemonic::Minps
+         | Mnemonic::Mulpd
+         | Mnemonic::Divpd
+         | Mnemonic::Addpd
+         | Mnemonic::Subpd
+         | Mnemonic::Maxpd
+         | Mnemonic::Minpd
+         | Mnemonic::Xorps
+         | Mnemonic::Xorpd
+         | Mnemonic::Andps
+         | Mnemonic::Andpd
+         | Mnemonic::Andnps
+         | Mnemonic::Andnpd
+         | Mnemonic::Orps
+         | Mnemonic::Orpd
+         | Mnemonic::Pxor
+         | Mnemonic::Pand
+         | Mnemonic::Por
+         | Mnemonic::Movq
+         | Mnemonic::Movd
+         // AVX counterparts.
+         | Mnemonic::Vmovss
+         | Mnemonic::Vmulss
+         | Mnemonic::Vdivss
+         | Mnemonic::Vaddss
+         | Mnemonic::Vsubss
+         | Mnemonic::Vmaxss
+         | Mnemonic::Vminss
+         | Mnemonic::Vsqrtss
+         | Mnemonic::Vucomiss
+         | Mnemonic::Vcomiss
+         | Mnemonic::Vmovsd
+         | Mnemonic::Vmulsd
+         | Mnemonic::Vdivsd
+         | Mnemonic::Vaddsd
+         | Mnemonic::Vsubsd
+         | Mnemonic::Vmaxsd
+         | Mnemonic::Vminsd
+         | Mnemonic::Vsqrtsd
+         | Mnemonic::Vucomisd
+         | Mnemonic::Vcomisd
+         | Mnemonic::Vmovaps
+         | Mnemonic::Vmovups
+         | Mnemonic::Vmovapd
+         | Mnemonic::Vmovupd
+         | Mnemonic::Vmovdqa
+         | Mnemonic::Vmovdqu
+         | Mnemonic::Vmulps
+         | Mnemonic::Vdivps
+         | Mnemonic::Vaddps
+         | Mnemonic::Vsubps
+         | Mnemonic::Vmaxps
+         | Mnemonic::Vminps
+         | Mnemonic::Vmulpd
+         | Mnemonic::Vdivpd
+         | Mnemonic::Vaddpd
+         | Mnemonic::Vsubpd
+         | Mnemonic::Vmaxpd
+         | Mnemonic::Vminpd
+         | Mnemonic::Vxorps
+         | Mnemonic::Vxorpd
+         | Mnemonic::Vandps
+         | Mnemonic::Vandpd
+         | Mnemonic::Vandnps
+         | Mnemonic::Vandnpd
+         | Mnemonic::Vorps
+         | Mnemonic::Vorpd
+         | Mnemonic::Vmovq
+         | Mnemonic::Vmovd
+         // Safe non-branching GP loads/ALU/compares.
+         | Mnemonic::Mov
+         | Mnemonic::Movzx
+         | Mnemonic::Movsx
+         | Mnemonic::Movsxd
+         | Mnemonic::Cmp
+         | Mnemonic::Test
+         | Mnemonic::Add
+         | Mnemonic::Sub
+         | Mnemonic::And
+         | Mnemonic::Or
+         | Mnemonic::Xor
+   )
+}
+
+fn is_r11(reg: Register) -> bool {
+   matches!(
+      reg,
+      Register::R11 | Register::R11D | Register::R11W | Register::R11L
+   )
+}
+
+fn is_safe_rip_rel_mem_op(insn: &Instruction) -> bool {
+   if !is_relocatable_rip_mem_mnemonic(insn.mnemonic())
+      || insn.memory_base() != Register::RIP
+      || insn.memory_index() != Register::None
+      || insn.segment_prefix() != Register::None
+      || insn.has_lock_prefix()
+      || insn.has_rep_prefix()
+      || insn.has_repne_prefix()
+      || insn.has_xacquire_prefix()
+      || insn.has_xrelease_prefix()
+      || insn.is_vsib()
+      || insn.is_broadcast()
+   {
+      return false;
+   }
+   !(0..insn.op_count()).any(|i| insn.op_kind(i) == OpKind::Register && is_r11(insn.op_register(i)))
+}
+
+fn emit_rip_rel_mem_op(buf: &mut Vec<u8>, insn: &Instruction, tramp_base: Option<u64>) -> bool {
+   if !is_safe_rip_rel_mem_op(insn) {
+      return false;
+   }
+   let target_va = insn.ip_rel_memory_address();
+
+   // Prefer compact RIP-relative re-encoding when the trampoline is within ±2
+   // GiB.
+   if let Some(base) = tramp_base {
+      let next_rip = (base as i128) + (buf.len() as i128) + (insn.len() as i128);
+      if i32::try_from((target_va as i128) - next_rip).is_ok() {
+         let ip = base.wrapping_add(buf.len() as u64);
+         let mut enc = Encoder::new(64);
+         if enc.encode(insn, ip).is_ok() {
+            let encoded = enc.take_buffer();
+            let decoded = Decoder::with_ip(64, &encoded, ip, DecoderOptions::NONE).decode();
+            if !decoded.is_invalid()
+               && decoded.len() == encoded.len()
+               && decoded.mnemonic() == insn.mnemonic()
+               && decoded.is_ip_rel_memory_operand()
+               && decoded.ip_rel_memory_address() == target_va
+            {
+               buf.extend_from_slice(&encoded);
+               return true;
+            }
+         }
+      }
+   }
+
+   // Far fallback: `movabs r11, target_va` (preserves RFLAGS and all SysV/Win64
+   // argument registers) followed by the instruction rewritten to `[r11]`.
+   let mut rewritten = *insn;
+   rewritten.set_memory_base(Register::R11);
+   rewritten.set_memory_displacement64(0);
+   rewritten.set_memory_displ_size(0);
+   let ip = tramp_base.map_or(0, |base| base.wrapping_add(buf.len() as u64 + 10));
+   let mut enc = Encoder::new(64);
+   if enc.encode(&rewritten, ip).is_err() {
+      return false;
+   }
+   let encoded = enc.take_buffer();
+   let decoded = Decoder::with_ip(64, &encoded, ip, DecoderOptions::NONE).decode();
+   let regs_match = decoded.op_count() == insn.op_count()
+      && (0..insn.op_count()).all(|i| {
+         decoded.op_kind(i) == insn.op_kind(i)
+            && (insn.op_kind(i) != OpKind::Register
+               || decoded.op_register(i) == insn.op_register(i))
+      });
+   if decoded.is_invalid()
+      || decoded.len() != encoded.len()
+      || decoded.mnemonic() != insn.mnemonic()
+      || decoded.is_ip_rel_memory_operand()
+      || decoded.memory_base() != Register::R11
+      || decoded.memory_index() != Register::None
+      || decoded.memory_displacement64() != 0
+      || !regs_match
+   {
+      return false;
+   }
+   buf.extend_from_slice(&[0x49, 0xBB]);
+   buf.extend_from_slice(&target_va.to_le_bytes());
+   buf.extend_from_slice(&encoded);
+   true
+}
+
 fn jcc_short_opcode(m: Mnemonic) -> Option<u8> {
    Some(match m {
       Mnemonic::Jo => 0x70,
@@ -181,6 +392,9 @@ pub(crate) fn relocate_prologue_at(
                slot_addr,
                tramp_base,
             );
+            continue;
+         }
+         if emit_rip_rel_mem_op(&mut tramp_code, insn, tramp_base) {
             continue;
          }
          return Err(HookError::UnsupportedInstruction {
@@ -498,6 +712,229 @@ mod tests {
             unsafe { std::mem::transmute(tramp.as_ptr()) };
          // helper(10, 5) + 10 = (10*3 + 5) + 10 = 45.
          assert_eq!(unsafe { f(10, 5) }, 45, "force_far={force_far}");
+      }
+   }
+
+   #[test]
+   fn relocates_rip_relative_sse_and_avx_ops_near_and_far() {
+      // Real Windows PE / Linux ELF `zoom_wheel_step` & `zoom_out_step`
+      // RIP-relative SSE forms, plus REX.R (`xmm8`) and VEX (`vmovss`).
+      let target = 0x5555_1882_0928u64;
+      let far_base = target + 0x2_0000_0000;
+      let near_base = target + 0x0100_0000;
+      struct RipSseCase {
+         label:     &'static str,
+         bytes:     &'static [u8],
+         mnemonic:  Mnemonic,
+         reg:       Register,
+         r11_bytes: &'static [u8],
+      }
+      let cases = [
+         RipSseCase {
+            label:     "mulss xmm1, [rip+disp32]",
+            bytes:     &[0xF3, 0x0F, 0x59, 0x0D, 0x10, 0x20, 0x30, 0x00],
+            mnemonic:  Mnemonic::Mulss,
+            reg:       Register::XMM1,
+            r11_bytes: &[0xF3, 0x41, 0x0F, 0x59, 0x0B],
+         },
+         RipSseCase {
+            label:     "movss xmm1, [rip+disp32]",
+            bytes:     &[0xF3, 0x0F, 0x10, 0x0D, 0x20, 0x30, 0x40, 0x00],
+            mnemonic:  Mnemonic::Movss,
+            reg:       Register::XMM1,
+            r11_bytes: &[0xF3, 0x41, 0x0F, 0x10, 0x0B],
+         },
+         RipSseCase {
+            label:     "ucomiss xmm0, [rip+disp32]",
+            bytes:     &[0x0F, 0x2E, 0x05, 0x30, 0x40, 0x50, 0x00],
+            mnemonic:  Mnemonic::Ucomiss,
+            reg:       Register::XMM0,
+            r11_bytes: &[0x41, 0x0F, 0x2E, 0x03],
+         },
+         RipSseCase {
+            label:     "movss xmm8, [rip+disp32]",
+            bytes:     &[0xF3, 0x44, 0x0F, 0x10, 0x05, 0x40, 0x50, 0x60, 0x00],
+            mnemonic:  Mnemonic::Movss,
+            reg:       Register::XMM8,
+            r11_bytes: &[0xF3, 0x45, 0x0F, 0x10, 0x03],
+         },
+         RipSseCase {
+            label:     "vmovss xmm2, [rip+disp32]",
+            bytes:     &[0xC5, 0xFA, 0x10, 0x15, 0x10, 0x00, 0x00, 0x00],
+            mnemonic:  Mnemonic::Vmovss,
+            reg:       Register::XMM2,
+            r11_bytes: &[0xC4, 0xC1, 0x7A, 0x10, 0x13],
+         },
+      ];
+
+      for RipSseCase {
+         label,
+         bytes,
+         mnemonic: expected_mn,
+         reg: expected_reg,
+         r11_bytes: expected_r11_bytes,
+      } in cases
+      {
+         let mut probe = [0x90u8; 32];
+         probe[..bytes.len()].copy_from_slice(bytes);
+         let orig = Decoder::with_ip(64, bytes, target, DecoderOptions::NONE).decode();
+         let expected_va = orig.ip_rel_memory_address();
+
+         // Far path: `movabs r11, expected_va` followed by `<mnemonic> <xmm>,
+         // [r11]`.
+         let (stolen_far, tramp_far) =
+            relocate_prologue_at(target, &probe, Some(far_base)).expect(label);
+         assert!(stolen_far >= DETOUR_BYTES, "{label}");
+         let mut dec_far = Decoder::with_ip(
+            64,
+            &tramp_far[..tramp_far.len() - 8],
+            far_base,
+            DecoderOptions::NONE,
+         );
+         let far_insns: Vec<_> = dec_far.iter().collect();
+         assert!(far_insns.iter().all(|i| !i.is_invalid()), "{label}");
+         assert_eq!(far_insns[0].mnemonic(), Mnemonic::Mov, "{label}");
+         assert_eq!(far_insns[0].op0_register(), Register::R11, "{label}");
+         assert_eq!(far_insns[0].immediate64(), expected_va, "{label}");
+         assert_eq!(far_insns[1].mnemonic(), expected_mn, "{label}");
+         assert_eq!(far_insns[1].op0_register(), expected_reg, "{label}");
+         assert_eq!(far_insns[1].op1_kind(), OpKind::Memory, "{label}");
+         assert_eq!(far_insns[1].memory_base(), Register::R11, "{label}");
+         assert_eq!(far_insns[1].memory_index(), Register::None, "{label}");
+         assert_eq!(far_insns[1].memory_displacement64(), 0, "{label}");
+         assert!(!far_insns[1].is_ip_rel_memory_operand(), "{label}");
+         assert_eq!(
+            &tramp_far[10..10 + expected_r11_bytes.len()],
+            expected_r11_bytes,
+            "{label}"
+         );
+
+         // `tramp_base = None` also uses the safe far `r11` rewrite.
+         let (_, tramp_none) = relocate_prologue(target, &probe).expect(label);
+         assert_eq!(tramp_none, tramp_far, "{label}");
+
+         // Near path: compact RIP-relative re-encoding pointing at
+         // `expected_va`.
+         let (stolen_near, tramp_near) =
+            relocate_prologue_at(target, &probe, Some(near_base)).expect(label);
+         assert_eq!(stolen_near, stolen_far, "{label}");
+         let mut dec_near = Decoder::with_ip(
+            64,
+            &tramp_near[..tramp_near.len() - 8],
+            near_base,
+            DecoderOptions::NONE,
+         );
+         let near_insn = dec_near.decode();
+         assert!(!near_insn.is_invalid(), "{label}");
+         assert_eq!(near_insn.mnemonic(), expected_mn, "{label}");
+         assert_eq!(near_insn.op0_register(), expected_reg, "{label}");
+         assert!(near_insn.is_ip_rel_memory_operand(), "{label}");
+         assert_eq!(near_insn.ip_rel_memory_address(), expected_va, "{label}");
+      }
+   }
+
+   #[test]
+   fn rejects_unsupported_and_r11_conflicting_rip_relative_ops() {
+      let target = 0x5555_1882_0928u64;
+      let rejected: &[(&str, &[u8])] = &[
+         ("mov r11, [rip+disp32]", &[
+            0x4C, 0x8B, 0x1D, 0x10, 0x00, 0x00, 0x00,
+         ]),
+         ("cmp r11d, [rip+disp32]", &[
+            0x44, 0x3B, 0x1D, 0x10, 0x00, 0x00, 0x00,
+         ]),
+         ("fs: movss xmm0, [rip+disp32]", &[
+            0x64, 0xF3, 0x0F, 0x10, 0x05, 0x10, 0x00, 0x00, 0x00,
+         ]),
+         ("lock add dword [rip+disp32], 1", &[
+            0xF0, 0x83, 0x05, 0x10, 0x00, 0x00, 0x00, 0x01,
+         ]),
+         ("push [rip+disp32]", &[0xFF, 0x35, 0x10, 0x00, 0x00, 0x00]),
+         ("xchg rax, [rip+disp32]", &[
+            0x48, 0x87, 0x05, 0x10, 0x00, 0x00, 0x00,
+         ]),
+      ];
+      for &(label, bytes) in rejected {
+         let mut probe = [0x90u8; 32];
+         probe[..bytes.len()].copy_from_slice(bytes);
+         let err_none = relocate_prologue(target, &probe);
+         assert!(
+            matches!(err_none, Err(HookError::UnsupportedInstruction { .. })),
+            "expected rejection (far) for {label}, got {err_none:?}"
+         );
+         let err_near = relocate_prologue_at(target, &probe, Some(target + 0x1000));
+         assert!(
+            matches!(err_near, Err(HookError::UnsupportedInstruction { .. })),
+            "expected rejection (near) for {label}, got {err_near:?}"
+         );
+      }
+   }
+
+   #[test]
+   fn live_executes_relocated_rip_rel_sse_near_and_far() {
+      static SCALE: f32 = 2.5;
+      static FACTOR: f32 = 1.25;
+      static LIMIT: f32 = 10.0;
+      let scale_addr = &raw const SCALE as u64;
+      let factor_addr = &raw const FACTOR as u64;
+      let limit_addr = &raw const LIMIT as u64;
+
+      // Synthetic `synth_mul`: `movss xmm1, [rip+&FACTOR]; mulss xmm0,
+      // [rip+&SCALE]` Synthetic `synth_cmp`: `movss xmm8, [rip+&SCALE]; ucomiss
+      // xmm8, [rip+&LIMIT]`
+      let synth_mul = TrampolinePage::from_builder_near(scale_addr as usize, 128, |page_va| {
+         let mut code = Vec::new();
+         let d1 = i32::try_from((factor_addr as i128) - ((page_va as i128) + 8)).expect("near");
+         code.extend_from_slice(&[0xF3, 0x0F, 0x10, 0x0D]); // movss xmm1, [rip + &FACTOR]
+         code.extend_from_slice(&d1.to_le_bytes());
+         let d2 = i32::try_from((scale_addr as i128) - ((page_va as i128) + 16)).expect("near");
+         code.extend_from_slice(&[0xF3, 0x0F, 0x59, 0x05]); // mulss xmm0, [rip + &SCALE]
+         code.extend_from_slice(&d2.to_le_bytes());
+         code.extend_from_slice(&[0xF3, 0x0F, 0x59, 0xC1]); // mulss xmm0, xmm1
+         code.push(0xC3); // ret
+         Ok(code)
+      })
+      .expect("build synthetic sse mul target");
+
+      let synth_cmp = TrampolinePage::from_builder_near(scale_addr as usize, 128, |page_va| {
+         let mut code = Vec::new();
+         let d1 = i32::try_from((scale_addr as i128) - ((page_va as i128) + 9)).expect("near");
+         code.extend_from_slice(&[0xF3, 0x44, 0x0F, 0x10, 0x05]); // movss xmm8, [rip + &SCALE]
+         code.extend_from_slice(&d1.to_le_bytes());
+         let d2 = i32::try_from((limit_addr as i128) - ((page_va as i128) + 17)).expect("near");
+         code.extend_from_slice(&[0x44, 0x0F, 0x2E, 0x05]); // ucomiss xmm8, [rip + &LIMIT]
+         code.extend_from_slice(&d2.to_le_bytes());
+         code.extend_from_slice(&[0x0F, 0x92, 0xC0]); // setb al (2.5 < 10.0 => 1)
+         code.extend_from_slice(&[0x0F, 0xB6, 0xC0]); // movzx eax, al
+         code.push(0xC3); // ret
+         Ok(code)
+      })
+      .expect("build synthetic sse cmp target");
+
+      // SAFETY: Both synthetic pages are valid mapped RX code >= 32 bytes.
+      let probe_mul = unsafe { std::slice::from_raw_parts(synth_mul.as_ptr(), 32) };
+      let probe_cmp = unsafe { std::slice::from_raw_parts(synth_cmp.as_ptr(), 32) };
+
+      for force_far in [false, true] {
+         let t_mul = synth_mul.as_ptr() as u64;
+         let tramp_mul = TrampolinePage::from_builder_near(t_mul as usize, 256, |va| {
+            let base = if force_far { None } else { Some(va as u64) };
+            Ok(relocate_prologue_at(t_mul, probe_mul, base)?.1)
+         })
+         .expect("tramp_mul");
+         let f_mul: unsafe extern "sysv64" fn(f32) -> f32 =
+            unsafe { std::mem::transmute(tramp_mul.as_ptr()) };
+         assert_eq!(unsafe { f_mul(4.0) }, 12.5, "mul force_far={force_far}");
+
+         let t_cmp = synth_cmp.as_ptr() as u64;
+         let tramp_cmp = TrampolinePage::from_builder_near(t_cmp as usize, 256, |va| {
+            let base = if force_far { None } else { Some(va as u64) };
+            Ok(relocate_prologue_at(t_cmp, probe_cmp, base)?.1)
+         })
+         .expect("tramp_cmp");
+         let f_cmp: unsafe extern "sysv64" fn() -> u8 =
+            unsafe { std::mem::transmute(tramp_cmp.as_ptr()) };
+         assert_eq!(unsafe { f_cmp() }, 1, "cmp force_far={force_far}");
       }
    }
 }
