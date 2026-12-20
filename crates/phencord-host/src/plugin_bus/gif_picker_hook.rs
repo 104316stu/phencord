@@ -55,9 +55,33 @@ pub(super) const GIF_PICKER_STRUCT_LEN: usize = 0x4F0;
 pub(super) const GIF_PICKER_EMBEDDED_CTX_OFF: usize = 0x4D8;
 pub(super) const GIF_PICKER_ACTIVE_VIEW_OFF: usize = 0x4E7;
 pub(super) const GIF_PICKER_FAVORITES_FLAG_OFF: usize = 0x4E8;
+#[cfg(any(
+   test,
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
 pub(super) const GIF_PICKER_VIEW_HOME: u8 = 0;
+#[cfg(any(
+   test,
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
 pub(super) const GIF_PICKER_VIEW_FAVORITES: u8 = 4;
+#[cfg(any(
+   test,
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
 pub(super) const GIF_PICKER_FAVORITES_FLAG_UNSET: u8 = 0xFF;
+#[cfg(any(
+   test,
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
 pub(super) const GIF_PICKER_FAVORITES_FLAG_ON: u8 = 1;
 
 const _: () = assert!(GIF_PICKER_EMBEDDED_CTX_OFF + 8 <= GIF_PICKER_STRUCT_LEN);
@@ -92,6 +116,12 @@ type GifPickerNewFn = unsafe extern "C" fn(
 /// (`+0x4d8 == 0`). Initial search queries leave `+0x4d8 == 0` and are
 /// preserved because `GifPicker::new` sets `+0x4e7 = 1, +0x4e8 = 3`. Returns
 /// `true` when mutated.
+#[cfg(any(
+   test,
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
 pub(super) fn apply_favorites_default(out: &mut [u8]) -> bool {
    if out.len() < GIF_PICKER_STRUCT_LEN {
       return false;
