@@ -164,7 +164,6 @@ pub const NOT_YET_WORKING_IDS: &[&str] = &[
    "expressionManager",
    "favEmojiFirst",
    "gifProviderSwitcher",
-   "imageZoom",
    "mentionAvatars",
    "messageClickActions",
    "mutedServersActivityBadge",

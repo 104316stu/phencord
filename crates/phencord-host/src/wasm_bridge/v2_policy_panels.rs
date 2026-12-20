@@ -1,5 +1,5 @@
 //! Safe host synchronization for declarative panel snapshots that drive live
-//! plugin detours (`shikiCodeblocks.desktop`).
+//! plugin detours (`shikiCodeblocks.desktop`, `imageZoom`).
 //!
 //! Calls into `crate::plugin_bus` happen strictly after `STORE` locks are
 //! released, and each snapshot is accepted only from its owning `plugin_id`.
@@ -16,6 +16,19 @@ use crate::plugin_bus;
 
 pub(super) const SHIKI_PLUGIN_ID: &str = "shikiCodeblocks.desktop";
 pub(super) const SHIKI_PANEL_ID: &str = "shikiCodeblocks";
+pub(super) const IMAGE_ZOOM_PLUGIN_ID: &str = "imageZoom";
+pub(super) const IMAGE_ZOOM_PANEL_ID: &str = "imageZoom";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImageZoomSnapshotMsg {
+   #[serde(default)]
+   zoom:          Option<f64>,
+   #[serde(default)]
+   zoom_speed:    Option<f64>,
+   #[serde(default)]
+   invert_scroll: Option<bool>,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,27 +168,58 @@ fn apply_shiki_snapshot(snapshot_json: &str) {
    }
 }
 
+fn apply_image_zoom_snapshot(snapshot_json: &str) {
+   let Ok(msg) = serde_json::from_str::<ImageZoomSnapshotMsg>(snapshot_json) else {
+      return;
+   };
+   let max_zoom = msg
+      .zoom
+      .filter(|v| v.is_finite())
+      .map_or(plugin_bus::DEFAULT_IMAGE_ZOOM_MAX, |v| v as f32);
+   let speed = msg
+      .zoom_speed
+      .filter(|v| v.is_finite())
+      .map_or(plugin_bus::DEFAULT_IMAGE_ZOOM_SPEED, |v| v as f32);
+   let invert_scroll = msg.invert_scroll.unwrap_or(false);
+   plugin_bus::set_image_zoom_settings(max_zoom, speed, invert_scroll);
+}
+
+fn reset_image_zoom_defaults() {
+   plugin_bus::set_image_zoom_settings(
+      plugin_bus::DEFAULT_IMAGE_ZOOM_MAX,
+      plugin_bus::DEFAULT_IMAGE_ZOOM_SPEED,
+      false,
+   );
+}
+
 pub(super) fn sync_panel_published(plugin_id: &str, panel_id: &str, snapshot_json: &str) {
-   if plugin_id == SHIKI_PLUGIN_ID && panel_id == SHIKI_PANEL_ID {
-      apply_shiki_snapshot(snapshot_json);
+   match (plugin_id, panel_id) {
+      (SHIKI_PLUGIN_ID, SHIKI_PANEL_ID) => apply_shiki_snapshot(snapshot_json),
+      (IMAGE_ZOOM_PLUGIN_ID, IMAGE_ZOOM_PANEL_ID) => apply_image_zoom_snapshot(snapshot_json),
+      _ => {},
    }
 }
 
 pub(super) fn sync_panel_cleared(plugin_id: &str, panel_id: &str) {
-   if plugin_id == SHIKI_PLUGIN_ID && panel_id == SHIKI_PANEL_ID {
-      plugin_bus::clear_shiki_theme();
+   match (plugin_id, panel_id) {
+      (SHIKI_PLUGIN_ID, SHIKI_PANEL_ID) => plugin_bus::clear_shiki_theme(),
+      (IMAGE_ZOOM_PLUGIN_ID, IMAGE_ZOOM_PANEL_ID) => reset_image_zoom_defaults(),
+      _ => {},
    }
 }
 
 pub(super) fn sync_plugin_revoked(plugin_id: &str) {
-   if plugin_id == SHIKI_PLUGIN_ID {
-      plugin_bus::clear_shiki_theme();
+   match plugin_id {
+      SHIKI_PLUGIN_ID => plugin_bus::clear_shiki_theme(),
+      IMAGE_ZOOM_PLUGIN_ID => reset_image_zoom_defaults(),
+      _ => {},
    }
 }
 
 #[cfg(test)]
 pub(super) fn reset_panels_for_tests() {
    plugin_bus::clear_shiki_theme();
+   reset_image_zoom_defaults();
 }
 
 #[cfg(test)]
@@ -225,5 +269,52 @@ mod tests {
       // Revocation restores default preset and clears custom theme.
       sync_plugin_revoked(SHIKI_PLUGIN_ID);
       assert_eq!(plugin_bus::shiki_theme_preset_id(), 0);
+   }
+
+   #[test]
+   fn image_zoom_snapshot_updates_settings_only_for_owning_plugin_and_resets() {
+      reset_panels_for_tests();
+
+      sync_panel_published(
+         "otherPlugin",
+         IMAGE_ZOOM_PANEL_ID,
+         r#"{"zoom":12.0,"zoomSpeed":2.5,"invertScroll":true}"#,
+      );
+      assert_eq!(
+         plugin_bus::image_zoom_max(),
+         plugin_bus::DEFAULT_IMAGE_ZOOM_MAX
+      );
+
+      sync_panel_published(
+         IMAGE_ZOOM_PLUGIN_ID,
+         IMAGE_ZOOM_PANEL_ID,
+         r#"{"zoom":12.5,"zoomSpeed":2.5,"invertScroll":true}"#,
+      );
+      assert_eq!(plugin_bus::image_zoom_max(), 12.5);
+      assert_eq!(plugin_bus::image_zoom_speed(), 2.5);
+      assert!(plugin_bus::image_zoom_invert_scroll());
+
+      // Clamping rejects out-of-range values cleanly.
+      sync_panel_published(
+         IMAGE_ZOOM_PLUGIN_ID,
+         IMAGE_ZOOM_PANEL_ID,
+         r#"{"zoom":999.0,"zoomSpeed":0.01,"invertScroll":false}"#,
+      );
+      assert_eq!(plugin_bus::image_zoom_max(), plugin_bus::MAX_IMAGE_ZOOM_MAX);
+      assert_eq!(
+         plugin_bus::image_zoom_speed(),
+         plugin_bus::MIN_IMAGE_ZOOM_SPEED
+      );
+      assert!(!plugin_bus::image_zoom_invert_scroll());
+
+      sync_panel_cleared(IMAGE_ZOOM_PLUGIN_ID, IMAGE_ZOOM_PANEL_ID);
+      assert_eq!(
+         plugin_bus::image_zoom_max(),
+         plugin_bus::DEFAULT_IMAGE_ZOOM_MAX
+      );
+      assert_eq!(
+         plugin_bus::image_zoom_speed(),
+         plugin_bus::DEFAULT_IMAGE_ZOOM_SPEED
+      );
    }
 }
