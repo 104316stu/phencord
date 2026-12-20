@@ -83,7 +83,7 @@ pub struct TranslateSettings {
    #[setting(
       key = "autoTranslate",
       label = "Auto Translate",
-      description = "Automatically translate your messages before sending. You can also Shift+click or right-click the translate button to toggle this",
+      description = "Substitute cached draft translations automatically before sending (uncached text is sent as-is without uploading it). You can also Shift+click or right-click the translate button to toggle this",
       default = false,
       requires_restart = false
    )]

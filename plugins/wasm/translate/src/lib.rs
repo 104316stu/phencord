@@ -76,7 +76,6 @@ struct CachedTranslation {
 enum PendingKind {
    Message { msg_id: String },
    Draft { cache_key: String },
-   AutoPreview { cache_key: String },
 }
 
 #[derive(Clone, Debug)]
@@ -317,21 +316,28 @@ impl PluginV2 for Translate {
       if !self.auto_translate_active(&settings) {
          return Verdict::Pass;
       }
-      if let Some(msg) = parse_message_payload(payload_json) {
-         if !msg.content.trim().is_empty() {
-            let cache_key = Self::draft_cache_key(&settings, &msg.content);
-            if self.draft_cache.get(&cache_key).is_none() {
-               self.dispatch_fetch(
-                  cx,
-                  &msg.content,
-                  PendingKind::AutoPreview { cache_key },
-                  &settings.sent_input,
-                  &settings.sent_output,
-               );
-            }
-         }
+      let Some(msg) = parse_message_payload(payload_json) else {
+         return Verdict::Pass;
+      };
+      let trimmed = msg.content.trim();
+      if trimmed.is_empty() || trimmed.len() > 256 {
+         return Verdict::Pass;
       }
-      Verdict::Pass
+      let cache_key = Self::draft_cache_key(&settings, &msg.content);
+      let Some(translated) = self.draft_cache.get(&cache_key).cloned() else {
+         return Verdict::Pass;
+      };
+      if translated == msg.content {
+         return Verdict::Pass;
+      }
+      let Ok(mut val) = serde_json::from_str::<serde_json::Value>(payload_json) else {
+         return Verdict::Pass;
+      };
+      let Some(obj) = val.as_object_mut() else {
+         return Verdict::Pass;
+      };
+      obj.insert("content".to_owned(), serde_json::Value::String(translated));
+      serde_json::to_string(&val).map_or(Verdict::Pass, Verdict::Modified)
    }
 
    fn build_menu_items(
@@ -552,16 +558,6 @@ impl PluginV2 for Translate {
                let _ = cx
                   .system()
                   .show_typed_toast("Draft translated", ToastKind::Success);
-            }
-         },
-         PendingKind::AutoPreview { cache_key } => {
-            let settings = cx.settings().clone();
-            self.draft_cache.insert(cache_key, parsed.text.clone());
-            if settings.show_auto_translate_tooltip {
-               let preview =
-                  truncate_utf8_bytes(&sanitize_text(&parsed.text, false), MAX_DISPLAY_BYTES);
-               let notice = clamp_tooltip(&format!("Auto-translate preview: {preview}"));
-               let _ = cx.system().show_typed_toast(&notice, ToastKind::Info);
             }
          },
       }

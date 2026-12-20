@@ -15,7 +15,6 @@ use phencord_sdk::{
    PluginV2,
    SettingKind,
    SettingValue,
-   ToastKind,
    UiAncestorInfo,
    UiElement,
    UiLeafElement,
@@ -28,7 +27,10 @@ use phencord_sdk::{
       TestHarnessV2,
    },
 };
-use serde_json::json;
+use serde_json::{
+   Value,
+   json,
+};
 
 use crate::{
    Translate,
@@ -344,17 +346,40 @@ fn message_menu_draft_composer_replace_chip_and_cleanup() {
 }
 
 #[test]
-fn auto_translate_outgoing_never_calls_composer_replace_after_pass() {
+fn auto_translate_outgoing_substitutes_cache_and_never_uploads_on_miss() {
    let mut h = TestHarnessV2::<Translate>::new();
    h.enable().unwrap();
    h.set_setting("autoTranslate", SettingValue::Bool(true));
    h.set_setting("sentOutput", SettingValue::String("es".to_owned()));
 
-   let outgoing = json!({"id": "140000000000000100", "content": "good morning"}).to_string();
-   assert_eq!(h.dispatch_outgoing(&outgoing), Verdict::Pass);
+   // Cache miss: passes untranslated and emits zero external HTTP requests.
+   let outgoing = json!({
+      "id": "140000000000000100",
+      "content": "good morning",
+      "attachments": [{ "id": "0", "filename": "wave.png" }],
+      "flags": 4,
+      "nonce": "55555"
+   });
+   assert_eq!(h.dispatch_outgoing(&outgoing.to_string()), Verdict::Pass);
+   assert!(h.host().http_requests.is_empty());
+
+   // Populate draft cache via the explicit composer Translate button.
+   h.dispatch_ui_mouse_action(&UiMouseEvent {
+      action_id:    "translate.chatbar".to_owned(),
+      target_id:    None,
+      button:       MouseButton::Left,
+      phase:        DispatchPhase::Bubble,
+      shift:        false,
+      ctrl:         false,
+      alt:          false,
+      meta:         false,
+      payload_json: None,
+      clicks:       1,
+   });
+   let comp_req = h.host().next_req_id;
+   h.dispatch_composer_text(comp_req, Some("good morning"));
    assert_eq!(h.host().http_requests.len(), 1);
    let (req_id, _) = h.host().http_requests[0].clone();
-
    h.dispatch_http_response(&HttpResponseEvent {
       req_id,
       status: 200,
@@ -362,13 +387,70 @@ fn auto_translate_outgoing_never_calls_composer_replace_after_pass() {
       body: br#"[[["buenos dias","good morning"]],null,"en"]"#.to_vec(),
       error: None,
    });
-   assert!(h.host().composer_replaces.is_empty());
-   assert!(
-      h.host()
-         .typed_toasts
-         .iter()
-         .any(|(msg, kind)| { *kind == ToastKind::Info && msg.contains("buenos dias") })
-   );
+
+   // Cache hit: rewrites content in-place and preserves all other fields.
+   let verdict = h.dispatch_outgoing(&outgoing.to_string());
+   let Verdict::Modified(rewritten) = verdict else {
+      panic!("expected Verdict::Modified on cache hit, got {verdict:?}");
+   };
+   let parsed: Value = serde_json::from_str(&rewritten).unwrap();
+   assert_eq!(parsed["content"], "buenos dias");
+   assert_eq!(parsed["id"], "140000000000000100");
+   assert_eq!(parsed["attachments"], outgoing["attachments"]);
+   assert_eq!(parsed["flags"], 4);
+   assert_eq!(parsed["nonce"], "55555");
+   assert_eq!(h.host().http_requests.len(), 1);
+
+   // Different target language is a cache miss: passes with zero new HTTP
+   // calls.
+   h.set_setting("sentOutput", SettingValue::String("fr".to_owned()));
+   assert_eq!(h.dispatch_outgoing(&outgoing.to_string()), Verdict::Pass);
+   assert_eq!(h.host().http_requests.len(), 1);
+   h.set_setting("sentOutput", SettingValue::String("es".to_owned()));
+
+   // Over-256-byte message sharing a cached prefix must not be substituted.
+   let long_prefix = "a".repeat(256);
+   h.dispatch_ui_mouse_action(&UiMouseEvent {
+      action_id:    "translate.chatbar".to_owned(),
+      target_id:    None,
+      button:       MouseButton::Left,
+      phase:        DispatchPhase::Bubble,
+      shift:        false,
+      ctrl:         false,
+      alt:          false,
+      meta:         false,
+      payload_json: None,
+      clicks:       1,
+   });
+   let comp_req2 = h.host().next_req_id;
+   h.dispatch_composer_text(comp_req2, Some(&long_prefix));
+   assert_eq!(h.host().http_requests.len(), 2);
+   let (req_id2, _) = h.host().http_requests[1].clone();
+   h.dispatch_http_response(&HttpResponseEvent {
+      req_id:  req_id2,
+      status:  200,
+      headers: Vec::new(),
+      body:    br#"[[["short","aaa"]],null,"en"]"#.to_vec(),
+      error:   None,
+   });
+   let long_msg = json!({ "content": format!("{long_prefix}-extra") }).to_string();
+   assert_eq!(h.dispatch_outgoing(&long_msg), Verdict::Pass);
+   assert_eq!(h.host().http_requests.len(), 2);
+
+   // Disabling auto-translate via Shift+click passes even cached drafts.
+   h.dispatch_ui_mouse_action(&UiMouseEvent {
+      action_id:    "translate.chatbar".to_owned(),
+      target_id:    None,
+      button:       MouseButton::Left,
+      phase:        DispatchPhase::Bubble,
+      shift:        true,
+      ctrl:         false,
+      alt:          false,
+      meta:         false,
+      payload_json: None,
+      clicks:       1,
+   });
+   assert_eq!(h.dispatch_outgoing(&outgoing.to_string()), Verdict::Pass);
 }
 
 #[test]
