@@ -173,30 +173,7 @@ fn is_pure_leaf_range(
    if !(min_size..=max_size).contains(&len) {
       return false;
    }
-   let steps = decode_func(img, start, end);
-   if steps.is_empty() {
-      return false;
-   }
-   let mut seen_non_ret = false;
-   let mut seen_ret = false;
-   for s in steps {
-      match s.op {
-         StepOp::Call { .. } | StepOp::IndirectBranch => return false,
-         StepOp::Jump { target } | StepOp::CondBranch { target } => {
-            if target < start || target >= end {
-               return false;
-            }
-            seen_non_ret = true;
-         },
-         StepOp::Ret => {
-            seen_ret = true;
-         },
-         _ => {
-            seen_non_ret = true;
-         },
-      }
-   }
-   seen_non_ret && seen_ret
+   is_pure_leaf_bounded(img, start, end, min_size, max_size)
 }
 
 fn is_small_pure_leaf_prefix(
@@ -214,6 +191,16 @@ fn is_small_pure_leaf_prefix(
       return false;
    }
    let end = target_va.saturating_add(limit);
+   is_pure_leaf_bounded(img, target_va, end, min_size, max_size)
+}
+
+fn is_pure_leaf_bounded(
+   img: &BinaryImage<'_>,
+   target_va: u64,
+   end: u64,
+   min_size: u64,
+   max_size: u64,
+) -> bool {
    let steps = decode_func(img, target_va, end);
    let mut max_target = target_va;
    let mut seen_non_ret = false;

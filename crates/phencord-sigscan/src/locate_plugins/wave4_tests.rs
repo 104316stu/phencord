@@ -602,7 +602,12 @@ fn elf64_resolves_wave4_targets_with_indirect_got_calls() {
 fn rejects_bare_ret_short_getter_big_tail_jump_and_indirect_call_in_function_starts() {
    for (format, arch) in targets() {
       let mut program = full_wave4_program(false, false);
+      let pad_after_ret = match arch {
+         Arch::Arm64 => 12,
+         Arch::X64 => 15,
+      };
       program.push(("bare_ret", vec![]));
+      program.push(("padded_bare_ret", vec![Op::Ret, Op::Pad(pad_after_ret)]));
       program.push(("short_getter", vec![Op::Pad(8)]));
       program.push(("big_tail_jump", vec![
          Op::Pad(0x24),
@@ -618,6 +623,9 @@ fn rejects_bare_ret_short_getter_big_tail_jump_and_indirect_call_in_function_sta
             Op::Call("animate_gifs"),
             Op::Call("animate_emojis"),
             Op::Call("bare_ret"),
+            Op::Call("animate_gifs"),
+            Op::Call("animate_emojis"),
+            Op::Call("padded_bare_ret"),
             Op::Call("animate_gifs"),
             Op::Call("animate_emojis"),
             Op::Call("short_getter"),
