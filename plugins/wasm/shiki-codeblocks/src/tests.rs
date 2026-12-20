@@ -128,6 +128,39 @@ fn custom_theme_maps_support_type_property_name_without_clobbering_type_name() {
 }
 
 #[test]
+fn custom_theme_rejects_zero_alpha_and_enforces_boundary_and_specificity() {
+   let json = r##"{
+      "name": "Alpha & Precedence",
+      "colors": {
+         "editor.background": "#00000000",
+         "editor.foreground": "#1230"
+      },
+      "tokenColors": [
+         { "scope": "STRING", "settings": { "foreground": "#22aa33" } },
+         { "scope": "string.regexp", "settings": { "foreground": "#ff0000" } },
+         { "scope": "comment", "settings": { "foreground": "#334455" } },
+         { "scope": "comment.block.documentation", "settings": { "foreground": "#ee0000" } },
+         { "scope": "constant.character.escape", "settings": { "foreground": "#00eeff" } },
+         { "scope": "constant", "settings": { "foreground": "#556677" } },
+         { "scope": "commentary", "settings": { "foreground": "#abcdef" } },
+         { "scope": "strings", "settings": { "foreground": "#abcdef" } },
+         { "scope": "keywordish", "settings": { "foreground": "#abcdef" } },
+         { "scope": "keyword", "settings": { "foreground": "#11223380" } },
+         { "scope": "entity.name.tag", "settings": { "foreground": "#123f" } }
+      ]
+   }"##;
+   let parsed = parse_custom_theme_json(json).expect("valid custom theme");
+   let defaults = super::themes::builtin_dark_plus();
+   assert_eq!(parsed.bg, defaults.bg);
+   assert_eq!(parsed.fg, defaults.fg);
+   assert_eq!(parsed.string, [0x22, 0xAA, 0x33]);
+   assert_eq!(parsed.comment, [0x33, 0x44, 0x55]);
+   assert_eq!(parsed.constant, [0x55, 0x66, 0x77]);
+   assert_eq!(parsed.keyword, [0x11, 0x22, 0x33]);
+   assert_eq!(parsed.tag, [0x11, 0x22, 0x33]);
+}
+
+#[test]
 fn lifecycle_syncs_builtin_and_custom_snapshots_and_clears_on_disable() {
    let mut host = MockHostV2::for_plugin::<ShikiCodeblocks>();
    host

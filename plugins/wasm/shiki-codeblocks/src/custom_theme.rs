@@ -274,6 +274,9 @@ fn parse_hex_rgb(raw: &str) -> Option<[u8; 3]> {
    }
    match hex.len() {
       3 | 4 => {
+         if hex.len() == 4 && (hex.as_bytes()[3] as char).to_digit(16)? == 0 {
+            return None;
+         }
          let mut nibbles = [0u8; 3];
          for (slot, b) in nibbles.iter_mut().zip(hex.bytes().take(3)) {
             let d = (b as char).to_digit(16)? as u8;
@@ -282,6 +285,9 @@ fn parse_hex_rgb(raw: &str) -> Option<[u8; 3]> {
          Some(nibbles)
       },
       6 | 8 => {
+         if hex.len() == 8 && u8::from_str_radix(&hex[6..8], 16).ok()? == 0 {
+            return None;
+         }
          let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
          let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
          let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
@@ -291,37 +297,133 @@ fn parse_hex_rgb(raw: &str) -> Option<[u8; 3]> {
    }
 }
 
-fn apply_scope_color(palette: &mut ThemePalette, scope: &str, color: [u8; 3]) {
+const SLOT_CONTROL_FLOW: usize = 0;
+const SLOT_OPERATOR: usize = 1;
+const SLOT_KEYWORD: usize = 2;
+const SLOT_PROPERTY: usize = 3;
+const SLOT_TYPE_NAME: usize = 4;
+const SLOT_FUNCTION: usize = 5;
+const SLOT_STRING: usize = 6;
+const SLOT_NUMBER: usize = 7;
+const SLOT_CONSTANT: usize = 8;
+const SLOT_COMMENT: usize = 9;
+const SLOT_TAG: usize = 10;
+const SLOT_DIFF_ADD: usize = 11;
+const SLOT_DIFF_DEL: usize = 12;
+
+fn scope_matches(s: &str, prefix: &str) -> bool {
+   s == prefix || s.strip_prefix(prefix).is_some_and(|r| r.starts_with('.'))
+}
+
+fn set_ranked(slot: &mut [u8; 3], rank_slot: &mut u8, exact: bool, color: [u8; 3]) {
+   let rank = if exact { 2 } else { 1 };
+   if rank > *rank_slot || (rank == 2 && *rank_slot == 2) {
+      *rank_slot = rank;
+      *slot = color;
+   }
+}
+
+fn apply_scope_color(
+   palette: &mut ThemePalette,
+   ranks: &mut [u8; 13],
+   scope: &str,
+   color: [u8; 3],
+) {
    for part in scope.split(',') {
-      let s = part.trim();
-      if s.starts_with("keyword.control") {
-         palette.control_flow = color;
-      } else if s.starts_with("keyword.operator") {
-         palette.operator = color;
-      } else if s.starts_with("keyword") || s.starts_with("storage") {
-         palette.keyword = color;
-      } else if s.starts_with("variable.other.property")
-         || s.starts_with("support.type.property-name")
+      let s = part.trim().to_ascii_lowercase();
+      if scope_matches(&s, "keyword.control") {
+         set_ranked(
+            &mut palette.control_flow,
+            &mut ranks[SLOT_CONTROL_FLOW],
+            s == "keyword.control",
+            color,
+         );
+      } else if scope_matches(&s, "keyword.operator") {
+         set_ranked(
+            &mut palette.operator,
+            &mut ranks[SLOT_OPERATOR],
+            s == "keyword.operator",
+            color,
+         );
+      } else if scope_matches(&s, "keyword") || scope_matches(&s, "storage") {
+         set_ranked(
+            &mut palette.keyword,
+            &mut ranks[SLOT_KEYWORD],
+            s == "keyword" || s == "storage",
+            color,
+         );
+      } else if scope_matches(&s, "variable.other.property")
+         || scope_matches(&s, "support.type.property-name")
       {
-         palette.property = color;
-      } else if s.starts_with("entity.name.type") || s.starts_with("support.type") {
-         palette.type_name = color;
-      } else if s.starts_with("entity.name.function") || s.starts_with("support.function") {
-         palette.function = color;
-      } else if s.starts_with("string") {
-         palette.string = color;
-      } else if s.starts_with("constant.numeric") {
-         palette.number = color;
-      } else if s.starts_with("constant") {
-         palette.constant = color;
-      } else if s.starts_with("comment") {
-         palette.comment = color;
-      } else if s.starts_with("entity.name.tag") {
-         palette.tag = color;
-      } else if s.starts_with("markup.inserted") {
-         palette.diff_add = color;
-      } else if s.starts_with("markup.deleted") {
-         palette.diff_del = color;
+         set_ranked(
+            &mut palette.property,
+            &mut ranks[SLOT_PROPERTY],
+            s == "variable.other.property" || s == "support.type.property-name",
+            color,
+         );
+      } else if scope_matches(&s, "entity.name.type") || scope_matches(&s, "support.type") {
+         set_ranked(
+            &mut palette.type_name,
+            &mut ranks[SLOT_TYPE_NAME],
+            s == "entity.name.type" || s == "support.type",
+            color,
+         );
+      } else if scope_matches(&s, "entity.name.function") || scope_matches(&s, "support.function") {
+         set_ranked(
+            &mut palette.function,
+            &mut ranks[SLOT_FUNCTION],
+            s == "entity.name.function" || s == "support.function",
+            color,
+         );
+      } else if scope_matches(&s, "string") {
+         set_ranked(
+            &mut palette.string,
+            &mut ranks[SLOT_STRING],
+            s == "string",
+            color,
+         );
+      } else if scope_matches(&s, "constant.numeric") {
+         set_ranked(
+            &mut palette.number,
+            &mut ranks[SLOT_NUMBER],
+            s == "constant.numeric",
+            color,
+         );
+      } else if scope_matches(&s, "constant") {
+         set_ranked(
+            &mut palette.constant,
+            &mut ranks[SLOT_CONSTANT],
+            s == "constant",
+            color,
+         );
+      } else if scope_matches(&s, "comment") {
+         set_ranked(
+            &mut palette.comment,
+            &mut ranks[SLOT_COMMENT],
+            s == "comment",
+            color,
+         );
+      } else if scope_matches(&s, "entity.name.tag") {
+         set_ranked(
+            &mut palette.tag,
+            &mut ranks[SLOT_TAG],
+            s == "entity.name.tag",
+            color,
+         );
+      } else if scope_matches(&s, "markup.inserted") {
+         set_ranked(
+            &mut palette.diff_add,
+            &mut ranks[SLOT_DIFF_ADD],
+            s == "markup.inserted",
+            color,
+         );
+      } else if scope_matches(&s, "markup.deleted") {
+         set_ranked(
+            &mut palette.diff_del,
+            &mut ranks[SLOT_DIFF_DEL],
+            s == "markup.deleted",
+            color,
+         );
       }
    }
 }
@@ -356,6 +458,7 @@ pub fn parse_custom_theme_json(json: &str) -> Result<ThemePalette, &'static str>
          palette.fg = fg;
       }
    }
+   let mut ranks = [0u8; 13];
    for rule in &raw.token_colors.0 {
       let Some(ref settings) = rule.settings else {
          continue;
@@ -387,7 +490,7 @@ pub fn parse_custom_theme_json(json: &str) -> Result<ThemePalette, &'static str>
          Some(ref scopes) => {
             if let Some(c) = fg {
                for s in &scopes.0 {
-                  apply_scope_color(&mut palette, s, c);
+                  apply_scope_color(&mut palette, &mut ranks, s, c);
                }
             }
          },
