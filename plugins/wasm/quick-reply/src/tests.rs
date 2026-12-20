@@ -13,15 +13,16 @@ use phencord_sdk::{
    KeybindEvent,
    RestInterceptClass,
    RestInterceptEvent,
-   RestResponse,
    SettingKind,
    SettingValue,
    Settings,
-   ToastKind,
    Verdict,
    testing::TestHarnessV2,
 };
-use serde_json::json;
+use serde_json::{
+   Value,
+   json,
+};
 
 use crate::{
    QuickReply,
@@ -37,11 +38,13 @@ use crate::{
 };
 
 const CH: &str = "100000000000000001";
+const GUILD: &str = "900000000000000001";
 const M1: &str = "200000000000000001";
 const M2: &str = "200000000000000002";
 const M3: &str = "200000000000000003";
 const U1: &str = "300000000000000001";
 const U2: &str = "300000000000000002";
+const U3: &str = "300000000000000003";
 
 fn kb(key: ChordKey, modifiers: KeyModifiers, token: u64) -> KeybindEvent {
    KeybindEvent {
@@ -58,7 +61,7 @@ fn manifest_and_settings_match_catalog_exactly() {
    assert_eq!(m.base.name, "QuickReply");
    assert_eq!(
       m.base.description,
-      "Reply to (ctrl + up/down) and edit (ctrl + shift + up/down) messages via keybinds"
+      "Reply to messages using ctrl + up/down (ctrl + shift toggles mention)"
    );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Chat", "Shortcuts"]);
@@ -75,8 +78,8 @@ fn manifest_and_settings_match_catalog_exactly() {
       GrantV2::Keybind,
       GrantV2::DiscordRestIntercept,
       GrantV2::ComposerWrite,
-      GrantV2::MessageActions,
    ]);
+   assert!(m.gateway_events.contains(&"READY".to_owned()));
    assert_eq!(
       m.hooks,
       ImplementedHooks::GATEWAY_EVENT
@@ -119,7 +122,7 @@ fn cycles_messages_skips_blocked_mentions_and_sends_reply() {
       class:       RestInterceptClass::ChannelMessages,
       status_code: 200,
       channel_id:  Some(CH.to_owned()),
-      guild_id:    None,
+      guild_id:    Some(GUILD.to_owned()),
       body_json:   json!([
           { "id": M1, "content": "first\u{202E} msg", "author": { "id": U1, "username": "alice" } },
           { "id": M2, "content": "blocked msg", "author": { "id": U2, "username": "eve" } }
@@ -169,26 +172,36 @@ fn cycles_messages_skips_blocked_mentions_and_sends_reply() {
          .contains("first msg")
    );
 
-   // Outgoing message turns into send_message with reply_to_message_id =
-   // Some(M1).
-   let verdict = h.dispatch_outgoing(&json!({ "content": "hello back" }).to_string());
-   assert_eq!(verdict, Verdict::Block);
+   // Outgoing message is rewritten in-place (no Block, no send_message
+   // double-post).
+   let outgoing = json!({
+      "content": "hello back",
+      "attachments": [{ "id": "0", "filename": "photo.png" }],
+      "sticker_ids": ["700000000000000001"],
+      "flags": 4,
+      "nonce": "123456789",
+      "allowed_mentions": { "parse": ["users"], "users": [U1] }
+   });
+   let verdict = h.dispatch_outgoing(&outgoing.to_string());
+   let Verdict::Modified(rewritten) = verdict else {
+      panic!("expected Verdict::Modified, got {verdict:?}");
+   };
    assert!(h.plugin().selected_reply().is_none());
-   assert_eq!(h.host().sent_messages.len(), 1);
-   let (send_id, ch, content, reply_to, tok) = h.host().sent_messages[0].clone();
-   assert_eq!(ch, CH);
-   assert_eq!(content, "hello back");
-   assert_eq!(reply_to.as_deref(), Some(M1));
-   assert_eq!(tok, None);
-
-   h.dispatch_rest_response(
-      send_id,
-      Ok(&RestResponse {
-         status_code: 500,
-         body_json:   "{}".to_owned(),
-      }),
+   assert!(h.host().sent_messages.is_empty());
+   let parsed: Value = serde_json::from_str(&rewritten).unwrap();
+   assert_eq!(parsed["content"], "hello back");
+   assert_eq!(parsed["attachments"], outgoing["attachments"]);
+   assert_eq!(parsed["sticker_ids"], outgoing["sticker_ids"]);
+   assert_eq!(parsed["flags"], 4);
+   assert_eq!(parsed["nonce"], "123456789");
+   assert_eq!(
+      parsed["message_reference"],
+      json!({ "channel_id": CH, "message_id": M1, "guild_id": GUILD })
    );
-   assert_eq!(h.host().typed_toasts.last().unwrap().1, ToastKind::Failure);
+   assert_eq!(
+      parsed["allowed_mentions"],
+      json!({ "parse": ["users"], "users": [U1], "replied_user": true })
+   );
 }
 
 #[test]
@@ -258,7 +271,7 @@ fn message_batch_skips_nulls_and_drains_past_cap() {
        null
    ])
    .to_string();
-   let parsed = parse_channel_messages_batch(&with_nulls, fallback_ch);
+   let parsed = parse_channel_messages_batch(&with_nulls, fallback_ch, None);
    assert_eq!(parsed.len(), 2);
    assert_eq!(parsed[0].message_id, M1.parse::<u64>().unwrap());
    assert_eq!(parsed[1].message_id, M2.parse::<u64>().unwrap());
@@ -275,7 +288,8 @@ fn message_batch_skips_nulls_and_drains_past_cap() {
       }));
    }
    raw.push(serde_json::Value::Null);
-   let capped = parse_channel_messages_batch(&serde_json::to_string(&raw).unwrap(), fallback_ch);
+   let capped =
+      parse_channel_messages_batch(&serde_json::to_string(&raw).unwrap(), fallback_ch, None);
    assert_eq!(capped.len(), MAX_MSGS_PER_CHANNEL);
    assert_eq!(capped[0].message_id, 500_000_000_000_000_000u64);
    assert_eq!(
@@ -388,4 +402,107 @@ fn shift_arrow_bindings_toggle_mention_and_silent_reply() {
    // does not double-mention.
    h_off.dispatch_keybind(&kb(ChordKey::ArrowUp, ctrl_shift, 12));
    assert_eq!(h_off.host().composer_mentions.len(), 1);
+}
+
+#[test]
+fn silent_attachment_reply_and_ready_blocked_users() {
+   let mut h = TestHarnessV2::<QuickReply>::new();
+   h.host_mut().v1.active_channel_id = Some(CH.to_owned());
+   h.set_setting(
+      "shouldMention",
+      SettingValue::String(SHOULD_MENTION_OFF.to_owned()),
+   );
+   h.enable().unwrap();
+
+   // Seed pre-session blocked users via READY (both `id` and `user_id` shapes,
+   // ignoring nulls, non-objects, and non-blocked relationships).
+   h.dispatch_gateway(&GatewayEvent {
+      name:            "READY".to_owned(),
+      payload_json:    json!({
+         "user": { "id": "800000000000000001" },
+         "relationships": [
+            null,
+            42,
+            { "id": "not-a-snowflake", "type": 2 },
+            { "id": U2, "type": 2 },
+            { "user_id": U3, "type": 2 },
+            { "id": U1, "type": 1 }
+         ]
+      })
+      .to_string(),
+      current_user_id: None,
+   });
+   // `relationships: null` leaves the seeded blocked set intact.
+   h.dispatch_gateway(&GatewayEvent {
+      name:            "READY".to_owned(),
+      payload_json:    json!({ "relationships": null }).to_string(),
+      current_user_id: None,
+   });
+
+   for (id, author, text) in [
+      (M1, U1, "friend msg"),
+      (M2, U2, "pre-session blocked id"),
+      (M3, U3, "pre-session blocked user_id"),
+   ] {
+      let _ = h.dispatch_incoming(
+         &json!({
+            "id": id,
+            "channel_id": CH,
+            "content": text,
+            "author": { "id": author, "username": "user" }
+         })
+         .to_string(),
+      );
+   }
+
+   // Ctrl+Up skips both pre-session blocked users (M3 and M2) and selects M1.
+   h.dispatch_keybind(&kb(ChordKey::ArrowUp, KeyModifiers::CTRL, 1));
+   assert_eq!(
+      h.plugin().selected_reply().unwrap().message_id,
+      M1.parse::<u64>().unwrap()
+   );
+
+   // Attachment-only reply with no existing `allowed_mentions` or `guild_id`.
+   let attachment_only = json!({
+      "content": "",
+      "attachments": [{ "id": "0", "filename": "clip.png" }],
+      "nonce": "98765"
+   });
+   let Verdict::Modified(rewritten) = h.dispatch_outgoing(&attachment_only.to_string()) else {
+      panic!("expected Verdict::Modified for attachment-only reply");
+   };
+   let parsed: Value = serde_json::from_str(&rewritten).unwrap();
+   assert_eq!(parsed["attachments"], attachment_only["attachments"]);
+   assert_eq!(parsed["nonce"], "98765");
+   assert_eq!(
+      parsed["message_reference"],
+      json!({ "channel_id": CH, "message_id": M1 })
+   );
+   assert_eq!(parsed["allowed_mentions"], json!({ "replied_user": false }));
+   assert!(h.host().sent_messages.is_empty());
+
+   // `READY` with empty `relationships` clears stale pre-session blocks.
+   h.dispatch_gateway(&GatewayEvent {
+      name:            "READY".to_owned(),
+      payload_json:    json!({ "relationships": [] }).to_string(),
+      current_user_id: None,
+   });
+   h.dispatch_keybind(&kb(ChordKey::ArrowUp, KeyModifiers::CTRL, 2));
+   assert_eq!(
+      h.plugin().selected_reply().unwrap().message_id,
+      M3.parse::<u64>().unwrap()
+   );
+
+   // Slash commands and cross-channel outgoing payloads pass untouched.
+   assert_eq!(
+      h.dispatch_outgoing(&json!({ "content": "/shrug" }).to_string()),
+      Verdict::Pass
+   );
+   assert_eq!(
+      h.dispatch_outgoing(
+         &json!({ "content": "wrong ch", "channel_id": "100000000000000099" }).to_string()
+      ),
+      Verdict::Pass
+   );
+   assert!(h.plugin().selected_reply().is_some());
 }

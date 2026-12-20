@@ -14,12 +14,13 @@ use std::collections::{
 
 use decode::{
    CachedMessage,
+   DISCORD_REL_BLOCKED,
    MAX_MSGS_PER_CHANNEL,
    MessageDeletePayload,
-   OutgoingContentPayload,
    RelationshipPayload,
    clamp_utf8,
    parse_channel_messages_batch,
+   parse_ready_blocked_users,
    parse_single_message,
    parse_snowflake,
 };
@@ -28,7 +29,6 @@ use phencord_sdk::{
    Cx,
    CxV2,
    GatewayEvent,
-   HostError,
    KeyChord,
    KeyModifiers,
    KeybindEvent,
@@ -39,10 +39,14 @@ use phencord_sdk::{
    PluginV2,
    RestInterceptClass,
    RestInterceptEvent,
-   RestResponse,
    SettingValue,
    ToastKind,
    Verdict,
+   json_id_str,
+};
+use serde_json::{
+   Value,
+   json,
 };
 pub use settings::{
    QuickReplySettings,
@@ -54,7 +58,6 @@ pub use settings::{
 pub const MAX_CHANNELS: usize = 32;
 pub const MAX_BLOCKED_USERS: usize = 512;
 pub const MAX_TOAST_BYTES: usize = 256;
-const DISCORD_REL_BLOCKED: u64 = 2;
 
 /// Registers `Ctrl+ArrowUp`, `Ctrl+ArrowDown`, `Ctrl+Shift+ArrowUp`,
 /// `Ctrl+Shift+ArrowDown`, and `Ctrl+Escape`.
@@ -90,6 +93,7 @@ pub fn quick_reply_keybinds() -> Vec<KeyChord> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SelectedReply {
    pub channel_id:  u64,
+   pub guild_id:    Option<u64>,
    pub message_id:  u64,
    pub author_id:   u64,
    pub author_name: String,
@@ -98,14 +102,15 @@ pub struct SelectedReply {
 #[phencord_sdk::plugin_v2(
     id = "quickReply",
     name = "QuickReply",
-    description = "Reply to (ctrl + up/down) and edit (ctrl + shift + up/down) messages via keybinds",
+    description = "Reply to messages using ctrl + up/down (ctrl + shift toggles mention)",
     authors = ["aerosstube"],
     tags = ["Chat", "Shortcuts"],
     default_enabled = false,
     requires_restart = false,
     needs = [Gateway, OutgoingMessage, IncomingMessage, Notifications],
-    needs_v2 = [Keybind, DiscordRestIntercept, ComposerWrite, MessageActions],
+    needs_v2 = [Keybind, DiscordRestIntercept, ComposerWrite],
     gateway_events = [
+        "READY",
         "MESSAGE_CREATE",
         "MESSAGE_DELETE",
         "RELATIONSHIP_ADD",
@@ -122,7 +127,6 @@ pub struct QuickReply {
    blocked_users:    BTreeSet<u64>,
    selected:         Option<SelectedReply>,
    selected_mention: bool,
-   pending_sends:    BTreeSet<u64>,
 }
 
 impl QuickReply {
@@ -243,6 +247,7 @@ impl QuickReply {
       let mention_changed = !changed && self.selected_mention != should_ping;
       self.selected = Some(SelectedReply {
          channel_id,
+         guild_id: chosen.guild_id,
          message_id: chosen.message_id,
          author_id: chosen.author_id,
          author_name: chosen.author_name.clone(),
@@ -268,11 +273,21 @@ impl QuickReply {
       self.toast(cx, &body, ToastKind::Info);
    }
 
+   fn seed_ready_blocked(&mut self, payload_json: &str) {
+      let Some(blocked) = parse_ready_blocked_users(payload_json, MAX_BLOCKED_USERS) else {
+         return;
+      };
+      self.blocked_users.clear();
+      for uid in blocked {
+         self.blocked_users.insert(uid);
+      }
+   }
+
    fn update_relationship(&mut self, payload_json: &str, removed: bool) {
       let Ok(rel) = serde_json::from_str::<RelationshipPayload>(payload_json) else {
          return;
       };
-      let Some(uid) = parse_snowflake(rel.id.as_deref()) else {
+      let Some(uid) = parse_snowflake(rel.user_id.as_deref().or(rel.id.as_deref())) else {
          return;
       };
       if removed || rel.kind != Some(DISCORD_REL_BLOCKED) {
@@ -319,11 +334,6 @@ impl PluginV2 for QuickReply {
       self.blocked_users.clear();
       self.selected = None;
       self.selected_mention = false;
-      let ids: Vec<u64> = self.pending_sends.iter().copied().collect();
-      self.pending_sends.clear();
-      for id in ids {
-         let _ = cx.rest().cancel_request(id);
-      }
       let _ = cx.keybinds().set_keybinds(&[]);
       let _ = cx.rest().subscribe_rest_responses(&[]);
    }
@@ -357,6 +367,9 @@ impl PluginV2 for QuickReply {
          return;
       }
       match event.name.as_str() {
+         "READY" => {
+            self.seed_ready_blocked(&event.payload_json);
+         },
          "MESSAGE_CREATE" => {
             if let Some(msg) = parse_single_message(&event.payload_json) {
                self.insert_message(msg);
@@ -392,7 +405,8 @@ impl PluginV2 for QuickReply {
          && (200..300).contains(&ev.status_code)
       {
          let fallback_ch = parse_snowflake(ev.channel_id.as_deref());
-         for msg in parse_channel_messages_batch(&ev.body_json, fallback_ch) {
+         let fallback_guild = parse_snowflake(ev.guild_id.as_deref());
+         for msg in parse_channel_messages_batch(&ev.body_json, fallback_ch, fallback_guild) {
             self.insert_message(msg);
          }
       }
@@ -447,52 +461,79 @@ impl PluginV2 for QuickReply {
       if active != Some(sel.channel_id) {
          return Verdict::Pass;
       }
-      let Ok(payload) = serde_json::from_str::<OutgoingContentPayload>(payload_json) else {
+      let Ok(mut val) = serde_json::from_str::<Value>(payload_json) else {
          return Verdict::Pass;
       };
-      let Some(content) = payload.content.as_deref().map(str::trim) else {
+      let Some(root) = val.as_object_mut() else {
          return Verdict::Pass;
       };
-      if content.is_empty() || content.starts_with('/') {
-         return Verdict::Pass;
-      }
-      let ch_str = sel.channel_id.to_string();
-      let reply_str = sel.message_id.to_string();
-      match cx
-         .actions()
-         .send_message(&ch_str, content, Some(&reply_str), None)
+      if let Some(payload_ch) = root
+         .get("channel_id")
+         .and_then(|v| json_id_str(Some(v)))
+         .and_then(|s| parse_snowflake(Some(&s)))
       {
-         Ok(req_id) => {
-            self.pending_sends.insert(req_id);
-            self.selected = None;
-            self.selected_mention = false;
-            Verdict::Block
+         if payload_ch != sel.channel_id {
+            return Verdict::Pass;
+         }
+      }
+      let content_trimmed = root
+         .get("content")
+         .and_then(Value::as_str)
+         .map(str::trim)
+         .unwrap_or("");
+      if content_trimmed.starts_with('/') {
+         return Verdict::Pass;
+      }
+      let has_attachments = root
+         .get("attachments")
+         .and_then(Value::as_array)
+         .is_some_and(|a| !a.is_empty());
+      let has_stickers = root
+         .get("sticker_ids")
+         .and_then(Value::as_array)
+         .is_some_and(|a| !a.is_empty());
+      if content_trimmed.is_empty() && !has_attachments && !has_stickers {
+         return Verdict::Pass;
+      }
+      let mut msg_ref = serde_json::Map::new();
+      msg_ref.insert(
+         "channel_id".to_owned(),
+         Value::String(sel.channel_id.to_string()),
+      );
+      msg_ref.insert(
+         "message_id".to_owned(),
+         Value::String(sel.message_id.to_string()),
+      );
+      if let Some(gid) = sel.guild_id.or_else(|| {
+         root
+            .get("guild_id")
+            .and_then(|v| json_id_str(Some(v)))
+            .and_then(|s| parse_snowflake(Some(&s)))
+      }) {
+         msg_ref.insert("guild_id".to_owned(), Value::String(gid.to_string()));
+      }
+      root.insert("message_reference".to_owned(), Value::Object(msg_ref));
+      let should_mention = self.selected_mention;
+      match root
+         .get_mut("allowed_mentions")
+         .and_then(Value::as_object_mut)
+      {
+         Some(am) => {
+            am.insert("replied_user".to_owned(), Value::Bool(should_mention));
          },
-         Err(_) => {
-            self.selected = None;
-            self.selected_mention = false;
-            self.toast(
-               cx,
-               "Quick reply send unavailable; sending normally",
-               ToastKind::Warning,
+         None => {
+            root.insert(
+               "allowed_mentions".to_owned(),
+               json!({ "replied_user": should_mention }),
             );
-            Verdict::Pass
          },
       }
-   }
-
-   fn on_rest_response(
-      &mut self,
-      cx: &mut CxV2<'_, Self::Settings>,
-      req_id: u64,
-      res: Result<&RestResponse, HostError>,
-   ) {
-      if !self.pending_sends.remove(&req_id) || !self.enabled {
-         return;
-      }
-      if !matches!(res, Ok(resp) if (200..300).contains(&resp.status_code)) {
-         self.toast(cx, "Failed to send quick reply", ToastKind::Failure);
-      }
+      let Ok(rewritten) = serde_json::to_string(&val) else {
+         return Verdict::Pass;
+      };
+      self.selected = None;
+      self.selected_mention = false;
+      Verdict::Modified(rewritten)
    }
 }
 
