@@ -2336,6 +2336,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-better-gif-picker"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+]
+
+[[package]]
 name = "phencord-plugin-better-role-context"
 version = "0.2.0"
 dependencies = [
