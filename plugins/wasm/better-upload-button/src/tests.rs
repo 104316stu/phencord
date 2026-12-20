@@ -70,7 +70,7 @@ fn manifest_uses_minimal_grants_and_no_fake_settings() {
    assert_eq!(m.base.name, "BetterUploadButton");
    assert_eq!(
       m.base.description,
-      "Upload with a single click, open menu with right click"
+      "Upload with a single click (hold Shift/Ctrl/Alt/Meta for attach menu)"
    );
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Utility", "Shortcuts"]);
@@ -204,6 +204,28 @@ fn left_click_requests_host_upload_and_rejects_wrong_anchor_or_phase() {
    );
    assert!(!v_right.stop_propagation);
    assert_eq!(plugin.last_trigger(), Some(AttachTrigger::RightMenu));
+   assert_eq!(plugin.trigger_count(), 2);
+
+   // Modifier-held left-clicks pass through to Discord's native attach menu.
+   for flag in 0..4 {
+      let mut ev = mouse_event(
+         ACTION_UPLOAD_LEFT,
+         Some(ANCHOR_COMPOSER_ATTACH),
+         MouseButton::Left,
+         DispatchPhase::Capture,
+      );
+      match flag {
+         0 => ev.shift = true,
+         1 => ev.ctrl = true,
+         2 => ev.alt = true,
+         _ => ev.meta = true,
+      }
+      assert!(
+         !plugin
+            .on_ui_mouse_action(&mut CxV2::new(&mut host), &ev)
+            .stop_propagation
+      );
+   }
    assert_eq!(plugin.trigger_count(), 2);
    assert!(host.typed_toasts.is_empty());
 }

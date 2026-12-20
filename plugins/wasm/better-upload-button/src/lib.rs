@@ -2,10 +2,12 @@
 //!
 //! Attaches capture-phase mouse listeners on Discord Phoenix's verified
 //! `"composer-attach"` `+` button anchor (not the `"channel-attach"` popup
-//! menu ID). On left-click, returns `stop_propagation: true` so the
-//! owner-gated host bridge dispatches the zero-sized `nav::UploadFile` action
-//! (or falls back to letting the native click propagate if native dispatch is
-//! unavailable).
+//! menu ID). On left-click, returns `stop_propagation: true` so the owner-gated
+//! host bridge dispatches the zero-sized `nav::UploadFile` action (or falls
+//! back to letting the native click propagate if native dispatch is
+//! unavailable). Hold Shift/Ctrl/Alt/Meta while left-clicking to pass through
+//! to Discord's native attach popover (`channel_attach_open_rva`'s ABI is not
+//! yet wired).
 
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
@@ -47,7 +49,7 @@ pub enum AttachTrigger {
 #[phencord_sdk::plugin_v2(
     id = "betterUploadButton",
     name = "BetterUploadButton",
-    description = "Upload with a single click, open menu with right click",
+    description = "Upload with a single click (hold Shift/Ctrl/Alt/Meta for attach menu)",
     authors = ["aerosstube"],
     tags = ["Utility", "Shortcuts"],
     default_enabled = false,
@@ -149,6 +151,11 @@ impl PluginV2 for BetterUploadButton {
       }
       match (ev.action_id.as_str(), ev.button) {
          (ACTION_UPLOAD_LEFT, MouseButton::Left) => {
+            if ev.shift || ev.ctrl || ev.alt || ev.meta {
+               return UiMouseVerdict {
+                  stop_propagation: false,
+               };
+            }
             self.last_trigger = Some(AttachTrigger::LeftUpload);
             self.trigger_count = self.trigger_count.saturating_add(1);
             // Signal the owner-gated host bridge to dispatch

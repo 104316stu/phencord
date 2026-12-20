@@ -162,6 +162,18 @@ fn attaches_click_on_message_row_and_handles_backspace_delete() {
    let (del_req, ch, mid, tok) = h.host().deleted_messages[0].clone();
    assert_eq!((ch.as_str(), mid.as_str(), tok), (CH, MSG, 42));
 
+   // Duplicate Backspace+double-click while delete is in-flight is
+   // deduplicated.
+   let v_dup = h.dispatch_ui_mouse_action(&mouse_ev(
+      MSG,
+      2,
+      false,
+      false,
+      Some(r#"{"gesture_token":43}"#),
+   ));
+   assert!(v_dup.stop_propagation);
+   assert_eq!(h.host().deleted_messages.len(), 1);
+
    h.dispatch_rest_response(
       del_req,
       Ok(&RestResponse {
@@ -201,6 +213,13 @@ fn double_click_routes_edit_and_shift_reply_through_host_bridge_with_fallback() 
    // Without Shift/Ctrl, requireModifier skips double-click.
    assert!(
       !h.dispatch_ui_mouse_action(&mouse_ev(other_msg, 2, false, false, None))
+         .stop_propagation
+   );
+   assert!(h.host().panel_snapshots.is_empty());
+
+   // Triple-click (clicks == 3) does NOT trigger double-click actions.
+   assert!(
+      !h.dispatch_ui_mouse_action(&mouse_ev(self_msg, 3, true, false, None))
          .stop_propagation
    );
    assert!(h.host().panel_snapshots.is_empty());

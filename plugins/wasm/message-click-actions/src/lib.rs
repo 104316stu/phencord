@@ -14,7 +14,6 @@ mod settings;
 
 use std::collections::{
    BTreeMap,
-   BTreeSet,
    VecDeque,
 };
 
@@ -92,7 +91,7 @@ pub struct MessageClickActions {
    enabled:         bool,
    cache:           BTreeMap<u64, CachedMessageMeta>,
    cache_order:     VecDeque<u64>,
-   pending_deletes: BTreeSet<u64>,
+   pending_deletes: BTreeMap<u64, u64>,
 }
 
 impl MessageClickActions {
@@ -129,6 +128,15 @@ impl MessageClickActions {
       meta: &CachedMessageMeta,
       payload_json: Option<&str>,
    ) -> UiMouseVerdict {
+      if self
+         .pending_deletes
+         .values()
+         .any(|&mid| mid == meta.message_id)
+      {
+         return UiMouseVerdict {
+            stop_propagation: true,
+         };
+      }
       let Some(token) = parse_gesture_token(payload_json) else {
          self.toast(
             cx,
@@ -143,7 +151,7 @@ impl MessageClickActions {
       let mid = meta.message_id.to_string();
       match cx.actions().delete_message(&ch, &mid, token) {
          Ok(req_id) => {
-            self.pending_deletes.insert(req_id);
+            self.pending_deletes.insert(req_id, meta.message_id);
             self.toast(cx, "Deleting message...", ToastKind::Info);
          },
          Err(HostError::LimitExceeded) => {
@@ -278,7 +286,7 @@ impl PluginV2 for MessageClickActions {
       self.enabled = false;
       self.cache.clear();
       self.cache_order.clear();
-      let ids: Vec<u64> = self.pending_deletes.iter().copied().collect();
+      let ids: Vec<u64> = self.pending_deletes.keys().copied().collect();
       self.pending_deletes.clear();
       for id in ids {
          let _ = cx.rest().cancel_request(id);
@@ -358,7 +366,7 @@ impl PluginV2 for MessageClickActions {
       {
          return self.handle_backspace_delete(cx, &meta, ev.payload_json.as_deref());
       }
-      if ev.clicks >= 2 {
+      if ev.clicks == 2 {
          return self.handle_double_click(cx, ev, &meta);
       }
       UiMouseVerdict::default()
@@ -370,7 +378,7 @@ impl PluginV2 for MessageClickActions {
       req_id: u64,
       res: Result<&RestResponse, HostError>,
    ) {
-      if !self.pending_deletes.remove(&req_id) || !self.enabled {
+      if self.pending_deletes.remove(&req_id).is_none() || !self.enabled {
          return;
       }
       if matches!(res, Ok(resp) if (200..300).contains(&resp.status_code)) {

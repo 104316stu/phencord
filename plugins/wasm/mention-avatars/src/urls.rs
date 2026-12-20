@@ -35,8 +35,14 @@ pub fn is_valid_asset_hash(raw: &str) -> bool {
 }
 
 /// Builds a Discord CDN avatar URL for a user (`gif` for animated `a_` hashes,
-/// `png` otherwise, or default embed avatar when `avatar_hash` is absent).
-pub fn user_avatar_url(user_id: &str, avatar_hash: Option<&str>) -> Option<String> {
+/// `png` otherwise, or default embed avatar when `avatar_hash` is absent:
+/// `discriminator % 5` for non-zero legacy/bot discriminators and
+/// `(uid >> 22) % 6` for migrated `"0"`/absent accounts).
+pub fn user_avatar_url(
+   user_id: &str,
+   avatar_hash: Option<&str>,
+   discriminator: Option<&str>,
+) -> Option<String> {
    if !is_valid_snowflake(user_id) {
       return None;
    }
@@ -50,7 +56,11 @@ pub fn user_avatar_url(user_id: &str, avatar_hash: Option<&str>) -> Option<Strin
       },
       Some(_) => None,
       None => {
-         let idx = (uid >> 22) % 6;
+         let idx = discriminator
+            .map(str::trim)
+            .and_then(|d| d.parse::<u64>().ok())
+            .filter(|&d| d != 0)
+            .map_or((uid >> 22) % 6, |d| d % 5);
          Some(format!(
             "https://cdn.discordapp.com/embed/avatars/{idx}.png"
          ))
@@ -72,13 +82,20 @@ pub fn role_icon_url(role_id: &str, icon_hash: Option<&str>) -> Option<String> {
    ))
 }
 
+pub(super) struct SnapshotChunk {
+   pub json:      String,
+   pub replace:   bool,
+   pub user_keys: Vec<String>,
+   pub role_keys: Vec<String>,
+}
+
 pub(super) fn upsert_bounded(
    map: &mut HashMap<String, String>,
    order: &mut VecDeque<String>,
    cap: usize,
    id: &str,
    url: String,
-) -> Option<(String, String)> {
+) -> Option<(String, String, Option<String>)> {
    if cap == 0 {
       return None;
    }
@@ -87,18 +104,20 @@ pub(super) fn upsert_bounded(
          return None;
       }
       *existing = url.clone();
-      return Some((id.to_owned(), url));
+      return Some((id.to_owned(), url, None));
    }
+   let mut evicted = None;
    while map.len() >= cap {
       let Some(oldest) = order.pop_front() else {
          break;
       };
       map.remove(&oldest);
+      evicted = Some(oldest);
    }
    let key = id.to_owned();
    map.insert(key.clone(), url.clone());
    order.push_back(key.clone());
-   Some((key, url))
+   Some((key, url, evicted))
 }
 
 pub(super) fn value_id_string(val: &Value) -> Option<String> {
@@ -128,6 +147,125 @@ pub(super) fn build_snapshot_json(
 }
 
 /// Splits user/role deltas into snapshot JSON chunks strictly fitting inside
+/// [`MAX_SNAPSHOT_BYTES`] with O(1) incremental byte-size accounting. Also
+/// returns per-chunk key manifests so callers can acknowledge only published
+/// entries on rate-limit errors.
+pub(super) fn chunk_snapshot_batches(
+   enabled: bool,
+   show_at_symbol: bool,
+   show_role_icons: bool,
+   replace_first: bool,
+   force_empty: bool,
+   users_delta: &[(String, String)],
+   roles_delta: &[(String, String)],
+) -> Vec<SnapshotChunk> {
+   const BASE_JSON_OVERHEAD: usize = 128;
+
+   let mut out = Vec::new();
+   let mut users = BTreeMap::new();
+   let mut roles = BTreeMap::new();
+   let mut replace = replace_first;
+   let mut est_bytes = BASE_JSON_OVERHEAD;
+
+   let flush_chunk = |out: &mut Vec<SnapshotChunk>,
+                      replace: &mut bool,
+                      users: &mut BTreeMap<String, String>,
+                      roles: &mut BTreeMap<String, String>,
+                      est_bytes: &mut usize| {
+      let json = build_snapshot_json(
+         enabled,
+         show_at_symbol,
+         show_role_icons,
+         *replace,
+         users,
+         roles,
+      );
+      if json.len() <= MAX_SNAPSHOT_BYTES {
+         out.push(SnapshotChunk {
+            json,
+            replace: *replace,
+            user_keys: users.keys().cloned().collect(),
+            role_keys: roles.keys().cloned().collect(),
+         });
+      }
+      *replace = false;
+      users.clear();
+      roles.clear();
+      *est_bytes = BASE_JSON_OVERHEAD;
+   };
+
+   if users_delta.is_empty() && roles_delta.is_empty() {
+      if force_empty {
+         flush_chunk(
+            &mut out,
+            &mut replace,
+            &mut users,
+            &mut roles,
+            &mut est_bytes,
+         );
+      }
+      return out;
+   }
+
+   for (k, v) in users_delta {
+      let entry_bytes = k.len() + v.len() + 6;
+      let prev_bytes = users.get(k).map_or(0, |p| k.len() + p.len() + 6);
+      if est_bytes
+         .saturating_sub(prev_bytes)
+         .saturating_add(entry_bytes)
+         > MAX_SNAPSHOT_BYTES
+         && !users.is_empty()
+      {
+         flush_chunk(
+            &mut out,
+            &mut replace,
+            &mut users,
+            &mut roles,
+            &mut est_bytes,
+         );
+      }
+      if let Some(prev) = users.insert(k.clone(), v.clone()) {
+         est_bytes = est_bytes.saturating_sub(k.len() + prev.len() + 6);
+      }
+      est_bytes = est_bytes.saturating_add(entry_bytes);
+   }
+
+   for (k, v) in roles_delta {
+      let entry_bytes = k.len() + v.len() + 6;
+      let prev_bytes = roles.get(k).map_or(0, |p| k.len() + p.len() + 6);
+      if est_bytes
+         .saturating_sub(prev_bytes)
+         .saturating_add(entry_bytes)
+         > MAX_SNAPSHOT_BYTES
+         && (!users.is_empty() || !roles.is_empty())
+      {
+         flush_chunk(
+            &mut out,
+            &mut replace,
+            &mut users,
+            &mut roles,
+            &mut est_bytes,
+         );
+      }
+      if let Some(prev) = roles.insert(k.clone(), v.clone()) {
+         est_bytes = est_bytes.saturating_sub(k.len() + prev.len() + 6);
+      }
+      est_bytes = est_bytes.saturating_add(entry_bytes);
+   }
+
+   if !users.is_empty() || !roles.is_empty() {
+      flush_chunk(
+         &mut out,
+         &mut replace,
+         &mut users,
+         &mut roles,
+         &mut est_bytes,
+      );
+   }
+   out
+}
+
+/// Splits user/role deltas into snapshot JSON chunks strictly fitting inside
 /// [`MAX_SNAPSHOT_BYTES`]. Always emits one snapshot when `force_empty` is
 /// `true` and both delta slices are empty.
 pub fn chunk_snapshots(
@@ -139,90 +277,16 @@ pub fn chunk_snapshots(
    users_delta: &[(String, String)],
    roles_delta: &[(String, String)],
 ) -> Vec<String> {
-   let mut out = Vec::new();
-   let mut users = BTreeMap::new();
-   let mut roles = BTreeMap::new();
-   let mut replace = replace_first;
-
-   if users_delta.is_empty() && roles_delta.is_empty() {
-      if force_empty {
-         out.push(build_snapshot_json(
-            enabled,
-            show_at_symbol,
-            show_role_icons,
-            replace,
-            &users,
-            &roles,
-         ));
-      }
-      return out;
-   }
-
-   for (k, v) in users_delta {
-      users.insert(k.clone(), v.clone());
-      let candidate = build_snapshot_json(
-         enabled,
-         show_at_symbol,
-         show_role_icons,
-         replace,
-         &users,
-         &roles,
-      );
-      if candidate.len() > MAX_SNAPSHOT_BYTES && users.len() > 1 {
-         users.remove(k);
-         out.push(build_snapshot_json(
-            enabled,
-            show_at_symbol,
-            show_role_icons,
-            replace,
-            &users,
-            &roles,
-         ));
-         replace = false;
-         users.clear();
-         users.insert(k.clone(), v.clone());
-      }
-   }
-
-   for (k, v) in roles_delta {
-      roles.insert(k.clone(), v.clone());
-      let candidate = build_snapshot_json(
-         enabled,
-         show_at_symbol,
-         show_role_icons,
-         replace,
-         &users,
-         &roles,
-      );
-      if candidate.len() > MAX_SNAPSHOT_BYTES && (!users.is_empty() || roles.len() > 1) {
-         roles.remove(k);
-         out.push(build_snapshot_json(
-            enabled,
-            show_at_symbol,
-            show_role_icons,
-            replace,
-            &users,
-            &roles,
-         ));
-         replace = false;
-         users.clear();
-         roles.clear();
-         roles.insert(k.clone(), v.clone());
-      }
-   }
-
-   if !users.is_empty() || !roles.is_empty() {
-      let last = build_snapshot_json(
-         enabled,
-         show_at_symbol,
-         show_role_icons,
-         replace,
-         &users,
-         &roles,
-      );
-      if last.len() <= MAX_SNAPSHOT_BYTES {
-         out.push(last);
-      }
-   }
-   out
+   chunk_snapshot_batches(
+      enabled,
+      show_at_symbol,
+      show_role_icons,
+      replace_first,
+      force_empty,
+      users_delta,
+      roles_delta,
+   )
+   .into_iter()
+   .map(|c| c.json)
+   .collect()
 }

@@ -45,6 +45,7 @@ pub use urls::{
 };
 use urls::{
    build_snapshot_json,
+   chunk_snapshot_batches,
    upsert_bounded,
    value_id_string,
 };
@@ -53,6 +54,7 @@ pub const PANEL_ID: &str = "mentionAvatars:cache";
 pub const MAX_USERS: usize = 2048;
 pub const MAX_ROLES: usize = 512;
 const MAX_INITIAL_GUILD_ROLE_READS: usize = 32;
+const MAX_STORE_READ_BATCH: usize = 16;
 const MAX_PENDING_READS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Settings)]
@@ -111,6 +113,10 @@ pub struct MentionAvatars {
    user_order:      VecDeque<String>,
    roles:           HashMap<String, String>,
    role_order:      VecDeque<String>,
+   dirty_users:     BTreeMap<String, String>,
+   dirty_roles:     BTreeMap<String, String>,
+   dirty_replace:   bool,
+   flags_dirty:     bool,
    pending:         BTreeMap<u64, PendingRead>,
    seen_guilds:     BTreeSet<String>,
 }
@@ -125,6 +131,10 @@ impl Default for MentionAvatars {
          user_order:      VecDeque::new(),
          roles:           HashMap::new(),
          role_order:      VecDeque::new(),
+         dirty_users:     BTreeMap::new(),
+         dirty_roles:     BTreeMap::new(),
+         dirty_replace:   false,
+         flags_dirty:     false,
          pending:         BTreeMap::new(),
          seen_guilds:     BTreeSet::new(),
       }
@@ -140,22 +150,26 @@ impl MentionAvatars {
       (self.users.len(), self.roles.len())
    }
 
-   fn observe_user(&mut self, obj: &Value, delta: &mut Vec<(String, String)>) {
+   fn observe_user(&mut self, obj: &Value) {
       let Some(id) = obj.get("id").and_then(value_id_string) else {
          return;
       };
       let avatar = obj.get("avatar").and_then(Value::as_str);
-      let Some(url) = user_avatar_url(&id, avatar) else {
+      let disc = obj.get("discriminator").and_then(Value::as_str);
+      let Some(url) = user_avatar_url(&id, avatar, disc) else {
          return;
       };
-      if let Some(change) =
+      if let Some((key, val, evicted)) =
          upsert_bounded(&mut self.users, &mut self.user_order, MAX_USERS, &id, url)
       {
-         delta.push(change);
+         if let Some(old) = evicted {
+            self.dirty_users.remove(&old);
+         }
+         self.dirty_users.insert(key, val);
       }
    }
 
-   fn observe_role(&mut self, obj: &Value, delta: &mut Vec<(String, String)>) {
+   fn observe_role(&mut self, obj: &Value) {
       let Some(id) = obj.get("id").and_then(value_id_string) else {
          return;
       };
@@ -163,52 +177,70 @@ impl MentionAvatars {
       let Some(url) = role_icon_url(&id, icon) else {
          return;
       };
-      if let Some(change) =
+      if let Some((key, val, evicted)) =
          upsert_bounded(&mut self.roles, &mut self.role_order, MAX_ROLES, &id, url)
       {
-         delta.push(change);
+         if let Some(old) = evicted {
+            self.dirty_roles.remove(&old);
+         }
+         self.dirty_roles.insert(key, val);
       }
    }
 
-   fn observe_guild(
-      &mut self,
-      guild: &Value,
-      u_delta: &mut Vec<(String, String)>,
-      r_delta: &mut Vec<(String, String)>,
-   ) {
+   fn observe_guild(&mut self, guild: &Value) {
       if let Some(roles) = guild.get("roles").and_then(Value::as_array) {
          for role in roles {
-            self.observe_role(role, r_delta);
+            self.observe_role(role);
          }
       }
       if let Some(members) = guild.get("members").and_then(Value::as_array) {
          for member in members {
             if let Some(user) = member.get("user") {
-               self.observe_user(user, u_delta);
+               self.observe_user(user);
             }
          }
       }
    }
 
-   fn flush_deltas(
-      &self,
-      cx: &mut CxV2<'_, MentionAvatarsSettings>,
-      replace_first: bool,
-      force_empty: bool,
-      u_delta: &[(String, String)],
-      r_delta: &[(String, String)],
-   ) -> Result<(), HostError> {
-      let chunks = chunk_snapshots(
+   fn flush_dirty(&mut self, cx: &mut CxV2<'_, MentionAvatarsSettings>) -> Result<(), HostError> {
+      if self.dirty_users.is_empty()
+         && self.dirty_roles.is_empty()
+         && !self.flags_dirty
+         && !self.dirty_replace
+      {
+         return Ok(());
+      }
+      let u_delta: Vec<(String, String)> = self
+         .dirty_users
+         .iter()
+         .map(|(k, v)| (k.clone(), v.clone()))
+         .collect();
+      let r_delta: Vec<(String, String)> = self
+         .dirty_roles
+         .iter()
+         .map(|(k, v)| (k.clone(), v.clone()))
+         .collect();
+      let chunks = chunk_snapshot_batches(
          self.enabled,
          self.show_at_symbol,
          self.show_role_icons,
-         replace_first,
-         force_empty,
-         u_delta,
-         r_delta,
+         self.dirty_replace,
+         self.flags_dirty || self.dirty_replace,
+         &u_delta,
+         &r_delta,
       );
       for chunk in chunks {
-         cx.ui_tap().publish_panel_snapshot(PANEL_ID, &chunk)?;
+         cx.ui_tap().publish_panel_snapshot(PANEL_ID, &chunk.json)?;
+         for k in chunk.user_keys {
+            self.dirty_users.remove(&k);
+         }
+         for k in chunk.role_keys {
+            self.dirty_roles.remove(&k);
+         }
+         if chunk.replace {
+            self.dirty_replace = false;
+         }
+         self.flags_dirty = false;
       }
       Ok(())
    }
@@ -233,6 +265,10 @@ impl MentionAvatars {
       self.user_order.clear();
       self.roles.clear();
       self.role_order.clear();
+      self.dirty_users.clear();
+      self.dirty_roles.clear();
+      self.dirty_replace = false;
+      self.flags_dirty = false;
       self.pending.clear();
       self.seen_guilds.clear();
    }
@@ -260,7 +296,9 @@ impl PluginV2 for MentionAvatars {
       self.show_at_symbol = cfg.show_at_symbol;
       self.show_role_icons = cfg.show_role_icons;
       self.reset_state(true);
-      self.flush_deltas(cx, true, true, &[], &[])?;
+      self.dirty_replace = true;
+      self.flags_dirty = true;
+      self.flush_dirty(cx)?;
       self.queue_store_read(cx, &[StoreQuery::GuildList], PendingRead::GuildList);
       Ok(())
    }
@@ -283,8 +321,9 @@ impl PluginV2 for MentionAvatars {
          ("showRoleIcons", SettingValue::Bool(v)) => self.show_role_icons = *v,
          _ => return,
       }
+      self.flags_dirty = true;
       if self.enabled {
-         let _ = self.flush_deltas(cx, false, true, &[], &[]);
+         let _ = self.flush_dirty(cx);
       }
    }
 
@@ -295,49 +334,47 @@ impl PluginV2 for MentionAvatars {
       let Ok(payload) = serde_json::from_str::<Value>(&event.payload_json) else {
          return;
       };
-      let mut u_delta = Vec::new();
-      let mut r_delta = Vec::new();
       match event.name.as_str() {
          "READY" => {
             if let Some(u) = payload.get("user") {
-               self.observe_user(u, &mut u_delta);
+               self.observe_user(u);
             }
             if let Some(users) = payload.get("users").and_then(Value::as_array) {
                for u in users {
-                  self.observe_user(u, &mut u_delta);
+                  self.observe_user(u);
                }
             }
             if let Some(guilds) = payload.get("guilds").and_then(Value::as_array) {
                for g in guilds {
-                  self.observe_guild(g, &mut u_delta, &mut r_delta);
+                  self.observe_guild(g);
                }
             }
          },
-         "GUILD_CREATE" => self.observe_guild(&payload, &mut u_delta, &mut r_delta),
+         "GUILD_CREATE" => self.observe_guild(&payload),
          "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {
             if let Some(role) = payload.get("role") {
-               self.observe_role(role, &mut r_delta);
+               self.observe_role(role);
             }
          },
          "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE" => {
             if let Some(user) = payload.get("user") {
-               self.observe_user(user, &mut u_delta);
+               self.observe_user(user);
             }
          },
-         "USER_UPDATE" => self.observe_user(&payload, &mut u_delta),
+         "USER_UPDATE" => self.observe_user(&payload),
          "MESSAGE_CREATE" | "MESSAGE_UPDATE" => {
             if let Some(author) = payload.get("author") {
-               self.observe_user(author, &mut u_delta);
+               self.observe_user(author);
             }
             if let Some(mentions) = payload.get("mentions").and_then(Value::as_array) {
                for m in mentions {
-                  self.observe_user(m, &mut u_delta);
+                  self.observe_user(m);
                }
             }
          },
          _ => return,
       }
-      let _ = self.flush_deltas(cx, false, false, &u_delta, &r_delta);
+      let _ = self.flush_dirty(cx);
    }
 
    fn on_store_response(
@@ -378,10 +415,11 @@ impl PluginV2 for MentionAvatars {
                   }
                }
             }
-            self.queue_store_read(cx, &queries, PendingRead::GuildRoles);
+            for batch in queries.chunks(MAX_STORE_READ_BATCH) {
+               self.queue_store_read(cx, batch, PendingRead::GuildRoles);
+            }
          },
          PendingRead::GuildRoles => {
-            let mut r_delta = Vec::new();
             for entry in entries {
                if !entry.found {
                   continue;
@@ -393,10 +431,10 @@ impl PluginV2 for MentionAvatars {
                   continue;
                };
                for role in roles {
-                  self.observe_role(&role, &mut r_delta);
+                  self.observe_role(&role);
                }
             }
-            let _ = self.flush_deltas(cx, false, false, &[], &r_delta);
+            let _ = self.flush_dirty(cx);
          },
       }
    }
