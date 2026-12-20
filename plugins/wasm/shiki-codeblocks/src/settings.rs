@@ -1,11 +1,12 @@
-//! Catalog settings for `ShikiCodeblocks` (1-to-1 with `plugins/catalog/entries_c.rs`).
+//! Catalog settings for `ShikiCodeblocks` (1-to-1 with
+//! `plugins/catalog/entries_c.rs`).
 
 use phencord_sdk::Settings;
 
 /// Typed settings schema for `shikiCodeblocks.desktop`.
 #[derive(Clone, Debug, PartialEq, Settings)]
 pub struct ShikiCodeblocksSettings {
-    #[setting(
+   #[setting(
         key = "theme",
         label = "Theme",
         description = "Default themes",
@@ -75,17 +76,17 @@ pub struct ShikiCodeblocksSettings {
         ],
         requires_restart = false
     )]
-    pub theme: String,
-    #[setting(
-        key = "customTheme",
-        label = "Custom Theme",
-        description = "A link to a custom vscode theme",
-        default = "",
-        placeholder = "https://.../theme.json",
-        requires_restart = false
-    )]
-    pub custom_theme: String,
-    #[setting(
+   pub theme:                   String,
+   #[setting(
+      key = "customTheme",
+      label = "Custom Theme",
+      description = "A link to a custom vscode theme",
+      default = "",
+      placeholder = "https://.../theme.json",
+      requires_restart = false
+   )]
+   pub custom_theme:            String,
+   #[setting(
         key = "tryDiscordHighlighter",
         label = "Try Discord's highlighter",
         description = "Use the more lightweight default Discord highlighter and theme.",
@@ -98,8 +99,8 @@ pub struct ShikiCodeblocksSettings {
         ],
         requires_restart = false
     )]
-    pub try_discord_highlighter: String,
-    #[setting(
+   pub try_discord_highlighter: String,
+   #[setting(
         key = "useDevIcon",
         label = "Use Dev Icon",
         description = "How to show language icons on codeblocks",
@@ -111,17 +112,17 @@ pub struct ShikiCodeblocksSettings {
         ],
         requires_restart = false
     )]
-    pub use_dev_icon: String,
-    #[setting(
-        key = "bgOpacity",
-        label = "Bg Opacity",
-        description = "Background opacity",
-        default = 100.0,
-        min = 0.0,
-        max = 100.0,
-        step = 5.0,
-        unit = "%",
-        requires_restart = false
-    )]
-    pub bg_opacity: f64,
+   pub use_dev_icon:            String,
+   #[setting(
+      key = "bgOpacity",
+      label = "Bg Opacity",
+      description = "Background opacity",
+      default = 100.0,
+      min = 0.0,
+      max = 100.0,
+      step = 5.0,
+      unit = "%",
+      requires_restart = false
+   )]
+   pub bg_opacity:              f64,
 }
