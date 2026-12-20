@@ -18,10 +18,8 @@ use super::{
    *,
 };
 
-const REMAINING_NOT_YET_WORKING_13: &[&str] = &[
+const REMAINING_NOT_YET_WORKING_11: &[&str] = &[
    "accountPanelServerProfile",
-   "addAttachments",
-   "betterGifPicker",
    "betterUploadButton",
    "dontRoundMyTimestamps",
    "expressionManager",
@@ -37,8 +35,8 @@ const REMAINING_NOT_YET_WORKING_13: &[&str] = &[
 #[test]
 fn remaining_unmigrated_plugins_are_marked_not_yet_working() {
    let _env = TestEnvGuard::acquire();
-   assert_eq!(REMAINING_NOT_YET_WORKING_13.len(), 13);
-   for &id in REMAINING_NOT_YET_WORKING_13 {
+   assert_eq!(REMAINING_NOT_YET_WORKING_11.len(), 11);
+   for &id in REMAINING_NOT_YET_WORKING_11 {
       assert!(
          NOT_YET_WORKING_IDS.contains(&id),
          "{id} must be listed in NOT_YET_WORKING_IDS"
@@ -82,6 +80,7 @@ fn remaining_unmigrated_plugins_are_marked_not_yet_working() {
       "whoReacted",
       "anonymiseFileNames",
       "copyFileContents",
+      "betterGifPicker",
    ] {
       assert!(
          !NOT_YET_WORKING_IDS.contains(&working),
@@ -97,7 +96,7 @@ fn remaining_unmigrated_plugins_are_marked_not_yet_working() {
 #[test]
 fn unsupported_marks_cover_theme_attributes_and_crash_handler_with_neutral_notice() {
    let _env = TestEnvGuard::acquire();
-   for id in ["themeAttributes", "crashHandler"] {
+   for id in ["addAttachments", "themeAttributes", "crashHandler"] {
       assert!(
          UNSUPPORTED_ON_PHOENIX_IDS.contains(&id),
          "{id} must be listed in UNSUPPORTED_ON_PHOENIX_IDS"

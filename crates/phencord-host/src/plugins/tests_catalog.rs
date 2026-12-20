@@ -1,5 +1,5 @@
 //! Parity tests verifying `FakeNitro` is the sole host-resident `Native`
-//! plugin alongside the compact 29-entry user declarative catalog (36
+//! plugin alongside the compact 28-entry user declarative catalog (36
 //! `SettingDef` keys + zero core/api pseudo-plugins).
 
 use std::collections::HashSet;
@@ -36,7 +36,7 @@ struct ExpectedEntry {
    settings:         &'static [(&'static str, &'static str, &'static str, bool, ExpectedKind)],
 }
 
-const EXPECTED_CATALOG_29: &[ExpectedEntry] = &[
+const EXPECTED_CATALOG_28: &[ExpectedEntry] = &[
    ExpectedEntry {
       id:               "accountPanelServerProfile",
       status:           PluginSupport::NotYetWorking,
@@ -59,28 +59,14 @@ const EXPECTED_CATALOG_29: &[ExpectedEntry] = &[
    },
    ExpectedEntry {
       id:               "addAttachments",
-      status:           PluginSupport::NotYetWorking,
+      status:           PluginSupport::UnsupportedOnPhoenix,
       name:             "AddAttachments",
-      description:      "Allows you to add new attachments while editing messages",
+      description:      "Allows you to add new attachments while editing messages (unsupported on Phoenix: text-only edit UI and no upload-slot/file-picker bridge)",
       authors:          &["aerosstube"],
       tags:             &[],
       required:         false,
       hidden:           false,
       requires_restart: false,
-      default_enabled:  false,
-      dependencies:     &[],
-      settings:         &[],
-   },
-   ExpectedEntry {
-      id:               "betterGifPicker",
-      status:           PluginSupport::NotYetWorking,
-      name:             "BetterGifPicker",
-      description:      "Makes the gif picker open the favourite category by default",
-      authors:          &["aerosstube"],
-      tags:             &["Emotes", "Customisation"],
-      required:         false,
-      hidden:           false,
-      requires_restart: true,
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[],
@@ -966,14 +952,14 @@ const EXPECTED_CATALOG_29: &[ExpectedEntry] = &[
 ];
 
 #[test]
-fn cutover_keeps_only_fakenitro_and_29_user_catalog_entries() {
+fn cutover_keeps_only_fakenitro_and_28_user_catalog_entries() {
    let all = all_specs_including_fakenitro();
    assert_eq!(
       all.len(),
-      31,
-      "1 FakeNitro + 29 catalog + 1 hidden unavailable"
+      30,
+      "1 FakeNitro + 28 catalog + 1 hidden unavailable"
    );
-   assert_eq!(all_native_specs().len(), 30, "29 catalog + 1 hidden");
+   assert_eq!(all_native_specs().len(), 29, "28 catalog + 1 hidden");
 
    let mut host_native: Vec<&str> = all
       .iter()
@@ -985,7 +971,7 @@ fn cutover_keeps_only_fakenitro_and_29_user_catalog_entries() {
    expected.sort_unstable();
    assert_eq!(host_native, expected);
 
-   let catalog_ids: HashSet<&str> = EXPECTED_CATALOG_29.iter().map(|e| e.id).collect();
+   let catalog_ids: HashSet<&str> = EXPECTED_CATALOG_28.iter().map(|e| e.id).collect();
    for spec in &all {
       if spec.id == "noMiddleClickPaste" {
          assert!(spec.hidden);
@@ -1002,14 +988,14 @@ fn cutover_keeps_only_fakenitro_and_29_user_catalog_entries() {
 }
 
 #[test]
-fn declarative_catalog_preserves_all_29_entries_and_36_setting_keys_verbatim() {
+fn declarative_catalog_preserves_all_28_entries_and_36_setting_keys_verbatim() {
    let actual = catalog::non_native_specs();
-   assert_eq!(actual.len(), 29);
-   assert_eq!(EXPECTED_CATALOG_29.len(), 29);
+   assert_eq!(actual.len(), 28);
+   assert_eq!(EXPECTED_CATALOG_28.len(), 28);
 
    let mut total_settings = 0usize;
    let mut seen_ids = HashSet::new();
-   for exp in EXPECTED_CATALOG_29 {
+   for exp in EXPECTED_CATALOG_28 {
       assert!(seen_ids.insert(exp.id), "duplicate expected id {}", exp.id);
       let spec = find_spec(exp.id).unwrap_or_else(|| panic!("missing catalog spec {}", exp.id));
       assert_eq!(static_plugin_support(spec.id), exp.status, "{}", exp.id);

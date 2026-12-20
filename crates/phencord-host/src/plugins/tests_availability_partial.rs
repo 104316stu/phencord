@@ -363,7 +363,7 @@ fn static_marks_stay_primary_even_for_plugins_with_missing_scan_backed_hooks() {
    );
    assert_eq!(
       support_entry(spec, TargetPlatform::WINDOWS_X64, Some(&empty)).support,
-      PluginSupport::NotYetWorking
+      PluginSupport::UnsupportedOnPhoenix
    );
    assert_eq!(
       support_entry(
