@@ -459,3 +459,63 @@ fn role_tie_break_uses_numeric_snowflake_order_and_handles_admin_lowest_first() 
     assert!(report.contains("#staff (@everyone)"));
     assert!(report.contains("Send Messages"));
 }
+
+#[test]
+fn disable_cancels_inflight_store_reads_and_ignores_stale_responses() {
+    let mut h = TestHarnessV2::<PermissionsViewer>::new();
+    h.enable().expect("enable ok");
+
+    let gid = "100000000000000001";
+    let cid_copy = "400000000000000001";
+    let cid_view = "400000000000000002";
+    h.dispatch_gateway(&gw(
+        "GUILD_CREATE",
+        &format!(
+            r#"{{
+                "id":"{gid}",
+                "name":"Phencord Lab",
+                "roles":[
+                    {{"id":"{gid}","name":"@everyone","position":0,"permissions":"{VIEW_CHANNEL}"}}
+                ]
+            }}"#
+        ),
+    ));
+
+    let ch_copy = target(MenuKind::Channel, Some(gid), Some(cid_copy), None, None);
+    let ch_view = target(MenuKind::Channel, Some(gid), Some(cid_view), None, None);
+    h.dispatch_menu_click(ITEM_COPY_CHANNEL_PERMS, &ch_copy);
+    h.dispatch_menu_click(ITEM_VIEW_CHANNEL_PERMS, &ch_view);
+
+    assert_eq!(h.host().store_reads.len(), 2);
+    let (req_copy, queries_copy) = h.host().store_reads[0].clone();
+    let (req_view, queries_view) = h.host().store_reads[1].clone();
+    assert_eq!(queries_copy, vec![StoreQuery::Channel(cid_copy.to_owned())]);
+    assert_eq!(queries_view, vec![StoreQuery::Channel(cid_view.to_owned())]);
+    assert!(h.host().cancelled_requests.is_empty());
+
+    h.disable();
+
+    let mut cancelled = h.host().cancelled_requests.clone();
+    cancelled.sort_unstable();
+    let mut expected = vec![req_copy, req_view];
+    expected.sort_unstable();
+    assert_eq!(cancelled, expected);
+
+    // Late responses arriving after disable must be ignored cleanly.
+    h.dispatch_store_response(
+        req_copy,
+        Ok(&[StoreSnapshotEntry {
+            query_index: 0,
+            found: true,
+            snapshot_json: Some(format!(
+                r#"{{"id":"{cid_copy}","guild_id":"{gid}","name":"staff","permission_overwrites":[
+                    {{"id":"{gid}","kind":0,"allow":"{SEND_MESSAGES}","deny":"0"}}
+                ]}}"#
+            )),
+        }]),
+    );
+    assert!(h.host().typed_toasts.is_empty());
+    assert!(h.host().clipboard_writes.is_empty());
+    assert!(!h.host().v1.panel_items.contains_key(PANEL_ID));
+    assert_eq!(h.plugin().channel_count(), 0);
+}

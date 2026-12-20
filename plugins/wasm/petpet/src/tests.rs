@@ -17,8 +17,8 @@ use super::sprite::{
     build_hand_sprite, render_petpet_frames, FRAME_COUNT, HAND_PALETTE, HAND_PALETTE_INDEX,
 };
 use super::{
-    build_avatar_url, is_valid_discord_cdn_url, parse_petpet_command, validate_snowflake, Petpet,
-    MAX_AVATAR_CACHE,
+    build_avatar_url, download_filename, is_valid_discord_cdn_url, parse_petpet_command,
+    validate_snowflake, Petpet, MAX_AVATAR_CACHE,
 };
 
 fn crc32(data: &[u8]) -> u32 {
@@ -929,4 +929,51 @@ fn plugin_lifecycle_gateway_store_fetch_and_local_store() {
     h.disable();
     assert_eq!(h.plugin().avatar_cache_len(), 0);
     assert!(h.plugin().last_generated_gif().is_none());
+}
+
+#[test]
+fn download_filename_sanitizes_fallback_user_id_and_url_mode_uses_default() {
+    assert_eq!(
+        download_filename(Some("110000000000000002")),
+        "petpet-110000000000000002.gif"
+    );
+    assert_eq!(
+        download_filename(Some(" 110000000000000002 ")),
+        "petpet-110000000000000002.gif"
+    );
+    for invalid in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("../evil"),
+        Some("..\\evil"),
+        Some("110000000000000002/../../evil"),
+        Some("12345"),
+        Some("00000000000000000"),
+    ] {
+        assert_eq!(
+            download_filename(invalid),
+            "petpet.gif",
+            "expected safe fallback for {invalid:?}"
+        );
+    }
+
+    let mut h: TestHarnessV2<Petpet> = TestHarnessV2::new();
+    h.enable().unwrap();
+    assert_eq!(
+        h.dispatch_outgoing(
+            r#"{"channel_id":"555","content":"/petpet https://cdn.discordapp.com/attachments/1/2/ok.png"}"#
+        ),
+        Verdict::Block
+    );
+    let fetch_req = h.host().attachment_fetches[0].0;
+    h.dispatch_attachment_response(
+        fetch_req,
+        Ok(&AttachmentPayload {
+            content_type: Some("image/png".to_owned()),
+            bytes: make_gradient_rgba_png(32, 32),
+        }),
+    );
+    assert_eq!(h.host().saved_bytes.len(), 1);
+    assert_eq!(h.host().saved_bytes[0].0, "petpet.gif");
 }

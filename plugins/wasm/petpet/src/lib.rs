@@ -35,6 +35,13 @@ pub use sprite::{build_hand_sprite, render_petpet_frames, FRAME_COUNT};
 const MAX_PENDING_REQUESTS: usize = 4;
 const STORE_KEY_LAST_GIF: &str = "last_gif";
 
+pub(crate) fn download_filename(fallback_user_id: Option<&str>) -> String {
+    match fallback_user_id.and_then(validate_snowflake) {
+        Some(uid) => format!("petpet-{uid}.gif"),
+        None => "petpet.gif".to_owned(),
+    }
+}
+
 #[derive(Clone, Debug)]
 struct PendingJob {
     target: String,
@@ -416,10 +423,7 @@ impl PluginV2 for Petpet {
         if let Ok(json) = serde_json::to_string(&meta) {
             let _ = cx.store().set(STORE_KEY_LAST_GIF, &json);
         }
-        let filename = match job.fallback_user_id.as_deref().and_then(validate_snowflake) {
-            Some(uid) => format!("petpet-{uid}.gif"),
-            None => "petpet.gif".to_owned(),
-        };
+        let filename = download_filename(job.fallback_user_id.as_deref());
         let saved = matches!(
             cx.actions().save_bytes_to_downloads(&filename, &gif.bytes),
             Ok(true)
