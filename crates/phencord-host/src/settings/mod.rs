@@ -46,13 +46,18 @@ pub use lifecycle::refresh_cached_ui;
    all(target_os = "macos", target_arch = "aarch64"),
 ))]
 pub(crate) use lifecycle::refresh_verified_window;
-#[cfg(test)] pub(crate) use lifecycle::set_open_for_tests;
 pub use lifecycle::{
    has_overlay_hook,
    is_open,
    notify_app,
    refresh_host_window,
    refresh_window,
+   request_open_settings_tab,
+};
+#[cfg(test)]
+pub(crate) use lifecycle::{
+   set_open_for_tests,
+   take_pending_for_tests,
 };
 pub(crate) use visibility::{
    ensure_is_page_visible_hook,

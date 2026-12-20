@@ -262,6 +262,7 @@ pub(super) unsafe extern "C" fn sidebar_detour(
             unsafe { setter(host_state, target_page, cx) };
             SELECTING.set(false);
          }
+         OPEN.store(true, Ordering::Release);
       }
    }
 

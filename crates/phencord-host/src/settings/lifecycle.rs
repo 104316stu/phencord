@@ -10,6 +10,7 @@ use super::{
    APP_NOTIFY,
    OPEN,
    ORIG_OVERLAY,
+   PENDING,
    SETTINGS_APP_PTR,
    SETTINGS_ENTITY_GEN,
    SETTINGS_ENTITY_IDX,
@@ -54,6 +55,30 @@ pub fn is_open() -> bool {
 #[cfg(test)]
 pub(crate) fn set_open_for_tests(open: bool) {
    OPEN.store(open, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(crate) fn take_pending_for_tests() -> bool {
+   PENDING.swap(false, Ordering::AcqRel)
+}
+
+/// Selects a Phencord Settings `tab` and queues User Settings navigation to
+/// `SettingsPage::Phoenix`.
+///
+/// Returns `true` when Phencord Settings is already open and a guarded
+/// UI-thread refresh was scheduled immediately. Returns `false` when User
+/// Settings is closed (or showing a Discord tab), leaving `PENDING` armed so
+/// the next User Settings open lands directly on `tab` without touching cached
+/// `*mut Window` / `*mut App` pointers.
+pub fn request_open_settings_tab(tab: crate::gpui::Tab) -> bool {
+   crate::gpui::select_tab(tab);
+   PENDING.store(true, Ordering::Release);
+   if is_open() {
+      crate::native_input::schedule_ui_refresh();
+      true
+   } else {
+      false
+   }
 }
 
 #[cfg(target_os = "macos")]

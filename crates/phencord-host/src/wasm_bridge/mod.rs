@@ -12,6 +12,7 @@ mod registry;
 mod settings_diff;
 mod snapshot;
 mod store;
+mod toolbox;
 mod v2_backend_policy;
 mod v2_backend_wave3;
 mod v2_dispatch;
