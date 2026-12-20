@@ -144,7 +144,9 @@ fn arg2_imm_before_call(img: &BinaryImage<'_>, steps: &[Step], call_idx: usize) 
    for step in steps[..call_idx].iter().rev().take(12) {
       match step.op {
          StepOp::MovImm { reg, value } if reg == arg2 => return Some(value),
-         StepOp::Call { .. } | StepOp::Jump { .. } | StepOp::CondBranch | StepOp::Ret => break,
+         StepOp::Call { .. } | StepOp::Jump { .. } | StepOp::CondBranch { .. } | StepOp::Ret => {
+            break;
+         },
          _ => {},
       }
    }

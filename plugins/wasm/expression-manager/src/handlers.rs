@@ -137,12 +137,23 @@ impl ExpressionManager {
       );
    }
 
+   pub(crate) fn clear_pending_clone(&mut self, cx: &mut CxV2<'_, ExpressionManagerSettings>) {
+      self.pending_clone = None;
+      if let Some(id) = self.pending_visible_req.take() {
+         let _ = cx.rest().cancel_request(id);
+      }
+      if let Some(id) = self.pending_store_req.take() {
+         let _ = cx.rest().cancel_request(id);
+      }
+   }
+
    pub(crate) fn handle_clone_emoji(
       &mut self,
       cx: &mut CxV2<'_, ExpressionManagerSettings>,
       target: &MenuTarget,
       expr: &ExpressionUrl,
    ) {
+      self.clear_pending_clone(cx);
       let cached_name = self.cache.get(&expr.id).and_then(|e| e.name.as_deref());
       let name = if self.clone_emoji_name.trim().is_empty() {
          derive_clone_emoji_name(cached_name, &expr.id)
@@ -158,20 +169,18 @@ impl ExpressionManager {
       };
       let Some(guild_id) = self.target_guild_for_clone(target) else {
          self.pending_clone = Some((name, expr.url.clone()));
-         if self.pending_visible_req.is_none() {
-            match cx.system().request_visible_channel() {
-               Ok(req_id) => {
-                  self.pending_visible_req = Some(req_id);
-               },
-               Err(_) => {
-                  self.pending_clone = None;
-                  Self::toast(
-                     cx,
-                     "Open a server channel or set Clone Guild ID",
-                     ToastKind::Failure,
-                  );
-               },
-            }
+         match cx.system().request_visible_channel() {
+            Ok(req_id) => {
+               self.pending_visible_req = Some(req_id);
+            },
+            Err(_) => {
+               self.pending_clone = None;
+               Self::toast(
+                  cx,
+                  "Open a server channel or set Clone Guild ID",
+                  ToastKind::Failure,
+               );
+            },
          }
          return;
       };

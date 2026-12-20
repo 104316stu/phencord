@@ -41,6 +41,11 @@ enum Op {
    JneFwd(u8),
    #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
    JmpFwd(u8),
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   JsFwd(u8),
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   JmpBack(i8),
+   IndirectCall,
    Pad(usize),
    Ret,
 }
@@ -102,7 +107,15 @@ fn encode_op(arch: Arch, op: Op, pc: u64, target: u64, indirect_got_calls: bool)
       #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
       (Arch::X64, Op::JmpFwd(off)) => vec![0xEB, off],
       #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
-      (Arch::Arm64, Op::JneFwd(_) | Op::JmpFwd(_)) => unreachable!("x64-only branch op"),
+      (Arch::X64, Op::JsFwd(off)) => vec![0x78, off],
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      (Arch::X64, Op::JmpBack(off)) => vec![0xEB, off as u8],
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      (Arch::Arm64, Op::JneFwd(_) | Op::JmpFwd(_) | Op::JsFwd(_) | Op::JmpBack(_)) => {
+         unreachable!("x64-only branch op")
+      },
+      (Arch::Arm64, Op::IndirectCall) => words(&[0xD63F_0100]), // blr x8
+      (Arch::X64, Op::IndirectCall) => vec![0xFF, 0xD0],        // call rax
       (Arch::X64, Op::Pad(n)) => vec![0x90; n],
       (Arch::X64, Op::Ret) => vec![0xC3],
    }
@@ -587,6 +600,234 @@ fn elf64_resolves_wave4_targets_with_indirect_got_calls() {
    assert_eq!(sigs.forum_default_layout_rva, at("forum_layout"));
    assert_eq!(sigs.forum_default_tag_setting_rva, at("forum_tag"));
    assert_eq!(sigs.resolved_count(), 6);
+}
+
+#[test]
+fn rejects_bare_ret_short_getter_big_tail_jump_and_indirect_call_in_function_starts() {
+   for (format, arch) in targets() {
+      let mut program = full_wave4_program(false, false);
+      let pad_after_ret = match arch {
+         Arch::Arm64 => 12,
+         Arch::X64 => 15,
+      };
+      program.push(("bare_ret", vec![]));
+      program.push(("padded_bare_ret", vec![Op::Ret, Op::Pad(pad_after_ret)]));
+      program.push(("short_getter", vec![Op::Pad(8)]));
+      program.push(("big_tail_jump", vec![
+         Op::Pad(0x24),
+         Op::TailJump("helper_inner"),
+      ]));
+      program.push(("indirect_leaf", vec![Op::Pad(0x20), Op::IndirectCall]));
+      if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == "motion_owner") {
+         // Replace the valid triple with triples containing each invalid
+         // function (all present directly in `function_starts`, not omitted).
+         ops.clear();
+         ops.extend_from_slice(&[
+            Op::LocSlot(S_MOTION_UNIX, 42, 9),
+            Op::Call("animate_gifs"),
+            Op::Call("animate_emojis"),
+            Op::Call("bare_ret"),
+            Op::Call("animate_gifs"),
+            Op::Call("animate_emojis"),
+            Op::Call("padded_bare_ret"),
+            Op::Call("animate_gifs"),
+            Op::Call("animate_emojis"),
+            Op::Call("short_getter"),
+            Op::Call("animate_gifs"),
+            Op::Call("animate_emojis"),
+            Op::Call("big_tail_jump"),
+            Op::Call("animate_gifs"),
+            Op::Call("animate_emojis"),
+            Op::Call("indirect_leaf"),
+         ]);
+      }
+      let (sigs, _) = scan_fixture(format, arch, &program);
+      let ctx = format!("{format:?}/{arch:?}");
+      assert_eq!(sigs.animate_gifs_rva, None, "{ctx}");
+      assert_eq!(sigs.animate_emojis_rva, None, "{ctx}");
+      assert_eq!(sigs.animate_stickers_rva, None, "{ctx}");
+   }
+}
+
+#[test]
+fn forum_defaults_fail_closed_on_interleaved_repeat_calls() {
+   for (format, arch) in targets() {
+      let mut program = full_wave4_program(false, false);
+      if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == "forum_owner") {
+         ops.clear();
+         ops.extend_from_slice(&[
+            Op::Call("forum_sort"),
+            Op::Call("forum_layout"),
+            Op::Call("forum_sort"),
+            Op::Call("forum_tag"),
+            Op::Text(S_MATCH_SOME),
+            Op::Text(S_MATCH_ALL),
+         ]);
+      }
+      let (sigs, _) = scan_fixture(format, arch, &program);
+      let ctx = format!("{format:?}/{arch:?}");
+      assert_eq!(sigs.forum_default_sort_rva, None, "{ctx}");
+      assert_eq!(sigs.forum_default_layout_rva, None, "{ctx}");
+      assert_eq!(sigs.forum_default_tag_setting_rva, None, "{ctx}");
+   }
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn pe_x64_rejects_early_ret_before_slow_call_and_accepts_multi_return_leaf() {
+   // 1) > 0x120-byte PE `.pdata` function with an early `ret` and a forward
+   //    conditional branch (`js`) to a slow-path `call` (both past `ret_end`
+   //    and right at `ret_end`).
+   for (label, gap_after_ret) in [("gap", 0x10u8), ("adjacent", 0u8)] {
+      let mut program = full_wave4_program(true, false);
+      // 0x12 (18 bytes) of pad + 1 byte ret = 0x13, then gap, then call +
+      // >0x120 pad. `js` skips 0x12 + 1 + gap bytes.
+      let skip = 0x12u8 + 1 + gap_after_ret;
+      let mut early_ops = vec![Op::JsFwd(skip), Op::Pad(0x12), Op::Ret];
+      if gap_after_ret > 0 {
+         early_ops.push(Op::Pad(gap_after_ret as usize));
+      }
+      early_ops.extend_from_slice(&[Op::Call("helper_inner"), Op::Pad(0x130)]);
+      program.push(("early_ret_slow_call", early_ops));
+      if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == "motion_owner") {
+         ops.clear();
+         ops.extend_from_slice(&[
+            Op::LocSlot(S_MOTION_WIN, 42, 9),
+            Op::Call("animate_gifs"),
+            Op::Call("animate_emojis"),
+            Op::Call("early_ret_slow_call"),
+         ]);
+      }
+      let (sigs, _) = scan_fixture_opts(BinaryFormat::Pe, Arch::X64, &program, &[], false);
+      assert_eq!(sigs.animate_gifs_rva, None, "{label}");
+      assert_eq!(sigs.animate_emojis_rva, None, "{label}");
+      assert_eq!(sigs.animate_stickers_rva, None, "{label}");
+   }
+
+   // 2) Multi-return `.pdata`-less PE leaf jumping forward (`jne`) past an
+   //    early `ret` to a shared epilogue must be accepted.
+   let mut program = full_wave4_program(true, false);
+   program.retain(|(n, _)| *n != "animate_stickers");
+   // `jne +0x15` skips `Pad(0x14)` + `Ret(1)` to land on shared epilogue
+   // `Pad(0x10) + Ret`.
+   program.push(("animate_stickers", vec![
+      Op::JneFwd(0x15),
+      Op::Pad(0x14),
+      Op::Ret,
+      Op::Pad(0x10),
+   ]));
+   let (sigs, at) = scan_fixture_opts(
+      BinaryFormat::Pe,
+      Arch::X64,
+      &program,
+      &["animate_stickers"],
+      false,
+   );
+   assert_eq!(sigs.animate_gifs_rva, at("animate_gifs"));
+   assert_eq!(sigs.animate_emojis_rva, at("animate_emojis"));
+   assert_eq!(sigs.animate_stickers_rva, at("animate_stickers"));
+   // 3) Trailing cold block jumping backward to a shared `ret` must be accepted
+   //    (both in `function_starts` and `.pdata`-less). Layout: `jne +0x11` (2)
+   //    + `Pad(0x10)` (16) + `ret` (1, at +0x12) + `Pad(0x0E)` (14, starts at
+   //    +0x13) + `jmp -0x11` (2, at +0x21..+0x23 -> +0x12).
+   let cold_back_ops = vec![
+      Op::JneFwd(0x11),
+      Op::Pad(0x10),
+      Op::Ret,
+      Op::Pad(0x0E),
+      Op::JmpBack(-0x11),
+   ];
+   for omit in [&[][..], &["animate_stickers"][..]] {
+      let mut p_back = full_wave4_program(true, false);
+      p_back.retain(|(n, _)| *n != "animate_stickers");
+      p_back.push(("animate_stickers", cold_back_ops.clone()));
+      let (sigs, at) = scan_fixture_opts(BinaryFormat::Pe, Arch::X64, &p_back, omit, false);
+      assert_eq!(sigs.animate_gifs_rva, at("animate_gifs"));
+      assert_eq!(sigs.animate_emojis_rva, at("animate_emojis"));
+      assert_eq!(sigs.animate_stickers_rva, at("animate_stickers"));
+   }
+
+   // 4) A `.pdata`-less non-returning infinite loop (`jmp self`) immediately
+   //    preceding a small leaf must be rejected instead of bleeding into it.
+   let mut p_loop = full_wave4_program(true, false);
+   let pos = p_loop
+      .iter()
+      .position(|(n, _)| *n == "animate_stickers")
+      .unwrap();
+   p_loop.insert(pos, ("inf_loop", vec![Op::JmpBack(-2)]));
+   if let Some((_, ops)) = p_loop.iter_mut().find(|(n, _)| *n == "motion_owner") {
+      ops.clear();
+      ops.extend_from_slice(&[
+         Op::LocSlot(S_MOTION_WIN, 42, 9),
+         Op::Call("animate_gifs"),
+         Op::Call("animate_emojis"),
+         Op::Call("inf_loop"),
+      ]);
+   }
+   let (sigs_loop, _) = scan_fixture_opts(
+      BinaryFormat::Pe,
+      Arch::X64,
+      &p_loop,
+      &["inf_loop", "animate_stickers"],
+      false,
+   );
+   assert_eq!(sigs_loop.animate_gifs_rva, None);
+   assert_eq!(sigs_loop.animate_emojis_rva, None);
+   assert_eq!(sigs_loop.animate_stickers_rva, None);
+}
+
+#[test]
+fn forum_defaults_accept_single_shared_store_callee_and_reject_weak_overlap() {
+   for (format, arch) in targets() {
+      let mut program = full_wave4_program(false, false);
+      // Real x64 Windows/Linux forum getters call 1 shared store helper
+      // (`max_len == 1, shared == 1`).
+      for name in ["forum_sort", "forum_layout", "forum_tag"] {
+         if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == name) {
+            ops.retain(|op| !matches!(op, Op::Call("store_lookup_b")));
+         }
+      }
+      // Competing owner with `shared == 1, max_len == 2` (`1 * 2 > 2` false)
+      // and another with `shared == 0` must both remain rejected.
+      program.push(("half_a", vec![
+         Op::Pad(0x140),
+         Op::Call("store_lookup_a"),
+         Op::Call("decoy_extra_1"),
+      ]));
+      program.push(("half_b", vec![Op::Pad(0x150), Op::Call("store_lookup_a")]));
+      program.push(("half_c", vec![Op::Pad(0x160), Op::Call("store_lookup_a")]));
+      program.push(("half_owner", vec![
+         Op::Call("half_a"),
+         Op::Call("half_b"),
+         Op::Call("half_c"),
+         Op::Text(S_MATCH_SOME),
+         Op::Text(S_MATCH_ALL),
+      ]));
+      program.push(("disjoint_a", vec![
+         Op::Pad(0x140),
+         Op::Call("decoy_extra_1"),
+      ]));
+      program.push(("disjoint_b", vec![
+         Op::Pad(0x150),
+         Op::Call("decoy_extra_2"),
+      ]));
+      program.push(("disjoint_c", vec![
+         Op::Pad(0x160),
+         Op::Call("decoy_extra_3"),
+      ]));
+      program.push(("disjoint_owner", vec![
+         Op::Call("disjoint_a"),
+         Op::Call("disjoint_b"),
+         Op::Call("disjoint_c"),
+         Op::Text(S_MATCH_SOME),
+         Op::Text(S_MATCH_ALL),
+      ]));
+      let (sigs, at) = scan_fixture(format, arch, &program);
+      let ctx = format!("{format:?}/{arch:?}");
+      assert_eq!(sigs.forum_default_sort_rva, at("forum_sort"), "{ctx}");
+      assert_eq!(sigs.forum_default_layout_rva, at("forum_layout"), "{ctx}");
+      assert_eq!(sigs.forum_default_tag_setting_rva, at("forum_tag"), "{ctx}");
+   }
 }
 
 #[test]

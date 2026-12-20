@@ -133,6 +133,7 @@ fn manifest_and_settings_are_honest_and_allowlisted() {
       GrantV2::DiscordStoreRead,
    ]);
    assert_eq!(m.gateway_events, vec![
+      "READY",
       "GUILD_CREATE",
       "GUILD_UPDATE",
       "GUILD_DELETE"
@@ -219,7 +220,7 @@ fn command_builders_and_validators_enforce_strict_bounds() {
       derive_clone_emoji_name(Some("!"), EMOJI_ID),
       "emoji_22222222"
    );
-   assert_eq!(derive_clone_emoji_name(None, "éééééé"), "emoji_clone");
+   assert_eq!(derive_clone_emoji_name(None, "éééééa"), "emoji_clone");
 
    assert_eq!(validate_sticker_name("Wave Hello"), Some("Wave Hello"));
    assert_eq!(validate_sticker_name("x"), None);
@@ -580,4 +581,290 @@ fn enable_denied_without_context_menus_grant() {
    let mut plugin = ExpressionManager::default();
    assert!(plugin.enable_v2(&mut CxV2::new(&mut host)).is_err());
    assert!(!plugin.is_enabled());
+}
+
+#[test]
+fn superseded_clone_and_edit_disable_cancel_pending_requests() {
+   let mut host = MockHostV2::for_plugin::<ExpressionManager>();
+   let mut plugin = ExpressionManager::default();
+   plugin.enable_v2(&mut CxV2::new(&mut host)).expect("enable");
+
+   let url1 = format!("https://cdn.discordapp.com/emojis/{EMOJI_ID}.webp?size=96");
+   let url2 = format!("https://cdn.discordapp.com/emojis/{STICKER_ID}.webp?size=96");
+   let p1 = target(MenuKind::ExpressionPicker, None, Some(&url1), None);
+   let p2 = target(MenuKind::ExpressionPicker, None, Some(&url2), None);
+
+   // Emoji 1 resolves visible channel and queues store read `s1` for Guild A.
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_CLONE_EMOJI, &p1);
+   let vis1 = plugin.pending_visible_req.expect("vis1");
+   plugin.on_visible_channel(&mut CxV2::new(&mut host), vis1, Some(CHANNEL_ID));
+   let s1 = plugin.pending_store_req.expect("s1");
+
+   // Clicking Clone on Emoji 2 before `s1` resolves cancels `s1`.
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_CLONE_EMOJI, &p2);
+   assert!(host.cancelled_requests.contains(&s1));
+   assert_eq!(plugin.pending_store_req, None);
+   let vis2 = plugin.pending_visible_req.expect("vis2");
+   assert_ne!(vis2, vis1);
+
+   // Stale `s1` response from Guild A is ignored.
+   plugin.on_store_response(
+      &mut CxV2::new(&mut host),
+      s1,
+      Ok(&[StoreSnapshotEntry {
+         query_index:   0,
+         found:         true,
+         snapshot_json: Some(format!(
+            r#"{{"id":"{CHANNEL_ID}","guild_id":"{GUILD_ID}"}}"#
+         )),
+      }]),
+   );
+   assert!(!host.panel_snapshots.contains_key(EXPR_CMD_PANEL_ID));
+
+   // `vis2` -> `s2` clones Emoji 2 into Guild B.
+   plugin.on_visible_channel(&mut CxV2::new(&mut host), vis2, Some(CHANNEL_ID));
+   let s2 = plugin.pending_store_req.expect("s2");
+   plugin.on_store_response(
+      &mut CxV2::new(&mut host),
+      s2,
+      Ok(&[StoreSnapshotEntry {
+         query_index:   0,
+         found:         true,
+         snapshot_json: Some(format!(
+            r#"{{"id":"{CHANNEL_ID}","guild_id":"{OTHER_GUILD_ID}"}}"#
+         )),
+      }]),
+   );
+   let clone2: serde_json::Value =
+      serde_json::from_str(host.panel_snapshots.get(EXPR_CMD_PANEL_ID).unwrap()).unwrap();
+   assert_eq!(clone2["guild_id"], OTHER_GUILD_ID);
+   assert_eq!(clone2["image_url"], url2);
+
+   // Repeated click while `pending_visible_req` is live cancels it.
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_CLONE_EMOJI, &p1);
+   let vis3 = plugin.pending_visible_req.expect("vis3");
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_CLONE_EMOJI, &p2);
+   assert!(host.cancelled_requests.contains(&vis3));
+   let vis4 = plugin.pending_visible_req.expect("vis4");
+   assert_ne!(vis4, vis3);
+
+   // Disabling `editAndDelete` cancels pending visible request and clears
+   // clone.
+   plugin.on_setting_changed_v2(
+      &mut CxV2::new(&mut host),
+      "editAndDelete",
+      &SettingValue::Bool(false),
+   );
+   assert!(host.cancelled_requests.contains(&vis4));
+   assert_eq!(plugin.pending_visible_req, None);
+   assert_eq!(plugin.pending_clone, None);
+
+   // Re-enabling `editAndDelete` and disabling the plugin cancels
+   // `pending_store_req`.
+   plugin.on_setting_changed_v2(
+      &mut CxV2::new(&mut host),
+      "editAndDelete",
+      &SettingValue::Bool(true),
+   );
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_CLONE_EMOJI, &p1);
+   let vis5 = plugin.pending_visible_req.expect("vis5");
+   plugin.on_visible_channel(&mut CxV2::new(&mut host), vis5, Some(CHANNEL_ID));
+   let s3 = plugin.pending_store_req.expect("s3");
+   plugin.on_setting_changed_v2(
+      &mut CxV2::new(&mut host),
+      "editAndDelete",
+      &SettingValue::Bool(false),
+   );
+   assert!(host.cancelled_requests.contains(&s3));
+   assert_eq!(plugin.pending_store_req, None);
+
+   plugin.on_setting_changed_v2(
+      &mut CxV2::new(&mut host),
+      "editAndDelete",
+      &SettingValue::Bool(true),
+   );
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_CLONE_EMOJI, &p1);
+   let vis6 = plugin.pending_visible_req.expect("vis6");
+   plugin.on_visible_channel(&mut CxV2::new(&mut host), vis6, Some(CHANNEL_ID));
+   let s4 = plugin.pending_store_req.expect("s4");
+   plugin.disable_v2(&mut CxV2::new(&mut host));
+   assert!(host.cancelled_requests.contains(&s4));
+   assert_eq!(plugin.pending_store_req, None);
+   assert_eq!(plugin.pending_clone, None);
+}
+
+#[test]
+fn ready_event_seeds_guilds_emojis_and_stickers_with_bounds() {
+   use super::{
+      cache::MAX_CACHED_GUILDS,
+      decode::parse_ready_guild_expressions,
+   };
+
+   let mut host = MockHostV2::for_plugin::<ExpressionManager>();
+   host.v1.set_string("renameValue", "Ready_Name");
+   let mut plugin = ExpressionManager::default();
+   plugin.enable_v2(&mut CxV2::new(&mut host)).expect("enable");
+
+   let unavail_guild_id = "666666666666666666";
+   let unavail_emoji_id = "777777777777777777";
+   let ready_payload = json!({
+      "guilds": [
+         null,
+         {
+            "id": unavail_guild_id,
+            "unavailable": true,
+            "emojis": [{
+               "id": unavail_emoji_id,
+               "name": "Hidden",
+               "animated": false
+            }]
+         },
+         {
+            "id": GUILD_ID,
+            "emojis": [{
+               "id": EMOJI_ID,
+               "name": "Ready_Pepe",
+               "animated": true
+            }],
+            "stickers": []
+         },
+         {
+            "properties": { "id": OTHER_GUILD_ID },
+            "emojis": [],
+            "stickers": [{
+               "id": STICKER_ID,
+               "name": "ReadyWave",
+               "tags": "wave",
+               "format_type": 1
+            }]
+         }
+      ]
+   })
+   .to_string();
+
+   plugin.on_gateway_event_v2(&mut CxV2::new(&mut host), &gw("READY", &ready_payload));
+   assert_eq!(plugin.cached_guild_count(), 2);
+   assert_eq!(plugin.cached_expression_count(), 2);
+   assert!(plugin.cached_expression(unavail_emoji_id).is_none());
+
+   // Unavailable guild emoji does not gain Rename/Delete menu items.
+   let unavail_target = target(
+      MenuKind::ExpressionPicker,
+      None,
+      None,
+      Some(unavail_emoji_id),
+   );
+   assert!(
+      plugin
+         .build_menu_items(&mut CxV2::new(&mut host), &unavail_target)
+         .is_empty()
+   );
+
+   // Emoji from first READY guild resolves immediately (both message_id-only
+   // and URL targets) and exposes Rename + Delete.
+   let emoji_url = format!("https://cdn.discordapp.com/emojis/{EMOJI_ID}.gif");
+   for emoji_target in [
+      target(MenuKind::ExpressionPicker, None, None, Some(EMOJI_ID)),
+      target(
+         MenuKind::ExpressionPicker,
+         None,
+         Some(&emoji_url),
+         Some(EMOJI_ID),
+      ),
+   ] {
+      let ids: Vec<String> = plugin
+         .build_menu_items(&mut CxV2::new(&mut host), &emoji_target)
+         .into_iter()
+         .map(|i| i.item_id)
+         .collect();
+      assert!(ids.contains(&ITEM_CLONE_EMOJI.to_owned()));
+      assert!(ids.contains(&ITEM_RENAME_EMOJI.to_owned()));
+      assert!(ids.contains(&ITEM_DELETE_EMOJI.to_owned()));
+   }
+
+   // Sticker from second READY guild resolves immediately (both message_id-only
+   // and URL targets) and exposes Rename + Delete.
+   let sticker_url = format!("https://cdn.discordapp.com/stickers/{STICKER_ID}.png");
+   for sticker_target in [
+      target(MenuKind::ExpressionPicker, None, None, Some(STICKER_ID)),
+      target(
+         MenuKind::ExpressionPicker,
+         None,
+         Some(&sticker_url),
+         Some(STICKER_ID),
+      ),
+   ] {
+      let ids: Vec<String> = plugin
+         .build_menu_items(&mut CxV2::new(&mut host), &sticker_target)
+         .into_iter()
+         .map(|i| i.item_id)
+         .collect();
+      assert!(ids.contains(&ITEM_RENAME_STICKER.to_owned()));
+      assert!(ids.contains(&ITEM_DELETE_STICKER.to_owned()));
+   }
+
+   // Rename and Delete actions target the guild IDs seeded from READY.
+   let emoji_target = target(MenuKind::ExpressionPicker, None, None, Some(EMOJI_ID));
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_RENAME_EMOJI, &emoji_target);
+   let rename_e: serde_json::Value =
+      serde_json::from_str(host.panel_snapshots.get(EXPR_CMD_PANEL_ID).unwrap()).unwrap();
+   assert_eq!(
+      rename_e,
+      json!({
+         "op": "rename_guild_emoji",
+         "guild_id": GUILD_ID,
+         "emoji_id": EMOJI_ID,
+         "name": "Ready_Name",
+      })
+   );
+
+   let sticker_target = target(MenuKind::ExpressionPicker, None, None, Some(STICKER_ID));
+   plugin.on_menu_click(
+      &mut CxV2::new(&mut host),
+      ITEM_RENAME_STICKER,
+      &sticker_target,
+   );
+   let rename_s: serde_json::Value =
+      serde_json::from_str(host.panel_snapshots.get(EXPR_CMD_PANEL_ID).unwrap()).unwrap();
+   assert_eq!(
+      rename_s,
+      json!({
+         "op": "rename_guild_sticker",
+         "guild_id": OTHER_GUILD_ID,
+         "sticker_id": STICKER_ID,
+         "name": "Ready_Name",
+         "tags": "wave",
+      })
+   );
+
+   host.v1.now_ms = 5_000;
+   plugin.on_menu_click(&mut CxV2::new(&mut host), ITEM_DELETE_EMOJI, &emoji_target);
+   let pending = plugin.pending_delete().expect("armed delete from READY");
+   assert_eq!(pending.guild_id, GUILD_ID);
+   assert_eq!(pending.id, EMOJI_ID);
+   assert_eq!(pending.kind, ExpressionKind::Emoji);
+
+   // Malformed READY leaves existing cache intact.
+   plugin.on_gateway_event_v2(&mut CxV2::new(&mut host), &gw("READY", "{not valid json"));
+   assert_eq!(plugin.cached_guild_count(), 2);
+   assert_eq!(plugin.cached_expression_count(), 2);
+
+   // Guild count in READY decoder and cache is capped at MAX_CACHED_GUILDS.
+   let many_guilds: Vec<String> = (0..(MAX_CACHED_GUILDS + 10))
+      .map(|i| {
+         format!(
+            r#"{{"id":"{}","emojis":[{{"id":"{}","name":"e{i}"}}]}}"#,
+            900_000_000_000_000_000u64 + i as u64,
+            910_000_000_000_000_000u64 + i as u64
+         )
+      })
+      .collect();
+   let huge_ready = format!(r#"{{"guilds":[{}]}}"#, many_guilds.join(","));
+   assert_eq!(
+      parse_ready_guild_expressions(&huge_ready).len(),
+      MAX_CACHED_GUILDS
+   );
+   plugin.on_gateway_event_v2(&mut CxV2::new(&mut host), &gw("READY", &huge_ready));
+   assert_eq!(plugin.cached_guild_count(), MAX_CACHED_GUILDS);
+   assert_eq!(plugin.cached_expression_count(), MAX_CACHED_GUILDS);
 }

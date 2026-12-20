@@ -103,7 +103,10 @@ pub(super) fn locate_page_setters(
       // steps by a real call (`select`).
       let win_start = call_idx.saturating_sub(14);
       let win = &steps[win_start..call_idx];
-      if let Some(br_rel) = win.iter().rposition(|s| matches!(s.op, StepOp::CondBranch)) {
+      if let Some(br_rel) = win
+         .iter()
+         .rposition(|s| matches!(s.op, StepOp::CondBranch { .. }))
+      {
          let before_br = &win[..br_rel];
          if let Some(sel_target) = before_br.iter().rev().take(6).find_map(|s| {
             match s.op {

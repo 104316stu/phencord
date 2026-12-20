@@ -661,18 +661,28 @@ fn parse_expression_snowflake_accepts_only_strict_discord_cdn_urls() {
 #[test]
 fn expr_picker_metadata_populates_url_and_id_without_dev_mode_and_guards_staleness() {
    let _g = MenuTestGuard::new();
+   let _act_g = crate::actions::tests::ACTIONS_TEST_LOCK
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+   crate::actions::reset_active_channel_for_tests();
+   let guild_id = 987_654_321_098_765_432u64;
    let no_dev_ids = HashSet::new();
    let emoji_url = "https://cdn.discordapp.com/emojis/123456789012345678.webp?size=96";
 
    // No metadata captured yet -> empty target.
    let empty = classify_hosted_menu("expression-picker", &no_dev_ids).expect("expr menu");
    assert_eq!(empty.kind, MenuKind::ExpressionPicker);
+   assert_eq!(empty.guild_id, None);
    assert_eq!(empty.message_id, None);
    assert_eq!(empty.url, None);
+
+   // Active guild ID is inherited by `expression-picker` targets.
+   crate::actions::record_active_location_for_tests(Some(1), Some(Some(guild_id)));
 
    // Dev Mode OFF: URL populates both `url` and parsed snowflake `message_id`.
    record_expr_picker_meta(false, 0, None, Some(emoji_url.to_owned()));
    let off = classify_hosted_menu("expression-picker", &no_dev_ids).expect("expr menu");
+   assert_eq!(off.guild_id, Some(guild_id));
    assert_eq!(off.message_id, Some(123_456_789_012_345_678));
    assert_eq!(off.url.as_deref(), Some(emoji_url));
 
@@ -681,6 +691,7 @@ fn expr_picker_metadata_populates_url_and_id_without_dev_mode_and_guards_stalene
       .into_iter()
       .collect();
    let matched = classify_hosted_menu("expression-picker", &matching).expect("expr menu");
+   assert_eq!(matched.guild_id, Some(guild_id));
    assert_eq!(matched.message_id, Some(123_456_789_012_345_678));
    assert_eq!(matched.url.as_deref(), Some(emoji_url));
 
@@ -705,9 +716,12 @@ fn expr_picker_metadata_populates_url_and_id_without_dev_mode_and_guards_stalene
 
    // Restore valid emoji URL before testing expiry.
    record_expr_picker_meta(false, 0, None, Some(emoji_url.to_owned()));
-   // Expired metadata is ignored completely.
+   // Expired metadata is ignored completely; cleared active location drops
+   // guild.
    expire_expr_picker_for_tests();
+   crate::actions::reset_active_channel_for_tests();
    let stale = classify_hosted_menu("expression-picker", &no_dev_ids).expect("expr menu");
+   assert_eq!(stale.guild_id, None);
    assert_eq!(stale.message_id, None);
    assert_eq!(stale.url, None);
 }

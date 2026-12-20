@@ -6,6 +6,7 @@
 mod cache;
 mod commands;
 mod decode;
+mod decode_gateway;
 mod handlers;
 
 use cache::ExpressionCache;
@@ -41,6 +42,7 @@ pub use decode::{
 use decode::{
    parse_guild_delete,
    parse_guild_expressions,
+   parse_ready_guild_expressions,
 };
 use phencord_sdk::{
    Cx,
@@ -162,7 +164,7 @@ impl Default for ExpressionManagerSettings {
         Navigation,
         DiscordStoreRead,
     ],
-    gateway_events = ["GUILD_CREATE", "GUILD_UPDATE", "GUILD_DELETE"],
+    gateway_events = ["READY", "GUILD_CREATE", "GUILD_UPDATE", "GUILD_DELETE"],
     hooks = [GatewayEvent, MenuContributor, AsyncCallbacks, Keybind],
 )]
 #[derive(Debug, Default)]
@@ -248,9 +250,7 @@ impl PluginV2 for ExpressionManager {
    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
       self.enabled = false;
       self.active_guild_id = None;
-      self.pending_visible_req = None;
-      self.pending_store_req = None;
-      self.pending_clone = None;
+      self.clear_pending_clone(cx);
       self.pending_delete = None;
       self.cache.clear();
       let _ = cx.keybinds().set_keybinds(&[]);
@@ -272,7 +272,7 @@ impl PluginV2 for ExpressionManager {
             self.edit_and_delete = *v;
             if !*v {
                self.pending_delete = None;
-               self.pending_clone = None;
+               self.clear_pending_clone(cx);
                let _ = cx.keybinds().set_keybinds(&[]);
             }
          },
@@ -289,6 +289,11 @@ impl PluginV2 for ExpressionManager {
          return;
       }
       match event.name.as_str() {
+         "READY" => {
+            for parsed in parse_ready_guild_expressions(&event.payload_json) {
+               self.cache.insert_guild(parsed.guild_id, parsed.expressions);
+            }
+         },
          "GUILD_CREATE" | "GUILD_UPDATE" => {
             if let Some(parsed) = parse_guild_expressions(&event.payload_json) {
                self.cache.insert_guild(parsed.guild_id, parsed.expressions);

@@ -182,6 +182,7 @@ pub(super) fn classify_hosted_menu(
       let mut t = MenuTarget::new(MenuKind::User);
       t.user_id = uid_str.parse::<u64>().ok();
       if is_member {
+         #[cfg(not(test))]
          crate::actions::request_active_channel_refresh_if_stale();
          t.guild_id = crate::actions::active_guild_id();
       }
@@ -190,6 +191,7 @@ pub(super) fn classify_hosted_menu(
    }
    if menu_id == "expression-picker" {
       let mut t = MenuTarget::new(MenuKind::ExpressionPicker);
+      #[cfg(not(test))]
       crate::actions::request_active_channel_refresh_if_stale();
       t.guild_id = crate::actions::active_guild_id();
       t.menu_id = Some(menu_id.to_owned());

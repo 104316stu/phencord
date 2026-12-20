@@ -99,6 +99,8 @@ pub(super) fn revoke_plugin(plugin_id: &str) {
    *PENDING_OPEN_PROFILE
       .lock()
       .unwrap_or_else(PoisonError::into_inner) = None;
+   #[cfg(not(test))]
+   crate::actions::drop_plugin_jobs(OWNER_PLUGIN_ID);
 }
 
 #[cfg(test)]
@@ -120,7 +122,9 @@ pub(super) fn flush_pending() {
       .take();
    if let Some((user_id, guild_id)) = pending {
       #[cfg(not(test))]
-      let _ = crate::actions::open_profile(user_id, guild_id);
+      let _ = crate::actions::with_plugin_scope(OWNER_PLUGIN_ID, || {
+         crate::actions::open_profile(user_id, guild_id)
+      });
       #[cfg(test)]
       TEST_DISPATCHED
          .lock()
@@ -132,8 +136,6 @@ pub(super) fn flush_pending() {
 #[cfg(test)]
 mod tests {
    use super::*;
-
-   static OPEN_PROFILE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
    fn reset() {
       *PENDING_OPEN_PROFILE
@@ -148,7 +150,7 @@ mod tests {
 
    #[test]
    fn rejects_non_owner_and_spoofed_user_id_and_leaves_other_panels_alone() {
-      let _g = OPEN_PROFILE_TEST_LOCK
+      let _g = crate::plugins::api::THEME_TEST_LOCK
          .lock()
          .unwrap_or_else(PoisonError::into_inner);
       reset();
@@ -195,7 +197,7 @@ mod tests {
 
    #[test]
    fn enqueues_and_flushes_server_and_main_profile_requests() {
-      let _g = OPEN_PROFILE_TEST_LOCK
+      let _g = crate::plugins::api::THEME_TEST_LOCK
          .lock()
          .unwrap_or_else(PoisonError::into_inner);
       reset();

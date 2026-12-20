@@ -325,6 +325,68 @@ fn rejects_unsupported_rip_relative_memory_ops() {
 }
 
 #[test]
+fn rejects_rip_indirect_slot_overlapping_stolen_prologue() {
+   let target = 0x1_0000_0000u64;
+   // Case 1: `FF 25 00 00 00 00` / `FF 15 00 00 00 00` followed by 8 NOPs
+   // (`slot_addr == target + 6`, overlaps `[target, target + 14)`).
+   for (label, op) in [("ff 25 self-slot", 0x25u8), ("ff 15 self-slot", 0x15u8)] {
+      let mut probe = [0x90u8; 32];
+      probe[0] = 0xFF;
+      probe[1] = op;
+      probe[2..6].copy_from_slice(&0i32.to_le_bytes());
+      let err = relocate_prologue_at(target, &probe, Some(target + 0x1000))
+         .expect_err(&format!("{label} must be rejected"));
+      assert!(
+         matches!(err, HookError::UnsupportedInstruction { .. }),
+         "{label}: unexpected error {err:?}"
+      );
+   }
+
+   // Case 2: boundary-straddling overlaps at `target - 4` and
+   // `target + stolen - 4` (`stolen == 14`, `next_rip == target + 6`).
+   for (label, disp) in [
+      ("slot at target - 4", -10i32),
+      ("slot at target + stolen - 4", 4i32),
+   ] {
+      let mut probe = [0x90u8; 32];
+      probe[0] = 0xFF;
+      probe[1] = 0x25;
+      probe[2..6].copy_from_slice(&disp.to_le_bytes());
+      let err = relocate_prologue_at(target, &probe, Some(target + 0x1000))
+         .expect_err(&format!("{label} must be rejected"));
+      assert!(
+         matches!(err, HookError::UnsupportedInstruction { .. }),
+         "{label}: unexpected error {err:?}"
+      );
+   }
+
+   // Case 3: `slot_addr + 8` overflowing `u64`.
+   let high_target = u64::MAX - 0x1F;
+   let mut overflow_probe = [0x90u8; 32];
+   overflow_probe[0] = 0xFF;
+   overflow_probe[1] = 0x25;
+   overflow_probe[2..6].copy_from_slice(&0x15i32.to_le_bytes());
+   let err = relocate_prologue_at(high_target, &overflow_probe, None)
+      .expect_err("overflowing slot must be rejected");
+   assert!(matches!(err, HookError::UnsupportedInstruction { .. }));
+
+   // Case 4: adjacent non-overlapping slots (`target - 8` and `target + 14`)
+   // remain accepted.
+   for (label, disp) in [
+      ("slot at target - 8", -14i32),
+      ("slot at target + stolen", 8i32),
+   ] {
+      let mut probe = [0x90u8; 32];
+      probe[0] = 0xFF;
+      probe[1] = 0x25;
+      probe[2..6].copy_from_slice(&disp.to_le_bytes());
+      let (stolen, _) = relocate_prologue_at(target, &probe, Some(target + 0x1000))
+         .unwrap_or_else(|e| panic!("{label} should be accepted: {e:?}"));
+      assert_eq!(stolen, 14, "{label}");
+   }
+}
+
+#[test]
 fn live_executes_relocated_got_indirect_call_near_and_far() {
    extern "sysv64" fn helper(a: u64, b: u64) -> u64 {
       a.wrapping_mul(3).wrapping_add(b)

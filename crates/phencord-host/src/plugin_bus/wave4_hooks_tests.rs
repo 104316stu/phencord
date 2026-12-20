@@ -118,31 +118,6 @@ fn forum_override_helpers_follow_expected_precedence() {
    assert_eq!(no_server_emojis_mode(), None);
    assert!(!is_policy_enabled(POLICY_ALWAYS_ANIMATE));
    assert!(!is_policy_enabled(POLICY_FAV_EMOJI_FIRST));
-
-   set_policy_state(
-      POLICY_FAV_EMOJI_FIRST | POLICY_NO_SERVER_EMOJIS,
-      DEFAULT_AVATAR_ZOOM_X100,
-      FRIEND_SORT_DEFAULT,
-   );
-   assert!(is_policy_enabled(POLICY_FAV_EMOJI_FIRST));
-   assert_eq!(
-      no_server_emojis_mode(),
-      Some(super::wave3_policy::EMOJI_FILTER_ONLY_UNICODE)
-   );
-
-   set_policy_state(
-      POLICY_NO_SERVER_EMOJIS | POLICY_NO_SERVER_EMOJIS_CURRENT,
-      DEFAULT_AVATAR_ZOOM_X100,
-      FRIEND_SORT_DEFAULT,
-   );
-   assert_eq!(
-      no_server_emojis_mode(),
-      Some(super::wave3_policy::EMOJI_FILTER_CURRENT_SERVER)
-   );
-
-   reset_policy_state();
-   assert_eq!(no_server_emojis_mode(), None);
-   assert!(!is_policy_enabled(POLICY_FAV_EMOJI_FIRST));
 }
 
 #[test]

@@ -3,8 +3,10 @@
 #![forbid(unsafe_code)]
 
 use phencord_sdk::{
+   CxV2,
    GrantV2,
    ImplementedHooks,
+   PluginV2,
    SettingKind,
    SettingValue,
    testing::{
@@ -15,6 +17,7 @@ use phencord_sdk::{
 
 use crate::{
    OverrideForumDefaultsPlugin,
+   OverrideForumDefaultsSettings,
    POLICY_FORUM_LAYOUT_GALLERY,
    POLICY_FORUM_LAYOUT_LIST,
    POLICY_FORUM_SORT_POSTED,
@@ -85,19 +88,31 @@ fn manifest_matches_catalog_metadata_and_settings() {
 
 #[test]
 fn defaults_toggle_invalid_fallback_disabled_guard_and_disable() {
-   let mut h = TestHarnessV2::<OverrideForumDefaultsPlugin>::new();
-   // Setting changes while disabled must be ignored (no policy push or state
-   // update).
-   h.set_setting("defaultLayout", SettingValue::String("2".to_owned()));
-   assert_eq!(h.host().wave3_client_policy, None);
-   assert_eq!(h.plugin().current_settings().default_layout, "1");
+   let mut host = MockHostV2::for_plugin::<OverrideForumDefaultsPlugin>();
+   let mut plugin = OverrideForumDefaultsPlugin::default();
 
-   // Fresh harness enables with default List (1) + Recently Active (0).
-   let mut h = TestHarnessV2::<OverrideForumDefaultsPlugin>::new();
-   h.enable().expect("enable should succeed");
-   assert!(h.plugin().is_enabled());
+   // Directly invoking `on_setting_changed_v2` before `enable_v2` must be
+   // ignored (no policy push or state update).
+   {
+      let mut cx = CxV2::new(&mut host);
+      plugin.on_setting_changed_v2(
+         &mut cx,
+         "defaultLayout",
+         &SettingValue::String("2".to_owned()),
+      );
+   }
+   assert_eq!(host.wave3_client_policy, None);
+   assert_eq!(plugin.current_settings().default_layout, "1");
+   assert_eq!(plugin.current_settings().default_sort_order, "0");
+
+   // Enable with default List (1) + Recently Active (0).
+   {
+      let mut cx = CxV2::new(&mut host);
+      plugin.enable_v2(&mut cx).expect("enable should succeed");
+   }
+   assert!(plugin.is_enabled());
    assert_eq!(
-      h.host().wave3_client_policy,
+      host.wave3_client_policy,
       Some((
          POLICY_FORUM_LAYOUT_LIST | POLICY_FORUM_SORT_RECENT,
          None,
@@ -106,16 +121,88 @@ fn defaults_toggle_invalid_fallback_disabled_guard_and_disable() {
    );
 
    // Toggle to Gallery (2) + Date Posted (1).
-   h.set_setting("defaultLayout", SettingValue::String("2".to_owned()));
+   {
+      let mut cx = CxV2::new(&mut host);
+      plugin.on_setting_changed_v2(
+         &mut cx,
+         "defaultLayout",
+         &SettingValue::String("2".to_owned()),
+      );
+      plugin.on_setting_changed_v2(
+         &mut cx,
+         "defaultSortOrder",
+         &SettingValue::String("1".to_owned()),
+      );
+   }
    assert_eq!(
-      h.host().wave3_client_policy,
+      host.wave3_client_policy,
       Some((
-         POLICY_FORUM_LAYOUT_GALLERY | POLICY_FORUM_SORT_RECENT,
+         POLICY_FORUM_LAYOUT_GALLERY | POLICY_FORUM_SORT_POSTED,
          None,
          None
       ))
    );
-   h.set_setting("defaultSortOrder", SettingValue::String("1".to_owned()));
+
+   // Invalid setting values fall back to List ("1") and Recently Active ("0").
+   {
+      let mut cx = CxV2::new(&mut host);
+      plugin.on_setting_changed_v2(
+         &mut cx,
+         "defaultLayout",
+         &SettingValue::String("99".to_owned()),
+      );
+      plugin.on_setting_changed_v2(
+         &mut cx,
+         "defaultSortOrder",
+         &SettingValue::String("bogus".to_owned()),
+      );
+   }
+   assert_eq!(plugin.current_settings().default_layout, "1");
+   assert_eq!(plugin.current_settings().default_sort_order, "0");
+   assert_eq!(
+      host.wave3_client_policy,
+      Some((
+         POLICY_FORUM_LAYOUT_LIST | POLICY_FORUM_SORT_RECENT,
+         None,
+         None
+      ))
+   );
+
+   // Disable clears policy to 0 and directly invoking `on_setting_changed_v2`
+   // afterwards must leave both policy and settings unchanged.
+   {
+      let mut cx = CxV2::new(&mut host);
+      plugin.disable_v2(&mut cx);
+   }
+   assert!(!plugin.is_enabled());
+   assert_eq!(host.wave3_client_policy, Some((0, None, None)));
+   {
+      let mut cx = CxV2::new(&mut host);
+      plugin.on_setting_changed_v2(
+         &mut cx,
+         "defaultLayout",
+         &SettingValue::String("2".to_owned()),
+      );
+   }
+   assert_eq!(host.wave3_client_policy, Some((0, None, None)));
+   assert_eq!(plugin.current_settings().default_layout, "1");
+   assert_eq!(plugin.current_settings().default_sort_order, "0");
+}
+
+#[test]
+fn persisted_startup_settings_and_non_string_reload() {
+   let mut h = TestHarnessV2::<OverrideForumDefaultsPlugin>::new();
+   h.host_mut().v1.settings.insert(
+      "defaultLayout".to_owned(),
+      SettingValue::String("2".to_owned()),
+   );
+   h.host_mut().v1.settings.insert(
+      "defaultSortOrder".to_owned(),
+      SettingValue::String("1".to_owned()),
+   );
+   h.enable().expect("enable should succeed");
+   assert_eq!(h.plugin().current_settings().default_layout, "2");
+   assert_eq!(h.plugin().current_settings().default_sort_order, "1");
    assert_eq!(
       h.host().wave3_client_policy,
       Some((
@@ -125,26 +212,46 @@ fn defaults_toggle_invalid_fallback_disabled_guard_and_disable() {
       ))
    );
 
-   // Invalid setting values fall back to List ("1") and Recently Active ("0").
-   h.set_setting("defaultLayout", SettingValue::String("99".to_owned()));
-   h.set_setting("defaultSortOrder", SettingValue::String("bogus".to_owned()));
-   assert_eq!(h.plugin().current_settings().default_layout, "1");
-   assert_eq!(h.plugin().current_settings().default_sort_order, "0");
+   // Non-String updates must reload persisted settings from the host rather
+   // than trusting a stale `CxV2` snapshot.
+   let mut host = MockHostV2::for_plugin::<OverrideForumDefaultsPlugin>();
+   let mut plugin = OverrideForumDefaultsPlugin::default();
+   {
+      let mut cx = CxV2::new(&mut host);
+      plugin.enable_v2(&mut cx).expect("enable should succeed");
+   }
+   assert_eq!(plugin.current_settings().default_layout, "1");
+   assert_eq!(plugin.current_settings().default_sort_order, "0");
+
+   host.v1.settings.insert(
+      "defaultLayout".to_owned(),
+      SettingValue::String("2".to_owned()),
+   );
+   host.v1.settings.insert(
+      "defaultSortOrder".to_owned(),
+      SettingValue::String("1".to_owned()),
+   );
+   let stale = OverrideForumDefaultsSettings::default();
+   let mut cx = CxV2::with_settings(&mut host, stale);
+   plugin.on_setting_changed_v2(&mut cx, "defaultLayout", &SettingValue::Bool(true));
+   assert_eq!(plugin.current_settings().default_layout, "2");
+   assert_eq!(plugin.current_settings().default_sort_order, "0");
    assert_eq!(
-      h.host().wave3_client_policy,
+      cx.settings().default_layout,
+      "2",
+      "reload_settings should refresh cx.settings()"
+   );
+   plugin.on_setting_changed_v2(&mut cx, "defaultSortOrder", &SettingValue::Number(1.0));
+   assert_eq!(plugin.current_settings().default_layout, "2");
+   assert_eq!(plugin.current_settings().default_sort_order, "1");
+   assert_eq!(
+      host.wave3_client_policy,
       Some((
-         POLICY_FORUM_LAYOUT_LIST | POLICY_FORUM_SORT_RECENT,
+         POLICY_FORUM_LAYOUT_GALLERY | POLICY_FORUM_SORT_POSTED,
          None,
          None
       ))
    );
-
-   // Disable clears policy to 0 and blocks further updates.
-   h.disable();
-   assert!(!h.plugin().is_enabled());
-   assert_eq!(h.host().wave3_client_policy, Some((0, None, None)));
-   h.set_setting("defaultLayout", SettingValue::String("2".to_owned()));
-   assert_eq!(h.host().wave3_client_policy, Some((0, None, None)));
 }
 
 #[test]

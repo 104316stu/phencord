@@ -106,9 +106,12 @@ pub(super) fn is_valid_emoji_cdn_url(url: &str) -> bool {
    let Some(rest) = url.strip_prefix("https://") else {
       return false;
    };
-   let Some((_, path_and_query)) = rest.split_once('/') else {
+   let Some((authority, path_and_query)) = rest.split_once('/') else {
       return false;
    };
+   if authority.contains('?') {
+      return false;
+   }
    let path = path_and_query.split('?').next().unwrap_or(path_and_query);
    if path.contains("..") {
       return false;

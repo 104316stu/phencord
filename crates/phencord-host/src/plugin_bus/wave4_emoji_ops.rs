@@ -84,9 +84,35 @@ pub(super) fn boost_score_if_favorite(score: &mut f64, is_fav: bool) -> bool {
 
 /// Returns `true` when `name` is non-empty and exactly matches an entry in
 /// `favorites`.
+#[cfg(test)]
 #[inline]
 pub(super) fn matches_favorite_name(name: &[u8], favorites: &[&[u8]]) -> bool {
    !name.is_empty() && favorites.contains(&name)
+}
+
+/// Matches Unicode favorites by shortcode `name` and custom favorites by
+/// decimal snowflake `custom_id` (strictly gated on non-Unicode entries).
+pub(super) fn matches_favorite_emoji(
+   name: &[u8],
+   kind: u64,
+   custom_id: u64,
+   favorites: &[Vec<u8>],
+) -> bool {
+   if !name.is_empty() && favorites.iter().any(|f| f.as_slice() == name) {
+      return true;
+   }
+   if kind != EMOJI_KIND_UNICODE && custom_id != 0 {
+      let mut buf = [0u8; 20];
+      let mut n = custom_id;
+      let mut pos = buf.len();
+      while n > 0 {
+         pos -= 1;
+         buf[pos] = b'0' + (n % 10) as u8;
+         n /= 10;
+      }
+      return favorites.iter().any(|f| f.as_slice() == &buf[pos..]);
+   }
+   false
 }
 
 /// Validates a non-empty Discord `RustVec` header `{ cap, ptr, len }`.

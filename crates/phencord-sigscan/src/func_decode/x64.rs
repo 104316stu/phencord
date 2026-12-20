@@ -174,16 +174,17 @@ where
          {
             match resolve_got(insn.memory_displacement64()) {
                Some(target) => StepOp::Call { target },
-               None => StepOp::Other,
+               None => StepOp::IndirectBranch,
             }
          },
          Mnemonic::Call if insn.op0_kind() == OpKind::Register => {
             let r = reg_id(insn.op0_register()) as usize;
             match (r < 16).then(|| got_regs[r]).flatten() {
                Some(target) => StepOp::Call { target },
-               None => StepOp::Other,
+               None => StepOp::IndirectBranch,
             }
          },
+         Mnemonic::Call => StepOp::IndirectBranch,
          Mnemonic::Jmp if insn.op0_kind() == OpKind::NearBranch64 => {
             StepOp::Jump {
                target: insn.near_branch64(),
@@ -194,16 +195,17 @@ where
          {
             match resolve_got(insn.memory_displacement64()) {
                Some(target) => StepOp::Jump { target },
-               None => StepOp::Other,
+               None => StepOp::IndirectBranch,
             }
          },
          Mnemonic::Jmp if insn.op0_kind() == OpKind::Register => {
             let r = reg_id(insn.op0_register()) as usize;
             match (r < 16).then(|| got_regs[r]).flatten() {
                Some(target) => StepOp::Jump { target },
-               None => StepOp::Other,
+               None => StepOp::IndirectBranch,
             }
          },
+         Mnemonic::Jmp => StepOp::IndirectBranch,
          Mnemonic::Je
          | Mnemonic::Jne
          | Mnemonic::Ja
@@ -213,7 +215,27 @@ where
          | Mnemonic::Jg
          | Mnemonic::Jge
          | Mnemonic::Jl
-         | Mnemonic::Jle => StepOp::CondBranch,
+         | Mnemonic::Jle
+         | Mnemonic::Js
+         | Mnemonic::Jns
+         | Mnemonic::Jo
+         | Mnemonic::Jno
+         | Mnemonic::Jp
+         | Mnemonic::Jnp
+         | Mnemonic::Jrcxz
+         | Mnemonic::Jecxz
+         | Mnemonic::Jcxz
+         | Mnemonic::Loop
+         | Mnemonic::Loope
+         | Mnemonic::Loopne => {
+            if insn.op0_kind() == OpKind::NearBranch64 {
+               StepOp::CondBranch {
+                  target: insn.near_branch64(),
+               }
+            } else {
+               StepOp::IndirectBranch
+            }
+         },
          Mnemonic::Ret => StepOp::Ret,
          Mnemonic::Lea
             if insn.op0_kind() == OpKind::Register
