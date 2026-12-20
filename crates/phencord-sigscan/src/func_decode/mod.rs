@@ -100,7 +100,10 @@ pub enum StepOp {
    Jump {
       target: u64,
    },
-   CondBranch,
+   CondBranch {
+      target: u64,
+   },
+   IndirectBranch,
    Addr {
       reg:    u8,
       target: u64,
@@ -202,7 +205,7 @@ pub fn through_outlined(img: &BinaryImage<'_>, mut target: u64) -> u64 {
                tail = Some(dst);
                break;
             },
-            StepOp::Call { .. } | StepOp::Ret | StepOp::CondBranch => {
+            StepOp::Call { .. } | StepOp::Ret | StepOp::CondBranch { .. } => {
                tail = None;
                break;
             },
