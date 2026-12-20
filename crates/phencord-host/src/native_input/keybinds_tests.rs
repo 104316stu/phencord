@@ -89,18 +89,28 @@ use super::{
 };
 
 struct KeybindTestEnv {
-   _guard: MutexGuard<'static, ()>,
+   _input: MutexGuard<'static, ()>,
+   _theme: MutexGuard<'static, ()>,
 }
 
 impl KeybindTestEnv {
    fn acquire() -> Self {
-      let guard = INPUT_TEST_LOCK
+      // Lock order: `INPUT_TEST_LOCK` before `THEME_TEST_LOCK` (also
+      // aliased as `wasm_v2_io::state::TEST_LOCK`), matching `macos_tests`
+      // and `windows::tests`.
+      let input = INPUT_TEST_LOCK
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      let theme = crate::plugins::api::THEME_TEST_LOCK
          .lock()
          .unwrap_or_else(PoisonError::into_inner);
       blur();
       crate::settings::set_open_for_tests(false);
       keybinds::reset_for_tests();
-      Self { _guard: guard }
+      Self {
+         _input: input,
+         _theme: theme,
+      }
    }
 }
 

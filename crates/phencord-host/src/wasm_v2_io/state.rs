@@ -591,8 +591,11 @@ pub(crate) fn dispatch_visible_channel(plugin_id: &str, req_id: u64, channel_id:
    }
 }
 
+/// Shared with `THEME_TEST_LOCK` because `wasm_bridge::reset_for_tests()`
+/// (called by `THEME_TEST_LOCK` holders) resets `wasm_v2_io` and `v2_policy_wave3`
+/// state. Lock order: `INPUT_TEST_LOCK` before `THEME_TEST_LOCK` / `TEST_LOCK`.
 #[cfg(test)]
-pub(crate) static TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+pub(crate) use crate::plugins::api::THEME_TEST_LOCK as TEST_LOCK;
 
 #[cfg(test)]
 pub(crate) fn reset_for_tests() {

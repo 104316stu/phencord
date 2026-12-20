@@ -18,13 +18,29 @@ use crate::plugins::api::actions::{
     Method, StoreChannel, StorePermissionOverwrite, StoreUser,
 };
 use crate::plugins::api::menus::{MenuKind as HostMenuKind, MenuTarget as HostMenuTarget};
+use std::sync::{MutexGuard, PoisonError};
+
 use crate::wasm_v2_io::{actions_bridge, rest_store_bridge, ui_bridge};
+
+/// Acquires `INPUT_TEST_LOCK` before `wasm_v2_io::state::TEST_LOCK` (aliased
+/// to `THEME_TEST_LOCK`), matching `native_input::{keybinds_tests,macos_tests,
+/// windows::tests}` where `INPUT_TEST_LOCK` is always the outermost test lock.
+/// Serializes against `keybinds_tests` (`REGISTRY`, `HELD_ACTION_KEYS`,
+/// `GESTURE_STORE`) and all `THEME_TEST_LOCK` holders calling
+/// `wasm_bridge::reset_for_tests()`.
+fn lock_wave3_test() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
+    let input = crate::native_input::INPUT_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let wasm = crate::wasm_v2_io::state::TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    (input, wasm)
+}
 
 #[test]
 fn wave3_client_policy_aggregates_or_max_sort_and_revokes() {
-    let _g = crate::wasm_v2_io::state::TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _g = lock_wave3_test();
     v2_policy_wave3::reset_for_tests();
 
     assert_eq!(client_ui_policy_snapshot(), (0, 100, 0));
@@ -47,9 +63,7 @@ fn wave3_client_policy_aggregates_or_max_sort_and_revokes() {
 
 #[test]
 fn wave3_oneko_config_defers_flush_clamps_and_revokes() {
-    let _g = crate::wasm_v2_io::state::TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _g = lock_wave3_test();
     v2_policy_wave3::reset_for_tests();
 
     v2_policy_wave3::set_oneko_config("onekoA", true, 500.0).unwrap();
@@ -84,9 +98,7 @@ fn wave3_oneko_config_defers_flush_clamps_and_revokes() {
 
 #[test]
 fn wave3_keybinds_scope_held_keys_to_mouse_actions_and_require_gestures() {
-    let _g = crate::wasm_v2_io::state::TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _g = lock_wave3_test();
     v2_backend_wave3::reset_for_tests();
 
     keybinds::set_action_key_held(HostHeldKey::Backspace, true);
@@ -303,9 +315,7 @@ fn wave3_policy_marks_bus_sync_dirty_on_every_bit_transition_and_syncs_plugin_bu
         POLICY_UNLOCKED_AVATAR_ZOOM,
     };
 
-    let _g = crate::wasm_v2_io::state::TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _g = lock_wave3_test();
     v2_policy_wave3::reset_for_tests();
     v2_backend_policy::reset_for_tests();
     assert_eq!(crate::plugin_bus::policy_bits(), 0);
