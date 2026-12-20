@@ -74,6 +74,7 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "betterSearch",
    "betterSessions",
    "betterSettings",
+   "betterUploadButton",
    "biggerStreamPreview",
    "blurNsfw",
    "callTimer",

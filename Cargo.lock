@@ -2391,6 +2391,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-better-upload-button"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+]
+
+[[package]]
 name = "phencord-plugin-bigger-stream-preview"
 version = "0.2.0"
 dependencies = [

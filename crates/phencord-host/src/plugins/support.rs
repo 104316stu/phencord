@@ -157,7 +157,6 @@ pub const UNSUPPORTED_ON_PHOENIX_IDS: &[&str] = &[
 /// UI plugins that currently only emit CSS/config without a native Discord
 /// Phoenix GPUI hook.
 pub const NOT_YET_WORKING_IDS: &[&str] = &[
-   "betterUploadButton",
    "dontRoundMyTimestamps",
    "gifProviderSwitcher",
    "imageZoom",
