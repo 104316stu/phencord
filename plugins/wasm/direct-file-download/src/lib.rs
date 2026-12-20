@@ -103,7 +103,7 @@ impl DirectFileDownload {
             }
          }
       }
-      if target.kind == MenuKind::Message {
+      if matches!(target.kind, MenuKind::Message | MenuKind::ChatImage) {
          if let Some(msg_id) = target
             .message_id
             .as_deref()
@@ -193,11 +193,8 @@ impl PluginV2 for DirectFileDownload {
    }
 
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
-      cx.ui_tap().register_menu_contributor(&[
-         MenuKind::Message,
-         MenuKind::ChatImage,
-         MenuKind::MediaViewer,
-      ])?;
+      cx.ui_tap()
+         .register_menu_contributor(&[MenuKind::Message, MenuKind::ChatImage])?;
       cx.urls().set_url_intercept_enabled(true)?;
       self.enabled = true;
       Ok(())
@@ -263,12 +260,7 @@ impl PluginV2 for DirectFileDownload {
       cx: &mut CxV2<'_, Self::Settings>,
       target: &MenuTarget,
    ) -> Vec<DynamicMenuItem> {
-      if !self.enabled
-         || !matches!(
-            target.kind,
-            MenuKind::Message | MenuKind::ChatImage | MenuKind::MediaViewer
-         )
-      {
+      if !self.enabled || !matches!(target.kind, MenuKind::Message | MenuKind::ChatImage) {
          return Vec::new();
       }
       let items = self.resolve_target_attachments(cx, target);

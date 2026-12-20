@@ -104,7 +104,6 @@ fn menu_download_uses_target_url_and_cached_message_attachments() {
    assert_eq!(h.host().menu_contributors, vec![
       MenuKind::Message,
       MenuKind::ChatImage,
-      MenuKind::MediaViewer,
    ]);
    assert!(h.host().url_intercept);
 
@@ -160,6 +159,41 @@ fn menu_download_uses_target_url_and_cached_message_attachments() {
    assert_eq!(h.host().typed_toasts.last().unwrap().1, ToastKind::Failure);
    assert_eq!(h.host().saved_attachments.len(), 4);
    assert_eq!(h.host().saved_attachments[3].2.as_deref(), Some("c.pdf"));
+
+   // Complete the remaining two in-flight downloads so the next ChatImage click
+   // immediately dispatches cached attachments via message_id.
+   let second_id = h.host().saved_attachments[2].0;
+   let third_id = h.host().saved_attachments[3].0;
+   h.dispatch_rest_response(
+      second_id,
+      Ok(&RestResponse {
+         status_code: 200,
+         body_json:   r#"{"saved":true}"#.to_owned(),
+      }),
+   );
+   h.dispatch_rest_response(
+      third_id,
+      Ok(&RestResponse {
+         status_code: 200,
+         body_json:   r#"{"saved":true}"#.to_owned(),
+      }),
+   );
+
+   // ChatImage with target.url == None resolves cached attachments via
+   // message_id.
+   let chat_cached_target = make_target(MenuKind::ChatImage, None, Some(msg_id));
+   let chat_cached_items = h.dispatch_build_menu_items(&chat_cached_target);
+   assert_eq!(chat_cached_items.len(), 1);
+   assert_eq!(chat_cached_items[0].item_id, ITEM_DIRECT_DOWNLOAD);
+   assert_eq!(chat_cached_items[0].label, "Direct Download (3)");
+   h.dispatch_menu_click(ITEM_DIRECT_DOWNLOAD, &chat_cached_target);
+   assert_eq!(h.host().saved_attachments.len(), 6);
+   assert_eq!(h.host().saved_attachments[4].2.as_deref(), Some("a.png"));
+   assert_eq!(h.host().saved_attachments[5].2.as_deref(), Some("b.jpg"));
+
+   // MediaViewer is not registered and yields no items even when url is set.
+   let viewer_target = make_target(MenuKind::MediaViewer, Some(img_url), None);
+   assert!(h.dispatch_build_menu_items(&viewer_target).is_empty());
 }
 
 #[test]
