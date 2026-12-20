@@ -231,6 +231,17 @@ fn is_r11(reg: Register) -> bool {
    )
 }
 
+fn insn_touches_r11(insn: &Instruction) -> bool {
+   is_r11(insn.memory_base())
+      || is_r11(insn.memory_index())
+      || matches!(
+         insn.mnemonic(),
+         Mnemonic::Syscall | Mnemonic::Sysretq | Mnemonic::Sysret
+      )
+      || (0..insn.op_count())
+         .any(|i| insn.op_kind(i) == OpKind::Register && is_r11(insn.op_register(i)))
+}
+
 fn is_safe_rip_rel_mem_op(insn: &Instruction) -> bool {
    if !is_relocatable_rip_mem_mnemonic(insn.mnemonic())
       || insn.memory_base() != Register::RIP
@@ -249,7 +260,12 @@ fn is_safe_rip_rel_mem_op(insn: &Instruction) -> bool {
    !(0..insn.op_count()).any(|i| insn.op_kind(i) == OpKind::Register && is_r11(insn.op_register(i)))
 }
 
-fn emit_rip_rel_mem_op(buf: &mut Vec<u8>, insn: &Instruction, tramp_base: Option<u64>) -> bool {
+fn emit_rip_rel_mem_op(
+   buf: &mut Vec<u8>,
+   insn: &Instruction,
+   tramp_base: Option<u64>,
+   allow_r11_scratch: bool,
+) -> bool {
    if !is_safe_rip_rel_mem_op(insn) {
       return false;
    }
@@ -276,6 +292,10 @@ fn emit_rip_rel_mem_op(buf: &mut Vec<u8>, insn: &Instruction, tramp_base: Option
             }
          }
       }
+   }
+
+   if !allow_r11_scratch {
+      return false;
    }
 
    // Far fallback: `movabs r11, target_va` (preserves RFLAGS and all SysV/Win64
@@ -365,6 +385,7 @@ pub(crate) fn relocate_prologue_at(
       stolen += insn.len();
    }
 
+   let allow_r11_scratch = !insns.iter().any(insn_touches_r11);
    let mut tramp_code = Vec::with_capacity(stolen + 96);
 
    for insn in &insns {
@@ -394,7 +415,7 @@ pub(crate) fn relocate_prologue_at(
             );
             continue;
          }
-         if emit_rip_rel_mem_op(&mut tramp_code, insn, tramp_base) {
+         if emit_rip_rel_mem_op(&mut tramp_code, insn, tramp_base, allow_r11_scratch) {
             continue;
          }
          return Err(HookError::UnsupportedInstruction {
@@ -660,6 +681,7 @@ mod tests {
 
    #[test]
    fn live_executes_relocated_got_indirect_call_near_and_far() {
+      let _serial = crate::memory::test_lock();
       extern "sysv64" fn helper(a: u64, b: u64) -> u64 {
          a.wrapping_mul(3).wrapping_add(b)
       }
@@ -871,7 +893,63 @@ mod tests {
    }
 
    #[test]
+   fn rejects_far_r11_scratch_when_another_prologue_insn_touches_r11() {
+      let target = 0x5555_1882_0928u64;
+      let near_base = target + 0x0100_0000;
+      let far_base = target + 0x2_0000_0000;
+
+      // 1. `mov r11, rsp; sub rsp, 0x28; movss xmm0, [rip+disp32]` (Win64 frame
+      //    save).
+      let win64_probe: [u8; 32] = [
+         0x4C, 0x8B, 0xDC, // mov r11, rsp
+         0x48, 0x83, 0xEC, 0x28, // sub rsp, 0x28
+         0xF3, 0x0F, 0x10, 0x05, 0x10, 0x20, 0x30, 0x00, // movss xmm0, [rip+disp32]
+         0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+         0x90, 0x90,
+      ];
+      assert!(
+         relocate_prologue_at(target, &win64_probe, Some(near_base)).is_ok(),
+         "near RIP-relative rewrite must still succeed when r11 is live"
+      );
+      assert!(matches!(
+         relocate_prologue_at(target, &win64_probe, Some(far_base)),
+         Err(HookError::UnsupportedInstruction { .. })
+      ));
+      assert!(matches!(
+         relocate_prologue(target, &win64_probe),
+         Err(HookError::UnsupportedInstruction { .. })
+      ));
+
+      // 2. `mov r11, rsp; mulss xmm1, [rip+disp32]`.
+      let mul_probe: [u8; 32] = [
+         0x4C, 0x8B, 0xDC, // mov r11, rsp
+         0xF3, 0x0F, 0x59, 0x0D, 0x10, 0x20, 0x30, 0x00, // mulss xmm1, [rip+disp32]
+         0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+         0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+      ];
+      assert!(relocate_prologue_at(target, &mul_probe, Some(near_base)).is_ok());
+      assert!(matches!(
+         relocate_prologue_at(target, &mul_probe, Some(far_base)),
+         Err(HookError::UnsupportedInstruction { .. })
+      ));
+
+      // 3. `lea r11, [rip+table]; movss xmm0, [rip+const]`.
+      let lea_probe: [u8; 32] = [
+         0x4C, 0x8D, 0x1D, 0x40, 0x50, 0x60, 0x00, // lea r11, [rip+table]
+         0xF3, 0x0F, 0x10, 0x05, 0x10, 0x20, 0x30, 0x00, // movss xmm0, [rip+const]
+         0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+         0x90, 0x90,
+      ];
+      assert!(relocate_prologue_at(target, &lea_probe, Some(near_base)).is_ok());
+      assert!(matches!(
+         relocate_prologue_at(target, &lea_probe, Some(far_base)),
+         Err(HookError::UnsupportedInstruction { .. })
+      ));
+   }
+
+   #[test]
    fn live_executes_relocated_rip_rel_sse_near_and_far() {
+      let _serial = crate::memory::test_lock();
       static SCALE: f32 = 2.5;
       static FACTOR: f32 = 1.25;
       static LIMIT: f32 = 10.0;
