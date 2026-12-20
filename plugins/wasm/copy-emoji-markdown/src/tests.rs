@@ -445,3 +445,110 @@ fn reaction_count_keeps_emoji_until_last_reactor_removes() {
       }
    ]);
 }
+
+#[test]
+fn external_animated_reaction_remove_matches_partial_gateway_payloads() {
+   let mut h = TestHarnessV2::<CopyEmojiMarkdown>::new();
+   h.enable().unwrap();
+
+   let mid = "920000000000000001";
+   let ext_id = "987654321098765432";
+   let expected = [CachedEmoji::Custom {
+      id:       ext_id.to_owned(),
+      name:     "ext_spin".to_owned(),
+      animated: true,
+   }];
+
+   // External animated emoji is NOT in guild_emojis cache.
+   h.dispatch_gateway(&gw_event(
+      "MESSAGE_CREATE",
+      &format!(
+         r#"{{"id":"{mid}","reactions":[{{"emoji":{{"id":"{ext_id}","name":"ext_spin","animated":true}},"count":2}}]}}"#
+      ),
+   ));
+   assert_eq!(h.plugin().cached_emojis(mid).unwrap(), &expected);
+
+   // Partial add omitting `animated` increments count without duplicating.
+   h.dispatch_gateway(&gw_event(
+      "MESSAGE_REACTION_ADD",
+      &format!(r#"{{"message_id":"{mid}","emoji":{{"id":"{ext_id}","name":"ext_spin"}}}}"#),
+   ));
+   assert_eq!(h.plugin().cached_emojis(mid).unwrap(), &expected);
+
+   // Partial remove omitting `animated` decrements 3 -> 2.
+   h.dispatch_gateway(&gw_event(
+      "MESSAGE_REACTION_REMOVE",
+      &format!(r#"{{"message_id":"{mid}","emoji":{{"id":"{ext_id}","name":"ext_spin"}}}}"#),
+   ));
+   assert_eq!(h.plugin().cached_emojis(mid).unwrap(), &expected);
+
+   // Different snowflake ID does not decrement or evict.
+   h.dispatch_gateway(&gw_event(
+      "MESSAGE_REACTION_REMOVE",
+      &format!(
+         r#"{{"message_id":"{mid}","emoji":{{"id":"987654321098765433","name":"ext_spin"}}}}"#
+      ),
+   ));
+   assert_eq!(h.plugin().cached_emojis(mid).unwrap(), &expected);
+
+   // Partial remove omitting `name` and `animated` decrements 2 -> 1.
+   h.dispatch_gateway(&gw_event(
+      "MESSAGE_REACTION_REMOVE",
+      &format!(r#"{{"message_id":"{mid}","emoji":{{"id":"{ext_id}"}}}}"#),
+   ));
+   assert_eq!(h.plugin().cached_emojis(mid).unwrap(), &expected);
+
+   // Final partial remove omitting `name` and `animated` decrements 1 -> 0 and
+   // evicts.
+   h.dispatch_gateway(&gw_event(
+      "MESSAGE_REACTION_REMOVE",
+      &format!(
+         r#"{{"message_id":"{mid}","emoji":{{"id":"{ext_id}","name":null,"animated":null}}}}"#
+      ),
+   ));
+   assert!(h.plugin().cached_emojis(mid).is_none());
+
+   // MESSAGE_REACTION_REMOVE_EMOJI evicts with omitted `animated`.
+   h.dispatch_gateway(&gw_event(
+      "MESSAGE_CREATE",
+      &format!(
+         r#"{{"id":"{mid}","reactions":[{{"emoji":{{"id":"{ext_id}","name":"ext_spin","animated":true}},"count":3}}]}}"#
+      ),
+   ));
+   h.dispatch_gateway(&gw_event(
+      "MESSAGE_REACTION_REMOVE_EMOJI",
+      &format!(r#"{{"message_id":"{mid}","emoji":{{"id":"{ext_id}","name":"ext_spin"}}}}"#),
+   ));
+   assert!(h.plugin().cached_emojis(mid).is_none());
+
+   // MESSAGE_REACTION_REMOVE_EMOJI evicts with omitted `name` and `animated`.
+   h.dispatch_gateway(&gw_event(
+      "MESSAGE_CREATE",
+      &format!(
+         r#"{{"id":"{mid}","reactions":[{{"emoji":{{"id":"{ext_id}","name":"ext_spin","animated":true}},"count":3}}]}}"#
+      ),
+   ));
+   h.dispatch_gateway(&gw_event(
+      "MESSAGE_REACTION_REMOVE_EMOJI",
+      &format!(r#"{{"message_id":"{mid}","emoji":{{"id":"{ext_id}"}}}}"#),
+   ));
+   assert!(h.plugin().cached_emojis(mid).is_none());
+
+   // Invalid custom id must not fall back to matching a Unicode emoji by name.
+   let unicode_mid = "920000000000000002";
+   h.dispatch_gateway(&gw_event(
+      "MESSAGE_CREATE",
+      &format!(
+         r#"{{"id":"{unicode_mid}","reactions":[{{"emoji":{{"id":null,"name":"🔥"}},"count":1}}]}}"#
+      ),
+   ));
+   h.dispatch_gateway(&gw_event(
+      "MESSAGE_REACTION_REMOVE",
+      &format!(r#"{{"message_id":"{unicode_mid}","emoji":{{"id":"invalid","name":"🔥"}}}}"#),
+   ));
+   assert_eq!(h.plugin().cached_emojis(unicode_mid).unwrap(), &[
+      CachedEmoji::Unicode {
+         text: "🔥".to_owned(),
+      }
+   ]);
+}

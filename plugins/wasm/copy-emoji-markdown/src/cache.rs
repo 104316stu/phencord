@@ -209,6 +209,36 @@ impl CachedMessageEmojis {
    }
 }
 
+#[derive(Clone, Copy)]
+enum EmojiIdentity<'a> {
+   Custom(&'a str),
+   Unicode(&'a str),
+}
+
+impl EmojiIdentity<'_> {
+   fn from_field(field: &EmojiField) -> Option<EmojiIdentity<'_>> {
+      if let Some(id) = field.id.as_deref().and_then(validate_snowflake) {
+         return Some(EmojiIdentity::Custom(id));
+      }
+      if field.id.is_some() {
+         return None;
+      }
+      field
+         .name
+         .as_deref()
+         .and_then(sanitize_unicode_emoji)
+         .map(EmojiIdentity::Unicode)
+   }
+}
+
+fn same_emoji_identity(existing: &CachedEmoji, target: EmojiIdentity<'_>) -> bool {
+   match (existing, target) {
+      (CachedEmoji::Custom { id, .. }, EmojiIdentity::Custom(target_id)) => id == target_id,
+      (CachedEmoji::Unicode { text }, EmojiIdentity::Unicode(target_text)) => text == target_text,
+      _ => false,
+   }
+}
+
 /// Bounded FIFO caches mapping guild emoji IDs and message IDs to emoji
 /// metadata.
 #[derive(Debug, Default)]
@@ -277,13 +307,16 @@ impl EmojiCache {
             break;
          }
          if let Some(field) = rx.emoji.as_ref() {
-            if let Some(emoji) = self.resolve_emoji_field(field) {
-               let count = rx.count.unwrap_or(1).max(1);
-               if let Some((_, existing_count)) = out.iter_mut().find(|(e, _)| e == &emoji) {
-                  *existing_count = existing_count.saturating_add(count);
-               } else {
-                  out.push((emoji, count));
-               }
+            let Some(key) = EmojiIdentity::from_field(field) else {
+               continue;
+            };
+            let count = rx.count.unwrap_or(1).max(1);
+            if let Some((_, existing_count)) =
+               out.iter_mut().find(|(e, _)| same_emoji_identity(e, key))
+            {
+               *existing_count = existing_count.saturating_add(count);
+            } else if let Some(emoji) = self.resolve_emoji_field(field) {
+               out.push((emoji, count));
             }
          }
       }
@@ -346,16 +379,28 @@ impl EmojiCache {
       let Some(field) = payload.emoji.as_ref() else {
          return;
       };
+      let Some(key) = EmojiIdentity::from_field(field) else {
+         return;
+      };
+      if let Some(entry) = self.messages.get_mut(mid) {
+         if let Some((_, count)) = entry
+            .reactions
+            .iter_mut()
+            .find(|(e, _)| same_emoji_identity(e, key))
+         {
+            *count = count.saturating_add(1);
+            return;
+         }
+         if entry.reactions.len() >= MAX_REACTIONS_PER_MESSAGE {
+            return;
+         }
+      }
       let Some(emoji) = self.resolve_emoji_field(field) else {
          return;
       };
       if let Some(entry) = self.messages.get_mut(mid) {
-         if let Some((_, count)) = entry.reactions.iter_mut().find(|(e, _)| e == &emoji) {
-            *count = count.saturating_add(1);
-         } else if entry.reactions.len() < MAX_REACTIONS_PER_MESSAGE {
-            entry.reactions.push((emoji, 1));
-            entry.rebuild_combined();
-         }
+         entry.reactions.push((emoji, 1));
+         entry.rebuild_combined();
          return;
       }
       let mut entry = CachedMessageEmojis {
@@ -374,12 +419,16 @@ impl EmojiCache {
       let Some(field) = payload.emoji.as_ref() else {
          return;
       };
-      let Some(target) = self.resolve_emoji_field(field) else {
+      let Some(target) = EmojiIdentity::from_field(field) else {
          return;
       };
       let should_drop = if let Some(entry) = self.messages.get_mut(mid) {
          let mut removed = false;
-         if let Some(idx) = entry.reactions.iter().position(|(e, _)| e == &target) {
+         if let Some(idx) = entry
+            .reactions
+            .iter()
+            .position(|(e, _)| same_emoji_identity(e, target))
+         {
             if entry.reactions[idx].1 > 1 {
                entry.reactions[idx].1 -= 1;
             } else {
@@ -406,11 +455,13 @@ impl EmojiCache {
       let Some(field) = payload.emoji.as_ref() else {
          return;
       };
-      let Some(target) = self.resolve_emoji_field(field) else {
+      let Some(target) = EmojiIdentity::from_field(field) else {
          return;
       };
       let should_drop = if let Some(entry) = self.messages.get_mut(mid) {
-         entry.reactions.retain(|(existing, _)| existing != &target);
+         entry
+            .reactions
+            .retain(|(existing, _)| !same_emoji_identity(existing, target));
          entry.rebuild_combined();
          entry.combined.is_empty()
       } else {
