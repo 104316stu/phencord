@@ -278,6 +278,10 @@ impl WasmBridgeState {
       v2_policy_state::set_active_gateway_events_mask(
          v2_policy_state::compute_gateway_events_mask(&gw_events),
       );
+      let track_channel = grants.contains(Grant::OutgoingMessage)
+         || grants.contains_v2(phencord_sdk::types_v2::GrantV2::Keybind)
+         || grants.contains_v2(phencord_sdk::types_v2::GrantV2::Navigation);
+      crate::actions::set_active_channel_tracking(track_channel);
       publish_active_snapshot(active_set, ui_mouse_ids, grants);
    }
 
@@ -748,6 +752,7 @@ pub(crate) fn reset_for_tests() {
    v2_backend_wave3::reset_for_tests();
    v2_backend_policy::reset_for_tests();
    crate::wasm_v2_io::reset_for_tests();
+   crate::actions::set_active_channel_tracking(false);
 }
 
 #[cfg(test)]

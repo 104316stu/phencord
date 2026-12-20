@@ -401,6 +401,29 @@ pub(super) fn execute_read_under_guard<R>(
    }
 }
 
+/// Looks up `channel_id`'s owning guild ID (`Some(Some(gid))` for guild
+/// channels, `Some(None)` for DMs or uncached channels, or `None` when the
+/// store is unavailable) while already inside `app::with_app_update`.
+pub(super) fn lookup_channel_guild_in_update(
+   app_ptr: usize,
+   core: &ResolvedActions,
+   channel_id: u64,
+) -> Option<Option<u64>> {
+   if in_hook_scope() || channel_id == 0 {
+      return None;
+   }
+   let st = store_addrs()?;
+   if !st.has_store_read(core) {
+      return None;
+   }
+   execute_read_under_guard(
+      move |view| view.channel(channel_id).and_then(|c| c.guild_id),
+      app_ptr,
+      core,
+      &st,
+   )
+}
+
 /// Schedules a read-guarded store snapshot on Discord's UI thread (never runs
 /// inside a hook), then passes the owned result to `cb` outside both the read
 /// guard and the App update wrapper. Returns `true` iff queued.

@@ -189,11 +189,13 @@ impl HostBackend for LoaderHostBackend {
    }
 
    fn active_channel_id(&self) -> Result<Option<String>, HostError> {
-      Ok(None)
+      crate::actions::request_active_channel_refresh_if_stale();
+      Ok(crate::actions::active_channel_id().map(|id| id.to_string()))
    }
 
    fn active_guild_id(&self) -> Result<Option<String>, HostError> {
-      Ok(None)
+      crate::actions::request_active_channel_refresh_if_stale();
+      Ok(crate::actions::active_guild_id().map(|id| id.to_string()))
    }
 
    fn emit_local_notice(

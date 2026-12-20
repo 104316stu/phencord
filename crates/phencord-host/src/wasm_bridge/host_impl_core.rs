@@ -149,3 +149,45 @@ impl LoaderHostBackend {
       f(&cfg)
    }
 }
+
+#[cfg(test)]
+mod tests {
+   use phencord_wasm_host::HostBackend;
+
+   use super::*;
+
+   #[test]
+   fn loader_host_backend_reports_cached_active_channel_and_guild() {
+      let _lock = crate::actions::tests::ACTIONS_TEST_LOCK
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      crate::actions::reset_active_channel_for_tests();
+      let backend =
+         LoaderHostBackend::new(Arc::new(RwLock::new(Arc::new(PhencordConfig::default()))));
+
+      assert_eq!(backend.active_channel_id(), Ok(None));
+      assert_eq!(backend.active_guild_id(), Ok(None));
+
+      crate::actions::record_active_location_for_tests(Some(123456789012345678), Some(Some(98765)));
+      assert_eq!(
+         backend.active_channel_id(),
+         Ok(Some("123456789012345678".to_owned()))
+      );
+      assert_eq!(backend.active_guild_id(), Ok(Some("98765".to_owned())));
+
+      // Channel switch without store confirmation drops stale guild ID.
+      crate::actions::record_selected_channel(555666777);
+      assert_eq!(
+         backend.active_channel_id(),
+         Ok(Some("555666777".to_owned()))
+      );
+      assert_eq!(backend.active_guild_id(), Ok(None));
+
+      // Clearing resets both IDs to `None`.
+      crate::actions::record_active_location_for_tests(None, None);
+      assert_eq!(backend.active_channel_id(), Ok(None));
+      assert_eq!(backend.active_guild_id(), Ok(None));
+
+      crate::actions::reset_active_channel_for_tests();
+   }
+}

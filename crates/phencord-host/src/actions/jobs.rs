@@ -312,6 +312,7 @@ pub(super) fn on_frame_tick() {
    if WAITING_FOR_APP.swap(false, Ordering::AcqRel) {
       schedule_drain();
    }
+   super::active_channel::maybe_refresh_on_frame();
    if PENDING_COUNT.load(Ordering::Acquire) == 0 {
       STALLED_FRAMES.store(0, Ordering::Relaxed);
       return;

@@ -5,6 +5,7 @@
 //! client ops, and attachment download helpers.
 
 mod abi;
+mod active_channel;
 mod addrs;
 mod app;
 mod clipboard;
@@ -36,6 +37,19 @@ mod workspace;
 
 use std::ffi::c_void;
 
+pub(crate) use active_channel::{
+   active_channel_id,
+   active_guild_id,
+   mark_active_channel_stale,
+   record_selected_channel,
+   request_active_channel_refresh_if_stale,
+   set_active_channel_tracking,
+};
+#[cfg(test)]
+pub(crate) use active_channel::{
+   record_active_location_for_tests,
+   reset_for_tests as reset_active_channel_for_tests,
+};
 pub(crate) use addrs::{
    ACTIONS_ENABLED_ON_MACOS,
    has_composer_insert_sigs,
