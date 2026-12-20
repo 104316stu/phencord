@@ -485,13 +485,18 @@ fn utf8_multibyte_and_emoji_strings_keep_char_boundaries() {
       assert!(!spans.is_empty());
    }
 
-   // Truncation at MAX_HIGHLIGHT_BYTES must never slice through a 4-byte emoji.
-   let emoji_payload = "🦀".repeat(MAX_HIGHLIGHT_BYTES / 4 + 10);
-   let spans = highlight_code("rust", &emoji_payload, &DARK_PLUS);
-   assert_valid_spans(&emoji_payload, &spans);
-   if let Some(last) = spans.last() {
-      assert!(last.end <= MAX_HIGHLIGHT_BYTES);
-      assert!(emoji_payload.is_char_boundary(last.end));
+   // Truncation at MAX_HIGHLIGHT_BYTES must never slice through a 4-byte emoji,
+   // including when a 1-byte ASCII prefix misaligns every emoji across the cap.
+   for emoji_payload in [
+      "🦀".repeat(MAX_HIGHLIGHT_BYTES / 4 + 10),
+      format!("a{}", "🦀".repeat(MAX_HIGHLIGHT_BYTES / 4 + 10)),
+   ] {
+      let spans = highlight_code("rust", &emoji_payload, &DARK_PLUS);
+      assert_valid_spans(&emoji_payload, &spans);
+      if let Some(last) = spans.last() {
+         assert!(last.end <= MAX_HIGHLIGHT_BYTES);
+         assert!(emoji_payload.is_char_boundary(last.end));
+      }
    }
 }
 

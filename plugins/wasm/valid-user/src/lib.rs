@@ -356,7 +356,7 @@ impl PluginV2 for ValidUser {
          return Vec::new();
       }
       let now_ms = cx.time().now_ms().unwrap_or(0);
-      let mut resolved = Vec::new();
+      let mut resolved: Vec<(String, String, String)> = Vec::new();
 
       if let Some(label) = node.label.as_deref() {
          for span in find_mentions(label) {

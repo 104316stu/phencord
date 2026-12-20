@@ -292,6 +292,17 @@ fn lifecycle_policy_custom_fetch_and_opacity_snapshot() {
    );
    assert_eq!(h.host().wave3_client_policy, Some((0, None, None)));
 
+   // Restore active non-zero policy before disable_v2 to prove disable clears
+   // it.
+   h.set_setting(
+      "tryDiscordHighlighter",
+      SettingValue::String("SECONDARY".to_owned()),
+   );
+   assert_eq!(
+      h.host().wave3_client_policy,
+      Some((POLICY_SHIKI_CODEBLOCKS, None, None))
+   );
+
    h.disable();
    assert_eq!(h.host().wave3_client_policy, Some((0, None, None)));
    assert_eq!(h.host().v1.css, None);

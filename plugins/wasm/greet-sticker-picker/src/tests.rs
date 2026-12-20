@@ -228,6 +228,23 @@ fn slash_greet_supports_greet_and_message_modes_and_ignores_non_commands() {
       Some(ToastKind::Failure)
    );
 
+   // Non-snowflake payload.channel_id must be rejected without dispatching
+   // REST.
+   let rest_before = h.host().rest_requests.len();
+   for bad_ch in ["not-a-snowflake", "12345", "../channels/123", ""] {
+      let payload = format!(r#"{{"content":"/greet {STICKER_ID}","channel_id":"{bad_ch}"}}"#);
+      assert_eq!(h.dispatch_outgoing(&payload), Verdict::Block);
+      assert_eq!(
+         h.host().rest_requests.len(),
+         rest_before,
+         "non-snowflake channel_id {bad_ch:?} must not enqueue REST request"
+      );
+      assert_eq!(
+         h.host().typed_toasts.last().map(|t| t.1),
+         Some(ToastKind::Failure)
+      );
+   }
+
    h.dispatch_rest_response(h.host().rest_requests[0].0, Err(HostError::Unavailable));
    assert_eq!(
       h.host().typed_toasts.last().map(|t| t.1),

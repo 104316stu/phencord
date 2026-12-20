@@ -147,7 +147,11 @@ pub(super) fn is_http_or_https_url(url: &str) -> bool {
 
 /// Exact output of `set_zoom` pan-bound recomputation:
 /// `(max_y, min_y, min_x, max_x, pan_x, pan_y, clamped_zoom)`.
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   test
+))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compute_avatar_zoom_pan(
    zoom: f32,
@@ -190,7 +194,11 @@ pub(super) fn compute_avatar_zoom_pan(
 
 /// Reads `since: Option<u64>` from a compacted 32-byte friend-request entry
 /// verified on macOS `arm64` `2.0.101686` (`+0x00` tag == 1, `+0x08` value).
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   test
+))]
 #[inline]
 fn entry_since(entry: &[u8; 32]) -> Option<u64> {
    let tag = u64::from_ne_bytes([
@@ -206,7 +214,11 @@ fn entry_since(entry: &[u8; 32]) -> Option<u64> {
 
 /// Stably sorts compacted 32-byte friend-request entries by `since` while
 /// placing entries without a timestamp at the end.
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   test
+))]
 pub(super) fn sort_friend_request_entries(entries: &mut [[u8; 32]], mode: u8) {
    use std::cmp::Ordering as CmpOrdering;
 

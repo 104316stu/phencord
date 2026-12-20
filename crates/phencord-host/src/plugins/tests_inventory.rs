@@ -1,5 +1,5 @@
-//! Unit tests for the 180-plugin inventory, schema validation, dependencies,
-//! and legacy aliases.
+//! Unit tests for the host-resident + catalog inventory, schema validation,
+//! dependencies, and legacy aliases.
 
 use std::collections::HashSet;
 
@@ -12,17 +12,17 @@ use crate::plugins::api::{
 };
 
 #[test]
-fn inventory_has_83_host_entries_and_valid_schema() {
+fn inventory_has_25_host_entries_and_valid_schema() {
    let native = all_native_specs();
    let all = all_specs_including_fakenitro();
 
    assert_eq!(
       all.len(),
-      83,
-      "expected 83 host entries (1 FakeNitro + 81 user catalog + 1 hidden noMiddleClickPaste), got {}",
+      25,
+      "expected 25 host entries (1 FakeNitro + 23 user catalog + 1 hidden noMiddleClickPaste), got {}",
       all.len()
    );
-   assert_eq!(native.len(), 82);
+   assert_eq!(native.len(), 24);
 
    let mut seen_ids = HashSet::with_capacity(all.len());
    let mut duplicate_ids = Vec::new();
@@ -307,13 +307,25 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
       assert!(!plugin_support(id).is_working());
       assert_eq!(plugin_support(id).card_badge(), Some("Built into Discord"));
    }
-   // Discord already saves voice messages; colorSighted has no status dot
-   // painter yet.
+   // Reclassified Wave 3 findings: Discord already saves voice messages and
+   // renders onboarding with zero click delay; cross-origin WebView embeds are
+   // unsupported on Phoenix.
    assert_eq!(
       plugin_support("voiceDownload"),
       PluginSupport::BuiltIntoDiscord
    );
-   assert_eq!(plugin_support("colorSighted"), PluginSupport::NotYetWorking);
+   assert_eq!(
+      plugin_support("noOnboardingDelay"),
+      PluginSupport::BuiltIntoDiscord
+   );
+   assert_eq!(
+      plugin_support("betterYoutubeEmbeds.desktop"),
+      PluginSupport::UnsupportedOnPhoenix
+   );
+   assert_eq!(
+      plugin_support("fixSpotifyEmbeds.desktop"),
+      PluginSupport::UnsupportedOnPhoenix
+   );
 
    // Spot-check the sole host-resident native plugin after core/api cleanup.
    for id in ["fakeNitro", "fakenitro"] {
@@ -333,7 +345,8 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
       "noMiddleClickPaste should be unavailable on this platform"
    );
 
-   // Retired native/pseudo-plugin IDs must not remain in the native registry.
+   // Retired native/pseudo-plugin IDs and Wave 3 WASM-migrated IDs must not
+   // remain in the native registry.
    for id in [
       "noF1",
       "openInApp",
@@ -342,6 +355,13 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
       "startupTimings",
       "biggerStreamPreview",
       "callTimer",
+      "colorSighted",
+      "dearrow",
+      "greetStickerPicker",
+      "noProfileThemes",
+      "shikiCodeblocks.desktop",
+      "translate",
+      "unlockedAvatarZoom",
       "_core/accessGate",
       "_core/settings",
       "_core/noTrack",

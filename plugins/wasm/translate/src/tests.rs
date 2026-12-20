@@ -152,10 +152,15 @@ fn request_builders_redact_secrets_and_parse_all_providers() {
          .any(|h| h.name == "authorization" && h.value == "super-secret-kagi")
    );
 
-   // Control characters rejected in keys.
-   s.deepl_api_key = "bad\r\nInject: 1".to_owned();
+   // Empty, whitespace-only, and control-character API keys rejected for DeepL.
    s.service = "deepl".to_owned();
-   assert!(build_translate_request(&s, "hi", "auto", "en").is_err());
+   for bad_key in ["", "   \t  ", "bad\r\nInject: 1"] {
+      s.deepl_api_key = bad_key.to_owned();
+      assert!(
+         build_translate_request(&s, "hi", "auto", "en").is_err(),
+         "DeepL request must reject key {bad_key:?}"
+      );
+   }
 
    // Google Translate URL & streaming parser.
    s.service = "google".to_owned();

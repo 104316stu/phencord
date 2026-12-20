@@ -37,6 +37,7 @@ use crate::{
       DearrowEntry,
       MAX_CACHE_ENTRIES,
       MAX_TOOLTIP_BYTES,
+      branding_url,
       clamp_tooltip,
       extract_youtube_video_id,
       parse_branding_response,
@@ -95,6 +96,25 @@ fn youtube_id_extraction_and_branding_parser_are_strict() {
       "https://user@youtube.com/watch?v=dQw4w9WgXcQ",
    ] {
       assert!(extract_youtube_video_id(bad).is_none(), "must reject {bad}");
+   }
+
+   assert_eq!(
+      branding_url("dQw4w9WgXcQ").as_deref(),
+      Some("https://sponsor.ajay.app/api/branding?videoID=dQw4w9WgXcQ")
+   );
+   for bad_id in [
+      "",
+      "short",
+      "too_long_video_id",
+      "../etc/pass",
+      "dQw4w9WgXc!",
+      "a/b/c/d/e/f",
+   ] {
+      assert_eq!(
+         branding_url(bad_id),
+         None,
+         "branding_url must reject {bad_id:?}"
+      );
    }
 
    let body = json!({

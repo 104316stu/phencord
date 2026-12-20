@@ -353,9 +353,9 @@ fn partial_availability_keeps_plugins_native_and_describes_missing_parts() {
 #[test]
 fn static_marks_stay_primary_even_for_plugins_with_missing_scan_backed_hooks() {
    let empty = ScanAvailability::default();
-   // These plugins declare real scan-backed hooks (OUTGOING, INCOMING,
-   // GATEWAY); static marks must still win.
-   for id in ["gifProviderSwitcher", "dearrow", "permissionsViewer"] {
+   // These plugins declare real scan-backed hooks (EDIT_MESSAGE, INCOMING);
+   // static marks must still win.
+   for id in ["addAttachments", "alwaysAnimate"] {
       let spec = find_spec(id).unwrap();
       assert!(
          !spec.capabilities.is_empty(),

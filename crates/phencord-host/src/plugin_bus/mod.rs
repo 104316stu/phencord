@@ -31,6 +31,7 @@ pub(crate) mod telemetry;
 mod wave2_ui;
 mod wave3_hooks;
 mod wave3_hooks_part2;
+mod wave3_hooks_part3;
 #[cfg(test)] mod wave3_hooks_tests;
 mod wave3_policy;
 

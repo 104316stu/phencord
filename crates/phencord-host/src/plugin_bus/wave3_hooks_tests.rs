@@ -223,6 +223,24 @@ fn sort_friend_request_entries_sorts_stably_with_missing_timestamps_last() {
 }
 
 #[test]
+fn color_sighted_status_geom_maps_only_non_typing_shapes_1_to_4() {
+   use super::wave3_hooks_part3::map_avatar_status_geom_args;
+   for status in 1..=4 {
+      assert_eq!(map_avatar_status_geom_args(true, status, 1, 0), (0, 0, 0));
+      assert_eq!(
+         map_avatar_status_geom_args(false, status, 1, 0),
+         (status, 1, 0)
+      );
+      assert_eq!(
+         map_avatar_status_geom_args(true, status, 0, 1),
+         (status, 0, 1)
+      );
+   }
+   assert_eq!(map_avatar_status_geom_args(true, 0, 1, 0), (0, 1, 0));
+   assert_eq!(map_avatar_status_geom_args(true, 5, 0, 0), (5, 0, 0));
+}
+
+#[test]
 fn install_wave3_hooks_with_default_sigs_is_safe_noop() {
    let summary = install_wave3_hooks(0, &Wave3HookSigs::default());
    assert_eq!(summary.installed, 0);

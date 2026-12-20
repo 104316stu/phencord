@@ -18,42 +18,21 @@ use super::{
    *,
 };
 
-const AUDITED_NOT_YET_WORKING_28: &[&str] = &[
+const REMAINING_NOT_YET_WORKING_7: &[&str] = &[
    "addAttachments",
    "alwaysAnimate",
-   "alwaysTrust",
-   "copyEmojiMarkdown",
-   "dearrow",
-   "decor",
-   "editUsers",
-   "expressionManager",
-   "fakeProfileThemes",
-   "gifProviderSwitcher",
-   "greetStickerPicker",
-   "mutualGroupDMs",
-   "noProfileThemes",
-   "permissionsViewer",
-   "petpet",
-   "previewMessage",
-   "replyTimestamp",
-   "reverseImageSearch",
-   "reviewDB",
-   "serverListIndicators",
-   "shikiCodeblocks.desktop",
-   "showConnections",
-   "showTimeoutDuration",
-   "translate",
-   "userMessagesPronouns",
-   "usrbg",
-   "vencordToolbox",
-   "viewIcons",
+   "favEmojiFirst",
+   "mentionAvatars",
+   "mutedServersActivityBadge",
+   "noServerEmojis",
+   "overrideForumDefaults",
 ];
 
 #[test]
-fn audited_broken_plugins_are_marked_not_yet_working() {
+fn remaining_unmigrated_plugins_are_marked_not_yet_working() {
    let _env = TestEnvGuard::acquire();
-   assert_eq!(AUDITED_NOT_YET_WORKING_28.len(), 28);
-   for &id in AUDITED_NOT_YET_WORKING_28 {
+   assert_eq!(REMAINING_NOT_YET_WORKING_7.len(), 7);
+   for &id in REMAINING_NOT_YET_WORKING_7 {
       assert!(
          NOT_YET_WORKING_IDS.contains(&id),
          "{id} must be listed in NOT_YET_WORKING_IDS"
@@ -267,14 +246,10 @@ fn non_native_plugins_never_activate_request_hooks_or_mutate_payloads() {
       .collect();
 
    // Enable every NotYetWorking, UnsupportedOnPhoenix, and BuiltIntoDiscord
-   // plugin in config, including settings that previously caused rewrites.
+   // plugin in config.
    for &id in &all_non_native {
       cfg.plugins.insert(id.to_owned(), true);
    }
-   cfg.set_plugin_setting("gifProviderSwitcher", "provider", json!("tenor"));
-   cfg.set_plugin_setting("dearrow", "replaceElements", json!("0"));
-   cfg.set_plugin_setting("dearrow", "dearrowByDefault", json!(true));
-   cfg.set_plugin_setting("silentMessageToggle", "autoDisable", json!(false));
 
    init_at_boot(&cfg);
    // Also exercise hot-reload path with every non-Native plugin enabled.

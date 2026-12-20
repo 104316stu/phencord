@@ -27,6 +27,7 @@ use super::{
    install_plugin_hooks::attach_once,
    retry::SyncOutcome,
    wave3_hooks_part2,
+   wave3_hooks_part3,
    wave3_policy::{
       POLICY_PICTURE_IN_PICTURE,
       POLICY_REVEAL_ALL_SPOILERS,
@@ -52,7 +53,10 @@ impl Wave3InstallSummary {
    }
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64")
+))]
 const MAX_URL_SLICE_BYTES: usize = 8192;
 const SPOILER_KIND_USER: u8 = 4;
 
@@ -64,14 +68,20 @@ static ORIG_SPOILER_INLINE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SPOILER_APP: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SPOILER_STATE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_MOD_VIEW_PERM: AtomicUsize = AtomicUsize::new(0);
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64")
+))]
 static ORIG_SUSPICIOUS_DOWNLOAD: AtomicUsize = AtomicUsize::new(0);
 
 type SessionBoolFn = unsafe extern "C" fn(*const c_void) -> u8;
 type SpoilerInlineFn = unsafe extern "C" fn(*const c_void, u64, u16) -> u8;
 type SpoilerItemFn = unsafe extern "C" fn(*const c_void, u64, u64, u8, u8) -> u8;
 type ModViewPermFn = unsafe extern "C" fn(*const c_void, u64) -> u8;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64")
+))]
 type SuspiciousDownloadFn = unsafe extern "C" fn(*mut u64, *const u8, usize) -> *mut u64;
 
 /// Installs every ABI-verified Wave 3 hook whose RVA is present in `sigs`.
@@ -198,7 +208,10 @@ unsafe fn sync_wave3_hooks_inner(
          false,
          outcome,
       );
-      #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+      #[cfg(any(
+         all(target_os = "macos", target_arch = "aarch64"),
+         all(target_os = "windows", target_arch = "x86_64")
+      ))]
       {
          let trust_on = attach_all
             || is_policy_enabled(super::wave3_policy::POLICY_ALWAYS_TRUST)
@@ -214,11 +227,20 @@ unsafe fn sync_wave3_hooks_inner(
             outcome,
          );
       }
-      #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+      #[cfg(not(any(
+         all(target_os = "macos", target_arch = "aarch64"),
+         all(target_os = "windows", target_arch = "x86_64")
+      )))]
       if attach_all {
          summary.skipped += usize::from(sigs.suspicious_download_rva.is_some());
       }
       summary.merge(wave3_hooks_part2::install_part2(
+         base_live,
+         sigs,
+         outcome,
+         only_active,
+      ));
+      summary.merge(wave3_hooks_part3::install_part3(
          base_live,
          sigs,
          outcome,
@@ -417,7 +439,10 @@ unsafe extern "C" fn detour_mod_view_perm_gate(store: *const c_void, guild_id: u
    unsafe { orig(store, guild_id) }
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64")
+))]
 unsafe extern "C" fn detour_suspicious_download(
    sret: *mut u64,
    url_ptr: *const u8,

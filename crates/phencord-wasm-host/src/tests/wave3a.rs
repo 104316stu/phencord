@@ -205,6 +205,57 @@ fn host_actions_keybinds_policy_and_validators_enforce_bounds() {
       }])
       .is_ok()
    );
+   // W3-M4b: more than 8 distinct valid chords must return LimitExceeded.
+   let nine_chords = [
+      KeyChord {
+         key:       ChordKey::ArrowUp,
+         modifiers: KeyModifiers::CTRL,
+      },
+      KeyChord {
+         key:       ChordKey::ArrowUp,
+         modifiers: KeyModifiers::SHIFT,
+      },
+      KeyChord {
+         key:       ChordKey::ArrowUp,
+         modifiers: KeyModifiers::ALT,
+      },
+      KeyChord {
+         key:       ChordKey::ArrowUp,
+         modifiers: KeyModifiers::CTRL | KeyModifiers::SHIFT,
+      },
+      KeyChord {
+         key:       ChordKey::ArrowUp,
+         modifiers: KeyModifiers::CTRL | KeyModifiers::ALT,
+      },
+      KeyChord {
+         key:       ChordKey::ArrowUp,
+         modifiers: KeyModifiers::SHIFT | KeyModifiers::ALT,
+      },
+      KeyChord {
+         key:       ChordKey::ArrowDown,
+         modifiers: KeyModifiers::CTRL,
+      },
+      KeyChord {
+         key:       ChordKey::ArrowDown,
+         modifiers: KeyModifiers::SHIFT,
+      },
+      KeyChord {
+         key:       ChordKey::ArrowDown,
+         modifiers: KeyModifiers::ALT,
+      },
+   ];
+   assert_eq!(
+      validate_keybinds(&nine_chords),
+      Err(HostError::LimitExceeded)
+   );
+
+   // W3-M2a: delete_message without MessageActions must fail with
+   // PermissionDenied even when gesture_token and snowflakes are valid.
+   let (mut no_msg_grant, _) = make_state(&[GrantV2::ReadStateActions]);
+   assert_eq!(
+      host_actions::Host::delete_message(&mut no_msg_grant, CH.into(), MSG.into(), 9),
+      Err(wt::HostError::PermissionDenied)
+   );
 
    // Host imports + cleanup revocation.
    let (mut state, backend) = make_state(&[
@@ -216,6 +267,11 @@ fn host_actions_keybinds_policy_and_validators_enforce_bounds() {
       GrantV2::OpenUrl,
       GrantV2::ComposerWrite,
    ]);
+   // W3-M3: mark_guilds_read enforces MAX_MARK_GUILDS_BATCH (256).
+   assert_eq!(
+      host_actions::Host::mark_guilds_read(&mut state, too_many_guilds),
+      Err(wt::HostError::LimitExceeded)
+   );
    assert_eq!(
       host_actions::Host::edit_message(&mut state, CH.into(), MSG.into(), "hi".into(), 0),
       Err(wt::HostError::InvalidArgument)
