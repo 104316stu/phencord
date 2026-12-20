@@ -146,7 +146,7 @@ enum PendingKind {
     tags = ["Appearance", "Customisation"],
     default_enabled = false,
     requires_restart = false,
-    needs = [DynamicTheme, UiSurface, Time],
+    needs = [DynamicTheme, UiSurface, Time, Gateway],
     needs_v2 = [HttpFetch, OpenUrl, UiTapLayout, UiTapMouse],
     hooks = [UiLayout, UiMouse, HttpResponse],
 )]
@@ -303,8 +303,8 @@ impl PluginV2 for Decor {
       }
       let settings = cx.settings().clone();
       let active_url = self.user_decoration_url(&uid).or_else(|| {
-         settings
-            .agreed_to_guidelines
+         let is_own = cx.gateway().is_own_account(&uid).unwrap_or(false);
+         (settings.agreed_to_guidelines && is_own)
             .then(|| validate_decoration_target(&settings.change_decoration))
             .flatten()
       });

@@ -67,7 +67,8 @@ fn manifest_matches_catalog() {
    assert!(m.base.dependencies.is_empty());
    assert!(m.needs_v2.contains(&GrantV2::HttpFetch));
    assert!(m.needs_v2.contains(&GrantV2::OpenUrl));
-   assert!(!m.base.needs.contains(&Grant::Gateway));
+   assert!(m.base.needs.contains(&Grant::Gateway));
+   assert!(!m.hooks.contains(ImplementedHooks::GATEWAY_EVENT));
    assert!(m.hooks.contains(ImplementedHooks::HTTP_RESPONSE));
 
    let keys: Vec<&str> = m.base.settings.iter().map(|s| s.key.as_str()).collect();
@@ -322,4 +323,53 @@ fn presets_and_user_maps_stay_aligned_on_wrong_types() {
    assert_eq!(users[0].1, None);
    assert_eq!(users[1].1, None);
    assert_eq!(users[2].1.as_deref(), Some("goodhash99"));
+}
+
+#[test]
+fn local_change_decoration_fallback_only_applies_to_own_account() {
+   let self_id = "110000000000000001";
+   let other_id = "110000000000000002";
+
+   let mut h = TestHarnessV2::<Decor>::new();
+   h.host_mut().v1.current_user_id = Some(self_id.to_owned());
+   h.enable().unwrap();
+   h.set_setting("agreedToGuidelines", SettingValue::Bool(true));
+   h.set_setting(
+      "changeDecoration",
+      SettingValue::String("customhash01".to_owned()),
+   );
+
+   // Seed both accounts with no remote Decor entry.
+   let other_ops = h.dispatch_ui(&profile_node(other_id));
+   let UiOp::PushElement(UiElement::Row(other_row)) = &other_ops[0] else {
+      panic!("expected Row for other user");
+   };
+   assert!(
+      other_row
+         .children
+         .iter()
+         .all(|c| !matches!(c, UiLeafElement::Text(t) if t.text == "Decor Active"))
+   );
+   assert!(!h.host().v1.badges.contains_key("decor-active"));
+
+   // Local account without a remote Decor entry still receives changeDecoration
+   // fallback.
+   let self_ops = h.dispatch_ui(&profile_node(self_id));
+   let UiOp::PushElement(UiElement::Row(self_row)) = &self_ops[0] else {
+      panic!("expected Row for self user");
+   };
+   assert!(
+      self_row
+         .children
+         .iter()
+         .any(|c| matches!(c, UiLeafElement::Text(t) if t.text == "Decor Active"))
+   );
+   assert_eq!(
+      h.host()
+         .v1
+         .badges
+         .get("decor-active")
+         .map(|b| b.target_id.as_str()),
+      Some(self_id)
+   );
 }
