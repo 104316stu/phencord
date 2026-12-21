@@ -21,7 +21,7 @@ Discord's native rewrite (Discord Phoenix, currently shipped on the `Discord Dev
 
 Phencord injects a native Rust library directly into the Discord Phoenix binary. It renders settings tabs inside Discord's own GPUI tree (`Phencord`, `Plugins`, `Themes`, `Updater`, and `Backup & Restore`) and runs built-in plugins lazily without spinning up a browser runtime.
 
-Currently tested on Discord Phoenix `2.0.101991` (and `2.0.101686`) across macOS, Windows, and Linux.
+Currently tested on Discord Phoenix `2.0.102043`, `2.0.101991`, and `2.0.101686` across macOS, Windows, and Linux.
 
 ## Plugins, themes, and wallpapers
 
