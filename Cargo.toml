@@ -85,6 +85,9 @@ phencord-sdk = { path = "crates/phencord-sdk" }
 phencord-sdk-macros = { path = "crates/phencord-sdk-macros" }
 phencord-wasm-host = { path = "crates/phencord-wasm-host" }
 
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 strip = true
