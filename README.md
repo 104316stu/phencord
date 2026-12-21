@@ -25,9 +25,9 @@ Currently tested on Discord Phoenix `2.0.101991` (and `2.0.101686`) across macOS
 
 ## Plugins, themes, and wallpapers
 
-Phencord bundles the Vencord plugin catalog directly inside the loader instead of asking you to download plugins one by one. Today, 80 user-facing plugins (plus 12 internal modules) work natively in Rust, including `FakeNitro`, `ClearURLs`, `MessageLogger`, `TextReplace`, `CustomCommands`, `AnonymiseFileNames`, `SilentTyping`, `OpenInApp`, `TypingTweaks`, and `VolumeBooster`.
+Phencord ships 141 working built-in plugins: native `FakeNitro` plus 140 sandboxed WebAssembly Component plugins compiled for Wasmtime/Pulley64, including `ClearURLs`, `MessageLogger`, `TextReplace`, `CustomCommands`, `AnonymiseFileNames`, `SilentTyping`, `OpenInApp`, `TypingTweaks`, and `VolumeBooster`. Plugins load lazily with zero idle overhead and attach zero hooks when disabled, and you can also drop in custom WASM plugins.
 
-The other 88 entries are not active yet: 75 still need GPUI hooks, 10 rely on browser or Electron internals that do not exist here, and 3 are already built into Discord Phoenix. The Plugins tab marks each of those clearly instead of leaving dead toggles behind, and disabled plugins attach zero hooks.
+The other 18 catalog entries are clearly marked in the Plugins tab: 14 are unsupported on Discord Phoenix (they depend on Electron, React, or server-only internals), 4 are already built into Discord Phoenix, and 0 remain unimplemented placeholders.
 
 For theming, drop standard Vencord or BetterDiscord `.theme.css` files into Phencord's `themes/` directory (or add HTTPS URLs under Online Themes). Phencord parses the CSS variables and patches `ManaTheme` live with hot-reload. On macOS (Metal) and Windows (Win32), you can also put a PNG, JPEG, or WebP wallpaper behind Discord's window with blur, dim, fit, and opacity controls. The backdrop redraws only when window geometry or settings change.
 
@@ -123,16 +123,20 @@ Local packaging scripts write standalone installers into `dist/`:
 
 | Path | What lives here |
 |---|---|
-| `crates/phencord-loader` | Injected `cdylib` (`libphencord`), GPUI UI, `plugin_bus`, hot-reload |
+| `crates/phencord-loader` | Thin injected `cdylib` (`libphencord`) entrypoint that calls `phencord-host` |
+| `crates/phencord-host` | Host runtime (`rlib`): GPUI UI, hooks, `plugin_bus`, hot-reload, WASM bridge |
+| `crates/phencord-wasm-host` | Wasmtime/Pulley64 Component Model host, limits, and capability sandbox |
+| `crates/phencord-wasm-build` | WASM Component builder and `plugins-manifest.json` packager |
+| `crates/phencord-sdk` | Guest SDK for WASM plugins (plus `phencord-sdk-abi-v2`, `phencord-sdk-macros`) |
 | `crates/phencord-hook` | ARM64 and x86_64 inline detour and `sret` hooker |
 | `crates/phencord-sigscan` | Mach-O, ELF, and PE scanner and binary patcher |
 | `crates/phencord-themes` | `.theme.css` parser and live `ManaTheme` applicator |
 | `crates/phencord-backdrop` | macOS Metal / Win32 wallpaper backdrop and update toast |
-| `crates/phencord-updater` | GitHub Releases checker and Phoenix downloader |
+| `crates/phencord-updater` | GitHub Releases checker, WASM bundle updater, and Phoenix downloader |
 | `crates/phencord-common` | OS paths, `0600` config, rotating logs, health registry |
 | `crates/phencord-launcher` | `phencord` CLI |
 | `crates/phencord-installer` | Cross-platform WebView GUI installer (`tao` + `wry`) |
-| `plugins/` | Built-in native Rust plugins (`FakeNitro` + 10 groups) |
+| `plugins/` | `plugins/wasm/` (140 WASM plugins), `plugins/fakenitro/`, `plugins/catalog/` |
 
 </details>
 
