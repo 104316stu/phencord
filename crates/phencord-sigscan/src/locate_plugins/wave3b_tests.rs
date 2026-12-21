@@ -932,6 +932,41 @@ fn shiki_bfs_finds_unique_dispatch_across_branching_callers() {
 }
 
 #[test]
+fn resolves_blocked_row_1_via_single_caller_outlined_helper() {
+   for (format, arch) in targets() {
+      let (mut program, vts) = full_wave3b_program(0);
+      let (_, ops) = program
+         .iter_mut()
+         .find(|(n, _)| *n == "blocked_row_1")
+         .unwrap();
+      *ops = vec![
+         Op::Call("blocked_row_1_outlined"),
+         Op::Call("hidden_classifier"),
+      ];
+      program.push(("blocked_row_1_outlined", vec![Op::Call(
+         "blocked_wrap_multi",
+      )]));
+      let (sigs, at) = scan_fixture(format, arch, &program, &vts);
+      let ctx = format!("{format:?}/{arch:?}");
+      let mut expected = vec![at("blocked_row_1").unwrap(), at("blocked_row_2").unwrap()];
+      expected.sort_unstable();
+      assert_eq!(sigs.blocked_row_builder_rvas, expected, "{ctx}");
+
+      // When the outlined helper has a second caller, it is no longer a unique
+      // single-caller helper and must not promote across hop 2.
+      program.push(("blocked_row_1_outlined_extra_caller", vec![Op::Call(
+         "blocked_row_1_outlined",
+      )]));
+      let (sigs_shared, at_shared) = scan_fixture(format, arch, &program, &vts);
+      assert_eq!(
+         sigs_shared.blocked_row_builder_rvas,
+         vec![at_shared("blocked_row_2").unwrap()],
+         "{ctx}"
+      );
+   }
+}
+
+#[test]
 fn wave3b_default_fields_start_empty() {
    let d = Wave3HookSigs::default();
    assert_eq!(d.media_pip_gate_1_rva, None);

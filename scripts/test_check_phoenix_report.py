@@ -65,6 +65,7 @@ class CheckPhoenixReportTests(unittest.TestCase):
         for path in [
             ("settings", "Ok", "section_rva"),
             ("gpui", "Ok", "div_new_rva"),
+            ("gpui", "Ok", "select_selected_off"),
             ("mana_theme", "Ok", "active_theme_rva"),
             ("gpui", "Ok", "theme_p2", "paint", "paint_quad_rva"),
         ]:

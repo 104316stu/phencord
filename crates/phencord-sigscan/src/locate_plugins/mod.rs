@@ -35,6 +35,7 @@ mod wave3_sigs;
 mod wave3_zoom;
 #[cfg(test)] mod wave3_zoom_tests;
 mod wave3b;
+mod wave3b_blocked;
 mod wave3b_decode;
 mod wave3b_part2;
 #[cfg(test)] mod wave3b_tests;
