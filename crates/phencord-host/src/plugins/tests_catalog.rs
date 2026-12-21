@@ -1,5 +1,5 @@
 //! Parity tests verifying `FakeNitro` is the sole host-resident `Native`
-//! plugin alongside the compact 26-entry user declarative catalog (35
+//! plugin alongside the compact 24-entry user declarative catalog (31
 //! `SettingDef` keys + zero core/api pseudo-plugins).
 
 use std::collections::HashSet;
@@ -36,27 +36,7 @@ struct ExpectedEntry {
    settings:         &'static [(&'static str, &'static str, &'static str, bool, ExpectedKind)],
 }
 
-const EXPECTED_CATALOG_26: &[ExpectedEntry] = &[
-   ExpectedEntry {
-      id:               "accountPanelServerProfile",
-      status:           PluginSupport::NotYetWorking,
-      name:             "AccountPanelServerProfile",
-      description:      "Right click your account panel in the bottom left to view your profile in the current server",
-      authors:          &["aerosstube"],
-      tags:             &["Appearance", "Servers"],
-      required:         false,
-      hidden:           false,
-      requires_restart: true,
-      default_enabled:  false,
-      dependencies:     &[],
-      settings:         &[(
-         "prioritizeServerProfile",
-         "Prioritize Server Profile",
-         "Prioritize Server Profile when left clicking your account panel",
-         false,
-         ExpectedKind::Bool(false),
-      )],
-   },
+const EXPECTED_CATALOG_24: &[ExpectedEntry] = &[
    ExpectedEntry {
       id:               "addAttachments",
       status:           PluginSupport::UnsupportedOnPhoenix,
@@ -230,42 +210,6 @@ const EXPECTED_CATALOG_26: &[ExpectedEntry] = &[
       default_enabled:  false,
       dependencies:     &[],
       settings:         &[],
-   },
-   ExpectedEntry {
-      id:               "expressionManager",
-      status:           PluginSupport::NotYetWorking,
-      name:             "ExpressionManager",
-      description:      "Clone Emotes & Stickers. Adds context menu options to quickly clone, edit, or delete them. Also adds Copy & Save options for stickers",
-      authors:          &["aerosstube"],
-      tags:             &["Emotes", "Servers"],
-      required:         false,
-      hidden:           false,
-      requires_restart: false,
-      default_enabled:  false,
-      dependencies:     &[],
-      settings:         &[
-         (
-            "editAndDelete",
-            "Edit And Delete",
-            "Add \"Edit\" and \"Delete\" options to the expression picker context menu",
-            false,
-            ExpectedKind::Bool(true),
-         ),
-         (
-            "stickerCopyAndOpen",
-            "Sticker Copy And Open",
-            "Add \"Copy Sticker Link\" and \"Open Sticker Link\" options to the sticker context menu",
-            false,
-            ExpectedKind::Bool(true),
-         ),
-         (
-            "recents",
-            "Recents",
-            "Add \"Remove from Recents\" option to the context menu of frequently used expressions",
-            false,
-            ExpectedKind::Bool(true),
-         ),
-      ],
    },
    ExpectedEntry {
       id:               "f8break",
@@ -918,14 +862,14 @@ const EXPECTED_CATALOG_26: &[ExpectedEntry] = &[
 ];
 
 #[test]
-fn cutover_keeps_only_fakenitro_and_26_user_catalog_entries() {
+fn cutover_keeps_only_fakenitro_and_24_user_catalog_entries() {
    let all = all_specs_including_fakenitro();
    assert_eq!(
       all.len(),
-      28,
-      "1 FakeNitro + 26 catalog + 1 hidden unavailable"
+      26,
+      "1 FakeNitro + 24 catalog + 1 hidden unavailable"
    );
-   assert_eq!(all_native_specs().len(), 27, "26 catalog + 1 hidden");
+   assert_eq!(all_native_specs().len(), 25, "24 catalog + 1 hidden");
 
    let mut host_native: Vec<&str> = all
       .iter()
@@ -937,7 +881,7 @@ fn cutover_keeps_only_fakenitro_and_26_user_catalog_entries() {
    expected.sort_unstable();
    assert_eq!(host_native, expected);
 
-   let catalog_ids: HashSet<&str> = EXPECTED_CATALOG_26.iter().map(|e| e.id).collect();
+   let catalog_ids: HashSet<&str> = EXPECTED_CATALOG_24.iter().map(|e| e.id).collect();
    for spec in &all {
       if spec.id == "noMiddleClickPaste" {
          assert!(spec.hidden);
@@ -954,14 +898,14 @@ fn cutover_keeps_only_fakenitro_and_26_user_catalog_entries() {
 }
 
 #[test]
-fn declarative_catalog_preserves_all_26_entries_and_35_setting_keys_verbatim() {
+fn declarative_catalog_preserves_all_24_entries_and_31_setting_keys_verbatim() {
    let actual = catalog::non_native_specs();
-   assert_eq!(actual.len(), 26);
-   assert_eq!(EXPECTED_CATALOG_26.len(), 26);
+   assert_eq!(actual.len(), 24);
+   assert_eq!(EXPECTED_CATALOG_24.len(), 24);
 
    let mut total_settings = 0usize;
    let mut seen_ids = HashSet::new();
-   for exp in EXPECTED_CATALOG_26 {
+   for exp in EXPECTED_CATALOG_24 {
       assert!(seen_ids.insert(exp.id), "duplicate expected id {}", exp.id);
       let spec = find_spec(exp.id).unwrap_or_else(|| panic!("missing catalog spec {}", exp.id));
       assert_eq!(static_plugin_support(spec.id), exp.status, "{}", exp.id);
@@ -1015,7 +959,7 @@ fn declarative_catalog_preserves_all_26_entries_and_35_setting_keys_verbatim() {
          assert_eq!(akind, *ekind, "{}.{ek} kind", exp.id);
       }
    }
-   assert_eq!(total_settings, 35, "must preserve all 35 SettingDef keys");
+   assert_eq!(total_settings, 31, "must preserve all 31 SettingDef keys");
 }
 
 #[test]

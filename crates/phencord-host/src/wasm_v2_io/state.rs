@@ -206,6 +206,7 @@ static HAS_UI_TEXT_SCOPES: AtomicBool = AtomicBool::new(false);
 static HAS_MENU_CONTRIBUTORS: AtomicBool = AtomicBool::new(false);
 static HAS_MENU_P1_CONTRIBUTORS: AtomicBool = AtomicBool::new(false);
 static HAS_MENU_P2_CONTRIBUTORS: AtomicBool = AtomicBool::new(false);
+static HAS_EXPR_PICKER_CONTRIBUTORS: AtomicBool = AtomicBool::new(false);
 static HAS_PICKER_GIF: AtomicBool = AtomicBool::new(false);
 static HAS_PICKER_STICKER: AtomicBool = AtomicBool::new(false);
 static HAS_UPLOAD_FILENAME_POLICY: AtomicBool = AtomicBool::new(false);
@@ -216,6 +217,7 @@ static SUBSCRIBED_REST_CLASSES: AtomicU32 = AtomicU32::new(0);
 pub(crate) use super::deferred::dirty_io_flags_for_tests;
 pub(crate) use super::deferred::{
    IO_DIRTY_BUS_RESYNC,
+   IO_DIRTY_MENUS_EXPR_PICKER,
    IO_DIRTY_MENUS_P1,
    IO_DIRTY_MENUS_P2,
    IO_DIRTY_REST_SYNC,
@@ -253,6 +255,11 @@ pub(crate) fn has_menu_p1_contributors() -> bool {
 #[inline]
 pub(crate) fn has_menu_p2_contributors() -> bool {
    HAS_MENU_P2_CONTRIBUTORS.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub(crate) fn has_expr_picker_contributors() -> bool {
+   HAS_EXPR_PICKER_CONTRIBUTORS.load(Ordering::Relaxed)
 }
 
 #[inline]
@@ -360,9 +367,14 @@ pub(super) fn publish_flags(st: &IoState) -> u32 {
       .menu_contributors
       .values()
       .any(|kinds| kinds.iter().any(|&k| menu_kind_is_pipeline2(k)));
+   let has_expr_picker = st
+      .menu_contributors
+      .values()
+      .any(|kinds| kinds.contains(&MenuKind::ExpressionPicker));
    HAS_MENU_CONTRIBUTORS.store(has_menu, Ordering::Release);
    HAS_MENU_P1_CONTRIBUTORS.store(has_p1, Ordering::Release);
    HAS_MENU_P2_CONTRIBUTORS.store(has_p2, Ordering::Release);
+   HAS_EXPR_PICKER_CONTRIBUTORS.store(has_expr_picker, Ordering::Release);
    let want_gif = st.picker_policies.values().any(|&(g, _)| g);
    let want_sticker = st.picker_policies.values().any(|&(_, s)| s);
    HAS_PICKER_GIF.store(want_gif, Ordering::Release);
