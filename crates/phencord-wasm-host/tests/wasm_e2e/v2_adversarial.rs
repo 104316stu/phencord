@@ -60,9 +60,14 @@ use crate::helpers::{
 };
 
 fn ev(name: &str) -> GatewayEvent {
+   let payload_json = if name == "SESSIONS_REPLACE" {
+      "{}".to_owned()
+   } else {
+      name.to_owned()
+   };
    GatewayEvent {
-      name:            name.to_owned(),
-      payload_json:    "{}".to_owned(),
+      name: "SESSIONS_REPLACE".to_owned(),
+      payload_json,
       current_user_id: None,
    }
 }

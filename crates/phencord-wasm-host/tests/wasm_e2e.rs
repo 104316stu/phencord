@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 #[path = "wasm_e2e/frozen_v2.rs"] mod frozen_v2;
+#[path = "wasm_e2e/gateway_filter.rs"] mod gateway_filter;
 #[path = "wasm_e2e/helpers.rs"] mod helpers;
 #[path = "wasm_e2e/pilots.rs"] mod pilots;
 #[path = "wasm_e2e/sandbox.rs"] mod sandbox;

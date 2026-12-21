@@ -63,6 +63,7 @@ pub use engine::{
 };
 pub use host::{
    DiscoveredPlugin,
+   MAX_GATEWAY_LARGE_PAYLOAD_BYTES,
    PluginSource,
    ScanReport,
    WasmPluginHost,

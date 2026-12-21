@@ -38,6 +38,7 @@ use self::discovery::{
    sha256_bytes,
    stage_scan_dirs,
 };
+pub use self::dispatch::MAX_GATEWAY_LARGE_PAYLOAD_BYTES;
 #[cfg(test)]
 pub(crate) use self::dispatch::{
    clamp_sound_volume,
@@ -124,10 +125,11 @@ struct PluginSlot {
 /// Scanning or registering plugins never creates a Wasmtime `Engine` or spawns
 /// the epoch watchdog.
 pub struct WasmPluginHost {
-   backend:        Arc<dyn HostBackend>,
-   runtime:        Option<Arc<EngineRuntime>>,
-   slots:          BTreeMap<String, PluginSlot>,
-   state_revision: Arc<AtomicU64>,
+   backend:                        Arc<dyn HostBackend>,
+   runtime:                        Option<Arc<EngineRuntime>>,
+   slots:                          BTreeMap<String, PluginSlot>,
+   state_revision:                 Arc<AtomicU64>,
+   last_oversized_gateway_warn_ms: [Option<u64>; 2],
 }
 
 impl WasmPluginHost {
@@ -139,6 +141,7 @@ impl WasmPluginHost {
          runtime: None,
          slots: BTreeMap::new(),
          state_revision: Arc::new(AtomicU64::new(0)),
+         last_oversized_gateway_warn_ms: [None, None],
       }
    }
 
