@@ -550,8 +550,13 @@ fn win_pe_x64_resolves_channel_map_idx_wrappers_and_rejects_raw_idx_helpers() {
    uwrap_code.extend_from_slice(&[
       0x48, 0x8D, 0x0C, 0xD2, // lea rcx, [rdx+rdx*8]
       0x48, 0xC1, 0xE1, 0x04, // shl rcx, 4
-      0x48, 0x8B, 0x43, 0x38, // mov rax, [rbx+0x38]
-      0x48, 0x01, 0xC8, // add rax, rcx
+      0x48, 0x03, 0x4B, 0x28, // add rcx, [rbx+0x28]
+      0x45, 0x31, 0xC0, // xor r8d, r8d
+      0x48, 0x3B, 0x53, 0x30, // cmp rdx, [rbx+0x30]
+      0x49, 0x0F, 0x43, 0xC8, // cmovae rcx, r8
+      0xA8, 0x01, // test al, 1
+      0x49, 0x0F, 0x44, 0xC8, // cmove rcx, r8
+      0x48, 0x89, 0xC8, // mov rax, rcx
    ]);
    let user_wrap = add_fn(&mut text, &mut starts, &uwrap_code, 0x33);
 
@@ -576,8 +581,13 @@ fn win_pe_x64_resolves_channel_map_idx_wrappers_and_rejects_raw_idx_helpers() {
    emit_call(&mut cwrap_code, cwrap_pc + 3, idx_chan);
    cwrap_code.extend_from_slice(&[
       0x48, 0x69, 0xCA, 0xC0, 0x00, 0x00, 0x00, // imul rcx, rdx, 0xc0
-      0x48, 0x8B, 0x43, 0x38, // mov rax, [rbx+0x38]
-      0x48, 0x01, 0xC8, // add rax, rcx
+      0x48, 0x03, 0x4B, 0x28, // add rcx, [rbx+0x28]
+      0x45, 0x31, 0xC0, // xor r8d, r8d
+      0x48, 0x3B, 0x53, 0x30, // cmp rdx, [rbx+0x30]
+      0x49, 0x0F, 0x43, 0xC8, // cmovae rcx, r8
+      0xA8, 0x01, // test al, 1
+      0x49, 0x0F, 0x44, 0xC8, // cmove rcx, r8
+      0x48, 0x89, 0xC8, // mov rax, rcx
    ]);
    let chan_wrap = add_fn(&mut text, &mut starts, &cwrap_code, 0x33);
 
@@ -676,4 +686,400 @@ fn win_pe_x64_resolves_channel_map_idx_wrappers_and_rejects_raw_idx_helpers() {
       sigs_nw.store.channel_get_rva,
       Some(img_no_wrap.va_to_rva(chan_wrap))
    );
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+mod pe_x64_101991_push_and_offsets {
+   use super::*;
+
+   fn emit_call(buf: &mut Vec<u8>, base_pc: u64, dst: u64) {
+      let cur = base_pc + buf.len() as u64;
+      buf.push(0xE8);
+      buf.extend_from_slice(&((dst as i64 - (cur + 5) as i64) as i32).to_le_bytes());
+   }
+
+   fn add_fn(
+      text: &mut Vec<u8>,
+      starts: &mut Vec<u64>,
+      text_va: u64,
+      head: &[u8],
+      len: usize,
+   ) -> u64 {
+      let va = text_va + text.len() as u64;
+      starts.push(va);
+      text.extend_from_slice(head);
+      assert!(
+         head.len() < len,
+         "head ({}) exceeds requested function size ({len})",
+         head.len()
+      );
+      while (text_va + text.len() as u64 - va) < (len - 1) as u64 {
+         text.push(0x90);
+      }
+      text.push(0xC3);
+      va
+   }
+
+   /// Exact 0x33-byte Windows `2.0.101991` `ChannelMap::get` wrapper sequence.
+   fn real_101991_wrapper(pc: u64, idx_va: u64, is_channel: bool) -> Vec<u8> {
+      let mut code = vec![
+         0x56, // push rsi
+         0x48, 0x83, 0xEC, 0x20, // sub rsp, 0x20
+         0x48, 0x89, 0xCE, // mov rsi, rcx
+      ];
+      emit_call(&mut code, pc, idx_va);
+      let (sib, shl) = if is_channel {
+         (0x52u8, 0x06u8) // [rdx + 2*rdx]; shl 6 => 0xC0
+      } else {
+         (0xD2u8, 0x04u8) // [rdx + 8*rdx]; shl 4 => 0x90
+      };
+      code.extend_from_slice(&[
+         0x48, 0x8D, 0x0C, sib, // lea rcx, [rdx + {2,8}*rdx]
+         0x48, 0xC1, 0xE1, shl, // shl rcx, {6,4}
+         0x48, 0x03, 0x4E, 0x28, // add rcx, [rsi + 0x28]
+         0x45, 0x31, 0xC0, // xor r8d, r8d
+         0x48, 0x3B, 0x56, 0x30, // cmp rdx, [rsi + 0x30]
+         0x49, 0x0F, 0x43, 0xC8, // cmovae rcx, r8
+         0xA8, 0x01, // test al, 0x1
+         0x49, 0x0F, 0x44, 0xC8, // cmove rcx, r8
+         0x48, 0x89, 0xC8, // mov rax, rcx
+         0x48, 0x83, 0xC4, 0x20, // add rsp, 0x20
+         0x5E, // pop rsi
+         0xC3, // ret
+      ]);
+      assert_eq!(code.len(), 0x33);
+      code
+   }
+
+   fn run_push_decoy_scenario(with_cap_msg: bool, with_shr_32: bool) {
+      let base = 0x1_4000_0000u64;
+      let text_va = base + 0x1000;
+      let ro_va = base + 0x10_0000;
+      let data_va = base + 0x20_0000;
+
+      let path = b"crates\\state-core\\src\\channel_map.rs";
+      let cap_msg = b"fewer than 2^32 records";
+      let mut rodata = Vec::new();
+      let s_path = ro_va;
+      rodata.extend_from_slice(path);
+      while !rodata.len().is_multiple_of(8) {
+         rodata.push(0);
+      }
+      let s_cap = ro_va + rodata.len() as u64;
+      rodata.extend_from_slice(cap_msg);
+      while !rodata.len().is_multiple_of(8) {
+         rodata.push(0);
+      }
+
+      let mut data = Vec::new();
+      let loc_slot = data_va;
+      data.extend_from_slice(&s_path.to_le_bytes());
+      data.extend_from_slice(&(path.len() as u64).to_le_bytes());
+      data.extend_from_slice(&483u32.to_le_bytes());
+      data.extend_from_slice(&35u32.to_le_bytes());
+
+      let mut text = Vec::new();
+      let mut starts = Vec::new();
+      let mut refs = Vec::new();
+
+      // Normal returning helpers called by `ChannelMap::push`.
+      let vec_grow = add_fn(&mut text, &mut starts, text_va, &[], 0x20);
+      let hm_insert = add_fn(&mut text, &mut starts, text_va, &[], 0x20);
+      let memcpy_fn = add_fn(&mut text, &mut starts, text_va, &[], 0x20);
+
+      // `idx_get` helpers (`cmp qword ptr [rcx+0x50], 0` + `sete al`).
+      let idx_user = add_fn(
+         &mut text,
+         &mut starts,
+         text_va,
+         &[0x48, 0x83, 0x79, 0x50, 0x00, 0x0F, 0x94, 0xC0],
+         0x130,
+      );
+      let idx_chan = add_fn(
+         &mut text,
+         &mut starts,
+         text_va,
+         &[0x48, 0x83, 0x79, 0x50, 0x00, 0x0F, 0x94, 0xC0],
+         0x130,
+      );
+
+      // `ChannelMap::push<User>` (0x106 B) and `push<Channel>` (0x106 B)
+      // decoys.
+      let make_push = |text: &mut Vec<u8>,
+                       starts: &mut Vec<u64>,
+                       refs: &mut Vec<CodeRef>,
+                       is_channel: bool|
+       -> u64 {
+         let pc = text_va + text.len() as u64;
+         let mut code = vec![
+            0x48, 0x8B, 0x71, 0x30, // mov rsi, [rcx + 0x30]
+            0x48, 0x89, 0xF0, // mov rax, rsi
+         ];
+         if with_shr_32 {
+            code.extend_from_slice(&[0x48, 0xC1, 0xE8, 0x20]); // shr rax, 0x20
+         }
+         let (sib, shl) = if is_channel {
+            (0x76u8, 0x06u8) // [r14 + 2*r14]; shl 6 => 0xC0
+         } else {
+            (0xF6u8, 0x04u8) // [r14 + 8*r14]; shl 4 => 0x90
+         };
+         code.extend_from_slice(&[
+            0x4B, 0x8D, 0x0C, sib, // lea rcx, [r14 + {2,8}*r14]
+            0x48, 0xC1, 0xE1, shl, // shl rcx, {6,4}
+         ]);
+         for helper in [vec_grow, hm_insert, memcpy_fn] {
+            emit_call(&mut code, pc, helper);
+         }
+         let va = add_fn(text, starts, text_va, &code, 0x106);
+         refs.push(CodeRef {
+            insn_va:   va,
+            target_va: loc_slot,
+         });
+         if with_cap_msg {
+            refs.push(CodeRef {
+               insn_va:   va + 4,
+               target_va: s_cap,
+            });
+         }
+         va
+      };
+      let push_user = make_push(&mut text, &mut starts, &mut refs, false);
+      let push_chan = make_push(&mut text, &mut starts, &mut refs, true);
+
+      // `ChannelMap::insert<User>` (0x150 B) and `insert<Channel>` (0x153 B).
+      let ins_u_pc = text_va + text.len() as u64;
+      let mut ins_u_code = Vec::new();
+      emit_call(&mut ins_u_code, ins_u_pc, idx_user);
+      let ins_user = add_fn(&mut text, &mut starts, text_va, &ins_u_code, 0x150);
+      refs.push(CodeRef {
+         insn_va:   ins_user,
+         target_va: loc_slot,
+      });
+
+      let ins_c_pc = text_va + text.len() as u64;
+      let mut ins_c_code = Vec::new();
+      emit_call(&mut ins_c_code, ins_c_pc, idx_chan);
+      let ins_chan = add_fn(&mut text, &mut starts, text_va, &ins_c_code, 0x153);
+      refs.push(CodeRef {
+         insn_va:   ins_chan,
+         target_va: loc_slot,
+      });
+
+      // Tiny `contains_key<User>` (0x15 B) decoy.
+      let _contains_key = add_fn(&mut text, &mut starts, text_va, &[0x0F, 0x94, 0xC0], 0x15);
+
+      // Real 0x33-byte wrappers matching Win 2.0.101991 verbatim.
+      let uwrap_pc = text_va + text.len() as u64;
+      let uwrap_code = real_101991_wrapper(uwrap_pc, idx_user, false);
+      let user_wrap = {
+         starts.push(uwrap_pc);
+         text.extend_from_slice(&uwrap_code);
+         uwrap_pc
+      };
+      let cwrap_pc = text_va + text.len() as u64;
+      let cwrap_code = real_101991_wrapper(cwrap_pc, idx_chan, true);
+      let chan_wrap = {
+         starts.push(cwrap_pc);
+         text.extend_from_slice(&cwrap_code);
+         cwrap_pc
+      };
+
+      // Unanimous direct `&State` callers of `idx_user` (`0x3a90` via lea) and
+      // `idx_chan` (`0x3af0` via add).
+      for _ in 0..4 {
+         let pc = text_va + text.len() as u64;
+         let mut code = vec![0x48, 0x8D, 0x8B]; // lea rcx, [rbx + 0x3a90]
+         code.extend_from_slice(&0x3A90u32.to_le_bytes());
+         emit_call(&mut code, pc, idx_user);
+         add_fn(&mut text, &mut starts, text_va, &code, 0x20);
+      }
+      for _ in 0..4 {
+         let pc = text_va + text.len() as u64;
+         let mut code = vec![0x48, 0x81, 0xC1]; // add rcx, 0x3af0
+         code.extend_from_slice(&0x3AF0u32.to_le_bytes());
+         emit_call(&mut code, pc, idx_chan);
+         add_fn(&mut text, &mut starts, text_va, &code, 0x20);
+      }
+      // Mixed direct + CacheLock callers on wrappers (must NOT win over
+      // `idx_get`).
+      for (wrap_va, offs) in [
+         (user_wrap, [
+            0x3A90u32, 0x3A90, 0x3A90, 0x3A90, 0x3A90, 0x3AA0, 0x3AA0, 0x3AA0,
+         ]),
+         (chan_wrap, [
+            0x3AF0u32, 0x3AF0, 0x3AF0, 0x3AF0, 0x3AF0, 0x3B00, 0x3B00, 0x3B00,
+         ]),
+      ] {
+         for off in offs {
+            let pc = text_va + text.len() as u64;
+            let mut code = vec![0x48, 0x8D, 0x8F];
+            code.extend_from_slice(&off.to_le_bytes());
+            emit_call(&mut code, pc, wrap_va);
+            add_fn(&mut text, &mut starts, text_va, &code, 0x20);
+         }
+      }
+      starts.push(text_va + text.len() as u64);
+
+      let img = BinaryImage {
+         format:          BinaryFormat::Pe,
+         arch:            Arch::X64,
+         base_va:         base,
+         slide:           0,
+         text:            Section {
+            name:       ".text".to_owned(),
+            va:         text_va,
+            bytes:      &text,
+            executable: true,
+         },
+         rodata:          vec![Section {
+            name:       ".rdata".to_owned(),
+            va:         ro_va,
+            bytes:      &rodata,
+            executable: false,
+         }],
+         data:            vec![Section {
+            name:       ".data".to_owned(),
+            va:         data_va,
+            bytes:      &data,
+            executable: false,
+         }],
+         function_starts: starts,
+         pointer_mode:    PointerMode::Direct,
+         relocs:          Vec::new(),
+      };
+      let anchors = ActionAnchors::collect(&img);
+      let sigs = anchors
+         .locate_all_actions(&img, &refs, None, None, None, None, None, None)
+         .expect("scan succeeds for real 2.0.101991 wrappers");
+      assert_eq!(sigs.store.user_get_rva, Some(img.va_to_rva(user_wrap)));
+      assert_eq!(sigs.store.channel_get_rva, Some(img.va_to_rva(chan_wrap)));
+      assert_ne!(sigs.store.user_get_rva, Some(img.va_to_rva(push_user)));
+      assert_ne!(sigs.store.channel_get_rva, Some(img.va_to_rva(push_chan)));
+      assert_eq!(sigs.store.users_off, Some(0x3A90));
+      assert_eq!(sigs.store.channels_off, Some(0x3AF0));
+   }
+
+   #[test]
+   fn rejects_channel_map_push_decoys_and_matches_exact_101991_wrappers() {
+      run_push_decoy_scenario(true, true);
+      run_push_decoy_scenario(false, true);
+      run_push_decoy_scenario(false, false);
+   }
+
+   #[test]
+   fn lock_adjusted_off_handles_mixed_direct_and_cache_lock_and_pure_cache_lock() {
+      let base = 0x1_4000_0000u64;
+      let text_va = base + 0x1000;
+      let ro_va = base + 0x10_0000;
+      let data_va = base + 0x20_0000;
+
+      let path = b"crates\\state-core\\src\\channel_map.rs";
+      let mut rodata = path.to_vec();
+      while !rodata.len().is_multiple_of(8) {
+         rodata.push(0);
+      }
+      let mut data = Vec::new();
+      let loc_get = data_va;
+      data.extend_from_slice(&ro_va.to_le_bytes());
+      data.extend_from_slice(&(path.len() as u64).to_le_bytes());
+      data.extend_from_slice(&247u32.to_le_bytes());
+      data.extend_from_slice(&25u32.to_le_bytes());
+
+      let mut text = Vec::new();
+      let mut starts = Vec::new();
+      let mut refs = Vec::new();
+
+      // Direct pass-1 getters so `user_idx_va` / `chan_idx_va` are `None`,
+      // exercising `lock_adjusted_off_from_callers` directly.
+      let user_get = add_fn(
+         &mut text,
+         &mut starts,
+         text_va,
+         &[
+            0x48, 0x83, 0x79, 0x30, 0x00, 0x48, 0x8D, 0x0C, 0xC9, 0x48, 0xC1, 0xE1, 0x04,
+         ],
+         0x120,
+      );
+      let chan_get = add_fn(
+         &mut text,
+         &mut starts,
+         text_va,
+         &[
+            0x48, 0x83, 0x79, 0x30, 0x00, 0x48, 0x8D, 0x0C, 0x49, 0x48, 0xC1, 0xE1, 0x06,
+         ],
+         0x120,
+      );
+      refs.push(CodeRef {
+         insn_va:   user_get,
+         target_va: loc_get,
+      });
+      refs.push(CodeRef {
+         insn_va:   chan_get,
+         target_va: loc_get,
+      });
+
+      // Mixed direct `&State` (0x3a90 x 5) + `&CacheLock<State>` (0x3aa0 x 3)
+      // must return 0x3a90 (NOT 0x3a80).
+      for off in [
+         0x3A90u32, 0x3A90, 0x3A90, 0x3A90, 0x3A90, 0x3AA0, 0x3AA0, 0x3AA0,
+      ] {
+         let pc = text_va + text.len() as u64;
+         let mut code = vec![0x48, 0x8D, 0x8F];
+         code.extend_from_slice(&off.to_le_bytes());
+         emit_call(&mut code, pc, user_get);
+         add_fn(&mut text, &mut starts, text_va, &code, 0x20);
+      }
+      // Pure `&CacheLock<State>` (0x4100 x 4) must still return 0x40f0.
+      // Prefix with a 10-byte `movabs rax, ...` whose tail bytes `48 B8` at
+      // offset 8..10 swallow the real `lea rcx, [rdi + 0x4100]` at 10..17 when
+      // decoded from `site - 32` (= 5), proving function-aligned decoding.
+      for _ in 0..4 {
+         let pc = text_va + text.len() as u64;
+         let mut code = vec![
+            0x48, 0xB8, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x48, 0xB8, // 0..10
+            0x48, 0x8D, 0x8F, 0x00, 0x41, 0x00, 0x00, // 10..17: lea rcx, [rdi + 0x4100]
+            0x48, 0xBA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, // 17..27: movabs rdx, 0
+            0x49, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, // 27..37: movabs r8, 0
+         ];
+         emit_call(&mut code, pc, chan_get);
+         add_fn(&mut text, &mut starts, text_va, &code, 0x40);
+      }
+      starts.push(text_va + text.len() as u64);
+
+      let img = BinaryImage {
+         format:          BinaryFormat::Pe,
+         arch:            Arch::X64,
+         base_va:         base,
+         slide:           0,
+         text:            Section {
+            name:       ".text".to_owned(),
+            va:         text_va,
+            bytes:      &text,
+            executable: true,
+         },
+         rodata:          vec![Section {
+            name:       ".rdata".to_owned(),
+            va:         ro_va,
+            bytes:      &rodata,
+            executable: false,
+         }],
+         data:            vec![Section {
+            name:       ".data".to_owned(),
+            va:         data_va,
+            bytes:      &data,
+            executable: false,
+         }],
+         function_starts: starts,
+         pointer_mode:    PointerMode::Direct,
+         relocs:          Vec::new(),
+      };
+      let anchors = ActionAnchors::collect(&img);
+      let sigs = anchors
+         .locate_all_actions(&img, &refs, None, None, None, None, None, None)
+         .expect("scan succeeds for direct pass-1 getters");
+      assert_eq!(sigs.store.users_off, Some(0x3A90));
+      assert_eq!(sigs.store.channels_off, Some(0x40F0));
+   }
 }

@@ -44,6 +44,9 @@ use crate::{
 /// numbers).
 const CACHE_LOCK_ORDER_MSG: &str =
    "a cache lock while this thread holds a lock ordered after the cache";
+/// Unique panic message inside `ChannelMap::push` (rejects `push` as a
+/// `ChannelMap::get` candidate).
+const CHANNEL_MAP_PUSH_CAP_MSG: &str = "fewer than 2^32 records";
 
 /// Dynamically located RVAs & `State` offsets powering `actions::read` /
 /// `StoreView`.
@@ -98,24 +101,33 @@ impl StoreActionSigs {
 
 #[derive(Default)]
 pub(crate) struct StoreAnchors {
-   cache_lock_order: HashSet<u64>,
-   channel_map:      HashSet<u64>,
+   cache_lock_order:        HashSet<u64>,
+   channel_map:             HashSet<u64>,
+   fewer_than_2_32_records: HashSet<u64>,
 }
 
 impl StoreAnchors {
    pub(crate) fn collect(img: &BinaryImage<'_>) -> Self {
       Self {
-         cache_lock_order: img
+         cache_lock_order:        img
             .find_bytes_in_rodata(CACHE_LOCK_ORDER_MSG.as_bytes())
             .into_iter()
             .collect(),
-         channel_map:      find_location_slots_by_file(img, "crates/state-core/src/channel_map.rs"),
+         channel_map:             find_location_slots_by_file(
+            img,
+            "crates/state-core/src/channel_map.rs",
+         ),
+         fewer_than_2_32_records: img
+            .find_bytes_in_rodata(CHANNEL_MAP_PUSH_CAP_MSG.as_bytes())
+            .into_iter()
+            .collect(),
       }
    }
 
    pub(crate) fn extend_targets(&self, targets: &mut HashSet<u64>) {
       targets.extend(&self.cache_lock_order);
       targets.extend(&self.channel_map);
+      targets.extend(&self.fewer_than_2_32_records);
    }
 
    pub(crate) fn locate(&self, img: &BinaryImage<'_>, refs: &[CodeRef]) -> StoreActionSigs {
@@ -130,8 +142,12 @@ impl StoreAnchors {
 
       let (read_lock_rva, read_unlock_rva) =
          locate_read_lock_and_unlock(img, &funcs(&self.cache_lock_order));
-      let (user_get_rva, channel_get_rva) =
-         locate_user_and_channel_getters(img, refs, &self.channel_map);
+      let push_starts: HashSet<u64> = funcs(&self.fewer_than_2_32_records)
+         .into_iter()
+         .map(|(s, _)| s)
+         .collect();
+      let (user_get_rva, channel_get_rva, user_idx_va, chan_idx_va) =
+         locate_user_and_channel_getters(img, refs, &self.channel_map, &push_starts);
 
       let guild_member_add = offsets::find_gateway_handler(img, "GUILD_MEMBER_ADD");
       let message_ack = offsets::find_gateway_handler(img, "MESSAGE_ACK");
@@ -151,18 +167,23 @@ impl StoreAnchors {
          read_states_off,
       );
 
-      let users_off = user_get_rva.and_then(|rva| {
-         let va = img.base_va.wrapping_add(rva);
-         relationship_add
-            .and_then(|f| offsets::state_off_before_call(img, f, va, 0x1600..=0x6000))
+      let resolve_map_off = |rva: Option<u64>, idx_va: Option<u64>, handler: Option<Func>| {
+         let va = img.base_va.wrapping_add(rva?);
+         handler
+            .and_then(|f| {
+               offsets::state_off_before_call(img, f, va, 0x1600..=0x6000).or_else(|| {
+                  idx_va
+                     .and_then(|idx| offsets::state_off_before_call(img, f, idx, 0x1600..=0x6000))
+               })
+            })
+            .or_else(|| {
+               idx_va
+                  .and_then(|idx| offsets::direct_state_off_from_callers(img, idx, 0x1600..=0x6000))
+            })
             .or_else(|| offsets::lock_adjusted_off_from_callers(img, va, 0x1600..=0x6000))
-      });
-      let channels_off = channel_get_rva.and_then(|rva| {
-         let va = img.base_va.wrapping_add(rva);
-         guild_member_add
-            .and_then(|f| offsets::state_off_before_call(img, f, va, 0x1600..=0x6000))
-            .or_else(|| offsets::lock_adjusted_off_from_callers(img, va, 0x1600..=0x6000))
-      });
+      };
+      let users_off = resolve_map_off(user_get_rva, user_idx_va, relationship_add);
+      let channels_off = resolve_map_off(channel_get_rva, chan_idx_va, guild_member_add);
       let voice_guilds_off = offsets::locate_voice_guilds_off(img);
 
       StoreActionSigs {
@@ -282,11 +303,14 @@ fn looks_like_read_unlock(img: &BinaryImage<'_>, va: u64) -> bool {
 /// VA (unlike `get_mut`, which points at a distinct `Location` slot). Matching
 /// `channel_get` by sharing `user_get`'s `Location` slot cleanly rejects
 /// `get_mut` regardless of line-number shifts.
+/// Returns `(user_get_rva, channel_get_rva, user_idx_va, chan_idx_va)` where
+/// `*_idx_va` is set only when matched via an x64 index-lookup wrapper.
 fn locate_user_and_channel_getters(
    img: &BinaryImage<'_>,
    refs: &[CodeRef],
    cm_locs: &HashSet<u64>,
-) -> (Option<u64>, Option<u64>) {
+   push_starts: &HashSet<u64>,
+) -> (Option<u64>, Option<u64>, Option<u64>, Option<u64>) {
    let mut fn_locs: BTreeMap<Func, BTreeSet<u64>> = BTreeMap::new();
    for r in refs {
       if !cm_locs.contains(&r.target_va) {
@@ -305,7 +329,10 @@ fn locate_user_and_channel_getters(
    let mut cm_ref_funcs: BTreeSet<u64> = BTreeSet::new();
    for (f, locs) in fn_locs {
       cm_ref_funcs.insert(f.0);
-      if !(0xE0..=0x180).contains(&size(f)) || !has_normal_return(img, f) {
+      if push_starts.contains(&f.0)
+         || !(0xE0..=0x180).contains(&size(f))
+         || !has_normal_return(img, f)
+      {
          continue;
       }
       let Some(single_loc) = only(locs) else {
@@ -336,6 +363,8 @@ fn locate_user_and_channel_getters(
    };
    let mut user_va = user.map(|(va, _)| va);
    let mut chan_va = chan;
+   let mut user_idx_va = None;
+   let mut chan_idx_va = None;
 
    // `2.0.101991`: `ChannelMap::get` dropped its `channel_map.rs` `Location`
    // ref while `ChannelMap::insert` retained it; probe direct callees and
@@ -346,7 +375,7 @@ fn locate_user_and_channel_getters(
    if (user_va.is_none() || chan_va.is_none()) && !cm_ref_funcs.is_empty() {
       let direct_callees = x64::cm_direct_callees(img, &cm_ref_funcs);
       let (sib_users, sib_chans) =
-         x64::find_sibling_or_callee_getters(img, &cm_ref_funcs, &direct_callees);
+         x64::find_sibling_or_callee_getters(img, &cm_ref_funcs, &direct_callees, push_starts);
       if user_va.is_none() {
          user_va = only(sib_users);
       }
@@ -358,14 +387,17 @@ fn locate_user_and_channel_getters(
             img,
             &cm_ref_funcs,
             &direct_callees,
+            push_starts,
             user_va.is_none(),
             chan_va.is_none(),
          );
-         if user_va.is_none() {
-            user_va = wrap_user;
+         if let Some((w, idx)) = wrap_user {
+            user_va = Some(w);
+            user_idx_va = Some(idx);
          }
-         if chan_va.is_none() {
-            chan_va = wrap_chan;
+         if let Some((w, idx)) = wrap_chan {
+            chan_va = Some(w);
+            chan_idx_va = Some(idx);
          }
       }
    }
@@ -373,6 +405,8 @@ fn locate_user_and_channel_getters(
    (
       user_va.map(|va| img.va_to_rva(va)),
       chan_va.map(|va| img.va_to_rva(va)),
+      user_idx_va,
+      chan_idx_va,
    )
 }
 
@@ -422,10 +456,13 @@ fn channel_map_stride(img: &BinaryImage<'_>, f: Func) -> Option<usize> {
          found
       },
       Arch::X64 => {
-         if !x64::x64_checks_channel_map_items(img, f, bytes) || x64::x64_has_setcc_al(bytes) {
+         if !x64::x64_checks_channel_map_items(f, bytes)
+            || x64::x64_has_setcc_al(bytes)
+            || x64::x64_normal_call_count(img, f) >= 2
+         {
             return None;
          }
-         x64::x64_stride(img, f, bytes)
+         x64::x64_stride(f, bytes)
       },
    }
 }
