@@ -161,3 +161,96 @@ fn gateway_dispatch_x64_rejects_oversized_apply_batch_candidates() {
       "x86_64 candidate with `sub rsp, 0x1000` prologue must be rejected"
    );
 }
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn typing_dots_leaf_accepts_win_pe_0x69a_render_function() {
+   use std::collections::BTreeSet;
+
+   use crate::image::{
+      Arch,
+      BinaryFormat,
+      BinaryImage,
+      PointerMode,
+      Section,
+   };
+
+   let base = 0x1_4000_1000u64;
+   let data_va = 0x1_4010_0000u64;
+   let mut text = Vec::new();
+   let mut starts = Vec::new();
+   fn add_fn(text: &mut Vec<u8>, starts: &mut Vec<u64>, base: u64, head: &[u8], size: usize) -> u64 {
+      let va = base + text.len() as u64;
+      starts.push(va);
+      text.extend_from_slice(head);
+      while (base + text.len() as u64 - va) < (size - 1) as u64 {
+         text.push(0x90);
+      }
+      text.push(0xC3);
+      va
+   }
+
+   // `evaluate_animation`: 0x240 B containing 1_000_000_000 (0x3B9ACA00).
+   let mut eval_head = vec![0xB8];
+   eval_head.extend_from_slice(&0x3B9A_CA00u32.to_le_bytes());
+   let eval_va = add_fn(&mut text, &mut starts, base, &eval_head, 0x240);
+
+   // `slot4` render function: 0x69A B (> old 0x600 cap, <= 0x800) calling eval_va.
+   let slot4_pc = base + text.len() as u64;
+   let mut slot4_head = vec![0xE8];
+   slot4_head.extend_from_slice(&((eval_va as i64 - (slot4_pc + 5) as i64) as i32).to_le_bytes());
+   let slot4_va = add_fn(&mut text, &mut starts, base, &slot4_head, 0x69A);
+
+   // Element vtable with slot 4 at +0x20.
+   let mut data = Vec::new();
+   let vt_va = data_va;
+   for w in [0u64, 0, 0, 0, slot4_va] {
+      data.extend_from_slice(&w.to_le_bytes());
+   }
+
+   // Element ctor (0x100 B): `mov ecx, 0x280; lea rax, [rip+disp]; mov [rbx+0x2e0], rax; ret`
+   let ctor_pc = base + text.len() as u64;
+   let mut ctor_head = vec![0xB9, 0x80, 0x02, 0x00, 0x00, 0x48, 0x8D, 0x05];
+   let disp = (vt_va as i64 - (ctor_pc + 12) as i64) as i32;
+   ctor_head.extend_from_slice(&disp.to_le_bytes());
+   ctor_head.extend_from_slice(&[0x48, 0x89, 0x83, 0xE0, 0x02, 0x00, 0x00]);
+   let ctor_va = add_fn(&mut text, &mut starts, base, &ctor_head, 0x100);
+
+   // Outer `typing-dots-leaf` owner (0x200 B) calling ctor_va.
+   let outer_pc = base + text.len() as u64;
+   let mut outer_head = vec![0xE8];
+   outer_head.extend_from_slice(&((ctor_va as i64 - (outer_pc + 5) as i64) as i32).to_le_bytes());
+   let outer_va = add_fn(&mut text, &mut starts, base, &outer_head, 0x200);
+   starts.push(base + text.len() as u64);
+
+   let img = BinaryImage {
+      format:          BinaryFormat::Pe,
+      arch:            Arch::X64,
+      base_va:         base,
+      slide:           0,
+      text:            Section {
+         name:       ".text".to_owned(),
+         va:         base,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata:          Vec::new(),
+      data:            vec![Section {
+         name:       ".data".to_owned(),
+         va:         data_va,
+         bytes:      &data,
+         executable: false,
+      }],
+      function_starts: starts,
+      pointer_mode:    PointerMode::Direct,
+      relocs:          Vec::new(),
+   };
+   let leaf_set = BTreeSet::from([(outer_va, outer_va + 0x200)]);
+   let (_, leaf_patch) = super::ui_roles_typing::locate_typing_dots_anim_patches(
+      &img,
+      &BTreeSet::new(),
+      &leaf_set,
+   );
+   assert!(leaf_patch.is_some());
+   assert_eq!(leaf_patch.unwrap().rva, img.va_to_rva(slot4_va));
+}

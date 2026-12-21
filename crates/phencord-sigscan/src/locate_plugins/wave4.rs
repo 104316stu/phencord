@@ -323,7 +323,7 @@ fn locate_forum_defaults(
          .iter()
          .filter(|dst| sets[1].contains(*dst) && sets[2].contains(*dst))
          .count();
-      if shared >= 1 && shared * 2 > max_len {
+      if shared >= 1 && shared * 2 >= max_len {
          candidates.insert((picked[0].0, picked[1].0, picked[2].0));
       }
    }

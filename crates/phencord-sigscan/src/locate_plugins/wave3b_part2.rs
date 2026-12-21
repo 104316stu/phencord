@@ -171,24 +171,30 @@ fn locate_syntax_highlight_dispatch(
    anchors: &Wave3bAnchors,
    all_refs: &[CodeRef],
 ) -> Option<u64> {
+   use std::collections::VecDeque;
+
    let owners = owner_funcs_all(img, all_refs, &[&anchors.hlpk_magic]);
    if owners.is_empty() || owners.len() > 4 {
       return None;
    }
    let mut dispatches = BTreeSet::new();
    for owner in owners {
-      let mut cur = owner.0;
-      for _hop in 0..5 {
-         let callers = caller_func_set(img, &HashSet::from([cur]));
-         if callers.len() != 1 {
-            break;
+      let mut visited = HashSet::from([owner.0]);
+      let mut queue = VecDeque::from([(owner.0, 0u8)]);
+      while let Some((cur, depth)) = queue.pop_front() {
+         if depth >= 5 {
+            continue;
          }
-         let next = *callers.iter().next()?;
-         if has_u32_imm(img, next, ANSI_TAG_U32) && has_u32_imm(img, next, PLAIN_TEXT_CAP) {
-            dispatches.insert(next.0);
-            break;
+         for next in caller_func_set(img, &HashSet::from([cur])) {
+            if !visited.insert(next.0) {
+               continue;
+            }
+            if has_u32_imm(img, next, ANSI_TAG_U32) && has_u32_imm(img, next, PLAIN_TEXT_CAP) {
+               dispatches.insert(next.0);
+            } else {
+               queue.push_back((next.0, depth + 1));
+            }
          }
-         cur = next.0;
       }
    }
    (dispatches.len() == 1).then(|| *dispatches.iter().next().unwrap())

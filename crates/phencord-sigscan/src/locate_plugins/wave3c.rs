@@ -238,9 +238,9 @@ fn locate_expanded_folders(
 ) -> (Option<u64>, Option<u64>) {
    let methods: Vec<Func> = owner_funcs_all(img, all_refs, &[key_vas])
       .into_iter()
-      .filter(|f| (0x40..=0x300).contains(&size(*f)))
+      .filter(|f| (0x30..=0x300).contains(&size(*f)))
       .collect();
-   if methods.len() < 4 {
+   if methods.len() < 3 {
       return (None, None);
    }
 
@@ -268,6 +268,12 @@ fn locate_expanded_folders(
       .into_iter()
       .filter(|(_, callers)| callers.len() == 2)
       .collect();
+   if save_candidates.is_empty() {
+      return locate_expanded_folders_inlined_save(img, &methods, &call_lists, &call_sets);
+   }
+   if methods.len() < 4 {
+      return (None, None);
+   }
    let [(save_va, save_callers)] = save_candidates.as_slice() else {
       return (None, None);
    };
@@ -308,6 +314,66 @@ fn locate_expanded_folders(
       .collect();
    let collapse_va = (collapse_candidates.len() == 1).then(|| collapse_candidates[0]);
    (Some(*toggle_va), collapse_va)
+}
+
+/// Fallback for `2.0.101991+` where `save` is inlined into the mutator
+/// (`0xbb9ca40`), leaving 3 `"guilds_bar.expanded_folders"` methods
+/// (`mutator`, `get`, `collapse_all`) while `toggle` (`0xbb9c8bc`) calls
+/// `mutator` followed by a post-save hook.
+fn locate_expanded_folders_inlined_save(
+   img: &BinaryImage<'_>,
+   methods: &[Func],
+   call_lists: &BTreeMap<u64, Vec<u64>>,
+   call_sets: &BTreeMap<u64, HashSet<u64>>,
+) -> (Option<u64>, Option<u64>) {
+   let mut triples = Vec::new();
+   for &m in methods {
+      let m_set = &call_sets[&m.0];
+      let m_list = &call_lists[&m.0];
+      let sibs: Vec<u64> = methods
+         .iter()
+         .map(|f| f.0)
+         .filter(|&va| va != m.0 && call_sets[&va].intersection(m_set).count() >= 2)
+         .collect();
+      if sibs.len() != 2 {
+         continue;
+      }
+      let (a, b) = (sibs[0], sibs[1]);
+      if call_sets[&a].intersection(&call_sets[&b]).count() != 0 {
+         continue;
+      }
+      let min_pos = |sib: u64| {
+         m_list
+            .iter()
+            .position(|c| call_sets[&sib].contains(c))
+            .unwrap_or(usize::MAX)
+      };
+      let (pa, pb) = (min_pos(a), min_pos(b));
+      if pa == pb {
+         continue;
+      }
+      // `mutator` reads (`get` helpers) first, then writes/notifies
+      // (`collapse_all` helpers).
+      let collapse_va = if pa > pb { a } else { b };
+      triples.push((m.0, collapse_va));
+   }
+   let [(mutator_va, collapse_va)] = triples.as_slice() else {
+      return (None, None);
+   };
+   let toggle_candidates: Vec<u64> = caller_func_set(img, &HashSet::from([*mutator_va]))
+      .into_iter()
+      .filter(|&f| (0x28..=0x100).contains(&size(f)))
+      .filter(|&f| {
+         let calls = calls_and_tail_jumps_before_ret(img, f);
+         calls
+            .iter()
+            .rposition(|&dst| dst == *mutator_va)
+            .is_some_and(|pos| !calls[pos + 1..].is_empty())
+      })
+      .map(|f| f.0)
+      .collect();
+   let toggle_va = (toggle_candidates.len() == 1).then(|| toggle_candidates[0]);
+   (toggle_va, Some(*collapse_va))
 }
 
 /// Locates the `MODERATE_MEMBERS` (`1 << 40`) timeout icon permission gate
@@ -377,7 +443,7 @@ fn locate_mod_view_perm_gate(
    let mut seen = HashSet::new();
    let mut matches = BTreeSet::new();
    for seed in seeds {
-      for callee_va in calls_before_ret(img, seed) {
+      for (_, callee_va) in func_decode::func_calls(img, seed.0, seed.1) {
          if !seen.insert(callee_va) {
             continue;
          }

@@ -264,7 +264,7 @@ fn find_leaf_typing_dots_render_fn(
          let Some(slot4_fr) = img.find_function(slot4_va) else {
             continue;
          };
-         if (0x240..=0x600).contains(&slot4_fr.end.saturating_sub(slot4_fr.start))
+         if (0x240..=0x800).contains(&slot4_fr.end.saturating_sub(slot4_fr.start))
             && func_decode::func_calls(img, slot4_fr.start, slot4_fr.end)
                .iter()
                .any(|&(_, t)| is_evaluate_animation_fn(img, t))

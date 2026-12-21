@@ -787,19 +787,20 @@ fn forum_defaults_accept_single_shared_store_callee_and_reject_weak_overlap() {
             ops.retain(|op| !matches!(op, Op::Call("store_lookup_b")));
          }
       }
-      // Competing owner with `shared == 1, max_len == 2` (`1 * 2 > 2` false)
+      // Competing owner with `shared == 1, max_len == 3` (`1 * 2 >= 3` false)
       // and another with `shared == 0` must both remain rejected.
-      program.push(("half_a", vec![
+      program.push(("third_a", vec![
          Op::Pad(0x140),
          Op::Call("store_lookup_a"),
          Op::Call("decoy_extra_1"),
+         Op::Call("decoy_extra_2"),
       ]));
-      program.push(("half_b", vec![Op::Pad(0x150), Op::Call("store_lookup_a")]));
-      program.push(("half_c", vec![Op::Pad(0x160), Op::Call("store_lookup_a")]));
-      program.push(("half_owner", vec![
-         Op::Call("half_a"),
-         Op::Call("half_b"),
-         Op::Call("half_c"),
+      program.push(("third_b", vec![Op::Pad(0x150), Op::Call("store_lookup_a")]));
+      program.push(("third_c", vec![Op::Pad(0x160), Op::Call("store_lookup_a")]));
+      program.push(("third_owner", vec![
+         Op::Call("third_a"),
+         Op::Call("third_b"),
+         Op::Call("third_c"),
          Op::Text(S_MATCH_SOME),
          Op::Text(S_MATCH_ALL),
       ]));
@@ -819,6 +820,58 @@ fn forum_defaults_accept_single_shared_store_callee_and_reject_weak_overlap() {
          Op::Call("disjoint_a"),
          Op::Call("disjoint_b"),
          Op::Call("disjoint_c"),
+         Op::Text(S_MATCH_SOME),
+         Op::Text(S_MATCH_ALL),
+      ]));
+      let (sigs, at) = scan_fixture(format, arch, &program);
+      let ctx = format!("{format:?}/{arch:?}");
+      assert_eq!(sigs.forum_default_sort_rva, at("forum_sort"), "{ctx}");
+      assert_eq!(sigs.forum_default_layout_rva, at("forum_layout"), "{ctx}");
+      assert_eq!(sigs.forum_default_tag_setting_rva, at("forum_tag"), "{ctx}");
+   }
+}
+
+#[test]
+fn forum_defaults_accept_101991_exact_half_overlap_and_reject_101686_decoy() {
+   for (format, arch) in targets() {
+      let mut program = full_wave4_program(false, false);
+      // `2.0.101991`: `lens=[4, 4, 2], shared=2` -> `2 * 2 >= 4` passes.
+      for (name, extras) in [
+         ("forum_sort", &["decoy_extra_1", "decoy_extra_2"][..]),
+         ("forum_layout", &["decoy_extra_2", "decoy_extra_3"][..]),
+         ("forum_tag", &[][..]),
+      ] {
+         if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == name) {
+            for e in extras {
+               ops.push(Op::Call(e));
+            }
+         }
+      }
+      // `2.0.101686` decoy shape: `shared=2, max_len=6` (`4 >= 6` false).
+      let decoy_a = vec![
+         Op::Pad(0x140),
+         Op::Call("store_lookup_a"),
+         Op::Call("store_lookup_b"),
+         Op::Call("decoy_extra_1"),
+         Op::Call("decoy_extra_2"),
+         Op::Call("decoy_extra_3"),
+         Op::Call("animate_gifs"),
+      ];
+      program.push(("d101686_a", decoy_a));
+      program.push(("d101686_b", vec![
+         Op::Pad(0x150),
+         Op::Call("store_lookup_a"),
+         Op::Call("store_lookup_b"),
+      ]));
+      program.push(("d101686_c", vec![
+         Op::Pad(0x160),
+         Op::Call("store_lookup_a"),
+         Op::Call("store_lookup_b"),
+      ]));
+      program.push(("d101686_owner", vec![
+         Op::Call("d101686_a"),
+         Op::Call("d101686_b"),
+         Op::Call("d101686_c"),
          Op::Text(S_MATCH_SOME),
          Op::Text(S_MATCH_ALL),
       ]));
