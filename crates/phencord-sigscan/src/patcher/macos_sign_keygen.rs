@@ -88,7 +88,7 @@ pub(super) fn run_cmd_checked(cmd: &mut Command, context: &str) -> Result<String
 /// Formats a single double-quoted token for `/usr/bin/security -i` stdin,
 /// rejecting control characters so command injection is impossible.
 pub(super) fn quote_security_arg(raw: &str) -> Result<String> {
-   if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+   if raw.bytes().any(|b| b < 0x20 || b == 0x7F) {
       bail!("refusing control character in security -i argument");
    }
    let mut out = String::with_capacity(raw.len() + 2);
@@ -144,10 +144,7 @@ pub(super) fn validate_sha1_hex(raw: &str) -> Result<String> {
 
 pub(super) fn parse_openssl_sha1_fingerprint(output: &str) -> Result<String> {
    let after_eq = output.split_once('=').map(|(_, rhs)| rhs).unwrap_or(output);
-   let hex: String = after_eq
-      .chars()
-      .filter(|c| c.is_ascii_hexdigit())
-      .collect();
+   let hex: String = after_eq.chars().filter(|c| c.is_ascii_hexdigit()).collect();
    validate_sha1_hex(&hex)
 }
 
@@ -245,14 +242,7 @@ pub(super) fn create_new_identity_in_keychain_locked(
    run_cmd_checked(
       Command::new("/usr/bin/openssl")
          .args([
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-days",
-            "3650",
-            "-config",
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-config",
          ])
          .arg(&cnf_path)
          .arg("-keyout")

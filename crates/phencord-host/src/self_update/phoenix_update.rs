@@ -131,8 +131,12 @@ pub(super) fn detect_linux_install_root(exe: &Path) -> Result<PathBuf> {
 /// Verifies `target_root` is a non-symlink directory whose parent is writable
 /// BEFORE downloading ~330 MiB or closing Discord.
 pub(super) fn ensure_install_root_writable(target_root: &Path) -> Result<()> {
-   let meta = fs::symlink_metadata(target_root)
-      .with_context(|| format!("Discord install directory missing: {}", target_root.display()))?;
+   let meta = fs::symlink_metadata(target_root).with_context(|| {
+      format!(
+         "Discord install directory missing: {}",
+         target_root.display()
+      )
+   })?;
    if meta.file_type().is_symlink() || !meta.is_dir() {
       bail!(
          "refusing to update symlinked or non-directory Discord install: {}",
@@ -384,7 +388,8 @@ where
 }
 
 /// Starts a guarded background in-place Discord Phoenix update (keeping the
-/// current Phencord loader and preserving macOS signing identity / permissions).
+/// current Phencord loader and preserving macOS signing identity /
+/// permissions).
 pub(crate) fn start_discord_update(paths: PhencordPaths) -> bool {
    spawn_guarded_worker(
       "phencord-discord-update",
@@ -417,7 +422,7 @@ fn run_discord_update(paths: &PhencordPaths) -> Result<()> {
       channel: &installed.channel,
       installed_ver: installed.version.as_deref(),
       supported_ver: supported,
-      require_explicit_support: false,
+      require_explicit_support: true,
       loader_src: &live_loader,
       live_loader: &live_loader,
       staged_phencord: None,

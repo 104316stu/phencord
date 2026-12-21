@@ -334,7 +334,6 @@ pub(super) fn patch_install(
 
 #[cfg(target_os = "macos")]
 pub(super) fn unpatch_install(app_path: &Path, exe: &Path, exe_dir: &Path) -> Result<String> {
-
    let mut file = fs::OpenOptions::new()
       .read(true)
       .write(true)

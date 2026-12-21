@@ -14,6 +14,7 @@ mod prompt;
 
 use std::{
    fs,
+   path::Path,
    sync::{
       LazyLock,
       Mutex,
@@ -151,8 +152,45 @@ pub(crate) fn format_download_progress(
    }
 }
 
-/// Removes leftover staged-update files, stale built-in WASM temp dirs, and
-/// Windows `.phencord-old` DLL backups on startup.
+/// Sweeps stale hidden `.phencord-phoenix-new-*` and `.phencord-phoenix-old-*`
+/// sibling directories left beside the Discord install root after a crashed
+/// update, skipping any entry younger than `min_age` so a concurrent update is
+/// never disturbed.
+pub(super) fn sweep_stale_phoenix_swap_siblings(parent: &Path, min_age: Duration) {
+   let Ok(entries) = fs::read_dir(parent) else {
+      return;
+   };
+   let now = std::time::SystemTime::now();
+   for entry in entries.flatten() {
+      let name = entry.file_name();
+      let name_str = name.to_string_lossy();
+      if !name_str.starts_with(".phencord-phoenix-new-")
+         && !name_str.starts_with(".phencord-phoenix-old-")
+      {
+         continue;
+      }
+      let path = entry.path();
+      let Ok(meta) = fs::symlink_metadata(&path) else {
+         continue;
+      };
+      if meta.file_type().is_symlink() || !meta.is_dir() {
+         continue;
+      }
+      let is_old_enough = min_age.is_zero()
+         || meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age >= min_age);
+      if is_old_enough {
+         let _ = fs::remove_dir_all(&path);
+      }
+   }
+}
+
+/// Removes leftover staged-update files, stale built-in WASM temp dirs,
+/// leftover Phoenix swap siblings, and Windows `.phencord-old` DLL backups on
+/// startup.
 pub(crate) fn cleanup_stale_update_artifacts(paths: &PhencordPaths) {
    for rel in ["cache/staged-update", "cache/staged-phoenix"] {
       let leaf = rel.strip_prefix("cache/").unwrap_or(rel);
@@ -164,6 +202,17 @@ pub(crate) fn cleanup_stale_update_artifacts(paths: &PhencordPaths) {
             {
                let _ = fs::remove_dir_all(&stage_dir);
             }
+         }
+      }
+   }
+   let helper_copy = paths.cache_dir.join("phencord-phoenix-helper.exe");
+   if fs::symlink_metadata(&helper_copy).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink()) {
+      let _ = fs::remove_file(&helper_copy);
+   }
+   if let Ok(exe) = std::env::current_exe() {
+      if let Ok(root) = phoenix_update::detect_live_phoenix_install_root(&exe) {
+         if let Some(parent) = root.parent() {
+            sweep_stale_phoenix_swap_siblings(parent, Duration::from_secs(300));
          }
       }
    }

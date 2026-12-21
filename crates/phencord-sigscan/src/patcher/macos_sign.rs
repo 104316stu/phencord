@@ -42,17 +42,17 @@ use anyhow::{
    Result,
    bail,
 };
+use keygen::{
+   create_new_identity_in_keychain_locked,
+   run_cmd_checked,
+   validate_sha1_hex,
+};
 #[cfg(test)]
 use keygen::{
    parse_openssl_sha1_fingerprint,
    quote_security_arg,
    random_hex,
    run_security_stdin,
-};
-use keygen::{
-   create_new_identity_in_keychain_locked,
-   run_cmd_checked,
-   validate_sha1_hex,
 };
 
 pub(super) const IDENTITY_SHA1_FILE: &str = "identity.sha1";
@@ -117,10 +117,7 @@ fn resolve_login_keychain() -> Result<PathBuf> {
    if fallback.is_file() {
       return Ok(fallback);
    }
-   bail!(
-      "user login keychain not found at {}",
-      fallback.display()
-   )
+   bail!("user login keychain not found at {}", fallback.display())
 }
 
 pub(super) fn reject_symlink(path: &Path, label: &str) -> Result<()> {

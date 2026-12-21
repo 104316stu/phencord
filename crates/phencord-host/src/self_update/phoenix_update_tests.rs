@@ -8,9 +8,14 @@ use std::{
       AtomicU64,
       Ordering,
    },
+   time::Duration,
 };
 
 use super::*;
+use crate::self_update::{
+   phoenix_swap,
+   sweep_stale_phoenix_swap_siblings,
+};
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -62,7 +67,6 @@ fn detects_install_root_for_macos_windows_and_linux_layouts() {
 
 #[test]
 fn compatibility_gate_fails_closed_on_up_to_date_or_unsupported_builds() {
-   // Valid upgrade within supported ceiling.
    assert!(
       validate_discord_update_target(Some("2.0.101686"), "2.0.102043", Some("2.0.102043"), true)
          .is_ok()
@@ -72,25 +76,26 @@ fn compatibility_gate_fails_closed_on_up_to_date_or_unsupported_builds() {
          .is_ok()
    );
 
-   // Already up to date -> rejected.
    assert!(
-      validate_discord_update_target(Some("2.0.102043"), "2.0.102043", Some("2.0.102043"), false)
+      validate_discord_update_target(Some("2.0.102043"), "2.0.102043", Some("2.0.102043"), true)
          .is_err()
    );
    assert!(
-      validate_discord_update_target(Some("2.0.102100"), "2.0.102043", Some("2.0.102100"), false)
+      validate_discord_update_target(Some("2.0.102100"), "2.0.102043", Some("2.0.102100"), true)
          .is_err()
    );
 
-   // Upstream ahead of supported ceiling -> rejected (fail closed).
    let err =
-      validate_discord_update_target(Some("2.0.101686"), "2.0.102500", Some("2.0.102043"), false)
+      validate_discord_update_target(Some("2.0.101686"), "2.0.102500", Some("2.0.102043"), true)
          .unwrap_err();
    assert!(format!("{err:#}").contains("higher") || format!("{err:#}").contains("newer"));
 
-   // Combined update requires explicit supported version declaration.
+   // Empty or missing supported version must fail closed when explicit support
+   // is required (used by both Discord-only and combined updates).
    assert!(validate_discord_update_target(Some("2.0.101686"), "2.0.102043", None, true).is_err());
-   assert!(validate_discord_update_target(Some("2.0.101686"), "2.0.102043", None, false).is_ok());
+   assert!(
+      validate_discord_update_target(Some("2.0.101686"), "2.0.102043", Some(""), true).is_err()
+   );
 }
 
 #[test]
@@ -108,6 +113,114 @@ fn preflight_writable_check_rejects_symlinks_and_missing_dirs() {
       std::os::unix::fs::symlink(&target, &link).unwrap();
       assert!(ensure_install_root_writable(&link).is_err());
    }
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn relocates_helper_binary_when_inside_target_root() {
+   let root = temp_dir("relocate-helper");
+   let home = root.join("home");
+   let paths = PhencordPaths::from_root(home);
+   paths.ensure_dirs().unwrap();
+
+   let target = root.join("DiscordDevelopment");
+   fs::create_dir_all(&target).unwrap();
+   let inside_helper = target.join("phencord.exe");
+   fs::write(&inside_helper, b"MZ-helper").unwrap();
+
+   let relocated =
+      phoenix_swap::relocate_helper_if_inside_target(&inside_helper, &target, &paths).unwrap();
+   assert_eq!(
+      relocated,
+      paths.cache_dir.join("phencord-phoenix-helper.exe")
+   );
+   assert_eq!(fs::read(&relocated).unwrap(), b"MZ-helper");
+
+   let outside_helper = root.join("other/phencord.exe");
+   fs::create_dir_all(outside_helper.parent().unwrap()).unwrap();
+   fs::write(&outside_helper, b"MZ-out").unwrap();
+   let kept =
+      phoenix_swap::relocate_helper_if_inside_target(&outside_helper, &target, &paths).unwrap();
+   assert_eq!(kept, outside_helper);
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn fallback_rejects_combined_wasm_update_without_touching_builtin_plugins() {
+   let root = temp_dir("fallback-wasm-failclosed");
+   let home = root.join("home");
+   let paths = PhencordPaths::from_root(home);
+   paths.ensure_dirs().unwrap();
+
+   let builtin_dir = paths.builtin_plugins_dir();
+   fs::create_dir_all(&builtin_dir).unwrap();
+   fs::write(builtin_dir.join("keep.wasm"), b"existing-wasm").unwrap();
+
+   let stage_root = paths.cache_dir.join("staged-phoenix");
+   let staged_target = stage_root.join("run-1");
+   let target_root = root.join("Discord");
+   fs::create_dir_all(&staged_target).unwrap();
+   fs::create_dir_all(&target_root).unwrap();
+   fs::write(target_root.join("ver.txt"), "old").unwrap();
+
+   let staged_phencord = StagedFiles {
+      loader:        paths.cache_dir.join("staged-update/libphencord.dylib"),
+      launcher:      None,
+      wasm_bundle:   Some(
+         paths
+            .cache_dir
+            .join("staged-update/phencord-plugins-wasm.tar.gz"),
+      ),
+      wasm_manifest: None,
+      wasm_sha256:   None,
+   };
+
+   let err = phoenix_swap::fallback_apply_phoenix_and_schedule_relaunch(
+      &paths,
+      &stage_root,
+      &staged_target,
+      &target_root,
+      &target_root,
+      Some(&staged_phencord),
+   )
+   .unwrap_err();
+   assert!(
+      format!("{err:#}").contains("apply-phoenix-update"),
+      "unexpected error: {err:#}"
+   );
+   assert_eq!(
+      fs::read(builtin_dir.join("keep.wasm")).unwrap(),
+      b"existing-wasm"
+   );
+   assert_eq!(
+      fs::read_to_string(target_root.join("ver.txt")).unwrap(),
+      "old"
+   );
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn sweeps_stale_phoenix_swap_siblings_and_leaves_live_dirs_alone() {
+   let root = temp_dir("sweep-siblings");
+   let stale_new = root.join(".phencord-phoenix-new-123-0");
+   let stale_old = root.join(".phencord-phoenix-old-123-0");
+   let live_app = root.join("Discord Development.app");
+   fs::create_dir_all(&stale_new).unwrap();
+   fs::create_dir_all(&stale_old).unwrap();
+   fs::create_dir_all(&live_app).unwrap();
+
+   // With a 5-minute min_age, brand-new directories are preserved.
+   sweep_stale_phoenix_swap_siblings(&root, Duration::from_secs(300));
+   assert!(stale_new.exists() && stale_old.exists() && live_app.exists());
+
+   // With zero min_age, stale swap dirs are removed while live_app stays.
+   sweep_stale_phoenix_swap_siblings(&root, Duration::ZERO);
+   assert!(!stale_new.exists());
+   assert!(!stale_old.exists());
+   assert!(live_app.exists());
 
    let _ = fs::remove_dir_all(&root);
 }
@@ -143,13 +256,14 @@ fn unix_fallback_swap_script_swaps_dir_cleans_backup_and_runs_relaunch() {
    fs::set_permissions(&relaunch_script, fs::Permissions::from_mode(0o755)).unwrap();
 
    // PID 99999999 does not exist so `kill -0` exits immediately.
-   crate::self_update::phoenix_swap::spawn_unix_fallback_swap(
+   phoenix_swap::spawn_unix_fallback_swap(
       99_999_999,
       &staged,
       &target,
       &backup,
       &relaunch_script,
       &stage_root,
+      &root,
    )
    .unwrap();
 
