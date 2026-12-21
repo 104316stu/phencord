@@ -65,12 +65,14 @@ pub struct ScanAvailability {
    pub actions_toast:                bool,
    pub actions_rest:                 bool,
    pub actions_store:                bool,
+   pub actions_mark_guilds:          bool,
    pub actions_set_status:           bool,
    pub actions_composer_insert:      bool,
    pub actions_composer_mention:     bool,
    pub actions_composer_text:        bool,
    pub menus_pipeline1:              bool,
    pub menus_pipeline2:              bool,
+   pub menus_role_settings:          bool,
    pub search_serializer:            bool,
    pub motion_fade:                  bool,
    pub actions_fetch_attachment:     bool,
@@ -191,6 +193,7 @@ impl ScanAvailability {
          out.actions_toast = crate::actions::has_toast_sigs(act);
          out.actions_rest = crate::actions::has_rest_sigs(act);
          out.actions_store = crate::actions::has_store_sigs(act);
+         out.actions_mark_guilds = crate::actions::has_mark_guilds_sigs(act);
          out.actions_set_status = crate::actions::has_set_status_sigs(act);
          out.actions_composer_insert = crate::actions::has_composer_insert_sigs(act);
          out.actions_composer_mention = crate::actions::has_composer_mention_sigs(act);
@@ -201,6 +204,7 @@ impl ScanAvailability {
       if let Ok(menus) = &report.menus {
          out.menus_pipeline1 = menus.has_pipeline1();
          out.menus_pipeline2 = menus.has_pipeline2();
+         out.menus_role_settings = menus.role_settings_menu_items_rva.is_some();
          out.search_serializer = menus.has_search_serializer();
          out.motion_fade = menus.has_motion_fade();
       }
@@ -282,12 +286,14 @@ impl ScanAvailability {
          actions_toast:                true,
          actions_rest:                 true,
          actions_store:                true,
+         actions_mark_guilds:          true,
          actions_set_status:           true,
          actions_composer_insert:      true,
          actions_composer_mention:     true,
          actions_composer_text:        true,
          menus_pipeline1:              true,
          menus_pipeline2:              true,
+         menus_role_settings:          true,
          search_serializer:            true,
          motion_fade:                  true,
          actions_fetch_attachment:     true,

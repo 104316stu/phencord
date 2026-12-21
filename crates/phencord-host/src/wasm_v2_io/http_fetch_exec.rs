@@ -46,7 +46,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_SLICE_TIMEOUT: Duration = Duration::from_secs(3);
 const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-const DEFAULT_USER_AGENT: &str = "phencord-wasm/0.2.0";
+const DEFAULT_USER_AGENT: &str = concat!("phencord-wasm/", env!("CARGO_PKG_VERSION"));
 const SAFE_RESPONSE_HEADERS: &[&str] = &["content-type", "retry-after", "content-length"];
 
 pub(super) fn worker_loop(inner: Arc<EngineInner>) {

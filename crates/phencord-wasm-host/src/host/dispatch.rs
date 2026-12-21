@@ -35,6 +35,9 @@ use crate::{
    },
 };
 
+pub const MAX_GATEWAY_LARGE_PAYLOAD_BYTES: usize = 400 * 1024;
+const OVERSIZED_GATEWAY_WARN_INTERVAL_MS: u64 = 60_000;
+
 pub(crate) fn is_valid_sound_name(name: &str) -> bool {
    !name.is_empty()
       && name.len() <= MAX_ID_BYTES
@@ -70,9 +73,22 @@ impl WasmPluginHost {
    }
 
    /// Dispatches a Discord gateway event to active plugins holding
-   /// [`Grant::Gateway`].
+   /// [`Grant::Gateway`]. ABI v2 plugins receive only events listed in
+   /// `gateway_events`; oversized `READY`/`GUILD_CREATE` payloads are skipped
+   /// gracefully before entering WASM to avoid exhausting fuel and tripping the
+   /// circuit breaker.
    pub fn dispatch_gateway_event(&mut self, event: &GatewayEvent) {
-      let ids = self.eligible_ids_for_hook(Grant::Gateway, ImplementedHooks::GATEWAY_EVENT);
+      if is_oversized_gateway_event(&event.name, event.payload_json.len()) {
+         if self.should_warn_oversized_gateway(&event.name) {
+            log::warn!(
+               "skipping oversized {} gateway event ({} bytes > {MAX_GATEWAY_LARGE_PAYLOAD_BYTES} byte limit) for WASM plugins",
+               event.name,
+               event.payload_json.len(),
+            );
+         }
+         return;
+      }
+      let ids = self.eligible_ids_for_gateway_event(&event.name);
       for id in ids {
          if !self.prepare_dispatch(&id) {
             continue;
@@ -295,6 +311,43 @@ impl WasmPluginHost {
       }
    }
 
+   pub(super) fn slot_subscribes_to_gateway_event(slot: &PluginSlot, event_name: &str) -> bool {
+      match slot.manifest.v2() {
+         Some(m2) => m2.gateway_events.iter().any(|ev| ev == event_name),
+         None => true,
+      }
+   }
+
+   pub(super) fn eligible_ids_for_gateway_event(&self, event_name: &str) -> Vec<String> {
+      self
+         .slots
+         .iter()
+         .filter(|(_, s)| {
+            s.grants.contains(Grant::Gateway)
+               && Self::slot_implements_hook(s, ImplementedHooks::GATEWAY_EVENT)
+               && Self::slot_subscribes_to_gateway_event(s, event_name)
+               && (s.active.is_some() || s.breaker.needs_restart())
+         })
+         .map(|(id, _)| id.clone())
+         .collect()
+   }
+
+   fn should_warn_oversized_gateway(&mut self, event_name: &str) -> bool {
+      let idx = match event_name {
+         "READY" => 0,
+         "GUILD_CREATE" => 1,
+         _ => return false,
+      };
+      let now = self.backend.now_ms();
+      let prev = self.last_oversized_gateway_warn_ms[idx];
+      if prev.is_none_or(|last| now.saturating_sub(last) >= OVERSIZED_GATEWAY_WARN_INTERVAL_MS) {
+         self.last_oversized_gateway_warn_ms[idx] = Some(now);
+         true
+      } else {
+         false
+      }
+   }
+
    fn eligible_ids_for_hook(&self, grant: Grant, hook: ImplementedHooks) -> Vec<String> {
       self
          .slots
@@ -434,6 +487,10 @@ fn apply_verdict_step(
    false
 }
 
+fn is_oversized_gateway_event(event_name: &str, payload_len: usize) -> bool {
+   matches!(event_name, "READY" | "GUILD_CREATE") && payload_len > MAX_GATEWAY_LARGE_PAYLOAD_BYTES
+}
+
 #[cfg(test)]
 mod tests {
    use super::*;
@@ -507,5 +564,87 @@ mod tests {
          ),
       ]);
       assert_eq!(out, (Verdict::Block, true));
+   }
+
+   #[test]
+   fn oversized_gateway_guard_applies_strictly_above_cap_for_large_events() {
+      assert!(!is_oversized_gateway_event(
+         "READY",
+         MAX_GATEWAY_LARGE_PAYLOAD_BYTES
+      ));
+      assert!(is_oversized_gateway_event(
+         "READY",
+         MAX_GATEWAY_LARGE_PAYLOAD_BYTES + 1
+      ));
+      assert!(is_oversized_gateway_event(
+         "GUILD_CREATE",
+         MAX_GATEWAY_LARGE_PAYLOAD_BYTES + 1
+      ));
+      assert!(!is_oversized_gateway_event(
+         "MESSAGE_CREATE",
+         MAX_GATEWAY_LARGE_PAYLOAD_BYTES + 1024
+      ));
+   }
+
+   #[test]
+   fn v2_gateway_subscription_filter_isolates_ready_from_message_only_plugin() {
+      use std::sync::Arc;
+
+      use phencord_sdk::{
+         types::PluginManifest,
+         types_v2::{
+            ABI_VERSION_V2,
+            PluginManifestV2,
+         },
+      };
+
+      let backend = Arc::new(crate::MockHostBackend::new());
+      let mut host = WasmPluginHost::new(Arc::clone(&backend) as Arc<_>);
+
+      let make_v2 = |id: &str, events: &[&str]| {
+         PluginManifestV2 {
+            base:           PluginManifest {
+               abi_version:      ABI_VERSION_V2,
+               id:               id.to_owned(),
+               name:             id.to_owned(),
+               version:          "0.2.0".to_owned(),
+               description:      "test".to_owned(),
+               authors:          vec![],
+               tags:             vec![],
+               default_enabled:  false,
+               requires_restart: false,
+               dependencies:     vec![],
+               needs:            vec![Grant::Gateway],
+               settings:         vec![],
+            },
+            needs_v2:       vec![],
+            gateway_events: events.iter().map(|s| (*s).to_owned()).collect(),
+            hooks:          ImplementedHooks::GATEWAY_EVENT,
+         }
+      };
+
+      host.register_v2_slot_for_tests(make_v2("msgOnly", &["MESSAGE_CREATE"]));
+      host.register_v2_slot_for_tests(make_v2("readySub", &["READY", "MESSAGE_CREATE"]));
+      host.register_v2_slot_for_tests(make_v2("emptySub", &[]));
+      // Mark slots eligible via NeedsRestart without instantiating Wasmtime.
+      host.record_trap_for_test("msgOnly", 1_000);
+      host.record_trap_for_test("readySub", 1_000);
+      host.record_trap_for_test("emptySub", 1_000);
+
+      assert_eq!(host.eligible_ids_for_gateway_event("READY"), vec![
+         "readySub".to_owned()
+      ]);
+      assert_eq!(host.eligible_ids_for_gateway_event("MESSAGE_CREATE"), vec![
+         "msgOnly".to_owned(),
+         "readySub".to_owned()
+      ]);
+
+      // Oversized warning is rate-limited per event kind within the 60s window.
+      backend.set_now_ms(1_000);
+      assert!(host.should_warn_oversized_gateway("READY"));
+      assert!(!host.should_warn_oversized_gateway("READY"));
+      assert!(host.should_warn_oversized_gateway("GUILD_CREATE"));
+      backend.set_now_ms(1_000 + OVERSIZED_GATEWAY_WARN_INTERVAL_MS);
+      assert!(host.should_warn_oversized_gateway("READY"));
    }
 }

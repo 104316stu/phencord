@@ -137,6 +137,7 @@ pub(crate) use store::{
 };
 pub(crate) use store_addrs::{
    has_fetch_attachment_sigs,
+   has_mark_guilds_sigs,
    has_rest_sigs,
    has_set_status_sigs,
    has_store_sigs,

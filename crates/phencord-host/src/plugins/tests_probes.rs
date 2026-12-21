@@ -111,6 +111,8 @@ pub(super) fn availability_probe(id: &'static str) -> PluginSpec {
       "plainFolderIcon" => {
          HookCaps(HookCaps::UI.0 | HookCaps::GATEWAY.0 | HookCaps::DYNAMIC_THEME.0)
       },
+      "permissionsViewer" => HookCaps::NONE,
+      "readAllNotificationsButton" => HookCaps::NONE,
       "quickMention" => HookCaps(HookCaps::INCOMING_MESSAGE.0 | HookCaps::UI.0),
       "relationshipNotifier" => {
          HookCaps(HookCaps::LOCAL_STORE.0 | HookCaps::NOTIFICATIONS.0 | HookCaps::GATEWAY.0)

@@ -70,11 +70,32 @@ fn scan_availability_projects_each_menu_search_and_motion_group_independently() 
    assert!(!a.search_serializer);
    assert!(a.menus_pipeline1 && a.menus_pipeline2 && a.motion_fade);
 
-   let mut no_motion = full;
+   let mut no_motion = full.clone();
    no_motion.menus.as_mut().unwrap().motion_exit_rva = None;
    let a = ScanAvailability::from_report(&no_motion);
    assert!(!a.motion_fade);
    assert!(a.menus_pipeline1 && a.menus_pipeline2 && a.search_serializer);
+
+   let mut no_role_settings = full.clone();
+   no_role_settings
+      .menus
+      .as_mut()
+      .unwrap()
+      .role_settings_menu_items_rva = None;
+   let a = ScanAvailability::from_report(&no_role_settings);
+   assert!(!a.menus_role_settings);
+   assert!(a.menus_pipeline1 && a.actions_mark_guilds);
+
+   let mut no_mark_guilds = full;
+   no_mark_guilds
+      .actions
+      .as_mut()
+      .unwrap()
+      .ops
+      .mark_guilds_read_spawn_rva = None;
+   let a = ScanAvailability::from_report(&no_mark_guilds);
+   assert!(!a.actions_mark_guilds);
+   assert!(a.actions_store && a.menus_role_settings);
 }
 
 #[test]
@@ -229,4 +250,39 @@ fn missing_scan_targets_produce_truthful_unavailability_and_partial_notices() {
          .as_ref()
          .is_some_and(|p| p.body.contains("Guild context-menu"))
    );
+
+   // 5. readAllNotificationsButton reports Unavailable when mark_guilds_read is
+   //    missing (e.g. Discord 2.0.101991).
+   let ranb = &super::tests_probes::availability_probe("readAllNotificationsButton");
+   let ranb_ok = support_entry(ranb, plat, Some(&ScanAvailability::all_present()));
+   assert_eq!(ranb_ok.support, PluginSupport::Native);
+   assert!(ranb_ok.partial.is_none());
+   let mut no_mark_guilds = ScanAvailability::all_present();
+   no_mark_guilds.actions_mark_guilds = false;
+   let ranb_missing = support_entry(ranb, plat, Some(&no_mark_guilds));
+   assert!(ranb_missing.support.is_unavailable_on_platform());
+   assert!(
+      ranb_missing
+         .support
+         .unavailable_reason()
+         .is_some_and(|r| r.contains("mark-guilds-read"))
+   );
+
+   // 6. betterRoleContext & permissionsViewer stay Native with a partial note
+   //    when role_settings_menu_items_rva is missing (channel/profile role
+   //    menus still work).
+   let mut no_role_settings = ScanAvailability::all_present();
+   no_role_settings.menus_role_settings = false;
+   for id in ["betterRoleContext", "permissionsViewer"] {
+      let spec = &super::tests_probes::availability_probe(id);
+      let entry = support_entry(spec, plat, Some(&no_role_settings));
+      assert_eq!(entry.support, PluginSupport::Native, "{id}");
+      assert!(
+         entry
+            .partial
+            .as_ref()
+            .is_some_and(|p| p.body.contains("Guild Settings role menu")),
+         "{id} must report partial Guild Settings role menu note"
+      );
+   }
 }

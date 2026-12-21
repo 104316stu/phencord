@@ -44,7 +44,7 @@ fn plugin_macro_auto_selects_v2_on_v2_attrs_and_keeps_v1_unchanged() {
           needs = [Gateway],
           needs_v2 = [OpenUrl, "local-timezone"],
           gateway_events = ["GUILD_MEMBER_LIST_UPDATE", "SESSIONS_REPLACE"],
-          hooks = [UrlEval, "timer-callback"],
+          hooks = [GatewayEvent, UrlEval, "timer-callback"],
       },
       item.clone(),
    )
@@ -204,4 +204,53 @@ fn plugin_v2_macro_rejects_invalid_abi_grants_hooks_and_events() {
    assert_eq!(parse_hook_flag("http-response"), Some("HTTP_RESPONSE"));
    assert_eq!(parse_hook_flag("keybind"), Some("KEYBIND"));
    assert_eq!(parse_hook_flag("unknown"), None);
+}
+
+#[test]
+fn plugin_v2_macro_requires_gateway_event_hook_when_hooks_and_events_are_non_empty() {
+   let item = quote! { pub struct GwSample; };
+
+   assert!(
+      expand_plugin_v2(
+         quote! {
+             id = "gwBad",
+             name = "GwBad",
+             description = "missing GatewayEvent",
+             needs = [Gateway],
+             gateway_events = ["READY"],
+             hooks = [AsyncCallbacks],
+         },
+         item.clone(),
+      )
+      .is_err()
+   );
+
+   assert!(
+      expand_plugin_v2(
+         quote! {
+             id = "gwOk",
+             name = "GwOk",
+             description = "includes GatewayEvent",
+             needs = [Gateway],
+             gateway_events = ["READY"],
+             hooks = [GatewayEvent, AsyncCallbacks],
+         },
+         item.clone(),
+      )
+      .is_ok()
+   );
+
+   assert!(
+      expand_plugin_v2(
+         quote! {
+             id = "gwDefaultHooks",
+             name = "GwDefaultHooks",
+             description = "empty hooks default",
+             needs = [Gateway],
+             gateway_events = ["READY"],
+         },
+         item,
+      )
+      .is_ok()
+   );
 }

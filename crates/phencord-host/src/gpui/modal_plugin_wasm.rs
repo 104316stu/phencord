@@ -243,6 +243,8 @@ pub(super) fn build_wasm_plugin_popup_card(
       PluginHealth::Disabled | PluginHealth::Active => {},
    }
 
+   body = b.push_plugin_modal_notice(body, &m.id);
+
    if plugin.source == phencord_wasm_host::PluginSource::UserOverride
       || (crate::plugins::find_spec(&m.id).is_some() && !is_shadow_forbidden(&m.id))
    {

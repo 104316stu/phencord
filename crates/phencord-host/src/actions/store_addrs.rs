@@ -216,6 +216,13 @@ pub(crate) fn has_set_status_sigs(sigs: &ActionSigs) -> bool {
 }
 
 /// Returns `true` when `sigs` contains every field required by
+/// `actions::mark_guilds_read`.
+pub(crate) fn has_mark_guilds_sigs(sigs: &ActionSigs) -> bool {
+   let core = ResolvedActions::from_sigs(0, sigs);
+   ResolvedStoreActions::from_sigs(0, sigs).has_mark_guilds(&core)
+}
+
+/// Returns `true` when `sigs` contains every field required by
 /// `actions::fetch_attachment`.
 pub(crate) fn has_fetch_attachment_sigs(sigs: &ActionSigs) -> bool {
    let core = ResolvedActions::from_sigs(0, sigs);

@@ -358,7 +358,7 @@ fn validate_args(args: &PluginArgs) -> syn::Result<()> {
          "`abi = 1` cannot be combined with `needs_v2`, `gateway_events`, or `hooks`",
       ));
    }
-   validate_gateway_events(&args.gateway_events, &args.needs)?;
+   validate_gateway_events(&args.gateway_events, &args.needs, &args.hooks)?;
    Ok(())
 }
 

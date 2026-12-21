@@ -77,6 +77,18 @@ pub(super) fn evaluate_scan(
                         .to_owned(),
                 );
          }
+         if s.menus_pipeline1 && s.actions_view_raw && !s.menus_role_settings {
+            partial_notes.push(
+               "The Guild Settings role menu hook was not found on this Discord build, so server-settings role rows are unavailable (channel and profile role context menus still work)."
+                  .to_owned(),
+            );
+         }
+      },
+      "permissionsViewer" if s.menus_pipeline1 && !s.menus_role_settings => {
+         partial_notes.push(
+            "The Guild Settings role menu hook was not found on this Discord build, so server-settings role rows are unavailable (channel and profile role context menus still work)."
+               .to_owned(),
+         );
       },
       "fullSearchContext" => {
          if !s.menus_pipeline1 {

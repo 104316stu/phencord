@@ -107,7 +107,12 @@ impl PluginV2 for FaultyPluginV2 {
     }
 
     fn on_gateway_event_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, ev: &GatewayEvent) {
-        match ev.name.as_str() {
+        let key = if ev.name == "SESSIONS_REPLACE" && ev.payload_json != "{}" {
+            ev.payload_json.as_str()
+        } else {
+            ev.name.as_str()
+        };
+        match key {
             "set_ui_too_many" => self.ui_mode = "too_many".to_owned(),
             "set_ui_nan" => self.ui_mode = "nan".to_owned(),
             "set_ui_mouse" => self.ui_mode = "mouse".to_owned(),

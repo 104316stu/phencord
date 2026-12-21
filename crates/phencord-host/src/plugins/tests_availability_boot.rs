@@ -356,3 +356,24 @@ fn expand_dependencies_skips_non_native_dependencies_and_registry_has_none() {
       }
    }
 }
+
+#[test]
+fn wasm_availability_ids_resolve_through_cached_support() {
+   let _env = TestEnvGuard::acquire();
+   set_platform_for_tests(Some(TargetPlatform::MACOS_ARM64));
+   let mut scan = ScanAvailability::all_present();
+   scan.actions_mark_guilds = false;
+   scan.menus_role_settings = false;
+   set_runtime_scan_for_tests(Some(scan));
+
+   assert!(plugin_support("readAllNotificationsButton").is_unavailable_on_platform());
+   assert!(plugin_modal_notice("readAllNotificationsButton").is_some());
+   for id in ["betterRoleContext", "permissionsViewer"] {
+      assert_eq!(plugin_support(id), PluginSupport::Native, "{id}");
+      assert!(
+         plugin_partial_notice(id)
+            .is_some_and(|(_, body)| body.contains("Guild Settings role menu")),
+         "{id}"
+      );
+   }
+}

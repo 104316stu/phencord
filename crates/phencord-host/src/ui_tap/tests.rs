@@ -96,6 +96,7 @@ pub(super) fn fake_ui_plugins() -> Option<(Vec<UiPlugin>, Arc<PhencordConfig>)> 
    UI_PLUGINS.with_borrow(Clone::clone)
 }
 
+#[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), allow(dead_code))]
 pub(super) fn record_fake_paint_sync(rules: &Option<Arc<ElementRules>>) -> bool {
    PAINT_SYNCED.with_borrow_mut(|slot| {
       let Some(calls) = slot.as_mut() else {

@@ -133,13 +133,15 @@ pub(crate) fn wasm_plugin_matches_search(plugin: &DiscoveredPlugin, query_lower:
 
 pub(super) fn wasm_plugin_matches_filter(
    plugin: &DiscoveredPlugin,
+   support: &PluginSupport,
    enabled: bool,
    filter: PluginFilter,
 ) -> bool {
+   let tripped = matches!(plugin.health, PluginHealth::Tripped { .. });
    match filter {
       PluginFilter::All => true,
-      PluginFilter::Working => !matches!(plugin.health, PluginHealth::Tripped { .. }),
-      PluginFilter::NotWorking => matches!(plugin.health, PluginHealth::Tripped { .. }),
+      PluginFilter::Working => !tripped && support.is_working(),
+      PluginFilter::NotWorking => tripped || !support.is_working(),
       PluginFilter::Enabled => enabled,
       PluginFilter::Disabled => !enabled,
    }
@@ -377,9 +379,10 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
    for plugin in &wasm_snap.plugins {
       let m = &plugin.manifest;
       let enabled = is_wasm_enabled(cfg, &m.id);
+      let support = plugin_support(&m.id);
       let tag_ok =
          active_tag == "all" || m.tags.iter().any(|t| t.eq_ignore_ascii_case(&active_tag));
-      if !wasm_plugin_matches_filter(plugin, enabled, filter)
+      if !wasm_plugin_matches_filter(plugin, &support, enabled, filter)
          || !wasm_plugin_matches_search(plugin, &query)
          || !tag_ok
       {
@@ -396,6 +399,7 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
          Some((enabled, Action::TogglePlugin(m.id.clone()))),
          !m.settings.is_empty(),
          Action::OpenPluginInfo(m.id.clone()),
+         &support,
          &plugin.health,
          plugin.source,
          card_error.as_deref(),
