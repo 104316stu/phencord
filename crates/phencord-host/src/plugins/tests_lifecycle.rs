@@ -18,7 +18,7 @@ use super::{
    },
    lifecycle::restart_applies,
    support::{
-      NOT_YET_WORKING_IDS,
+      BUILT_INTO_DISCORD_IDS,
       UNSUPPORTED_ON_PHOENIX_IDS,
    },
    *,
@@ -230,12 +230,12 @@ fn restart_is_asked_only_for_plugins_that_can_work() {
    };
    assert!(restart_applies(&works));
 
-   let placeholder = PluginSpec {
-      id: NOT_YET_WORKING_IDS[0],
-      ..works
-   };
    let unsupported = PluginSpec {
       id: UNSUPPORTED_ON_PHOENIX_IDS[0],
+      ..works
+   };
+   let built_in = PluginSpec {
+      id: BUILT_INTO_DISCORD_IDS[0],
       ..works
    };
    let live = PluginSpec {
@@ -250,9 +250,10 @@ fn restart_is_asked_only_for_plugins_that_can_work() {
       hidden: true,
       ..works
    };
-   for spec in [placeholder, unsupported, live, required, hidden] {
+   for spec in [unsupported, built_in, live, required, hidden] {
       assert!(!restart_applies(&spec), "{}", spec.id);
    }
+   assert!(!PluginSupport::NotYetWorking.is_working());
 }
 
 #[test]

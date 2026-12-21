@@ -46,7 +46,10 @@ const FUT_METHOD_OFF: usize = 0x00;
 const FUT_PATH_PTR_OFF: usize = 0x20;
 const FUT_PATH_LEN_OFF: usize = 0x28;
 
-// Verified `Poll::Ready(Ok(Response))` layout written to `out`.
+// Verified `2.0.101686` / `2.0.101991` `Poll::Ready(Ok(Response))` layout
+// written to `out`. `Response.body` is a non-`#[repr(C)]` `bytes::Bytes`
+// (`vtable@+0x68, ptr@+0x70, len@+0x78, data@+0x80`), so responses are only
+// observed read-only and never rewritten in-flight across allocators.
 const OUT_TAG_OFF: usize = 0x00;
 const OUT_RESP_STATUS_OFF: usize = 0x60;
 const OUT_RESP_BODY_PTR_OFF: usize = 0x70;

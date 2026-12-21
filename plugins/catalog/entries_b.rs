@@ -41,7 +41,7 @@ pub(super) static SPECS: &[PluginSpec] = &[
    spec!(
       "gifProviderSwitcher",
       "GifProviderSwitcher",
-      "Allows you to use Tenor or Giphy GIF search instead of Klipy",
+      "Allows you to use Tenor or Giphy GIF search instead of Klipy (unsupported on Phoenix: Discord's GIF search is Klipy-only server-side and the native GIF picker has no provider switch)",
       ["aerosstube"],
       ["Media", "Chat", "Emotes"],
       (false, false, false, false),

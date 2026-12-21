@@ -365,14 +365,14 @@ fn static_marks_stay_primary_even_for_plugins_with_missing_scan_backed_hooks() {
       support_entry(spec, TargetPlatform::WINDOWS_X64, Some(&empty)).support,
       PluginSupport::UnsupportedOnPhoenix
    );
-   let nyw = find_spec("gifProviderSwitcher").unwrap();
+   let gps = find_spec("gifProviderSwitcher").unwrap();
    assert!(
-      !nyw.capabilities.is_empty(),
+      !gps.capabilities.is_empty(),
       "gifProviderSwitcher must carry scan-backed caps so this test can fail"
    );
    assert_eq!(
-      support_entry(nyw, TargetPlatform::WINDOWS_X64, Some(&empty)).support,
-      PluginSupport::NotYetWorking
+      support_entry(gps, TargetPlatform::WINDOWS_X64, Some(&empty)).support,
+      PluginSupport::UnsupportedOnPhoenix
    );
    assert_eq!(
       support_entry(

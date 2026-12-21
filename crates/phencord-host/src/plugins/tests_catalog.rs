@@ -233,9 +233,9 @@ const EXPECTED_CATALOG_18: &[ExpectedEntry] = &[
    },
    ExpectedEntry {
       id:               "gifProviderSwitcher",
-      status:           PluginSupport::NotYetWorking,
+      status:           PluginSupport::UnsupportedOnPhoenix,
       name:             "GifProviderSwitcher",
-      description:      "Allows you to use Tenor or Giphy GIF search instead of Klipy",
+      description:      "Allows you to use Tenor or Giphy GIF search instead of Klipy (unsupported on Phoenix: Discord's GIF search is Klipy-only server-side and the native GIF picker has no provider switch)",
       authors:          &["aerosstube"],
       tags:             &["Media", "Chat", "Emotes"],
       required:         false,
