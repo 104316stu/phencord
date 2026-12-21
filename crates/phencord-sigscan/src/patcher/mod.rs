@@ -58,6 +58,7 @@ pub use macho::{
 pub use macos_sign::{
    MacosSignMode,
    sign_macos_bundle,
+   sign_macos_bundle_existing_only,
    sign_macos_dylib_preserve_identity,
 };
 pub use pe::{

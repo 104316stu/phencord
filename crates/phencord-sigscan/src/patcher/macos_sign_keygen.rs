@@ -1,5 +1,5 @@
-//! Certificate generation, private keychain provisioning, and atomic private
-//! file helpers for Phencord's persistent macOS code-signing identity.
+//! Certificate generation, `security -i` stdin provisioning, and atomic
+//! private file helpers for Phencord's persistent macOS code-signing identity.
 #![forbid(unsafe_code)]
 
 use std::{
@@ -38,11 +38,9 @@ use anyhow::{
 
 use super::{
    IDENTITY_SHA1_FILE,
-   KEYCHAIN_FILE,
    LocalSignerIdentity,
-   PASSPHRASE_FILE,
    reject_symlink,
-   unlock_and_verify_keychain,
+   verify_identity_in_keychain,
 };
 
 const CERT_COMMON_NAME: &str = "Phencord Local Signer";
@@ -87,6 +85,55 @@ pub(super) fn run_cmd_checked(cmd: &mut Command, context: &str) -> Result<String
    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Formats a single double-quoted token for `/usr/bin/security -i` stdin,
+/// rejecting control characters so command injection is impossible.
+pub(super) fn quote_security_arg(raw: &str) -> Result<String> {
+   if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+      bail!("refusing control character in security -i argument");
+   }
+   let mut out = String::with_capacity(raw.len() + 2);
+   out.push('"');
+   for ch in raw.chars() {
+      if ch == '"' || ch == '\\' {
+         out.push('\\');
+      }
+      out.push(ch);
+   }
+   out.push('"');
+   Ok(out)
+}
+
+/// Executes one or more `/usr/bin/security` subcommands over stdin (`security
+/// -i`) so passphrases never appear in process argv (`ps`).
+pub(super) fn run_security_stdin(script: &str, context: &str) -> Result<String> {
+   let mut child = Command::new("/usr/bin/security")
+      .arg("-i")
+      .stdin(Stdio::piped())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped())
+      .spawn()
+      .with_context(|| format!("failed to spawn /usr/bin/security -i ({context})"))?;
+   if let Some(mut stdin) = child.stdin.take() {
+      stdin
+         .write_all(script.as_bytes())
+         .with_context(|| format!("failed writing stdin to security -i ({context})"))?;
+   }
+   let out = child
+      .wait_with_output()
+      .with_context(|| format!("failed waiting for security -i ({context})"))?;
+   if !out.status.success() {
+      let stderr = String::from_utf8_lossy(&out.stderr);
+      let stdout = String::from_utf8_lossy(&out.stdout);
+      let detail = if !stderr.trim().is_empty() {
+         stderr.trim()
+      } else {
+         stdout.trim()
+      };
+      bail!("{context} failed ({}): {detail}", out.status);
+   }
+   Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 pub(super) fn validate_sha1_hex(raw: &str) -> Result<String> {
    let trimmed = raw.trim();
    if trimmed.len() != 40 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -96,10 +143,7 @@ pub(super) fn validate_sha1_hex(raw: &str) -> Result<String> {
 }
 
 pub(super) fn parse_openssl_sha1_fingerprint(output: &str) -> Result<String> {
-   let after_eq = output
-      .split_once('=')
-      .map(|(_, rhs)| rhs)
-      .unwrap_or(output);
+   let after_eq = output.split_once('=').map(|(_, rhs)| rhs).unwrap_or(output);
    let hex: String = after_eq
       .chars()
       .filter(|c| c.is_ascii_hexdigit())
@@ -107,7 +151,7 @@ pub(super) fn parse_openssl_sha1_fingerprint(output: &str) -> Result<String> {
    validate_sha1_hex(&hex)
 }
 
-fn random_hex(num_bytes: usize) -> Result<String> {
+pub(super) fn random_hex(num_bytes: usize) -> Result<String> {
    let mut raw = vec![0u8; num_bytes];
    let mut f = File::open("/dev/urandom").context("failed to open /dev/urandom")?;
    f.read_exact(&mut raw)
@@ -149,9 +193,15 @@ fn write_private_file_atomic(dir: &Path, name: &str, contents: &[u8]) -> Result<
 }
 
 /// Generates a fresh 10-year RSA-2048 X.509 Code Signing certificate using
-/// stock macOS `/usr/bin/openssl` and imports it into a private `0600`
-/// keychain inside `signing_dir` with `/usr/bin/codesign` pre-authorized.
-pub(super) fn create_new_identity_locked(signing_dir: &Path) -> Result<LocalSignerIdentity> {
+/// stock macOS `/usr/bin/openssl`, imports it into `target_keychain` over
+/// `security -i` stdin (NEVER widening the key partition list or storing any
+/// passphrase on disk), and persists ONLY the public 40-char SHA-1 fingerprint
+/// in `signing_dir/identity.sha1`.
+pub(super) fn create_new_identity_in_keychain_locked(
+   signing_dir: &Path,
+   target_keychain: &Path,
+   preauthorize_codesign_for_test: Option<&str>,
+) -> Result<LocalSignerIdentity> {
    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
    let pid = std::process::id();
    let tag = format!("{pid}.{seq}");
@@ -162,21 +212,11 @@ pub(super) fn create_new_identity_locked(signing_dir: &Path) -> Result<LocalSign
    let cert_path = signing_dir.join(format!(".cert-{tag}.pem"));
    let p12_path = signing_dir.join(format!(".id-{tag}.p12"));
    let p12_pw_path = signing_dir.join(format!(".p12pw-{tag}"));
-   let tmp_kc_path = signing_dir.join(format!(".phencord-signing-{tag}.keychain-db"));
-   for p in [
-      &cnf_path,
-      &key_path,
-      &cert_path,
-      &p12_path,
-      &p12_pw_path,
-      &tmp_kc_path,
-   ] {
+   for p in [&cnf_path, &key_path, &cert_path, &p12_path, &p12_pw_path] {
       cleanup.track(p.clone());
    }
 
-   let kc_pass = random_hex(32)?;
    let p12_pass = random_hex(16)?;
-
    let openssl_cnf = format!(
       "[req]\n\
        distinguished_name = dn\n\
@@ -245,68 +285,31 @@ pub(super) fn create_new_identity_locked(signing_dir: &Path) -> Result<LocalSign
       "openssl pkcs12 -export",
    )?;
 
-   run_cmd_checked(
-      Command::new("/usr/bin/security")
-         .arg("create-keychain")
-         .arg("-p")
-         .arg(&kc_pass)
-         .arg(&tmp_kc_path),
-      "security create-keychain",
-   )?;
-   let _ = fs::set_permissions(&tmp_kc_path, fs::Permissions::from_mode(0o600));
+   let q_p12 = quote_security_arg(&p12_path.to_string_lossy())?;
+   let q_kc = quote_security_arg(&target_keychain.to_string_lossy())?;
+   let q_p12_pass = quote_security_arg(&p12_pass)?;
 
-   run_cmd_checked(
-      Command::new("/usr/bin/security")
-         .arg("set-keychain-settings")
-         .arg(&tmp_kc_path),
-      "security set-keychain-settings",
-   )?;
-   run_cmd_checked(
-      Command::new("/usr/bin/security")
-         .arg("unlock-keychain")
-         .arg("-p")
-         .arg(&kc_pass)
-         .arg(&tmp_kc_path),
-      "security unlock-keychain",
-   )?;
-   run_cmd_checked(
-      Command::new("/usr/bin/security")
-         .arg("import")
-         .arg(&p12_path)
-         .arg("-k")
-         .arg(&tmp_kc_path)
-         .arg("-P")
-         .arg(&p12_pass)
-         .args(["-T", "/usr/bin/codesign"]),
-      "security import signing identity",
-   )?;
-   run_cmd_checked(
-      Command::new("/usr/bin/security")
-         .args([
-            "set-key-partition-list",
-            "-S",
-            "apple-tool:,apple:,codesign:",
-            "-s",
-            "-k",
-         ])
-         .arg(&kc_pass)
-         .arg(&tmp_kc_path),
-      "security set-key-partition-list",
-   )?;
-
-   let final_kc = signing_dir.join(KEYCHAIN_FILE);
-   reject_symlink(&final_kc, "signing keychain")?;
-   write_private_file_atomic(signing_dir, PASSPHRASE_FILE, kc_pass.as_bytes())?;
-   write_private_file_atomic(signing_dir, IDENTITY_SHA1_FILE, sha1.as_bytes())?;
-   fs::rename(&tmp_kc_path, &final_kc)
-      .with_context(|| format!("failed to finalize keychain {}", final_kc.display()))?;
-   let _ = fs::set_permissions(&final_kc, fs::Permissions::from_mode(0o600));
+   // Production leaves the key's ACL/partition list untouched so macOS
+   // SecurityAgent enforces explicit user consent rather than allowing silent
+   // signing by any same-user process. Isolated tests pass a throwaway
+   // keychain password to keep headless CI non-interactive.
+   let script = if let Some(test_kc_pass) = preauthorize_codesign_for_test {
+      let q_kc_pass = quote_security_arg(test_kc_pass)?;
+      format!(
+         "unlock-keychain -p {q_kc_pass} {q_kc}\n\
+          import {q_p12} -k {q_kc} -P {q_p12_pass} -T /usr/bin/codesign\n\
+          set-key-partition-list -S apple-tool:,apple:,codesign: -s -k {q_kc_pass} {q_kc}\n"
+      )
+   } else {
+      format!("import {q_p12} -k {q_kc} -P {q_p12_pass}\n")
+   };
+   run_security_stdin(&script, "security import signing identity")?;
 
    let id = LocalSignerIdentity {
-      keychain_path: final_kc,
-      passphrase: kc_pass,
-      sha1,
+      keychain_path: target_keychain.to_path_buf(),
+      sha1:          sha1.clone(),
    };
-   unlock_and_verify_keychain(&id)?;
+   verify_identity_in_keychain(&id)?;
+   write_private_file_atomic(signing_dir, IDENTITY_SHA1_FILE, sha1.as_bytes())?;
    Ok(id)
 }

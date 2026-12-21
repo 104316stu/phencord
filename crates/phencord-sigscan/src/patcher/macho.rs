@@ -385,7 +385,7 @@ pub(super) fn unpatch_install(app_path: &Path, exe: &Path, exe_dir: &Path) -> Re
       ));
    }
 
-   super::macos_sign::sign_macos_bundle(&bundle)
+   super::macos_sign::sign_macos_bundle_existing_only(&bundle)
       .context("failed to re-sign bundle after uninstall")?;
    Ok(format!(
       "Uninstalled Phencord from {} (removed LC_LOAD_DYLIB and libphencord.dylib).",

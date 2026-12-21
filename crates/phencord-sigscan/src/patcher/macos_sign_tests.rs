@@ -27,6 +27,20 @@ fn temp_test_dir(label: &str) -> PathBuf {
    dir
 }
 
+fn create_isolated_test_keychain(root: &Path) -> (PathBuf, String) {
+   let kc_path = root.join("isolated-test.keychain-db");
+   let pw = random_hex(16).unwrap();
+   let q_kc = quote_security_arg(&kc_path.to_string_lossy()).unwrap();
+   let q_pw = quote_security_arg(&pw).unwrap();
+   let script = format!(
+      "create-keychain -p {q_pw} {q_kc}\n\
+       set-keychain-settings {q_kc}\n\
+       unlock-keychain -p {q_pw} {q_kc}\n"
+   );
+   run_security_stdin(&script, "create isolated test keychain").unwrap();
+   (kc_path, pw)
+}
+
 fn build_dummy_app_bundle(bundle_dir: &Path, source_bin: &Path, bundle_id: &str) {
    let macos = bundle_dir.join("Contents/MacOS");
    fs::create_dir_all(&macos).unwrap();
@@ -70,9 +84,10 @@ fn read_designated_requirement(target: &Path) -> String {
 }
 
 #[test]
-fn persistent_signer_preserves_designated_requirement_across_different_binaries() {
+fn persistent_signer_preserves_dr_and_stores_no_plaintext_secrets_in_signing_dir() {
    let root = temp_test_dir("dr-persist");
    let signing_dir = root.join("signing");
+   let (test_kc, test_pw) = create_isolated_test_keychain(&root);
    let app_v1 = root.join("Discord Development v1.app");
    let app_v2 = root.join("Discord Development v2.app");
 
@@ -80,8 +95,10 @@ fn persistent_signer_preserves_designated_requirement_across_different_binaries(
    build_dummy_app_bundle(&app_v1, Path::new("/usr/bin/true"), bundle_id);
    build_dummy_app_bundle(&app_v2, Path::new("/usr/bin/false"), bundle_id);
 
-   let m1 = sign_macos_target_in(&app_v1, true, &signing_dir, true).unwrap();
-   let m2 = sign_macos_target_in(&app_v2, true, &signing_dir, true).unwrap();
+   let m1 =
+      sign_macos_target_in(&app_v1, true, &signing_dir, &test_kc, true, Some(&test_pw)).unwrap();
+   let m2 =
+      sign_macos_target_in(&app_v2, true, &signing_dir, &test_kc, true, Some(&test_pw)).unwrap();
 
    let sha1 = match (&m1, &m2) {
       (MacosSignMode::PersistentIdentity(s1), MacosSignMode::PersistentIdentity(s2)) => {
@@ -118,48 +135,52 @@ fn persistent_signer_preserves_designated_requirement_across_different_binaries(
       String::from_utf8_lossy(&verify_v2_against_v1.stderr)
    );
 
-   // Verify strict permissions and zero temp file leaks.
+   // Security invariant: `signing/` must hold ONLY the lock file and public
+   // `identity.sha1` — ZERO plaintext passphrase, key, p12, or keychain files.
    let dir_mode = fs::metadata(&signing_dir).unwrap().permissions().mode() & 0o777;
    assert_eq!(dir_mode, 0o700);
-   for fname in [KEYCHAIN_FILE, PASSPHRASE_FILE, IDENTITY_SHA1_FILE] {
-      let mode = fs::metadata(signing_dir.join(fname))
-         .unwrap()
-         .permissions()
-         .mode()
-         & 0o777;
-      assert_eq!(mode, 0o600, "{fname} must have 0600 permissions");
-   }
-   let entries: Vec<String> = fs::read_dir(&signing_dir)
+   let id_mode = fs::metadata(signing_dir.join(IDENTITY_SHA1_FILE))
+      .unwrap()
+      .permissions()
+      .mode()
+      & 0o777;
+   assert_eq!(id_mode, 0o600);
+
+   let mut entries: Vec<String> = fs::read_dir(&signing_dir)
       .unwrap()
       .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
       .collect();
-   assert!(
-      !entries
-         .iter()
-         .any(|n| n.ends_with(".pem") || n.ends_with(".p12") || n.ends_with(".cnf")),
-      "temporary key material must be cleaned up: {entries:?}"
+   entries.sort();
+   assert_eq!(
+      entries,
+      vec![LOCK_FILE.to_owned(), IDENTITY_SHA1_FILE.to_owned()],
+      "signing_dir must not store any secret files: {entries:?}"
    );
 
    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
-fn corrupted_existing_keychain_fails_closed_without_rotating_identity() {
+fn missing_identity_in_keychain_fails_closed_without_rotating() {
    let root = temp_test_dir("fail-closed");
    let signing_dir = root.join("signing");
+   let (test_kc, test_pw) = create_isolated_test_keychain(&root);
+   let other_dir = root.join("other");
+   fs::create_dir_all(&other_dir).unwrap();
+   let (empty_kc, _) = create_isolated_test_keychain(&other_dir);
    let app = root.join("Dummy.app");
    build_dummy_app_bundle(&app, Path::new("/usr/bin/true"), "com.phencord.failclosed");
 
-   let first = sign_macos_target_in(&app, true, &signing_dir, true).unwrap();
+   let first =
+      sign_macos_target_in(&app, true, &signing_dir, &test_kc, true, Some(&test_pw)).unwrap();
    let orig_sha1 = match first {
       MacosSignMode::PersistentIdentity(s) => s,
       MacosSignMode::AdHocFallback => panic!("expected persistent identity"),
    };
 
-   // Corrupt passphrase file while keychain still exists -> must error and NOT
-   // overwrite or silently downgrade to ad-hoc.
-   fs::write(signing_dir.join(PASSPHRASE_FILE), "wrong-passphrase").unwrap();
-   let err = sign_macos_target_in(&app, true, &signing_dir, true).unwrap_err();
+   // Identity file exists on disk, but certificate is missing from the target
+   // keychain -> must fail closed and NOT overwrite `identity.sha1`.
+   let err = sign_macos_target_in(&app, true, &signing_dir, &empty_kc, true, None).unwrap_err();
    assert!(
       format!("{err:#}").contains("refusing to rotate"),
       "unexpected error: {err:#}"
@@ -175,30 +196,55 @@ fn corrupted_existing_keychain_fails_closed_without_rotating_identity() {
 }
 
 #[test]
-fn rejects_symlinked_signing_dir_and_files() {
-   let root = temp_test_dir("symlink-reject");
-   let real_dir = root.join("real");
-   fs::create_dir_all(&real_dir).unwrap();
-   let link_dir = root.join("link-signing");
-   std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+fn existing_only_mode_uses_adhoc_without_provisioning_new_cert() {
+   let root = temp_test_dir("existing-only");
+   let signing_dir = root.join("signing");
+   let (test_kc, _) = create_isolated_test_keychain(&root);
+   let app = root.join("Dummy.app");
+   build_dummy_app_bundle(&app, Path::new("/usr/bin/true"), "com.phencord.unpatch");
 
-   assert!(ensure_local_signer_in(&link_dir).is_err());
-
-   // Symlinked identity file inside real directory is also rejected.
-   let target_file = root.join("outside.txt");
-   fs::write(&target_file, "deadbeef").unwrap();
-   std::os::unix::fs::symlink(&target_file, real_dir.join(KEYCHAIN_FILE)).unwrap();
-   assert!(ensure_local_signer_in(&real_dir).is_err());
+   let mode = sign_macos_target_in(&app, true, &signing_dir, &test_kc, false, None).unwrap();
+   assert_eq!(mode, MacosSignMode::AdHocFallback);
+   assert!(
+      !signing_dir.exists(),
+      "existing-only signing must not create signing_dir or provision a cert"
+   );
 
    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
-fn parse_openssl_sha1_fingerprint_extracts_40_hex() {
+fn rejects_symlinked_signing_dir_and_identity_file() {
+   let root = temp_test_dir("symlink-reject");
+   let real_dir = root.join("real");
+   fs::create_dir_all(&real_dir).unwrap();
+   let (test_kc, test_pw) = create_isolated_test_keychain(&root);
+   let link_dir = root.join("link-signing");
+   std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+   assert!(ensure_local_signer_in(&link_dir, &test_kc, Some(&test_pw)).is_err());
+
+   let target_file = root.join("outside.txt");
+   fs::write(&target_file, "deadbeef").unwrap();
+   std::os::unix::fs::symlink(&target_file, real_dir.join(IDENTITY_SHA1_FILE)).unwrap();
+   assert!(ensure_local_signer_in(&real_dir, &test_kc, Some(&test_pw)).is_err());
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn parse_sha1_and_security_arg_quoting_validate_inputs() {
    let sample = "SHA1 Fingerprint=75:C4:A0:9B:BF:53:97:29:9D:61:E8:6B:E0:B7:B2:1A:72:CC:F2:9B\n";
    assert_eq!(
       parse_openssl_sha1_fingerprint(sample).unwrap(),
       "75C4A09BBF5397299D61E86BE0B7B21A72CCF29B"
    );
    assert!(parse_openssl_sha1_fingerprint("SHA1 Fingerprint=zz:11").is_err());
+
+   assert_eq!(
+      quote_security_arg("/Users/a b/c\"d\\e").unwrap(),
+      "\"/Users/a b/c\\\"d\\\\e\""
+   );
+   assert!(quote_security_arg("bad\ninjection").is_err());
+   assert!(quote_security_arg("bad\0nul").is_err());
 }
