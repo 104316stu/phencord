@@ -1,8 +1,8 @@
 //! Compact declarative catalog of non-Native Discord Phoenix plugin stubs and
 //! hidden platform-unavailable metadata.
 //!
-//! Preserves all 18 non-Native user catalog entries (`13`
-//! `UnsupportedOnPhoenix`, `1` `NotYetWorking`, `4` `BuiltIntoDiscord`) plus
+//! Preserves all 18 non-Native user catalog entries (`14`
+//! `UnsupportedOnPhoenix`, `0` `NotYetWorking`, `4` `BuiltIntoDiscord`) plus
 //! the hidden `noMiddleClickPaste` marker, without compiling individual stub
 //! modules.
 
@@ -123,8 +123,8 @@ impl NativePlugin for CatalogPlugin {
    }
 }
 
-/// All 18 non-Native declarative catalog entries (`13` `UnsupportedOnPhoenix`,
-/// `1` `NotYetWorking`, `4` `BuiltIntoDiscord`).
+/// All 18 non-Native declarative catalog entries (`14` `UnsupportedOnPhoenix`,
+/// `0` `NotYetWorking`, `4` `BuiltIntoDiscord`).
 pub fn non_native_plugins() -> Vec<Box<dyn NativePlugin>> {
    let mut out: Vec<Box<dyn NativePlugin>> =
       Vec::with_capacity(entries_a::SPECS.len() + entries_b::SPECS.len() + entries_c::SPECS.len());

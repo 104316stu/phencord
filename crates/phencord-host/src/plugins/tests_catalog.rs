@@ -233,9 +233,9 @@ const EXPECTED_CATALOG_18: &[ExpectedEntry] = &[
    },
    ExpectedEntry {
       id:               "gifProviderSwitcher",
-      status:           PluginSupport::NotYetWorking,
+      status:           PluginSupport::UnsupportedOnPhoenix,
       name:             "GifProviderSwitcher",
-      description:      "Allows you to use Tenor or Giphy GIF search instead of Klipy",
+      description:      "Allows you to use Tenor or Giphy GIF search instead of Klipy (unsupported on Phoenix: server-side Klipy-only /gifs/* API, no React/Flux GIF picker or provider UI, and non-repr(C) Response.body cannot be rewritten across allocators)",
       authors:          &["aerosstube"],
       tags:             &["Media", "Chat", "Emotes"],
       required:         false,

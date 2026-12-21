@@ -41,7 +41,7 @@ pub(super) static SPECS: &[PluginSpec] = &[
    spec!(
       "gifProviderSwitcher",
       "GifProviderSwitcher",
-      "Allows you to use Tenor or Giphy GIF search instead of Klipy",
+      "Allows you to use Tenor or Giphy GIF search instead of Klipy (unsupported on Phoenix: server-side Klipy-only /gifs/* API, no React/Flux GIF picker or provider UI, and non-repr(C) Response.body cannot be rewritten across allocators)",
       ["aerosstube"],
       ["Media", "Chat", "Emotes"],
       (false, false, false, false),

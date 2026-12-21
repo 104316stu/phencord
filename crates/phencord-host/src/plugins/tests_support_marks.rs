@@ -18,28 +18,19 @@ use super::{
    *,
 };
 
-const REMAINING_NOT_YET_WORKING_1: &[&str] = &["gifProviderSwitcher"];
-
 #[test]
-fn remaining_unmigrated_plugins_are_marked_not_yet_working() {
+fn no_plugins_remain_not_yet_working() {
    let _env = TestEnvGuard::acquire();
-   assert_eq!(REMAINING_NOT_YET_WORKING_1.len(), 1);
-   for &id in REMAINING_NOT_YET_WORKING_1 {
-      assert!(
-         NOT_YET_WORKING_IDS.contains(&id),
-         "{id} must be listed in NOT_YET_WORKING_IDS"
-      );
-      assert_eq!(
-         plugin_support(id),
-         PluginSupport::NotYetWorking,
-         "{id} must report NotYetWorking"
-      );
-      assert!(
-         !plugin_support(id).is_working(),
-         "{id} must not report working"
-      );
-      assert_eq!(plugin_support(id).card_badge(), Some("Not working yet"));
-   }
+   assert!(
+      NOT_YET_WORKING_IDS.is_empty(),
+      "expected zero NotYetWorking plugins, found {NOT_YET_WORKING_IDS:?}"
+   );
+   assert!(!PluginSupport::NotYetWorking.is_working());
+   assert_eq!(
+      PluginSupport::NotYetWorking.card_badge(),
+      Some("Not working yet")
+   );
+   assert!(PluginSupport::NotYetWorking.modal_notice().is_some());
    for working in [
       "viewRaw",
       "keepCurrentChannel",
@@ -94,7 +85,12 @@ fn remaining_unmigrated_plugins_are_marked_not_yet_working() {
 #[test]
 fn unsupported_marks_cover_theme_attributes_and_crash_handler_with_neutral_notice() {
    let _env = TestEnvGuard::acquire();
-   for id in ["addAttachments", "themeAttributes", "crashHandler"] {
+   for id in [
+      "addAttachments",
+      "gifProviderSwitcher",
+      "themeAttributes",
+      "crashHandler",
+   ] {
       assert!(
          UNSUPPORTED_ON_PHOENIX_IDS.contains(&id),
          "{id} must be listed in UNSUPPORTED_ON_PHOENIX_IDS"
