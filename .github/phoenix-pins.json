@@ -1,5 +1,5 @@
 {
-  "_comment": "Pinned Discord Phoenix targets for offline cross-OS sigscan verification in CI (phencord-sigscan --features all-targets). Targets stay enabled=false with empty url/sha256/size/binary_sha256 until seeded from official Discord Phoenix manifests; CI skips empty pins with an explicit summary line. Do not commit Discord binaries or fabricate SHA-256 digests. actions_total_min is 71 on non-ELF targets because mark_channel_read_{spawn,detach,fut_size} are 3 intentionally fail-closed fields on 2.0.101991 (71 raw / 72 eff on Win 101991, 72 raw / 72 eff on macOS 101991), so both 2.0.101686 and 2.0.101991 pass.",
+  "_comment": "Pinned Discord Phoenix targets for offline cross-OS sigscan verification in CI (phencord-sigscan --features all-targets). Targets stay enabled=false with empty url/sha256/size/binary_sha256 until seeded from official Discord Phoenix manifests; CI skips empty pins with an explicit summary line. Do not commit Discord binaries or fabricate SHA-256 digests. actions_total_min is 71 on non-ELF targets because mark_channel_read_{spawn,detach,fut_size} are 3 intentionally fail-closed fields on 2.0.101991 (71/75 raw, 72/75 eff on macOS 101991; 71 raw / 72 eff expected on Win 101991), so both 2.0.101686 and 2.0.101991 pass.",
   "schema": 1,
   "version": "2.0.101991",
   "channel": "development",
