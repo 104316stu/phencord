@@ -122,6 +122,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-rust
           shared-key: ci-linux
       - name: Run workspace tests (excluding wasm_e2e)
         run: |
@@ -338,6 +339,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
         with:
+          prefix-key: v1-rust
           shared-key: dist-wasm-plugins
       - name: Build and package WASM components
         if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
