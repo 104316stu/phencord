@@ -220,7 +220,7 @@ fn locate_read_lock_and_unlock(
    (Some(img.va_to_rva(lock_va)), Some(img.va_to_rva(unlock_va)))
 }
 
-fn looks_like_read_lock(img: &BinaryImage<'_>, f: Func) -> bool {
+pub(super) fn looks_like_read_lock(img: &BinaryImage<'_>, f: Func) -> bool {
    let steps = func_decode::decode_func(img, f.0, f.1);
    let has_add_10 = steps
       .iter()
@@ -230,9 +230,12 @@ fn looks_like_read_lock(img: &BinaryImage<'_>, f: Func) -> bool {
       .position(|s| matches!(s.op, StepOp::Call { .. }))
       .unwrap_or(steps.len());
    let sets_nonzero_mode = steps[..first_call].iter().any(|s| {
-      match (img.arch, s.op) {
-         (Arch::Arm64, StepOp::MovImm { reg: 1, value }) => value != 0,
-         (Arch::X64, StepOp::MovImm { reg: 8, value }) => value != 0,
+      match (img.arch, img.format, s.op) {
+         (Arch::Arm64, _, StepOp::MovImm { reg: 1 | 2, value }) => value != 0,
+         (Arch::X64, crate::image::BinaryFormat::Pe, StepOp::MovImm { reg: 8 | 9, value }) => {
+            value != 0
+         },
+         (Arch::X64, _, StepOp::MovImm { reg: 1 | 2, value }) => value != 0,
          _ => false,
       }
    });
@@ -298,7 +301,9 @@ fn locate_user_and_channel_getters(
 
    let mut users: BTreeSet<(u64, u64)> = BTreeSet::new();
    let mut channels: BTreeSet<(u64, u64)> = BTreeSet::new();
+   let mut cm_ref_funcs: BTreeSet<u64> = BTreeSet::new();
    for (f, locs) in fn_locs {
+      cm_ref_funcs.insert(f.0);
       if !(0xE0..=0x180).contains(&size(f)) || !has_normal_return(img, f) {
          continue;
       }
@@ -328,9 +333,52 @@ fn locate_user_and_channel_getters(
       },
       None => only(channels.into_iter().map(|(va, _)| va)),
    };
+   let mut user_va = user.map(|(va, _)| va);
+   let mut chan_va = chan;
+
+   // `2.0.101991`: `ChannelMap::get` dropped its `channel_map.rs` `Location`
+   // ref while `ChannelMap::insert` retained it; probe adjacent sibling
+   // functions (`±0x800` B) using pointer-return shape filtering.
+   if (user_va.is_none() || chan_va.is_none()) && !cm_ref_funcs.is_empty() {
+      let mut sib_users = BTreeSet::new();
+      let mut sib_chans = BTreeSet::new();
+      for ref_va in cm_ref_funcs {
+         let lo = ref_va.saturating_sub(0x800);
+         let hi = ref_va.saturating_add(0x800);
+         let start_idx = img.function_starts.partition_point(|&va| va < lo);
+         for &cand_va in &img.function_starts[start_idx..] {
+            if cand_va > hi {
+               break;
+            }
+            let Some(fr) = img.find_function(cand_va) else {
+               continue;
+            };
+            let f = (fr.start, fr.end);
+            if !(0xE0..=0x180).contains(&size(f)) || !has_normal_return(img, f) {
+               continue;
+            }
+            match channel_map_stride(img, f) {
+               Some(0x90) => {
+                  sib_users.insert(f.0);
+               },
+               Some(0xC0) => {
+                  sib_chans.insert(f.0);
+               },
+               _ => {},
+            }
+         }
+      }
+      if user_va.is_none() {
+         user_va = only(sib_users);
+      }
+      if chan_va.is_none() {
+         chan_va = only(sib_chans);
+      }
+   }
+
    (
-      user.map(|(va, _)| img.va_to_rva(va)),
-      chan.map(|va| img.va_to_rva(va)),
+      user_va.map(|va| img.va_to_rva(va)),
+      chan_va.map(|va| img.va_to_rva(va)),
    )
 }
 
@@ -344,18 +392,30 @@ fn channel_map_stride(img: &BinaryImage<'_>, f: Func) -> Option<usize> {
             .iter()
             .map(|c| u32::from_le_bytes(*c))
             .collect();
-         // `ChannelMap::get`: `ldr xN, [x0, #0x30]` near entry + `movz wM,
-         // #stride; umaddl`.
+         // `ChannelMap::get`: `ldr xN, [x0, #0x30|#0x50]` near entry
+         // (`+0x30` on `2.0.101686`, `+0x50` on `2.0.101991`).
          if !ws
             .iter()
             .take(12)
-            .any(|&w| (w & 0xFFFF_FFE0) == 0xF940_1800)
+            .any(|&w| (w & 0xFFFF_FFE0) == 0xF940_1800 || (w & 0xFFFF_FFE0) == 0xF940_2800)
          {
             return None;
          }
+         // Require pointer-return shape (`umaddl` / `csel x0, xN, xzr`),
+         // rejecting `contains_key -> bool` (`cset w0, <cond>`).
+         let has_cset_w0 = ws.iter().any(|&w| (w & 0xFFFF_0FFF) == 0x1A9F_07E0);
+         if has_cset_w0 {
+            return None;
+         }
+         let has_csel_x0_xzr = ws.iter().any(|&w| {
+            (w & 0xFFFF_0C1F) == 0x9A9F_0000 || (w & 0xFFE0_0FFF) == 0x9A80_03E0
+         });
          let mut found = None;
          for pair in ws.windows(2) {
-            if (pair[0] & 0xFFE0_0000) == 0x5280_0000 && (pair[1] & 0xFFE0_8000) == 0x9BA0_0000 {
+            let is_movz = (pair[0] & 0xFFE0_0000) == 0x5280_0000;
+            let is_umaddl = (pair[1] & 0xFFE0_8000) == 0x9BA0_0000;
+            let is_madd_ptr = (pair[1] & 0xFFE0_8000) == 0x9B00_0000 && has_csel_x0_xzr;
+            if is_movz && (is_umaddl || is_madd_ptr) {
                let imm = ((pair[0] >> 5) & 0xFFFF) as usize;
                if imm == 0x90 || imm == 0xC0 {
                   if found.is_some() && found != Some(imm) {
@@ -368,18 +428,25 @@ fn channel_map_stride(img: &BinaryImage<'_>, f: Func) -> Option<usize> {
          found
       },
       Arch::X64 => {
-         // `ChannelMap::get` checks `items == 0` at `[rcx + 0x30]` near entry
-         // (`cmp qword ptr [rcx + 0x30], 0` or a 64-bit load from `+0x30`),
-         // unlike `ChannelMap::insert`/`push`.
+         // `ChannelMap::get` checks `items == 0` at `[rcx + 0x30]` (`2.0.101686`)
+         // or `[rcx + 0x50]` (`2.0.101991`) near entry, unlike `insert`/`push`.
          let head = &bytes[..bytes.len().min(0x38)];
-         let checks_items_30 = head.windows(5).any(|w| w == [0x48, 0x83, 0x79, 0x30, 0x00])
-            || func_decode::decode_func(img, f.0, f.0 + head.len() as u64)
-               .iter()
-               .any(|s| {
-                  matches!(s.op, StepOp::Load { base, offset: 0x30, size: 8, .. }
+         let checks_items = head.windows(5).any(|w| {
+            w == [0x48, 0x83, 0x79, 0x30, 0x00] || w == [0x48, 0x83, 0x79, 0x50, 0x00]
+         }) || func_decode::decode_func(img, f.0, f.0 + head.len() as u64)
+            .iter()
+            .any(|s| {
+               matches!(s.op, StepOp::Load { base, offset: 0x30 | 0x50, size: 8, .. }
                         if !is_stack_reg(img.arch, base))
-               });
-         if !checks_items_30 {
+            });
+         if !checks_items {
+            return None;
+         }
+         // Reject `contains_key -> bool` (`setcc al`: `0F 90..=9F C0`).
+         let returns_bool = bytes
+            .windows(3)
+            .any(|w| w[0] == 0x0F && (0x90..=0x9F).contains(&w[1]) && w[2] == 0xC0);
+         if returns_bool {
             return None;
          }
          let has_90 = bytes.windows(8).any(|w| {

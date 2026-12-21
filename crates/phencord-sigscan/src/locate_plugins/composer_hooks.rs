@@ -410,7 +410,7 @@ fn locate_toggle_burst(
    let matches: Vec<Func> = pool
       .into_iter()
       .filter(|&f| {
-         size(f) <= 0x400 && {
+         size(f) <= 0x8000 && {
             let has_super =
                super_funcs.contains(&f) || func_refs_target(img, f, search_super_slots);
             let has_field = field_state_funcs.contains(&f)

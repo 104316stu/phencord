@@ -1,0 +1,487 @@
+//! Cross-OS synthetic regression tests for Discord Phoenix `2.0.101991`
+//! action locators (`read_lock`, `http_error_drop`, `mark_guilds_read`,
+//! `mark_channel_read`, and `ChannelMap` `+0x50` sibling discovery).
+
+use std::collections::HashSet;
+
+use super::{
+   ActionAnchors,
+   rest::looks_like_http_error_drop,
+   store::looks_like_read_lock,
+};
+use crate::image::{
+   Arch,
+   BinaryFormat,
+   BinaryImage,
+   CodeRef,
+   PointerMode,
+   Section,
+};
+
+fn img_with<'a>(
+   arch: Arch,
+   format: BinaryFormat,
+   base: u64,
+   text: &'a [u8],
+   rodata: &'a [u8],
+   data: &'a [u8],
+   starts: Vec<u64>,
+) -> BinaryImage<'a> {
+   BinaryImage {
+      format,
+      arch,
+      base_va: base,
+      slide: 0,
+      text: Section {
+         name:       ".text".to_owned(),
+         va:         base,
+         bytes:      text,
+         executable: true,
+      },
+      rodata: vec![Section {
+         name:       ".rodata".to_owned(),
+         va:         base + 0x10_0000,
+         bytes:      rodata,
+         executable: false,
+      }],
+      data: vec![Section {
+         name:       ".data".to_owned(),
+         va:         base + 0x20_0000,
+         bytes:      data,
+         executable: false,
+      }],
+      function_starts: starts,
+      pointer_mode: PointerMode::Direct,
+      relocs: Vec::new(),
+   }
+}
+
+#[test]
+fn read_lock_rejects_nonzero_arg2_on_arm64_win64_and_sysv64() {
+   let base = 0x1_0000_1000u64;
+   // Arm64: add x8, x0, #0x10; mov w1, #0; mov w2, #(0|1); bl +8; ret
+   let make_arm = |w2_val: u32| -> Vec<u8> {
+      let mov_w2 = 0x5280_0002u32 | (w2_val << 5);
+      [
+         0x9100_4008u32,
+         0x5280_0001,
+         mov_w2,
+         0x9400_0002,
+         0xD65F_03C0,
+      ]
+      .iter()
+      .flat_map(|w| w.to_le_bytes())
+      .collect()
+   };
+   let arm_ok = make_arm(0);
+   let arm_bad = make_arm(1);
+   let ok_img = img_with(
+      Arch::Arm64,
+      BinaryFormat::MachO,
+      base,
+      &arm_ok,
+      &[],
+      &[],
+      vec![base, base + arm_ok.len() as u64],
+   );
+   let bad_img = img_with(
+      Arch::Arm64,
+      BinaryFormat::MachO,
+      base,
+      &arm_bad,
+      &[],
+      &[],
+      vec![base, base + arm_bad.len() as u64],
+   );
+   assert!(looks_like_read_lock(
+      &ok_img,
+      (base, base + arm_ok.len() as u64)
+   ));
+   assert!(!looks_like_read_lock(
+      &bad_img,
+      (base, base + arm_bad.len() as u64)
+   ));
+
+   // Win64 PE: lea rax, [rcx+0x10]; mov r8d, 0; mov r9d, (0|1); call +1; ret
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   {
+      let make_pe = |r9_val: u8| -> Vec<u8> {
+         vec![
+            0x48, 0x8D, 0x41, 0x10, // lea rax, [rcx+0x10]
+            0x41, 0xB8, 0x00, 0x00, 0x00, 0x00, // mov r8d, 0
+            0x41, 0xB9, r9_val, 0x00, 0x00, 0x00, // mov r9d, r9_val
+            0xE8, 0x01, 0x00, 0x00, 0x00, // call +1
+            0xC3, // ret
+         ]
+      };
+      let pe_ok = make_pe(0);
+      let pe_bad = make_pe(1);
+      let pe_ok_img = img_with(
+         Arch::X64,
+         BinaryFormat::Pe,
+         base,
+         &pe_ok,
+         &[],
+         &[],
+         vec![base, base + pe_ok.len() as u64],
+      );
+      let pe_bad_img = img_with(
+         Arch::X64,
+         BinaryFormat::Pe,
+         base,
+         &pe_bad,
+         &[],
+         &[],
+         vec![base, base + pe_bad.len() as u64],
+      );
+      assert!(looks_like_read_lock(
+         &pe_ok_img,
+         (base, base + pe_ok.len() as u64)
+      ));
+      assert!(!looks_like_read_lock(
+         &pe_bad_img,
+         (base, base + pe_bad.len() as u64)
+      ));
+
+      // SysV64 ELF: lea rax, [rdi+0x10]; mov edx, (0|1); call +1; ret
+      let make_elf = |edx_val: u8| -> Vec<u8> {
+         vec![
+            0x48, 0x8D, 0x47, 0x10, // lea rax, [rdi+0x10]
+            0xBA, edx_val, 0x00, 0x00, 0x00, // mov edx, edx_val
+            0xE8, 0x01, 0x00, 0x00, 0x00, // call +1
+            0xC3, // ret
+         ]
+      };
+      let elf_ok = make_elf(0);
+      let elf_bad = make_elf(1);
+      let elf_ok_img = img_with(
+         Arch::X64,
+         BinaryFormat::Elf,
+         base,
+         &elf_ok,
+         &[],
+         &[],
+         vec![base, base + elf_ok.len() as u64],
+      );
+      let elf_bad_img = img_with(
+         Arch::X64,
+         BinaryFormat::Elf,
+         base,
+         &elf_bad,
+         &[],
+         &[],
+         vec![base, base + elf_bad.len() as u64],
+      );
+      assert!(looks_like_read_lock(
+         &elf_ok_img,
+         (base, base + elf_ok.len() as u64)
+      ));
+      assert!(!looks_like_read_lock(
+         &elf_bad_img,
+         (base, base + elf_bad.len() as u64)
+      ));
+   }
+}
+
+#[test]
+fn http_error_drop_accepts_0x29c_size_on_arm64_and_x64() {
+   let base = 0x1_0000_1000u64;
+   let mut arm = vec![0u8; 0x29C];
+   arm[0..4].copy_from_slice(&0xD100_0800u32.to_le_bytes()); // sub x0, x0, #2
+   arm[4..8].copy_from_slice(&0xF100_041Fu32.to_le_bytes()); // cmp x0, #1
+   arm[8..12].copy_from_slice(&0xF100_0C1Fu32.to_le_bytes()); // cmp x0, #3
+   arm[0x298..0x29C].copy_from_slice(&0xD65F_03C0u32.to_le_bytes()); // ret
+   let arm_img = img_with(
+      Arch::Arm64,
+      BinaryFormat::MachO,
+      base,
+      &arm,
+      &[],
+      &[],
+      vec![base, base + 0x29C],
+   );
+   assert!(looks_like_http_error_drop(&arm_img, base));
+
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   {
+      let mut x64 = vec![0x90u8; 0x29C];
+      x64[0..4].copy_from_slice(&[0x48, 0x83, 0xE8, 0x02]); // sub rax, 2
+      x64[4..8].copy_from_slice(&[0x48, 0x83, 0xF8, 0x07]); // cmp rax, 7
+      x64[0x29B] = 0xC3;
+      let x64_img = img_with(
+         Arch::X64,
+         BinaryFormat::Pe,
+         base,
+         &x64,
+         &[],
+         &[],
+         vec![base, base + 0x29C],
+      );
+      assert!(looks_like_http_error_drop(&x64_img, base));
+   }
+}
+
+#[test]
+fn channel_map_plus_0x50_finds_sibling_getters_and_rejects_contains_key_arm64() {
+   let base = 0x1_0000_0000u64;
+   let text_va = base + 0x1000;
+   let ro_va = base + 0x10_0000;
+   let data_va = base + 0x20_0000;
+
+   let path = b"crates/state-core/src/channel_map.rs";
+   let mut rodata = path.to_vec();
+   while !rodata.len().is_multiple_of(8) {
+      rodata.push(0);
+   }
+   let mut data = Vec::new();
+   let loc_insert = data_va;
+   data.extend_from_slice(&ro_va.to_le_bytes());
+   data.extend_from_slice(&(path.len() as u64).to_le_bytes());
+   data.extend_from_slice(&483u32.to_le_bytes());
+   data.extend_from_slice(&1u32.to_le_bytes());
+
+   let mut text = Vec::new();
+   let mut starts = Vec::new();
+   let mut add_fn = |words: &[u32], len_bytes: usize| -> u64 {
+      let va = text_va + text.len() as u64;
+      starts.push(va);
+      for &w in words {
+         text.extend_from_slice(&w.to_le_bytes());
+      }
+      while (text_va + text.len() as u64 - va) < (len_bytes - 4) as u64 {
+         text.extend_from_slice(&0xD503_201Fu32.to_le_bytes());
+      }
+      text.extend_from_slice(&0xD65F_03C0u32.to_le_bytes());
+      va
+   };
+
+   // Decoy: `contains_key` at +0x50 with stride 0x90 ending in `cset w0, eq`.
+   let _decoy_contains = add_fn(
+      &[
+         0xF940_2808, // ldr x8, [x0, #0x50]
+         0x5280_120C, // mov w12, #0x90
+         0x9B0C_2D08, // madd x8, x8, x12, x11
+         0x1A9F_17E0, // cset w0, eq
+      ],
+      0x150,
+   );
+   // Real user_get (+0x50, stride 0x90, madd + csel x0, x8, xzr, ne).
+   let user_get = add_fn(
+      &[
+         0xF940_2808, // ldr x8, [x0, #0x50]
+         0x5280_120C, // mov w12, #0x90
+         0x9B0C_2D08, // madd x8, x8, x12, x11
+         0x9A9F_1100, // csel x0, x8, xzr, ne
+      ],
+      0x138,
+   );
+   // `insert` references `channel_map.rs`.
+   let user_insert = add_fn(&[0xF940_1814], 0x100);
+   // Real channel_get (+0x50, stride 0xc0, madd + csel x0, x8, xzr, ne).
+   let chan_get = add_fn(
+      &[
+         0xF940_2808, // ldr x8, [x0, #0x50]
+         0x5280_180C, // mov w12, #0xc0
+         0x9B0C_2D08, // madd x8, x8, x12, x11
+         0x9A9F_1100, // csel x0, x8, xzr, ne
+      ],
+      0x144,
+   );
+   starts.push(text_va + text.len() as u64);
+
+   let img = BinaryImage {
+      format:          BinaryFormat::MachO,
+      arch:            Arch::Arm64,
+      base_va:         base,
+      slide:           0,
+      text:            Section {
+         name:       "__text".to_owned(),
+         va:         text_va,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata:          vec![Section {
+         name:       "__const".to_owned(),
+         va:         ro_va,
+         bytes:      &rodata,
+         executable: false,
+      }],
+      data:            vec![Section {
+         name:       "__data".to_owned(),
+         va:         data_va,
+         bytes:      &data,
+         executable: false,
+      }],
+      function_starts: starts,
+      pointer_mode:    PointerMode::Direct,
+      relocs:          Vec::new(),
+   };
+   let anchors = ActionAnchors::collect(&img);
+   let refs = vec![CodeRef {
+      insn_va:   user_insert,
+      target_va: loc_insert,
+   }];
+   let sigs = anchors
+      .locate_all_actions(&img, &refs, None, None, None, None, None, None)
+      .expect("sibling channel_map getters resolve");
+   assert_eq!(sigs.store.user_get_rva, Some(img.va_to_rva(user_get)));
+   assert_eq!(sigs.store.channel_get_rva, Some(img.va_to_rva(chan_get)));
+}
+
+#[test]
+fn channel_map_plus_0x50_rejects_contains_key_x64_and_mark_guilds_read_fallback_works() {
+   let base = 0x1_4000_0000u64;
+   let text_va = base + 0x1000;
+   let ro_va = base + 0x10_0000;
+   let data_va = base + 0x20_0000;
+
+   let mut rodata = Vec::new();
+   let add_ro = |buf: &mut Vec<u8>, s: &[u8]| -> u64 {
+      let va = ro_va + buf.len() as u64;
+      buf.extend_from_slice(s);
+      while !buf.len().is_multiple_of(8) {
+         buf.push(0);
+      }
+      va
+   };
+   let s_cm_path = add_ro(&mut rodata, b"crates\\state-core\\src\\channel_map.rs");
+   let s_rs_path = add_ro(&mut rodata, b"crates\\client\\src\\ops\\read_states.rs");
+   let s_mgr = add_ro(&mut rodata, b"mark-guild-read");
+
+   let mut data = Vec::new();
+   let mut add_loc = |ptr: u64, len: usize| -> u64 {
+      let va = data_va + data.len() as u64;
+      data.extend_from_slice(&ptr.to_le_bytes());
+      data.extend_from_slice(&(len as u64).to_le_bytes());
+      data.extend_from_slice(&100u32.to_le_bytes());
+      data.extend_from_slice(&1u32.to_le_bytes());
+      va
+   };
+   let loc_insert = add_loc(s_cm_path, 36);
+   let loc_rs = add_loc(s_rs_path, 36);
+
+   let mut text = Vec::new();
+   let mut starts = Vec::new();
+   fn add_x64(text: &mut Vec<u8>, starts: &mut Vec<u64>, text_va: u64, head: &[u8], len: usize) -> u64 {
+      let va = text_va + text.len() as u64;
+      starts.push(va);
+      text.extend_from_slice(head);
+      while (text_va + text.len() as u64 - va) < (len - 1) as u64 {
+         text.push(0x90);
+      }
+      text.push(0xC3);
+      va
+   }
+
+   // Decoy contains_key (+0x50, stride 0x90, setz al).
+   let _decoy = add_x64(
+      &mut text,
+      &mut starts,
+      text_va,
+      &[
+         0x48, 0x83, 0x79, 0x50, 0x00, 0x48, 0x8D, 0x0C, 0xC9, 0x48, 0xC1, 0xE1, 0x04, 0x0F, 0x94,
+         0xC0,
+      ],
+      0x140,
+   );
+   // Real user_get (+0x50, stride 0x90, no setcc al).
+   let user_get = add_x64(
+      &mut text,
+      &mut starts,
+      text_va,
+      &[
+         0x48, 0x83, 0x79, 0x50, 0x00, 0x48, 0x8D, 0x0C, 0xC9, 0x48, 0xC1, 0xE1, 0x04,
+      ],
+      0x138,
+   );
+   let insert_fn = add_x64(&mut text, &mut starts, text_va, &[0x48, 0x8B, 0x71, 0x10], 0x100);
+   // Guild poll referenced by `"mark-guild-read"` and `read_states.rs`.
+   let guild_poll = add_x64(&mut text, &mut starts, text_va, &[], 0x80);
+   let drop_fn = add_x64(&mut text, &mut starts, text_va, &[], 0x20);
+   // Future vtable (`fut_size = 0x118`, align = 8, poll = guild_poll).
+   let vt_va = data_va + data.len() as u64;
+   for w in [drop_fn, 0x118u64, 8u64, guild_poll] {
+      data.extend_from_slice(&w.to_le_bytes());
+   }
+   // Box helper (`< 0xe0` B) referencing `vt_va` via RIP-relative `lea rax, [rip+disp]`.
+   let box_pc = text_va + text.len() as u64;
+   let disp = (vt_va as i64 - (box_pc + 7) as i64) as i32;
+   let mut lea_vt = vec![0x48, 0x8D, 0x05];
+   lea_vt.extend_from_slice(&disp.to_le_bytes());
+   let box_fn = add_x64(&mut text, &mut starts, text_va, &lea_vt, 0x80);
+   // Spawn calls box_fn.
+   let spawn_pc = text_va + text.len() as u64;
+   let mut call_box = vec![0xE8];
+   call_box.extend_from_slice(&((box_fn as i64 - (spawn_pc + 5) as i64) as i32).to_le_bytes());
+   let spawn_fn = add_x64(&mut text, &mut starts, text_va, &call_box, 0x100);
+   let detach_fn = add_x64(&mut text, &mut starts, text_va, &[], 0x60);
+   // Caller invokes spawn_fn then detach_fn.
+   let caller_pc = text_va + text.len() as u64;
+   let mut caller_code = vec![0xE8];
+   caller_code.extend_from_slice(&((spawn_fn as i64 - (caller_pc + 5) as i64) as i32).to_le_bytes());
+   caller_code.push(0xE8);
+   caller_code
+      .extend_from_slice(&((detach_fn as i64 - (caller_pc + 10) as i64) as i32).to_le_bytes());
+   let _caller_fn = add_x64(&mut text, &mut starts, text_va, &caller_code, 0x80);
+   starts.push(text_va + text.len() as u64);
+
+   let img = BinaryImage {
+      format:          BinaryFormat::Pe,
+      arch:            Arch::X64,
+      base_va:         base,
+      slide:           0,
+      text:            Section {
+         name:       ".text".to_owned(),
+         va:         text_va,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata:          vec![Section {
+         name:       ".rdata".to_owned(),
+         va:         ro_va,
+         bytes:      &rodata,
+         executable: false,
+      }],
+      data:            vec![Section {
+         name:       ".data".to_owned(),
+         va:         data_va,
+         bytes:      &data,
+         executable: false,
+      }],
+      function_starts: starts,
+      pointer_mode:    PointerMode::Direct,
+      relocs:          Vec::new(),
+   };
+   let anchors = ActionAnchors::collect(&img);
+   let mut targets = HashSet::new();
+   anchors.extend_targets(&mut targets);
+   assert!(targets.contains(&s_mgr));
+   let refs = vec![
+      CodeRef {
+         insn_va:   insert_fn,
+         target_va: loc_insert,
+      },
+      CodeRef {
+         insn_va:   guild_poll,
+         target_va: s_mgr,
+      },
+      CodeRef {
+         insn_va:   guild_poll + 4,
+         target_va: loc_rs,
+      },
+   ];
+   let sigs = anchors
+      .locate_all_actions(&img, &refs, None, None, None, None, None, None)
+      .expect("PE x64 actions scan succeeds");
+   assert_eq!(sigs.store.user_get_rva, Some(img.va_to_rva(user_get)));
+   assert_eq!(sigs.ops.mark_guilds_read_fut_size, Some(0x118));
+   assert_eq!(
+      sigs.ops.mark_guilds_read_spawn_rva,
+      Some(img.va_to_rva(spawn_fn))
+   );
+   assert_eq!(
+      sigs.ops.mark_guilds_read_detach_rva,
+      Some(img.va_to_rva(detach_fn))
+   );
+   assert_eq!(sigs.ops.mark_channel_read_fut_size, None);
+}

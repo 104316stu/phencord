@@ -171,8 +171,89 @@ pub(super) fn decode_gif_url_off(img: &BinaryImage<'_>, poll_va: u64) -> Option<
 /// offsets, and ABI shape from the functions referencing both
 /// `"SEARCH_FOR_SUPER_REACTION"` and `FieldState`.
 pub(super) fn resolve_toggle_burst(img: &BinaryImage<'_>, matches: Vec<Func>) -> ToggleBurstInfo {
-   if matches.len() == 1 {
-      let toggle_fn = matches[0];
+   if matches.is_empty() {
+      return ToggleBurstInfo::default();
+   }
+
+   // Classify each match structurally so a 3-arg `EmojiPicker` search-sync
+   // helper (`!reads_arg3`, calls `EmojiPicker::inner_mut(&mut arg0)`, exposes
+   // `(intention_delta, burst_delta)`) is never mislabeled as a standalone
+   // `ChatPaneView::toggle_burst` even when the paired 4-arg closure is absent
+   // or replaced by a 7-arg render function (`2.0.101991`).
+   let arg3 = func_decode::arg3_reg(img);
+   let mut picker_helpers = Vec::new();
+   let mut other_matches = Vec::new();
+   for f in matches {
+      let reads_arg3 = func_decode::decode_func(img, f.0, f.1)
+         .iter()
+         .take(16)
+         .any(|s| matches!(s.op, StepOp::MovReg { rm, .. } if rm == arg3));
+      if !reads_arg3 {
+         if let Some((deltas, inner_mut_opt)) = classify_picker_helper(img, f) {
+            picker_helpers.push((f, deltas, inner_mut_opt));
+            continue;
+         }
+      }
+      other_matches.push((f, reads_arg3));
+   }
+
+   if picker_helpers.len() == 1 {
+      let (picker_fn, (intention_delta, burst_delta), inner_mut_opt) = picker_helpers[0];
+      // Prefer the paired 4-arg `Entity::update` closure (`2.0.101686`).
+      if other_matches.len() == 1 && other_matches[0].1 {
+         let closure_fn = other_matches[0].0;
+         let offsets =
+            extract_pane_picker_and_burst(img, closure_fn).and_then(|(picker_off, burst_off)| {
+               (picker_off.checked_add(burst_delta) == Some(burst_off))
+                  .then(|| (picker_off, picker_off + intention_delta, burst_off))
+            });
+         if let Some((picker_off, intention_off, burst_off)) = offsets {
+            return ToggleBurstInfo {
+               toggle_fn:                 Some(picker_fn),
+               picker_off:                Some(picker_off),
+               intention_off:             Some(intention_off),
+               burst_off:                 Some(burst_off),
+               toggle_burst_takes_picker: true,
+            };
+         }
+      }
+      // `2.0.101991`: derive `picker_off` uniquely from callers of
+      // `EmojiPicker::inner_mut` passing `base + off` (`0x400..0x1800`).
+      let offsets = inner_mut_opt
+         .and_then(|inner_va| extract_picker_off_from_inner_callers(img, inner_va, picker_fn.0))
+         .map(|picker_off| {
+            (
+               picker_off,
+               picker_off + intention_delta,
+               picker_off + burst_delta,
+            )
+         });
+      return match offsets {
+         Some((picker_off, intention_off, burst_off)) => {
+            ToggleBurstInfo {
+               toggle_fn:                 Some(picker_fn),
+               picker_off:                Some(picker_off),
+               intention_off:             Some(intention_off),
+               burst_off:                 Some(burst_off),
+               toggle_burst_takes_picker: true,
+            }
+         },
+         None => {
+            ToggleBurstInfo {
+               toggle_fn: Some(picker_fn),
+               toggle_burst_takes_picker: true,
+               ..ToggleBurstInfo::default()
+            }
+         },
+      };
+   }
+
+   if !picker_helpers.is_empty() {
+      return ToggleBurstInfo::default();
+   }
+
+   if other_matches.len() == 1 {
+      let toggle_fn = other_matches[0].0;
       let Some((picker_off, burst_off)) = extract_pane_picker_and_burst(img, toggle_fn) else {
          return ToggleBurstInfo {
             toggle_fn: Some(toggle_fn),
@@ -188,21 +269,15 @@ pub(super) fn resolve_toggle_burst(img: &BinaryImage<'_>, matches: Vec<Func>) ->
       };
    }
 
-   if matches.len() != 2 {
+   if other_matches.len() != 2 {
       return ToggleBurstInfo::default();
    }
-   // `2.0.101686`: `ChatPaneView::toggle_burst` was inlined into its 4-arg
-   // `Entity::update` closure (which moves `arg3` in the prologue), while the
-   // 3-arg `EmojiPicker` search-sync helper `(picker: &mut EmojiPicker, window,
-   // app)` does not touch `arg3`.
-   let arg3 = func_decode::arg3_reg(img);
+   // Fallback for `2.0.101686` synthetic fixtures where the 3-arg helper has no
+   // direct `inner_mut` call or mismatched `burst_delta` (must fail closed on
+   // offsets while keeping `toggle_burst_takes_picker = true`).
    let mut closures = Vec::new();
    let mut helpers = Vec::new();
-   for f in matches {
-      let reads_arg3 = func_decode::decode_func(img, f.0, f.1)
-         .iter()
-         .take(16)
-         .any(|s| matches!(s.op, StepOp::MovReg { rm, .. } if rm == arg3));
+   for (f, reads_arg3) in other_matches {
       if reads_arg3 {
          closures.push(f);
       } else {
@@ -237,6 +312,94 @@ pub(super) fn resolve_toggle_burst(img: &BinaryImage<'_>, matches: Vec<Func>) ->
          }
       },
    }
+}
+
+/// Identifies a 3-arg `EmojiPicker` search-sync helper (`2.0.101686+`) by
+/// confirming it reads `(intention_delta, burst_delta)` from `arg0` and calls
+/// `EmojiPicker::inner_mut(&mut arg0)` before branching.
+fn classify_picker_helper(img: &BinaryImage<'_>, f: Func) -> Option<((usize, usize), Option<u64>)> {
+   let deltas = extract_picker_deltas(img, f)?;
+   let inner_mut = find_entry_arg0_callee(img, f)?;
+   Some((deltas, Some(inner_mut)))
+}
+
+/// Finds the first call target inside the first 16 instructions of `f` invoked
+/// with unmodified incoming `arg0`.
+fn find_entry_arg0_callee(img: &BinaryImage<'_>, f: Func) -> Option<u64> {
+   let steps = func_decode::decode_func(img, f.0, f.1);
+   let arg0 = func_decode::arg0_reg(img);
+   let mut arg0_regs = HashSet::from([arg0]);
+   for s in steps.iter().take(16) {
+      match s.op {
+         StepOp::MovReg { rd, rm } => {
+            if arg0_regs.contains(&rm) {
+               arg0_regs.insert(rd);
+            } else {
+               arg0_regs.remove(&rd);
+            }
+         },
+         StepOp::Call { target } if arg0_regs.contains(&arg0) => {
+            return Some(func_decode::through_outlined(img, target));
+         },
+         StepOp::Call { .. } | StepOp::Jump { .. } | StepOp::CondBranch { .. } | StepOp::Ret => {
+            break;
+         },
+         StepOp::MovImm { reg, .. } | StepOp::Addr { reg, .. } | StepOp::Load { reg, .. } => {
+            arg0_regs.remove(&reg);
+         },
+         StepOp::AddImm { rd, .. } => {
+            arg0_regs.remove(&rd);
+         },
+         _ => {},
+      }
+   }
+   None
+}
+
+/// Derives `ChatPaneView.picker` byte offset from callers of
+/// `EmojiPicker::inner_mut` that pass `base + off` (`0x400..0x1800`, 8-byte
+/// aligned) in `arg0`. Fails closed unless all such callers agree on one
+/// offset.
+fn extract_picker_off_from_inner_callers(
+   img: &BinaryImage<'_>,
+   inner_va: u64,
+   exclude_fn: u64,
+) -> Option<usize> {
+   let arg0 = func_decode::arg0_reg(img);
+   let hits = func_decode::find_callers(img, &HashSet::from([inner_va]));
+   let mut offs = BTreeSet::new();
+   for (site, _) in hits {
+      let Some(fr) = img.find_function(site) else {
+         continue;
+      };
+      if fr.start == exclude_fn || fr.start == inner_va {
+         continue;
+      }
+      let win_start = site.saturating_sub(32).max(fr.start);
+      let steps = func_decode::decode_func(img, win_start, site);
+      let mut tracked = arg0;
+      for prev in steps.iter().rev().take(6) {
+         match prev.op {
+            StepOp::AddImm { rd, rn, imm }
+               if rd == tracked
+                  && !is_stack_reg(img.arch, rn)
+                  && (0x400..0x1800).contains(&imm)
+                  && imm % 8 == 0 =>
+            {
+               offs.insert(imm as usize);
+               break;
+            },
+            StepOp::MovReg { rd, rm } if rd == tracked => {
+               tracked = rm;
+            },
+            StepOp::Call { .. } | StepOp::Jump { .. } | StepOp::CondBranch { .. } | StepOp::Ret => {
+               break;
+            },
+            _ => {},
+         }
+      }
+   }
+   (offs.len() == 1).then(|| *offs.iter().next().unwrap())
 }
 
 /// Extracts `(picker_off, burst_off)` from `ChatPaneView::toggle_burst` (or its

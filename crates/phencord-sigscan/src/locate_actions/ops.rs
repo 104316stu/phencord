@@ -113,6 +113,7 @@ pub(crate) struct OpsAnchors {
    channel_menu:                   HashSet<u64>,
    read_ack:                       HashSet<u64>,
    rail_menus:                     HashSet<u64>,
+   mark_guild_read:                HashSet<u64>,
    read_states:                    HashSet<u64>,
    nav:                            HashSet<u64>,
    status_online_mobile:           HashSet<u64>,
@@ -131,6 +132,7 @@ impl OpsAnchors {
          channel_menu: file("discord-desktop-channel-list/src/channel_menu.rs"),
          read_ack: file("crates/client/src/ops/read_ack.rs"),
          rail_menus,
+         mark_guild_read: text("mark-guild-read"),
          read_states: file("crates/client/src/ops/read_states.rs"),
          nav: file("discord-desktop-app-api/src/nav.rs"),
          status_online_mobile: text("STATUS_ONLINE_MOBILE"),
@@ -145,6 +147,7 @@ impl OpsAnchors {
          &self.channel_menu,
          &self.read_ack,
          &self.rail_menus,
+         &self.mark_guild_read,
          &self.read_states,
          &self.nav,
          &self.status_online_mobile,
@@ -193,14 +196,17 @@ impl OpsAnchors {
          );
 
       let rail_funcs = funcs(&self.rail_menus);
-      let guild_poll_va = intersect_only(&rail_funcs, &funcs(&self.read_states)).map(|(s, _)| s);
+      let read_states_funcs = funcs(&self.read_states);
+      let guild_poll_va = intersect_only(&rail_funcs, &read_states_funcs)
+         .or_else(|| intersect_only(&funcs(&self.mark_guild_read), &read_states_funcs))
+         .map(|(s, _)| s);
       let (mark_guilds_read_spawn_rva, mark_guilds_read_detach_rva, mark_guilds_read_fut_size) =
          locate_op_via_poll_vtable(
             img,
             &rail_funcs,
             &self.rail_menus,
             guild_poll_va,
-            0x30..=0x100,
+            0x30..=0x200,
          );
 
       let status_label_rva = intersect_only(

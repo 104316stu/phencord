@@ -14,6 +14,10 @@ use super::addrs::ResolvedActions;
 
 /// Maximum accepted byte size for a Discord async op future state machine.
 pub(super) const MAX_OP_FUTURE_BYTES: usize = 0x1000;
+/// Maximum verified byte size for the `u64`-channel-id `mark_channel_read`
+/// future (`0x198`/`0x1c8` on `2.0.101081`/`2.0.101686`). Rejects
+/// `2.0.101991`'s `0xbd8`-byte struct future until its new ABI is ported.
+pub(super) const MAX_CHANNEL_READ_FUTURE_BYTES: usize = 0x300;
 
 /// Live runtime addresses and offsets for REST, `State` store, ops, and file
 /// actions.
@@ -153,7 +157,7 @@ impl ResolvedStoreActions {
          && self.mark_channel_read_detach.is_some()
          && self
             .mark_channel_read_fut_size
-            .is_some_and(|sz| (0x20..=MAX_OP_FUTURE_BYTES).contains(&sz))
+            .is_some_and(|sz| (0x20..=MAX_CHANNEL_READ_FUTURE_BYTES).contains(&sz))
    }
 
    pub(super) fn has_mark_guilds(&self, core: &ResolvedActions) -> bool {

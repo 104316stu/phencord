@@ -525,13 +525,13 @@ fn locate_from_typing_poll(
    )
 }
 
-fn looks_like_http_error_drop(img: &BinaryImage<'_>, va: u64) -> bool {
+pub(super) fn looks_like_http_error_drop(img: &BinaryImage<'_>, va: u64) -> bool {
    let Some(range) = img.find_function(va) else {
       return false;
    };
    let f = (range.start, range.end);
    let len = size(f);
-   if !(0x100..=0x280).contains(&len) || !has_normal_return(img, f) {
+   if !(0x100..=0x380).contains(&len) || !has_normal_return(img, f) {
       return false;
    }
    let Some(bytes) = img.text.slice_at(f.0, (len as usize).min(0x60)) else {
