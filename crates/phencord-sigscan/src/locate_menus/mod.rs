@@ -52,8 +52,6 @@ pub(crate) struct MenuAnchors {
    spoiler_clear_agree:      HashSet<u64>,
    copy_id_role:             HashSet<u64>,
    copy_role_id_label:       HashSet<u64>,
-   duplicate_role:           HashSet<u64>,
-   view_as_role:             HashSet<u64>,
    roles_page_rs:            HashSet<u64>,
    desktop_menus_rs:         HashSet<u64>,
    search_msg_menu_rs:       HashSet<u64>,
@@ -100,8 +98,6 @@ impl MenuAnchors {
          spoiler_clear_agree:      text("SPOILER_CHANNEL_CLEAR_AGREE"),
          copy_id_role:             text("COPY_ID_ROLE"),
          copy_role_id_label:       text("Copy Role ID"),
-         duplicate_role:           text("DUPLICATE_ROLE"),
-         view_as_role:             text("VIEW_AS_ROLE"),
          roles_page_rs:            file(
             "discord-desktop-guild-settings/src/nav/settings/guild/roles_page.rs",
          ),
@@ -144,8 +140,6 @@ impl MenuAnchors {
          &self.spoiler_clear_agree,
          &self.copy_id_role,
          &self.copy_role_id_label,
-         &self.duplicate_role,
-         &self.view_as_role,
          &self.roles_page_rs,
          &self.desktop_menus_rs,
          &self.search_msg_menu_rs,
@@ -241,35 +235,16 @@ impl MenuAnchors {
       }
       let callers_map = batch_direct_callers(img, &caller_targets);
 
-      let (role_menu_items_rva, mut role_settings_menu_items_rva, role_settings_desktop_fallback) =
-         classify_role_menus(
-            img,
-            &role_candidates,
-            &callers_map,
-            &funcs(&self.roles_page_rs),
-            &funcs(&self.desktop_menus_rs),
-         );
-      if role_settings_menu_items_rva.is_none() {
-         // `2.0.101991`: the role-settings builder grew to `0x5a4` B and its
-         // caller dropped the `roles_page.rs` `Location` ref; keep
-         // `role_menu_items_rva` (`0xd4e77c`, `0x140` B) separate.
-         let role_settings_fallback = intersect3(
-            &funcs(&self.copy_id_role),
-            &funcs(&self.duplicate_role),
-            &funcs(&self.view_as_role),
-         )
-         .into_iter()
-         .filter(|&(s, e)| {
-            let sz = e.saturating_sub(s);
-            (0x100..=0x800).contains(&sz) && Some(img.va_to_rva(s)) != role_menu_items_rva
-         });
-         role_settings_menu_items_rva =
-            only(role_settings_fallback).map(|(va, _)| img.va_to_rva(va));
-      }
-      if role_settings_menu_items_rva.is_none() {
-         role_settings_menu_items_rva =
-            role_settings_desktop_fallback.filter(|&rva| Some(rva) != role_menu_items_rva);
-      }
+      // `2.0.101991`'s role-settings builder takes packed permission bools in
+      // `arg0` rather than a `role_id`, so it cannot back
+      // `role_settings_menu_items_detour(out, role_id)`; leave it `None`.
+      let (role_menu_items_rva, role_settings_menu_items_rva) = classify_role_menus(
+         img,
+         &role_candidates,
+         &callers_map,
+         &funcs(&self.roles_page_rs),
+         &funcs(&self.desktop_menus_rs),
+      );
 
       let search_results_funcs = funcs(&self.search_results_rs);
       let search_result_open_rva = search_result_menu_fn

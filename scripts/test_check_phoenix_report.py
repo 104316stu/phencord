@@ -512,35 +512,60 @@ class CheckPhoenixReportTests(unittest.TestCase):
 
     def test_honors_lower_actions_total_min_without_hardcoded_75(self) -> None:
         rep = copy.deepcopy(make_report())
-        rep["actions"]["Ok"]["ops"]["pick_status_rva"] = None
-        rep["actions"]["Ok"]["ops"]["status_label_rva"] = None
-        rep["actions"]["Ok"]["ops"]["mark_guilds_read_fut_size"] = None
+        for k in (
+            "mark_channel_read_spawn_rva",
+            "mark_channel_read_detach_rva",
+            "mark_channel_read_fut_size",
+            "mark_guilds_read_spawn_rva",
+            "mark_guilds_read_detach_rva",
+            "mark_guilds_read_fut_size",
+        ):
+            rep["actions"]["Ok"]["ops"][k] = None
+        rep["menus"]["Ok"]["role_settings_menu_items_rva"] = None
         exp_low = cpr.default_expect("osx-arm64")
-        exp_low["actions_total_min"] = 70
-        # Pinned 2.0.101991 floor (71) passes when the 3 mark_channel_read_*
-        # fields are fail-closed None (71 raw / 72 eff on Win, 71 raw / 71 eff
-        # non-inlined), while still rejecting 70 raw.
-        self.assertEqual(cpr.load_expect(PINS_PATH, "osx-arm64")["actions_total_min"], 71)
-        self.assertEqual(cpr.load_expect(PINS_PATH, "win-x64")["actions_total_min"], 71)
+        exp_low["actions_total_min"] = 67
+        # Pinned 2.0.101991 floors (actions=68, menus=19) pass when both
+        # mark_channel_read_* and mark_guilds_read_* (6 fields) and
+        # role_settings_menu_items_rva (1 field) are fail-closed None, while
+        # still rejecting 67 raw actions or 18 menus.
+        self.assertEqual(cpr.load_expect(PINS_PATH, "osx-arm64")["actions_total_min"], 68)
+        self.assertEqual(cpr.load_expect(PINS_PATH, "win-x64")["actions_total_min"], 68)
+        for target in ("osx-arm64", "osx-x64", "win-x64", "win-arm64", "linux-x64", "linux-arm64"):
+            self.assertEqual(cpr.load_expect(PINS_PATH, target)["menus_total_min"], 19)
         self.assertEqual(self._validate(rep, "osx-arm64"), [])
         self.assertTrue(self._validate(rep, "osx-arm64", cpr.default_expect("osx-arm64")))
 
+        rep_18_menus = copy.deepcopy(rep)
+        rep_18_menus["menus"]["Ok"]["role_menu_items_rva"] = None
+        self.assertTrue(self._validate(rep_18_menus, "osx-arm64"))
+
         win_101991 = copy.deepcopy(make_report("pe", "x64"))
-        for k in ("mark_channel_read_spawn_rva", "mark_channel_read_detach_rva", "mark_channel_read_fut_size"):
+        for k in (
+            "mark_channel_read_spawn_rva",
+            "mark_channel_read_detach_rva",
+            "mark_channel_read_fut_size",
+            "mark_guilds_read_spawn_rva",
+            "mark_guilds_read_detach_rva",
+            "mark_guilds_read_fut_size",
+        ):
             win_101991["actions"]["Ok"]["ops"][k] = None
+        win_101991["menus"]["Ok"]["role_settings_menu_items_rva"] = None
         self.assertEqual(self._validate(win_101991, "win-x64"), [])
         win_101991["actions"]["Ok"]["ops"]["pick_status_rva"] = None
         self.assertTrue(self._validate(win_101991, "win-x64"))
 
-        # Exact 70/75 raw AND 70/75 eff (options_default_rva populated, not inlined) must pass.
+        # Exact 67/75 raw AND 67/75 eff (options_default_rva populated, not inlined) must pass.
         non_inlined = copy.deepcopy(make_report())
         non_inlined["actions"]["Ok"]["rest"]["options_default_rva"] = 7101
         for k in (
             "pick_status_rva",
             "status_label_rva",
+            "mark_guilds_read_spawn_rva",
+            "mark_guilds_read_detach_rva",
             "mark_guilds_read_fut_size",
+            "mark_channel_read_spawn_rva",
+            "mark_channel_read_detach_rva",
             "mark_channel_read_fut_size",
-            "fetch_attachment_rva",
         ):
             non_inlined["actions"]["Ok"]["ops"][k] = None
         self.assertEqual(self._validate(non_inlined, "osx-arm64", exp_low), [])

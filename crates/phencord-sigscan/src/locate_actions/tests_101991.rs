@@ -468,16 +468,51 @@ fn channel_map_plus_0x50_rejects_contains_key_x64_and_mark_guilds_read_fallback_
       .locate_all_actions(&img, &refs, None, None, None, None, None, None)
       .expect("PE x64 actions scan succeeds");
    assert_eq!(sigs.store.user_get_rva, Some(img.va_to_rva(user_get)));
-   assert_eq!(sigs.ops.mark_guilds_read_fut_size, Some(0x118));
-   assert_eq!(
-      sigs.ops.mark_guilds_read_spawn_rva,
-      Some(img.va_to_rva(spawn_fn))
-   );
-   assert_eq!(
-      sigs.ops.mark_guilds_read_detach_rva,
-      Some(img.va_to_rva(detach_fn))
-   );
+   // `2.0.101991`'s `0x118` B `mark_guilds_read` future shifts layout, so it
+   // must stay fail-closed (`None`).
+   assert_eq!(sigs.ops.mark_guilds_read_fut_size, None);
+   assert_eq!(sigs.ops.mark_guilds_read_spawn_rva, None);
+   assert_eq!(sigs.ops.mark_guilds_read_detach_rva, None);
    assert_eq!(sigs.ops.mark_channel_read_fut_size, None);
+
+   // The `2.0.101686` `0x48` B future size must still resolve through the
+   // `"mark-guild-read"` fallback.
+   let mut data_101686 = data.clone();
+   let fut_off = (vt_va - data_va) as usize + 8;
+   data_101686[fut_off..fut_off + 8].copy_from_slice(&0x48u64.to_le_bytes());
+   let img_101686 = BinaryImage {
+      text: Section {
+         name:       ".text".to_owned(),
+         va:         text_va,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata: vec![Section {
+         name:       ".rdata".to_owned(),
+         va:         ro_va,
+         bytes:      &rodata,
+         executable: false,
+      }],
+      data: vec![Section {
+         name:       ".data".to_owned(),
+         va:         data_va,
+         bytes:      &data_101686,
+         executable: false,
+      }],
+      ..img
+   };
+   let sigs_101686 = anchors
+      .locate_all_actions(&img_101686, &refs, None, None, None, None, None, None)
+      .expect("PE x64 0x48 mark_guilds_read fallback resolves");
+   assert_eq!(sigs_101686.ops.mark_guilds_read_fut_size, Some(0x48));
+   assert_eq!(
+      sigs_101686.ops.mark_guilds_read_spawn_rva,
+      Some(img_101686.va_to_rva(spawn_fn))
+   );
+   assert_eq!(
+      sigs_101686.ops.mark_guilds_read_detach_rva,
+      Some(img_101686.va_to_rva(detach_fn))
+   );
 }
 
 #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]

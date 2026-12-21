@@ -305,25 +305,18 @@ fn detect_menu_item_stride(img: &BinaryImage<'_>, start: u64, end: u64) -> Optio
    }
 }
 
-/// Splits the tiny `Copy Role ID` builders into:
-/// - `profile`: caller outside `roles_page.rs` and
-///   `discord-desktop/src/nav/menus.rs`
-/// - `settings`: caller inside `roles_page.rs`
-/// - `desktop_settings_fallback`: caller inside
-///   `discord-desktop/src/nav/menus.rs`, returned only when no `roles_page.rs`
-///   candidate exists (used as a last-resort fallback for Linux `2.0.101991`,
-///   where `roles_page.rs` lost its `Location` ref and `0xf974c8f` is called
-///   solely from `menus.rs`).
+/// Splits the tiny `Copy Role ID` builders into the profile role-pill builder
+/// (caller outside `roles_page.rs` and `discord-desktop/src/nav/menus.rs`) and
+/// the Guild Settings roles-page builder (caller inside `roles_page.rs`).
 pub(super) fn classify_role_menus(
    img: &BinaryImage<'_>,
    candidates: &Funcs,
    callers_map: &BTreeMap<u64, Funcs>,
    roles_page_funcs: &Funcs,
    desktop_menus_funcs: &Funcs,
-) -> (Option<u64>, Option<u64>, Option<u64>) {
+) -> (Option<u64>, Option<u64>) {
    let mut profile = Vec::new();
    let mut settings = Vec::new();
-   let mut desktop_settings = Vec::new();
    for &(va, _) in candidates {
       let Some(callers) = callers_map.get(&va) else {
          continue;
@@ -333,17 +326,11 @@ pub(super) fn classify_role_menus(
       }
       if callers.iter().any(|c| roles_page_funcs.contains(c)) {
          settings.push(img.va_to_rva(va));
-      } else if callers.iter().any(|c| desktop_menus_funcs.contains(c)) {
-         desktop_settings.push(img.va_to_rva(va));
-      } else {
+      } else if !callers.iter().any(|c| desktop_menus_funcs.contains(c)) {
          profile.push(img.va_to_rva(va));
       }
    }
-   let desktop_fallback = settings
-      .is_empty()
-      .then(|| only(desktop_settings))
-      .flatten();
-   (only(profile), only(settings), desktop_fallback)
+   (only(profile), only(settings))
 }
 
 /// Locates the three `crates/search-query/src/query.rs` query serialization

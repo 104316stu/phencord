@@ -725,3 +725,17 @@ fn mark_channel_read_fails_closed_for_oversized_101991_struct_future() {
    set_store_addrs_for_tests(Some(st));
    assert!(!ops::mark_channel_read(12345));
 }
+
+#[test]
+fn mark_guilds_read_fails_closed_for_101991_future_layout() {
+   let g = StoreActionsTestGuard::new();
+   g.set_full_addrs();
+   let core = app::addrs_if_ready().unwrap();
+   let mut st = full_store_addrs();
+   st.mark_guilds_read_fut_size = Some(0x48);
+   assert!(st.has_mark_guilds(&core));
+   st.mark_guilds_read_fut_size = Some(0x118);
+   assert!(!st.has_mark_guilds(&core));
+   set_store_addrs_for_tests(Some(st));
+   assert!(!ops::mark_guilds_read(&[1]));
+}
