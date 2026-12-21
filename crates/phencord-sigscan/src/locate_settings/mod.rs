@@ -18,6 +18,7 @@
 mod icons;
 mod navigation;
 mod sidebar;
+#[cfg(test)] mod tests;
 mod visibility;
 
 use std::collections::{
@@ -298,13 +299,14 @@ pub fn locate_settings_from_refs(
 
    let visibility_guards = locate_visibility_guards(img);
 
-   // 1. `host::section` (`privacy-loading` + `notifications-loading`, or sole
-   //    `privacy-loading` in 2.0.101686).
-   let section_va = privacy_funcs
-      .intersection(&notif_funcs)
-      .copied()
-      .next()
-      .or_else(|| (privacy_funcs.len() == 1).then(|| *privacy_funcs.iter().next().unwrap()));
+   // 1. `host::section` (loading-key anchors ∩ `notifications-loading`, with
+   //    unique fallback when `privacy-loading` was removed in `2.0.101991+`).
+   let mut sec_inter = privacy_funcs.intersection(&notif_funcs).copied();
+   let section_va = match (sec_inter.next(), sec_inter.next()) {
+      (Some(va), None) => Some(va),
+      (Some(_), Some(_)) => None,
+      (None, _) => (privacy_funcs.len() == 1).then(|| *privacy_funcs.iter().next().unwrap()),
+   };
    let page_offset = section_va.and_then(|va| {
       let steps = func_decode::decode_func_at(img, va);
       steps.iter().take(96).find_map(|s| {

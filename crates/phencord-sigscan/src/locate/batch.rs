@@ -95,7 +95,13 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
    let adopt_vas = rodata_set(img, b"gateway connect adopted the early socket");
    let dispatch_vas = rodata_set(img, b"dispatch observer panicked");
    let settings_vas = rodata_set(img, b"DESKTOP_PHOENIX");
-   let privacy_vas = rodata_set(img, b"privacy-loading");
+   let privacy_vas = {
+      let mut s = rodata_set(img, b"privacy-loading");
+      s.extend(rodata_set(img, b"billing-loading"));
+      s.extend(rodata_set(img, b"accessibility-loading"));
+      s.extend(rodata_set(img, b"family-center-loading"));
+      s
+   };
    let notif_vas = rodata_set(img, b"notifications-loading");
    let logout_vas = rodata_set(img, b"us-logout");
    let lang_time_vas = rodata_set(img, b"LANGUAGE_AND_TIME");
@@ -285,10 +291,18 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
       }
    }
 
-   let gate_funcs = if gate_direct_funcs.is_empty() {
-      gate_struct_funcs
+   let gate_direct_bool: BTreeSet<u64> = gate_direct_funcs
+      .into_iter()
+      .filter(|&rva| super::core::is_bool_access_gate(img, rva))
+      .collect();
+   let gate_struct_bool: BTreeSet<u64> = gate_struct_funcs
+      .into_iter()
+      .filter(|&rva| super::core::is_bool_access_gate(img, rva))
+      .collect();
+   let gate_funcs = if gate_direct_bool.is_empty() {
+      gate_struct_bool
    } else {
-      gate_direct_funcs
+      gate_direct_bool
    };
    let access_gate = if matched_exps.is_empty() {
       Err("no phoenix-app-access experiment strings found".to_owned())

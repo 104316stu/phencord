@@ -449,3 +449,63 @@ fn refuses_ambiguous_duplicate_candidates() {
    assert!(sigs.convert_app_menu_rva.is_some());
    assert!(sigs.hosted_menu_render_rva.is_some());
 }
+
+#[test]
+fn locates_role_settings_fallback_for_101991_keeping_role_menu_separate() {
+   // Arm64 `2.0.101991` shape: `role_menu` is 0x140 B (caller lacks roles_page.rs),
+   // `role_settings` grew to 0x5a4 B with COPY_ID_ROLE + DUPLICATE_ROLE +
+   // VIEW_AS_ROLE, and a 0x478 B guild-settings decoy lacks DUPLICATE_ROLE.
+   let mut syn = SyntheticImg::arm64();
+   let s_copy_id = syn.add_rodata(b"COPY_ID_ROLE");
+   let s_copy_label = syn.add_rodata(b"Copy Role ID");
+   let s_dup_role = syn.add_rodata(b"DUPLICATE_ROLE");
+   let s_view_as = syn.add_rodata(b"VIEW_AS_ROLE");
+
+   let role_menu_va = syn.add_arm64_func(&[], 0x140, &[s_copy_id, s_copy_label]);
+   let caller1_pc = syn.text_va + syn.text.len().next_multiple_of(16) as u64;
+   syn.add_arm64_func(&[arm64_bl(caller1_pc, role_menu_va)], 0x10, &[]);
+   let _decoy_guild_va = syn.add_arm64_func(&[], 0x478, &[s_copy_id, s_view_as]);
+   let role_settings_va =
+      syn.add_arm64_func(&[], 0x5A4, &[s_copy_id, s_copy_label, s_dup_role, s_view_as]);
+   let caller2_pc = syn.text_va + syn.text.len().next_multiple_of(16) as u64;
+   syn.add_arm64_func(&[arm64_bl(caller2_pc, role_settings_va)], 0x10, &[]);
+
+   let built = syn.build();
+   let anchors = MenuAnchors::collect(&built);
+   let sigs = anchors
+      .locate(&built, &syn.refs, Some(0x10), Some(0x20))
+      .expect("role menus resolve");
+   assert_eq!(sigs.role_menu_items_rva, Some(role_menu_va - syn.base));
+   assert_eq!(
+      sigs.role_settings_menu_items_rva,
+      Some(role_settings_va - syn.base)
+   );
+
+   // Equivalent x64 PE check.
+   let mut x64 = SyntheticImg::x64_pe();
+   let x_copy_id = x64.add_rodata(b"COPY_ID_ROLE");
+   let x_copy_label = x64.add_rodata(b"Copy Role ID");
+   let x_dup_role = x64.add_rodata(b"DUPLICATE_ROLE");
+   let x_view_as = x64.add_rodata(b"VIEW_AS_ROLE");
+
+   let x_role_menu = x64.add_x64_func(&[], 0x140, &[x_copy_id, x_copy_label]);
+   let x_caller_pc = x64.text_va + x64.text.len().next_multiple_of(16) as u64;
+   let rel = (x_role_menu as i64 - (x_caller_pc + 5) as i64) as i32;
+   let mut call_code = vec![0xE8];
+   call_code.extend_from_slice(&rel.to_le_bytes());
+   x64.add_x64_func(&call_code, 0x20, &[]);
+   let _x_decoy = x64.add_x64_func(&[], 0x478, &[x_copy_id, x_view_as]);
+   let x_role_settings =
+      x64.add_x64_func(&[], 0x5A4, &[x_copy_id, x_copy_label, x_dup_role, x_view_as]);
+
+   let x_built = x64.build();
+   let x_anchors = MenuAnchors::collect(&x_built);
+   let x_sigs = x_anchors
+      .locate(&x_built, &x64.refs, Some(0x10), Some(0x20))
+      .expect("x64 role menus resolve");
+   assert_eq!(x_sigs.role_menu_items_rva, Some(x_role_menu - x64.base));
+   assert_eq!(
+      x_sigs.role_settings_menu_items_rva,
+      Some(x_role_settings - x64.base)
+   );
+}

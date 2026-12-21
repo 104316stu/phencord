@@ -27,9 +27,9 @@ use crate::{
 const MAX_WRAPPER_SIZE: u64 = 0x400;
 
 /// Largest standalone sticker context-builder wrapper (`0xE0` bytes on Windows
-/// x64 `2.0.101321`) when `sticker_send_reason` is called by the parent wrapper
-/// instead of directly.
-const MAX_CTX_WRAPPER_SIZE: u64 = 0x180;
+/// x64 `2.0.101321`, `0x22C` on macOS arm64 `2.0.101991`) when
+/// `sticker_send_reason` is called by the parent wrapper instead of directly.
+const MAX_CTX_WRAPPER_SIZE: u64 = 0x300;
 const MAX_PARENT_WRAPPER_SIZE: u64 = 0x100;
 
 /// Returns true if `va` reads the sticker's `available` (`+0x118`) and `type`
