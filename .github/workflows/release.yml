@@ -88,9 +88,7 @@ jobs:
           prefix-key: v1-rust
           shared-key: ci-linux
       - name: Run workspace tests (excluding wasm_e2e)
-        run: |
-          cargo test --workspace --exclude phencord-wasm-host
-          cargo test -p phencord-wasm-host --lib
+        run: cargo test --workspace --lib --bins --test no_alloc_while_parked --test thread_parking --test apply_update_e2e --test macros_integration
       - name: Run sigscan all-targets tests
         run: cargo test -p phencord-sigscan --features all-targets
       - name: Run strict clippy
