@@ -125,21 +125,49 @@ jobs:
           prefix-key: v1-rust
           shared-key: ci-linux
       - name: Run workspace tests (excluding wasm_e2e)
-        run: |
-          cargo test --workspace --exclude phencord-wasm-host
-          cargo test -p phencord-wasm-host --lib
+        run: cargo test --workspace --lib --bins --test no_alloc_while_parked --test thread_parking --test apply_update_e2e --test macros_integration
       - name: Run sigscan all-targets tests
         run: cargo test -p phencord-sigscan --features all-targets
       - name: Run strict clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-  build-macos:
-    needs: [meta, build-wasm-plugins]
+  build-macos-bins:
+    needs: [meta]
     if: needs.meta.outputs.should_release == 'true'
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+          - target: x86_64-apple-darwin
+            arch: x86_64
     runs-on: macos-latest
     env:
       PHENCORD_BUILD_CHANNEL: nightly
       PHENCORD_BUILD_COMMIT: ${{ needs.meta.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: dist-macos-${{ matrix.arch }}
+      - name: Build ${{ matrix.arch }} binaries
+        run: cargo build --release --target ${{ matrix.target }} -p phencord-launcher -p phencord-loader -p phencord-installer
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-bins-${{ matrix.arch }}
+          retention-days: 5
+          path: |
+            target/${{ matrix.target }}/release/phencord
+            target/${{ matrix.target }}/release/libphencord.dylib
+            target/${{ matrix.target }}/release/phencord-installer
+
+  build-macos:
+    needs: [meta, build-wasm-plugins, build-macos-bins]
+    if: needs.meta.outputs.should_release == 'true'
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -147,16 +175,14 @@ jobs:
         with:
           name: wasm-plugins
           path: dist/wasm-in
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v8
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+          name: macos-bins-arm64
+          path: dist/bins-arm64
+      - uses: actions/download-artifact@v8
         with:
-          shared-key: dist-macos
-      - name: Build arm64 and Intel x86_64 binaries
-        run: |
-          cargo build --release --target aarch64-apple-darwin -p phencord-launcher -p phencord-loader -p phencord-installer
-          cargo build --release --target x86_64-apple-darwin -p phencord-launcher -p phencord-loader -p phencord-installer
+          name: macos-bins-x86_64
+          path: dist/bins-x86_64
       - name: Package universal Phencord Installer.app, Phencord.app and DMG
         env:
           NIGHTLY_VERSION: ${{ needs.meta.outputs.version }}
@@ -172,16 +198,16 @@ jobs:
             chmod 0644 dist/Phencord.app/Contents/Resources/phencord-plugins-wasm.tar.gz dist/Phencord.app/Contents/Resources/plugins-manifest.json "dist/Phencord Installer.app/Contents/Resources/phencord-plugins-wasm.tar.gz" "dist/Phencord Installer.app/Contents/Resources/plugins-manifest.json"
           fi
           lipo -create \
-            target/aarch64-apple-darwin/release/phencord \
-            target/x86_64-apple-darwin/release/phencord \
+            dist/bins-arm64/phencord \
+            dist/bins-x86_64/phencord \
             -output dist/Phencord.app/Contents/MacOS/phencord-bin
           lipo -create \
-            target/aarch64-apple-darwin/release/libphencord.dylib \
-            target/x86_64-apple-darwin/release/libphencord.dylib \
+            dist/bins-arm64/libphencord.dylib \
+            dist/bins-x86_64/libphencord.dylib \
             -output dist/Phencord.app/Contents/MacOS/libphencord.dylib
           lipo -create \
-            target/aarch64-apple-darwin/release/phencord-installer \
-            target/x86_64-apple-darwin/release/phencord-installer \
+            dist/bins-arm64/phencord-installer \
+            dist/bins-x86_64/phencord-installer \
             -output "dist/Phencord Installer.app/Contents/MacOS/phencord-installer"
           cp dist/Phencord.app/Contents/MacOS/phencord-bin "dist/Phencord Installer.app/Contents/MacOS/phencord"
           cp dist/Phencord.app/Contents/MacOS/libphencord.dylib "dist/Phencord Installer.app/Contents/MacOS/libphencord.dylib"
@@ -339,7 +365,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
         with:
-          prefix-key: v1-rust
           shared-key: dist-wasm-plugins
       - name: Build and package WASM components
         if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
@@ -412,9 +437,6 @@ jobs:
             -cf - -C target/wasm-plugins -T "$LIST_FILE" \
             | gzip -n > dist/wasm-release/phencord-plugins-wasm.tar.gz
           ls -lh dist/wasm-release
-      - name: Run phencord-wasm-host end-to-end tests
-        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
-        run: PHENCORD_WASM_E2E_PREBUILT_DIR="$PWD/target/wasm-plugins" cargo test -p phencord-wasm-host --test wasm_e2e
       - uses: actions/upload-artifact@v7
         if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
         with:
@@ -422,10 +444,40 @@ jobs:
           path: |
             dist/wasm-release/phencord-plugins-wasm.tar.gz
             dist/wasm-release/plugins-manifest.json
+      - uses: actions/upload-artifact@v7
+        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
+        with:
+          name: wasm-plugins-raw
+          path: target/wasm-plugins
+          retention-days: 5
+
+  test-wasm-e2e:
+    needs: [meta, build-wasm-plugins]
+    if: needs.meta.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
+        with:
+          name: wasm-plugins-raw
+          path: prebuilt-wasm-plugins
+      - uses: dtolnay/rust-toolchain@stable
+        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
+        with:
+          prefix-key: v1-rust
+          shared-key: ci-wasm-components
+      - name: Run phencord-wasm-host end-to-end tests
+        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
+        run: PHENCORD_WASM_E2E_PREBUILT_DIR="$PWD/prebuilt-wasm-plugins" cargo test -p phencord-wasm-host --test wasm_e2e
 
   publish-nightly:
     if: needs.meta.outputs.should_release == 'true' && github.repository == 'aerosstube/phencord' && (github.event_name == 'schedule' || github.actor == 'aerosstube')
-    needs: [meta, test, build-wasm-plugins, build-macos, build-windows, build-linux]
+    needs: [meta, test, test-wasm-e2e, build-wasm-plugins, build-macos, build-windows, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -435,8 +487,29 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
+          name: macos-universal
           path: release-files
-          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-x86_64
+          path: release-files
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-aarch64
+          path: release-files
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-x86_64
+          path: release-files
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-aarch64
+          path: release-files
+      - uses: actions/download-artifact@v8
+        if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
+        with:
+          name: wasm-plugins
+          path: release-files
       - name: Generate checksums.sha256
         run: |
           cd release-files

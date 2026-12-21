@@ -44,9 +44,10 @@ use wasm_encoder::{
 use wit_component::ComponentEncoder;
 
 use crate::{
+   manifest_extract::build_manifest_engine,
    manifest_extract_v2::{
       ExtractedManifest,
-      extract_any_manifest,
+      extract_any_manifest_with_engine,
    },
    validate::{
       MAX_MANIFEST_SECTION_BYTES,
@@ -65,7 +66,7 @@ pub const MANIFEST_SECTION_NAME: &str = "phencord-manifest-v1";
 /// `.wasm` Component.
 pub const MANIFEST_V2_SECTION_NAME: &str = "phencord-manifest-v2";
 
-const WASM_TARGET_TRIPLE: &str = "wasm32-unknown-unknown";
+pub(crate) const WASM_TARGET_TRIPLE: &str = "wasm32-unknown-unknown";
 const MAX_TMP_ATTEMPTS: usize = 16;
 
 static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -149,11 +150,14 @@ fn append_manifest_section(
    Ok(out)
 }
 
-/// Encodes a core `.wasm` module into a component, auto-detects v1/v2, and
-/// embeds its manifest.
-pub fn package_core_wasm_any(core_wasm: &[u8]) -> Result<(Vec<u8>, ExtractedManifest)> {
+/// Encodes a core `.wasm` module into a component, auto-detects v1/v2/v3, and
+/// embeds its manifest using a caller-owned Pulley64 engine.
+pub(crate) fn package_core_wasm_with_engine(
+   engine: &wasmtime::Engine,
+   core_wasm: &[u8],
+) -> Result<(Vec<u8>, ExtractedManifest)> {
    let component = encode_component(core_wasm)?;
-   let manifest = extract_any_manifest(&component)?;
+   let manifest = extract_any_manifest_with_engine(engine, &component)?;
    let packaged = match &manifest {
       ExtractedManifest::V1(m) => embed_manifest_section(&component, m)?,
       ExtractedManifest::V2(m) | ExtractedManifest::V3(m) => {
@@ -161,6 +165,13 @@ pub fn package_core_wasm_any(core_wasm: &[u8]) -> Result<(Vec<u8>, ExtractedMani
       },
    };
    Ok((packaged, manifest))
+}
+
+/// Encodes a core `.wasm` module into a component, auto-detects v1/v2, and
+/// embeds its manifest.
+pub fn package_core_wasm_any(core_wasm: &[u8]) -> Result<(Vec<u8>, ExtractedManifest)> {
+   let engine = build_manifest_engine()?;
+   package_core_wasm_with_engine(&engine, core_wasm)
 }
 
 /// Encodes a core `.wasm` module into a component, extracts `manifest()` /
@@ -243,7 +254,7 @@ pub fn read_package_name(manifest_path: &Path) -> Result<String> {
    Ok(name)
 }
 
-fn read_lib_name(manifest_path: &Path) -> Result<Option<String>> {
+pub(crate) fn read_lib_name(manifest_path: &Path) -> Result<Option<String>> {
    let text = fs::read_to_string(manifest_path)
       .with_context(|| format!("failed to read {}", manifest_path.display()))?;
    let Some(name) = parse_raw_section_name(&text, "[lib]") else {
@@ -377,15 +388,8 @@ pub fn build_all_pilots_any(
    fs::create_dir_all(out_dir)
       .with_context(|| format!("failed to create output dir {}", out_dir.display()))?;
 
-   let mut results_any = Vec::with_capacity(candidates.len());
-   for (slug, manifest_path) in candidates {
-      let package_name = read_package_name(&manifest_path)?;
-      let (component_bytes, manifest) =
-         build_crate_to_component_any(&manifest_path, &package_name, target_dir)?;
-      let out_path = out_dir.join(format!("{slug}.wasm"));
-      write_atomic(&out_path, &component_bytes)?;
-      results_any.push((out_path, manifest));
-   }
+   let results_any =
+      crate::batch::build_pilot_specs(workspace_root, out_dir, target_dir, candidates)?;
 
    crate::manifest_json::write_bundle_manifest_any(
       out_dir,

@@ -107,6 +107,16 @@ fn component_uses_v2(engine: &wasmtime::Engine, component: &Component) -> bool {
 /// Auto-detects `@0.1.0` (`manifest`), frozen `@0.2.0`, and `@0.3.0`
 /// (`manifest-v2`) components and extracts the manifest.
 pub fn extract_any_manifest(component_wasm: &[u8]) -> Result<ExtractedManifest> {
+   let engine = build_manifest_engine()?;
+   extract_any_manifest_with_engine(&engine, component_wasm)
+}
+
+/// Auto-detects and extracts the manifest using a caller-owned Pulley64
+/// [`wasmtime::Engine`] so batch packaging can reuse one engine per worker.
+pub(crate) fn extract_any_manifest_with_engine(
+   engine: &wasmtime::Engine,
+   component_wasm: &[u8],
+) -> Result<ExtractedManifest> {
    if component_wasm.len() > MAX_WASM_BYTES {
       bail!(
          "wasm component is {} bytes, exceeding limit of {MAX_WASM_BYTES} bytes",
@@ -124,8 +134,7 @@ pub fn extract_any_manifest(component_wasm: &[u8]) -> Result<ExtractedManifest> 
       );
    }
 
-   let engine = build_manifest_engine()?;
-   let component = Component::from_binary(&engine, component_wasm).map_err(|e| {
+   let component = Component::from_binary(engine, component_wasm).map_err(|e| {
       wt_ctx(
          "failed to compile wasm component for manifest extraction",
          e,
@@ -134,16 +143,16 @@ pub fn extract_any_manifest(component_wasm: &[u8]) -> Result<ExtractedManifest> 
 
    let is_v2 = component
       .component_type()
-      .exports(&engine)
+      .exports(engine)
       .any(|(name, _)| name == "manifest-v2");
    if is_v2 {
-      if component_uses_v3(&engine, &component) || !component_uses_v2(&engine, &component) {
-         extract_v3_from_component(&engine, &component).map(ExtractedManifest::V3)
+      if component_uses_v3(engine, &component) || !component_uses_v2(engine, &component) {
+         extract_v3_from_component(engine, &component).map(ExtractedManifest::V3)
       } else {
-         extract_v2_frozen_from_component(&engine, &component).map(ExtractedManifest::V2)
+         extract_v2_frozen_from_component(engine, &component).map(ExtractedManifest::V2)
       }
    } else {
-      crate::manifest_extract::extract_v1_from_component(&engine, &component)
+      crate::manifest_extract::extract_v1_from_component(engine, &component)
          .map(ExtractedManifest::V1)
    }
 }
