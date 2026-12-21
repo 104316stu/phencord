@@ -24,29 +24,137 @@ jobs:
       - uses: actions/checkout@v7
       - name: Check source file size limits (500 code / 2000 test lines)
         run: ./scripts/check-file-lines.sh
-      - name: Verify all integration test targets are covered in CI
-        run: |
-          python3 -B - <<'PY'
-          import pathlib, sys
-          covered = {"apply_update_e2e", "macros_integration", "no_alloc_while_parked", "thread_parking", "wasm_e2e"}
-          found = {p.stem for p in pathlib.Path("crates").glob("*/tests/*.rs")}
-          found |= {p.stem for p in pathlib.Path("plugins").glob("**/tests/*.rs")}
-          missing = sorted(found - covered)
-          if missing:
-              sys.exit(f"Uncovered integration test target(s): {', '.join(missing)}")
-          for wf in (".github/workflows/ci.yml", ".github/workflows/release.yml", ".github/workflows/nightly.yml"):
-              text = pathlib.Path(wf).read_text(encoding="utf-8")
-              absent = sorted(t for t in covered - {"wasm_e2e"} if f"--test {t}" not in text)
-              if absent:
-                  sys.exit(f"{wf} is missing --test flag(s): {', '.join(absent)}")
-          print(f"Verified all {len(found)} integration test target(s) are covered.")
-          PY
       - name: Install WebKitGTK dev libraries
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
           targets: wasm32-unknown-unknown
+      - name: Verify all integration test targets are covered in CI
+        run: |
+          python3 -B - <<'PY'
+          import json, pathlib, re, shlex, subprocess, sys
+
+          meta = json.loads(
+              subprocess.check_output(
+                  ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+                  text=True,
+              )
+          )
+          ws_members = set(meta["workspace_members"])
+          found = {
+              t["name"]
+              for pkg in meta["packages"]
+              if pkg["id"] in ws_members
+              for t in pkg["targets"]
+              if t["kind"] == ["test"]
+          }
+          if not found:
+              sys.exit("cargo metadata discovered zero integration test targets")
+          if "wasm_e2e" not in found:
+              sys.exit("Expected wasm_e2e integration test target to exist")
+          required_non_e2e = sorted(found - {"wasm_e2e"})
+
+          heredoc_re = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+
+          def iter_run_lines(path: pathlib.Path):
+              lines = path.read_text(encoding="utf-8").splitlines()
+              i = 0
+              while i < len(lines):
+                  raw = lines[i]
+                  stripped = raw.lstrip()
+                  indent = len(raw) - len(stripped)
+                  if stripped.startswith("run:"):
+                      rest = stripped[4:].strip()
+                      if rest.startswith(("|", ">")):
+                          i += 1
+                          end_marker = None
+                          while i < len(lines):
+                              sub = lines[i]
+                              sub_s = sub.lstrip()
+                              sub_indent = len(sub) - len(sub_s)
+                              if sub_s and sub_indent <= indent:
+                                  break
+                              if end_marker is not None:
+                                  if sub_s.strip() == end_marker:
+                                      end_marker = None
+                              else:
+                                  m = heredoc_re.search(sub_s)
+                                  if m:
+                                      end_marker = m.group(1)
+                                  elif sub_s:
+                                      yield i + 1, sub_s
+                              i += 1
+                          continue
+                      if len(rest) >= 2 and rest[0] == rest[-1] and rest[0] in ("'", '"'):
+                          rest = rest[1:-1]
+                      if rest:
+                          yield i + 1, rest
+                  i += 1
+
+          def command_segments(line: str) -> list[list[str]]:
+              if line.startswith("#"):
+                  return []
+              lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|")
+              lexer.whitespace_split = True
+              lexer.commenters = "#"
+              segments, cur = [], []
+              for tok in lexer:
+                  if tok in ("&&", "||", ";", "|"):
+                      if cur:
+                          segments.append(cur)
+                          cur = []
+                  else:
+                      cur.append(tok)
+              if cur:
+                  segments.append(cur)
+              return segments
+
+          def has_subseq(tokens: list[str], needle: list[str]) -> bool:
+              n = len(needle)
+              return any(tokens[i:i + n] == needle for i in range(len(tokens) - n + 1))
+
+          def test_target_flags(tokens: list[str]) -> set[str]:
+              return {
+                  tokens[i + 1]
+                  for i in range(len(tokens) - 1)
+                  if tokens[i] == "--test"
+              }
+
+          workflows = (
+              ".github/workflows/ci.yml",
+              ".github/workflows/release.yml",
+              ".github/workflows/nightly.yml",
+          )
+          ws_cmds = []
+          for wf in workflows:
+              wf_has_wasm_e2e = False
+              for lineno, cmd_line in iter_run_lines(pathlib.Path(wf)):
+                  if "cargo" not in cmd_line:
+                      continue
+                  for seg in command_segments(cmd_line):
+                      if has_subseq(seg, ["cargo", "test", "--workspace"]):
+                          ws_cmds.append((wf, lineno, seg))
+                      if has_subseq(seg, ["cargo", "test"]) and "wasm_e2e" in test_target_flags(seg):
+                          wf_has_wasm_e2e = True
+              if not wf_has_wasm_e2e:
+                  sys.exit(f"{wf} is missing --test wasm_e2e invocation")
+
+          if len(ws_cmds) != 5:
+              sys.exit(
+                  f"Expected exactly 5 workspace test invocations across workflows, found {len(ws_cmds)}"
+              )
+          for wf, lineno, seg in ws_cmds:
+              present = test_target_flags(seg)
+              absent = [t for t in required_non_e2e if t not in present]
+              if absent:
+                  sys.exit(f"{wf}:{lineno} is missing --test flag(s): {', '.join(absent)}")
+
+          print(
+              f"Verified all {len(found)} integration test target(s) across "
+              f"{len(ws_cmds)} workspace test command(s) and wasm_e2e in all 3 workflows."
+          )
+          PY
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-rust

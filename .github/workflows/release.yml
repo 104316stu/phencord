@@ -120,7 +120,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: macos-bins-${{ matrix.arch }}
-          retention-days: 1
+          retention-days: 5
           path: |
             target/${{ matrix.target }}/release/phencord
             target/${{ matrix.target }}/release/libphencord.dylib
@@ -406,7 +406,7 @@ jobs:
         with:
           name: wasm-plugins-raw
           path: target/wasm-plugins
-          retention-days: 1
+          retention-days: 5
 
   test-wasm-e2e:
     needs: [meta, build-wasm-plugins]
