@@ -208,6 +208,14 @@ PH_WAVE4E_REQUIRED_FIELDS = (
     "user_mention_vtable_rva",
     "role_mention_vtable_rva",
 )
+PH_WAVE4E_MACOS_ARM64_ONLY_FIELDS = frozenset({
+    "nav_upload_file_typeid_rva",
+    "nav_upload_file_handler_rva",
+    "chat_pane_ops_typeid_rva",
+    "chat_pane_ops_get_rva",
+    "chat_pane_reply_rva",
+    "chat_pane_edit_rva",
+})
 PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS = (
     "max_zoom_formula_rva",
     "zoom_wheel_step_rva",
@@ -220,5 +228,8 @@ PH_SCHEMA_V50_REQUIRED_FIELDS = (
     "gif_picker_view_off",
     "gif_picker_flag_off",
 )
+PH_SCHEMA_V50_MACOS_ARM64_ONLY_FIELDS = frozenset({
+    "chat_pane_view_typeid_rva",
+})
 
 DEFAULT_EXPECT_BY_OS = {"osx": ("macho", False), "win": ("pe", True), "linux": ("elf", False)}

@@ -381,6 +381,39 @@ class CheckPhoenixReportTests(unittest.TestCase):
         )
         self.assertEqual(self._validate(elf_v50, "linux-x64", cpr.default_expect("linux-x64")), [])
 
+    def test_macos_arm64_only_wave4e_and_v50_fields_are_target_gated(self) -> None:
+        mac_only = sorted(
+            cpr.PH_WAVE4E_MACOS_ARM64_ONLY_FIELDS | cpr.PH_SCHEMA_V50_MACOS_ARM64_ONLY_FIELDS
+        )
+        self.assertEqual(len(mac_only), 7)
+
+        for field in mac_only:
+            bad_mac = make_report("macho", "arm64", schema=50)
+            bad_mac["plugin_hooks"]["Ok"]["wave3"][field] = None
+            self.assertTrue(self._validate(bad_mac, "osx-arm64"), f"osx-arm64 must require {field}")
+
+        win_ok = make_report("pe", "x64", schema=50)
+        for field in mac_only:
+            win_ok["plugin_hooks"]["Ok"]["wave3"][field] = None
+        self.assertEqual(self._validate(win_ok, "win-x64"), [])
+
+        win_arm64_ok = make_report("pe", "arm64", schema=50)
+        for field in mac_only:
+            win_arm64_ok["plugin_hooks"]["Ok"]["wave3"][field] = None
+        self.assertEqual(self._validate(win_arm64_ok, "win-arm64"), [])
+
+        # Non-null malformed values for those 7 fields still fail on win-x64.
+        for field in mac_only:
+            bad_win = copy.deepcopy(win_ok)
+            bad_win["plugin_hooks"]["Ok"]["wave3"][field] = 0
+            self.assertTrue(self._validate(bad_win, "win-x64"), f"win-x64 must reject {field}=0")
+
+        # Shared fields stay required on win-x64.
+        for shared in ("window_dispatch_action_rva", "bind_user_mention_rva", "gif_picker_struct_len"):
+            bad_win = copy.deepcopy(win_ok)
+            bad_win["plugin_hooks"]["Ok"]["wave3"][shared] = None
+            self.assertTrue(self._validate(bad_win, "win-x64"), f"win-x64 must require {shared}")
+
     def test_rejects_zero_negative_bool_rvas_and_bad_code_patches(self) -> None:
         # Zero offset is allowed.
         zero_off = make_report()
