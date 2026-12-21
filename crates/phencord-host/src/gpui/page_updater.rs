@@ -253,8 +253,11 @@ pub(super) fn render_updater_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
    let live_status = crate::self_update::current_update_status();
    let channel_mismatch = !BUILD_CHANNEL.eq_ignore_ascii_case("local")
       && !BUILD_CHANNEL.eq_ignore_ascii_case(channel.as_str());
-   let has_installable =
-      banner.kind == UpdateKind::NewRelease || banner.phoenix.status.has_installable_patch();
+   let can_update_discord = banner.phoenix.status == PhoenixCompatStatus::UpstreamSupported;
+   let can_update_both = banner.phoenix.can_update_discord_and_phencord();
+   let has_installable = banner.kind == UpdateKind::NewRelease
+      || banner.phoenix.status.has_installable_patch()
+      || can_update_discord;
    let can_install_update = in_flight || has_installable || channel_mismatch;
    let status_line = if let Some(progress_msg) = live_status {
       progress_msg
@@ -291,12 +294,26 @@ pub(super) fn render_updater_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
    upd_sec = b.push_div(upd_sec, b.body_text(&status_line));
    let mut btn_row = b.h_row(10.0, false, true);
    if can_install_update {
-      let install_label = if in_flight {
-         "Updating...".to_owned()
+      let (install_label, install_action) = if in_flight {
+         ("Updating...".to_owned(), Action::InstallUpdate)
+      } else if can_update_discord {
+         let lbl = match banner.phoenix.latest_upstream_version.as_deref() {
+            Some(up) if !up.is_empty() => format!("Update Discord ({up})"),
+            _ => "Update Discord".to_owned(),
+         };
+         (lbl, Action::UpdateDiscord)
+      } else if can_update_both {
+         (
+            "Update Discord & Phencord".to_owned(),
+            Action::UpdateDiscordAndPhencord,
+         )
       } else if channel_mismatch && !has_installable {
-         format!("Switch & Restart ({})", channel.label())
+         (
+            format!("Switch & Restart ({})", channel.label()),
+            Action::InstallUpdate,
+         )
       } else {
-         "Update & Restart".to_owned()
+         ("Update & Restart".to_owned(), Action::InstallUpdate)
       };
       let install_variant = if in_flight {
          BtnVariant::Secondary
@@ -310,7 +327,7 @@ pub(super) fn render_updater_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
             &install_label,
             install_variant,
             BtnSize::Md,
-            Action::InstallUpdate,
+            install_action,
          ),
       );
    }

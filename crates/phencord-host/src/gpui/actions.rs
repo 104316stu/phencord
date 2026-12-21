@@ -94,6 +94,8 @@ pub(super) enum Action {
    CopyDebugInfo,
    CheckUpdates,
    InstallUpdate,
+   UpdateDiscord,
+   UpdateDiscordAndPhencord,
    SyncOnlineThemes,
    ExportSettings,
    ImportSettings,

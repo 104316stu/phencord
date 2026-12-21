@@ -202,7 +202,7 @@ fn launcher_supports_apply_update(launcher: &Path) -> bool {
    cmd.status().is_ok_and(|s| s.success())
 }
 
-fn find_sibling_installed_launcher(live_loader: &Path) -> Option<PathBuf> {
+pub(super) fn find_sibling_installed_launcher(live_loader: &Path) -> Option<PathBuf> {
    let dir = live_loader.parent()?;
    for name in [launcher_staged_name(), "phencord-bin"] {
       let cand = dir.join(name);

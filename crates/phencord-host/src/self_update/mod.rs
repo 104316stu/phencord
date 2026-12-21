@@ -5,6 +5,8 @@
 
 mod check;
 mod phoenix_info;
+mod phoenix_swap;
+mod phoenix_update;
 mod platform;
 mod prompt;
 #[forbid(unsafe_code)] mod swap;
@@ -52,6 +54,10 @@ use phencord_updater::{
    set_banner,
 };
 pub(crate) use phoenix_info::detect_installed_phoenix;
+pub(crate) use phoenix_update::{
+   start_combined_update,
+   start_discord_update,
+};
 pub(crate) use prompt::present_banner_prompt;
 
 use crate::{
@@ -148,13 +154,16 @@ pub(crate) fn format_download_progress(
 /// Removes leftover staged-update files, stale built-in WASM temp dirs, and
 /// Windows `.phencord-old` DLL backups on startup.
 pub(crate) fn cleanup_stale_update_artifacts(paths: &PhencordPaths) {
-   let raw_stage = paths.cache_dir.join("staged-update");
-   if !fs::symlink_metadata(&raw_stage).is_ok_and(|m| m.file_type().is_symlink()) {
-      if let Some(stage_dir) = paths.resolve_contained("cache/staged-update") {
-         if stage_dir.is_dir()
-            && !fs::symlink_metadata(&stage_dir).is_ok_and(|m| m.file_type().is_symlink())
-         {
-            let _ = fs::remove_dir_all(&stage_dir);
+   for rel in ["cache/staged-update", "cache/staged-phoenix"] {
+      let leaf = rel.strip_prefix("cache/").unwrap_or(rel);
+      let raw_stage = paths.cache_dir.join(leaf);
+      if !fs::symlink_metadata(&raw_stage).is_ok_and(|m| m.file_type().is_symlink()) {
+         if let Some(stage_dir) = paths.resolve_contained(rel) {
+            if stage_dir.is_dir()
+               && !fs::symlink_metadata(&stage_dir).is_ok_and(|m| m.file_type().is_symlink())
+            {
+               let _ = fs::remove_dir_all(&stage_dir);
+            }
          }
       }
    }

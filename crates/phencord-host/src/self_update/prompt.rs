@@ -34,9 +34,20 @@ use super::{
    },
    clear_update_status,
    format_version_pill,
+   start_combined_update,
+   start_discord_update,
    start_native_update,
 };
 use crate::native_input;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PromptAction {
+   UpdatePhencord,
+   UpdateDiscord,
+   UpdateBoth,
+   Recheck,
+   DismissOnly,
+}
 
 pub(super) struct PromptDraft {
    pub(super) tone:               PromptTone,
@@ -50,7 +61,7 @@ pub(super) struct PromptDraft {
    pub(super) secondary_label:    Option<String>,
    pub(super) primary_dismisses:  bool,
    pub(super) dismiss_target:     DismissTarget,
-   pub(super) use_recheck:        bool,
+   pub(super) action:             PromptAction,
 }
 
 fn spawn_prompt_recheck(paths: PhencordPaths) {
@@ -171,7 +182,7 @@ pub(super) fn build_prompt_draft(
                .clone()
                .map(DismissTarget::PhencordVersion)
                .unwrap_or(DismissTarget::None),
-            use_recheck: false,
+            action: PromptAction::UpdatePhencord,
          }
       },
       PhoenixCompatStatus::UpstreamPatchReady => {
@@ -180,28 +191,51 @@ pub(super) fn build_prompt_draft(
             .as_deref()
             .unwrap_or("new build");
          let ver = short_rel_label(banner);
-         PromptDraft {
-            tone:               PromptTone::Update,
-            title:              format!("Patch Ready for Discord {up}"),
-            busy_title:         Some("Updating Phencord".to_owned()),
-            complete_title:     Some("Update Ready".to_owned()),
-            header_meta:        PromptHeaderMeta::VersionTransition {
-               current: cur_ver,
-               target:  target_ver,
-            },
-            body:               format!(
-               "Discord {up} is out. Update Phencord to {ver} first so all hooks keep working."
-            ),
-            primary_label:      "Update & Restart".to_owned(),
-            busy_primary_label: Some("Updating...".to_owned()),
-            secondary_label:    Some("Later".to_owned()),
-            primary_dismisses:  false,
-            dismiss_target:     banner
-               .latest_version
-               .clone()
-               .map(DismissTarget::PhencordVersion)
-               .unwrap_or(DismissTarget::None),
-            use_recheck:        false,
+         let dismiss_target = banner
+            .latest_version
+            .clone()
+            .map(DismissTarget::PhencordVersion)
+            .unwrap_or(DismissTarget::None);
+         if phx.can_update_discord_and_phencord() {
+            PromptDraft {
+               tone: PromptTone::Update,
+               title: format!("Discord {up} & Phencord {ver}"),
+               busy_title: Some("Updating Discord & Phencord".to_owned()),
+               complete_title: Some("Update Ready".to_owned()),
+               header_meta: PromptHeaderMeta::VersionTransition {
+                  current: cur_ver,
+                  target:  target_ver,
+               },
+               body: format!(
+                  "Discord {up} and Phencord {ver} are ready. Update both in place and restart?"
+               ),
+               primary_label: "Update All & Restart".to_owned(),
+               busy_primary_label: Some("Updating...".to_owned()),
+               secondary_label: Some("Later".to_owned()),
+               primary_dismisses: false,
+               dismiss_target,
+               action: PromptAction::UpdateBoth,
+            }
+         } else {
+            PromptDraft {
+               tone: PromptTone::Update,
+               title: format!("Patch Ready for Discord {up}"),
+               busy_title: Some("Updating Phencord".to_owned()),
+               complete_title: Some("Update Ready".to_owned()),
+               header_meta: PromptHeaderMeta::VersionTransition {
+                  current: cur_ver,
+                  target:  target_ver,
+               },
+               body: format!(
+                  "Discord {up} is out. Update Phencord to {ver} first so all hooks keep working."
+               ),
+               primary_label: "Update & Restart".to_owned(),
+               busy_primary_label: Some("Updating...".to_owned()),
+               secondary_label: Some("Later".to_owned()),
+               primary_dismisses: false,
+               dismiss_target,
+               action: PromptAction::UpdatePhencord,
+            }
          }
       },
       PhoenixCompatStatus::DegradedWaitingForPatch => {
@@ -227,7 +261,7 @@ pub(super) fn build_prompt_draft(
                .clone()
                .map(DismissTarget::PhoenixSha)
                .unwrap_or(DismissTarget::None),
-            use_recheck:        true,
+            action:             PromptAction::Recheck,
          }
       },
       PhoenixCompatStatus::UpstreamWaitForPatch => {
@@ -256,7 +290,7 @@ pub(super) fn build_prompt_draft(
                .clone()
                .map(DismissTarget::PhoenixUpstreamVersion)
                .unwrap_or(DismissTarget::None),
-            use_recheck:        true,
+            action:             PromptAction::Recheck,
          }
       },
       PhoenixCompatStatus::UpstreamSupported => {
@@ -264,30 +298,41 @@ pub(super) fn build_prompt_draft(
             .latest_upstream_version
             .as_deref()
             .unwrap_or("new build");
-         PromptDraft {
-            tone:               PromptTone::Success,
-            title:              format!("Discord {up} Supported"),
-            busy_title:         None,
-            complete_title:     None,
-            header_meta:        PromptHeaderMeta::StatusBadges {
-               subject: phx_subject,
-               status:  "Safe to update".to_owned(),
+         let header_meta = match phx.installed_version.as_deref().filter(|v| !v.is_empty()) {
+            Some(inst) => {
+               PromptHeaderMeta::VersionTransition {
+                  current: format!("Phoenix {inst}"),
+                  target:  format!("Phoenix {up}"),
+               }
             },
-            body:               format!(
-               "Phencord v{CURRENT_VERSION} already supports Discord {up}. Safe to update Discord."
+            None => {
+               PromptHeaderMeta::StatusBadges {
+                  subject: phx_subject,
+                  status:  "Supported".to_owned(),
+               }
+            },
+         };
+         PromptDraft {
+            tone: PromptTone::Update,
+            title: format!("Discord {up} Available"),
+            busy_title: Some("Updating Discord".to_owned()),
+            complete_title: Some("Discord Updated".to_owned()),
+            header_meta,
+            body: format!(
+               "Phencord v{CURRENT_VERSION} supports Discord {up}. Update Discord in place and restart?"
             ),
-            primary_label:      "Got it".to_owned(),
-            busy_primary_label: None,
-            secondary_label:    None,
-            primary_dismisses:  true,
-            dismiss_target:     phx
+            primary_label: "Update Discord".to_owned(),
+            busy_primary_label: Some("Updating...".to_owned()),
+            secondary_label: Some("Later".to_owned()),
+            primary_dismisses: false,
+            dismiss_target: phx
                .latest_upstream_version
                .as_deref()
                .map(str::trim)
                .filter(|v| !v.is_empty())
                .map(|v| DismissTarget::PhoenixUpstreamVersion(format!("supported:{v}")))
                .unwrap_or(DismissTarget::None),
-            use_recheck:        false,
+            action: PromptAction::UpdateDiscord,
          }
       },
       PhoenixCompatStatus::UpdatedAllGood => {
@@ -318,7 +363,7 @@ pub(super) fn build_prompt_draft(
                .clone()
                .map(DismissTarget::PhoenixSha)
                .unwrap_or(DismissTarget::None),
-            use_recheck: false,
+            action: PromptAction::DismissOnly,
          }
       },
       PhoenixCompatStatus::UpToDate
@@ -344,7 +389,7 @@ pub(super) fn build_prompt_draft(
                .clone()
                .map(DismissTarget::PhencordVersion)
                .unwrap_or(DismissTarget::None),
-            use_recheck:        false,
+            action:             PromptAction::UpdatePhencord,
          }
       },
       PhoenixCompatStatus::UpToDate => return None,
@@ -363,11 +408,10 @@ pub(crate) fn present_banner_prompt(
    let Some(draft) = build_prompt_draft(banner, channel, force_show) else {
       return;
    };
-   let p_update = paths.clone();
-   let p_recheck = paths.clone();
+   let p_action = paths.clone();
    let p_dismiss = paths;
    let dismiss_target = draft.dismiss_target;
-   let use_recheck = draft.use_recheck;
+   let action = draft.action;
 
    show_update_prompt(UpdatePromptSpec {
       tone:               draft.tone,
@@ -381,10 +425,18 @@ pub(crate) fn present_banner_prompt(
       secondary_label:    draft.secondary_label,
       primary_dismisses:  draft.primary_dismisses,
       on_update:          Arc::new(move || {
-         if use_recheck {
-            spawn_prompt_recheck(p_recheck.clone());
-         } else {
-            let _ = start_native_update(p_update.clone());
+         match action {
+            PromptAction::Recheck => spawn_prompt_recheck(p_action.clone()),
+            PromptAction::UpdateDiscord => {
+               let _ = start_discord_update(p_action.clone());
+            },
+            PromptAction::UpdateBoth => {
+               let _ = start_combined_update(p_action.clone());
+            },
+            PromptAction::UpdatePhencord => {
+               let _ = start_native_update(p_action.clone());
+            },
+            PromptAction::DismissOnly => {},
          }
       }),
       on_dismiss:         Arc::new(move |kind| {
