@@ -38,19 +38,19 @@ use super::{
 };
 use crate::native_input;
 
-struct PromptDraft {
-   tone:               PromptTone,
-   title:              String,
-   busy_title:         Option<String>,
-   complete_title:     Option<String>,
-   header_meta:        PromptHeaderMeta,
-   body:               String,
-   primary_label:      String,
-   busy_primary_label: Option<String>,
-   secondary_label:    Option<String>,
-   primary_dismisses:  bool,
-   dismiss_target:     DismissTarget,
-   use_recheck:        bool,
+pub(super) struct PromptDraft {
+   pub(super) tone:               PromptTone,
+   pub(super) title:              String,
+   pub(super) busy_title:         Option<String>,
+   pub(super) complete_title:     Option<String>,
+   pub(super) header_meta:        PromptHeaderMeta,
+   pub(super) body:               String,
+   pub(super) primary_label:      String,
+   pub(super) busy_primary_label: Option<String>,
+   pub(super) secondary_label:    Option<String>,
+   pub(super) primary_dismisses:  bool,
+   pub(super) dismiss_target:     DismissTarget,
+   pub(super) use_recheck:        bool,
 }
 
 fn spawn_prompt_recheck(paths: PhencordPaths) {
@@ -108,8 +108,26 @@ fn short_rel_label(banner: &UpdateBannerState) -> String {
       .unwrap_or_else(|| "the latest release".to_owned())
 }
 
-fn build_prompt_draft(banner: &UpdateBannerState, channel: UpdateChannel) -> Option<PromptDraft> {
+pub(super) fn build_prompt_draft(
+   banner: &UpdateBannerState,
+   channel: UpdateChannel,
+   force_show: bool,
+) -> Option<PromptDraft> {
    let phx = &banner.phoenix;
+   let effective_status = if !force_show && phx.status.should_notify() {
+      if phx.status.has_installable_patch() {
+         if banner.dismissed {
+            return None;
+         }
+         phx.status
+      } else if phx.dismissed {
+         PhoenixCompatStatus::UpToDate
+      } else {
+         phx.status
+      }
+   } else {
+      phx.status
+   };
    let cur_ver = format!("v{CURRENT_VERSION}");
    let target_ver = banner
       .latest_version
@@ -121,7 +139,7 @@ fn build_prompt_draft(banner: &UpdateBannerState, channel: UpdateChannel) -> Opt
       .map(|v| format!("Phoenix {v}"))
       .unwrap_or_else(|| "Discord Phoenix".to_owned());
 
-   let draft = match phx.status {
+   let draft = match effective_status {
       PhoenixCompatStatus::DegradedPatchReady => {
          let ver = short_rel_label(banner);
          let body = if phx.patch_targets_build {
@@ -178,10 +196,10 @@ fn build_prompt_draft(banner: &UpdateBannerState, channel: UpdateChannel) -> Opt
             busy_primary_label: Some("Updating...".to_owned()),
             secondary_label:    Some("Later".to_owned()),
             primary_dismisses:  false,
-            dismiss_target:     phx
-               .latest_upstream_version
+            dismiss_target:     banner
+               .latest_version
                .clone()
-               .map(DismissTarget::PhoenixUpstreamVersion)
+               .map(DismissTarget::PhencordVersion)
                .unwrap_or(DismissTarget::None),
             use_recheck:        false,
          }
@@ -301,7 +319,9 @@ fn build_prompt_draft(banner: &UpdateBannerState, channel: UpdateChannel) -> Opt
             use_recheck: false,
          }
       },
-      PhoenixCompatStatus::UpToDate if banner.kind == UpdateKind::NewRelease => {
+      PhoenixCompatStatus::UpToDate
+         if banner.kind == UpdateKind::NewRelease && (force_show || !banner.dismissed) =>
+      {
          PromptDraft {
             tone:               PromptTone::Update,
             title:              "Phencord Update Available".to_owned(),
@@ -336,9 +356,9 @@ pub(crate) fn present_banner_prompt(
    paths: PhencordPaths,
    banner: &UpdateBannerState,
    channel: UpdateChannel,
-   _force_show: bool,
+   force_show: bool,
 ) {
-   let Some(draft) = build_prompt_draft(banner, channel) else {
+   let Some(draft) = build_prompt_draft(banner, channel, force_show) else {
       return;
    };
    let p_update = paths.clone();

@@ -295,9 +295,13 @@ pub fn evaluate_phoenix_compat(input: &PhoenixCompatInput<'_>) -> PhoenixCompatI
       } else {
          PhoenixCompatStatus::UpstreamWaitForPatch
       };
-      let dis = input
-         .dismissed_phoenix_version
-         .is_some_and(|d| d.trim().eq_ignore_ascii_case(up.trim()));
+      let dis = if st == PhoenixCompatStatus::UpstreamPatchReady {
+         false
+      } else {
+         input
+            .dismissed_phoenix_version
+            .is_some_and(|d| d.trim().eq_ignore_ascii_case(up.trim()))
+      };
       (st, dis)
    } else if phoenix_just_updated {
       let dis = sha_matches(input.dismissed_phoenix_sha, input.installed_phoenix_sha);

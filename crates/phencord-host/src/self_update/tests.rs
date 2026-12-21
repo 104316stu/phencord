@@ -263,3 +263,235 @@ fn beta_channel_never_prompts_at_startup_for_nightly_release_only_for_beta() {
    );
    assert!(should_prompt_at_startup(&beta_banner, true));
 }
+
+#[test]
+fn dismissed_phoenix_warnings_and_patch_ready_prompts_behave_accurately() {
+   use phencord_updater::{
+      PhoenixCompatInput,
+      PhoenixCompatStatus,
+      evaluate_phoenix_compat,
+   };
+
+   let mk_release = |ver: &str, phx: Option<&str>| {
+      phencord_updater::ReleaseInfo {
+         tag_name:                  format!("v{ver}"),
+         version:                   ver.to_owned(),
+         channel:                   UpdateChannel::Beta,
+         prerelease:                false,
+         commit:                    None,
+         html_url:                  format!(
+            "https://github.com/aerosstube/phencord/releases/tag/v{ver}"
+         ),
+         published_at:              None,
+         body:                      phx
+            .map(|p| format!("- Discord Phoenix: `{p}`\n"))
+            .unwrap_or_default(),
+         platform_asset_name:       None,
+         platform_asset_url:        None,
+         archive_asset_name:        None,
+         archive_asset_url:         None,
+         checksums_url:             None,
+         supported_phoenix_version: phx.map(str::to_owned),
+      }
+   };
+
+   let dir = std::env::temp_dir().join(format!("phencord-dismiss-matrix-{}", std::process::id()));
+   let _ = fs::remove_dir_all(&dir);
+   let paths = PhencordPaths::from_root(dir.clone());
+   paths.ensure_dirs().unwrap();
+
+   // 1. Dismissed `UpstreamWaitForPatch` alone -> suppressed on startup;
+   //    `force_show = true` still renders `"New Discord Build Out"`.
+   let same_rel = mk_release("0.3.0", Some("2.0.101991"));
+   let mut wait_only = phencord_updater::compute_banner_for_channel(
+      "0.3.0",
+      "1111111",
+      "beta",
+      UpdateChannel::Beta,
+      Some(&same_rel),
+      Vec::new(),
+      None,
+      None,
+   );
+   wait_only.phoenix = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "0.3.0",
+      current_commit:            "1111111",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.101991",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&same_rel),
+      installed_phoenix_version: Some("2.0.101991"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-old"),
+      last_phoenix_sha:          Some("sha-old"),
+      upstream_phoenix_version:  Some("2.0.102043"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: Some("2.0.102043"),
+   });
+   assert_eq!(
+      wait_only.phoenix.status,
+      PhoenixCompatStatus::UpstreamWaitForPatch
+   );
+   assert!(wait_only.phoenix.dismissed);
+   assert!(!should_prompt_at_startup(&wait_only, true));
+   assert!(prompt::build_prompt_draft(&wait_only, UpdateChannel::Beta, false).is_none());
+   let forced_wait = prompt::build_prompt_draft(&wait_only, UpdateChannel::Beta, true).unwrap();
+   assert_eq!(forced_wait.title, "New Discord Build Out");
+
+   // 2. Dismissed `UpstreamWaitForPatch` + undismissed `NewRelease` -> shows
+   //    `"Phencord Update Available"`, NOT `"New Discord Build Out"`.
+   let older_phx_rel = mk_release("0.3.1", Some("2.0.101991"));
+   let mut wait_and_rel = phencord_updater::compute_banner_for_channel(
+      "0.3.0",
+      "1111111",
+      "beta",
+      UpdateChannel::Beta,
+      Some(&older_phx_rel),
+      Vec::new(),
+      None,
+      None,
+   );
+   wait_and_rel.phoenix = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "0.3.0",
+      current_commit:            "1111111",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.101991",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&older_phx_rel),
+      installed_phoenix_version: Some("2.0.101991"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-old"),
+      last_phoenix_sha:          Some("sha-old"),
+      upstream_phoenix_version:  Some("2.0.102043"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: Some("2.0.102043"),
+   });
+   assert!(should_prompt_at_startup(&wait_and_rel, true));
+   let rel_draft = prompt::build_prompt_draft(&wait_and_rel, UpdateChannel::Beta, false).unwrap();
+   assert_eq!(rel_draft.title, "Phencord Update Available");
+   assert_eq!(
+      rel_draft.dismiss_target,
+      DismissTarget::PhencordVersion("0.3.1".to_owned())
+   );
+
+   // 3. Dismissed `UpstreamWaitForPatch` followed by a new Phencord release
+   //    supporting `2.0.102043` -> `UpstreamPatchReady` is NOT suppressed, and
+   //    clicking `Later` suppresses it via `dismissed_version`.
+   let patch_rel = mk_release("0.3.1", Some("2.0.102043"));
+   let mut up_ready = phencord_updater::compute_banner_for_channel(
+      "0.3.0",
+      "1111111",
+      "beta",
+      UpdateChannel::Beta,
+      Some(&patch_rel),
+      Vec::new(),
+      None,
+      None,
+   );
+   up_ready.phoenix = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "0.3.0",
+      current_commit:            "1111111",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.101991",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&patch_rel),
+      installed_phoenix_version: Some("2.0.101991"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-old"),
+      last_phoenix_sha:          Some("sha-old"),
+      upstream_phoenix_version:  Some("2.0.102043"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: Some("2.0.102043"),
+   });
+   assert_eq!(
+      up_ready.phoenix.status,
+      PhoenixCompatStatus::UpstreamPatchReady
+   );
+   assert!(!up_ready.phoenix.dismissed);
+   assert!(should_prompt_at_startup(&up_ready, true));
+   let up_ready_draft = prompt::build_prompt_draft(&up_ready, UpdateChannel::Beta, false).unwrap();
+   assert_eq!(up_ready_draft.title, "Patch Ready for Discord 2.0.102043");
+   assert_eq!(
+      up_ready_draft.dismiss_target,
+      DismissTarget::PhencordVersion("0.3.1".to_owned())
+   );
+   handle_prompt_dismiss(&paths, &up_ready_draft.dismiss_target, DismissKind::Later);
+   let cfg = PhencordConfig::load_or_default(&paths.config_file).unwrap();
+   let mut up_ready_dismissed = phencord_updater::compute_banner_for_channel(
+      "0.3.0",
+      "1111111",
+      "beta",
+      UpdateChannel::Beta,
+      Some(&patch_rel),
+      Vec::new(),
+      cfg.updates.dismissed_version.as_deref(),
+      None,
+   );
+   up_ready_dismissed.phoenix = up_ready.phoenix.clone();
+   assert!(!should_prompt_at_startup(&up_ready_dismissed, true));
+   assert!(prompt::build_prompt_draft(&up_ready_dismissed, UpdateChannel::Beta, false).is_none());
+   assert!(prompt::build_prompt_draft(&up_ready_dismissed, UpdateChannel::Beta, true).is_some());
+
+   // 4. Clicking `Later` on `DegradedPatchReady` suppresses repeat prompts via
+   //    `dismissed_version` while `force_show = true` still renders it.
+   let degraded = vec!["settings".to_owned()];
+   let mut deg_ready = phencord_updater::compute_banner_for_channel(
+      "0.3.0",
+      "1111111",
+      "beta",
+      UpdateChannel::Beta,
+      Some(&patch_rel),
+      degraded.clone(),
+      None,
+      None,
+   );
+   deg_ready.phoenix = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "0.3.0",
+      current_commit:            "1111111",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.101991",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&patch_rel),
+      installed_phoenix_version: Some("2.0.102043"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-new"),
+      last_phoenix_sha:          Some("sha-old"),
+      upstream_phoenix_version:  Some("2.0.102043"),
+      degraded_subsystems:       &degraded,
+      active_hooks:              6,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: None,
+   });
+   assert_eq!(
+      deg_ready.phoenix.status,
+      PhoenixCompatStatus::DegradedPatchReady
+   );
+   assert!(should_prompt_at_startup(&deg_ready, true));
+   let deg_draft = prompt::build_prompt_draft(&deg_ready, UpdateChannel::Beta, false).unwrap();
+   assert_eq!(deg_draft.title, "Discord Updated, Patch Ready");
+   assert_eq!(
+      deg_draft.dismiss_target,
+      DismissTarget::PhencordVersion("0.3.1".to_owned())
+   );
+   deg_ready.dismissed = true;
+   assert!(!should_prompt_at_startup(&deg_ready, true));
+   assert!(prompt::build_prompt_draft(&deg_ready, UpdateChannel::Beta, false).is_none());
+   assert_eq!(
+      prompt::build_prompt_draft(&deg_ready, UpdateChannel::Beta, true)
+         .unwrap()
+         .title,
+      "Discord Updated, Patch Ready"
+   );
+
+   let _ = fs::remove_dir_all(&dir);
+}
