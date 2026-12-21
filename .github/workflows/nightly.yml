@@ -122,9 +122,12 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-rust
           shared-key: ci-linux
-      - name: Run workspace tests
-        run: cargo test --workspace
+      - name: Run workspace tests (excluding wasm_e2e)
+        run: |
+          cargo test --workspace --exclude phencord-wasm-host
+          cargo test -p phencord-wasm-host --lib
       - name: Run sigscan all-targets tests
         run: cargo test -p phencord-sigscan --features all-targets
       - name: Run strict clippy
@@ -336,6 +339,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
         with:
+          prefix-key: v1-rust
           shared-key: dist-wasm-plugins
       - name: Build and package WASM components
         if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
@@ -408,6 +412,9 @@ jobs:
             -cf - -C target/wasm-plugins -T "$LIST_FILE" \
             | gzip -n > dist/wasm-release/phencord-plugins-wasm.tar.gz
           ls -lh dist/wasm-release
+      - name: Run phencord-wasm-host end-to-end tests
+        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
+        run: PHENCORD_WASM_E2E_PREBUILT_DIR="$PWD/target/wasm-plugins" cargo test -p phencord-wasm-host --test wasm_e2e
       - uses: actions/upload-artifact@v7
         if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
         with:

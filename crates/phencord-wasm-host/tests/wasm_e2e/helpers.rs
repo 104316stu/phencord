@@ -4,7 +4,11 @@
 #![forbid(unsafe_code)]
 
 use std::{
-   collections::BTreeMap,
+   collections::{
+      BTreeMap,
+      BTreeSet,
+   },
+   fmt::Write as _,
    fs,
    path::{
       Path,
@@ -18,16 +22,27 @@ use std::{
 
 use phencord_sdk::types::PluginManifest;
 use phencord_wasm_build::{
+   BUNDLE_SCHEMA_VERSION,
+   BundleManifest,
    MANIFEST_SECTION_NAME,
+   PLUGINS_MANIFEST_FILENAME,
    build_all_pilots,
    build_crate_to_component,
    embed_manifest_section,
+   is_valid_artifact_name,
    write_atomic,
 };
 use phencord_wasm_host::{
    MockHostBackend,
    WasmPluginHost,
 };
+use sha2::{
+   Digest,
+   Sha256,
+};
+
+const PREBUILT_DIR_ENV: &str = "PHENCORD_WASM_E2E_PREBUILT_DIR";
+const WASM_COMPONENT_MAGIC: [u8; 8] = [0x00, b'a', b's', b'm', 0x0D, 0x00, 0x01, 0x00];
 
 pub const EXPECTED_V1_PLUGIN_IDS: &[&str] = &[
    "betterGifAltText",
@@ -238,6 +253,198 @@ fn workspace_root() -> PathBuf {
       .to_path_buf()
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+   let mut out = String::with_capacity(64);
+   for byte in Sha256::digest(bytes) {
+      let _ = write!(out, "{byte:02x}");
+   }
+   out
+}
+
+fn load_prebuilt_pilots(
+   prebuilt_dir: &Path,
+   expected_ids: &[&str],
+) -> Result<(PathBuf, BTreeMap<String, Vec<u8>>), String> {
+   let meta = fs::metadata(prebuilt_dir).map_err(|err| {
+      let cwd = std::env::current_dir()
+         .map(|p| p.display().to_string())
+         .unwrap_or_else(|_| "<unknown>".to_owned());
+      format!(
+         "{PREBUILT_DIR_ENV} `{}` is inaccessible (cwd `{cwd}`): {err}",
+         prebuilt_dir.display()
+      )
+   })?;
+   if !meta.is_dir() {
+      return Err(format!(
+         "{PREBUILT_DIR_ENV} `{}` is not a directory",
+         prebuilt_dir.display()
+      ));
+   }
+
+   let manifest_path = prebuilt_dir.join(PLUGINS_MANIFEST_FILENAME);
+   let manifest_meta = fs::symlink_metadata(&manifest_path).map_err(|err| {
+      format!(
+         "{PREBUILT_DIR_ENV} missing `{PLUGINS_MANIFEST_FILENAME}` at `{}`: {err}",
+         manifest_path.display()
+      )
+   })?;
+   if !manifest_meta.file_type().is_file() {
+      return Err(format!(
+         "{PREBUILT_DIR_ENV} `{}` must be a regular file",
+         manifest_path.display()
+      ));
+   }
+   let manifest_raw = fs::read_to_string(&manifest_path).map_err(|err| {
+      format!(
+         "{PREBUILT_DIR_ENV} failed to read `{}`: {err}",
+         manifest_path.display()
+      )
+   })?;
+   let manifest: BundleManifest = serde_json::from_str(&manifest_raw).map_err(|err| {
+      format!(
+         "{PREBUILT_DIR_ENV} failed to parse `{}`: {err}",
+         manifest_path.display()
+      )
+   })?;
+   if manifest.schema_version != BUNDLE_SCHEMA_VERSION {
+      return Err(format!(
+         "{PREBUILT_DIR_ENV} unexpected schema_version {} (expected {BUNDLE_SCHEMA_VERSION})",
+         manifest.schema_version
+      ));
+   }
+   if manifest.plugins.len() != expected_ids.len() {
+      return Err(format!(
+         "{PREBUILT_DIR_ENV} manifest lists {} plugins, expected {}",
+         manifest.plugins.len(),
+         expected_ids.len()
+      ));
+   }
+
+   let mut disk_wasm_files = BTreeSet::new();
+   let entries = fs::read_dir(prebuilt_dir).map_err(|err| {
+      format!(
+         "{PREBUILT_DIR_ENV} failed to read dir `{}`: {err}",
+         prebuilt_dir.display()
+      )
+   })?;
+   for entry in entries {
+      let entry = entry.map_err(|err| format!("{PREBUILT_DIR_ENV} dir entry error: {err}"))?;
+      let name = entry.file_name();
+      let Some(name_str) = name.to_str() else {
+         continue;
+      };
+      if Path::new(name_str)
+         .extension()
+         .is_some_and(|ext| ext.eq_ignore_ascii_case("wasm"))
+      {
+         let ftype = entry
+            .file_type()
+            .map_err(|err| format!("{PREBUILT_DIR_ENV} failed to inspect `{name_str}`: {err}"))?;
+         if !ftype.is_file() {
+            return Err(format!(
+               "{PREBUILT_DIR_ENV} entry `{name_str}` must be a regular file"
+            ));
+         }
+         disk_wasm_files.insert(name_str.to_owned());
+      }
+   }
+
+   let expected: BTreeSet<&str> = expected_ids.iter().copied().collect();
+   let mut listed_files = BTreeSet::new();
+   let mut listed_files_ci = BTreeSet::new();
+   let mut pilots = BTreeMap::new();
+
+   for entry in manifest.plugins {
+      if !is_valid_artifact_name(&entry.file) || !entry.file.ends_with(".wasm") {
+         return Err(format!(
+            "{PREBUILT_DIR_ENV} invalid plugin filename `{}`",
+            entry.file
+         ));
+      }
+      if !listed_files_ci.insert(entry.file.to_ascii_lowercase()) {
+         return Err(format!(
+            "{PREBUILT_DIR_ENV} duplicate plugin filename `{}`",
+            entry.file
+         ));
+      }
+      if !expected.contains(entry.id.as_str()) {
+         return Err(format!(
+            "{PREBUILT_DIR_ENV} unexpected plugin id `{}`",
+            entry.id
+         ));
+      }
+      if pilots.contains_key(&entry.id) {
+         return Err(format!(
+            "{PREBUILT_DIR_ENV} duplicate plugin id `{}`",
+            entry.id
+         ));
+      }
+      let file_path = prebuilt_dir.join(&entry.file);
+      let file_meta = fs::symlink_metadata(&file_path).map_err(|err| {
+         format!(
+            "{PREBUILT_DIR_ENV} missing plugin artifact `{}`: {err}",
+            file_path.display()
+         )
+      })?;
+      if !file_meta.file_type().is_file() {
+         return Err(format!(
+            "{PREBUILT_DIR_ENV} plugin artifact `{}` must be a regular file",
+            file_path.display()
+         ));
+      }
+      let bytes = fs::read(&file_path).map_err(|err| {
+         format!(
+            "{PREBUILT_DIR_ENV} failed to read `{}`: {err}",
+            file_path.display()
+         )
+      })?;
+      if bytes.len() as u64 != entry.size {
+         return Err(format!(
+            "{PREBUILT_DIR_ENV} size mismatch for `{}`: disk={} manifest={}",
+            entry.file,
+            bytes.len(),
+            entry.size
+         ));
+      }
+      if !bytes.starts_with(&WASM_COMPONENT_MAGIC) {
+         return Err(format!(
+            "{PREBUILT_DIR_ENV} `{}` is missing WebAssembly Component magic",
+            entry.file
+         ));
+      }
+      let actual_sha = sha256_hex(&bytes);
+      if entry.sha256.len() != 64 || !actual_sha.eq_ignore_ascii_case(&entry.sha256) {
+         return Err(format!(
+            "{PREBUILT_DIR_ENV} sha256 mismatch for `{}`: disk={actual_sha} manifest={}",
+            entry.file, entry.sha256
+         ));
+      }
+      listed_files.insert(entry.file);
+      pilots.insert(entry.id, bytes);
+   }
+
+   if disk_wasm_files != listed_files {
+      let extra: Vec<&String> = disk_wasm_files.difference(&listed_files).collect();
+      let missing: Vec<&String> = listed_files.difference(&disk_wasm_files).collect();
+      return Err(format!(
+         "{PREBUILT_DIR_ENV} disk/manifest mismatch (extra={extra:?}, missing={missing:?})"
+      ));
+   }
+
+   let missing_ids: Vec<&str> = expected
+      .iter()
+      .copied()
+      .filter(|id| !pilots.contains_key(*id))
+      .collect();
+   if !missing_ids.is_empty() {
+      return Err(format!(
+         "{PREBUILT_DIR_ENV} missing expected plugin id(s): {missing_ids:?}"
+      ));
+   }
+
+   Ok((prebuilt_dir.to_path_buf(), pilots))
+}
+
 fn compile_all_fixtures() -> BuiltFixtures {
    let root = workspace_root();
    let pilot_target_dir = std::env::var_os("CARGO_TARGET_DIR")
@@ -289,38 +496,53 @@ fn compile_all_fixtures() -> BuiltFixtures {
       .join("wave3a-dl-only-v2")
       .join("Cargo.toml");
 
-   // Remove stale top-level .wasm files so scan_dir tests see only the 140
-   // built plugins.
-   if let Ok(entries) = fs::read_dir(&out_dir) {
-      for entry in entries.flatten() {
-         let path = entry.path();
-         if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("wasm") {
-            let _ = fs::remove_file(path);
+   let prebuilt_dir = std::env::var_os(PREBUILT_DIR_ENV)
+      .filter(|v| !v.is_empty())
+      .map(PathBuf::from);
+   let (pilots_dir, pilots) = if let Some(dir) = prebuilt_dir {
+      let loaded = load_prebuilt_pilots(&dir, EXPECTED_PILOT_IDS)
+         .unwrap_or_else(|err| panic!("invalid prebuilt plugin directory: {err}"));
+      println!(
+         "=== Reusing {} Prebuilt WASM Components from {} ===",
+         loaded.1.len(),
+         loaded.0.display()
+      );
+      loaded
+   } else {
+      // Remove stale top-level .wasm files so scan_dir tests see only the 140
+      // built plugins.
+      if let Ok(entries) = fs::read_dir(&out_dir) {
+         for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("wasm") {
+               let _ = fs::remove_file(path);
+            }
          }
       }
-   }
 
-   let built_pilots = build_all_pilots(&root, &out_dir, &pilot_target_dir, None)
-      .expect("build all 140 wasm components");
-   assert_eq!(
-      built_pilots.len(),
-      EXPECTED_PILOT_IDS.len(),
-      "expected exactly 140 compiled plugins"
-   );
-
-   println!("=== Compiled WASM Component Sizes ===");
-   let mut pilots = BTreeMap::new();
-   for (path, manifest) in built_pilots {
-      let bytes = fs::read(&path).expect("read compiled pilot wasm");
-      println!(
-         "  {:<24} {:>8} B ({:>6.2} KiB)  {}",
-         manifest.id,
-         bytes.len(),
-         bytes.len() as f64 / 1024.0,
-         path.display()
+      let built_pilots = build_all_pilots(&root, &out_dir, &pilot_target_dir, None)
+         .expect("build all 140 wasm components");
+      assert_eq!(
+         built_pilots.len(),
+         EXPECTED_PILOT_IDS.len(),
+         "expected exactly 140 compiled plugins"
       );
-      pilots.insert(manifest.id, bytes);
-   }
+
+      println!("=== Compiled WASM Component Sizes ===");
+      let mut pilots = BTreeMap::new();
+      for (path, manifest) in built_pilots {
+         let bytes = fs::read(&path).expect("read compiled pilot wasm");
+         println!(
+            "  {:<24} {:>8} B ({:>6.2} KiB)  {}",
+            manifest.id,
+            bytes.len(),
+            bytes.len() as f64 / 1024.0,
+            path.display()
+         );
+         pilots.insert(manifest.id, bytes);
+      }
+      (out_dir, pilots)
+   };
 
    let (faulty_bytes, faulty_manifest_data) =
       build_crate_to_component(&faulty_manifest, "faulty-plugin", &faulty_target_dir)
@@ -422,7 +644,7 @@ fn compile_all_fixtures() -> BuiltFixtures {
    );
 
    BuiltFixtures {
-      pilots_dir: out_dir,
+      pilots_dir,
       pilots,
       faulty_bytes,
       faulty_v2_bytes,
@@ -536,5 +758,110 @@ fn read_leb_u32(bytes: &[u8], pos: &mut usize) -> u32 {
       }
       shift += 7;
       assert!(shift < 35, "LEB128 u32 overflow");
+   }
+}
+
+#[cfg(test)]
+mod prebuilt_tests {
+   use phencord_wasm_build::BundlePluginEntry;
+
+   use super::*;
+
+   fn temp_dir(label: &str) -> PathBuf {
+      let dir = std::env::temp_dir().join(format!(
+         "phencord-wasm-e2e-prebuilt-{label}-{}",
+         std::process::id()
+      ));
+      let _ = fs::remove_dir_all(&dir);
+      fs::create_dir_all(&dir).expect("create temp prebuilt dir");
+      dir
+   }
+
+   fn write_valid_bundle(dir: &Path, id: &str, file: &str, bytes: &[u8]) {
+      fs::write(dir.join(file), bytes).expect("write wasm");
+      let manifest = BundleManifest {
+         schema_version:   BUNDLE_SCHEMA_VERSION,
+         phencord_version: Some("0.3.1".to_owned()),
+         plugins:          vec![BundlePluginEntry {
+            id:          id.to_owned(),
+            file:        file.to_owned(),
+            version:     "0.1.0".to_owned(),
+            wit_version: "0.1.0".to_owned(),
+            size:        bytes.len() as u64,
+            sha256:      sha256_hex(bytes),
+            grants:      Vec::new(),
+         }],
+      };
+      fs::write(
+         dir.join(PLUGINS_MANIFEST_FILENAME),
+         serde_json::to_vec(&manifest).expect("serialize manifest"),
+      )
+      .expect("write manifest");
+   }
+
+   #[test]
+   fn prebuilt_loader_accepts_valid_dir_and_rejects_incomplete_or_tampered_dirs() {
+      let missing = std::env::temp_dir().join(format!(
+         "phencord-wasm-e2e-prebuilt-missing-{}",
+         std::process::id()
+      ));
+      let _ = fs::remove_dir_all(&missing);
+      assert!(load_prebuilt_pilots(&missing, &["callTimer"]).is_err());
+
+      let empty = temp_dir("empty");
+      assert!(
+         load_prebuilt_pilots(&empty, &["callTimer"])
+            .unwrap_err()
+            .contains(PLUGINS_MANIFEST_FILENAME)
+      );
+      let _ = fs::remove_dir_all(&empty);
+
+      let valid = temp_dir("valid");
+      let component = [WASM_COMPONENT_MAGIC.as_slice(), b"test"].concat();
+      write_valid_bundle(&valid, "callTimer", "call-timer.wasm", &component);
+      let (loaded_dir, loaded) =
+         load_prebuilt_pilots(&valid, &["callTimer"]).expect("valid prebuilt dir must pass");
+      assert_eq!(loaded_dir, valid);
+      assert_eq!(loaded.get("callTimer"), Some(&component));
+
+      // Mismatched expected plugin id fails loudly.
+      assert!(
+         load_prebuilt_pilots(&valid, &["otherPlugin"])
+            .unwrap_err()
+            .contains("unexpected plugin id")
+      );
+
+      // Extra unlisted .wasm file fails loudly.
+      fs::write(valid.join("extra.wasm"), &component).expect("write extra wasm");
+      assert!(
+         load_prebuilt_pilots(&valid, &["callTimer"])
+            .unwrap_err()
+            .contains("disk/manifest mismatch")
+      );
+      fs::remove_file(valid.join("extra.wasm")).expect("remove extra wasm");
+
+      // Tampered bytes fail SHA-256 verification.
+      let tampered = [WASM_COMPONENT_MAGIC.as_slice(), b"evil"].concat();
+      fs::write(valid.join("call-timer.wasm"), &tampered).expect("overwrite wasm");
+      assert!(
+         load_prebuilt_pilots(&valid, &["callTimer"])
+            .unwrap_err()
+            .contains("sha256 mismatch")
+      );
+
+      // Invalid component magic fails loudly.
+      write_valid_bundle(
+         &valid,
+         "callTimer",
+         "call-timer.wasm",
+         b"\x00asm\x01\x00\x00\x00",
+      );
+      assert!(
+         load_prebuilt_pilots(&valid, &["callTimer"])
+            .unwrap_err()
+            .contains("WebAssembly Component magic")
+      );
+
+      let _ = fs::remove_dir_all(&valid);
    }
 }

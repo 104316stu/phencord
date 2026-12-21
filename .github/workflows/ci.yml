@@ -32,9 +32,12 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-rust
           shared-key: ci-linux
-      - name: Run workspace tests
-        run: cargo test --workspace
+      - name: Run workspace tests (excluding wasm_e2e)
+        run: |
+          cargo test --workspace --exclude phencord-wasm-host
+          cargo test -p phencord-wasm-host --lib
       - name: Run sigscan all-targets tests
         run: cargo test -p phencord-sigscan --features all-targets
       - name: Run strict clippy
@@ -65,9 +68,12 @@ jobs:
           targets: x86_64-apple-darwin,wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-rust
           shared-key: ci-macos
-      - name: Run workspace tests
-        run: cargo test --workspace
+      - name: Run workspace tests (excluding wasm_e2e)
+        run: |
+          cargo test --workspace --exclude phencord-wasm-host
+          cargo test -p phencord-wasm-host --lib
       - name: Run strict clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Verify embedded installer cfg clippy
@@ -97,9 +103,15 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-rust
           shared-key: ci-windows
-      - name: Run workspace tests
-        run: cargo test --workspace
+      - name: Run workspace tests (excluding wasm_e2e)
+        shell: pwsh
+        run: |
+          cargo test --workspace --exclude phencord-wasm-host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p phencord-wasm-host --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run strict clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Verify embedded installer cfg clippy
@@ -387,6 +399,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: hashFiles('wit/phencord-plugin.wit') != ''
         with:
+          prefix-key: v1-rust
           shared-key: ci-wasm-components
       - name: Clippy phencord-sdk for wasm32-unknown-unknown
         if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-sdk/Cargo.toml') != ''
@@ -454,4 +467,40 @@ jobs:
           ls -lh target/wasm-plugins
       - name: Run phencord-wasm-host end-to-end tests
         if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
+        run: PHENCORD_WASM_E2E_PREBUILT_DIR="$PWD/target/wasm-plugins" cargo test -p phencord-wasm-host --test wasm_e2e
+      - uses: actions/upload-artifact@v7
+        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
+        with:
+          name: ci-wasm-plugins
+          path: target/wasm-plugins
+          retention-days: 1
+
+  wasm-e2e-cross:
+    name: wasm-e2e (${{ matrix.os }})
+    needs: wasm-components
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
+        with:
+          name: ci-wasm-plugins
+          path: prebuilt-wasm-plugins
+      - uses: dtolnay/rust-toolchain@stable
+        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
+        with:
+          prefix-key: v1-rust
+          shared-key: ci-wasm-e2e-${{ matrix.os }}
+      - name: Run phencord-wasm-host end-to-end tests
+        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
+        env:
+          PHENCORD_WASM_E2E_PREBUILT_DIR: ${{ github.workspace }}/prebuilt-wasm-plugins
         run: cargo test -p phencord-wasm-host --test wasm_e2e

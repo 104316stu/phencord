@@ -85,6 +85,12 @@ phencord-sdk = { path = "crates/phencord-sdk" }
 phencord-sdk-macros = { path = "crates/phencord-sdk-macros" }
 phencord-wasm-host = { path = "crates/phencord-wasm-host" }
 
+# Swatinem/rust-cache does not hash this root virtual manifest: bump
+# `prefix-key` on dev/test rust-cache steps in .github/workflows whenever a
+# [profile] section here changes, or CI keeps restoring stale artifacts.
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 strip = true
