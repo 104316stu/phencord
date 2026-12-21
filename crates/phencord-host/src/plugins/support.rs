@@ -139,6 +139,7 @@ impl PluginSupport {
 /// Plugins that depend on browser/Electron/React internals or are intentionally
 /// unsupported here.
 pub const UNSUPPORTED_ON_PHOENIX_IDS: &[&str] = &[
+   "addAttachments",
    "betterYoutubeEmbeds.desktop",
    "consoleJanitor",
    "consoleShortcuts",
@@ -155,21 +156,7 @@ pub const UNSUPPORTED_ON_PHOENIX_IDS: &[&str] = &[
 
 /// UI plugins that currently only emit CSS/config without a native Discord
 /// Phoenix GPUI hook.
-pub const NOT_YET_WORKING_IDS: &[&str] = &[
-   "accountPanelServerProfile",
-   "addAttachments",
-   "betterGifPicker",
-   "betterUploadButton",
-   "expressionManager",
-   "favEmojiFirst",
-   "gifProviderSwitcher",
-   "mentionAvatars",
-   "messageClickActions",
-   "mutedServersActivityBadge",
-   "noServerEmojis",
-   "revealAllSpoilers",
-   "vencordToolbox",
-];
+pub const NOT_YET_WORKING_IDS: &[&str] = &["gifProviderSwitcher"];
 
 /// Plugins whose feature Discord Phoenix already has on its own.
 pub const BUILT_INTO_DISCORD_IDS: &[&str] = &[

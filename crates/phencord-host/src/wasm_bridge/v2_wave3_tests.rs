@@ -339,10 +339,11 @@ fn wave3_rest_routes_store_fields_and_menu_targets_translate_cleanly() {
          phase:        phencord_sdk::types_v2_ui::DispatchPhase::Bubble,
       });
    let _ = crate::wasm_v2_io::dispatch_ui_action(crate::plugins::api::UiAction {
-      key:       crate::wasm_v2_io::WASM_UI_ACTION_KEY_TAG,
-      arg:       slot,
-      clicks:    2,
-      modifiers: 0,
+      key:             crate::wasm_v2_io::WASM_UI_ACTION_KEY_TAG,
+      arg:             slot,
+      clicks:          2,
+      modifiers:       0,
+      trusted_pointer: true,
    });
    assert_eq!(seen_clicks.load(std::sync::atomic::Ordering::Acquire), 2);
    crate::wasm_v2_io::reset_for_tests();

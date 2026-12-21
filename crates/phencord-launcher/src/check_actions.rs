@@ -198,14 +198,19 @@ pub(crate) fn format_composer_hooks_report(c: &ComposerHookSigs) -> String {
 pub(crate) fn format_wave3_report(w3: &Wave3HookSigs) -> String {
    let fmt_rva = |v: Option<u64>| v.map(|r| format!("{r:#x}"));
    let fmt_off = |v: Option<usize>| v.map(|o| format!("{o:#x}"));
-   let total = Wave3HookSigs::TOTAL_FIELDS + Wave3HookSigs::TOTAL_OFFSET_FIELDS + 1;
+   let total = Wave3HookSigs::TOTAL_FIELDS + Wave3HookSigs::TOTAL_OFFSET_FIELDS + 2;
    let blocked: Vec<String> = w3
       .blocked_row_builder_rvas
       .iter()
       .map(|r| format!("{r:#x}"))
       .collect();
+   let mentions: Vec<String> = w3
+      .mention_pill_builder_rvas
+      .iter()
+      .map(|r| format!("{r:#x}"))
+      .collect();
    format!(
-      "       wave3        -> ({}/{total}) link_open={:?}, suspicious_dl={:?}, gif_front=({:?}, poll={:?}), gif_fav=({:?}, poll={:?})\n       wave3b       -> pip=({:?}, {:?}, {:?}), voice=({:?}, {:?}), spoilers=(in={:?}, app={:?}, state={:?}), avatar_zoom=({:?}, set={:?}), status_geom={:?}, profile_theme={:?}, shiki={:?}, blocked={blocked:?}, tooltip=(b={:?}, h={:?}), mv_zoom=({:?}, off={:?}), img_zoom=(max={:?}, wheel={:?}, out={:?}), upload=({:?}, attach={:?})\n       wave3c       -> friend_req_sort={:?}, folders=(toggle={:?}, collapse_all={:?}), hidden_things=(timeout={:?}, mod_view={:?})\n       wave4        -> animate=(gifs={:?}, emojis={:?}, stickers={:?}), forum_defaults=(sort={:?}, layout={:?}, tag={:?})\n",
+      "       wave3        -> ({}/{total}) link_open={:?}, suspicious_dl={:?}, gif_front=({:?}, poll={:?}), gif_fav=({:?}, poll={:?}), gif_new={:?}\n       wave3b       -> pip=({:?}, {:?}, {:?}), voice=({:?}, {:?}), spoilers=(in={:?}, app={:?}, state={:?}), avatar_zoom=({:?}, set={:?}), status_geom={:?}, profile_theme={:?}, shiki={:?}, blocked={blocked:?}, tooltip=(b={:?}, h={:?}), mv_zoom=({:?}, off={:?}), img_zoom=(max={:?}, wheel={:?}, out={:?}), upload=({:?}, attach={:?})\n       wave3c       -> friend_req_sort={:?}, folders=(toggle={:?}, collapse_all={:?}), hidden_things=(timeout={:?}, mod_view={:?})\n       wave4        -> animate=(gifs={:?}, emojis={:?}, stickers={:?}), forum_defaults=(sort={:?}, layout={:?}, tag={:?}), muted_badge=(activity={:?}, muted={:?}), emoji=(sort={:?}, drop={:?}, frecency={:?}, frecency_off={:?}, fav_off={:?}), profile=(view={:?}, open={:?}, drop={:?}, acct_trigger={:?}), mention_builders={mentions:?}, mention_subfuncs=(overlay={:?}, div_children={:?}, bind_user={:?}, user_vtbl={:?}, role_vtbl={:?})\n       wave4e       -> dispatch_action={:?}, upload_file=(typeid={:?}, handler={:?}), chat_pane_ops=(typeid={:?}, get={:?}, reply={:?}, edit={:?})\n",
       w3.resolved_count(),
       fmt_rva(w3.link_open_checked_rva),
       fmt_rva(w3.suspicious_download_rva),
@@ -213,6 +218,7 @@ pub(crate) fn format_wave3_report(w3: &Wave3HookSigs) -> String {
       fmt_rva(w3.gif_picker_front_page_poll_rva),
       fmt_rva(w3.gif_picker_load_favorites_rva),
       fmt_rva(w3.gif_picker_load_favorites_poll_rva),
+      fmt_rva(w3.gif_picker_new_rva),
       fmt_rva(w3.media_pip_gate_1_rva),
       fmt_rva(w3.media_pip_gate_2_rva),
       fmt_rva(w3.media_pip_gate_3_rva),
@@ -246,6 +252,29 @@ pub(crate) fn format_wave3_report(w3: &Wave3HookSigs) -> String {
       fmt_rva(w3.forum_default_sort_rva),
       fmt_rva(w3.forum_default_layout_rva),
       fmt_rva(w3.forum_default_tag_setting_rva),
+      fmt_rva(w3.guild_activity_badge_rva),
+      fmt_rva(w3.guild_muted_badge_rva),
+      fmt_rva(w3.emoji_sort_truncate_rva),
+      fmt_rva(w3.emoji_drop_slice_rva),
+      fmt_rva(w3.emoji_frecency_lookup_rva),
+      fmt_off(w3.state_frecency_off.map(|o| o as usize)),
+      fmt_off(w3.state_favorite_emojis_off.map(|o| o as usize)),
+      fmt_rva(w3.view_server_profile_menu_rva),
+      fmt_rva(w3.open_user_profile_rva),
+      fmt_rva(w3.open_user_profile_drop_rva),
+      fmt_rva(w3.user_panel_account_trigger_rva),
+      fmt_rva(w3.mention_bounds_overlay_rva),
+      fmt_rva(w3.mention_div_children_rva),
+      fmt_rva(w3.bind_user_mention_rva),
+      fmt_rva(w3.user_mention_vtable_rva),
+      fmt_rva(w3.role_mention_vtable_rva),
+      fmt_rva(w3.window_dispatch_action_rva),
+      fmt_rva(w3.nav_upload_file_typeid_rva),
+      fmt_rva(w3.nav_upload_file_handler_rva),
+      fmt_rva(w3.chat_pane_ops_typeid_rva),
+      fmt_rva(w3.chat_pane_ops_get_rva),
+      fmt_rva(w3.chat_pane_reply_rva),
+      fmt_rva(w3.chat_pane_edit_rva),
    )
 }
 

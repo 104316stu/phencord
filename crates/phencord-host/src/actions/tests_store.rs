@@ -357,6 +357,8 @@ fn store_view_returns_owned_copies_independent_of_backing_store() {
       id:            9,
       name:          "Admin".to_owned(),
       permissions:   8,
+      icon:          Some("abcdef123456".to_owned()),
+      unicode_emoji: Some("\u{1F525}".to_owned()),
       color:         0xE74C3C,
       primary_color: 0xE74C3C,
       position:      3,
@@ -384,6 +386,139 @@ fn store_view_returns_owned_copies_independent_of_backing_store() {
    assert_eq!(guild.channel_ids, vec![11, 12]);
    assert_eq!(roles.len(), 1);
    assert_eq!(roles[0].name, "Admin");
+   assert_eq!(roles[0].icon.as_deref(), Some("abcdef123456"));
+   assert_eq!(roles[0].unicode_emoji.as_deref(), Some("\u{1F525}"));
+}
+
+#[test]
+fn read_roles_decodes_icon_and_unicode_emoji_from_raw_table() {
+   #[repr(C, align(8))]
+   struct FakeArcStr<const N: usize> {
+      strong: usize,
+      weak:   usize,
+      bytes:  [u8; N],
+   }
+
+   #[repr(C, align(8))]
+   struct FakeRawTable {
+      ctrl:   usize,
+      mask:   usize,
+      growth: usize,
+      items:  usize,
+   }
+
+   #[repr(C, align(8))]
+   struct FakeArcTable {
+      strong: usize,
+      weak:   usize,
+      table:  FakeRawTable,
+   }
+
+   let name_arc = FakeArcStr {
+      strong: 1,
+      weak:   1,
+      bytes:  *b"Mod",
+   };
+   let icon_arc = FakeArcStr {
+      strong: 1,
+      weak:   1,
+      bytes:  *b"hash999",
+   };
+   let emoji_arc = FakeArcStr {
+      strong: 1,
+      weak:   1,
+      bytes:  *b"\xF0\x9F\x9B\xA1",
+   };
+
+   // 2 role buckets (`stride = 0x98`) immediately preceding `ctrl` (`mask=1`).
+   let mut role_buf = vec![0u8; 2 * 0x98 + 2];
+   let ctrl_ptr = role_buf.as_mut_ptr() as usize + 2 * 0x98;
+   // Bucket i=0 sits at `ctrl - 0x98`, bucket i=1 at `ctrl - 2 * 0x98`.
+   let b0 = ctrl_ptr - 0x98;
+   let b1 = ctrl_ptr - 2 * 0x98;
+   let write_u64 = |addr: usize, v: u64| unsafe { (addr as *mut u64).write_unaligned(v) };
+   let write_usize = |addr: usize, v: usize| unsafe { (addr as *mut usize).write_unaligned(v) };
+   let write_u32 = |addr: usize, v: u32| unsafe { (addr as *mut u32).write_unaligned(v) };
+   let write_u8 = |addr: usize, v: u8| unsafe { (addr as *mut u8).write_unaligned(v) };
+
+   write_u64(b0, 1001);
+   write_usize(b0 + 0x18, &raw const name_arc as usize);
+   write_usize(b0 + 0x20, 3);
+   write_u64(b0 + 0x30, 8);
+   write_usize(b0 + 0x38, &raw const icon_arc as usize);
+   write_usize(b0 + 0x40, 7);
+   write_usize(b0 + 0x48, &raw const emoji_arc as usize);
+   write_usize(b0 + 0x50, 4);
+   write_u32(b0 + 0x88, 0x123456);
+   write_u32(b0 + 0x8C, 0x654321);
+   write_u32(b0 + 0x90, 5);
+   write_u8(b0 + 0x94, 1);
+
+   // Bucket 1: empty icon (`len = 0`) and null `unicode_emoji` (`arc = 0`).
+   write_u64(b1, 1002);
+   write_usize(b1 + 0x18, &raw const name_arc as usize);
+   write_usize(b1 + 0x20, 3);
+   write_usize(b1 + 0x38, &raw const icon_arc as usize);
+   write_usize(b1 + 0x40, 0);
+   write_u32(b1 + 0x90, 2);
+
+   write_u8(ctrl_ptr, 0x01);
+   write_u8(ctrl_ptr + 1, 0x02);
+
+   let arc_table = FakeArcTable {
+      strong: 1,
+      weak:   1,
+      table:  FakeRawTable {
+         ctrl:   ctrl_ptr,
+         mask:   1,
+         growth: 0,
+         items:  2,
+      },
+   };
+
+   let mut guild_buf = vec![0u8; 2 * 0x3C0 + 2];
+   let gctrl = guild_buf.as_mut_ptr() as usize + 2 * 0x3C0;
+   let gb0 = gctrl - 0x3C0;
+   write_u64(gb0, 777);
+   write_usize(gb0 + 0x2E8, &raw const arc_table as usize);
+   write_u8(gctrl, 0x01);
+   write_u8(gctrl + 1, 0x80);
+
+   #[repr(C, align(8))]
+   struct FakeState {
+      guilds: FakeRawTable,
+   }
+   let state = FakeState {
+      guilds: FakeRawTable {
+         ctrl:   gctrl,
+         mask:   1,
+         growth: 0,
+         items:  1,
+      },
+   };
+   let addrs = ResolvedStoreActions {
+      guilds_off: Some(0),
+      guild_get_takes_state_and_id: true,
+      guild_bucket_stride: 0x3C0,
+      ..ResolvedStoreActions::default()
+   };
+
+   // SAFETY: Synthetic `FakeState`, `FakeRawTable`, and `FakeArcStr` remain
+   // pinned on the stack for the duration of `read_roles`.
+   let roles = unsafe { super::store_read::read_roles(&raw const state as usize, &addrs, 777) };
+   assert_eq!(roles.len(), 2);
+   assert_eq!(roles[0].id, 1001);
+   assert_eq!(roles[0].name, "Mod");
+   assert_eq!(roles[0].icon.as_deref(), Some("hash999"));
+   assert_eq!(roles[0].unicode_emoji.as_deref(), Some("\u{1F6E1}"));
+   assert_eq!(roles[0].color, 0x123456);
+   assert_eq!(roles[0].primary_color, 0x654321);
+   assert_eq!(roles[0].position, 5);
+   assert!(roles[0].hoist);
+
+   assert_eq!(roles[1].id, 1002);
+   assert_eq!(roles[1].icon, None);
+   assert_eq!(roles[1].unicode_emoji, None);
 }
 
 #[test]

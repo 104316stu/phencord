@@ -8,16 +8,20 @@ mod abi;
 mod active_channel;
 mod addrs;
 mod app;
+pub(crate) mod chat_ops;
 mod clipboard;
 mod composer;
 mod downloads;
 #[cfg(test)] mod downloads_tests;
+mod expressions;
+#[cfg(test)] mod expressions_tests;
 mod files;
 mod jobs;
 mod nav;
 mod notice;
 mod notify;
 mod ops;
+mod profile;
 mod rest;
 mod rest_decode;
 mod store;
@@ -33,6 +37,7 @@ mod store_read_ext;
 #[cfg(test)] mod tests_store_ext;
 #[cfg(test)] mod tests_store_extra;
 #[cfg(test)] mod tests_store_ffi;
+pub(crate) mod upload_file;
 mod workspace;
 
 use std::ffi::c_void;
@@ -72,6 +77,19 @@ pub(crate) use downloads::{
    save_attachment_to_downloads,
    save_bytes_to_downloads,
 };
+#[allow(unused_imports)]
+pub(crate) use expressions::{
+   ExpressionError,
+   ExpressionRequest,
+   create_guild_emoji,
+   delete_guild_emoji,
+   delete_guild_sticker,
+   list_guild_emojis,
+   list_guild_stickers,
+   rename_guild_emoji,
+   rename_guild_sticker,
+   send_expression_request,
+};
 pub(crate) use files::{
    fetch_attachment,
    save_to_downloads,
@@ -105,6 +123,12 @@ pub(crate) use ops::{
    set_status,
 };
 use phencord_sigscan::ActionSigs;
+#[allow(unused_imports)]
+pub(crate) use profile::{
+   has_open_profile_sigs,
+   init as init_profile,
+   open_profile,
+};
 pub(crate) use rest::rest;
 pub(crate) use store::{
    StoreBackend,
@@ -142,6 +166,20 @@ pub(crate) unsafe fn init(base_live: usize, sigs: &ActionSigs) {
    unsafe {
       app::init(base_live, sigs);
       store::init(base_live, sigs);
+   }
+}
+
+/// Initializes Wave 4 action addresses (`nav::UploadFile`) from the verified
+/// `ScanReport` at loader bootstrap. Attaches zero inline hooks.
+///
+/// # Safety
+/// `sigs` must come from a `ScanReport` of the current process image mapped at
+/// `base_live`.
+pub(crate) unsafe fn init_wave4(base_live: usize, sigs: &phencord_sigscan::Wave3HookSigs) {
+   // SAFETY: forwarded from bootstrap.
+   unsafe {
+      upload_file::init(base_live, sigs);
+      chat_ops::init(base_live, sigs);
    }
 }
 

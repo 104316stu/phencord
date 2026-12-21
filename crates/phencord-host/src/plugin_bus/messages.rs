@@ -419,7 +419,10 @@ pub(super) unsafe extern "C" fn detour_from_str_message(
    // `from_str_message`.
    let orig: FromStrMessageFn = unsafe { std::mem::transmute(tramp) };
 
-   if !ACTIVE_INCOMING.load(Ordering::Relaxed) || ptr.is_null() || len < 24 {
+   let incoming_on = ACTIVE_INCOMING.load(Ordering::Relaxed);
+   let spoilers_on =
+      super::wave3_policy::is_policy_enabled(super::wave3_policy::POLICY_REVEAL_ALL_SPOILERS);
+   if (!incoming_on && !spoilers_on) || ptr.is_null() || len < 24 {
       // SAFETY: Forwarding original host arguments to the trampoline.
       unsafe { orig(sret, ptr, len, a2, a3, a4) };
       return sret;
@@ -429,7 +432,14 @@ pub(super) unsafe extern "C" fn detour_from_str_message(
       // SAFETY: `ptr`/`len` is a valid non-null JSON slice borrowed from
       // Discord.
       let raw = unsafe { std::slice::from_raw_parts(ptr, len) };
-      dispatch_incoming_json(raw)
+      if spoilers_on {
+         super::spoiler_reveal::record_message_json_bytes(raw);
+      }
+      if incoming_on {
+         dispatch_incoming_json(raw)
+      } else {
+         None
+      }
    }))
    .ok()
    .flatten();

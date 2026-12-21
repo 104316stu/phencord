@@ -6,19 +6,27 @@
 //! and zero watchdog threads spawn.
 
 mod dispatch;
+mod expressions_bridge;
+mod expressions_bridge_codec;
+#[cfg(test)] mod expressions_bridge_tests;
 mod host_impl;
 mod host_ui;
+mod mention_avatars_bridge;
 mod registry;
 mod settings_diff;
 mod snapshot;
 mod store;
+mod toolbox;
 mod v2_backend_policy;
 mod v2_backend_wave3;
 mod v2_dispatch;
+mod v2_open_profile;
 mod v2_overlay;
 mod v2_policy_state;
 mod v2_policy_wave3;
+mod v2_spoiler_bridge;
 mod v2_timers;
+mod v2_wave4_bridge;
 pub(crate) mod voice_hooks;
 mod worker;
 
@@ -28,6 +36,7 @@ mod worker;
 #[cfg(test)] mod tests_ui;
 #[cfg(test)] mod v2_policy_tests;
 #[cfg(test)] mod v2_wave3_tests;
+#[cfg(test)] mod v2_wave4_bridge_tests;
 
 use std::{
    collections::{
@@ -242,6 +251,8 @@ impl WasmBridgeState {
    pub(super) fn publish_atomics(&self) {
       let mut active_set = HashSet::new();
       let mut ui_mouse_ids = HashSet::new();
+      let mut rest_write_ids = HashSet::new();
+      let mut message_actions_ids = HashSet::new();
       let mut gw_events = BTreeSet::new();
       let grants = self.host.as_ref().map_or(GrantSet::EMPTY, |host| {
          let mut combined = host.active_grants();
@@ -266,6 +277,18 @@ impl WasmBridgeState {
                   {
                      ui_mouse_ids.insert(m.id.clone());
                   }
+                  if m2
+                     .needs_v2
+                     .contains(&phencord_sdk::types_v2::GrantV2::DiscordRestWrite)
+                  {
+                     rest_write_ids.insert(m.id.clone());
+                  }
+                  if m2
+                     .needs_v2
+                     .contains(&phencord_sdk::types_v2::GrantV2::MessageActions)
+                  {
+                     message_actions_ids.insert(m.id.clone());
+                  }
                   if m.needs.contains(&Grant::Gateway) {
                      gw_events.extend(m2.gateway_events.iter().cloned());
                   }
@@ -283,7 +306,8 @@ impl WasmBridgeState {
          || grants.contains_v2(phencord_sdk::types_v2::GrantV2::Keybind)
          || grants.contains_v2(phencord_sdk::types_v2::GrantV2::Navigation);
       crate::actions::set_active_channel_tracking(track_channel);
-      publish_active_snapshot(active_set, ui_mouse_ids, grants);
+      registry::publish_message_actions_grant_ids(message_actions_ids);
+      publish_active_snapshot(active_set, ui_mouse_ids, rest_write_ids, grants);
    }
 
    /// Rebuilds `WasmUiSnapshot` from current host state and returns
@@ -752,6 +776,9 @@ pub(crate) fn reset_for_tests() {
    v2_policy_wave3::reset_for_tests();
    v2_backend_wave3::reset_for_tests();
    v2_backend_policy::reset_for_tests();
+   expressions_bridge::reset_for_tests();
+   v2_wave4_bridge::reset_for_tests();
+   v2_open_profile::reset_for_tests();
    crate::wasm_v2_io::reset_for_tests();
    crate::actions::set_active_channel_tracking(false);
 }

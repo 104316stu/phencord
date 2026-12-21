@@ -15,11 +15,14 @@
 mod audio_voice;
 mod client_actions;
 pub(crate) mod composer_hooks;
+mod gif_picker_hook;
 mod image_zoom_hook;
 #[cfg(test)] mod image_zoom_hook_tests;
 mod install;
 mod install_plugin_hooks;
 mod mac_notifications;
+mod mention_avatars_cache;
+mod mention_avatars_hook;
 mod message_gates;
 mod messages;
 mod presence;
@@ -27,6 +30,7 @@ mod presence_loop;
 #[forbid(unsafe_code)] mod retry;
 mod shiki_hook;
 #[cfg(test)] mod shiki_hook_tests;
+mod spoiler_reveal;
 pub(crate) mod telemetry;
 #[cfg(test)] mod tests_detours;
 #[cfg(test)] mod tests_gateway;
@@ -38,8 +42,14 @@ mod wave3_hooks_part2;
 mod wave3_hooks_part3;
 #[cfg(test)] mod wave3_hooks_tests;
 mod wave3_policy;
+#[cfg(test)] mod wave3_spoiler_tests;
+mod wave4_emoji_hooks;
+mod wave4_emoji_ops;
+#[cfg(test)] mod wave4_emoji_tests;
 mod wave4_hooks;
 #[cfg(test)] mod wave4_hooks_tests;
+mod wave4_muted_badge_hooks;
+#[cfg(test)] mod wave4_muted_badge_tests;
 
 use std::sync::{
    LazyLock,
@@ -79,6 +89,15 @@ pub(crate) fn sync_mac_notifications() {
    mac_notifications::sync_active(want_os_notif_sound);
 }
 #[allow(unused_imports)]
+pub use mention_avatars_cache::{
+   MENTION_AVATARS_PANEL_ID,
+   MENTION_AVATARS_PLUGIN_ID,
+   apply_mention_avatars_snapshot_json,
+   clear_mention_avatars,
+   lookup_role_icon,
+   lookup_user_avatar,
+};
+#[allow(unused_imports)]
 pub use messages::{
    dispatch_edit_content,
    dispatch_forum_post_json,
@@ -101,6 +120,14 @@ pub use shiki_hook::{
    set_shiki_theme_by_name,
    set_shiki_theme_preset_id,
 };
+#[allow(unused_imports)]
+pub use spoiler_reveal::{
+   clear_all as clear_revealed_spoilers,
+   is_spoiler_revealed,
+   record_message_channel,
+   reveal_channel,
+   reveal_message,
+};
 #[cfg(test)]
 #[allow(unused_imports)]
 pub use tests_gateway::observe_ready_for_tests;
@@ -115,6 +142,8 @@ pub use wave3_policy::{
    DEFAULT_IMAGE_ZOOM_MAX,
    DEFAULT_IMAGE_ZOOM_SPEED,
    DEFAULT_SHIKI_THEME_PRESET_ID,
+   EMOJI_FILTER_CURRENT_SERVER,
+   EMOJI_FILTER_ONLY_UNICODE,
    FRIEND_SORT_ASC,
    FRIEND_SORT_DEFAULT,
    FRIEND_SORT_DESC,
@@ -130,13 +159,18 @@ pub use wave3_policy::{
    POLICY_BETTER_GIF_PICKER,
    POLICY_BETTER_UPLOAD_BUTTON,
    POLICY_COLOR_SIGHTED,
+   POLICY_FAV_EMOJI_FIRST,
    POLICY_FORUM_LAYOUT_GALLERY,
    POLICY_FORUM_LAYOUT_LIST,
    POLICY_FORUM_SORT_POSTED,
    POLICY_FORUM_SORT_RECENT,
    POLICY_IMAGE_ZOOM,
+   POLICY_MENTION_AVATARS,
+   POLICY_MUTED_SERVERS_BADGE,
    POLICY_NO_BLOCKED_MESSAGES,
    POLICY_NO_PROFILE_THEMES,
+   POLICY_NO_SERVER_EMOJIS,
+   POLICY_NO_SERVER_EMOJIS_CURRENT,
    POLICY_PICTURE_IN_PICTURE,
    POLICY_REVEAL_ALL_SPOILERS,
    POLICY_SHIKI_CODEBLOCKS,
@@ -160,9 +194,13 @@ pub use wave3_policy::{
    image_zoom_max,
    image_zoom_speed,
    is_policy_enabled,
+   mention_avatars_show_at,
+   mention_avatars_show_role_icons,
+   no_server_emojis_mode,
    policy_bits,
    reset_policy_state,
    set_image_zoom_settings,
+   set_mention_avatars_options,
    set_policy_state,
    shiki_theme_preset_id,
 };

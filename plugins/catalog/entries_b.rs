@@ -1,4 +1,4 @@
-//! Declarative catalog entries (12 specs: `fixCodeblockGap` .. `pinDms`).
+//! Declarative catalog entries (7 specs: `fixCodeblockGap` .. `pinDms`).
 
 use crate::plugins::api::{
    HookCaps,
@@ -59,74 +59,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       ),],
    ),
    spec!(
-      "mentionAvatars",
-      "MentionAvatars",
-      "Shows user avatars and role icons inside mentions",
-      ["aerosstube"],
-      ["Appearance", "Customisation"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
-      [s_bool!(
-         "showAtSymbol",
-         "Show @ Symbol",
-         "Whether the the @ symbol should be displayed on user mentions",
-         true,
-         false
-      ),],
-   ),
-   spec!(
-      "messageClickActions",
-      "MessageClickActions",
-      "Hold Backspace and click to delete, double click to edit/reply",
-      ["aerosstube"],
-      ["Chat", "Shortcuts"],
-      (false, false, false, false),
-      [],
-      HookCaps(HookCaps::DYNAMIC_THEME.0 | HookCaps::LOCAL_STORE.0),
-      [
-         s_bool!(
-            "enableDeleteOnClick",
-            "Enable Delete On Click",
-            "Enable delete on click while holding backspace",
-            true,
-            false
-         ),
-         s_bool!(
-            "enableDoubleClickToEdit",
-            "Enable Double Click To Edit",
-            "Enable double click to edit",
-            true,
-            false
-         ),
-         s_bool!(
-            "enableDoubleClickToReply",
-            "Enable Double Click To Reply",
-            "Enable double click to reply",
-            true,
-            false
-         ),
-         s_bool!(
-            "requireModifier",
-            "Require Modifier",
-            "Only do double click actions when shift/ctrl is held",
-            false,
-            false
-         ),
-      ],
-   ),
-   spec!(
-      "mutedServersActivityBadge",
-      "MutedServersActivityBadge",
-      "Keeps the servers activity badge visible even when server is muted.",
-      ["aerosstube"],
-      ["Servers", "Appearance", "Activity", "Voice"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
-      [],
-   ),
-   spec!(
       "noDevtoolsWarning",
       "NoDevtoolsWarning",
       "Disables the 'HOLD UP' banner in the console. As a side effect, also prevents Discord from hiding your token, which prevents random logouts.",
@@ -147,34 +79,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       [],
       HookCaps::NONE,
       [],
-   ),
-   spec!(
-      "noServerEmojis",
-      "NoServerEmojis",
-      "Do not show server emojis in the autocomplete menu.",
-      ["aerosstube"],
-      ["Emotes", "Servers"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
-      [s_sel!(
-         "shownEmojis",
-         "Shown Emojis",
-         "The types of emojis to show in the autocomplete menu.",
-         "onlyUnicode",
-         [
-            ("Only unicode emojis", "onlyUnicode"),
-            (
-               "Unicode emojis and server emojis from current server",
-               "currentServer"
-            ),
-            (
-               "Unicode emojis and all server emojis (Discord default)",
-               "all"
-            )
-         ],
-         false
-      ),],
    ),
    spec!(
       "permissionFreeWill",

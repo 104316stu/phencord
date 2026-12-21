@@ -159,6 +159,8 @@ pub struct StoreRole {
    pub id:            u64,
    pub name:          String,
    pub permissions:   u64,
+   pub icon:          Option<String>,
+   pub unicode_emoji: Option<String>,
    pub color:         u32,
    pub primary_color: u32,
    pub position:      u32,

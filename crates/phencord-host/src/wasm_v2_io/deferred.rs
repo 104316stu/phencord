@@ -20,6 +20,7 @@ pub(crate) const IO_DIRTY_MENUS_P1: u8 = 1 << 2;
 pub(crate) const IO_DIRTY_MENUS_P2: u8 = 1 << 3;
 pub(crate) const IO_DIRTY_BUS_RESYNC: u8 = 1 << 4;
 pub(crate) const IO_DIRTY_REST_SYNC: u8 = 1 << 5;
+pub(crate) const IO_DIRTY_MENUS_EXPR_PICKER: u8 = 1 << 6;
 
 static DEFERRED_IO_DIRTY: AtomicU8 = AtomicU8::new(0);
 
@@ -61,11 +62,12 @@ pub(crate) fn flush_deferred_io_side_effects() {
          need_bus_resync = true;
       }
    }
-   if (dirty & (IO_DIRTY_MENUS_P1 | IO_DIRTY_MENUS_P2)) != 0 {
+   if (dirty & (IO_DIRTY_MENUS_P1 | IO_DIRTY_MENUS_P2 | IO_DIRTY_MENUS_EXPR_PICKER)) != 0 {
       #[cfg(not(test))]
       crate::menus::ensure_wasm_hooks(
          (dirty & IO_DIRTY_MENUS_P1) != 0,
          (dirty & IO_DIRTY_MENUS_P2) != 0,
+         (dirty & IO_DIRTY_MENUS_EXPR_PICKER) != 0,
       );
    }
    if need_bus_resync {

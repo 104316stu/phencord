@@ -556,7 +556,15 @@ pub(crate) fn bootstrap_entry() {
    if let Ok(ph_sigs) = &report.plugin_hooks {
       // SAFETY: `base_live` and `ph_sigs` were verified against the live
       // Discord Phoenix process image.
-      unsafe { plugin_bus::init_plugin_hooks(base_live, ph_sigs) };
+      unsafe {
+         plugin_bus::init_plugin_hooks(base_live, ph_sigs);
+         actions::init_profile(
+            base_live,
+            ph_sigs.wave3.open_user_profile_rva,
+            ph_sigs.wave3.open_user_profile_drop_rva,
+         );
+         actions::init_wave4(base_live, &ph_sigs.wave3);
+      }
       crate::open_in_app::init(base_live, ph_sigs);
       crate::system_badge::init(base_live, ph_sigs);
    }

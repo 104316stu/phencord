@@ -64,9 +64,9 @@ static ORIG_MEDIA_PIP_GATE_2: AtomicUsize = AtomicUsize::new(0);
 static ORIG_MEDIA_PIP_GATE_3: AtomicUsize = AtomicUsize::new(0);
 static ORIG_VOICE_MSG_EXP: AtomicUsize = AtomicUsize::new(0);
 static ORIG_VOICE_MSG_GATE: AtomicUsize = AtomicUsize::new(0);
-static ORIG_SPOILER_INLINE: AtomicUsize = AtomicUsize::new(0);
-static ORIG_SPOILER_APP: AtomicUsize = AtomicUsize::new(0);
-static ORIG_SPOILER_STATE: AtomicUsize = AtomicUsize::new(0);
+pub(super) static ORIG_SPOILER_INLINE: AtomicUsize = AtomicUsize::new(0);
+pub(super) static ORIG_SPOILER_APP: AtomicUsize = AtomicUsize::new(0);
+pub(super) static ORIG_SPOILER_STATE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_MOD_VIEW_PERM: AtomicUsize = AtomicUsize::new(0);
 #[cfg(any(
    all(target_os = "macos", target_arch = "aarch64"),
@@ -365,12 +365,12 @@ unsafe extern "C" fn detour_voice_msg_recording_gate(session: *const c_void) -> 
    unsafe { orig(session) }
 }
 
-unsafe extern "C" fn detour_spoiler_inline_revealed(
+pub(super) unsafe extern "C" fn detour_spoiler_inline_revealed(
    ctx: *const c_void,
    msg_id: u64,
    spoiler_idx: u16,
 ) -> u8 {
-   if is_policy_enabled(POLICY_REVEAL_ALL_SPOILERS) {
+   if super::spoiler_reveal::is_spoiler_revealed(msg_id) {
       return 1;
    }
    let tramp = ORIG_SPOILER_INLINE.load(Ordering::Acquire);
@@ -383,14 +383,14 @@ unsafe extern "C" fn detour_spoiler_inline_revealed(
    unsafe { orig(ctx, msg_id, spoiler_idx) }
 }
 
-unsafe extern "C" fn detour_spoiler_app_revealed(
+pub(super) unsafe extern "C" fn detour_spoiler_app_revealed(
    app: *const c_void,
    msg_id: u64,
    item_id: u64,
    spoiler_kind: u8,
    reveal_pref: u8,
 ) -> u8 {
-   if spoiler_kind == SPOILER_KIND_USER && is_policy_enabled(POLICY_REVEAL_ALL_SPOILERS) {
+   if spoiler_kind == SPOILER_KIND_USER && super::spoiler_reveal::is_spoiler_revealed(msg_id) {
       return 1;
    }
    let tramp = ORIG_SPOILER_APP.load(Ordering::Acquire);
@@ -403,14 +403,14 @@ unsafe extern "C" fn detour_spoiler_app_revealed(
    unsafe { orig(app, msg_id, item_id, spoiler_kind, reveal_pref) }
 }
 
-unsafe extern "C" fn detour_spoiler_state_revealed(
+pub(super) unsafe extern "C" fn detour_spoiler_state_revealed(
    state: *const c_void,
    msg_id: u64,
    item_id: u64,
    spoiler_kind: u8,
    reveal_pref: u8,
 ) -> u8 {
-   if spoiler_kind == SPOILER_KIND_USER && is_policy_enabled(POLICY_REVEAL_ALL_SPOILERS) {
+   if spoiler_kind == SPOILER_KIND_USER && super::spoiler_reveal::is_spoiler_revealed(msg_id) {
       return 1;
    }
    let tramp = ORIG_SPOILER_STATE.load(Ordering::Acquire);

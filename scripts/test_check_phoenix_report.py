@@ -31,7 +31,7 @@ def _fill(fields: tuple[str, ...], start: int = 100) -> dict[str, int]:
     return {name: start + idx for idx, name in enumerate(fields)}
 
 
-def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 45) -> dict[str, Any]:
+def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 49) -> dict[str, Any]:
     gpui: dict[str, Any] = _fill(cpr.GPUI_REQUIRED_INTS, 1000)
     gpui["style"] = {"bytes": 648, "display": 631, "flex_direction": 632, "align_self": 634}
     ui_tap = _fill(cpr.UI_TAP_FIELDS, 2000)
@@ -72,10 +72,17 @@ def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 45) -> di
     mg.update(upload_string_from_rva=None, upload_slot_req_rva=5800, upload_value_from_str_rva=5801)
     ph["message_gates"] = mg
     w3: dict[str, Any] = _fill(
-        cpr.PH_WAVE3_REQUIRED_FIELDS + cpr.PH_WAVE4_REQUIRED_FIELDS + cpr.PH_WAVE3_V45_REQUIRED_FIELDS,
+        cpr.PH_WAVE3_REQUIRED_FIELDS
+        + cpr.PH_WAVE4_REQUIRED_FIELDS
+        + cpr.PH_WAVE4B_REQUIRED_FIELDS
+        + cpr.PH_WAVE4C_REQUIRED_FIELDS
+        + cpr.PH_WAVE4D_REQUIRED_FIELDS
+        + cpr.PH_WAVE4E_REQUIRED_FIELDS
+        + cpr.PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS,
         5900,
     )
     w3["blocked_row_builder_rvas"] = [5950, 5951]
+    w3["mention_pill_builder_rvas"] = [5960, 5961]
     for k in cpr.PH_WAVE3_OPTIONAL_FIELDS:
         w3[k] = None
     ph["wave3"] = w3
@@ -104,6 +111,31 @@ def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 45) -> di
         "fake_nitro": {"Ok": _fill(cpr.FAKE_NITRO_FIELDS, 9000)},
         "plugin_hooks": {"Ok": ph}, "actions": {"Ok": actions}, "menus": {"Ok": menus},
     }
+
+
+def make_elf_report(schema: int, wave3_fields: tuple[str, ...]) -> dict[str, Any]:
+    rep = make_report("elf", "x64", schema=schema)
+    rep["base_va"] = 0
+    for missing in ("has_premium_feature_rva", "from_str_message_rva", "channel_perms_rva"):
+        rep["fake_nitro"]["Ok"][missing] = None
+    ph = rep["plugin_hooks"]["Ok"]
+    for opt in cpr.PLUGIN_HOOKS_ELF_OPTIONAL_INTS | cpr.PLUGIN_HOOKS_ELF_OPTIONAL_PATCHES:
+        ph[opt] = None
+    ph["client"] = {k: None for k in cpr.PH_CLIENT_FIELDS}
+    comp: dict[str, Any] = {k: None for k in cpr.PH_COMPOSER_FIELDS + cpr.PH_COMPOSER_SITES}
+    comp["toggle_burst_takes_picker"] = False
+    ph["composer"] = comp
+    ph["wave3"] = {k: None for k in wave3_fields}
+    ph["wave3"]["blocked_row_builder_rvas"] = []
+    ph["wave3"]["mention_pill_builder_rvas"] = []
+    act: dict[str, Any] = {k: None for k in cpr.ACTIONS_CORE_FIELDS + cpr.ACTIONS_LAYOUT_FIELDS}
+    rest = {k: None for k in cpr.ACTIONS_REST_FIELDS}
+    rest.update(_fill(cpr.ACTIONS_REST_INTERCEPT_FIELDS, 7150))
+    act["rest"] = rest
+    act["store"] = {k: None for k in cpr.ACTIONS_STORE_FIELDS}
+    act["ops"] = {k: None for k in cpr.ACTIONS_OPS_FIELDS}
+    rep["actions"]["Ok"] = act
+    return rep
 
 
 class CheckPhoenixReportTests(unittest.TestCase):
@@ -237,8 +269,6 @@ class CheckPhoenixReportTests(unittest.TestCase):
         v43_ok = make_report(schema=43)
         for field in cpr.PH_WAVE4_REQUIRED_FIELDS:
             v43_ok["plugin_hooks"]["Ok"]["wave3"][field] = None
-        for field in cpr.PH_WAVE3_V45_REQUIRED_FIELDS:
-            del v43_ok["plugin_hooks"]["Ok"]["wave3"][field]
         self.assertEqual(self._validate(v43_ok), [])
 
         for field in (
@@ -257,60 +287,170 @@ class CheckPhoenixReportTests(unittest.TestCase):
             bad_zero["plugin_hooks"]["Ok"]["wave3"][field] = 0
             self.assertTrue(self._validate(bad_zero), f"expected failure for wave4.{field}=0")
 
-        elf_v44 = make_report("elf", "x64", schema=44)
-        elf_v44["base_va"] = 0
-        for missing in ("has_premium_feature_rva", "from_str_message_rva", "channel_perms_rva"):
-            elf_v44["fake_nitro"]["Ok"][missing] = None
-        ph = elf_v44["plugin_hooks"]["Ok"]
-        for opt in cpr.PLUGIN_HOOKS_ELF_OPTIONAL_INTS | cpr.PLUGIN_HOOKS_ELF_OPTIONAL_PATCHES:
-            ph[opt] = None
-        ph["client"] = {k: None for k in cpr.PH_CLIENT_FIELDS}
-        comp: dict[str, Any] = {k: None for k in cpr.PH_COMPOSER_FIELDS + cpr.PH_COMPOSER_SITES}
-        comp["toggle_burst_takes_picker"] = False
-        ph["composer"] = comp
-        ph["wave3"] = {
-            k: None
-            for k in (
-                cpr.PH_WAVE3_REQUIRED_FIELDS
-                + cpr.PH_WAVE3_OPTIONAL_FIELDS
-                + cpr.PH_WAVE4_REQUIRED_FIELDS
-                + cpr.PH_WAVE3_V45_REQUIRED_FIELDS
-            )
-        }
-        ph["wave3"]["blocked_row_builder_rvas"] = []
-        act: dict[str, Any] = {k: None for k in cpr.ACTIONS_CORE_FIELDS + cpr.ACTIONS_LAYOUT_FIELDS}
-        rest = {k: None for k in cpr.ACTIONS_REST_FIELDS}
-        rest.update(_fill(cpr.ACTIONS_REST_INTERCEPT_FIELDS, 7150))
-        act["rest"] = rest
-        act["store"] = {k: None for k in cpr.ACTIONS_STORE_FIELDS}
-        act["ops"] = {k: None for k in cpr.ACTIONS_OPS_FIELDS}
-        elf_v44["actions"]["Ok"] = act
+        elf_v44 = make_elf_report(
+            44,
+            cpr.PH_WAVE3_REQUIRED_FIELDS
+            + cpr.PH_WAVE3_OPTIONAL_FIELDS
+            + cpr.PH_WAVE4_REQUIRED_FIELDS
+            + cpr.PH_WAVE4B_REQUIRED_FIELDS,
+        )
         self.assertEqual(self._validate(elf_v44, "linux-x64"), [])
 
-    def test_schema_v45_requires_image_zoom_and_keeps_v44_compatible(self) -> None:
+    def test_schema_v45_requires_wave4b_and_keeps_v44_compatible(self) -> None:
         v44_ok = make_report(schema=44)
-        for field in cpr.PH_WAVE3_V45_REQUIRED_FIELDS:
-            del v44_ok["plugin_hooks"]["Ok"]["wave3"][field]
+        for field in cpr.PH_WAVE4B_REQUIRED_FIELDS:
+            v44_ok["plugin_hooks"]["Ok"]["wave3"][field] = None
         self.assertEqual(self._validate(v44_ok), [])
 
-        for field in cpr.PH_WAVE3_V45_REQUIRED_FIELDS:
+        for field in (
+            "guild_activity_badge_rva",
+            "guild_muted_badge_rva",
+            "emoji_sort_truncate_rva",
+            "emoji_drop_slice_rva",
+            "emoji_frecency_lookup_rva",
+            "state_frecency_off",
+            "state_favorite_emojis_off",
+        ):
+            self.assertIn(field, cpr.PH_WAVE4B_REQUIRED_FIELDS)
             bad = make_report(schema=45)
+            bad["plugin_hooks"]["Ok"]["wave3"][field] = None
+            self.assertTrue(self._validate(bad), f"expected failure for wave4b.{field}=None")
+            if field.endswith("_rva"):
+                bad_zero = make_report(schema=45)
+                bad_zero["plugin_hooks"]["Ok"]["wave3"][field] = 0
+                self.assertTrue(self._validate(bad_zero), f"expected failure for wave4b.{field}=0")
+            else:
+                zero_off = make_report(schema=45)
+                zero_off["plugin_hooks"]["Ok"]["wave3"][field] = 0
+                self.assertEqual(self._validate(zero_off), [], f"expected zero ok for {field}")
+
+        elf_v45 = make_elf_report(
+            45,
+            cpr.PH_WAVE3_REQUIRED_FIELDS
+            + cpr.PH_WAVE3_OPTIONAL_FIELDS
+            + cpr.PH_WAVE4_REQUIRED_FIELDS
+            + cpr.PH_WAVE4B_REQUIRED_FIELDS,
+        )
+        self.assertEqual(self._validate(elf_v45, "linux-x64"), [])
+
+    def test_schema_v46_requires_gif_picker_new_and_keeps_v45_compatible(self) -> None:
+        v45_ok = make_report(schema=45)
+        for field in cpr.PH_WAVE4C_REQUIRED_FIELDS:
+            v45_ok["plugin_hooks"]["Ok"]["wave3"][field] = None
+        self.assertEqual(self._validate(v45_ok), [])
+
+        for bad_val in (None, 0, -1, True, "0x10"):
+            bad_gif = make_report(schema=46)
+            bad_gif["plugin_hooks"]["Ok"]["wave3"]["gif_picker_new_rva"] = bad_val
+            self.assertTrue(self._validate(bad_gif), f"expected failure for gif_picker_new_rva={bad_val!r}")
+        ok_gif = make_report(schema=46)
+        ok_gif["plugin_hooks"]["Ok"]["wave3"]["gif_picker_new_rva"] = 0x2604FB4
+        self.assertEqual(self._validate(ok_gif), [])
+
+        elf_v46 = make_elf_report(
+            46,
+            cpr.PH_WAVE3_REQUIRED_FIELDS
+            + cpr.PH_WAVE3_OPTIONAL_FIELDS
+            + cpr.PH_WAVE4_REQUIRED_FIELDS
+            + cpr.PH_WAVE4B_REQUIRED_FIELDS
+            + cpr.PH_WAVE4C_REQUIRED_FIELDS,
+        )
+        self.assertEqual(self._validate(elf_v46, "linux-x64"), [])
+
+    def test_schema_v47_requires_wave4d_profile_and_keeps_v46_compatible(self) -> None:
+        self.assertEqual(cpr.PH_WAVE4D_REQUIRED_FIELDS, (
+            "view_server_profile_menu_rva", "open_user_profile_rva",
+            "open_user_profile_drop_rva", "user_panel_account_trigger_rva",
+        ))
+        v46_ok = make_report(schema=46)
+        for field in cpr.PH_WAVE4D_REQUIRED_FIELDS:
+            v46_ok["plugin_hooks"]["Ok"]["wave3"][field] = None
+        self.assertEqual(self._validate(v46_ok), [])
+
+        for field in cpr.PH_WAVE4D_REQUIRED_FIELDS:
+            for bad_val in (None, 0, -1, True, "0x10"):
+                bad = make_report(schema=47)
+                bad["plugin_hooks"]["Ok"]["wave3"][field] = bad_val
+                self.assertTrue(self._validate(bad), f"expected failure for {field}={bad_val!r}")
+
+        v46_ok["plugin_hooks"]["Ok"]["wave3"]["mention_pill_builder_rvas"] = []
+        self.assertEqual(self._validate(v46_ok), [])
+
+        elf_v47 = make_elf_report(
+            47,
+            cpr.PH_WAVE3_REQUIRED_FIELDS
+            + cpr.PH_WAVE3_OPTIONAL_FIELDS
+            + cpr.PH_WAVE4_REQUIRED_FIELDS
+            + cpr.PH_WAVE4B_REQUIRED_FIELDS
+            + cpr.PH_WAVE4C_REQUIRED_FIELDS
+            + cpr.PH_WAVE4D_REQUIRED_FIELDS,
+        )
+        self.assertEqual(self._validate(elf_v47, "linux-x64"), [])
+        elf_v47_bad = copy.deepcopy(elf_v47)
+        elf_v47_bad["plugin_hooks"]["Ok"]["wave3"]["mention_pill_builder_rvas"] = [0]
+        self.assertTrue(self._validate(elf_v47_bad, "linux-x64"))
+
+    def test_schema_v48_requires_wave4e_and_keeps_v47_compatible(self) -> None:
+        v47_ok = make_report(schema=47)
+        for field in cpr.PH_WAVE4E_REQUIRED_FIELDS:
+            v47_ok["plugin_hooks"]["Ok"]["wave3"][field] = None
+        v47_ok["plugin_hooks"]["Ok"]["wave3"]["mention_pill_builder_rvas"] = []
+        self.assertEqual(self._validate(v47_ok), [])
+
+        for field in cpr.PH_WAVE4E_REQUIRED_FIELDS:
+            for bad_val in (None, 0, -1, True, "0x10"):
+                bad = make_report(schema=48)
+                bad["plugin_hooks"]["Ok"]["wave3"][field] = bad_val
+                self.assertTrue(self._validate(bad), f"expected failure for {field}={bad_val!r}")
+
+        for bad_mentions in (None, [], [0], ["0x10"]):
+            bad = make_report(schema=48)
+            bad["plugin_hooks"]["Ok"]["wave3"]["mention_pill_builder_rvas"] = bad_mentions
+            self.assertTrue(self._validate(bad), f"expected failure for mention_pill_builder_rvas={bad_mentions!r}")
+
+        elf_v48 = make_elf_report(
+            48,
+            cpr.PH_WAVE3_REQUIRED_FIELDS
+            + cpr.PH_WAVE3_OPTIONAL_FIELDS
+            + cpr.PH_WAVE4_REQUIRED_FIELDS
+            + cpr.PH_WAVE4B_REQUIRED_FIELDS
+            + cpr.PH_WAVE4C_REQUIRED_FIELDS
+            + cpr.PH_WAVE4D_REQUIRED_FIELDS
+            + cpr.PH_WAVE4E_REQUIRED_FIELDS,
+        )
+        self.assertEqual(self._validate(elf_v48, "linux-x64"), [])
+        elf_v48_bad = copy.deepcopy(elf_v48)
+        elf_v48_bad["plugin_hooks"]["Ok"]["wave3"]["bind_user_mention_rva"] = 0
+        self.assertTrue(self._validate(elf_v48_bad, "linux-x64"))
+
+    def test_schema_v49_requires_image_zoom_and_keeps_v48_compatible(self) -> None:
+        v48_ok = make_report(schema=48)
+        for field in cpr.PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS:
+            del v48_ok["plugin_hooks"]["Ok"]["wave3"][field]
+        self.assertEqual(self._validate(v48_ok), [])
+
+        for field in cpr.PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS:
+            bad = make_report(schema=49)
             bad["plugin_hooks"]["Ok"]["wave3"][field] = None
             self.assertTrue(self._validate(bad), f"expected failure for wave3.{field}=None")
 
         for bad_val in (0, -1, True, "0x10"):
-            bad = make_report(schema=45)
+            bad = make_report(schema=49)
             bad["plugin_hooks"]["Ok"]["wave3"]["max_zoom_formula_rva"] = bad_val
             self.assertTrue(self._validate(bad), f"expected failure for max_zoom_formula_rva={bad_val!r}")
 
-        elf_v45 = make_report("elf", "x64", schema=45)
-        elf_v45["base_va"] = 0
-        elf_v45["plugin_hooks"]["Ok"]["shell_execute_slot_rvas"] = []
-        for opt in cpr.PLUGIN_HOOKS_ELF_OPTIONAL_INTS | cpr.PLUGIN_HOOKS_ELF_OPTIONAL_PATCHES:
-            elf_v45["plugin_hooks"]["Ok"][opt] = None
-        for field in cpr.PH_WAVE3_V45_REQUIRED_FIELDS:
-            elf_v45["plugin_hooks"]["Ok"]["wave3"][field] = None
-        self.assertEqual(self._validate(elf_v45, "linux-x64", cpr.default_expect("linux-x64")), [])
+        elf_v49 = make_elf_report(
+            49,
+            cpr.PH_WAVE3_REQUIRED_FIELDS
+            + cpr.PH_WAVE3_OPTIONAL_FIELDS
+            + cpr.PH_WAVE4_REQUIRED_FIELDS
+            + cpr.PH_WAVE4B_REQUIRED_FIELDS
+            + cpr.PH_WAVE4C_REQUIRED_FIELDS
+            + cpr.PH_WAVE4D_REQUIRED_FIELDS
+            + cpr.PH_WAVE4E_REQUIRED_FIELDS
+            + cpr.PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS,
+        )
+        self.assertEqual(self._validate(elf_v49, "linux-x64", cpr.default_expect("linux-x64")), [])
 
     def test_rejects_zero_negative_bool_rvas_and_bad_code_patches(self) -> None:
         # Zero offset is allowed.
@@ -397,7 +537,13 @@ class CheckPhoenixReportTests(unittest.TestCase):
 
         elf_opt_w3 = make_elf("x64")
         elf_opt_w3["plugin_hooks"]["Ok"]["wave3"] = {
-            k: None for k in cpr.PH_WAVE3_REQUIRED_FIELDS + cpr.PH_WAVE3_OPTIONAL_FIELDS + cpr.PH_WAVE4_REQUIRED_FIELDS
+            k: None
+            for k in (
+                cpr.PH_WAVE3_REQUIRED_FIELDS
+                + cpr.PH_WAVE3_OPTIONAL_FIELDS
+                + cpr.PH_WAVE4_REQUIRED_FIELDS
+                + cpr.PH_WAVE4B_REQUIRED_FIELDS
+            )
         }
         elf_opt_w3["plugin_hooks"]["Ok"]["wave3"]["blocked_row_builder_rvas"] = []
         self.assertEqual(self._validate(elf_opt_w3, "linux-x64"), [])

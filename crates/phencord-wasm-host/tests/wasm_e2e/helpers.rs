@@ -60,6 +60,7 @@ pub const EXPECTED_V1_PLUGIN_IDS: &[&str] = &[
 ];
 
 pub const EXPECTED_PILOT_IDS: &[&str] = &[
+   "accountPanelServerProfile",
    "alwaysAnimate",
    "alwaysExpandRoles",
    "alwaysTrust",
@@ -67,11 +68,13 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "autoDndWhilePlaying.discordDesktop",
    "betterFolders",
    "betterGifAltText",
+   "betterGifPicker",
    "betterRoleContext",
    "betterRoleDot",
    "betterSearch",
    "betterSessions",
    "betterSettings",
+   "betterUploadButton",
    "biggerStreamPreview",
    "blurNsfw",
    "callTimer",
@@ -91,7 +94,9 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "dontRoundMyTimestamps",
    "editUsers",
    "experiments",
+   "expressionManager",
    "fakeProfileThemes",
+   "favEmojiFirst",
    "fixImagesQuality",
    "forceOwnerCrown",
    "friendInvites",
@@ -111,11 +116,14 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "keepCurrentChannel",
    "loadingQuotes",
    "memberCount",
+   "mentionAvatars",
+   "messageClickActions",
    "messageLatency",
    "messageLinkEmbeds",
    "messageLogger",
    "moreQuickReactions",
    "musicRichPresence",
+   "mutedServersActivityBadge",
    "mutualGroupDMs",
    "newGuildSettings",
    "noBlockedMessages",
@@ -125,6 +133,7 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "noPendingCount",
    "noProfileThemes",
    "noReplyMention",
+   "noServerEmojis",
    "noSystemBadge.discordDesktop",
    "noTrack",
    "noTypingAnimation",
@@ -147,6 +156,7 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "relationshipNotifier",
    "replaceGoogleSearch",
    "replyTimestamp",
+   "revealAllSpoilers",
    "reverseImageSearch",
    "reviewDB",
    "roleColorEverywhere",
@@ -183,6 +193,7 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "validUser",
    "vcDoubleClick",
    "vcNarrator",
+   "vencordToolbox",
    "viewIcons",
    "viewRaw",
    "voiceMessages",
@@ -278,7 +289,7 @@ fn compile_all_fixtures() -> BuiltFixtures {
       .join("wave3a-dl-only-v2")
       .join("Cargo.toml");
 
-   // Remove stale top-level .wasm files so scan_dir tests see only the 129
+   // Remove stale top-level .wasm files so scan_dir tests see only the 140
    // built plugins.
    if let Ok(entries) = fs::read_dir(&out_dir) {
       for entry in entries.flatten() {
@@ -290,11 +301,11 @@ fn compile_all_fixtures() -> BuiltFixtures {
    }
 
    let built_pilots = build_all_pilots(&root, &out_dir, &pilot_target_dir, None)
-      .expect("build all 129 wasm components");
+      .expect("build all 140 wasm components");
    assert_eq!(
       built_pilots.len(),
       EXPECTED_PILOT_IDS.len(),
-      "expected exactly 129 compiled plugins"
+      "expected exactly 140 compiled plugins"
    );
 
    println!("=== Compiled WASM Component Sizes ===");

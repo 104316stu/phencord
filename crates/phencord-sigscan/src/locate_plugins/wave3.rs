@@ -15,16 +15,12 @@ use std::collections::{
    HashSet,
 };
 
-use serde::{
-   Deserialize,
-   Serialize,
-};
-
 use super::composer_decode::{
    Func,
    future_poll_from_vtable,
    size,
 };
+pub use super::wave3_sigs::Wave3HookSigs;
 use crate::{
    func_decode::{
       StepOp,
@@ -57,252 +53,28 @@ const SUSPICIOUS_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x100..=0x2000;
 const LINK_CHECK_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x200..=0x4000;
 const GIF_WRAPPER_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x40..=0x300;
 const GIF_LAUNCHER_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x40..=0x600;
-
-/// Dynamically located RVAs for Wave 3 plugin hook targets.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Wave3HookSigs {
-   /// `ops-chat` masked-link trust and warning gate
-   /// (`check_link(sret, client, url_ptr, url_len, ...)`), invoked by
-   /// `chat::links::open_checked`. Powers `AlwaysTrust` (`domain`).
-   pub link_open_checked_rva:              Option<u64>,
-   /// `libdiscord/crates/markup/src/suspicious_download.rs` URL classifier
-   /// (`check_url(sret, url_ptr, url_len) -> Option<...>`). Powers
-   /// `AlwaysTrust` (`file`).
-   pub suspicious_download_rva:            Option<u64>,
-   /// `ChatPaneView::chat_start_edit` (`chat::ChatStartEdit`).
-   /// `None` when not uniquely locatable line-free.
-   pub chat_start_edit_rva:                Option<u64>,
-   /// `ChatPaneView` pending-reply setter.
-   /// `None` when not uniquely locatable line-free.
-   pub chat_set_reply_rva:                 Option<u64>,
-   /// Emoji autocomplete candidate builder.
-   /// `None` when not uniquely locatable line-free.
-   pub emoji_autocomplete_rva:             Option<u64>,
-   /// `GifPicker::fetch_front_page` async task launcher (unique caller of the
-   /// `fetch_front_page::{{closure}}` boxing helper). Powers `BetterGifPicker`.
-   pub gif_picker_front_page_rva:          Option<u64>,
-   /// `GifPicker::fetch_front_page::{{closure}}` `Future::poll` entry point
-   /// decoded from the boxing helper's `Future` vtable.
-   pub gif_picker_front_page_poll_rva:     Option<u64>,
-   /// `GifPicker::load_favorites` async task launcher (unique caller of the
-   /// `load_favorites::{{closure}}` boxing helper). Powers `BetterGifPicker`.
-   pub gif_picker_load_favorites_rva:      Option<u64>,
-   /// `GifPicker::load_favorites::{{closure}}` `Future::poll` entry point
-   /// decoded from the boxing helper's `Future` vtable.
-   pub gif_picker_load_favorites_poll_rva: Option<u64>,
-   /// `animate_gifs` runtime setting gate (`AlwaysAnimate`).
-   /// `None` when inlined without a standalone gate function.
-   pub animate_gifs_rva:                   Option<u64>,
-   /// `animate_emojis` runtime setting gate (`AlwaysAnimate`).
-   /// `None` when inlined without a standalone gate function.
-   pub animate_emojis_rva:                 Option<u64>,
-   /// `animate_stickers` runtime setting gate (`AlwaysAnimate`).
-   /// `None` when inlined without a standalone gate function.
-   pub animate_stickers_rva:               Option<u64>,
-   /// Forum default sort order resolver (`OverrideForumDefaults`).
-   pub forum_default_sort_rva:             Option<u64>,
-   /// Forum default layout resolver (`OverrideForumDefaults`).
-   pub forum_default_layout_rva:           Option<u64>,
-   /// Forum default tag-setting resolver (`OverrideForumDefaults`).
-   pub forum_default_tag_setting_rva:      Option<u64>,
-   /// Pending requests badge/count aggregator (`NoPendingCount`).
-   /// `None` when inlined without a standalone count function.
-   pub pending_count_rva:                  Option<u64>,
-   /// Guild-folder media badge mute gate (`MutedServersActivityBadge`).
-   /// `None` when inlined without a standalone predicate function.
-   pub guild_muted_badge_rva:              Option<u64>,
-   /// Chat sticky media PiP gate (`track_exposure = 1`, reads
-   /// `chat_media_pip`).
-   pub media_pip_gate_1_rva:               Option<u64>,
-   /// Chat sticky media PiP gate (`track_exposure = 0`, reads
-   /// `chat_media_pip`).
-   pub media_pip_gate_2_rva:               Option<u64>,
-   /// Chat sticky media PiP settings toggle gate (`track_exposure = 0`).
-   pub media_pip_gate_3_rva:               Option<u64>,
-   /// Voice message recording gate (checks audio backend + experiment).
-   pub voice_msg_recording_gate_rva:       Option<u64>,
-   /// Voice message recording direct experiment evaluation.
-   pub voice_msg_recording_exp_rva:        Option<u64>,
-   /// Inline markdown spoiler revealed predicate (`||text||`).
-   pub spoiler_inline_revealed_rva:        Option<u64>,
-   /// App-taking attachment/embed/container spoiler revealed predicate.
-   pub spoiler_app_revealed_rva:           Option<u64>,
-   /// State-taking attachment/embed spoiler revealed predicate.
-   pub spoiler_state_revealed_rva:         Option<u64>,
-   /// Avatar crop zoom slider props builder (`1.0..=2.0`, `step = 0.025`).
-   pub avatar_zoom_slider_rva:             Option<u64>,
-   /// Avatar crop zoom state clamp setter (`1.0..=2.0`).
-   pub avatar_zoom_set_rva:                Option<u64>,
-   /// Avatar status indicator geometry builder (`colorSighted`).
-   pub avatar_status_geom_rva:             Option<u64>,
-   /// `ProfileThemeSurface::render` (`noProfileThemes` / `fakeProfileThemes`).
-   pub profile_theme_render_rva:           Option<u64>,
-   /// Syntax highlighting dispatcher (`shikiCodeblocks.desktop`).
-   pub syntax_highlight_dispatch_rva:      Option<u64>,
-   /// Collapsed blocked/ignored message row builders (`noBlockedMessages`).
-   pub blocked_row_builder_rvas:           Vec<u64>,
-   /// `Interactivity::tooltip_builder` byte offset (`Option<Box<dyn Fn>>`).
-   pub tooltip_builder_off:                Option<usize>,
-   /// `Interactivity::hoverable_tooltip` byte offset (`bool`).
-   pub hoverable_tooltip_off:              Option<usize>,
-   /// Media viewer zoom toolbar builder (`imageZoom`).
-   pub media_viewer_zoom_rva:              Option<u64>,
-   /// `Viewer.zoom: f32` byte offset inside the media viewer.
-   pub media_viewer_zoom_off:              Option<usize>,
-   /// Media viewer max zoom formula (`imageZoom`, pure-float leaf).
-   pub max_zoom_formula_rva:               Option<u64>,
-   /// Media viewer wheel/pinch zoom step (`imageZoom`, `cur * expf(delta *
-   /// 0.01)`).
-   pub zoom_wheel_step_rva:                Option<u64>,
-   /// Media viewer zoom-out key step (`imageZoom`, pure-float leaf).
-   pub zoom_out_step_rva:                  Option<u64>,
-   /// Composer `upload-file` action handler (`betterUploadButton`).
-   pub upload_file_action_rva:             Option<u64>,
-   /// Composer `channel-attach` menu opener (`betterUploadButton`).
-   pub channel_attach_open_rva:            Option<u64>,
-   /// Pending friend-request list sorter (`sortFriendRequests`).
-   pub friend_requests_sort_rva:           Option<u64>,
-   /// `ExpandedGuildFolderStore::toggle_expanded_folder` (`betterFolders`).
-   pub folder_toggle_rva:                  Option<u64>,
-   /// `ExpandedGuildFolderStore::collapse_all_folders` (`betterFolders`).
-   pub folder_collapse_all_rva:            Option<u64>,
-   /// Member timeout icon `MODERATE_MEMBERS` permission gate
-   /// (`showHiddenThings`).
-   pub timeout_perm_gate_rva:              Option<u64>,
-   /// Mod View shared guild-permission gate (`showHiddenThings`).
-   pub mod_view_perm_gate_rva:             Option<u64>,
-}
-
-impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 41;
-   pub const TOTAL_OFFSET_FIELDS: usize = 3;
-
-   /// Returns every scalar Wave 3/3b RVA field paired with its optional RVA.
-   pub fn all_fields(&self) -> [(&'static str, Option<u64>); Self::TOTAL_FIELDS] {
-      [
-         ("link_open_checked_rva", self.link_open_checked_rva),
-         ("suspicious_download_rva", self.suspicious_download_rva),
-         ("chat_start_edit_rva", self.chat_start_edit_rva),
-         ("chat_set_reply_rva", self.chat_set_reply_rva),
-         ("emoji_autocomplete_rva", self.emoji_autocomplete_rva),
-         ("gif_picker_front_page_rva", self.gif_picker_front_page_rva),
-         (
-            "gif_picker_front_page_poll_rva",
-            self.gif_picker_front_page_poll_rva,
-         ),
-         (
-            "gif_picker_load_favorites_rva",
-            self.gif_picker_load_favorites_rva,
-         ),
-         (
-            "gif_picker_load_favorites_poll_rva",
-            self.gif_picker_load_favorites_poll_rva,
-         ),
-         ("animate_gifs_rva", self.animate_gifs_rva),
-         ("animate_emojis_rva", self.animate_emojis_rva),
-         ("animate_stickers_rva", self.animate_stickers_rva),
-         ("forum_default_sort_rva", self.forum_default_sort_rva),
-         ("forum_default_layout_rva", self.forum_default_layout_rva),
-         (
-            "forum_default_tag_setting_rva",
-            self.forum_default_tag_setting_rva,
-         ),
-         ("pending_count_rva", self.pending_count_rva),
-         ("guild_muted_badge_rva", self.guild_muted_badge_rva),
-         ("media_pip_gate_1_rva", self.media_pip_gate_1_rva),
-         ("media_pip_gate_2_rva", self.media_pip_gate_2_rva),
-         ("media_pip_gate_3_rva", self.media_pip_gate_3_rva),
-         (
-            "voice_msg_recording_gate_rva",
-            self.voice_msg_recording_gate_rva,
-         ),
-         (
-            "voice_msg_recording_exp_rva",
-            self.voice_msg_recording_exp_rva,
-         ),
-         (
-            "spoiler_inline_revealed_rva",
-            self.spoiler_inline_revealed_rva,
-         ),
-         ("spoiler_app_revealed_rva", self.spoiler_app_revealed_rva),
-         (
-            "spoiler_state_revealed_rva",
-            self.spoiler_state_revealed_rva,
-         ),
-         ("avatar_zoom_slider_rva", self.avatar_zoom_slider_rva),
-         ("avatar_zoom_set_rva", self.avatar_zoom_set_rva),
-         ("avatar_status_geom_rva", self.avatar_status_geom_rva),
-         ("profile_theme_render_rva", self.profile_theme_render_rva),
-         (
-            "syntax_highlight_dispatch_rva",
-            self.syntax_highlight_dispatch_rva,
-         ),
-         ("media_viewer_zoom_rva", self.media_viewer_zoom_rva),
-         ("max_zoom_formula_rva", self.max_zoom_formula_rva),
-         ("zoom_wheel_step_rva", self.zoom_wheel_step_rva),
-         ("zoom_out_step_rva", self.zoom_out_step_rva),
-         ("upload_file_action_rva", self.upload_file_action_rva),
-         ("channel_attach_open_rva", self.channel_attach_open_rva),
-         ("friend_requests_sort_rva", self.friend_requests_sort_rva),
-         ("folder_toggle_rva", self.folder_toggle_rva),
-         ("folder_collapse_all_rva", self.folder_collapse_all_rva),
-         ("timeout_perm_gate_rva", self.timeout_perm_gate_rva),
-         ("mod_view_perm_gate_rva", self.mod_view_perm_gate_rva),
-      ]
-   }
-
-   /// Returns every dynamically decoded Wave 3b struct field offset.
-   pub fn offset_fields(&self) -> [(&'static str, Option<usize>); Self::TOTAL_OFFSET_FIELDS] {
-      [
-         ("tooltip_builder_off", self.tooltip_builder_off),
-         ("hoverable_tooltip_off", self.hoverable_tooltip_off),
-         ("media_viewer_zoom_off", self.media_viewer_zoom_off),
-      ]
-   }
-
-   /// Counts how many Wave 3/3b targets resolved (scalar RVAs, offsets, and
-   /// non-empty `blocked_row_builder_rvas`).
-   pub fn resolved_count(&self) -> usize {
-      self
-         .all_fields()
-         .into_iter()
-         .filter(|(_, v)| v.is_some())
-         .count()
-         + self
-            .offset_fields()
-            .into_iter()
-            .filter(|(_, v)| v.is_some())
-            .count()
-         + usize::from(!self.blocked_row_builder_rvas.is_empty())
-   }
-
-   /// Whether both `AlwaysTrust` gates (`link_open_checked_rva` and
-   /// `suspicious_download_rva`) resolved.
-   pub const fn has_always_trust(&self) -> bool {
-      self.link_open_checked_rva.is_some() && self.suspicious_download_rva.is_some()
-   }
-
-   /// Whether both `BetterGifPicker` launchers resolved.
-   pub const fn has_better_gif_picker(&self) -> bool {
-      self.gif_picker_front_page_rva.is_some() && self.gif_picker_load_favorites_rva.is_some()
-   }
-}
+const GIF_NEW_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x100..=0x8000;
 
 /// Rodata string VAs and `(&str)` descriptor slots collected once before the
 /// shared single-pass code-reference scan.
 pub(crate) struct Wave3Anchors {
-   susp_downloads:        HashSet<u64>,
-   susp_releases:         HashSet<u64>,
-   susp_archive_refs:     HashSet<u64>,
-   susp_user_attachments: HashSet<u64>,
-   link_quest_preview:    HashSet<u64>,
-   link_riot_accounts:    HashSet<u64>,
-   gif_front_page:        HashSet<u64>,
-   gif_load_favorites:    HashSet<u64>,
-   wave3b:                super::wave3b::Wave3bAnchors,
-   wave3c:                super::wave3c::Wave3cAnchors,
-   wave4:                 super::wave4::Wave4Anchors,
+   susp_downloads:         HashSet<u64>,
+   susp_releases:          HashSet<u64>,
+   susp_archive_refs:      HashSet<u64>,
+   susp_user_attachments:  HashSet<u64>,
+   link_quest_preview:     HashSet<u64>,
+   link_riot_accounts:     HashSet<u64>,
+   gif_front_page:         HashSet<u64>,
+   gif_load_favorites:     HashSet<u64>,
+   wave3b:                 super::wave3b::Wave3bAnchors,
+   wave3c:                 super::wave3c::Wave3cAnchors,
+   wave4:                  super::wave4::Wave4Anchors,
+   wave4_muted_badge:      super::wave4_muted_badge::Wave4MutedBadgeAnchors,
+   wave4_emoji:            super::wave4_emoji::Wave4EmojiAnchors,
+   wave4_profile_mentions: super::wave4_profile_mentions::Wave4ProfileMentionsAnchors,
+   wave4_actions:          super::wave4_actions::Wave4ActionsAnchors,
+   wave4_chat_ops:         super::wave4_chat_ops::Wave4ChatOpsAnchors,
+   wave4_mention_subfuncs: super::wave4_mention_subfuncs::Wave4MentionSubfuncAnchors,
 }
 
 pub(super) fn direct_and_slots(img: &BinaryImage<'_>, needle: &[u8]) -> HashSet<u64> {
@@ -317,17 +89,26 @@ pub(super) fn direct_and_slots(img: &BinaryImage<'_>, needle: &[u8]) -> HashSet<
 impl Wave3Anchors {
    pub(crate) fn collect(img: &BinaryImage<'_>) -> Self {
       Self {
-         susp_downloads:        direct_and_slots(img, SUSP_DOWNLOADS),
-         susp_releases:         direct_and_slots(img, SUSP_RELEASES),
-         susp_archive_refs:     direct_and_slots(img, SUSP_ARCHIVE_REFS),
-         susp_user_attachments: direct_and_slots(img, SUSP_USER_ATTACHMENTS),
-         link_quest_preview:    direct_and_slots(img, LINK_QUEST_PREVIEW),
-         link_riot_accounts:    direct_and_slots(img, LINK_RIOT_ACCOUNTS),
-         gif_front_page:        direct_and_slots(img, GIF_FRONT_PAGE_CLOSURE),
-         gif_load_favorites:    direct_and_slots(img, GIF_LOAD_FAVORITES_CLOSURE),
-         wave3b:                super::wave3b::Wave3bAnchors::collect(img),
-         wave3c:                super::wave3c::Wave3cAnchors::collect(img),
-         wave4:                 super::wave4::Wave4Anchors::collect(img),
+         susp_downloads:         direct_and_slots(img, SUSP_DOWNLOADS),
+         susp_releases:          direct_and_slots(img, SUSP_RELEASES),
+         susp_archive_refs:      direct_and_slots(img, SUSP_ARCHIVE_REFS),
+         susp_user_attachments:  direct_and_slots(img, SUSP_USER_ATTACHMENTS),
+         link_quest_preview:     direct_and_slots(img, LINK_QUEST_PREVIEW),
+         link_riot_accounts:     direct_and_slots(img, LINK_RIOT_ACCOUNTS),
+         gif_front_page:         direct_and_slots(img, GIF_FRONT_PAGE_CLOSURE),
+         gif_load_favorites:     direct_and_slots(img, GIF_LOAD_FAVORITES_CLOSURE),
+         wave3b:                 super::wave3b::Wave3bAnchors::collect(img),
+         wave3c:                 super::wave3c::Wave3cAnchors::collect(img),
+         wave4:                  super::wave4::Wave4Anchors::collect(img),
+         wave4_muted_badge:      super::wave4_muted_badge::Wave4MutedBadgeAnchors::collect(img),
+         wave4_emoji:            super::wave4_emoji::Wave4EmojiAnchors::collect(img),
+         wave4_profile_mentions:
+            super::wave4_profile_mentions::Wave4ProfileMentionsAnchors::collect(img),
+         wave4_actions:          super::wave4_actions::Wave4ActionsAnchors::collect(img),
+         wave4_chat_ops:         super::wave4_chat_ops::Wave4ChatOpsAnchors::collect(img),
+         wave4_mention_subfuncs: super::wave4_mention_subfuncs::Wave4MentionSubfuncAnchors::collect(
+            img,
+         ),
       }
    }
 
@@ -347,6 +128,12 @@ impl Wave3Anchors {
       self.wave3b.extend_targets(out);
       self.wave3c.extend_targets(out);
       self.wave4.extend_targets(out);
+      self.wave4_muted_badge.extend_targets(out);
+      self.wave4_emoji.extend_targets(out);
+      self.wave4_profile_mentions.extend_targets(out);
+      self.wave4_actions.extend_targets(out);
+      self.wave4_chat_ops.extend_targets(out);
+      self.wave4_mention_subfuncs.extend_targets(out);
    }
 }
 
@@ -438,12 +225,14 @@ pub(crate) fn locate_wave3_with_gpui(
       wrap_targets.insert(s);
    }
    let caller_hits = find_callers(img, &wrap_targets);
-   let gif_picker_front_page_rva = gif_front_wrap
-      .and_then(|(s, _)| unique_caller(img, &caller_hits, s, GIF_LAUNCHER_SIZE_RANGE))
-      .map(|va| img.va_to_rva(va));
-   let gif_picker_load_favorites_rva = gif_fav_wrap
-      .and_then(|(s, _)| unique_caller(img, &caller_hits, s, GIF_LAUNCHER_SIZE_RANGE))
-      .map(|va| img.va_to_rva(va));
+   let gif_front_va = gif_front_wrap
+      .and_then(|(s, _)| unique_caller(img, &caller_hits, s, GIF_LAUNCHER_SIZE_RANGE));
+   let gif_fav_va =
+      gif_fav_wrap.and_then(|(s, _)| unique_caller(img, &caller_hits, s, GIF_LAUNCHER_SIZE_RANGE));
+   let gif_picker_front_page_rva = gif_front_va.map(|va| img.va_to_rva(va));
+   let gif_picker_load_favorites_rva = gif_fav_va.map(|va| img.va_to_rva(va));
+   let gif_picker_new_rva =
+      locate_gif_picker_new(img, gif_front_va, gif_fav_va).map(|va| img.va_to_rva(va));
 
    let mut sigs = Wave3HookSigs {
       link_open_checked_rva: link_open_checked_va.map(|va| img.va_to_rva(va)),
@@ -452,6 +241,7 @@ pub(crate) fn locate_wave3_with_gpui(
       gif_picker_front_page_poll_rva,
       gif_picker_load_favorites_rva,
       gif_picker_load_favorites_poll_rva,
+      gif_picker_new_rva,
       ..Wave3HookSigs::default()
    };
    super::wave3b::populate_wave3b(
@@ -465,6 +255,32 @@ pub(crate) fn locate_wave3_with_gpui(
    super::wave3c::populate_wave3c(img, &anchors.wave3c, all_refs, &mut sigs);
    super::wave4::populate_wave4(img, &anchors.wave4, all_refs, &mut sigs);
    super::wave3_zoom::populate_image_zoom(img, &mut sigs);
+   super::wave4_muted_badge::populate_wave4_muted_badge(
+      img,
+      &anchors.wave4_muted_badge,
+      all_refs,
+      &mut sigs,
+   );
+   super::wave4_emoji::populate_wave4_emoji(img, &anchors.wave4_emoji, all_refs, &mut sigs);
+   super::wave4_profile_mentions::populate_wave4_profile_mentions(
+      img,
+      &anchors.wave4_profile_mentions,
+      all_refs,
+      &mut sigs,
+   );
+   super::wave4_actions::populate_wave4_actions(img, &anchors.wave4_actions, all_refs, &mut sigs);
+   super::wave4_chat_ops::populate_wave4_chat_ops(
+      img,
+      &anchors.wave4_chat_ops,
+      all_refs,
+      &mut sigs,
+   );
+   super::wave4_mention_subfuncs::populate_wave4_mention_subfuncs(
+      img,
+      &anchors.wave4_mention_subfuncs,
+      all_refs,
+      &mut sigs,
+   );
    sigs
 }
 
@@ -550,5 +366,77 @@ fn unique_caller(
    }
    (callers.len() == 1)
       .then(|| callers.into_iter().next())
+      .flatten()
+}
+
+fn caller_funcs_excluding(
+   img: &BinaryImage<'_>,
+   caller_hits: &[(u64, u64)],
+   target_va: u64,
+) -> BTreeSet<Func> {
+   let mut out = BTreeSet::new();
+   for &(site_va, dst_va) in caller_hits {
+      if dst_va != target_va {
+         continue;
+      }
+      let Some(fr) = img.find_function(site_va) else {
+         continue;
+      };
+      if fr.start != target_va {
+         out.insert((fr.start, fr.end));
+      }
+   }
+   out
+}
+
+/// Locates `GifPicker::new` as the unique function calling
+/// `fetch_front_page` directly and `load_favorites` either directly or through
+/// a single intermediate launcher helper (`0x26025dc` on macOS `arm64`).
+fn locate_gif_picker_new(
+   img: &BinaryImage<'_>,
+   front_va: Option<u64>,
+   fav_va: Option<u64>,
+) -> Option<u64> {
+   let (Some(front_va), Some(fav_va)) = (front_va, fav_va) else {
+      return None;
+   };
+   let targets = HashSet::from([front_va, fav_va]);
+   let hits = find_callers(img, &targets);
+   let front_callers = caller_funcs_excluding(img, &hits, front_va);
+   let fav_callers = caller_funcs_excluding(img, &hits, fav_va);
+
+   let direct: Vec<u64> = front_callers
+      .intersection(&fav_callers)
+      .copied()
+      .filter(|f| GIF_NEW_SIZE_RANGE.contains(&size(*f)))
+      .map(|f| f.0)
+      .collect();
+   if !direct.is_empty() {
+      return (direct.len() == 1).then(|| direct[0]);
+   }
+
+   let front_starts: HashSet<u64> = front_callers.iter().map(|f| f.0).collect();
+   let fav_launchers: HashSet<u64> = fav_callers
+      .iter()
+      .map(|f| f.0)
+      .filter(|va| *va != front_va && !front_starts.contains(va))
+      .collect();
+   if fav_launchers.is_empty() {
+      return None;
+   }
+   let mut matches = BTreeSet::new();
+   for &func in &front_callers {
+      if !GIF_NEW_SIZE_RANGE.contains(&size(func)) {
+         continue;
+      }
+      if super::wave4_muted_badge::outgoing_calls_and_tails(img, func)
+         .iter()
+         .any(|dst| *dst != func.0 && fav_launchers.contains(dst))
+      {
+         matches.insert(func.0);
+      }
+   }
+   (matches.len() == 1)
+      .then(|| matches.into_iter().next())
       .flatten()
 }

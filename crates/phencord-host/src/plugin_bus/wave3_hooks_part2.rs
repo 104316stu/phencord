@@ -171,9 +171,9 @@ pub(super) unsafe fn install_part2(
    let shiki_on = attach_all || is_policy_enabled(POLICY_SHIKI_CODEBLOCKS);
    let image_zoom_on = attach_all || is_policy_enabled(POLICY_IMAGE_ZOOM);
    // SAFETY: `syntax_highlight_dispatch_rva` matches the triple-OS `sret` ABI
-   // wired in `shiki_hook::install_shiki_hook`, and the three `imageZoom` RVAs
-   // are pure-float leaves wired in
-   // `image_zoom_hook::install_image_zoom_hooks`.
+   // wired in `shiki_hook::install_shiki_hook`, the three `imageZoom` RVAs are
+   // pure-float leaves wired in `image_zoom_hook::install_image_zoom_hooks`,
+   // and `sigs.gif_picker_new_rva` is validated against `base_live`.
    unsafe {
       shiki_hook::install_shiki_hook(&mut summary, shiki_on, base_live, sigs, outcome);
       image_zoom_hook::install_image_zoom_hooks(
@@ -182,6 +182,13 @@ pub(super) unsafe fn install_part2(
          base_live,
          sigs,
          outcome,
+      );
+      super::gif_picker_hook::install_gif_picker_hook(
+         &mut summary,
+         base_live,
+         sigs,
+         outcome,
+         only_active,
       );
    }
 

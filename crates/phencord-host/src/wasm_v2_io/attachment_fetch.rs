@@ -207,6 +207,46 @@ fn execute_fetch(
 }
 
 /// Validates `url`, allocates a cancellable handle, and downloads up to
+/// `max_bytes` (`<= MAX_ATTACHMENT_BYTES`) on a bounded SSRF-safe worker
+/// thread, invoking `on_done` only if the plugin request was not revoked.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn fetch_bounded_cdn_bytes(
+   plugin_id: &str,
+   url: &str,
+   max_bytes: usize,
+   on_done: impl FnOnce(Result<AttachmentPayload, HostError>) + Send + 'static,
+) -> bool {
+   if !is_valid_attachment_url(url) || max_bytes == 0 || max_bytes > MAX_ATTACHMENT_BYTES {
+      return false;
+   }
+   let Ok(permit) = WorkerPermit::acquire() else {
+      return false;
+   };
+   let Ok((req_id, cancelled)) = state::alloc_request(plugin_id, RequestKind::Attachment) else {
+      return false;
+   };
+   let pid = plugin_id.to_owned();
+   let url_owned = url.to_owned();
+
+   let spawned = std::thread::Builder::new()
+      .name("phencord-cdn-bytes".to_owned())
+      .spawn(move || {
+         let _permit = permit;
+         let agent = build_cdn_agent(FETCH_TIMEOUT);
+         let result = execute_fetch(&agent, &url_owned, max_bytes, &cancelled);
+         if state::finish_request(req_id, &pid) {
+            on_done(result);
+         }
+      });
+
+   if spawned.is_err() {
+      state::abort_request(req_id);
+      return false;
+   }
+   true
+}
+
+/// Validates `url`, allocates a cancellable handle, and downloads up to
 /// `512 KiB` on a bounded worker thread.
 pub(crate) fn fetch_attachment(plugin_id: &str, url: &str) -> Result<u64, HostError> {
    if !is_valid_attachment_url(url) {

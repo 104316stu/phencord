@@ -131,7 +131,7 @@ pub(crate) fn owned_shared_string(s: &str) -> Option<SharedString> {
 /// # Safety
 /// `ss` must point at an owned, initialised `SharedString` that nobody reads
 /// afterwards.
-pub(super) unsafe fn drop_shared_string(ss: *mut u8) {
+pub(crate) unsafe fn drop_shared_string(ss: *mut u8) {
    // SAFETY: `ss` is a valid `SharedString` per the contract; tag at 0,
    // `(inner, len)` at 8.
    let (tag, inner, len) = unsafe {

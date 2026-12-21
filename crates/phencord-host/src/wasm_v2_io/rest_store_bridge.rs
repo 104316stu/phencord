@@ -320,6 +320,8 @@ fn role_to_json(role: &StoreRole) -> Value {
       "id": role.id.to_string(),
       "name": role.name,
       "permissions": role.permissions.to_string(),
+      "icon": role.icon,
+      "unicode_emoji": role.unicode_emoji,
       "color": role.color,
       "primary_color": role.primary_color,
       "position": role.position,

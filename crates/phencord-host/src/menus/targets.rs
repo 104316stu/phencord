@@ -5,6 +5,8 @@ use std::{
    collections::HashSet,
    sync::{
       LazyLock,
+      Mutex,
+      PoisonError,
       atomic::{
          AtomicU64,
          Ordering,
@@ -54,6 +56,116 @@ static LAST_SEARCH_MSG: AtomicU64 = AtomicU64::new(0);
 static LAST_SEARCH_CHANNEL: AtomicU64 = AtomicU64::new(0);
 static LAST_SEARCH_GUILD: AtomicU64 = AtomicU64::new(0);
 static LAST_SEARCH_AUTHOR: AtomicU64 = AtomicU64::new(0);
+
+/// Short-lived metadata captured from `expr_picker_menu_rva` so Pipeline 2
+/// classifies `expression-picker` menus with URL and snowflake ID even when
+/// Developer Mode is OFF.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ExprPickerMeta {
+   pub(super) ts_ms:      u64,
+   pub(super) is_sticker: bool,
+   pub(super) fav_state:  u8,
+   pub(super) id:         Option<u64>,
+   pub(super) url:        Option<String>,
+}
+
+static LAST_EXPR_PICKER: Mutex<Option<ExprPickerMeta>> = Mutex::new(None);
+
+const ALLOWED_EXPR_CDN_HOSTS: &[&str] = &["cdn.discordapp.com", "media.discordapp.net"];
+const ALLOWED_EMOJI_EXTS: &[&str] = &["png", "gif", "webp", "jpg", "jpeg"];
+const ALLOWED_STICKER_EXTS: &[&str] = &["png", "gif", "webp", "json"];
+
+/// Extracts a validated non-zero emoji/sticker snowflake ID from a strict
+/// Discord CDN URL (`https://{cdn.discordapp.com,media.discordapp.net}/{emojis,stickers}/<id>.<ext>[?...]`).
+pub(super) fn parse_expression_snowflake_from_url(url: &str) -> Option<u64> {
+   if url.len() > 2_048
+      || url.bytes().any(|b| b <= 0x20 || b >= 0x7F)
+      || url.contains('\\')
+      || url.contains('#')
+   {
+      return None;
+   }
+   let rest = url.strip_prefix("https://")?;
+   let (authority, path_and_query) = rest.split_once('/')?;
+   if authority.contains('@') || authority.contains(['[', ']']) {
+      return None;
+   }
+   let host = match authority.split_once(':') {
+      Some((h, "443")) => h,
+      Some(_) => return None,
+      None => authority,
+   };
+   let host_lower = host.to_ascii_lowercase();
+   if !ALLOWED_EXPR_CDN_HOSTS.contains(&host_lower.as_str()) {
+      return None;
+   }
+   let path = path_and_query.split('?').next().unwrap_or(path_and_query);
+   if path.contains("..") {
+      return None;
+   }
+   let (allowed_exts, file) = if let Some(f) = path.strip_prefix("emojis/") {
+      (ALLOWED_EMOJI_EXTS, f)
+   } else {
+      let f = path.strip_prefix("stickers/")?;
+      (ALLOWED_STICKER_EXTS, f)
+   };
+   if file.contains('/') {
+      return None;
+   }
+   let (id_str, ext) = file.rsplit_once('.')?;
+   let ext_lower = ext.to_ascii_lowercase();
+   if !allowed_exts.contains(&ext_lower.as_str()) {
+      return None;
+   }
+   if !(17..=20).contains(&id_str.len()) || !id_str.bytes().all(|b| b.is_ascii_digit()) {
+      return None;
+   }
+   let id = id_str.parse::<u64>().ok()?;
+   (id != 0).then_some(id)
+}
+
+pub(super) fn record_expr_picker_meta(
+   is_sticker: bool,
+   fav_state: u8,
+   id: Option<u64>,
+   url: Option<String>,
+) {
+   let clean_url = url.filter(|u| !u.is_empty() && u.len() <= 2_048);
+   let resolved_id = id.filter(|&v| v != 0).or_else(|| {
+      clean_url
+         .as_deref()
+         .and_then(parse_expression_snowflake_from_url)
+   });
+   let meta = ExprPickerMeta {
+      ts_ms: now_ms(),
+      is_sticker,
+      fav_state,
+      id: resolved_id,
+      url: clean_url,
+   };
+   *LAST_EXPR_PICKER
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner) = Some(meta);
+}
+
+pub(super) fn clear_expr_picker_meta() {
+   *LAST_EXPR_PICKER
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+pub(super) fn fresh_expr_picker_meta() -> Option<ExprPickerMeta> {
+   let now = now_ms();
+   let guard = LAST_EXPR_PICKER
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let meta = guard.as_ref()?;
+   if meta.ts_ms != 0 && now.saturating_sub(meta.ts_ms) <= TARGET_FRESHNESS_MS {
+      Some(meta.clone())
+   } else {
+      None
+   }
+}
 
 fn now_ms() -> u64 {
    // Bias past `TARGET_FRESHNESS_MS` so valid timestamps are always non-zero
@@ -312,6 +424,16 @@ pub(super) fn expire_guild_target_for_tests() {
 }
 
 #[cfg(test)]
+pub(super) fn expire_expr_picker_for_tests() {
+   let mut guard = LAST_EXPR_PICKER
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   if let Some(meta) = guard.as_mut() {
+      meta.ts_ms = 1;
+   }
+}
+
+#[cfg(test)]
 pub(super) fn reset_targets_for_tests() {
    CAPTURE_SEQ.store(0, Ordering::Release);
    LAST_MSG_SEQ.store(0, Ordering::Release);
@@ -334,4 +456,7 @@ pub(super) fn reset_targets_for_tests() {
    LAST_SEARCH_CHANNEL.store(0, Ordering::Release);
    LAST_SEARCH_GUILD.store(0, Ordering::Release);
    LAST_SEARCH_AUTHOR.store(0, Ordering::Release);
+   *LAST_EXPR_PICKER
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner) = None;
 }

@@ -30,6 +30,7 @@ mod ui_quotes_mosaic;
 mod ui_roles_typing;
 mod upload_slots;
 mod wave3;
+mod wave3_sigs;
 #[cfg(test)] mod wave3_tests;
 mod wave3_zoom;
 #[cfg(test)] mod wave3_zoom_tests;
@@ -40,6 +41,18 @@ mod wave3b_part2;
 mod wave3c;
 #[cfg(test)] mod wave3c_tests;
 mod wave4;
+mod wave4_actions;
+#[cfg(test)] mod wave4_actions_tests;
+mod wave4_chat_ops;
+#[cfg(test)] mod wave4_chat_ops_tests;
+mod wave4_emoji;
+#[cfg(test)] mod wave4_emoji_tests;
+mod wave4_mention_subfuncs;
+#[cfg(test)] mod wave4_mention_subfuncs_tests;
+mod wave4_muted_badge;
+#[cfg(test)] mod wave4_muted_badge_tests;
+mod wave4_profile_mentions;
+#[cfg(test)] mod wave4_profile_mentions_tests;
 #[cfg(test)] mod wave4_tests;
 
 use std::collections::{

@@ -2283,6 +2283,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-account-panel-server-profile"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "phencord-plugin-always-animate"
 version = "0.2.0"
 dependencies = [
@@ -2336,6 +2345,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-better-gif-picker"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+]
+
+[[package]]
 name = "phencord-plugin-better-role-context"
 version = "0.2.0"
 dependencies = [
@@ -2369,6 +2385,13 @@ dependencies = [
 
 [[package]]
 name = "phencord-plugin-better-settings"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+]
+
+[[package]]
+name = "phencord-plugin-better-upload-button"
 version = "0.2.0"
 dependencies = [
  "phencord-sdk",
@@ -2530,12 +2553,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-expression-manager"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "phencord-plugin-fake-profile-themes"
 version = "0.2.0"
 dependencies = [
  "phencord-sdk",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "phencord-plugin-fav-emoji-first"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
 ]
 
 [[package]]
@@ -2701,6 +2740,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-mention-avatars"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "phencord-plugin-message-click-actions"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "phencord-plugin-message-latency"
 version = "0.2.0"
 dependencies = [
@@ -2738,6 +2795,13 @@ dependencies = [
  "phencord-sdk",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "phencord-plugin-muted-servers-activity-badge"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
 ]
 
 [[package]]
@@ -2811,6 +2875,13 @@ dependencies = [
  "phencord-sdk",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "phencord-plugin-no-server-emojis"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
 ]
 
 [[package]]
@@ -2991,6 +3062,13 @@ dependencies = [
  "phencord-sdk",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "phencord-plugin-reveal-all-spoilers"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
 ]
 
 [[package]]
@@ -3292,6 +3370,15 @@ dependencies = [
 
 [[package]]
 name = "phencord-plugin-vc-narrator"
+version = "0.2.0"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "phencord-plugin-vencord-toolbox"
 version = "0.2.0"
 dependencies = [
  "phencord-sdk",

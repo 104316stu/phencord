@@ -1,5 +1,5 @@
-//! Declarative catalog entries (13 specs: `accountPanelServerProfile` ..
-//! `favEmojiFirst`).
+//! Declarative catalog entries (7 specs: `addAttachments` ..
+//! `f8break`).
 
 use crate::plugins::api::{
    HookCaps,
@@ -8,53 +8,14 @@ use crate::plugins::api::{
 
 pub(super) static SPECS: &[PluginSpec] = &[
    spec!(
-      "accountPanelServerProfile",
-      "AccountPanelServerProfile",
-      "Right click your account panel in the bottom left to view your profile in the current server",
-      ["aerosstube"],
-      ["Appearance", "Servers"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
-      [s_bool!(
-         "prioritizeServerProfile",
-         "Prioritize Server Profile",
-         "Prioritize Server Profile when left clicking your account panel",
-         false,
-         false
-      ),],
-   ),
-   spec!(
       "addAttachments",
       "AddAttachments",
-      "Allows you to add new attachments while editing messages",
+      "Allows you to add new attachments while editing messages (unsupported on Phoenix: text-only edit UI and no upload-slot/file-picker bridge)",
       ["aerosstube"],
       [],
       (false, false, false, false),
       [],
       HookCaps(HookCaps::EDIT_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
-      [],
-   ),
-   spec!(
-      "betterGifPicker",
-      "BetterGifPicker",
-      "Makes the gif picker open the favourite category by default",
-      ["aerosstube"],
-      ["Emotes", "Customisation"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
-      [],
-   ),
-   spec!(
-      "betterUploadButton",
-      "BetterUploadButton",
-      "Upload with a single click, open menu with right click",
-      ["aerosstube"],
-      ["Utility", "Shortcuts"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
       [],
    ),
    spec!(
@@ -174,39 +135,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       ],
    ),
    spec!(
-      "expressionManager",
-      "ExpressionManager",
-      "Clone Emotes & Stickers. Adds context menu options to quickly clone, edit, or delete them. Also adds Copy & Save options for stickers",
-      ["aerosstube"],
-      ["Emotes", "Servers"],
-      (false, false, false, false),
-      [],
-      HookCaps(HookCaps::OUTGOING_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
-      [
-         s_bool!(
-            "editAndDelete",
-            "Edit And Delete",
-            "Add \"Edit\" and \"Delete\" options to the expression picker context menu",
-            true,
-            false
-         ),
-         s_bool!(
-            "stickerCopyAndOpen",
-            "Sticker Copy And Open",
-            "Add \"Copy Sticker Link\" and \"Open Sticker Link\" options to the sticker context menu",
-            true,
-            false
-         ),
-         s_bool!(
-            "recents",
-            "Recents",
-            "Add \"Remove from Recents\" option to the context menu of frequently used expressions",
-            true,
-            false
-         ),
-      ],
-   ),
-   spec!(
       "f8break",
       "F8Break",
       "Pause the client when you press F8 with DevTools (+ breakpoints) open.",
@@ -215,17 +143,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       (false, false, false, false),
       [],
       HookCaps::NONE,
-      [],
-   ),
-   spec!(
-      "favEmojiFirst",
-      "FavoriteEmojiFirst",
-      "Puts your favorite emoji first in the emoji autocomplete.",
-      ["aerosstube"],
-      ["Emotes", "Customisation"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
       [],
    ),
 ];

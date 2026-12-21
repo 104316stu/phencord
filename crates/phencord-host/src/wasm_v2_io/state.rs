@@ -85,22 +85,23 @@ pub(crate) type OnVisibleChannelCallback = Arc<dyn Fn(&str, u64, Option<String>)
 /// merges (or by unit tests).
 #[derive(Clone, Default)]
 pub(crate) struct IoCallbacks {
-   pub(crate) on_ui:                  Option<OnUiCallback>,
-   pub(crate) on_ui_text:             Option<OnUiTextCallback>,
-   pub(crate) on_ui_action:           Option<OnUiActionCallback>,
-   pub(crate) on_ui_mouse_action:     Option<OnUiMouseCallback>,
-   pub(crate) has_ui_mouse_grant:     Option<HasUiMouseGrantCallback>,
-   pub(crate) build_menu_items:       Option<BuildMenuCallback>,
-   pub(crate) on_menu_click:          Option<OnMenuClickCallback>,
-   pub(crate) on_picker_send:         Option<OnPickerSendCallback>,
-   pub(crate) rewrite_upload_name:    Option<RewriteFilenameCallback>,
-   pub(crate) on_rest_response:       Option<OnRestResponseCallback>,
-   pub(crate) on_rest_intercept:      Option<OnRestInterceptCallback>,
-   pub(crate) on_attachment_response: Option<OnAttachmentResponseCallback>,
-   pub(crate) on_store_response:      Option<OnStoreResponseCallback>,
+   pub(crate) on_ui:                     Option<OnUiCallback>,
+   pub(crate) on_ui_text:                Option<OnUiTextCallback>,
+   pub(crate) on_ui_action:              Option<OnUiActionCallback>,
+   pub(crate) on_ui_mouse_action:        Option<OnUiMouseCallback>,
+   pub(crate) has_ui_mouse_grant:        Option<HasUiMouseGrantCallback>,
+   pub(crate) has_message_actions_grant: Option<HasUiMouseGrantCallback>,
+   pub(crate) build_menu_items:          Option<BuildMenuCallback>,
+   pub(crate) on_menu_click:             Option<OnMenuClickCallback>,
+   pub(crate) on_picker_send:            Option<OnPickerSendCallback>,
+   pub(crate) rewrite_upload_name:       Option<RewriteFilenameCallback>,
+   pub(crate) on_rest_response:          Option<OnRestResponseCallback>,
+   pub(crate) on_rest_intercept:         Option<OnRestInterceptCallback>,
+   pub(crate) on_attachment_response:    Option<OnAttachmentResponseCallback>,
+   pub(crate) on_store_response:         Option<OnStoreResponseCallback>,
    #[allow(dead_code)]
-   pub(crate) on_composer_text:       Option<OnComposerTextCallback>,
-   pub(crate) on_visible_channel:     Option<OnVisibleChannelCallback>,
+   pub(crate) on_composer_text:          Option<OnComposerTextCallback>,
+   pub(crate) on_visible_channel:        Option<OnVisibleChannelCallback>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +207,7 @@ static HAS_UI_TEXT_SCOPES: AtomicBool = AtomicBool::new(false);
 static HAS_MENU_CONTRIBUTORS: AtomicBool = AtomicBool::new(false);
 static HAS_MENU_P1_CONTRIBUTORS: AtomicBool = AtomicBool::new(false);
 static HAS_MENU_P2_CONTRIBUTORS: AtomicBool = AtomicBool::new(false);
+static HAS_EXPR_PICKER_CONTRIBUTORS: AtomicBool = AtomicBool::new(false);
 static HAS_PICKER_GIF: AtomicBool = AtomicBool::new(false);
 static HAS_PICKER_STICKER: AtomicBool = AtomicBool::new(false);
 static HAS_UPLOAD_FILENAME_POLICY: AtomicBool = AtomicBool::new(false);
@@ -216,6 +218,7 @@ static SUBSCRIBED_REST_CLASSES: AtomicU32 = AtomicU32::new(0);
 pub(crate) use super::deferred::dirty_io_flags_for_tests;
 pub(crate) use super::deferred::{
    IO_DIRTY_BUS_RESYNC,
+   IO_DIRTY_MENUS_EXPR_PICKER,
    IO_DIRTY_MENUS_P1,
    IO_DIRTY_MENUS_P2,
    IO_DIRTY_REST_SYNC,
@@ -253,6 +256,11 @@ pub(crate) fn has_menu_p1_contributors() -> bool {
 #[inline]
 pub(crate) fn has_menu_p2_contributors() -> bool {
    HAS_MENU_P2_CONTRIBUTORS.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub(crate) fn has_expr_picker_contributors() -> bool {
+   HAS_EXPR_PICKER_CONTRIBUTORS.load(Ordering::Relaxed)
 }
 
 #[inline]
@@ -311,6 +319,16 @@ pub(crate) fn plugin_allows_ui_mouse(plugin_id: &str) -> bool {
    }
 }
 
+/// Returns whether `plugin_id` holds `GrantV2::MessageActions`. Fails closed
+/// (`false`) when no grant callback is registered so gesture tokens are never
+/// minted without explicit host grant verification.
+pub(crate) fn plugin_allows_message_actions(plugin_id: &str) -> bool {
+   match callbacks().has_message_actions_grant {
+      Some(f) => f(plugin_id),
+      None => false,
+   }
+}
+
 /// Replaces all pluggable dispatch callbacks (called once by `wasm_bridge`
 /// after Stage 0C-1 merges, or by tests).
 #[allow(dead_code)]
@@ -360,9 +378,14 @@ pub(super) fn publish_flags(st: &IoState) -> u32 {
       .menu_contributors
       .values()
       .any(|kinds| kinds.iter().any(|&k| menu_kind_is_pipeline2(k)));
+   let has_expr_picker = st
+      .menu_contributors
+      .values()
+      .any(|kinds| kinds.contains(&MenuKind::ExpressionPicker));
    HAS_MENU_CONTRIBUTORS.store(has_menu, Ordering::Release);
    HAS_MENU_P1_CONTRIBUTORS.store(has_p1, Ordering::Release);
    HAS_MENU_P2_CONTRIBUTORS.store(has_p2, Ordering::Release);
+   HAS_EXPR_PICKER_CONTRIBUTORS.store(has_expr_picker, Ordering::Release);
    let want_gif = st.picker_policies.values().any(|&(g, _)| g);
    let want_sticker = st.picker_policies.values().any(|&(_, s)| s);
    HAS_PICKER_GIF.store(want_gif, Ordering::Release);

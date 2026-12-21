@@ -75,12 +75,15 @@ pub const MOD_PLATFORM: u8 = 8;
 /// modifier keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct UiAction {
-   pub key:       u32,
-   pub arg:       u64,
+   pub key:             u32,
+   pub arg:             u64,
    /// Click count (`1` for a single or keyboard click, `2` for a double-click).
-   pub clicks:    u8,
+   pub clicks:          u8,
    /// Modifier bitmask (`MOD_CTRL | MOD_SHIFT | MOD_ALT | MOD_PLATFORM`).
-   pub modifiers: u8,
+   pub modifiers:       u8,
+   /// True only for real pointer events (false for `ClickEvent::Keyboard` or
+   /// synthetic actions).
+   pub trusted_pointer: bool,
 }
 
 #[allow(dead_code)]
@@ -91,6 +94,7 @@ impl UiAction {
          arg,
          clicks: 0,
          modifiers: 0,
+         trusted_pointer: false,
       }
    }
 }
