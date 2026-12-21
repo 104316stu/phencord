@@ -80,7 +80,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-          targets: x86_64-apple-darwin,wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-rust
@@ -103,6 +103,20 @@ jobs:
           PHENCORD_EMBED_WASM_BUNDLE_PATH="$EMBED_DIR/phencord-plugins-wasm.tar.gz" \
           PHENCORD_EMBED_WASM_MANIFEST_PATH="$EMBED_DIR/plugins-manifest.json" \
             cargo clippy -p phencord-installer --all-targets -- -D warnings
+
+  check-macos-x86_64:
+    name: check-macos-x86_64
+    if: github.event_name != 'push'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          shared-key: ci-macos-x64
       - name: Cross-check Intel macOS x86_64
         run: cargo check --target x86_64-apple-darwin --workspace
 
