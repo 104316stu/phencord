@@ -456,10 +456,7 @@ fn channel_map_stride(img: &BinaryImage<'_>, f: Func) -> Option<usize> {
          found
       },
       Arch::X64 => {
-         if !x64::x64_checks_channel_map_items(f, bytes)
-            || x64::x64_has_setcc_al(bytes)
-            || x64::x64_normal_call_count(img, f) >= 2
-         {
+         if !x64::x64_checks_channel_map_items(f, bytes) || x64::x64_has_setcc_al(bytes) {
             return None;
          }
          x64::x64_stride(f, bytes)

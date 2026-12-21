@@ -294,21 +294,6 @@ pub(super) fn x64_checks_channel_map_items(_f: Func, bytes: &[u8]) -> bool {
       .any(|w| matches!(w, [0x48, 0x83, 0x79 | 0x7F, 0x30 | 0x50, 0x00]))
 }
 
-/// Counts direct calls to normally returning (non-panic) functions inside `f`.
-pub(super) fn x64_normal_call_count(img: &BinaryImage<'_>, f: Func) -> usize {
-   func_decode::decode_func(img, f.0, f.1)
-      .into_iter()
-      .filter(|s| {
-         let StepOp::Call { target } = s.op else {
-            return false;
-         };
-         let dst = follow_stubs(img, target);
-         img.find_function(dst)
-            .is_some_and(|fr| has_normal_return(img, (fr.start, fr.end)))
-      })
-      .count()
-}
-
 /// Decodes a `ChannelMap` element stride (`0x90` for `User`, `0xC0` for
 /// `Channel`) from an x86-64 function body, returning `None` if absent or
 /// ambiguous.

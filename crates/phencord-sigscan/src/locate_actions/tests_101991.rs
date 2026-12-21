@@ -998,7 +998,96 @@ mod pe_x64_101991_push_and_offsets {
    fn rejects_channel_map_push_decoys_and_matches_exact_101991_wrappers() {
       run_push_decoy_scenario(true, true);
       run_push_decoy_scenario(false, true);
-      run_push_decoy_scenario(false, false);
+      run_push_decoy_scenario(true, false);
+   }
+
+   #[test]
+   fn win_101686_getters_with_two_normal_calls_still_resolve() {
+      let base = 0x1_4000_0000u64;
+      let text_va = base + 0x1000;
+      let ro_va = base + 0x10_0000;
+      let data_va = base + 0x20_0000;
+
+      let path = b"crates\\state-core\\src\\channel_map.rs";
+      let mut rodata = path.to_vec();
+      while !rodata.len().is_multiple_of(8) {
+         rodata.push(0);
+      }
+      let mut data = Vec::new();
+      let loc_get = data_va;
+      data.extend_from_slice(&ro_va.to_le_bytes());
+      data.extend_from_slice(&(path.len() as u64).to_le_bytes());
+      data.extend_from_slice(&247u32.to_le_bytes());
+      data.extend_from_slice(&25u32.to_le_bytes());
+
+      let mut text = Vec::new();
+      let mut starts = Vec::new();
+      let hasher = add_fn(&mut text, &mut starts, text_va, &[], 0x20);
+      let key_eq = add_fn(&mut text, &mut starts, text_va, &[], 0x20);
+
+      let make_getter = |text: &mut Vec<u8>, starts: &mut Vec<u64>, is_channel: bool| -> u64 {
+         let pc = text_va + text.len() as u64;
+         let (sib, shl) = if is_channel {
+            (0x49u8, 0x06u8) // [rcx + 2*rcx]; shl 6 => 0xC0
+         } else {
+            (0xC9u8, 0x04u8) // [rcx + 8*rcx]; shl 4 => 0x90
+         };
+         let mut code = vec![
+            0x48, 0x83, 0x79, 0x30, 0x00, // cmp qword ptr [rcx + 0x30], 0
+            0x48, 0x8D, 0x0C, sib, // lea rcx, [rcx + {2,8}*rcx]
+            0x48, 0xC1, 0xE1, shl, // shl rcx, {6,4}
+         ];
+         emit_call(&mut code, pc, hasher);
+         emit_call(&mut code, pc, key_eq);
+         add_fn(text, starts, text_va, &code, 0x120)
+      };
+      let user_get = make_getter(&mut text, &mut starts, false);
+      let chan_get = make_getter(&mut text, &mut starts, true);
+      starts.push(text_va + text.len() as u64);
+
+      let img = BinaryImage {
+         format:          BinaryFormat::Pe,
+         arch:            Arch::X64,
+         base_va:         base,
+         slide:           0,
+         text:            Section {
+            name:       ".text".to_owned(),
+            va:         text_va,
+            bytes:      &text,
+            executable: true,
+         },
+         rodata:          vec![Section {
+            name:       ".rdata".to_owned(),
+            va:         ro_va,
+            bytes:      &rodata,
+            executable: false,
+         }],
+         data:            vec![Section {
+            name:       ".data".to_owned(),
+            va:         data_va,
+            bytes:      &data,
+            executable: false,
+         }],
+         function_starts: starts,
+         pointer_mode:    PointerMode::Direct,
+         relocs:          Vec::new(),
+      };
+      let anchors = ActionAnchors::collect(&img);
+      let refs = vec![
+         CodeRef {
+            insn_va:   user_get,
+            target_va: loc_get,
+         },
+         CodeRef {
+            insn_va:   chan_get,
+            target_va: loc_get,
+         },
+      ];
+      let sigs = anchors
+         .locate_all_actions(&img, &refs, None, None, None, None, None, None)
+         .expect("Win 101686 getters with 2 normal calls resolve");
+      assert_eq!(sigs.store.user_get_rva, Some(img.va_to_rva(user_get)));
+      assert_eq!(sigs.store.channel_get_rva, Some(img.va_to_rva(chan_get)));
    }
 
    #[test]
