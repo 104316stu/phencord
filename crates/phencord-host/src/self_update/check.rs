@@ -217,8 +217,15 @@ pub(crate) fn should_prompt_at_startup(banner: &UpdateBannerState, notify_enable
    if !notify_enabled {
       return false;
    }
-   if banner.phoenix.status.should_notify() && !banner.phoenix.dismissed {
-      return true;
+   if banner.phoenix.status.should_notify() {
+      let suppressed = if banner.phoenix.status.has_installable_patch() {
+         banner.dismissed
+      } else {
+         banner.phoenix.dismissed
+      };
+      if !suppressed {
+         return true;
+      }
    }
    banner.kind == UpdateKind::NewRelease && !banner.dismissed
 }

@@ -160,6 +160,43 @@ pub(super) fn locate_img_helpers(
    (None, None, None)
 }
 
+fn find_selected_byte_store(
+   arch: crate::image::Arch,
+   csteps: &[func_decode::Step],
+   max_off: Option<usize>,
+) -> Option<usize> {
+   csteps.iter().find_map(|s| {
+      match s.op {
+         StepOp::Store {
+            base,
+            offset,
+            size: 1,
+            ..
+         } if !func_decode::is_stack_reg(arch, base)
+            && (0x200..=0x380).contains(&offset)
+            && max_off.is_none_or(|ph| (offset as usize) < ph) =>
+         {
+            Some(offset as usize)
+         },
+         _ => None,
+      }
+   })
+}
+
+fn has_selected_none_discriminant(csteps: &[func_decode::Step]) -> bool {
+   csteps.iter().any(|s| {
+      matches!(
+         s.op,
+         StepOp::MovImm { value: 0xFF, .. }
+            | StepOp::Store {
+               size: 1,
+               imm: Some(0xFF),
+               ..
+            }
+      )
+   })
+}
+
 /// Decodes native `Mana::Select` helpers anchored on `"add-game-select"`.
 /// Returns `(select_new, select_options, options_takes_vec, options_vec_off,
 /// div_child_select, selected_off, placeholder_off, on_change_off)`.
@@ -221,6 +258,7 @@ pub(super) fn locate_select_helpers(
       // #off]` where `off` in `0x200..=0x380`).
       let mut placeholder_off = None;
       let mut placeholder_fn_va = None;
+      let mut placeholder_pos = None;
       let mut selected_off = None;
       let mut selected_fn_va = None;
       let mut on_change_off = None;
@@ -249,25 +287,12 @@ pub(super) fn locate_select_helpers(
             }) {
                placeholder_off = Some(off);
                placeholder_fn_va = Some(callee);
+               placeholder_pos = Some(idx);
                continue;
             }
          }
          if selected_off.is_none() && callee.abs_diff(select_new_va) <= 0x400 {
-            if let Some(off) = csteps.iter().find_map(|s| {
-               match s.op {
-                  StepOp::Store {
-                     base,
-                     offset,
-                     size: 1,
-                     ..
-                  } if !func_decode::is_stack_reg(img.arch, base)
-                     && (0x200..=0x380).contains(&offset) =>
-                  {
-                     Some(offset as usize)
-                  },
-                  _ => None,
-               }
-            }) {
+            if let Some(off) = find_selected_byte_store(img.arch, &csteps, None) {
                selected_off = Some(off);
                selected_fn_va = Some(callee);
                continue;
@@ -283,6 +308,29 @@ pub(super) fn locate_select_helpers(
          }
       }
 
+      // Fallback when the linker relocates `Select::selected` far from
+      // `Select::new` (e.g. Phoenix `2.0.102043` emits it into the caller's
+      // CGU): scan callees between `placeholder` and `on_change` for the
+      // `Option::None` `0xFF` discriminant and a byte store below
+      // `placeholder_off`.
+      if selected_off.is_none() {
+         let start = placeholder_pos.map_or(0, |p| p + 1);
+         let end = on_change_pos.unwrap_or(calls.len()).max(start);
+         for &callee in &calls[start..end] {
+            if callee == select_new_va {
+               continue;
+            }
+            let csteps = func_decode::decode_func_at(img, callee);
+            if has_selected_none_discriminant(&csteps) {
+               if let Some(off) = find_selected_byte_store(img.arch, &csteps, placeholder_off) {
+                  selected_off = Some(off);
+                  selected_fn_va = Some(callee);
+                  break;
+               }
+            }
+         }
+      }
+
       // `div_child_select` is the very next non-glue call after
       // `Select::on_change`.
       let div_child_select_va = on_change_pos.and_then(|p| calls.get(p + 1).copied());
@@ -292,7 +340,9 @@ pub(super) fn locate_select_helpers(
       // offset (`0x1f8`/`0x200`, in `0x180..=0x260`) and calling the
       // slice-clone helper (`0x138` stride).
       let arg0 = func_decode::arg0_reg(img);
-      let search_anchor = selected_fn_va.unwrap_or(select_new_va);
+      let search_anchor = selected_fn_va
+         .filter(|&va| va.abs_diff(select_new_va) <= 0x400)
+         .unwrap_or(select_new_va);
       let mut select_options_takes_vec = false;
       let mut slice_vec_off: Option<usize> = None;
       let mut select_options_va = img.find_function(search_anchor).and_then(|anchor_r| {

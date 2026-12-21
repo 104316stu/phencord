@@ -137,6 +137,107 @@ fn upstream_pre_update_states_cover_supported_patch_ready_and_wait() {
    assert_eq!(info_wait.status, PhoenixCompatStatus::UpstreamWaitForPatch);
    assert!(info_wait.dismissed);
    assert!(!info_wait.status.has_installable_patch());
+
+   // 4. Dismissing `UpstreamWaitForPatch` for 2.0.102043 must suppress only
+   //    `UpstreamWaitForPatch`, NOT `UpstreamPatchReady` or
+   //    `UpstreamSupported`; `UpstreamSupported` uses its own
+   //    `supported:<version>` key.
+   let patch_rel = mk_release("1.0.4", Some("2.0.102043"));
+   let info_ready_after_wait = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "1.0.3",
+      current_commit:            "abc1234",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.101991",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&patch_rel),
+      installed_phoenix_version: Some("2.0.101991"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-cur"),
+      last_phoenix_sha:          Some("sha-cur"),
+      upstream_phoenix_version:  Some("2.0.102043"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: Some("2.0.102043"),
+   });
+   assert_eq!(
+      info_ready_after_wait.status,
+      PhoenixCompatStatus::UpstreamPatchReady
+   );
+   assert!(!info_ready_after_wait.dismissed);
+
+   let info_supported_after_wait = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "1.0.4",
+      current_commit:            "def5678",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.102043",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&patch_rel),
+      installed_phoenix_version: Some("2.0.101991"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-cur"),
+      last_phoenix_sha:          Some("sha-cur"),
+      upstream_phoenix_version:  Some("2.0.102043"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: Some("2.0.102043"),
+   });
+   assert_eq!(
+      info_supported_after_wait.status,
+      PhoenixCompatStatus::UpstreamSupported
+   );
+   assert!(!info_supported_after_wait.dismissed);
+
+   let info_supported_dismissed = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "1.0.4",
+      current_commit:            "def5678",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.102043",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&patch_rel),
+      installed_phoenix_version: Some("2.0.101991"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-cur"),
+      last_phoenix_sha:          Some("sha-cur"),
+      upstream_phoenix_version:  Some("2.0.102043"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: Some("supported:2.0.102043"),
+   });
+   assert_eq!(
+      info_supported_dismissed.status,
+      PhoenixCompatStatus::UpstreamSupported
+   );
+   assert!(info_supported_dismissed.dismissed);
+
+   let info_wait_not_suppressed_by_supported_key = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "1.0.3",
+      current_commit:            "abc1234",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.101991",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&older_target_rel),
+      installed_phoenix_version: Some("2.0.101991"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-cur"),
+      last_phoenix_sha:          Some("sha-cur"),
+      upstream_phoenix_version:  Some("2.0.102043"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: Some("supported:2.0.102043"),
+   });
+   assert_eq!(
+      info_wait_not_suppressed_by_supported_key.status,
+      PhoenixCompatStatus::UpstreamWaitForPatch
+   );
+   assert!(!info_wait_not_suppressed_by_supported_key.dismissed);
 }
 
 #[test]

@@ -28,7 +28,7 @@ cpr = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(cpr)
 
 
-def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 50) -> dict[str, Any]:
+def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 51) -> dict[str, Any]:
     return _make_report(cpr, fmt, arch, schema)
 
 
@@ -65,6 +65,7 @@ class CheckPhoenixReportTests(unittest.TestCase):
         for path in [
             ("settings", "Ok", "section_rva"),
             ("gpui", "Ok", "div_new_rva"),
+            ("gpui", "Ok", "select_selected_off"),
             ("mana_theme", "Ok", "active_theme_rva"),
             ("gpui", "Ok", "theme_p2", "paint", "paint_quad_rva"),
         ]:

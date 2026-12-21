@@ -14,6 +14,7 @@ SCHEMA_V47 = 47
 SCHEMA_V48 = 48
 SCHEMA_V49 = 49
 SCHEMA_V50 = 50
+SCHEMA_V51 = 51
 
 SECTIONS = (
     "access_gate", "mana_theme", "gateway", "settings", "gpui",
@@ -122,6 +123,7 @@ GPUI_REQUIRED_INTS = (
     "caller_loc_rva", "div_new_rva", "div_flex_rva", "div_flex_col_rva",
     "div_child_div_rva", "div_into_any_rva", "text_block_rva", "switch_new_rva",
     "switch_into_div_rva", "button_new_rva", "action_row_rva",
+    "select_selected_off",
 )
 
 PLUGIN_HOOKS_REQUIRED_INTS = (
