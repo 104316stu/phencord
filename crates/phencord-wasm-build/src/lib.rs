@@ -3,6 +3,8 @@
 
 #![deny(unsafe_code)]
 
+#[forbid(unsafe_code)] mod batch;
+
 #[allow(unsafe_code)] mod bindings;
 
 #[allow(unsafe_code)] mod bindings_v2;
@@ -22,6 +24,9 @@
 #[cfg(test)]
 #[forbid(unsafe_code)]
 mod tests;
+#[cfg(test)]
+#[forbid(unsafe_code)]
+mod tests_batch;
 #[cfg(test)]
 #[forbid(unsafe_code)]
 mod tests_v2;
