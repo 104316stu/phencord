@@ -8,6 +8,7 @@
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
+mod payload;
 mod urls;
 
 use std::collections::{
@@ -17,6 +18,15 @@ use std::collections::{
    VecDeque,
 };
 
+use payload::{
+   GuildPayload,
+   MemberPayload,
+   MessagePayload,
+   ReadyPayload,
+   RoleEventPayload,
+   RolePayload,
+   UserPayload,
+};
 use phencord_sdk::{
    Cx,
    CxV2,
@@ -102,7 +112,7 @@ enum PendingRead {
         "MESSAGE_UPDATE",
         "USER_UPDATE",
     ],
-    hooks = [AsyncCallbacks],
+    hooks = [GatewayEvent, AsyncCallbacks],
 )]
 #[derive(Debug)]
 pub struct MentionAvatars {
@@ -150,17 +160,17 @@ impl MentionAvatars {
       (self.users.len(), self.roles.len())
    }
 
-   fn observe_user(&mut self, obj: &Value) {
-      let Some(id) = obj.get("id").and_then(value_id_string) else {
+   fn observe_user(&mut self, user: &UserPayload<'_>) {
+      let Some(id) = user.id.as_deref() else {
          return;
       };
-      let avatar = obj.get("avatar").and_then(Value::as_str);
-      let disc = obj.get("discriminator").and_then(Value::as_str);
-      let Some(url) = user_avatar_url(&id, avatar, disc) else {
+      let avatar = user.avatar.as_deref();
+      let disc = user.discriminator.as_deref();
+      let Some(url) = user_avatar_url(id, avatar, disc) else {
          return;
       };
       if let Some((key, val, evicted)) =
-         upsert_bounded(&mut self.users, &mut self.user_order, MAX_USERS, &id, url)
+         upsert_bounded(&mut self.users, &mut self.user_order, MAX_USERS, id, url)
       {
          if let Some(old) = evicted {
             self.dirty_users.remove(&old);
@@ -169,7 +179,25 @@ impl MentionAvatars {
       }
    }
 
-   fn observe_role(&mut self, obj: &Value) {
+   fn observe_role(&mut self, role: &RolePayload<'_>) {
+      let Some(id) = role.id.as_deref() else {
+         return;
+      };
+      let icon = role.icon.as_deref();
+      let Some(url) = role_icon_url(id, icon) else {
+         return;
+      };
+      if let Some((key, val, evicted)) =
+         upsert_bounded(&mut self.roles, &mut self.role_order, MAX_ROLES, id, url)
+      {
+         if let Some(old) = evicted {
+            self.dirty_roles.remove(&old);
+         }
+         self.dirty_roles.insert(key, val);
+      }
+   }
+
+   fn observe_role_value(&mut self, obj: &Value) {
       let Some(id) = obj.get("id").and_then(value_id_string) else {
          return;
       };
@@ -187,15 +215,15 @@ impl MentionAvatars {
       }
    }
 
-   fn observe_guild(&mut self, guild: &Value) {
-      if let Some(roles) = guild.get("roles").and_then(Value::as_array) {
+   fn observe_guild(&mut self, guild: &GuildPayload<'_>) {
+      if let Some(roles) = &guild.roles {
          for role in roles {
             self.observe_role(role);
          }
       }
-      if let Some(members) = guild.get("members").and_then(Value::as_array) {
+      if let Some(members) = &guild.members {
          for member in members {
-            if let Some(user) = member.get("user") {
+            if let Some(user) = &member.user {
                self.observe_user(user);
             }
          }
@@ -331,42 +359,62 @@ impl PluginV2 for MentionAvatars {
       if !self.enabled {
          return;
       }
-      let Ok(payload) = serde_json::from_str::<Value>(&event.payload_json) else {
-         return;
-      };
       match event.name.as_str() {
          "READY" => {
-            if let Some(u) = payload.get("user") {
+            let Ok(payload) = serde_json::from_str::<ReadyPayload<'_>>(&event.payload_json) else {
+               return;
+            };
+            if let Some(u) = &payload.user {
                self.observe_user(u);
             }
-            if let Some(users) = payload.get("users").and_then(Value::as_array) {
+            if let Some(users) = &payload.users {
                for u in users {
                   self.observe_user(u);
                }
             }
-            if let Some(guilds) = payload.get("guilds").and_then(Value::as_array) {
+            if let Some(guilds) = &payload.guilds {
                for g in guilds {
                   self.observe_guild(g);
                }
             }
          },
-         "GUILD_CREATE" => self.observe_guild(&payload),
+         "GUILD_CREATE" => {
+            let Ok(guild) = serde_json::from_str::<GuildPayload<'_>>(&event.payload_json) else {
+               return;
+            };
+            self.observe_guild(&guild);
+         },
          "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {
-            if let Some(role) = payload.get("role") {
+            let Ok(payload) = serde_json::from_str::<RoleEventPayload<'_>>(&event.payload_json)
+            else {
+               return;
+            };
+            if let Some(role) = &payload.role {
                self.observe_role(role);
             }
          },
          "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE" => {
-            if let Some(user) = payload.get("user") {
+            let Ok(member) = serde_json::from_str::<MemberPayload<'_>>(&event.payload_json) else {
+               return;
+            };
+            if let Some(user) = &member.user {
                self.observe_user(user);
             }
          },
-         "USER_UPDATE" => self.observe_user(&payload),
+         "USER_UPDATE" => {
+            let Ok(user) = serde_json::from_str::<UserPayload<'_>>(&event.payload_json) else {
+               return;
+            };
+            self.observe_user(&user);
+         },
          "MESSAGE_CREATE" | "MESSAGE_UPDATE" => {
-            if let Some(author) = payload.get("author") {
+            let Ok(msg) = serde_json::from_str::<MessagePayload<'_>>(&event.payload_json) else {
+               return;
+            };
+            if let Some(author) = &msg.author {
                self.observe_user(author);
             }
-            if let Some(mentions) = payload.get("mentions").and_then(Value::as_array) {
+            if let Some(mentions) = &msg.mentions {
                for m in mentions {
                   self.observe_user(m);
                }
@@ -431,7 +479,7 @@ impl PluginV2 for MentionAvatars {
                   continue;
                };
                for role in roles {
-                  self.observe_role(&role);
+                  self.observe_role_value(&role);
                }
             }
             let _ = self.flush_dirty(cx);

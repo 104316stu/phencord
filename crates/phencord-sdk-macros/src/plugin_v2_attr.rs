@@ -165,11 +165,21 @@ pub(crate) fn parse_named_enum_array(
    Ok(values)
 }
 
-pub(crate) fn validate_gateway_events(events: &[LitStr], needs: &[String]) -> syn::Result<()> {
+pub(crate) fn validate_gateway_events(
+   events: &[LitStr],
+   needs: &[String],
+   hooks: &[String],
+) -> syn::Result<()> {
    if !events.is_empty() && !needs.iter().any(|g| g == "Gateway") {
       return Err(syn::Error::new(
          events[0].span(),
          "`gateway_events` requires `Gateway` in `needs`",
+      ));
+   }
+   if !events.is_empty() && !hooks.is_empty() && !hooks.iter().any(|h| h == "GATEWAY_EVENT") {
+      return Err(syn::Error::new(
+         events[0].span(),
+         "`gateway_events` requires `GatewayEvent` when `hooks` is non-empty",
       ));
    }
    if events.len() > MAX_GATEWAY_EVENTS {

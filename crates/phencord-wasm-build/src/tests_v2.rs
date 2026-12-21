@@ -39,7 +39,7 @@ fn sample_v2_manifest() -> PluginManifestV2 {
       },
       needs_v2:       vec![GrantV2::OpenUrl, GrantV2::LocalTimezone],
       gateway_events: vec!["GUILD_MEMBER_LIST_UPDATE".to_owned()],
-      hooks:          ImplementedHooks::URL_EVAL,
+      hooks:          ImplementedHooks::GATEWAY_EVENT.union(ImplementedHooks::URL_EVAL),
    }
 }
 
@@ -106,4 +106,22 @@ fn validate_and_embed_manifest_v2_section() {
          unit:        "u".repeat(33),
       });
    assert!(validate_manifest_v2(&bad_setting).is_err());
+}
+
+#[test]
+fn validate_manifest_v2_requires_gateway_event_hook_when_hooks_non_empty() {
+   let mut missing_hook = sample_v2_manifest();
+   missing_hook.gateway_events = vec!["READY".to_owned()];
+   missing_hook.hooks = ImplementedHooks::ASYNC_CALLBACKS;
+   assert!(validate_manifest_v2(&missing_hook).is_err());
+
+   let mut with_hook = sample_v2_manifest();
+   with_hook.gateway_events = vec!["READY".to_owned()];
+   with_hook.hooks = ImplementedHooks::GATEWAY_EVENT.union(ImplementedHooks::ASYNC_CALLBACKS);
+   assert!(validate_manifest_v2(&with_hook).is_ok());
+
+   let mut empty_hooks = sample_v2_manifest();
+   empty_hooks.gateway_events = vec!["READY".to_owned()];
+   empty_hooks.hooks = ImplementedHooks::EMPTY;
+   assert!(validate_manifest_v2(&empty_hooks).is_ok());
 }

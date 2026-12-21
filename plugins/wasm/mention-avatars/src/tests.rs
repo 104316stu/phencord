@@ -444,3 +444,85 @@ fn startup_guild_roles_chunks_to_16_and_rate_limited_deltas_retry() {
       assert!(c.len() <= MAX_SNAPSHOT_BYTES);
    }
 }
+
+#[test]
+fn manifest_declares_gateway_event_hook() {
+   let m = MentionAvatars::manifest_v2();
+   assert!(
+      m.hooks
+         .contains(phencord_sdk::ImplementedHooks::GATEWAY_EVENT),
+      "mentionAvatars must declare ImplementedHooks::GATEWAY_EVENT"
+   );
+   assert!(
+      m.hooks
+         .contains(phencord_sdk::ImplementedHooks::ASYNC_CALLBACKS)
+   );
+   assert!(m.gateway_events.iter().any(|e| e == "READY"));
+   assert!(m.gateway_events.iter().any(|e| e == "MESSAGE_CREATE"));
+}
+
+#[test]
+fn unhandled_event_with_invalid_json_returns_cleanly_and_typed_events_parse() {
+   let mut host = MockHost::default();
+   let mut plugin = MentionAvatars::default();
+   {
+      let mut cx = CxV2::new(&mut host);
+      plugin.enable_v2(&mut cx).expect("enable");
+   }
+   let published_before = host.published.len();
+
+   // Unhandled event name with broken JSON must return immediately without
+   // error, panic, or snapshot publication.
+   {
+      let mut cx = CxV2::new(&mut host);
+      plugin.on_gateway_event_v2(&mut cx, &GatewayEvent {
+         name:            "TYPING_START".to_owned(),
+         payload_json:    "{not valid json".to_owned(),
+         current_user_id: None,
+      });
+   }
+   assert_eq!(host.published.len(), published_before);
+   assert_eq!(plugin.cached_counts(), (0, 0));
+
+   // READY with numeric/string snowflakes, extra fields, and nested guild
+   // roles + members populates both caches via typed structs.
+   let ready_ev = GatewayEvent {
+      name:            "READY".to_owned(),
+      payload_json:    json!({
+         "v": 10,
+         "session_id": "sess-ignored",
+         "user": { "id": "10", "avatar": "selfhash", "bio": "ignored" },
+         "users": [{ "id": 11, "avatar": "u11hash", "discriminator": "0" }],
+         "guilds": [{
+            "id": "900",
+            "properties": { "name": "Ignored" },
+            "roles": [{ "id": "20", "icon": "r20hash", "permissions": "0" }],
+            "members": [{ "user": { "id": "12", "avatar": null, "discriminator": "0002" } }]
+         }]
+      })
+      .to_string(),
+      current_user_id: None,
+   };
+   {
+      let mut cx = CxV2::new(&mut host);
+      plugin.on_gateway_event_v2(&mut cx, &ready_ev);
+   }
+   assert_eq!(plugin.cached_counts(), (3, 1));
+   let snap: Value = serde_json::from_str(&host.published.last().unwrap().1).unwrap();
+   assert_eq!(
+      snap["users"]["10"],
+      "https://cdn.discordapp.com/avatars/10/selfhash.png?size=32"
+   );
+   assert_eq!(
+      snap["users"]["11"],
+      "https://cdn.discordapp.com/avatars/11/u11hash.png?size=32"
+   );
+   assert_eq!(
+      snap["users"]["12"],
+      "https://cdn.discordapp.com/embed/avatars/2.png"
+   );
+   assert_eq!(
+      snap["roles"]["20"],
+      "https://cdn.discordapp.com/role-icons/20/r20hash.png?size=32"
+   );
+}

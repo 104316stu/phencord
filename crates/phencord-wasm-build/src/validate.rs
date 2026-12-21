@@ -14,6 +14,7 @@ use phencord_sdk::{
    ALLOWED_GATEWAY_EVENTS,
    Grant,
    GrantV2,
+   ImplementedHooks,
    MAX_GATEWAY_EVENTS,
    PluginManifest,
    PluginManifestV2,
@@ -126,6 +127,14 @@ pub fn validate_manifest_v2(manifest: &PluginManifestV2) -> Result<()> {
    }
    if manifest.hooks.has_unknown_bits() {
       bail!("manifest.hooks contains unknown flag bits");
+   }
+   if !manifest.gateway_events.is_empty()
+      && !manifest.hooks.is_empty()
+      && !manifest.hooks.contains(ImplementedHooks::GATEWAY_EVENT)
+   {
+      bail!(
+         "manifest.gateway_events requires `ImplementedHooks::GATEWAY_EVENT` when manifest.hooks is non-empty"
+      );
    }
    Ok(())
 }
