@@ -96,6 +96,27 @@ mod tests {
       dir
    }
 
+   #[test]
+   fn copies_nested_directories_and_files() {
+      let root = temp_dir("nested");
+      let src = root.join("src");
+      let nested = src.join("sub/deep");
+      let dst = root.join("dst");
+
+      fs::create_dir_all(&nested).unwrap();
+      fs::write(src.join("top.txt"), b"top-bytes").unwrap();
+      fs::write(nested.join("leaf.bin"), b"leaf-bytes").unwrap();
+
+      copy_dir_recursive(&src, &dst).unwrap();
+      assert_eq!(fs::read(dst.join("top.txt")).unwrap(), b"top-bytes");
+      assert_eq!(
+         fs::read(dst.join("sub/deep/leaf.bin")).unwrap(),
+         b"leaf-bytes"
+      );
+
+      let _ = fs::remove_dir_all(&root);
+   }
+
    #[cfg(unix)]
    #[test]
    fn copies_tree_with_readonly_0555_directory_and_symlinks() {

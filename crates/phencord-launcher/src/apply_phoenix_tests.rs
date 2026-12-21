@@ -263,15 +263,55 @@ fn live_pid_aborts_swap_and_leaves_target_untouched() {
       wasm_manifest: None,
       wasm_sha256:   None,
    };
-   let err = run_apply_phoenix_with_paths_and_timeout(&parsed, &paths, Duration::from_millis(250))
+   let mut relaunched = false;
+   let err =
+      execute_apply_phoenix_with_relaunch(&parsed, &paths, Duration::from_millis(250), |_| {
+         relaunched = true;
+         Ok(())
+      })
       .unwrap_err();
    let _ = child.kill();
    let _ = child.wait();
 
    assert!(format!("{err:#}").contains("still running"));
+   assert!(
+      !relaunched,
+      "must not spawn a second Discord instance while old PID is still alive"
+   );
    assert_eq!(
       fs::read_to_string(target.join("version.txt")).unwrap(),
       "old-2.0.102043"
+   );
+
+   // Validation failure before swap while PID is STILL alive must also wait on
+   // the old PID and skip relaunch instead of starting a duplicate instance.
+   let mut child2 = Command::new("/bin/sleep")
+      .arg("10")
+      .stdin(Stdio::null())
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .spawn()
+      .unwrap();
+   let bad_staged = ApplyPhoenixArgs {
+      pid:           child2.id(),
+      staged:        paths.cache_dir.join("staged-phoenix/missing"),
+      target:        target.clone(),
+      relaunch:      target.clone(),
+      wasm_bundle:   None,
+      wasm_manifest: None,
+      wasm_sha256:   None,
+   };
+   let mut relaunched2 = false;
+   let _ =
+      execute_apply_phoenix_with_relaunch(&bad_staged, &paths, Duration::from_millis(250), |_| {
+         relaunched2 = true;
+         Ok(())
+      });
+   let _ = child2.kill();
+   let _ = child2.wait();
+   assert!(
+      !relaunched2,
+      "validation failure must wait on old PID and skip relaunch if still alive"
    );
 
    let _ = fs::remove_dir_all(&root);

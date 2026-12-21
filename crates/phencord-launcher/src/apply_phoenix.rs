@@ -446,19 +446,30 @@ fn run_apply_phoenix_with_paths_and_timeout(
    parsed: &ApplyPhoenixArgs,
    paths: &PhencordPaths,
    pid_timeout: Duration,
-) -> Result<()> {
-   let (stage_root, canon_staged) = validate_staged_phoenix_dir(paths, &parsed.staged)?;
-   let target_dir = validate_target_phoenix_dir(&parsed.target, &canon_staged)?;
-   validate_relaunch_path(&parsed.relaunch, &target_dir)?;
+) -> (Result<()>, bool) {
+   let (stage_root, canon_staged) = match validate_staged_phoenix_dir(paths, &parsed.staged) {
+      Ok(v) => v,
+      Err(err) => return (Err(err), false),
+   };
+   let target_dir = match validate_target_phoenix_dir(&parsed.target, &canon_staged) {
+      Ok(v) => v,
+      Err(err) => return (Err(err), false),
+   };
+   if let Err(err) = validate_relaunch_path(&parsed.relaunch, &target_dir) {
+      return (Err(err), false);
+   }
 
    let prepared_wasm = match &parsed.wasm_bundle {
       Some(bundle_path) => {
-         Some(prepare_wasm_stage(
+         match prepare_wasm_stage(
             paths,
             bundle_path,
             parsed.wasm_manifest.as_deref(),
             parsed.wasm_sha256.as_deref(),
-         )?)
+         ) {
+            Ok(v) => Some(v),
+            Err(err) => return (Err(err), false),
+         }
       },
       None => None,
    };
@@ -471,19 +482,24 @@ fn run_apply_phoenix_with_paths_and_timeout(
       && parsed.pid != std::process::id()
       && !wait_for_pid_exit_checked(parsed.pid, pid_timeout)
    {
-      bail!(
-         "Discord (pid {}) is still running after {}s; refusing to replace its install",
-         parsed.pid,
-         pid_timeout.as_secs()
+      return (
+         Err(anyhow::anyhow!(
+            "Discord (pid {}) is still running after {}s; refusing to replace its install",
+            parsed.pid,
+            pid_timeout.as_secs()
+         )),
+         true,
       );
    }
 
-   swap_phoenix_dir_with_commit(&canon_staged, &target_dir, || {
+   if let Err(err) = swap_phoenix_dir_with_commit(&canon_staged, &target_dir, || {
       if let Some(bundle) = staged_wasm {
          let _ = bundle.commit()?;
       }
       Ok(())
-   })?;
+   }) {
+      return (Err(err), false);
+   }
 
    if let Some(dir) = wasm_stage_dir.as_deref() {
       if let Some(m) = wasm_manifest_canon.as_deref() {
@@ -494,7 +510,7 @@ fn run_apply_phoenix_with_paths_and_timeout(
       }
    }
    let _ = fs::remove_dir_all(&stage_root);
-   Ok(())
+   (Ok(()), false)
 }
 
 fn execute_apply_phoenix_with_relaunch<R>(
@@ -506,11 +522,23 @@ fn execute_apply_phoenix_with_relaunch<R>(
 where
    R: FnOnce(&Path) -> Result<()>,
 {
-   let result = run_apply_phoenix_with_paths_and_timeout(parsed, paths, pid_timeout);
+   let (result, mut pid_still_alive) =
+      run_apply_phoenix_with_paths_and_timeout(parsed, paths, pid_timeout);
    if let Err(err) = &result {
       log_apply_failure(paths, err);
+      // If validation failed BEFORE we waited for the old Discord process,
+      // wait for it to finish exiting before deciding whether to relaunch;
+      // if it is still alive, do NOT spawn a second instance.
+      if !pid_still_alive
+         && parsed.pid != 0
+         && parsed.pid != std::process::id()
+         && !wait_for_pid_exit_checked(parsed.pid, pid_timeout)
+      {
+         pid_still_alive = true;
+      }
    }
-   if validate_relaunch_path(&parsed.relaunch, &parsed.target).is_ok()
+   if !pid_still_alive
+      && validate_relaunch_path(&parsed.relaunch, &parsed.target).is_ok()
       && patcher::resolve_executable(&parsed.target).is_ok()
    {
       if let Err(relaunch_err) = relaunch(&parsed.relaunch) {

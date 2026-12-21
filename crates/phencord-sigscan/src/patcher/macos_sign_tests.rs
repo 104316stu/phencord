@@ -95,6 +95,11 @@ fn persistent_signer_preserves_dr_and_stores_no_plaintext_secrets_in_signing_dir
    build_dummy_app_bundle(&app_v1, Path::new("/usr/bin/true"), bundle_id);
    build_dummy_app_bundle(&app_v2, Path::new("/usr/bin/false"), bundle_id);
 
+   // Simulate orphaned temp files left behind by a prior SIGKILL mid-keygen.
+   fs::create_dir_all(&signing_dir).unwrap();
+   fs::write(signing_dir.join(".key-999.0.pem"), b"orphaned-key").unwrap();
+   fs::write(signing_dir.join(".p12pw-999.0"), b"orphaned-pw").unwrap();
+
    let m1 =
       sign_macos_target_in(&app_v1, true, &signing_dir, &test_kc, true, Some(&test_pw)).unwrap();
    let m2 =

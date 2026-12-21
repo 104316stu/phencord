@@ -45,6 +45,7 @@ use anyhow::{
 use keygen::{
    create_new_identity_in_keychain_locked,
    run_cmd_checked,
+   sweep_stale_keygen_temps_locked,
    validate_sha1_hex,
 };
 #[cfg(test)]
@@ -233,6 +234,7 @@ pub(crate) fn ensure_local_signer_in(
 ) -> Result<LocalSignerIdentity> {
    ensure_private_dir(signing_dir)?;
    let _lock = acquire_init_lock(signing_dir)?;
+   sweep_stale_keygen_temps_locked(signing_dir);
    if let Some(existing) = load_existing_identity_locked(signing_dir, target_keychain)? {
       return Ok(existing);
    }
@@ -252,6 +254,7 @@ pub(crate) fn load_existing_signer_in(
    }
    reject_symlink(signing_dir, "signing directory")?;
    let _lock = acquire_init_lock(signing_dir)?;
+   sweep_stale_keygen_temps_locked(signing_dir);
    load_existing_identity_locked(signing_dir, target_keychain)
 }
 

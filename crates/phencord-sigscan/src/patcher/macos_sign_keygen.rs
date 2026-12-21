@@ -189,6 +189,31 @@ fn write_private_file_atomic(dir: &Path, name: &str, contents: &[u8]) -> Result<
    Ok(dst)
 }
 
+/// Removes stale ephemeral keygen temp files left behind if a previous process
+/// was killed (`SIGKILL`) mid-provisioning. Must be called while holding the
+/// exclusive `signing/.init.lock` file lock.
+pub(super) fn sweep_stale_keygen_temps_locked(signing_dir: &Path) {
+   let Ok(entries) = fs::read_dir(signing_dir) else {
+      return;
+   };
+   for entry in entries.flatten() {
+      let name = entry.file_name();
+      let s = name.to_string_lossy();
+      let is_keygen_temp = (s.starts_with(".openssl-") && s.ends_with(".cnf"))
+         || (s.starts_with(".key-") && s.ends_with(".pem"))
+         || (s.starts_with(".cert-") && s.ends_with(".pem"))
+         || (s.starts_with(".id-") && s.ends_with(".p12"))
+         || s.starts_with(".p12pw-");
+      if !is_keygen_temp {
+         continue;
+      }
+      let p = entry.path();
+      if fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink()) {
+         let _ = fs::remove_file(&p);
+      }
+   }
+}
+
 /// Generates a fresh 10-year RSA-2048 X.509 Code Signing certificate using
 /// stock macOS `/usr/bin/openssl`, imports it into `target_keychain` over
 /// `security -i` stdin (NEVER widening the key partition list or storing any
