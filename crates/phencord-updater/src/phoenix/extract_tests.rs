@@ -168,7 +168,10 @@ fn progress_callback_reports_monotonic_bytes_and_extracts_verified_archive() {
    assert_eq!(fs::read(dest.join("hello.bin")).unwrap().len(), 400 * 1024);
    assert!(!events.is_empty());
    for win in events.windows(2) {
-      assert!(win[0].0 <= win[1].0, "progress must be monotonic: {events:?}");
+      assert!(
+         win[0].0 <= win[1].0,
+         "progress must be monotonic: {events:?}"
+      );
    }
    assert_eq!(
       events.last().copied(),

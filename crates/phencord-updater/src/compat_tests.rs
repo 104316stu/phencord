@@ -460,6 +460,9 @@ fn can_update_discord_helpers_match_supported_and_combined_states() {
       dismissed_phoenix_sha:     None,
       dismissed_phoenix_version: None,
    });
-   assert_eq!(phencord_only.status, PhoenixCompatStatus::UpstreamPatchReady);
+   assert_eq!(
+      phencord_only.status,
+      PhoenixCompatStatus::UpstreamPatchReady
+   );
    assert!(!phencord_only.can_update_discord_and_phencord());
 }

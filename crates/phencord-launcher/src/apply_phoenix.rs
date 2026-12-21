@@ -2,16 +2,21 @@
 //! (`phencord apply-phoenix-update`).
 //!
 //! Waits for the exiting Discord Phoenix PID, validates that `--staged` is a
-//! contained pre-patched Phoenix install inside `<PhencordHome>/cache/staged-phoenix`
-//! and `--target` is a real non-symlink Discord Phoenix directory/bundle,
-//! atomically swaps `--staged` into `--target` with automatic rollback on
-//! failure, optionally commits a staged built-in WASM plugin bundle, and
-//! relaunches Discord cleanly.
+//! contained pre-patched Phoenix install inside
+//! `<PhencordHome>/cache/staged-phoenix`, `--target` is a real non-symlink
+//! Discord Phoenix directory/bundle, and `--relaunch` lies at or inside
+//! `--target`, atomically swaps `--staged` into `--target` with verified
+//! rollback on failure, optionally commits a staged built-in WASM plugin
+//! bundle, logs any error to `logs/apply-phoenix-update.log` (`0600`), and
+//! relaunches Discord whenever `--target` still contains a Phoenix executable.
 #![forbid(unsafe_code)]
 
 use std::{
-   fs,
-   io,
+   fs::{
+      self,
+      OpenOptions,
+   },
+   io::Write as _,
    path::{
       Component,
       Path,
@@ -24,6 +29,8 @@ use std::{
    time::{
       Duration,
       Instant,
+      SystemTime,
+      UNIX_EPOCH,
    },
 };
 
@@ -34,10 +41,14 @@ use anyhow::{
 };
 use phencord_common::PhencordPaths;
 use phencord_sigscan::patcher;
+use phencord_updater::{
+   copy_dir_recursive,
+   is_cross_device,
+};
 
 use crate::apply_update::{
    relaunch_target,
-   wait_for_pid_exit,
+   wait_for_pid_exit_checked,
    wasm::{
       cleanup_contained_staged_file,
       prepare_wasm_stage,
@@ -47,7 +58,6 @@ use crate::apply_update::{
 
 const PID_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
 const DIR_SWAP_RETRY_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_COPY_DEPTH: usize = 64;
 
 static SWAP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -151,8 +161,8 @@ fn resolve_contained_phoenix_stage_root(paths: &PhencordPaths) -> Result<PathBuf
          strip_trailing_separators(&paths.cache_dir).join("staged-phoenix"),
       ),
    ] {
-      let meta =
-         fs::symlink_metadata(&raw).with_context(|| format!("{label} missing: {}", raw.display()))?;
+      let meta = fs::symlink_metadata(&raw)
+         .with_context(|| format!("{label} missing: {}", raw.display()))?;
       if meta.file_type().is_symlink() || !meta.is_dir() {
          bail!(
             "refusing symlinked or non-directory {label}: {}",
@@ -247,61 +257,27 @@ fn validate_target_phoenix_dir(raw_target: &Path, canon_staged: &Path) -> Result
    Ok(clean)
 }
 
-fn is_cross_device(err: &io::Error) -> bool {
-   #[cfg(unix)]
+/// Validates that `--relaunch` is either `--target` itself (macOS `.app`) or a
+/// lexical descendant strictly inside `--target` without `..` traversal.
+fn validate_relaunch_path(relaunch: &Path, target: &Path) -> Result<()> {
+   let clean_relaunch = strip_trailing_separators(relaunch);
+   let clean_target = strip_trailing_separators(target);
+   if clean_relaunch
+      .components()
+      .any(|c| matches!(c, Component::ParentDir))
    {
-      // EXDEV = 18 on macOS and Linux.
-      err.raw_os_error() == Some(18)
+      bail!(
+         "refusing parent-dir traversal in --relaunch: {}",
+         clean_relaunch.display()
+      );
    }
-   #[cfg(windows)]
-   {
-      // ERROR_NOT_SAME_DEVICE = 17.
-      err.raw_os_error() == Some(17)
+   if clean_relaunch == clean_target || clean_relaunch.starts_with(&clean_target) {
+      return Ok(());
    }
-}
-
-fn copy_dir_recursive(src: &Path, dst: &Path, depth: usize) -> io::Result<()> {
-   if depth > MAX_COPY_DEPTH {
-      return Err(io::Error::new(
-         io::ErrorKind::InvalidData,
-         "directory nesting too deep while copying staged Phoenix install",
-      ));
-   }
-   let src_meta = fs::symlink_metadata(src)?;
-   fs::create_dir(dst)?;
-   let _ = fs::set_permissions(dst, src_meta.permissions());
-
-   for entry in fs::read_dir(src)? {
-      let entry = entry?;
-      let entry_path = entry.path();
-      let out_path = dst.join(entry.file_name());
-      let ft = entry.file_type()?;
-      if ft.is_symlink() {
-         #[cfg(unix)]
-         {
-            let link_target = fs::read_link(&entry_path)?;
-            std::os::unix::fs::symlink(&link_target, &out_path)?;
-         }
-         #[cfg(windows)]
-         {
-            let link_target = fs::read_link(&entry_path)?;
-            let hint = out_path
-               .parent()
-               .map(|p| p.join(&link_target))
-               .unwrap_or_else(|| link_target.clone());
-            if hint.is_dir() {
-               std::os::windows::fs::symlink_dir(&link_target, &out_path)?;
-            } else {
-               std::os::windows::fs::symlink_file(&link_target, &out_path)?;
-            }
-         }
-      } else if ft.is_dir() {
-         copy_dir_recursive(&entry_path, &out_path, depth + 1)?;
-      } else if ft.is_file() {
-         fs::copy(&entry_path, &out_path)?;
-      }
-   }
-   Ok(())
+   bail!(
+      "--relaunch must be the target bundle or a file inside it: {}",
+      clean_relaunch.display()
+   );
 }
 
 fn rename_dir_with_retry(from: &Path, to: &Path) -> Result<()> {
@@ -326,12 +302,22 @@ fn rename_dir_with_retry(from: &Path, to: &Path) -> Result<()> {
    }
 }
 
-fn swap_phoenix_dir_with_commit<F>(
+fn cleanup_failed_new(sibling_new: &Path, staged: &Path, moved_from_staged: bool) {
+   if moved_from_staged {
+      let _ = fs::rename(sibling_new, staged);
+   } else {
+      let _ = fs::remove_dir_all(sibling_new);
+   }
+}
+
+fn swap_phoenix_dir_with_commit_using<R, F>(
    staged: &Path,
    target: &Path,
+   mut rename_dir: R,
    commit_after_swap: F,
 ) -> Result<()>
 where
+   R: FnMut(&Path, &Path) -> Result<()>,
    F: FnOnce() -> Result<()>,
 {
    let parent = target
@@ -345,7 +331,7 @@ where
    let moved_from_staged = match fs::rename(staged, &sibling_new) {
       Ok(()) => true,
       Err(err) if is_cross_device(&err) => {
-         if let Err(copy_err) = copy_dir_recursive(staged, &sibling_new, 0) {
+         if let Err(copy_err) = copy_dir_recursive(staged, &sibling_new) {
             let _ = fs::remove_dir_all(&sibling_new);
             return Err(copy_err).with_context(|| {
                format!(
@@ -368,12 +354,8 @@ where
       },
    };
 
-   if let Err(err) = rename_dir_with_retry(target, &sibling_bak) {
-      if moved_from_staged {
-         let _ = fs::rename(&sibling_new, staged);
-      } else {
-         let _ = fs::remove_dir_all(&sibling_new);
-      }
+   if let Err(err) = rename_dir(target, &sibling_bak) {
+      cleanup_failed_new(&sibling_new, staged, moved_from_staged);
       return Err(err).with_context(|| {
          format!(
             "failed moving existing Discord install {} to backup",
@@ -382,39 +364,92 @@ where
       });
    }
 
-   if let Err(err) = rename_dir_with_retry(&sibling_new, target) {
-      let _ = rename_dir_with_retry(&sibling_bak, target);
-      if moved_from_staged {
-         let _ = fs::rename(&sibling_new, staged);
-      } else {
-         let _ = fs::remove_dir_all(&sibling_new);
-      }
-      return Err(err).with_context(|| {
-         format!(
-            "failed moving new Discord install into {} (rolled back)",
-            target.display()
-         )
-      });
+   if let Err(err) = rename_dir(&sibling_new, target) {
+      let restore_res = rename_dir(&sibling_bak, target);
+      cleanup_failed_new(&sibling_new, staged, moved_from_staged);
+      return match restore_res {
+         Ok(()) => {
+            Err(err).with_context(|| {
+               format!(
+                  "failed moving new Discord install into {} (rolled back)",
+                  target.display()
+               )
+            })
+         },
+         Err(restore_err) => {
+            Err(err).with_context(|| {
+               format!(
+                  "failed moving new Discord install into {} and restore failed ({restore_err:#}); \
+                   previous install kept at {}",
+                  target.display(),
+                  sibling_bak.display()
+               )
+            })
+         },
+      };
    }
 
    if let Err(err) = commit_after_swap() {
-      let _ = rename_dir_with_retry(target, &sibling_new);
-      let _ = rename_dir_with_retry(&sibling_bak, target);
-      if moved_from_staged {
-         let _ = fs::rename(&sibling_new, staged);
-      } else {
-         let _ = fs::remove_dir_all(&sibling_new);
-      }
-      return Err(err).context("post-swap commit failed (rolled back Discord install)");
+      let move_back_res = rename_dir(target, &sibling_new);
+      let restore_res = move_back_res.and_then(|()| rename_dir(&sibling_bak, target));
+      return match restore_res {
+         Ok(()) => {
+            cleanup_failed_new(&sibling_new, staged, moved_from_staged);
+            Err(err).context("post-swap commit failed (rolled back Discord install)")
+         },
+         Err(restore_err) => {
+            Err(err).with_context(|| {
+               format!(
+                  "post-swap commit failed and restore failed ({restore_err:#}); \
+                   previous install kept at {}",
+                  sibling_bak.display()
+               )
+            })
+         },
+      };
    }
 
    let _ = fs::remove_dir_all(&sibling_bak);
    Ok(())
 }
 
-fn run_apply_phoenix_with_paths(parsed: &ApplyPhoenixArgs, paths: &PhencordPaths) -> Result<()> {
+fn swap_phoenix_dir_with_commit<F>(staged: &Path, target: &Path, commit_after_swap: F) -> Result<()>
+where
+   F: FnOnce() -> Result<()>,
+{
+   swap_phoenix_dir_with_commit_using(staged, target, rename_dir_with_retry, commit_after_swap)
+}
+
+fn log_apply_failure(paths: &PhencordPaths, err: &anyhow::Error) {
+   let _ = fs::create_dir_all(&paths.logs_dir);
+   let log_path = paths.logs_dir.join("apply-phoenix-update.log");
+   if fs::symlink_metadata(&log_path).is_ok_and(|m| m.file_type().is_symlink()) {
+      return;
+   }
+   let mut opts = OpenOptions::new();
+   opts.create(true).append(true);
+   #[cfg(unix)]
+   {
+      use std::os::unix::fs::OpenOptionsExt;
+      opts.mode(0o600);
+   }
+   if let Ok(mut f) = opts.open(&log_path) {
+      let ts = SystemTime::now()
+         .duration_since(UNIX_EPOCH)
+         .map(|d| d.as_secs())
+         .unwrap_or(0);
+      let _ = writeln!(f, "[{ts}] apply-phoenix-update failed: {err:#}");
+   }
+}
+
+fn run_apply_phoenix_with_paths_and_timeout(
+   parsed: &ApplyPhoenixArgs,
+   paths: &PhencordPaths,
+   pid_timeout: Duration,
+) -> Result<()> {
    let (stage_root, canon_staged) = validate_staged_phoenix_dir(paths, &parsed.staged)?;
    let target_dir = validate_target_phoenix_dir(&parsed.target, &canon_staged)?;
+   validate_relaunch_path(&parsed.relaunch, &target_dir)?;
 
    let prepared_wasm = match &parsed.wasm_bundle {
       Some(bundle_path) => {
@@ -432,8 +467,15 @@ fn run_apply_phoenix_with_paths(parsed: &ApplyPhoenixArgs, paths: &PhencordPaths
    let wasm_manifest_canon = prepared_wasm.as_ref().and_then(|p| p.manifest_path.clone());
    let staged_wasm = prepared_wasm.map(|p| p.staged);
 
-   if parsed.pid != 0 && parsed.pid != std::process::id() {
-      wait_for_pid_exit(parsed.pid, PID_WAIT_TIMEOUT);
+   if parsed.pid != 0
+      && parsed.pid != std::process::id()
+      && !wait_for_pid_exit_checked(parsed.pid, pid_timeout)
+   {
+      bail!(
+         "Discord (pid {}) is still running after {}s; refusing to replace its install",
+         parsed.pid,
+         pid_timeout.as_secs()
+      );
    }
 
    swap_phoenix_dir_with_commit(&canon_staged, &target_dir, || {
@@ -455,13 +497,38 @@ fn run_apply_phoenix_with_paths(parsed: &ApplyPhoenixArgs, paths: &PhencordPaths
    Ok(())
 }
 
+fn execute_apply_phoenix_with_relaunch<R>(
+   parsed: &ApplyPhoenixArgs,
+   paths: &PhencordPaths,
+   pid_timeout: Duration,
+   relaunch: R,
+) -> Result<()>
+where
+   R: FnOnce(&Path) -> Result<()>,
+{
+   let result = run_apply_phoenix_with_paths_and_timeout(parsed, paths, pid_timeout);
+   if let Err(err) = &result {
+      log_apply_failure(paths, err);
+   }
+   if validate_relaunch_path(&parsed.relaunch, &parsed.target).is_ok()
+      && patcher::resolve_executable(&parsed.target).is_ok()
+   {
+      if let Err(relaunch_err) = relaunch(&parsed.relaunch) {
+         log_apply_failure(paths, &relaunch_err);
+         if result.is_ok() {
+            return Err(relaunch_err);
+         }
+      }
+   }
+   result
+}
+
 pub(crate) fn cmd_apply_phoenix_update(args: &[String]) -> Result<()> {
    let Some(parsed) = parse_args(args)? else {
       return Ok(());
    };
    let paths = PhencordPaths::resolve()?;
-   run_apply_phoenix_with_paths(&parsed, &paths)?;
-   relaunch_target(&parsed.relaunch)
+   execute_apply_phoenix_with_relaunch(&parsed, &paths, PID_WAIT_TIMEOUT, relaunch_target)
 }
 
 #[cfg(test)]

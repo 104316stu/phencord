@@ -49,6 +49,8 @@ pub use github::{
    validate_release_asset_name,
    verify_bytes_sha256,
 };
+#[cfg(all(feature = "phoenix-download", target_os = "macos"))]
+pub use phoenix::find_staged_macos_app_bundle;
 pub use phoenix::{
    PhoenixManifest,
    current_discord_arch,
@@ -59,12 +61,12 @@ pub use phoenix::{
 };
 #[cfg(feature = "phoenix-download")]
 pub use phoenix::{
+   copy_dir_recursive,
    download_and_extract_phoenix,
    download_and_extract_phoenix_with_progress,
    download_and_install_phoenix,
+   is_cross_device,
 };
-#[cfg(all(feature = "phoenix-download", target_os = "macos"))]
-pub use phoenix::find_staged_macos_app_bundle;
 use serde::{
    Deserialize,
    Serialize,

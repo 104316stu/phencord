@@ -1,6 +1,7 @@
 #[cfg(feature = "phoenix-download")] mod extract;
 #[cfg(all(test, feature = "phoenix-download"))]
 mod extract_tests;
+#[cfg(feature = "phoenix-download")] mod fs_copy;
 #[cfg(all(feature = "phoenix-download", target_os = "macos"))]
 mod macos_install;
 #[cfg(feature = "phoenix-download")] mod paths;
@@ -28,6 +29,11 @@ use anyhow::{
 };
 #[cfg(feature = "phoenix-download")]
 use extract::verify_extract_and_swap_from_reader_with_progress;
+#[cfg(feature = "phoenix-download")]
+pub use fs_copy::{
+   copy_dir_recursive,
+   is_cross_device,
+};
 #[cfg(all(feature = "phoenix-download", target_os = "macos"))]
 pub use macos_install::find_staged_macos_app_bundle;
 use serde::{
