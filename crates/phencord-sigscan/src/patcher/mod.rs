@@ -17,6 +17,7 @@ mod krisp;
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
 mod linux;
 mod macho;
+#[cfg(target_os = "macos")] mod macos_sign;
 mod pe;
 mod pe_header;
 #[cfg(test)] mod tests;
@@ -52,6 +53,12 @@ pub use macho::{
    macho_has_load_dylib,
    macho_inject_load_dylib,
    macho_remove_load_dylib,
+};
+#[cfg(target_os = "macos")]
+pub use macos_sign::{
+   MacosSignMode,
+   sign_macos_bundle,
+   sign_macos_dylib_preserve_identity,
 };
 pub use pe::{
    pe_has_phencord_section,

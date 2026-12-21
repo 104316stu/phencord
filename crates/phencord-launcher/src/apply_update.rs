@@ -366,25 +366,19 @@ fn swap_binary_file_keep_backup(src: &Path, dst: &Path, bytes: &[u8]) -> Result<
 
    #[cfg(target_os = "macos")]
    {
-      // Ad-hoc sign ONLY the swapped binary/dylib itself; NEVER touch any
-      // `.app` bundle.
-      let status = Command::new("/usr/bin/codesign")
-         .args(["--force", "--sign", "-"])
-         .arg(dst)
-         .stdin(Stdio::null())
-         .stdout(Stdio::null())
-         .stderr(Stdio::null())
-         .status()
-         .context("failed to execute /usr/bin/codesign")?;
-      if !status.success() {
+      // Sign ONLY the swapped binary/dylib itself (reusing the persistent
+      // local identity when present); NEVER touch any `.app` bundle.
+      if let Err(err) = phencord_sigscan::patcher::sign_macos_dylib_preserve_identity(dst) {
          let _ = fs::remove_file(dst);
          if had_existing {
             let _ = rename_with_retry(&sibling_bak, dst);
          }
-         bail!(
-            "codesign failed ({status}) for {} (rolled back previous binary)",
-            dst.display()
-         );
+         return Err(err).with_context(|| {
+            format!(
+               "codesign failed for {} (rolled back previous binary)",
+               dst.display()
+            )
+         });
       }
    }
 

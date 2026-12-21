@@ -268,10 +268,7 @@ pub(super) fn patch_install(
    exe_dir: &Path,
    loader_lib: &Path,
 ) -> Result<String> {
-   use std::{
-      os::unix::fs::PermissionsExt,
-      process::Command,
-   };
+   use std::os::unix::fs::PermissionsExt;
 
    let dst_dylib = exe_dir.join("libphencord.dylib");
    let tmp_dylib = exe_dir.join("libphencord.dylib.tmp");
@@ -316,31 +313,27 @@ pub(super) fn patch_install(
       None => String::new(),
    };
 
-   // Re-sign ad-hoc WITHOUT Hardened Runtime so macOS loads
-   // `@executable_path/libphencord.dylib`.
+   // Re-sign WITHOUT Hardened Runtime so macOS loads
+   // `@executable_path/libphencord.dylib`, using our persistent local identity
+   // so TCC permissions and Keychain ACLs survive Discord updates.
    let bundle = if app_path.is_dir() && app_path.extension().and_then(|e| e.to_str()) == Some("app")
    {
       app_path.to_path_buf()
    } else {
       exe.to_path_buf()
    };
-   let status = Command::new("/usr/bin/codesign")
-      .args(["--force", "--deep", "--sign", "-", "--"])
-      .arg(&bundle)
-      .status()
-      .context("failed to execute /usr/bin/codesign")?;
-   if !status.success() {
-      bail!("codesign failed with status ({status})");
-   }
+   let sign_note = match super::macos_sign::sign_macos_bundle(&bundle)? {
+      super::macos_sign::MacosSignMode::PersistentIdentity(_) => "persistent local codesign",
+      super::macos_sign::MacosSignMode::AdHocFallback => "ad-hoc codesign",
+   };
    Ok(format!(
-      "Patched {} (LC_LOAD_DYLIB{krisp_note} + ad-hoc codesign). You can now launch Discord directly.",
+      "Patched {} (LC_LOAD_DYLIB{krisp_note} + {sign_note}). You can now launch Discord directly.",
       bundle.display()
    ))
 }
 
 #[cfg(target_os = "macos")]
 pub(super) fn unpatch_install(app_path: &Path, exe: &Path, exe_dir: &Path) -> Result<String> {
-   use std::process::Command;
 
    let mut file = fs::OpenOptions::new()
       .read(true)
@@ -392,14 +385,8 @@ pub(super) fn unpatch_install(app_path: &Path, exe: &Path, exe_dir: &Path) -> Re
       ));
    }
 
-   let status = Command::new("/usr/bin/codesign")
-      .args(["--force", "--deep", "--sign", "-", "--"])
-      .arg(&bundle)
-      .status()
+   super::macos_sign::sign_macos_bundle(&bundle)
       .context("failed to re-sign bundle after uninstall")?;
-   if !status.success() {
-      bail!("codesign failed after uninstall ({status})");
-   }
    Ok(format!(
       "Uninstalled Phencord from {} (removed LC_LOAD_DYLIB and libphencord.dylib).",
       bundle.display()
