@@ -2,6 +2,7 @@
 //! action locators (`read_lock`, `http_error_drop`, `mark_guilds_read`,
 //! `mark_channel_read`, and `ChannelMap` `+0x50` sibling discovery).
 
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
 use std::collections::HashSet;
 
 use super::{
@@ -133,17 +134,26 @@ fn read_lock_rejects_nonzero_arg2_on_arm64_win64_and_sysv64() {
          (base, base + pe_bad.len() as u64)
       ));
 
-      // SysV64 ELF: lea rax, [rdi+0x10]; mov edx, (0|1); call +1; ret
-      let make_elf = |edx_val: u8| -> Vec<u8> {
+      // SysV64 ELF (sret in rdi): lea rax, [rdi+0x10]; xor edx, edx;
+      // mov ecx, (0|1); call +1; ret
+      let make_elf = |ecx_val: u8| -> Vec<u8> {
          vec![
             0x48, 0x8D, 0x47, 0x10, // lea rax, [rdi+0x10]
-            0xBA, edx_val, 0x00, 0x00, 0x00, // mov edx, edx_val
+            0x31, 0xD2, // xor edx, edx
+            0xB9, ecx_val, 0x00, 0x00, 0x00, // mov ecx, ecx_val
             0xE8, 0x01, 0x00, 0x00, 0x00, // call +1
             0xC3, // ret
          ]
       };
       let elf_ok = make_elf(0);
       let elf_bad = make_elf(1);
+      let elf_bad_edx = vec![
+         0x48, 0x8D, 0x47, 0x10, // lea rax, [rdi+0x10]
+         0xBA, 0x01, 0x00, 0x00, 0x00, // mov edx, 1
+         0x31, 0xC9, // xor ecx, ecx
+         0xE8, 0x01, 0x00, 0x00, 0x00, // call +1
+         0xC3, // ret
+      ];
       let elf_ok_img = img_with(Arch::X64, BinaryFormat::Elf, base, &elf_ok, &[], &[], vec![
          base,
          base + elf_ok.len() as u64,
@@ -157,6 +167,15 @@ fn read_lock_rejects_nonzero_arg2_on_arm64_win64_and_sysv64() {
          &[],
          vec![base, base + elf_bad.len() as u64],
       );
+      let elf_bad_edx_img = img_with(
+         Arch::X64,
+         BinaryFormat::Elf,
+         base,
+         &elf_bad_edx,
+         &[],
+         &[],
+         vec![base, base + elf_bad_edx.len() as u64],
+      );
       assert!(looks_like_read_lock(
          &elf_ok_img,
          (base, base + elf_ok.len() as u64)
@@ -164,6 +183,10 @@ fn read_lock_rejects_nonzero_arg2_on_arm64_win64_and_sysv64() {
       assert!(!looks_like_read_lock(
          &elf_bad_img,
          (base, base + elf_bad.len() as u64)
+      ));
+      assert!(!looks_like_read_lock(
+         &elf_bad_edx_img,
+         (base, base + elf_bad_edx.len() as u64)
       ));
    }
 }
@@ -235,12 +258,13 @@ fn channel_map_plus_0x50_finds_sibling_getters_and_rejects_contains_key_arm64() 
       va
    };
 
-   // Decoy: `contains_key` at +0x50 with stride 0x90 ending in `cset w0, eq`.
+   // Decoy: `contains_key` at +0x50 with stride 0x90 using `umaddl` +
+   // `cset w0, eq` so only `has_cset_w0` rejects it.
    let _decoy_contains = add_fn(
       &[
          0xF940_2808, // ldr x8, [x0, #0x50]
          0x5280_120C, // mov w12, #0x90
-         0x9B0C_2D08, // madd x8, x8, x12, x11
+         0x9BAC_2D08, // umaddl x8, w8, w12, x11
          0x1A9F_17E0, // cset w0, eq
       ],
       0x150,
@@ -308,6 +332,7 @@ fn channel_map_plus_0x50_finds_sibling_getters_and_rejects_contains_key_arm64() 
    assert_eq!(sigs.store.channel_get_rva, Some(img.va_to_rva(chan_get)));
 }
 
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
 #[test]
 fn channel_map_plus_0x50_rejects_contains_key_x64_and_mark_guilds_read_fallback_works() {
    let base = 0x1_4000_0000u64;
@@ -847,8 +872,8 @@ mod pe_x64_101991_push_and_offsets {
        -> u64 {
          let pc = text_va + text.len() as u64;
          let mut code = vec![
-            0x48, 0x8B, 0x71, 0x30, // mov rsi, [rcx + 0x30]
-            0x48, 0x89, 0xF0, // mov rax, rsi
+            0x48, 0x83, 0x79, 0x30, 0x00, // cmp qword ptr [rcx + 0x30], 0
+            0x48, 0x8B, 0x41, 0x30, // mov rax, [rcx + 0x30]
          ];
          if with_shr_32 {
             code.extend_from_slice(&[0x48, 0xC1, 0xE8, 0x20]); // shr rax, 0x20
@@ -872,7 +897,7 @@ mod pe_x64_101991_push_and_offsets {
          });
          if with_cap_msg {
             refs.push(CodeRef {
-               insn_va:   va + 4,
+               insn_va:   va + 9,
                target_va: s_cap,
             });
          }

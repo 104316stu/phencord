@@ -381,6 +381,24 @@ mod tests {
          ..Wave3HookSigs::default()
       };
       assert_eq!(GifPickerLayout::from_sigs(&bad), None);
+      let bad_flag_gap = Wave3HookSigs {
+         gif_picker_struct_len: Some(0x4C8),
+         gif_picker_ctx_off: Some(0x4B0),
+         gif_picker_view_off: Some(0x4BF),
+         gif_picker_flag_off: Some(0x4C1),
+         ..Wave3HookSigs::default()
+      };
+      assert_eq!(GifPickerLayout::from_sigs(&bad_flag_gap), None);
+      for bad_len in [0x2F8usize, 0x1008usize] {
+         let bad_size = Wave3HookSigs {
+            gif_picker_struct_len: Some(bad_len),
+            gif_picker_ctx_off: Some(0x2E0),
+            gif_picker_view_off: Some(0x2EF),
+            gif_picker_flag_off: Some(0x2F0),
+            ..Wave3HookSigs::default()
+         };
+         assert_eq!(GifPickerLayout::from_sigs(&bad_size), None);
+      }
       let ok = Wave3HookSigs {
          gif_picker_struct_len: Some(0x4C8),
          gif_picker_ctx_off: Some(0x4B0),
@@ -445,16 +463,21 @@ mod tests {
          cx: *mut c_void,
       ) -> *mut u8 {
          if !cx.is_null() {
+            // SAFETY: The test passes a live `&mut MockArgs` as `cx`.
             let seen = unsafe { &mut *cx.cast::<MockArgs>() };
             seen.seen_cfg = cfg as usize;
             seen.seen_window = window as usize;
             seen.seen_cx = cx as usize;
          }
          if !out.is_null() {
+            // SAFETY: The test allocates `buf` with `LAYOUT_101991.struct_len`
+            // bytes.
             let dst = unsafe { std::slice::from_raw_parts_mut(out, LAYOUT_101991.struct_len) };
             dst.fill(0);
             dst[LAYOUT_101991.flag_off] = GIF_PICKER_FAVORITES_FLAG_UNSET;
             if !init_mode.is_null() {
+               // SAFETY: When non-null, the test passes a valid `&u8` for
+               // `init_mode`.
                dst[LAYOUT_101991.view_off] = unsafe { *init_mode.cast::<u8>() };
             }
          }
@@ -466,6 +489,9 @@ mod tests {
          .unwrap_or_else(PoisonError::into_inner);
       let prev_tramp = ORIG_GIF_PICKER_NEW.load(Ordering::Acquire);
       let prev_len = GIF_PICKER_STRUCT_LEN.load(Ordering::Acquire);
+      let prev_ctx = GIF_PICKER_CTX_OFF.load(Ordering::Acquire);
+      let prev_view = GIF_PICKER_VIEW_OFF.load(Ordering::Acquire);
+      let prev_flag = GIF_PICKER_FLAG_OFF.load(Ordering::Acquire);
       reset_policy_state();
       store_layout(LAYOUT_101991);
 
@@ -481,6 +507,8 @@ mod tests {
       let null = std::ptr::null();
 
       ORIG_GIF_PICKER_NEW.store(0, Ordering::Release);
+      // SAFETY: `buf` is `LAYOUT_101991.struct_len` bytes and `cx_ptr` points
+      // to `args`.
       let ret = unsafe {
          detour_gif_picker_new(buf.as_mut_ptr(), cfg_sentinel, null, win_sentinel, cx_ptr)
       };
@@ -488,7 +516,28 @@ mod tests {
       assert_eq!(buf[LAYOUT_101991.view_off], 0x55);
 
       ORIG_GIF_PICKER_NEW.store(mock_orig as *const () as usize, Ordering::Release);
+      // Policy disabled: leave Home / unset flag untouched.
+      // SAFETY: `buf` is `LAYOUT_101991.struct_len` bytes and `cx_ptr` points
+      // to `args`.
+      let ret = unsafe {
+         detour_gif_picker_new(buf.as_mut_ptr(), cfg_sentinel, null, win_sentinel, cx_ptr)
+      };
+      assert_eq!(ret, buf.as_mut_ptr());
+      assert_eq!(buf[LAYOUT_101991.view_off], GIF_PICKER_VIEW_HOME);
+      assert_eq!(buf[LAYOUT_101991.flag_off], GIF_PICKER_FAVORITES_FLAG_UNSET);
+
+      // Unpublished layout fails closed even when the policy is enabled.
+      GIF_PICKER_STRUCT_LEN.store(0, Ordering::Release);
       set_policy_state(POLICY_BETTER_GIF_PICKER, 200, 0);
+      // SAFETY: `buf` is `LAYOUT_101991.struct_len` bytes and `cx_ptr` points
+      // to `args`.
+      unsafe { detour_gif_picker_new(buf.as_mut_ptr(), cfg_sentinel, null, win_sentinel, cx_ptr) };
+      assert_eq!(buf[LAYOUT_101991.view_off], GIF_PICKER_VIEW_HOME);
+      assert_eq!(buf[LAYOUT_101991.flag_off], GIF_PICKER_FAVORITES_FLAG_UNSET);
+      store_layout(LAYOUT_101991);
+
+      // SAFETY: `buf` is `LAYOUT_101991.struct_len` bytes and `cx_ptr` points
+      // to `args`.
       let ret = unsafe {
          detour_gif_picker_new(buf.as_mut_ptr(), cfg_sentinel, null, win_sentinel, cx_ptr)
       };
@@ -500,6 +549,8 @@ mod tests {
       assert_eq!(buf[LAYOUT_101991.flag_off], GIF_PICKER_FAVORITES_FLAG_ON);
 
       let trending_mode = 3u8;
+      // SAFETY: `buf` is `LAYOUT_101991.struct_len` bytes and `trending_mode`
+      // lives for the call.
       let ret = unsafe {
          detour_gif_picker_new(
             buf.as_mut_ptr(),
@@ -513,6 +564,7 @@ mod tests {
       assert_eq!(buf[LAYOUT_101991.view_off], 3);
       assert_eq!(buf[LAYOUT_101991.flag_off], GIF_PICKER_FAVORITES_FLAG_UNSET);
 
+      // SAFETY: `mock_orig` and `detour_gif_picker_new` handle null `out`.
       let null_ret = unsafe {
          detour_gif_picker_new(
             std::ptr::null_mut(),
@@ -525,6 +577,9 @@ mod tests {
       assert!(null_ret.is_null());
 
       reset_policy_state();
+      GIF_PICKER_CTX_OFF.store(prev_ctx, Ordering::Release);
+      GIF_PICKER_VIEW_OFF.store(prev_view, Ordering::Release);
+      GIF_PICKER_FLAG_OFF.store(prev_flag, Ordering::Release);
       GIF_PICKER_STRUCT_LEN.store(prev_len, Ordering::Release);
       ORIG_GIF_PICKER_NEW.store(prev_tramp, Ordering::Release);
    }

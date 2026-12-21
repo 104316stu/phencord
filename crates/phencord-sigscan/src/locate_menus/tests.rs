@@ -485,7 +485,11 @@ fn locates_role_settings_fallback_for_101991_keeping_role_menu_separate() {
       .expect("role menu resolves");
    assert_eq!(sigs.role_menu_items_rva, Some(role_menu_va - syn.base));
    assert_eq!(sigs.role_settings_menu_items_rva, None);
+}
 
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn locates_role_settings_fallback_for_101991_keeping_role_menu_separate_x64() {
    // Equivalent x64 PE check.
    let mut x64 = SyntheticImg::x64_pe();
    let x_copy_id = x64.add_rodata(b"COPY_ID_ROLE");
@@ -516,6 +520,7 @@ fn locates_role_settings_fallback_for_101991_keeping_role_menu_separate() {
    assert_eq!(x_sigs.role_settings_menu_items_rva, None);
 }
 
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
 #[test]
 fn elf64_classifies_desktop_menus_caller_as_role_settings_fallback() {
    let mut elf = SyntheticImg {

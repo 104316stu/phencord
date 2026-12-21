@@ -87,7 +87,14 @@ fn locates_section_without_privacy_loading_and_rejects_multi_intersection() {
       &ambig_refs,
    );
    assert!(res.is_err());
+}
 
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn locates_section_without_privacy_loading_x64() {
+   let empty = HashSet::new();
+   let billing = HashSet::from([0x2000u64]);
+   let notif = HashSet::from([0x2008u64]);
    // Equivalent x64 PE `movzx eax, byte ptr [rbx + 0x3d0]; ret`.
    let mut x64 = vec![0x90u8; 0x80];
    x64[0..7].copy_from_slice(&[0x0F, 0xB6, 0x83, 0xD0, 0x03, 0x00, 0x00]);
