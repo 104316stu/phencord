@@ -307,18 +307,31 @@ pub(super) fn create_new_identity_in_keychain_locked(
    // Production leaves the key's ACL/partition list untouched so macOS
    // SecurityAgent enforces explicit user consent rather than allowing silent
    // signing by any same-user process. Isolated tests pass a throwaway
-   // keychain password to keep headless CI non-interactive.
-   let script = if let Some(test_kc_pass) = preauthorize_codesign_for_test {
+   // keychain password to keep headless CI non-interactive. Each subcommand
+   // runs in its own `security -i` invocation because interactive mode only
+   // returns the exit status of the last line.
+   if let Some(test_kc_pass) = preauthorize_codesign_for_test {
       let q_kc_pass = quote_security_arg(test_kc_pass)?;
-      format!(
-         "unlock-keychain -p {q_kc_pass} {q_kc}\n\
-          import {q_p12} -k {q_kc} -P {q_p12_pass} -T /usr/bin/codesign\n\
-          set-key-partition-list -S apple-tool:,apple:,codesign: -s -k {q_kc_pass} {q_kc}\n"
-      )
+      run_security_stdin(
+         &format!("unlock-keychain -p {q_kc_pass} {q_kc}\n"),
+         "security unlock test keychain",
+      )?;
+      run_security_stdin(
+         &format!("import {q_p12} -k {q_kc} -P {q_p12_pass} -T /usr/bin/codesign\n"),
+         "security import signing identity",
+      )?;
+      run_security_stdin(
+         &format!(
+            "set-key-partition-list -S apple-tool:,apple:,codesign: -s -k {q_kc_pass} {q_kc}\n"
+         ),
+         "security set-key-partition-list",
+      )?;
    } else {
-      format!("import {q_p12} -k {q_kc} -P {q_p12_pass}\n")
-   };
-   run_security_stdin(&script, "security import signing identity")?;
+      run_security_stdin(
+         &format!("import {q_p12} -k {q_kc} -P {q_p12_pass}\n"),
+         "security import signing identity",
+      )?;
+   }
 
    let id = LocalSignerIdentity {
       keychain_path: target_keychain.to_path_buf(),
