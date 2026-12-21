@@ -1,4 +1,4 @@
-//! Declarative catalog entries (10 specs: `fixCodeblockGap` .. `pinDms`).
+//! Declarative catalog entries (7 specs: `fixCodeblockGap` .. `pinDms`).
 
 use crate::plugins::api::{
    HookCaps,
@@ -57,73 +57,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
          [("Tenor", "tenor"), ("Giphy", "giphy"), ("Klipy", "klipy")],
          false
       ),],
-   ),
-   spec!(
-      "imageZoom",
-      "ImageZoom",
-      "Lets you zoom in to images and gifs. Use scroll wheel to zoom in and shift + scroll wheel to increase lens radius / size",
-      ["aerosstube"],
-      ["Media", "Utility"],
-      (false, false, true, false),
-      [],
-      HookCaps(HookCaps::DYNAMIC_THEME.0 | HookCaps::LOCAL_STORE.0),
-      [
-         s_bool!(
-            "saveZoomValues",
-            "Save Zoom Values",
-            "Whether to save zoom and lens size values",
-            true,
-            false
-         ),
-         s_bool!(
-            "invertScroll",
-            "Invert Scroll",
-            "Invert scroll",
-            true,
-            false
-         ),
-         s_bool!(
-            "nearestNeighbour",
-            "Nearest Neighbour",
-            "Use Nearest Neighbour Interpolation when scaling images",
-            false,
-            false
-         ),
-         s_bool!("square", "Square", "Make the lens square", false, false),
-         s_num!(
-            "zoom",
-            "Zoom",
-            "Zoom of the lens",
-            2.0,
-            1.0,
-            50.0,
-            0.5,
-            "x",
-            false
-         ),
-         s_num!(
-            "size",
-            "Size",
-            "Radius / Size of the lens",
-            100.0,
-            50.0,
-            1000.0,
-            25.0,
-            "px",
-            false
-         ),
-         s_num!(
-            "zoomSpeed",
-            "Zoom Speed",
-            "How fast the zoom / lens size changes",
-            0.5,
-            0.1,
-            5.0,
-            0.1,
-            "x",
-            false
-         ),
-      ],
    ),
    spec!(
       "noDevtoolsWarning",

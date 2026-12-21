@@ -16,6 +16,8 @@ mod audio_voice;
 mod client_actions;
 pub(crate) mod composer_hooks;
 mod gif_picker_hook;
+mod image_zoom_hook;
+#[cfg(test)] mod image_zoom_hook_tests;
 mod install;
 mod install_plugin_hooks;
 mod mac_notifications;
@@ -26,6 +28,8 @@ mod messages;
 mod presence;
 mod presence_loop;
 #[forbid(unsafe_code)] mod retry;
+mod shiki_hook;
+#[cfg(test)] mod shiki_hook_tests;
 mod spoiler_reveal;
 pub(crate) mod telemetry;
 #[cfg(test)] mod tests_detours;
@@ -110,6 +114,13 @@ pub use presence::{
 #[cfg_attr(test, allow(unused_imports))]
 pub use presence_loop::request_presence_publish;
 #[allow(unused_imports)]
+pub use shiki_hook::{
+   clear_shiki_theme,
+   set_shiki_custom_theme,
+   set_shiki_theme_by_name,
+   set_shiki_theme_preset_id,
+};
+#[allow(unused_imports)]
 pub use spoiler_reveal::{
    clear_all as clear_revealed_spoilers,
    is_spoiler_revealed,
@@ -128,13 +139,20 @@ pub(crate) use wave3_hooks::{
 #[allow(unused_imports)]
 pub use wave3_policy::{
    DEFAULT_AVATAR_ZOOM_X100,
+   DEFAULT_IMAGE_ZOOM_MAX,
+   DEFAULT_IMAGE_ZOOM_SPEED,
+   DEFAULT_SHIKI_THEME_PRESET_ID,
    EMOJI_FILTER_CURRENT_SERVER,
    EMOJI_FILTER_ONLY_UNICODE,
    FRIEND_SORT_ASC,
    FRIEND_SORT_DEFAULT,
    FRIEND_SORT_DESC,
    MAX_AVATAR_ZOOM_X100,
+   MAX_IMAGE_ZOOM_MAX,
+   MAX_IMAGE_ZOOM_SPEED,
    MIN_AVATAR_ZOOM_X100,
+   MIN_IMAGE_ZOOM_MAX,
+   MIN_IMAGE_ZOOM_SPEED,
    POLICY_ALWAYS_ANIMATE,
    POLICY_ALWAYS_TRUST,
    POLICY_BETTER_FOLDERS_CLOSE_OTHERS,
@@ -165,18 +183,26 @@ pub use wave3_policy::{
    avatar_zoom_max,
    clamp_avatar_zoom,
    clamp_friend_sort_mode,
+   clamp_image_zoom_max,
+   clamp_image_zoom_speed,
+   clamp_shiki_theme_preset_id,
    clamp_zoom_x100,
    forum_layout_override,
    forum_sort_override,
    friend_sort_mode,
+   image_zoom_invert_scroll,
+   image_zoom_max,
+   image_zoom_speed,
    is_policy_enabled,
    mention_avatars_show_at,
    mention_avatars_show_role_icons,
    no_server_emojis_mode,
    policy_bits,
    reset_policy_state,
+   set_image_zoom_settings,
    set_mention_avatars_options,
    set_policy_state,
+   shiki_theme_preset_id,
 };
 
 pub(super) struct BusTargets {
@@ -259,6 +285,9 @@ pub(super) static DISCORD_DEALLOC_FN: AtomicUsize = AtomicUsize::new(0);
 pub unsafe fn set_discord_allocator(alloc: usize, dealloc: usize) {
    DISCORD_ALLOC_FN.store(alloc, Ordering::Release);
    DISCORD_DEALLOC_FN.store(dealloc, Ordering::Release);
+   // SAFETY: Caller guarantees `alloc`/`dealloc` are Discord's verified
+   // `__rust_alloc` and `__rust_dealloc` in the live process image.
+   unsafe { crate::ui_tap::set_allocator(alloc, dealloc) };
 }
 
 pub(super) fn discord_alloc(size: usize, align: usize) -> Option<*mut u8> {

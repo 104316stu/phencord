@@ -194,7 +194,7 @@ fn requires_restart_plugins_set_banner_and_defer_activation_until_relaunch() {
    assert!(!needs_restart(&cfg));
 
    {
-      let restart_id = "imageZoom";
+      let restart_id = "consoleJanitor";
       let spec = find_spec(restart_id).expect("spec must exist");
       assert!(
          spec.requires_restart,

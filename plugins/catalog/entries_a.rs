@@ -1,4 +1,4 @@
-//! Declarative catalog entries (9 specs: `addAttachments` ..
+//! Declarative catalog entries (7 specs: `addAttachments` ..
 //! `f8break`).
 
 use crate::plugins::api::{
@@ -133,17 +133,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
             false
          ),
       ],
-   ),
-   spec!(
-      "dontRoundMyTimestamps",
-      "DontRoundMyTimestamps",
-      "Always rounds relative timestamps down, so 7.6y becomes 7y instead of 8y",
-      ["aerosstube"],
-      ["Appearance", "Utility"],
-      (false, false, false, false),
-      [],
-      HookCaps(HookCaps::DYNAMIC_THEME.0),
-      [],
    ),
    spec!(
       "f8break",

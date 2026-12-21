@@ -12,6 +12,7 @@ SCHEMA_V45 = 45
 SCHEMA_V46 = 46
 SCHEMA_V47 = 47
 SCHEMA_V48 = 48
+SCHEMA_V49 = 49
 
 SECTIONS = (
     "access_gate", "mana_theme", "gateway", "settings", "gpui",
@@ -205,6 +206,11 @@ PH_WAVE4E_REQUIRED_FIELDS = (
     "bind_user_mention_rva",
     "user_mention_vtable_rva",
     "role_mention_vtable_rva",
+)
+PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS = (
+    "max_zoom_formula_rva",
+    "zoom_wheel_step_rva",
+    "zoom_out_step_rva",
 )
 
 DEFAULT_EXPECT_BY_OS = {"osx": ("macho", False), "win": ("pe", True), "linux": ("elf", False)}

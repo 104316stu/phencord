@@ -18,18 +18,13 @@ use super::{
    *,
 };
 
-const REMAINING_NOT_YET_WORKING_4: &[&str] = &[
-   "dontRoundMyTimestamps",
-   "gifProviderSwitcher",
-   "imageZoom",
-   "shikiCodeblocks.desktop",
-];
+const REMAINING_NOT_YET_WORKING_1: &[&str] = &["gifProviderSwitcher"];
 
 #[test]
 fn remaining_unmigrated_plugins_are_marked_not_yet_working() {
    let _env = TestEnvGuard::acquire();
-   assert_eq!(REMAINING_NOT_YET_WORKING_4.len(), 4);
-   for &id in REMAINING_NOT_YET_WORKING_4 {
+   assert_eq!(REMAINING_NOT_YET_WORKING_1.len(), 1);
+   for &id in REMAINING_NOT_YET_WORKING_1 {
       assert!(
          NOT_YET_WORKING_IDS.contains(&id),
          "{id} must be listed in NOT_YET_WORKING_IDS"
@@ -81,6 +76,9 @@ fn remaining_unmigrated_plugins_are_marked_not_yet_working() {
       "betterUploadButton",
       "mentionAvatars",
       "messageClickActions",
+      "shikiCodeblocks.desktop",
+      "imageZoom",
+      "dontRoundMyTimestamps",
    ] {
       assert!(
          !NOT_YET_WORKING_IDS.contains(&working),

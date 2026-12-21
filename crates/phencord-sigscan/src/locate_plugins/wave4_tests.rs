@@ -833,7 +833,7 @@ fn forum_defaults_accept_single_shared_store_callee_and_reject_weak_overlap() {
 #[test]
 fn wave4_field_count_matches_default_array() {
    let d = Wave3HookSigs::default();
-   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 59);
+   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 62);
    assert_eq!(d.all_fields().len(), Wave3HookSigs::TOTAL_FIELDS);
    assert_eq!(d.forum_default_layout_rva, None);
    assert_eq!(d.forum_default_tag_setting_rva, None);

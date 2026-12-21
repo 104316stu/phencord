@@ -28,6 +28,14 @@ pub(super) unsafe fn set(alloc: usize, dealloc: usize) {
    DEALLOC.store(dealloc, Ordering::Release);
 }
 
+pub(super) fn is_set() -> bool {
+   #[cfg(test)]
+   if test_hooks::is_active() {
+      return true;
+   }
+   ALLOC.load(Ordering::Acquire) != 0 && DEALLOC.load(Ordering::Acquire) != 0
+}
+
 fn alloc(size: usize, align: usize) -> Option<*mut u8> {
    #[cfg(test)]
    if let Some(ptr) = test_hooks::try_alloc(size, align) {
@@ -228,6 +236,8 @@ pub(super) mod test_hooks {
       allocs:              usize,
       deallocs:            usize,
       mismatched_deallocs: usize,
+      attempts:            usize,
+      fail_on_attempt:     Option<usize>,
    }
 
    thread_local! {
@@ -248,8 +258,17 @@ pub(super) mod test_hooks {
             tr.allocs = 0;
             tr.deallocs = 0;
             tr.mismatched_deallocs = 0;
+            tr.attempts = 0;
+            tr.fail_on_attempt = None;
          });
          Self
+      }
+
+      /// Causes the `attempt`-th (0-based) allocation under this guard to fail.
+      pub(crate) fn fail_alloc_at(&self, attempt: Option<usize>) {
+         TRACKER.with(|t| {
+            t.borrow_mut().fail_on_attempt = attempt;
+         });
       }
 
       pub(crate) fn stats(&self) -> (usize, usize, usize, usize) {
@@ -265,6 +284,10 @@ pub(super) mod test_hooks {
       }
    }
 
+   pub(super) fn is_active() -> bool {
+      TRACKER.with(|t| t.borrow().active)
+   }
+
    impl Drop for Guard {
       fn drop(&mut self) {
          TRACKER.with(|t| {
@@ -277,6 +300,8 @@ pub(super) mod test_hooks {
                }
             }
             tr.active = false;
+            tr.attempts = 0;
+            tr.fail_on_attempt = None;
          });
       }
    }
@@ -286,6 +311,11 @@ pub(super) mod test_hooks {
          let mut tr = t.borrow_mut();
          if !tr.active {
             return None;
+         }
+         let attempt = tr.attempts;
+         tr.attempts += 1;
+         if tr.fail_on_attempt == Some(attempt) {
+            return Some(None);
          }
          let Ok(layout) = Layout::from_size_align(size, align) else {
             return Some(None);

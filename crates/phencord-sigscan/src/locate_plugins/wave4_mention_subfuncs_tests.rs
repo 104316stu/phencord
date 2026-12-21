@@ -749,7 +749,7 @@ fn pe_x64_resolves_overlay_with_pdata_less_style_helpers_and_tail_jump() {
 #[test]
 fn mention_subfunc_defaults_and_field_count_match() {
    let d = Wave3HookSigs::default();
-   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 59);
+   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 62);
    assert_eq!(d.all_fields().len(), Wave3HookSigs::TOTAL_FIELDS);
    assert_eq!(d.mention_bounds_overlay_rva, None);
    assert_eq!(d.mention_div_children_rva, None);

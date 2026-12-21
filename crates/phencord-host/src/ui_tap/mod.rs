@@ -31,15 +31,16 @@ mod theme_rules;
 
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 pub(crate) use alloc::drop_shared_string;
+#[cfg(test)]
+pub(crate) use alloc::test_hooks::{
+   Guard as AllocGuardForTests,
+   Guard as AllocTestGuard,
+};
 pub(crate) use alloc::{
    alloc_bytes as alloc_raw,
+   dealloc_bytes as dealloc_raw,
    owned_shared_string,
    rc_box,
-};
-#[cfg(test)]
-pub(crate) use alloc::{
-   dealloc_bytes as dealloc_raw,
-   test_hooks::Guard as AllocGuardForTests,
 };
 use std::sync::{
    Arc,
@@ -163,6 +164,24 @@ static SYNC_DEFERRED: AtomicBool = AtomicBool::new(false);
 /// [`on_ui_thread`] runs [`sync_theme`] cleanly outside the theme detour.
 static THEME_SYNC_PENDING: AtomicBool = AtomicBool::new(false);
 
+/// Publishes Discord's `__rust_alloc` and `__rust_dealloc` entry points
+/// independently of full [`init`] so `shiki_hook` can allocate Discord-owned
+/// buffers even if settings or interactivity probes fail.
+///
+/// # Safety
+/// `alloc` and `dealloc` must be Discord's verified `__rust_alloc` and
+/// `__rust_dealloc` in the live process image.
+pub(crate) unsafe fn set_allocator(alloc: usize, dealloc: usize) {
+   // SAFETY: Forwarded contract.
+   unsafe { alloc::set(alloc, dealloc) };
+}
+
+/// Returns `true` when Discord's allocator pair (or the test allocator guard)
+/// is initialized.
+pub(crate) fn has_allocator() -> bool {
+   alloc::is_set()
+}
+
 /// Stores the UI tap addresses. Attaches nothing.
 ///
 /// # Safety
@@ -175,14 +194,14 @@ pub unsafe fn init(base_live: usize, sigs: &GpuiSigs) {
       log::info!("ui_tap: not available in this Discord build, UI plugins stay inactive");
       return;
    };
-   let Some(inter_rva) = sigs.div_interactivity_rva else {
-      log::info!("ui_tap: Div::interactivity not found, UI plugins stay inactive");
-      return;
-   };
    let at = |rva: u64| base_live.wrapping_add(rva as usize);
    // SAFETY: both are Discord's allocator entry points verified by sigscan
    // (`locate_ui_tap`).
    unsafe { alloc::set(at(t.alloc_rva), at(t.dealloc_rva)) };
+   let Some(inter_rva) = sigs.div_interactivity_rva else {
+      log::info!("ui_tap: Div::interactivity not found, UI plugins stay inactive");
+      return;
+   };
    // Live element-listener offsets are verified on Windows and macOS; stay
    // disabled on Linux until verified against Linux Discord Phoenix builds.
    let enable_listeners = cfg!(any(target_os = "windows", target_os = "macos"));

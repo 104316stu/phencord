@@ -31,7 +31,7 @@ def _fill(fields: tuple[str, ...], start: int = 100) -> dict[str, int]:
     return {name: start + idx for idx, name in enumerate(fields)}
 
 
-def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 48) -> dict[str, Any]:
+def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 49) -> dict[str, Any]:
     gpui: dict[str, Any] = _fill(cpr.GPUI_REQUIRED_INTS, 1000)
     gpui["style"] = {"bytes": 648, "display": 631, "flex_direction": 632, "align_self": 634}
     ui_tap = _fill(cpr.UI_TAP_FIELDS, 2000)
@@ -77,7 +77,8 @@ def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 48) -> di
         + cpr.PH_WAVE4B_REQUIRED_FIELDS
         + cpr.PH_WAVE4C_REQUIRED_FIELDS
         + cpr.PH_WAVE4D_REQUIRED_FIELDS
-        + cpr.PH_WAVE4E_REQUIRED_FIELDS,
+        + cpr.PH_WAVE4E_REQUIRED_FIELDS
+        + cpr.PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS,
         5900,
     )
     w3["blocked_row_builder_rvas"] = [5950, 5951]
@@ -421,6 +422,35 @@ class CheckPhoenixReportTests(unittest.TestCase):
         elf_v48_bad = copy.deepcopy(elf_v48)
         elf_v48_bad["plugin_hooks"]["Ok"]["wave3"]["bind_user_mention_rva"] = 0
         self.assertTrue(self._validate(elf_v48_bad, "linux-x64"))
+
+    def test_schema_v49_requires_image_zoom_and_keeps_v48_compatible(self) -> None:
+        v48_ok = make_report(schema=48)
+        for field in cpr.PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS:
+            del v48_ok["plugin_hooks"]["Ok"]["wave3"][field]
+        self.assertEqual(self._validate(v48_ok), [])
+
+        for field in cpr.PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS:
+            bad = make_report(schema=49)
+            bad["plugin_hooks"]["Ok"]["wave3"][field] = None
+            self.assertTrue(self._validate(bad), f"expected failure for wave3.{field}=None")
+
+        for bad_val in (0, -1, True, "0x10"):
+            bad = make_report(schema=49)
+            bad["plugin_hooks"]["Ok"]["wave3"]["max_zoom_formula_rva"] = bad_val
+            self.assertTrue(self._validate(bad), f"expected failure for max_zoom_formula_rva={bad_val!r}")
+
+        elf_v49 = make_elf_report(
+            49,
+            cpr.PH_WAVE3_REQUIRED_FIELDS
+            + cpr.PH_WAVE3_OPTIONAL_FIELDS
+            + cpr.PH_WAVE4_REQUIRED_FIELDS
+            + cpr.PH_WAVE4B_REQUIRED_FIELDS
+            + cpr.PH_WAVE4C_REQUIRED_FIELDS
+            + cpr.PH_WAVE4D_REQUIRED_FIELDS
+            + cpr.PH_WAVE4E_REQUIRED_FIELDS
+            + cpr.PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS,
+        )
+        self.assertEqual(self._validate(elf_v49, "linux-x64", cpr.default_expect("linux-x64")), [])
 
     def test_rejects_zero_negative_bool_rvas_and_bad_code_patches(self) -> None:
         # Zero offset is allowed.

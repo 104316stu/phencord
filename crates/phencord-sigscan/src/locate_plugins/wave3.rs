@@ -254,6 +254,7 @@ pub(crate) fn locate_wave3_with_gpui(
    );
    super::wave3c::populate_wave3c(img, &anchors.wave3c, all_refs, &mut sigs);
    super::wave4::populate_wave4(img, &anchors.wave4, all_refs, &mut sigs);
+   super::wave3_zoom::populate_image_zoom(img, &mut sigs);
    super::wave4_muted_badge::populate_wave4_muted_badge(
       img,
       &anchors.wave4_muted_badge,

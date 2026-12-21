@@ -116,6 +116,13 @@ pub struct Wave3HookSigs {
    pub media_viewer_zoom_rva:              Option<u64>,
    /// `Viewer.zoom: f32` byte offset inside the media viewer.
    pub media_viewer_zoom_off:              Option<usize>,
+   /// Media viewer max zoom formula (`imageZoom`, pure-float leaf).
+   pub max_zoom_formula_rva:               Option<u64>,
+   /// Media viewer wheel/pinch zoom step (`imageZoom`, `cur * expf(delta *
+   /// 0.01)`).
+   pub zoom_wheel_step_rva:                Option<u64>,
+   /// Media viewer zoom-out key step (`imageZoom`, pure-float leaf).
+   pub zoom_out_step_rva:                  Option<u64>,
    /// Composer `upload-file` action handler (`betterUploadButton`).
    pub upload_file_action_rva:             Option<u64>,
    /// Composer `channel-attach` menu opener (`betterUploadButton`).
@@ -183,7 +190,7 @@ pub struct Wave3HookSigs {
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 59;
+   pub const TOTAL_FIELDS: usize = 62;
    pub const TOTAL_OFFSET_FIELDS: usize = 5;
 
    /// Returns every scalar Wave 3/4 RVA field paired with its optional RVA.
@@ -252,6 +259,9 @@ impl Wave3HookSigs {
             self.syntax_highlight_dispatch_rva,
          ),
          ("media_viewer_zoom_rva", self.media_viewer_zoom_rva),
+         ("max_zoom_formula_rva", self.max_zoom_formula_rva),
+         ("zoom_wheel_step_rva", self.zoom_wheel_step_rva),
+         ("zoom_out_step_rva", self.zoom_out_step_rva),
          ("upload_file_action_rva", self.upload_file_action_rva),
          ("channel_attach_open_rva", self.channel_attach_open_rva),
          ("friend_requests_sort_rva", self.friend_requests_sort_rva),
