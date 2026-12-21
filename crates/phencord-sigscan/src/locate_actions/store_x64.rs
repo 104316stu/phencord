@@ -34,6 +34,7 @@ use crate::{
 
 const WRAPPER_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x20..=0x80;
 const GETTER_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0xE0..=0x180;
+pub(super) type IdxWrapper = (u64, u64);
 
 /// Returns `true` when `bytes` contains `setcc al` (`0F 90..=9F C0`), marking
 /// boolean-returning helpers (`contains_key`) or `(bool, idx)` lookups.
@@ -423,7 +424,7 @@ pub(super) fn locate_x64_idx_wrappers(
    push_starts: &HashSet<u64>,
    need_user: bool,
    need_chan: bool,
-) -> (Option<(u64, u64)>, Option<(u64, u64)>) {
+) -> (Option<IdxWrapper>, Option<IdxWrapper>) {
    if img.arch != Arch::X64 || (!need_user && !need_chan) {
       return (None, None);
    }
