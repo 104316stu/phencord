@@ -193,6 +193,98 @@ fn resolve_workspace_batches_isolates_features_and_handles_fallbacks() {
 }
 
 #[test]
+fn resolve_workspace_batches_splits_divergent_non_phencord_deps() {
+   let root = temp_dir("divergent-non-phencord");
+   fs::create_dir_all(root.join("phencord-dep/src")).expect("create phencord-dep dir");
+   fs::write(
+      root.join("phencord-dep/Cargo.toml"),
+      "[package]\nname = \"phencord-stub-dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+   )
+   .expect("write phencord-dep Cargo.toml");
+   fs::write(root.join("phencord-dep/src/lib.rs"), "").expect("write phencord-dep lib.rs");
+
+   fs::create_dir_all(root.join("third-party/src")).expect("create third-party dir");
+   fs::write(
+      root.join("third-party/Cargo.toml"),
+      "[package]\nname = \"third-party-stub\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nfeat-a = []\nfeat-b = []\n",
+   )
+   .expect("write third-party Cargo.toml");
+   fs::write(root.join("third-party/src/lib.rs"), "").expect("write third-party lib.rs");
+
+   let alpha_manifest = write_stub_crate(
+      &root.join("plugins/wasm/alpha"),
+      "stub-alpha",
+      "\n[dependencies]\nphencord-stub-dep = { path = \"../../../phencord-dep\" }\nthird-party-stub = { path = \"../../../third-party\", features = [\"feat-a\"] }\n",
+      "",
+   );
+   let beta_manifest = write_stub_crate(
+      &root.join("plugins/wasm/beta"),
+      "stub-beta",
+      "\n[dependencies]\nphencord-stub-dep = { path = \"../../../phencord-dep\" }\nthird-party-stub = { path = \"../../../third-party\", features = [\"feat-b\"] }\n",
+      "",
+   );
+   fs::write(
+      root.join("Cargo.toml"),
+      "[workspace]\nresolver = \"2\"\nmembers = [\"phencord-dep\", \"third-party\", \"plugins/wasm/*\"]\n",
+   )
+   .expect("write workspace Cargo.toml");
+
+   let alpha = read_plugin_spec("alpha".to_owned(), alpha_manifest).expect("alpha spec");
+   let beta = read_plugin_spec("beta".to_owned(), beta_manifest).expect("beta spec");
+
+   let batches = resolve_workspace_batches(&root, &[alpha, beta])
+      .expect("workspace members resolve into batches");
+   let _ = fs::remove_dir_all(&root);
+
+   assert_eq!(batches, vec![vec![0], vec![1]]);
+}
+
+#[test]
+fn resolve_workspace_batches_rejects_duplicate_lib_names() {
+   let root = temp_dir("dup-lib-name");
+   let a_manifest = write_stub_crate(&root.join("plugins/wasm/alpha"), "stub-alpha", "", "");
+   let b_manifest = write_stub_crate(&root.join("plugins/wasm/beta"), "stub-beta", "", "");
+   fs::write(
+      root.join("Cargo.toml"),
+      "[workspace]\nresolver = \"2\"\nmembers = [\"plugins/wasm/*\"]\n",
+   )
+   .expect("write workspace Cargo.toml");
+
+   let alpha = PluginBuildSpec {
+      slug:          "alpha".to_owned(),
+      manifest_path: a_manifest,
+      package_name:  "stub-alpha".to_owned(),
+      lib_name:      "shared_lib".to_owned(),
+   };
+   let exact_dup = PluginBuildSpec {
+      slug:          "beta".to_owned(),
+      manifest_path: b_manifest.clone(),
+      package_name:  "stub-beta".to_owned(),
+      lib_name:      "shared_lib".to_owned(),
+   };
+   let case_dup = PluginBuildSpec {
+      slug:          "beta".to_owned(),
+      manifest_path: b_manifest.clone(),
+      package_name:  "stub-beta".to_owned(),
+      lib_name:      "Shared_Lib".to_owned(),
+   };
+   let distinct = PluginBuildSpec {
+      slug:          "beta".to_owned(),
+      manifest_path: b_manifest,
+      package_name:  "stub-beta".to_owned(),
+      lib_name:      "distinct_lib".to_owned(),
+   };
+
+   assert!(resolve_workspace_batches(&root, &[alpha.clone(), exact_dup]).is_none());
+   assert!(resolve_workspace_batches(&root, &[alpha.clone(), case_dup]).is_none());
+   let batches = resolve_workspace_batches(&root, &[alpha, distinct])
+      .expect("distinct lib names should batch");
+   let _ = fs::remove_dir_all(&root);
+
+   assert_eq!(batches, vec![vec![0, 1]]);
+}
+
+#[test]
 fn build_all_pilots_falls_back_cleanly_outside_workspace() {
    let root = temp_dir("non-ws-fallback");
    write_stub_crate(

@@ -5,6 +5,7 @@
 use std::{
    collections::{
       BTreeMap,
+      BTreeSet,
       HashMap,
       HashSet,
    },
@@ -109,15 +110,29 @@ pub(crate) fn read_plugin_spec(slug: String, manifest_path: PathBuf) -> Result<P
    })
 }
 
-fn package_feature_key(dependencies: &[MetadataDependency]) -> DepFeatureKey {
+fn normalized_features(dep: &MetadataDependency) -> Vec<String> {
+   let mut features = dep.features.clone();
+   features.sort();
+   features.dedup();
+   features
+}
+
+fn package_feature_key(
+   dependencies: &[MetadataDependency],
+   divergent_deps: &BTreeSet<String>,
+) -> DepFeatureKey {
    let mut key: DepFeatureKey = dependencies
       .iter()
-      .filter(|dep| dep.kind.is_none() && dep.name.starts_with("phencord-"))
+      .filter(|dep| {
+         dep.kind.is_none()
+            && (dep.name.starts_with("phencord-") || divergent_deps.contains(&dep.name))
+      })
       .map(|dep| {
-         let mut features = dep.features.clone();
-         features.sort();
-         features.dedup();
-         (dep.name.clone(), dep.uses_default_features, features)
+         (
+            dep.name.clone(),
+            dep.uses_default_features,
+            normalized_features(dep),
+         )
       })
       .collect();
    key.sort();
@@ -126,13 +141,14 @@ fn package_feature_key(dependencies: &[MetadataDependency]) -> DepFeatureKey {
 
 /// Resolves deterministic feature-isolated Cargo batch groups when
 /// `specs.len() > 1`, `<workspace_root>/Cargo.toml` exists as a regular file,
-/// all package names are distinct, and `cargo metadata` confirms every spec
-/// belongs to that workspace.
+/// all package names and ASCII case-insensitive library names are distinct, and
+/// `cargo metadata` confirms every spec belongs to that workspace.
 ///
-/// Grouping by `phencord-*` normal dependency feature sets keeps batches
-/// minimal (2 today: `@0.1.0` without `abi-v2` vs ABI v2/v3 with `abi-v2`)
-/// while preventing Cargo feature unification from leaking
-/// `phencord-sdk/abi-v2` into `@0.1.0` plugins.
+/// Grouping by `phencord-*` normal dependency feature sets plus any other
+/// normal dependency whose requested `(uses_default_features, features)` set
+/// diverges across the selected specs keeps batches minimal (2 today: `@0.1.0`
+/// without `abi-v2` vs ABI v2/v3 with `abi-v2`) while preventing Cargo feature
+/// unification from leaking features across plugins.
 pub(crate) fn resolve_workspace_batches(
    workspace_root: &Path,
    specs: &[PluginBuildSpec],
@@ -147,8 +163,12 @@ pub(crate) fn resolve_workspace_batches(
    }
 
    let mut seen_packages = HashSet::with_capacity(specs.len());
+   let mut seen_libs = HashSet::with_capacity(specs.len());
    for spec in specs {
       if !seen_packages.insert(spec.package_name.as_str()) {
+         return None;
+      }
+      if !seen_libs.insert(spec.lib_name.to_ascii_lowercase()) {
          return None;
       }
    }
@@ -168,23 +188,45 @@ pub(crate) fn resolve_workspace_batches(
 
    let metadata: MetadataOutput = serde_json::from_slice(&output.stdout).ok()?;
 
-   let mut members: HashMap<(PathBuf, String), DepFeatureKey> =
+   let mut members: HashMap<(PathBuf, String), Vec<MetadataDependency>> =
       HashMap::with_capacity(metadata.workspace_members.len());
    for pkg in metadata.packages {
       if !metadata.workspace_members.contains(&pkg.id) {
          continue;
       }
       if let Ok(canon) = fs::canonicalize(&pkg.manifest_path) {
-         let key = package_feature_key(&pkg.dependencies);
-         members.insert((canon, pkg.name), key);
+         members.insert((canon, pkg.name), pkg.dependencies);
       }
    }
 
-   let mut groups: BTreeMap<DepFeatureKey, Vec<usize>> = BTreeMap::new();
+   let mut selected: Vec<(usize, &Vec<MetadataDependency>)> = Vec::with_capacity(specs.len());
    for (idx, spec) in specs.iter().enumerate() {
       let canon = fs::canonicalize(&spec.manifest_path).ok()?;
-      let key = members.get(&(canon, spec.package_name.clone()))?;
-      groups.entry(key.clone()).or_default().push(idx);
+      let deps = members.get(&(canon, spec.package_name.clone()))?;
+      selected.push((idx, deps));
+   }
+
+   let mut dep_requests: HashMap<&str, BTreeSet<(bool, Vec<String>)>> = HashMap::new();
+   for (_, deps) in &selected {
+      for dep in *deps {
+         if dep.kind.is_none() {
+            dep_requests
+               .entry(dep.name.as_str())
+               .or_default()
+               .insert((dep.uses_default_features, normalized_features(dep)));
+         }
+      }
+   }
+   let divergent: BTreeSet<String> = dep_requests
+      .into_iter()
+      .filter(|(_, reqs)| reqs.len() > 1)
+      .map(|(name, _)| name.to_owned())
+      .collect();
+
+   let mut groups: BTreeMap<DepFeatureKey, Vec<usize>> = BTreeMap::new();
+   for (idx, deps) in selected {
+      let key = package_feature_key(deps, &divergent);
+      groups.entry(key).or_default().push(idx);
    }
 
    Some(groups.into_values().collect())
