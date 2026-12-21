@@ -42,6 +42,8 @@ use super::{
    validate_sha256_hex,
 };
 
+const PROGRESS_EMIT_STEP: u64 = 256 * 1024;
+
 /// Streams a compressed archive from `reader` into `archive_tmp`, enforcing
 /// `max_compressed_bytes` and exact `expected_size` (when > 0), and verifying
 /// `SHA-256 == expected_sha256` strictly BEFORE any decompression occurs.
@@ -51,6 +53,7 @@ fn download_and_verify_archive_to_file<R: Read>(
    expected_sha256: &str,
    expected_size: u64,
    max_compressed_bytes: u64,
+   on_progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<()> {
    let expected_sha = validate_sha256_hex(expected_sha256)?;
    if expected_size > max_compressed_bytes {
@@ -65,6 +68,7 @@ fn download_and_verify_archive_to_file<R: Read>(
    } else {
       max_compressed_bytes
    };
+   let total_hint = (expected_size > 0).then_some(expected_size);
 
    let mut out = OpenOptions::new()
       .write(true)
@@ -75,6 +79,7 @@ fn download_and_verify_archive_to_file<R: Read>(
    let mut hasher = Sha256::new();
    let mut buf = vec![0u8; 64 * 1024];
    let mut total: u64 = 0;
+   let mut last_reported: u64 = 0;
 
    loop {
       let n = reader
@@ -90,6 +95,13 @@ fn download_and_verify_archive_to_file<R: Read>(
       hasher.update(&buf[..n]);
       out.write_all(&buf[..n])
          .with_context(|| format!("failed writing temp archive {}", archive_tmp.display()))?;
+      if total.saturating_sub(last_reported) >= PROGRESS_EMIT_STEP {
+         last_reported = total;
+         on_progress(total, total_hint);
+      }
+   }
+   if total != last_reported || total == 0 {
+      on_progress(total, total_hint);
    }
    out.flush()?;
    drop(out);
@@ -363,6 +375,7 @@ pub(super) fn swap_staged_into_dest(staging: &Path, dest_dir: &Path, backup: &Pa
    Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn verify_extract_and_swap_from_reader<R: Read>(
    reader: R,
    expected_sha256: &str,
@@ -371,6 +384,29 @@ pub(super) fn verify_extract_and_swap_from_reader<R: Read>(
    max_compressed_bytes: u64,
    max_decompressed_bytes: u64,
    max_entries: usize,
+) -> Result<PathBuf> {
+   verify_extract_and_swap_from_reader_with_progress(
+      reader,
+      expected_sha256,
+      expected_size,
+      dest_dir,
+      max_compressed_bytes,
+      max_decompressed_bytes,
+      max_entries,
+      &mut |_, _| {},
+   )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn verify_extract_and_swap_from_reader_with_progress<R: Read>(
+   reader: R,
+   expected_sha256: &str,
+   expected_size: u64,
+   dest_dir: &Path,
+   max_compressed_bytes: u64,
+   max_decompressed_bytes: u64,
+   max_entries: usize,
+   on_progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<PathBuf> {
    let (clean_dest, parent) = normalize_dest_path(dest_dir)?;
    let _ = ensure_dest_replaceable(&clean_dest)?;
@@ -391,6 +427,7 @@ pub(super) fn verify_extract_and_swap_from_reader<R: Read>(
       expected_sha256,
       expected_size,
       max_compressed_bytes,
+      on_progress,
    )?;
 
    // Step 2: Create unique fresh staging directory and extract verified archive

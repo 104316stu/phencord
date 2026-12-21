@@ -60,8 +60,11 @@ pub use phoenix::{
 #[cfg(feature = "phoenix-download")]
 pub use phoenix::{
    download_and_extract_phoenix,
+   download_and_extract_phoenix_with_progress,
    download_and_install_phoenix,
 };
+#[cfg(all(feature = "phoenix-download", target_os = "macos"))]
+pub use phoenix::find_staged_macos_app_bundle;
 use serde::{
    Deserialize,
    Serialize,

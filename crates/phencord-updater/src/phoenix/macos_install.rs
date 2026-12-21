@@ -67,6 +67,13 @@ fn is_valid_app_bundle(path: &Path) -> bool {
       && path.join("Contents").join("Info.plist").is_file()
 }
 
+/// Finds the extracted macOS `.app` bundle inside `stage_root` (preferring
+/// `Discord Development.app`, otherwise accepting a single valid `.app`
+/// bundle).
+pub fn find_staged_macos_app_bundle(stage_root: &Path) -> Result<Option<(PathBuf, OsString)>> {
+   find_extracted_app_bundle(stage_root)
+}
+
 fn find_extracted_app_bundle(stage_root: &Path) -> Result<Option<(PathBuf, OsString)>> {
    let preferred = stage_root.join(PREFERRED_BUNDLE_NAME);
    if is_valid_app_bundle(&preferred) {
