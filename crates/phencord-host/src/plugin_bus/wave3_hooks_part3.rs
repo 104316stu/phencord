@@ -109,7 +109,7 @@ pub(super) unsafe fn install_part3(
       // SAFETY: `avatar_status_geom` (`attach_into`), `avatar_zoom_slider`
       // (`attach_sret_into`), and `profile_theme_render` (`attach_sret_into`)
       // ABIs and struct offsets are verified on macOS `arm64` `2.0.101686` and
-      // Windows `x86_64`.
+      // `2.0.101991`, and Windows `x86_64`.
       unsafe {
          attach_if_needed(
             &mut summary,
@@ -257,7 +257,7 @@ unsafe extern "C" fn detour_avatar_zoom_slider(
       if max_zoom.is_finite() && max_zoom > 2.0 {
          // SAFETY: `orig` initialized the `0xf8`-byte `SliderProps` at `sret`,
          // where `max: f32` sits at `+0xe4` (verified on macOS `arm64`
-         // `2.0.101686` and Win64).
+         // `2.0.101686`, `2.0.101991`, and Win64).
          unsafe {
             sret
                .add(SLIDER_MAX_ZOOM_OFFSET)

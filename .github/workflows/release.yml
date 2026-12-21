@@ -34,10 +34,15 @@ jobs:
         run: |
           COMMIT="${GITHUB_SHA::7}"
           echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          CARGO_VER="$(awk -F'"' '/^\[workspace\.package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
+          if [ -z "$CARGO_VER" ]; then
+            echo "Could not read [workspace.package] version from Cargo.toml" >&2
+            exit 1
+          fi
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             RAW="$(printf '%s' "${INPUT_TAG}" | tr -d '[:space:]')"
             if [ -z "$RAW" ]; then
-              RAW="$(awk -F'"' '/^\[workspace\.package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
+              RAW="${CARGO_VER}"
             fi
             VER="${RAW#v}"
             VER="${VER#V}"
@@ -52,6 +57,10 @@ jobs:
             TAG="v${VER}"
           else
             TAG="${GITHUB_REF_NAME}"
+          fi
+          if [ "${TAG#v}" != "${CARGO_VER}" ]; then
+            echo "Release tag '${TAG}' does not match Cargo.toml [workspace.package] version '${CARGO_VER}'" >&2
+            exit 1
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "channel=beta" >> "$GITHUB_OUTPUT"

@@ -261,9 +261,33 @@ pub(super) fn support_entry(
    }
 }
 
+const WASM_AVAILABILITY_IDS: &[&str] = &[
+   "readAllNotificationsButton",
+   "betterRoleContext",
+   "permissionsViewer",
+];
+
+fn wasm_availability_spec(id: &'static str) -> PluginSpec {
+   PluginSpec {
+      id,
+      name: id,
+      description: id,
+      authors: &[],
+      tags: &[],
+      required: false,
+      hidden: false,
+      requires_restart: false,
+      default_enabled: false,
+      dependencies: &[],
+      capabilities: super::api::HookCaps::NONE,
+      settings: &[],
+   }
+}
+
 struct AvailabilityCache {
-   fakenitro: CachedEntry,
-   plugins:   Vec<CachedEntry>,
+   fakenitro:  CachedEntry,
+   plugins:    Vec<CachedEntry>,
+   wasm_extra: Vec<(&'static str, CachedEntry)>,
 }
 
 impl AvailabilityCache {
@@ -274,7 +298,18 @@ impl AvailabilityCache {
          .iter()
          .map(|p| support_entry(p.spec(), platform, scan))
          .collect();
-      Self { fakenitro, plugins }
+      let wasm_extra = WASM_AVAILABILITY_IDS
+         .iter()
+         .map(|&id| {
+            let spec = wasm_availability_spec(id);
+            (id, support_entry(&spec, platform, scan))
+         })
+         .collect();
+      Self {
+         fakenitro,
+         plugins,
+         wasm_extra,
+      }
    }
 
    fn get(&self, plugin_id: &str) -> Option<&CachedEntry> {
@@ -282,8 +317,14 @@ impl AvailabilityCache {
       if cid == FAKENITRO_SPEC.id {
          return Some(&self.fakenitro);
       }
-      let &idx = REGISTRY.by_id.get(cid)?;
-      self.plugins.get(idx)
+      if let Some(&idx) = REGISTRY.by_id.get(cid) {
+         return self.plugins.get(idx);
+      }
+      self
+         .wasm_extra
+         .iter()
+         .find(|(id, _)| *id == cid)
+         .map(|(_, entry)| entry)
    }
 }
 

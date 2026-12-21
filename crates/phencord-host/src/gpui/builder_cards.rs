@@ -445,6 +445,7 @@ impl Builder {
       switch: Option<(bool, Action)>,
       has_settings: bool,
       open_action: Action,
+      support: &PluginSupport,
       health: &phencord_wasm_host::PluginHealth,
       source: phencord_wasm_host::PluginSource,
       error: Option<&str>,
@@ -456,7 +457,7 @@ impl Builder {
          switch,
          has_settings,
          open_action,
-         &PluginSupport::Native,
+         support,
          Some((health, source)),
          error,
       )
@@ -535,7 +536,8 @@ impl Builder {
       card = self.push_div(card, self.push_str(desc_div, description));
       if let Some((health, source)) = wasm_meta {
          card = self.push_div(card, self.wasm_card_badges(health, source));
-      } else if let Some(badge) = self.support_badge_pill(support) {
+      }
+      if let Some(badge) = self.support_badge_pill(support) {
          card = self.push_div(card, badge);
       }
       if let Some(err) = error {

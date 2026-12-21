@@ -24,6 +24,7 @@ pub(super) fn uses_discord_actions(id: &str) -> bool {
          | "unsuppressEmbeds"
          | "whoReacted"
          | "copyFileContents"
+         | "readAllNotificationsButton"
    )
 }
 
@@ -194,6 +195,9 @@ pub(super) fn apply_plugin_scan_rules(
         }
         "quickMention" if !s.actions_composer_mention => {
             push_unique(scan_missing, "the Discord composer mention action hooks");
+        }
+        "readAllNotificationsButton" if !s.actions_mark_guilds => {
+            push_unique(scan_missing, "the Discord mark-guilds-read action hooks");
         }
         "noMaskedUrlPaste" if !s.masked_url_paste => {
             push_unique(scan_missing, "the masked URL paste hook");

@@ -389,6 +389,7 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
          PluginHealth::Tripped { reason } => Some(truncate_reason_to(reason, MAX_CARD_ERROR_BYTES)),
          _ => None,
       };
+      let support = plugin_support(&m.id);
       let card = b.vencord_wasm_plugin_card(
          &format!("wasm-{}", m.id),
          &m.name,
@@ -396,6 +397,7 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
          Some((enabled, Action::TogglePlugin(m.id.clone()))),
          !m.settings.is_empty(),
          Action::OpenPluginInfo(m.id.clone()),
+         &support,
          &plugin.health,
          plugin.source,
          card_error.as_deref(),

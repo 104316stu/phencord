@@ -283,7 +283,7 @@ fn sync_locked(rules: Option<Arc<ElementRules>>) -> bool {
       if rules.is_some() && !WARNED_INTEL.swap(true, Ordering::AcqRel) {
          log::warn!("theme_paint: element rules are disabled on Intel macOS");
       }
-      return changed;
+      changed
    }
    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
    sync_with(

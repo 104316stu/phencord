@@ -218,10 +218,10 @@ fn redirects_are_not_followed_and_set_cookie_is_stripped() {
    });
 
    let (redir_addr, redir_server) = spawn_one_shot_server(|req| {
-      assert!(
-         req.to_ascii_lowercase()
-            .contains("user-agent: phencord-wasm/0.2.0")
-      );
+      assert!(req.to_ascii_lowercase().contains(concat!(
+         "user-agent: phencord-wasm/",
+         env!("CARGO_PKG_VERSION")
+      )));
       b"HTTP/1.1 302 Found\r\nLocation: http://target.example/secret\r\nSet-Cookie: sid=evil\r\nContent-Type: text/plain\r\nContent-Length: 9\r\n\r\nredirects".to_vec()
    });
    let agent = build_agent_with_resolver(Duration::from_secs(2), false, move |netloc: &str| {
