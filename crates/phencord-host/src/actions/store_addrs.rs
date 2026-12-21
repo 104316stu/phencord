@@ -12,15 +12,14 @@ use phencord_sigscan::ActionSigs;
 
 use super::addrs::ResolvedActions;
 
-/// Maximum accepted byte size for a Discord async op future state machine.
-pub(super) const MAX_OP_FUTURE_BYTES: usize = 0x1000;
 /// Maximum verified byte size for the `u64`-channel-id `mark_channel_read`
 /// future (`0x198`/`0x1c8` on `2.0.101081`/`2.0.101686`). Rejects
 /// `2.0.101991`'s `0xbd8`-byte struct future until its new ABI is ported.
 pub(super) const MAX_CHANNEL_READ_FUTURE_BYTES: usize = 0x300;
 /// Maximum verified byte size for the `{Vec<u64>, Arc<Client>}`
 /// `mark_guilds_read` future (`0x48` on `2.0.101081`/`2.0.101686`). Rejects
-/// `2.0.101991`'s `0x118`-byte future that prepends an `Arc<Client>` at `+0x00`.
+/// `2.0.101991`'s `0x118`-byte future that prepends an `Arc<Client>` at
+/// `+0x00`.
 pub(super) const MAX_GUILDS_READ_FUTURE_BYTES: usize = 0x100;
 
 /// Live runtime addresses and offsets for REST, `State` store, ops, and file

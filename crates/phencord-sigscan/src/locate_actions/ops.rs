@@ -206,9 +206,10 @@ impl OpsAnchors {
             &rail_funcs,
             &self.rail_menus,
             guild_poll_va,
-            // `2.0.101991` (`0x118` B) prepends an `Arc<Client>` clone at `+0x00`
-            // and shifts `Vec<u64>` / `Arc<Client>` to `+0x08` / `+0x20`; stay
-            // fail-closed until `actions::ops::mark_guilds_read` writes that layout.
+            // `2.0.101991` (`0x118` B) prepends an `Arc<Client>` clone at
+            // `+0x00` and shifts `Vec<u64>` / `Arc<Client>` to `+0x08` /
+            // `+0x20`; stay fail-closed until `actions::ops::mark_guilds_read`
+            // writes that layout.
             0x30..=0x100,
          );
 
