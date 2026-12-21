@@ -226,53 +226,82 @@ fn wasm_filter_search_and_canonical_shadow_dedup() {
       Vec::new(),
    );
 
-   // Show Working includes Disabled, Active, NeedsRestart; excludes Tripped.
+   let native = crate::plugins::PluginSupport::Native;
+   let unavailable = crate::plugins::PluginSupport::UnavailableOnPlatform {
+      platform: crate::plugins::TargetPlatform::MACOS_ARM64,
+      kind:     crate::plugins::UnavailabilityKind::Scan,
+      missing:  std::sync::Arc::from("mark_guilds_read"),
+   };
+
+   // Show Working includes Disabled, Active, NeedsRestart when supported;
+   // excludes Tripped and UnavailableOnPlatform.
    assert!(wasm_plugin_matches_filter(
       &disabled,
+      &native,
       false,
       PluginFilter::Working
    ));
    assert!(wasm_plugin_matches_filter(
       &active,
+      &native,
       true,
       PluginFilter::Working
    ));
    assert!(wasm_plugin_matches_filter(
       &restarting,
+      &native,
       true,
       PluginFilter::Working
    ));
    assert!(!wasm_plugin_matches_filter(
       &tripped,
+      &native,
       true,
       PluginFilter::Working
    ));
-
-   // Show Not Working includes Tripped only.
    assert!(!wasm_plugin_matches_filter(
       &active,
+      &unavailable,
+      false,
+      PluginFilter::Working
+   ));
+
+   // Show Not Working includes Tripped and UnavailableOnPlatform.
+   assert!(!wasm_plugin_matches_filter(
+      &active,
+      &native,
       true,
       PluginFilter::NotWorking
    ));
    assert!(wasm_plugin_matches_filter(
       &tripped,
+      &native,
       true,
+      PluginFilter::NotWorking
+   ));
+   assert!(wasm_plugin_matches_filter(
+      &active,
+      &unavailable,
+      false,
       PluginFilter::NotWorking
    ));
 
    // Enabled / Disabled follow explicit config flag, not default_enabled.
    assert!(wasm_plugin_matches_filter(
       &disabled,
+      &native,
       true,
       PluginFilter::Enabled
    ));
    assert!(!wasm_plugin_matches_filter(
       &disabled,
+      &native,
       false,
       PluginFilter::Enabled
    ));
    assert!(wasm_plugin_matches_filter(
       &disabled,
+      &native,
       false,
       PluginFilter::Disabled
    ));

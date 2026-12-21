@@ -71,6 +71,7 @@ pub use availability::set_runtime_scan;
 #[cfg(test)]
 pub(crate) use availability::{
    TargetPlatform,
+   UnavailabilityKind,
    set_platform_for_tests,
 };
 pub(crate) use dispatch::dispatch_outgoing_message_outcome;
