@@ -6,7 +6,8 @@
 //! failure, ad-hoc signs ONLY the dylib on macOS (never re-signing any `.app`
 //! bundle), and relaunches Discord cleanly.
 
-#[path = "apply_update_wasm.rs"] mod wasm;
+#[path = "apply_update_wasm.rs"]
+pub(crate) mod wasm;
 
 use std::{
    fs::{
@@ -201,7 +202,7 @@ fn validate_dest_not_symlink(dst: &Path, label: &str) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn wait_for_pid_exit(pid: u32, timeout: Duration) {
+pub(crate) fn wait_for_pid_exit(pid: u32, timeout: Duration) {
    let deadline = Instant::now() + timeout;
    let pid_str = pid.to_string();
    while Instant::now() < deadline {
@@ -220,7 +221,7 @@ fn wait_for_pid_exit(pid: u32, timeout: Duration) {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn wait_for_pid_exit(pid: u32, timeout: Duration) {
+pub(crate) fn wait_for_pid_exit(pid: u32, timeout: Duration) {
    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
    let deadline = Instant::now() + timeout;
    while Instant::now() < deadline {
@@ -232,7 +233,7 @@ fn wait_for_pid_exit(pid: u32, timeout: Duration) {
 }
 
 #[cfg(target_os = "windows")]
-fn wait_for_pid_exit(pid: u32, timeout: Duration) {
+pub(crate) fn wait_for_pid_exit(pid: u32, timeout: Duration) {
    use std::ffi::c_void;
 
    const SYNCHRONIZE: u32 = 0x0010_0000;
@@ -428,7 +429,7 @@ where
    Ok(())
 }
 
-fn relaunch_target(target: &Path) -> Result<()> {
+pub(crate) fn relaunch_target(target: &Path) -> Result<()> {
    if !target.exists() {
       bail!("relaunch target does not exist: {}", target.display());
    }
