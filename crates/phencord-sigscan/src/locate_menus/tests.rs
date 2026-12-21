@@ -452,9 +452,10 @@ fn refuses_ambiguous_duplicate_candidates() {
 
 #[test]
 fn locates_role_settings_fallback_for_101991_keeping_role_menu_separate() {
-   // Arm64 `2.0.101991` shape: `role_menu` is 0x140 B (caller lacks roles_page.rs),
-   // `role_settings` grew to 0x5a4 B with COPY_ID_ROLE + DUPLICATE_ROLE +
-   // VIEW_AS_ROLE, and a 0x478 B guild-settings decoy lacks DUPLICATE_ROLE.
+   // Arm64 `2.0.101991` shape: `role_menu` is 0x140 B (caller lacks
+   // roles_page.rs), `role_settings` grew to 0x5a4 B with COPY_ID_ROLE +
+   // DUPLICATE_ROLE + VIEW_AS_ROLE, and a 0x478 B guild-settings decoy lacks
+   // DUPLICATE_ROLE.
    let mut syn = SyntheticImg::arm64();
    let s_copy_id = syn.add_rodata(b"COPY_ID_ROLE");
    let s_copy_label = syn.add_rodata(b"Copy Role ID");
@@ -465,8 +466,12 @@ fn locates_role_settings_fallback_for_101991_keeping_role_menu_separate() {
    let caller1_pc = syn.text_va + syn.text.len().next_multiple_of(16) as u64;
    syn.add_arm64_func(&[arm64_bl(caller1_pc, role_menu_va)], 0x10, &[]);
    let _decoy_guild_va = syn.add_arm64_func(&[], 0x478, &[s_copy_id, s_view_as]);
-   let role_settings_va =
-      syn.add_arm64_func(&[], 0x5A4, &[s_copy_id, s_copy_label, s_dup_role, s_view_as]);
+   let role_settings_va = syn.add_arm64_func(&[], 0x5A4, &[
+      s_copy_id,
+      s_copy_label,
+      s_dup_role,
+      s_view_as,
+   ]);
    let caller2_pc = syn.text_va + syn.text.len().next_multiple_of(16) as u64;
    syn.add_arm64_func(&[arm64_bl(caller2_pc, role_settings_va)], 0x10, &[]);
 
@@ -495,8 +500,12 @@ fn locates_role_settings_fallback_for_101991_keeping_role_menu_separate() {
    call_code.extend_from_slice(&rel.to_le_bytes());
    x64.add_x64_func(&call_code, 0x20, &[]);
    let _x_decoy = x64.add_x64_func(&[], 0x478, &[x_copy_id, x_view_as]);
-   let x_role_settings =
-      x64.add_x64_func(&[], 0x5A4, &[x_copy_id, x_copy_label, x_dup_role, x_view_as]);
+   let x_role_settings = x64.add_x64_func(&[], 0x5A4, &[
+      x_copy_id,
+      x_copy_label,
+      x_dup_role,
+      x_view_as,
+   ]);
 
    let x_built = x64.build();
    let x_anchors = MenuAnchors::collect(&x_built);

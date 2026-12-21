@@ -30,12 +30,6 @@ const CHAT_PANE_OPS_OUT_BYTES: usize = 0xC0;
 pub(super) const CHAT_PANE_OPS_REPLY_OFF: usize = 0x00;
 pub(super) const CHAT_PANE_OPS_EDIT_OFF: usize = 0x10;
 
-/// Exact `TypeId::of::<discord_desktop_chat::chat::pane::ChatPaneView>()` LE
-/// bytes verified on Discord Phoenix `2.0.101686` (`0x10ed2bfb0`,
-/// `0x10eec14e8`).
-pub(super) const CHAT_PANE_VIEW_TYPEID: [u8; 16] = [
-   0x7B, 0xE0, 0xF6, 0x02, 0x59, 0xE3, 0x89, 0x8A, 0xD9, 0x59, 0x0C, 0x6F, 0x70, 0xBB, 0xBD, 0x26,
-];
 pub(super) const CHAT_PANE_VIEW_NAME: &[u8] = b"discord_desktop_chat::chat::pane::ChatPaneView";
 pub(super) const WEAK_ENTITY_SIZE: usize = 0x20;
 pub(super) const WEAK_ENTITY_ALIGN: usize = 8;
@@ -219,12 +213,15 @@ pub(super) unsafe fn resolve_entity_map_update(
 }
 
 /// Validates that `pane` holds a live `WeakEntity<ChatPaneView>` (`size =
-/// 0x20`, `align = 8`, exact `CHAT_PANE_VIEW_TYPEID` at `+0x10..+0x20`).
+/// 0x20`, `align = 8`, exact scanned `expected_type_id` at `+0x10..+0x20`).
 ///
 /// # Safety
 /// `pane` must come from `workspace::with_visible_pane` inside an `App` update
 /// wrapper on the UI thread.
-unsafe fn verify_weak_chat_pane(pane: LivePane) -> Option<VerifiedWeakPane> {
+unsafe fn verify_weak_chat_pane(
+   pane: LivePane,
+   expected_type_id: [u8; 16],
+) -> Option<VerifiedWeakPane> {
    if pane.pane_obj < 0x10000
       || pane.pane_vt < 0x10000
       || pane.window_ptr < 0x10000
@@ -255,7 +252,7 @@ unsafe fn verify_weak_chat_pane(pane: LivePane) -> Option<VerifiedWeakPane> {
          tid,
       )
    };
-   if type_id != CHAT_PANE_VIEW_TYPEID
+   if type_id != expected_type_id
       || weak_ptr < 0x10000
       || weak_ptr == usize::MAX
       || !weak_ptr.is_multiple_of(8)
@@ -357,7 +354,7 @@ unsafe extern "C" fn invoke_chat_pane_op(
    // SAFETY: Called synchronously by `EntityMap::update` while `ChatPaneView`
    // is leased exclusively out of `EntityMap` and `env` lives on our stack.
    let env = unsafe { &mut *env };
-   if unsafe { read_any_type_id(view_ptr, view_vt) } != Some(CHAT_PANE_VIEW_TYPEID) {
+   if unsafe { read_any_type_id(view_ptr, view_vt) } != Some(env.weak.type_id) {
       return;
    }
    if !unsafe { try_clone_weak_ref(env.weak.weak_ptr) } {
@@ -452,7 +449,7 @@ pub(super) unsafe fn dispatch_pane_op(
    }
    // SAFETY: Pre-validated preconditions.
    unsafe {
-      let Some(weak) = verify_weak_chat_pane(pane) else {
+      let Some(weak) = verify_weak_chat_pane(pane, ops.view_typeid) else {
          return false;
       };
       let ch_fn = *((pane.pane_vt + layout.channel_slot) as *const usize);
@@ -469,7 +466,7 @@ pub(super) unsafe fn dispatch_pane_op(
          weak.id_lo as usize,
          weak.id_hi as usize,
       );
-      if view_ptr == 0 || read_any_type_id(view_ptr, view_vt) != Some(CHAT_PANE_VIEW_TYPEID) {
+      if view_ptr == 0 || read_any_type_id(view_ptr, view_vt) != Some(ops.view_typeid) {
          return false;
       }
       let Some((reply_fn, edit_fn)) = read_verified_ops(app_ptr, ops) else {

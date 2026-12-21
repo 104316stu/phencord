@@ -116,24 +116,14 @@ fn read_lock_rejects_nonzero_arg2_on_arm64_win64_and_sysv64() {
       };
       let pe_ok = make_pe(0);
       let pe_bad = make_pe(1);
-      let pe_ok_img = img_with(
-         Arch::X64,
-         BinaryFormat::Pe,
+      let pe_ok_img = img_with(Arch::X64, BinaryFormat::Pe, base, &pe_ok, &[], &[], vec![
          base,
-         &pe_ok,
-         &[],
-         &[],
-         vec![base, base + pe_ok.len() as u64],
-      );
-      let pe_bad_img = img_with(
-         Arch::X64,
-         BinaryFormat::Pe,
+         base + pe_ok.len() as u64,
+      ]);
+      let pe_bad_img = img_with(Arch::X64, BinaryFormat::Pe, base, &pe_bad, &[], &[], vec![
          base,
-         &pe_bad,
-         &[],
-         &[],
-         vec![base, base + pe_bad.len() as u64],
-      );
+         base + pe_bad.len() as u64,
+      ]);
       assert!(looks_like_read_lock(
          &pe_ok_img,
          (base, base + pe_ok.len() as u64)
@@ -154,15 +144,10 @@ fn read_lock_rejects_nonzero_arg2_on_arm64_win64_and_sysv64() {
       };
       let elf_ok = make_elf(0);
       let elf_bad = make_elf(1);
-      let elf_ok_img = img_with(
-         Arch::X64,
-         BinaryFormat::Elf,
+      let elf_ok_img = img_with(Arch::X64, BinaryFormat::Elf, base, &elf_ok, &[], &[], vec![
          base,
-         &elf_ok,
-         &[],
-         &[],
-         vec![base, base + elf_ok.len() as u64],
-      );
+         base + elf_ok.len() as u64,
+      ]);
       let elf_bad_img = img_with(
          Arch::X64,
          BinaryFormat::Elf,
@@ -208,15 +193,10 @@ fn http_error_drop_accepts_0x29c_size_on_arm64_and_x64() {
       x64[0..4].copy_from_slice(&[0x48, 0x83, 0xE8, 0x02]); // sub rax, 2
       x64[4..8].copy_from_slice(&[0x48, 0x83, 0xF8, 0x07]); // cmp rax, 7
       x64[0x29B] = 0xC3;
-      let x64_img = img_with(
-         Arch::X64,
-         BinaryFormat::Pe,
+      let x64_img = img_with(Arch::X64, BinaryFormat::Pe, base, &x64, &[], &[], vec![
          base,
-         &x64,
-         &[],
-         &[],
-         vec![base, base + 0x29C],
-      );
+         base + 0x29C,
+      ]);
       assert!(looks_like_http_error_drop(&x64_img, base));
    }
 }
@@ -362,7 +342,13 @@ fn channel_map_plus_0x50_rejects_contains_key_x64_and_mark_guilds_read_fallback_
 
    let mut text = Vec::new();
    let mut starts = Vec::new();
-   fn add_x64(text: &mut Vec<u8>, starts: &mut Vec<u64>, text_va: u64, head: &[u8], len: usize) -> u64 {
+   fn add_x64(
+      text: &mut Vec<u8>,
+      starts: &mut Vec<u64>,
+      text_va: u64,
+      head: &[u8],
+      len: usize,
+   ) -> u64 {
       let va = text_va + text.len() as u64;
       starts.push(va);
       text.extend_from_slice(head);
@@ -394,7 +380,13 @@ fn channel_map_plus_0x50_rejects_contains_key_x64_and_mark_guilds_read_fallback_
       ],
       0x138,
    );
-   let insert_fn = add_x64(&mut text, &mut starts, text_va, &[0x48, 0x8B, 0x71, 0x10], 0x100);
+   let insert_fn = add_x64(
+      &mut text,
+      &mut starts,
+      text_va,
+      &[0x48, 0x8B, 0x71, 0x10],
+      0x100,
+   );
    // Guild poll referenced by `"mark-guild-read"` and `read_states.rs`.
    let guild_poll = add_x64(&mut text, &mut starts, text_va, &[], 0x80);
    let drop_fn = add_x64(&mut text, &mut starts, text_va, &[], 0x20);
@@ -403,7 +395,8 @@ fn channel_map_plus_0x50_rejects_contains_key_x64_and_mark_guilds_read_fallback_
    for w in [drop_fn, 0x118u64, 8u64, guild_poll] {
       data.extend_from_slice(&w.to_le_bytes());
    }
-   // Box helper (`< 0xe0` B) referencing `vt_va` via RIP-relative `lea rax, [rip+disp]`.
+   // Box helper (`< 0xe0` B) referencing `vt_va` via RIP-relative `lea rax,
+   // [rip+disp]`.
    let box_pc = text_va + text.len() as u64;
    let disp = (vt_va as i64 - (box_pc + 7) as i64) as i32;
    let mut lea_vt = vec![0x48, 0x8D, 0x05];
@@ -418,7 +411,8 @@ fn channel_map_plus_0x50_rejects_contains_key_x64_and_mark_guilds_read_fallback_
    // Caller invokes spawn_fn then detach_fn.
    let caller_pc = text_va + text.len() as u64;
    let mut caller_code = vec![0xE8];
-   caller_code.extend_from_slice(&((spawn_fn as i64 - (caller_pc + 5) as i64) as i32).to_le_bytes());
+   caller_code
+      .extend_from_slice(&((spawn_fn as i64 - (caller_pc + 5) as i64) as i32).to_le_bytes());
    caller_code.push(0xE8);
    caller_code
       .extend_from_slice(&((detach_fn as i64 - (caller_pc + 10) as i64) as i32).to_le_bytes());

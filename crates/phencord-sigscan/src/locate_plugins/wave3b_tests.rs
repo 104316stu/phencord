@@ -913,8 +913,9 @@ fn fails_closed_on_ambiguous_wave3b_candidates() {
 fn shiki_bfs_finds_unique_dispatch_across_branching_callers() {
    for (format, arch) in targets() {
       let (mut program, vts) = full_wave3b_program(0);
-      // Add a decoy caller branching off `hlpk_wrap` and another off `shiki_mid`
-      // (`ansi` only, missing `0x2711`), matching `2.0.101991`'s BFS graph.
+      // Add a decoy caller branching off `hlpk_wrap` and another off
+      // `shiki_mid` (`ansi` only, missing `0x2711`), matching `2.0.101991`'s
+      // BFS graph.
       program.push(("shiki_decoy_wrap_caller", vec![Op::Call("hlpk_wrap")]));
       program.push(("shiki_decoy_ansi_only", vec![
          Op::CmpImmU32(0x6973_6E61),

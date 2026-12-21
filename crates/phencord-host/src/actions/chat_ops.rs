@@ -40,10 +40,11 @@ mod arm64;
 #[derive(Clone, Copy, Debug)]
 #[allow(dead_code)]
 pub(super) struct ChatPaneOpsAddrs {
-   pub(super) typeid_va: usize,
-   pub(super) get_fn:    usize,
-   pub(super) reply_va:  usize,
-   pub(super) edit_va:   usize,
+   pub(super) typeid_va:   usize,
+   pub(super) view_typeid: [u8; 16],
+   pub(super) get_fn:      usize,
+   pub(super) reply_va:    usize,
+   pub(super) edit_va:     usize,
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -82,7 +83,8 @@ fn chat_ops_addrs() -> Option<ChatPaneOpsAddrs> {
 /// `sigs` must come from a verified `ScanReport` of the current process image
 /// mapped at `base_live`.
 pub(super) unsafe fn init(base_live: usize, sigs: &Wave3HookSigs) {
-   let (Some(typeid_rva), Some(get_rva), Some(reply_rva), Some(edit_rva)) = (
+   let (Some(view_typeid_rva), Some(typeid_rva), Some(get_rva), Some(reply_rva), Some(edit_rva)) = (
+      sigs.chat_pane_view_typeid_rva,
       sigs.chat_pane_ops_typeid_rva,
       sigs.chat_pane_ops_get_rva,
       sigs.chat_pane_reply_rva,
@@ -93,11 +95,13 @@ pub(super) unsafe fn init(base_live: usize, sigs: &Wave3HookSigs) {
          .unwrap_or_else(PoisonError::into_inner) = None;
       return;
    };
+   let view_typeid_va = base_live.wrapping_add(view_typeid_rva as usize);
    let typeid_va = base_live.wrapping_add(typeid_rva as usize);
    let get_fn = base_live.wrapping_add(get_rva as usize);
    let reply_va = base_live.wrapping_add(reply_rva as usize);
    let edit_va = base_live.wrapping_add(edit_rva as usize);
-   if typeid_va < 0x10000
+   if view_typeid_va < 0x10000
+      || typeid_va < 0x10000
       || get_fn < 0x10000
       || reply_va < 0x10000
       || edit_va < 0x10000
@@ -110,21 +114,35 @@ pub(super) unsafe fn init(base_live: usize, sigs: &Wave3HookSigs) {
    }
    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
    {
+      let mut view_typeid = [0u8; 16];
+      // SAFETY: Caller guarantees `sigs` comes from the verified image mapped
+      // at `base_live`, so `chat_pane_view_typeid_rva` points to a readable
+      // 16-byte `TypeId` constant in rodata.
+      unsafe {
+         std::ptr::copy_nonoverlapping(view_typeid_va as *const u8, view_typeid.as_mut_ptr(), 16);
+      }
+      if view_typeid == [0u8; 16] {
+         *CHAT_OPS_ADDRS
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+         return;
+      }
       *CHAT_OPS_ADDRS
          .write()
          .unwrap_or_else(PoisonError::into_inner) = Some(ChatPaneOpsAddrs {
          typeid_va,
+         view_typeid,
          get_fn,
          reply_va,
          edit_va,
       });
       log::info!(
-         "actions::chat_ops: sigs loaded (get={get_rva:#x}, reply={reply_rva:#x}, edit={edit_rva:#x})"
+         "actions::chat_ops: sigs loaded (view_tid={view_typeid_rva:#x}, get={get_rva:#x}, reply={reply_rva:#x}, edit={edit_rva:#x})"
       );
    }
    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
    {
-      let _ = (typeid_va, get_fn, reply_va, edit_va);
+      let _ = (view_typeid_va, typeid_va, get_fn, reply_va, edit_va);
       *CHAT_OPS_ADDRS
          .write()
          .unwrap_or_else(PoisonError::into_inner) = None;

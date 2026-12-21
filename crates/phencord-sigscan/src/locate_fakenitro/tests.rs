@@ -213,8 +213,8 @@ fn x64_sticker_send_reason_is_found_through_split_ctx_builder_wrapper() {
 
 #[test]
 fn x64_and_arm64_sticker_send_reason_support_22c_ctx_wrapper() {
-   // `2.0.101991` shape: parent (0x40) -> ctx_builder (0x22c > old 0x180) -> caps,
-   // parent -> check.
+   // `2.0.101991` shape: parent (0x40) -> ctx_builder (0x22c > old 0x180) ->
+   // caps, parent -> check.
    let mut x64 = vec![0x90u8; 0x300];
    x64[0x00] = 0xE8;
    x64[0x01..0x05].copy_from_slice(&(0x40i32 - 0x05).to_le_bytes());
@@ -228,16 +228,13 @@ fn x64_and_arm64_sticker_send_reason_support_22c_ctx_wrapper() {
    x64[0x2B0..0x2B0 + X64_STICKER_CHECK.len()].copy_from_slice(&X64_STICKER_CHECK);
 
    let base_x64 = 0x1_4000_1000;
-   let img_x64 = synthetic_x64_image(
-      &x64,
-      vec![
-         base_x64,
-         base_x64 + 0x40,
-         base_x64 + 0x270,
-         base_x64 + 0x2B0,
-         base_x64 + 0x300,
-      ],
-   );
+   let img_x64 = synthetic_x64_image(&x64, vec![
+      base_x64,
+      base_x64 + 0x40,
+      base_x64 + 0x270,
+      base_x64 + 0x2B0,
+      base_x64 + 0x300,
+   ]);
    let mut sigs_x64 = FakeNitroSigs::default();
    stickers::locate_sticker_send_reason(
       &img_x64,
@@ -268,16 +265,13 @@ fn x64_and_arm64_sticker_send_reason_support_22c_ctx_wrapper() {
    words[0x2C0 / 4] = 0xD65F_03C0;
    let arm_code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
    let base_arm = 0x1_0000_1000;
-   let img_arm = synthetic_arm64_image(
-      &arm_code,
-      vec![
-         base_arm,
-         base_arm + 0x40,
-         base_arm + 0x270,
-         base_arm + 0x2B0,
-         base_arm + 0x300,
-      ],
-   );
+   let img_arm = synthetic_arm64_image(&arm_code, vec![
+      base_arm,
+      base_arm + 0x40,
+      base_arm + 0x270,
+      base_arm + 0x2B0,
+      base_arm + 0x300,
+   ]);
    let mut sigs_arm = FakeNitroSigs::default();
    stickers::locate_sticker_send_reason(
       &img_arm,

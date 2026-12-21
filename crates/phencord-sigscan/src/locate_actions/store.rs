@@ -407,9 +407,9 @@ fn channel_map_stride(img: &BinaryImage<'_>, f: Func) -> Option<usize> {
          if has_cset_w0 {
             return None;
          }
-         let has_csel_x0_xzr = ws.iter().any(|&w| {
-            (w & 0xFFFF_0C1F) == 0x9A9F_0000 || (w & 0xFFE0_0FFF) == 0x9A80_03E0
-         });
+         let has_csel_x0_xzr = ws
+            .iter()
+            .any(|&w| (w & 0xFFFF_0C1F) == 0x9A9F_0000 || (w & 0xFFE0_0FFF) == 0x9A80_03E0);
          let mut found = None;
          for pair in ws.windows(2) {
             let is_movz = (pair[0] & 0xFFE0_0000) == 0x5280_0000;
@@ -428,17 +428,19 @@ fn channel_map_stride(img: &BinaryImage<'_>, f: Func) -> Option<usize> {
          found
       },
       Arch::X64 => {
-         // `ChannelMap::get` checks `items == 0` at `[rcx + 0x30]` (`2.0.101686`)
-         // or `[rcx + 0x50]` (`2.0.101991`) near entry, unlike `insert`/`push`.
+         // `ChannelMap::get` checks `items == 0` at `[rcx + 0x30]`
+         // (`2.0.101686`) or `[rcx + 0x50]` (`2.0.101991`) near entry, unlike
+         // `insert`/`push`.
          let head = &bytes[..bytes.len().min(0x38)];
-         let checks_items = head.windows(5).any(|w| {
-            w == [0x48, 0x83, 0x79, 0x30, 0x00] || w == [0x48, 0x83, 0x79, 0x50, 0x00]
-         }) || func_decode::decode_func(img, f.0, f.0 + head.len() as u64)
-            .iter()
-            .any(|s| {
-               matches!(s.op, StepOp::Load { base, offset: 0x30 | 0x50, size: 8, .. }
+         let checks_items = head
+            .windows(5)
+            .any(|w| w == [0x48, 0x83, 0x79, 0x30, 0x00] || w == [0x48, 0x83, 0x79, 0x50, 0x00])
+            || func_decode::decode_func(img, f.0, f.0 + head.len() as u64)
+               .iter()
+               .any(|s| {
+                  matches!(s.op, StepOp::Load { base, offset: 0x30 | 0x50, size: 8, .. }
                         if !is_stack_reg(img.arch, base))
-            });
+               });
          if !checks_items {
             return None;
          }

@@ -231,8 +231,9 @@ pub(crate) fn locate_wave3_with_gpui(
       gif_fav_wrap.and_then(|(s, _)| unique_caller(img, &caller_hits, s, GIF_LAUNCHER_SIZE_RANGE));
    let gif_picker_front_page_rva = gif_front_va.map(|va| img.va_to_rva(va));
    let gif_picker_load_favorites_rva = gif_fav_va.map(|va| img.va_to_rva(va));
-   let gif_picker_new_rva =
-      locate_gif_picker_new(img, gif_front_va, gif_fav_va).map(|va| img.va_to_rva(va));
+   let gif_picker_new_va = locate_gif_picker_new(img, gif_front_va, gif_fav_va);
+   let gif_picker_new_rva = gif_picker_new_va.map(|va| img.va_to_rva(va));
+   let gif_layout = gif_picker_new_va.and_then(|va| decode_gif_picker_layout(img, va));
 
    let mut sigs = Wave3HookSigs {
       link_open_checked_rva: link_open_checked_va.map(|va| img.va_to_rva(va)),
@@ -242,6 +243,10 @@ pub(crate) fn locate_wave3_with_gpui(
       gif_picker_load_favorites_rva,
       gif_picker_load_favorites_poll_rva,
       gif_picker_new_rva,
+      gif_picker_struct_len: gif_layout.map(|l| l.struct_len),
+      gif_picker_ctx_off: gif_layout.map(|l| l.ctx_off),
+      gif_picker_view_off: gif_layout.map(|l| l.view_off),
+      gif_picker_flag_off: gif_layout.map(|l| l.flag_off),
       ..Wave3HookSigs::default()
    };
    super::wave3b::populate_wave3b(
@@ -439,4 +444,108 @@ fn locate_gif_picker_new(
    (matches.len() == 1)
       .then(|| matches.into_iter().next())
       .flatten()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct GifPickerLayout {
+   pub(super) struct_len: usize,
+   pub(super) ctx_off:    usize,
+   pub(super) view_off:   usize,
+   pub(super) flag_off:   usize,
+}
+
+/// Decodes `GifPicker`'s struct byte size and tail offsets (`ctx_off`,
+/// `view_off`, `flag_off`) from `GifPicker::new`'s `memcpy` size cross-checked
+/// against its direct init callee (`0x4f0/0x4d8/0x4e7/0x4e8` on `2.0.101686`,
+/// `0x4c8/0x4b0/0x4bf/0x4c0` on `2.0.101991`).
+pub(super) fn decode_gif_picker_layout(
+   img: &BinaryImage<'_>,
+   gif_new_va: u64,
+) -> Option<GifPickerLayout> {
+   let fr = img.find_function(gif_new_va)?;
+   let steps = crate::func_decode::decode_func(img, fr.start, fr.end);
+   let arg2 = crate::func_decode::arg2_reg(img);
+   let mut sizes = BTreeSet::new();
+   for (idx, s) in steps.iter().enumerate() {
+      let StepOp::MovImm { reg, value } = s.op else {
+         continue;
+      };
+      if reg != arg2 || !(0x300..=0x800).contains(&value) || !value.is_multiple_of(8) {
+         continue;
+      }
+      let followed_by_call = steps[idx + 1..]
+         .iter()
+         .take(4)
+         .any(|n| matches!(n.op, StepOp::Call { .. }));
+      if followed_by_call {
+         sizes.insert(value as usize);
+      }
+   }
+   let mut confirmed = BTreeSet::new();
+   let calls = func_calls(img, fr.start, fr.end);
+   let callee_steps: Vec<Vec<crate::func_decode::Step>> = calls
+      .iter()
+      .filter_map(|&(_, dst)| {
+         let cfr = img.find_function(dst)?;
+         Some(crate::func_decode::decode_func(img, cfr.start, cfr.end))
+      })
+      .collect();
+
+   // Cross-check each candidate `memcpy` size against a direct callee of
+   // `GifPicker::new` that reads `embedded_ctx` (8 B), reads `active_view`
+   // (1 B), and writes the search-init halfword `(view = 1, flag = 3..=6)` at
+   // `view_off`. `GifPicker::new` also `memcpy`s smaller fields (e.g. `0x340`,
+   // `0x350`), so only the unique candidate matching the tail layout is kept.
+   for struct_len in sizes {
+      let (Some(want_ctx), Some(want_view), Some(want_flag)) = (
+         struct_len.checked_sub(0x18),
+         struct_len.checked_sub(0x09),
+         struct_len.checked_sub(0x08),
+      ) else {
+         continue;
+      };
+      let matched = callee_steps.iter().any(|csteps| {
+         let reads_ctx = csteps.iter().any(|s| {
+            matches!(
+               s.op,
+               StepOp::Load { offset, size: 8, .. } if offset == want_ctx as i64
+            )
+         });
+         let reads_view = csteps.iter().any(|s| {
+            matches!(
+               s.op,
+               StepOp::Load { offset, size: 1, .. } if offset == want_view as i64
+            )
+         });
+         let writes_search_pair = csteps.windows(3).any(|w| {
+            let is_search_imm = |v: u64| (v & 0xFF) == 1 && (3..=6).contains(&(v >> 8));
+            matches!(
+               w[0].op,
+               StepOp::AddImm { imm, .. } if imm == want_view as i64
+            ) && w[1..]
+               .iter()
+               .any(|n| matches!(n.op, StepOp::MovImm { value, .. } if is_search_imm(value)))
+         }) || csteps.iter().any(|s| {
+            matches!(
+               s.op,
+               StepOp::Store { offset, size: 2, imm: Some(v), .. }
+                  if offset == want_view as i64 && (v & 0xFF) == 1 && (3..=6).contains(&(v >> 8))
+            )
+         });
+         reads_ctx && reads_view && writes_search_pair
+      });
+      if matched {
+         confirmed.insert((struct_len, want_ctx, want_view, want_flag));
+      }
+   }
+   let [(struct_len, ctx_off, view_off, flag_off)] = confirmed.into_iter().collect::<Vec<_>>()[..]
+   else {
+      return None;
+   };
+   Some(GifPickerLayout {
+      struct_len,
+      ctx_off,
+      view_off,
+      flag_off,
+   })
 }

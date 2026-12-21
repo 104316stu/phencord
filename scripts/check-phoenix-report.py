@@ -31,6 +31,7 @@ from phoenix_report_fields import (
     PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS,
     PH_MESSAGE_GATE_FIELDS,
     PH_PRESENCE_LOOP_FIELDS,
+    PH_SCHEMA_V50_REQUIRED_FIELDS,
     PH_TELEMETRY_SITES,
     PH_WAVE3_OPTIONAL_FIELDS,
     PH_WAVE3_REQUIRED_FIELDS,
@@ -53,6 +54,7 @@ from phoenix_report_fields import (
     SCHEMA_V47,
     SCHEMA_V48,
     SCHEMA_V49,
+    SCHEMA_V50,
     SECTIONS,
     SETTINGS_REQUIRED_INTS,
     THEME_P2_FONT_FIELDS,
@@ -269,6 +271,8 @@ def validate_wave3(
             errors.append("plugin_hooks.wave3.mention_pill_builder_rvas must be a non-empty list of positive integers")
     if schema_int >= SCHEMA_V49 and not is_elf:
         require_fields(w3, PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
+    if schema_int >= SCHEMA_V50 and not is_elf:
+        require_fields(w3, PH_SCHEMA_V50_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
     for name in (
         PH_WAVE3_REQUIRED_FIELDS
         + PH_WAVE3_OPTIONAL_FIELDS
@@ -278,6 +282,7 @@ def validate_wave3(
         + PH_WAVE4D_REQUIRED_FIELDS
         + PH_WAVE4E_REQUIRED_FIELDS
         + PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS
+        + PH_SCHEMA_V50_REQUIRED_FIELDS
     ):
         val = w3.get(name)
         if val is not None and not field_ok(name, val):

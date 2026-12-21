@@ -524,3 +524,119 @@ fn resolves_direct_gif_picker_new_and_rejects_ambiguous_or_incomplete() {
       assert!(!sigs_missing.has_better_gif_picker(), "{format:?}/{arch:?}");
    }
 }
+
+#[test]
+fn decode_gif_picker_layout_matches_101686_and_101991_on_arm64_and_x64() {
+   let base = 0x1_0000_1000u64;
+   for (struct_len, search_word) in [(0x4F0u32, 0x301u32), (0x4C8u32, 0x401u32)] {
+      let ctx_off = struct_len - 0x18;
+      let view_off = struct_len - 0x09;
+      let flag_off = struct_len - 0x08;
+
+      let mut arm = Vec::new();
+      let bl = |from: u64, to: u64| -> u32 {
+         0x9400_0000 | (((to as i64 - from as i64) >> 2) as u32 & 0x03FF_FFFF)
+      };
+      let new_va = base;
+      let sub_va = base + 0x40;
+      let memcpy_va = base + 0x80;
+      arm.extend_from_slice(&bl(new_va, sub_va).to_le_bytes());
+      // Decoy smaller field `memcpy`s (`0x340`, `0x350`), matching real Phoenix
+      // builds.
+      arm.extend_from_slice(&(0x5280_0002u32 | (0x340u32 << 5)).to_le_bytes());
+      arm.extend_from_slice(&bl(new_va + 8, memcpy_va).to_le_bytes());
+      arm.extend_from_slice(&(0x5280_0002u32 | (0x350u32 << 5)).to_le_bytes());
+      arm.extend_from_slice(&bl(new_va + 16, memcpy_va).to_le_bytes());
+      arm.extend_from_slice(&(0x5280_0002u32 | (struct_len << 5)).to_le_bytes());
+      arm.extend_from_slice(&bl(new_va + 24, memcpy_va).to_le_bytes());
+      arm.extend_from_slice(&0xD65F_03C0u32.to_le_bytes());
+      while arm.len() < 0x40 {
+         arm.extend_from_slice(&0xD503_201Fu32.to_le_bytes());
+      }
+      arm.extend_from_slice(&(0xF940_0268u32 | ((ctx_off / 8) << 10)).to_le_bytes());
+      arm.extend_from_slice(&(0x3940_0269u32 | (view_off << 10)).to_le_bytes());
+      arm.extend_from_slice(&(0x9100_0268u32 | (view_off << 10)).to_le_bytes());
+      arm.extend_from_slice(&(0x5280_0009u32 | (search_word << 5)).to_le_bytes());
+      arm.extend_from_slice(&0x7900_0109u32.to_le_bytes());
+      arm.extend_from_slice(&0xD65F_03C0u32.to_le_bytes());
+      while arm.len() < 0x80 {
+         arm.extend_from_slice(&0xD503_201Fu32.to_le_bytes());
+      }
+      arm.extend_from_slice(&0xD65F_03C0u32.to_le_bytes());
+
+      let arm_img = BinaryImage {
+         format:          BinaryFormat::MachO,
+         arch:            Arch::Arm64,
+         base_va:         base,
+         slide:           0,
+         text:            Section {
+            name:       "__text".to_owned(),
+            va:         base,
+            bytes:      &arm,
+            executable: true,
+         },
+         rodata:          Vec::new(),
+         data:            Vec::new(),
+         function_starts: vec![new_va, sub_va, memcpy_va, base + arm.len() as u64],
+         pointer_mode:    PointerMode::Direct,
+         relocs:          Vec::new(),
+      };
+      let got_arm = super::wave3::decode_gif_picker_layout(&arm_img, new_va).expect("arm64 layout");
+      assert_eq!(got_arm.struct_len, struct_len as usize);
+      assert_eq!(got_arm.ctx_off, ctx_off as usize);
+      assert_eq!(got_arm.view_off, view_off as usize);
+      assert_eq!(got_arm.flag_off, flag_off as usize);
+
+      #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+      {
+         let mut x = vec![0x90u8; 0x90];
+         x[0] = 0xE8;
+         x[1..5].copy_from_slice(&(0x40i32 - 5).to_le_bytes());
+         // Decoy smaller field `memcpy` (`0x340`) matching real Phoenix builds.
+         x[5..7].copy_from_slice(&[0x41, 0xB8]);
+         x[7..11].copy_from_slice(&0x340u32.to_le_bytes());
+         x[11] = 0xE8;
+         x[12..16].copy_from_slice(&(0x80i32 - 16).to_le_bytes());
+         x[16..18].copy_from_slice(&[0x41, 0xB8]);
+         x[18..22].copy_from_slice(&struct_len.to_le_bytes());
+         x[22] = 0xE8;
+         x[23..27].copy_from_slice(&(0x80i32 - 27).to_le_bytes());
+         x[27] = 0xC3;
+         let mut p = 0x40;
+         x[p..p + 3].copy_from_slice(&[0x48, 0x8B, 0x87]);
+         x[p + 3..p + 7].copy_from_slice(&ctx_off.to_le_bytes());
+         p += 7;
+         x[p..p + 3].copy_from_slice(&[0x0F, 0xB6, 0x8F]);
+         x[p + 3..p + 7].copy_from_slice(&view_off.to_le_bytes());
+         p += 7;
+         x[p..p + 3].copy_from_slice(&[0x66, 0xC7, 0x87]);
+         x[p + 3..p + 7].copy_from_slice(&view_off.to_le_bytes());
+         x[p + 7..p + 9].copy_from_slice(&(search_word as u16).to_le_bytes());
+         x[p + 9] = 0xC3;
+         x[0x80] = 0xC3;
+
+         let x_img = BinaryImage {
+            format:          BinaryFormat::Pe,
+            arch:            Arch::X64,
+            base_va:         base,
+            slide:           0,
+            text:            Section {
+               name:       ".text".to_owned(),
+               va:         base,
+               bytes:      &x,
+               executable: true,
+            },
+            rodata:          Vec::new(),
+            data:            Vec::new(),
+            function_starts: vec![base, base + 0x40, base + 0x80, base + x.len() as u64],
+            pointer_mode:    PointerMode::Direct,
+            relocs:          Vec::new(),
+         };
+         let got_x = super::wave3::decode_gif_picker_layout(&x_img, base).expect("x64 layout");
+         assert_eq!(got_x.struct_len, struct_len as usize);
+         assert_eq!(got_x.ctx_off, ctx_off as usize);
+         assert_eq!(got_x.view_off, view_off as usize);
+         assert_eq!(got_x.flag_off, flag_off as usize);
+      }
+   }
+}

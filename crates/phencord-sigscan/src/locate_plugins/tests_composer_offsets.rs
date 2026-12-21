@@ -335,11 +335,13 @@ fn resolves_toggle_burst_101991_from_inner_mut_callers_even_with_large_render_fn
       }
       let big_end = TEXT_VA + text.len() as u64;
 
-      let img = make_img(arch, &text, b"", vec![inner_va, helper_va, caller_va, big_va]);
-      for cands in [
-         vec![(helper_va, helper_end)],
-         vec![(helper_va, helper_end), (big_va, big_end)],
-      ] {
+      let img = make_img(arch, &text, b"", vec![
+         inner_va, helper_va, caller_va, big_va,
+      ]);
+      for cands in [vec![(helper_va, helper_end)], vec![
+         (helper_va, helper_end),
+         (big_va, big_end),
+      ]] {
          let info = resolve_toggle_burst(&img, cands);
          assert_eq!(info.toggle_fn, Some((helper_va, helper_end)), "{arch:?}");
          assert!(info.toggle_burst_takes_picker, "{arch:?}");

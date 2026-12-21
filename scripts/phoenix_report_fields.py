@@ -13,6 +13,7 @@ SCHEMA_V46 = 46
 SCHEMA_V47 = 47
 SCHEMA_V48 = 48
 SCHEMA_V49 = 49
+SCHEMA_V50 = 50
 
 SECTIONS = (
     "access_gate", "mana_theme", "gateway", "settings", "gpui",
@@ -211,6 +212,13 @@ PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS = (
     "max_zoom_formula_rva",
     "zoom_wheel_step_rva",
     "zoom_out_step_rva",
+)
+PH_SCHEMA_V50_REQUIRED_FIELDS = (
+    "chat_pane_view_typeid_rva",
+    "gif_picker_struct_len",
+    "gif_picker_ctx_off",
+    "gif_picker_view_off",
+    "gif_picker_flag_off",
 )
 
 DEFAULT_EXPECT_BY_OS = {"osx": ("macho", False), "win": ("pe", True), "linux": ("elf", False)}

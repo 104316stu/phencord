@@ -584,8 +584,111 @@ fn elf64_chat_ops_set_with_got_mov_vtable_load_is_not_mistaken_for_get() {
 fn chat_pane_ops_defaults_and_field_count_match() {
    let d = Wave3HookSigs::default();
    assert_eq!(d.all_fields().len(), Wave3HookSigs::TOTAL_FIELDS);
+   assert_eq!(d.chat_pane_view_typeid_rva, None);
    assert_eq!(d.chat_pane_ops_typeid_rva, None);
    assert_eq!(d.chat_pane_ops_get_rva, None);
    assert_eq!(d.chat_pane_reply_rva, None);
    assert_eq!(d.chat_pane_edit_rva, None);
+}
+
+#[test]
+fn locates_chat_pane_view_typeid_dynamically_for_arm64_and_x64() {
+   let view_name = b"discord_desktop_chat::chat::pane::ChatPaneView";
+   let tid_101991 = [
+      0x51u8, 0x75, 0x1A, 0x87, 0x62, 0x99, 0x7A, 0x93, 0x4C, 0x88, 0xFD, 0xDF, 0x59, 0x87, 0x59,
+      0xC3,
+   ];
+   let mut rodata = Vec::new();
+   let tid_va = RODATA_VA;
+   rodata.extend_from_slice(&tid_101991);
+   let str_va = RODATA_VA + 16;
+   rodata.extend_from_slice(view_name);
+
+   // Arm64 Mach-O: adrp+add x8, tid_va; adrp+add x1, str_va; mov w2, #0x2e; ret
+   let adrp_add = |pc: u64, dst: u64, rd: u32| -> [u32; 2] {
+      let pages = ((dst >> 12) as i64 - (pc >> 12) as i64) as u32;
+      [
+         0x9000_0000 | ((pages & 3) << 29) | (((pages >> 2) & 0x7_FFFF) << 5) | rd,
+         0x9100_0000 | (((dst & 0xFFF) as u32) << 10) | (rd << 5) | rd,
+      ]
+   };
+   let mut arm_text = Vec::new();
+   for w in adrp_add(TEXT_VA, tid_va, 8) {
+      arm_text.extend_from_slice(&w.to_le_bytes());
+   }
+   let str_insn_va = TEXT_VA + arm_text.len() as u64;
+   for w in adrp_add(str_insn_va, str_va, 1) {
+      arm_text.extend_from_slice(&w.to_le_bytes());
+   }
+   arm_text.extend_from_slice(&0x5280_05C2u32.to_le_bytes()); // mov w2, #0x2e
+   arm_text.extend_from_slice(&0xD65F_03C0u32.to_le_bytes());
+   let arm_img = BinaryImage {
+      format:          BinaryFormat::MachO,
+      arch:            Arch::Arm64,
+      base_va:         0,
+      slide:           0,
+      text:            Section {
+         name:       "__text".to_owned(),
+         va:         TEXT_VA,
+         bytes:      &arm_text,
+         executable: true,
+      },
+      rodata:          vec![Section {
+         name:       "__const".to_owned(),
+         va:         RODATA_VA,
+         bytes:      &rodata,
+         executable: false,
+      }],
+      data:            Vec::new(),
+      function_starts: vec![TEXT_VA, TEXT_VA + arm_text.len() as u64],
+      pointer_mode:    PointerMode::Direct,
+      relocs:          Vec::new(),
+   };
+   let arm_anchors = Wave3Anchors::collect(&arm_img);
+   let mut arm_targets = HashSet::new();
+   arm_anchors.extend_targets(&mut arm_targets);
+   let arm_refs = find_code_refs(&arm_img, &arm_targets);
+   let arm_sigs = locate_wave3(&arm_img, &arm_anchors, &arm_refs);
+   assert_eq!(arm_sigs.chat_pane_view_typeid_rva, Some(tid_va));
+
+   // Win64 PE: lea rax, [rip+tid]; lea rdx, [rip+str]; mov r8d, 0x2e; ret
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   {
+      let mut x_text = Vec::new();
+      let d0 = (tid_va as i64 - (TEXT_VA + 7) as i64) as i32;
+      x_text.extend_from_slice(&[0x48, 0x8D, 0x05]);
+      x_text.extend_from_slice(&d0.to_le_bytes());
+      let d1 = (str_va as i64 - (TEXT_VA + 14) as i64) as i32;
+      x_text.extend_from_slice(&[0x48, 0x8D, 0x15]);
+      x_text.extend_from_slice(&d1.to_le_bytes());
+      x_text.extend_from_slice(&[0x41, 0xB8, 0x2E, 0x00, 0x00, 0x00, 0xC3]);
+      let x_img = BinaryImage {
+         format:          BinaryFormat::Pe,
+         arch:            Arch::X64,
+         base_va:         0,
+         slide:           0,
+         text:            Section {
+            name:       ".text".to_owned(),
+            va:         TEXT_VA,
+            bytes:      &x_text,
+            executable: true,
+         },
+         rodata:          vec![Section {
+            name:       ".rdata".to_owned(),
+            va:         RODATA_VA,
+            bytes:      &rodata,
+            executable: false,
+         }],
+         data:            Vec::new(),
+         function_starts: vec![TEXT_VA, TEXT_VA + x_text.len() as u64],
+         pointer_mode:    PointerMode::Direct,
+         relocs:          Vec::new(),
+      };
+      let x_anchors = Wave3Anchors::collect(&x_img);
+      let mut x_targets = HashSet::new();
+      x_anchors.extend_targets(&mut x_targets);
+      let x_refs = find_code_refs(&x_img, &x_targets);
+      let x_sigs = locate_wave3(&x_img, &x_anchors, &x_refs);
+      assert_eq!(x_sigs.chat_pane_view_typeid_rva, Some(tid_va));
+   }
 }

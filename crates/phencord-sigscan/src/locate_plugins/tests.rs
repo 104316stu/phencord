@@ -179,7 +179,13 @@ fn typing_dots_leaf_accepts_win_pe_0x69a_render_function() {
    let data_va = 0x1_4010_0000u64;
    let mut text = Vec::new();
    let mut starts = Vec::new();
-   fn add_fn(text: &mut Vec<u8>, starts: &mut Vec<u64>, base: u64, head: &[u8], size: usize) -> u64 {
+   fn add_fn(
+      text: &mut Vec<u8>,
+      starts: &mut Vec<u64>,
+      base: u64,
+      head: &[u8],
+      size: usize,
+   ) -> u64 {
       let va = base + text.len() as u64;
       starts.push(va);
       text.extend_from_slice(head);
@@ -195,7 +201,8 @@ fn typing_dots_leaf_accepts_win_pe_0x69a_render_function() {
    eval_head.extend_from_slice(&0x3B9A_CA00u32.to_le_bytes());
    let eval_va = add_fn(&mut text, &mut starts, base, &eval_head, 0x240);
 
-   // `slot4` render function: 0x69A B (> old 0x600 cap, <= 0x800) calling eval_va.
+   // `slot4` render function: 0x69A B (> old 0x600 cap, <= 0x800) calling
+   // eval_va.
    let slot4_pc = base + text.len() as u64;
    let mut slot4_head = vec![0xE8];
    slot4_head.extend_from_slice(&((eval_va as i64 - (slot4_pc + 5) as i64) as i32).to_le_bytes());
@@ -208,7 +215,8 @@ fn typing_dots_leaf_accepts_win_pe_0x69a_render_function() {
       data.extend_from_slice(&w.to_le_bytes());
    }
 
-   // Element ctor (0x100 B): `mov ecx, 0x280; lea rax, [rip+disp]; mov [rbx+0x2e0], rax; ret`
+   // Element ctor (0x100 B): `mov ecx, 0x280; lea rax, [rip+disp]; mov
+   // [rbx+0x2e0], rax; ret`
    let ctor_pc = base + text.len() as u64;
    let mut ctor_head = vec![0xB9, 0x80, 0x02, 0x00, 0x00, 0x48, 0x8D, 0x05];
    let disp = (vt_va as i64 - (ctor_pc + 12) as i64) as i32;
@@ -246,11 +254,8 @@ fn typing_dots_leaf_accepts_win_pe_0x69a_render_function() {
       relocs:          Vec::new(),
    };
    let leaf_set = BTreeSet::from([(outer_va, outer_va + 0x200)]);
-   let (_, leaf_patch) = super::ui_roles_typing::locate_typing_dots_anim_patches(
-      &img,
-      &BTreeSet::new(),
-      &leaf_set,
-   );
+   let (_, leaf_patch) =
+      super::ui_roles_typing::locate_typing_dots_anim_patches(&img, &BTreeSet::new(), &leaf_set);
    assert!(leaf_patch.is_some());
    assert_eq!(leaf_patch.unwrap().rva, img.va_to_rva(slot4_va));
 }

@@ -573,18 +573,19 @@ mod tests {
          0
       ));
 
-      // Enum returning 4, 5, or 0xff directly or via callee-saved x19 -> rejected.
+      // Enum returning 4, 5, or 0xff directly or via callee-saved x19 ->
+      // rejected.
       for (name, mov_w19) in [
          ("4", 0x5280_0093u32),
          ("5", 0x5280_00B3u32),
          ("0xff", 0x5280_1FF3u32),
       ] {
          let indirect: Vec<u8> = [
-            mov_w19,        // mov w19, #(4|5|0xff)
-            0x9400_0003,    // bl +12 (drop)
-            0xAA13_03E0,    // mov x0, x19
-            0xD65F_03C0,    // ret
-            0xD65F_03C0,    // ret (dummy drop)
+            mov_w19,     // mov w19, #(4|5|0xff)
+            0x9400_0003, // bl +12 (drop)
+            0xAA13_03E0, // mov x0, x19
+            0xD65F_03C0, // ret
+            0xD65F_03C0, // ret (dummy drop)
          ]
          .iter()
          .flat_map(|w| w.to_le_bytes())
@@ -608,10 +609,7 @@ mod tests {
             .flat_map(|w| w.to_le_bytes())
             .collect();
          assert!(
-            !is_bool_access_gate(
-               &single_fn_img(Arch::Arm64, BinaryFormat::MachO, &direct),
-               0
-            ),
+            !is_bool_access_gate(&single_fn_img(Arch::Arm64, BinaryFormat::MachO, &direct), 0),
             "arm64 direct enum {name} must be rejected"
          );
       }
