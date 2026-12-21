@@ -74,57 +74,24 @@ pub(super) fn locate_page_setters(
 
    candidates.sort_unstable();
    candidates.dedup();
-   if candidates.is_empty() {
-      // 2.0.101686+: `setter(self, page, cx)` delegates the `[self +
-      // page_offset]` store to a helper (`set_page_internal`), then calls
-      // `page_changed` and tail-jumps to `App::notify`.
-      candidates = locate_delegated_page_setters(img, page_offset);
-   }
-   if candidates.is_empty() {
-      return (None, None, None, None);
-   }
-
-   // Find callers of all candidate setters in one scan.
-   let cand_set: HashSet<u64> = candidates.iter().copied().collect();
-   let caller_sites = func_decode::find_callers(img, &cand_set);
-
-   let mut chosen_setter = None;
-   let mut chosen_select = None;
-
-   for &(site, callee) in &caller_sites {
-      let Some(range) = img.find_function(site) else {
-         continue;
-      };
-      let steps = func_decode::decode_func(img, range.start, range.end);
-      let Some(call_idx) = steps.iter().position(|s| s.va == site) else {
-         continue;
-      };
-      // Look back up to 14 steps for a conditional branch preceded within 6
-      // steps by a real call (`select`).
-      let win_start = call_idx.saturating_sub(14);
-      let win = &steps[win_start..call_idx];
-      if let Some(br_rel) = win
-         .iter()
-         .rposition(|s| matches!(s.op, StepOp::CondBranch { .. }))
-      {
-         let before_br = &win[..br_rel];
-         if let Some(sel_target) = before_br.iter().rev().take(6).find_map(|s| {
-            match s.op {
-               StepOp::Call { target } => resolve_real_call(img, target),
-               _ => None,
-            }
-         }) {
-            if sel_target != callee
-               && img
-                  .find_function(sel_target)
-                  .is_some_and(|r| r.end.saturating_sub(r.start) >= 128)
-            {
-               chosen_setter = Some(callee);
-               chosen_select = Some(sel_target);
-               break;
-            }
+   // Find callers of direct candidate setters first; if none matches a `select`
+   // call site (e.g. `2.0.101991` where an unrelated struct also stores to
+   // `[x0 + 0x3c8]`), also try delegated setters (`set_page_internal`).
+   let (mut chosen_setter, mut chosen_select) = find_setter_with_select(img, &candidates);
+   if chosen_select.is_none() {
+      let delegated = locate_delegated_page_setters(img, page_offset);
+      if !delegated.is_empty() {
+         let (del_setter, del_select) = find_setter_with_select(img, &delegated);
+         if del_select.is_some() {
+            chosen_setter = del_setter;
+            chosen_select = del_select;
+         } else if candidates.is_empty() {
+            candidates = delegated;
          }
       }
+   }
+   if candidates.is_empty() && chosen_setter.is_none() {
+      return (None, None, None, None);
    }
 
    let setter_va = chosen_setter.or_else(|| candidates.first().copied());
@@ -177,6 +144,51 @@ pub(super) fn locate_page_setters(
       chosen_select.map(|v| img.va_to_rva(v)),
       app_notify_va.map(|v| img.va_to_rva(v)),
    )
+}
+
+fn find_setter_with_select(
+   img: &BinaryImage<'_>,
+   candidates: &[u64],
+) -> (Option<u64>, Option<u64>) {
+   if candidates.is_empty() {
+      return (None, None);
+   }
+   let cand_set: HashSet<u64> = candidates.iter().copied().collect();
+   let caller_sites = func_decode::find_callers(img, &cand_set);
+   for &(site, callee) in &caller_sites {
+      let Some(range) = img.find_function(site) else {
+         continue;
+      };
+      let steps = func_decode::decode_func(img, range.start, range.end);
+      let Some(call_idx) = steps.iter().position(|s| s.va == site) else {
+         continue;
+      };
+      // Look back up to 14 steps for a conditional branch preceded within 6
+      // steps by a real call (`select`).
+      let win_start = call_idx.saturating_sub(14);
+      let win = &steps[win_start..call_idx];
+      if let Some(br_rel) = win
+         .iter()
+         .rposition(|s| matches!(s.op, StepOp::CondBranch { .. }))
+      {
+         let before_br = &win[..br_rel];
+         if let Some(sel_target) = before_br.iter().rev().take(6).find_map(|s| {
+            match s.op {
+               StepOp::Call { target } => resolve_real_call(img, target),
+               _ => None,
+            }
+         }) {
+            if sel_target != callee
+               && img
+                  .find_function(sel_target)
+                  .is_some_and(|r| r.end.saturating_sub(r.start) >= 128)
+            {
+               return (Some(callee), Some(sel_target));
+            }
+         }
+      }
+   }
+   (None, None)
 }
 
 /// Fallback for 2.0.101686+: finds compact `setter` wrappers (`<= 0x80` bytes)

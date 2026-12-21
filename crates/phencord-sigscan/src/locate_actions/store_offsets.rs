@@ -1,13 +1,20 @@
 //! Gateway table lookup and `State` map offset locators for
 //! `locate_actions::store`.
 
+#[path = "store_offsets_callers.rs"] mod callers;
+
 use std::{
    collections::{
-      BTreeMap,
       BTreeSet,
       HashSet,
    },
    ops::RangeInclusive,
+};
+
+pub(in crate::locate_actions::store) use callers::{
+   direct_state_off_from_callers,
+   lock_adjusted_off_from_callers,
+   state_off_before_call,
 };
 
 use super::{
@@ -17,7 +24,6 @@ use super::{
          resolved_calls,
       },
       shapes::{
-         majority_winner,
          only,
          size,
       },
@@ -38,7 +44,11 @@ use crate::{
    locate::find_str_descriptor_slots,
 };
 
-fn step_offset_imm(img: &BinaryImage<'_>, step: &Step, include_load: bool) -> Option<i64> {
+pub(super) fn step_offset_imm(
+   img: &BinaryImage<'_>,
+   step: &Step,
+   include_load: bool,
+) -> Option<i64> {
    match step.op {
       StepOp::Load {
          base,
@@ -459,60 +469,6 @@ pub(super) fn locate_state_offset_in_range(
    // in `2.0.101686`), partition into `<= 0x28`-span clusters and pick the
    // unique multi-field HashMap cluster.
    single_cluster_min(&hits, 0x28).or_else(|| unique_cluster_min(&hits, 2))
-}
-
-pub(super) fn state_off_before_call(
-   img: &BinaryImage<'_>,
-   f: Func,
-   callee_va: u64,
-   range: RangeInclusive<i64>,
-) -> Option<usize> {
-   let steps = func_decode::decode_func(img, f.0, f.1);
-   let mut hits = BTreeSet::new();
-   for (i, s) in steps.iter().enumerate() {
-      let StepOp::Call { target } = s.op else {
-         continue;
-      };
-      if follow_stubs(img, target) != callee_va {
-         continue;
-      }
-      for prev in steps[i.saturating_sub(6)..i].iter().rev() {
-         if let Some(off) = step_offset_imm(img, prev, false) {
-            if range.contains(&off) && off % 8 == 0 {
-               hits.insert(off as usize);
-               break;
-            }
-         }
-      }
-   }
-   only(hits)
-}
-
-pub(super) fn lock_adjusted_off_from_callers(
-   img: &BinaryImage<'_>,
-   getter_va: u64,
-   range: RangeInclusive<i64>,
-) -> Option<usize> {
-   let mut targets = HashSet::new();
-   targets.insert(getter_va);
-   let mut counts = BTreeMap::<usize, usize>::new();
-   for (site, _) in func_decode::find_callers(img, &targets)
-      .into_iter()
-      .take(64)
-   {
-      let start = site.saturating_sub(32).max(img.text.va);
-      let steps = func_decode::decode_func(img, start, site);
-      for prev in steps.iter().rev().take(6) {
-         if let Some(off) = step_offset_imm(img, prev, false) {
-            let adj = off - 0x10;
-            if range.contains(&adj) && adj % 8 == 0 {
-               *counts.entry(adj as usize).or_insert(0) += 1;
-               break;
-            }
-         }
-      }
-   }
-   majority_winner(counts, 3)
 }
 
 pub(super) fn locate_voice_guilds_off(img: &BinaryImage<'_>) -> Option<usize> {

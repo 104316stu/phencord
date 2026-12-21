@@ -330,13 +330,27 @@ unsafe extern "C-unwind" fn channel_menu_items_detour(
    channel_id: u64,
    flag: usize,
    ctx: usize,
+   extra: usize,
+   #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))] extra2: usize,
 ) -> *mut u8 {
    record_channel_target(channel_id);
-   type FnTy = unsafe extern "C-unwind" fn(*mut u8, u64, usize, usize) -> *mut u8;
-   // SAFETY: trampoline published before hook installation.
-   unsafe {
-      let orig: FnTy = std::mem::transmute(ORIG_CHANNEL_MENU_ITEMS.load(Ordering::Acquire));
-      orig(out, channel_id, flag, ctx)
+   #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+   {
+      type FnTy = unsafe extern "C-unwind" fn(*mut u8, u64, usize, usize, usize) -> *mut u8;
+      // SAFETY: trampoline published before hook installation.
+      unsafe {
+         let orig: FnTy = std::mem::transmute(ORIG_CHANNEL_MENU_ITEMS.load(Ordering::Acquire));
+         orig(out, channel_id, flag, ctx, extra)
+      }
+   }
+   #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+   {
+      type FnTy = unsafe extern "C-unwind" fn(*mut u8, u64, usize, usize, usize, usize) -> *mut u8;
+      // SAFETY: trampoline published before hook installation.
+      unsafe {
+         let orig: FnTy = std::mem::transmute(ORIG_CHANNEL_MENU_ITEMS.load(Ordering::Acquire));
+         orig(out, channel_id, flag, ctx, extra, extra2)
+      }
    }
 }
 

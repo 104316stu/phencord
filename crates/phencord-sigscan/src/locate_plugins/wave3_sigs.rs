@@ -40,11 +40,23 @@ pub struct Wave3HookSigs {
    /// `GifPicker::load_favorites::{{closure}}` `Future::poll` entry point
    /// decoded from the boxing helper's `Future` vtable.
    pub gif_picker_load_favorites_poll_rva: Option<u64>,
-   /// `GifPicker::new` (`sret`, `0x4f0` B on macOS `arm64` `2.0.101686`),
-   /// located as the unique function calling `fetch_front_page` directly and
-   /// `load_favorites` (directly or via its 1-hop launcher). Powers
-   /// `BetterGifPicker`.
+   /// `GifPicker::new` (`sret`, `0x4f0` B on `2.0.101686`, `0x4c8` B on
+   /// `2.0.101991`), located as the unique function calling `fetch_front_page`
+   /// directly and `load_favorites` (directly or via its 1-hop launcher).
+   /// Powers `BetterGifPicker`.
    pub gif_picker_new_rva:                 Option<u64>,
+   /// Byte size of `GifPicker` decoded from `GifPicker::new` (`0x4f0` on
+   /// `2.0.101686`, `0x4c8` on `2.0.101991`).
+   pub gif_picker_struct_len:              Option<usize>,
+   /// Byte offset of `GifPicker`'s optional embedded Expression Picker context
+   /// pointer (`0x4d8` on `2.0.101686`, `0x4b0` on `2.0.101991`).
+   pub gif_picker_ctx_off:                 Option<usize>,
+   /// Byte offset of `GifPicker.active_view` (`0x4e7` on `2.0.101686`, `0x4bf`
+   /// on `2.0.101991`).
+   pub gif_picker_view_off:                Option<usize>,
+   /// Byte offset of `GifPicker.favorites_flag` (`0x4e8` on `2.0.101686`,
+   /// `0x4c0` on `2.0.101991`).
+   pub gif_picker_flag_off:                Option<usize>,
    /// `animate_gifs` runtime setting gate (`AlwaysAnimate`).
    /// `None` when inlined without a standalone gate function.
    pub animate_gifs_rva:                   Option<u64>,
@@ -158,6 +170,9 @@ pub struct Wave3HookSigs {
    pub nav_upload_file_typeid_rva:         Option<u64>,
    /// `on_action::<nav::UploadFile>` handler RVA (`betterUploadButton`).
    pub nav_upload_file_handler_rva:        Option<u64>,
+   /// `TypeId::of::<ChatPaneView>()` rodata constant RVA
+   /// (`messageClickActions`).
+   pub chat_pane_view_typeid_rva:          Option<u64>,
    /// `TypeId::of::<ChatPaneOps>()` rodata constant RVA
    /// (`messageClickActions`).
    pub chat_pane_ops_typeid_rva:           Option<u64>,
@@ -190,8 +205,8 @@ pub struct Wave3HookSigs {
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 62;
-   pub const TOTAL_OFFSET_FIELDS: usize = 5;
+   pub const TOTAL_FIELDS: usize = 63;
+   pub const TOTAL_OFFSET_FIELDS: usize = 9;
 
    /// Returns every scalar Wave 3/4 RVA field paired with its optional RVA.
    pub fn all_fields(&self) -> [(&'static str, Option<u64>); Self::TOTAL_FIELDS] {
@@ -294,6 +309,7 @@ impl Wave3HookSigs {
             "nav_upload_file_handler_rva",
             self.nav_upload_file_handler_rva,
          ),
+         ("chat_pane_view_typeid_rva", self.chat_pane_view_typeid_rva),
          ("chat_pane_ops_typeid_rva", self.chat_pane_ops_typeid_rva),
          ("chat_pane_ops_get_rva", self.chat_pane_ops_get_rva),
          ("chat_pane_reply_rva", self.chat_pane_reply_rva),
@@ -323,6 +339,10 @@ impl Wave3HookSigs {
             "state_favorite_emojis_off",
             self.state_favorite_emojis_off.map(|v| v as usize),
          ),
+         ("gif_picker_struct_len", self.gif_picker_struct_len),
+         ("gif_picker_ctx_off", self.gif_picker_ctx_off),
+         ("gif_picker_view_off", self.gif_picker_view_off),
+         ("gif_picker_flag_off", self.gif_picker_flag_off),
       ]
    }
 

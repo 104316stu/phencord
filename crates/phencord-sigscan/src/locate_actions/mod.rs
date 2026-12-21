@@ -31,6 +31,7 @@ mod sigs;
 mod store;
 #[cfg(test)] mod test_fixture;
 #[cfg(test)] mod tests;
+#[cfg(test)] mod tests_101991;
 #[cfg(test)] mod tests_decoys;
 #[cfg(test)] mod tests_rest_intercept;
 #[cfg(test)] mod tests_store;

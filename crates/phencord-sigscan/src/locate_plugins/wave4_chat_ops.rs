@@ -47,6 +47,7 @@ const CHAT_PANE_OPS_TYPEID: [u8; 16] = [
    0xA2, 0x4C, 0x4C, 0xA5, 0x44, 0xD4, 0xC6, 0xA9, 0x45, 0xEF, 0x8A, 0x5F, 0x57, 0x82, 0x18, 0x59,
 ];
 
+const CHAT_PANE_VIEW_NAME: &[u8] = b"discord_desktop_chat::chat::pane::ChatPaneView";
 const CHAT_PANE_OPS_SIZE: u64 = 0xB0;
 const CHAT_PANE_OPS_SLOTS: usize = 22;
 const CHAT_PANE_OPS_REPLY_OFF: u64 = 0x00;
@@ -57,14 +58,19 @@ const GETTER_MIN_SIZE: u64 = 0x40;
 /// Rodata `TypeId` constant VAs for `ChatPaneOps`, collected before the shared
 /// single-pass code-reference scan.
 pub(crate) struct Wave4ChatOpsAnchors {
-   typeid_vas: HashSet<u64>,
+   typeid_vas:        HashSet<u64>,
+   pane_view_str_vas: HashSet<u64>,
 }
 
 impl Wave4ChatOpsAnchors {
    pub(crate) fn collect(img: &BinaryImage<'_>) -> Self {
       Self {
-         typeid_vas: img
+         typeid_vas:        img
             .find_bytes_in_rodata(&CHAT_PANE_OPS_TYPEID)
+            .into_iter()
+            .collect(),
+         pane_view_str_vas: img
+            .find_bytes_in_rodata(CHAT_PANE_VIEW_NAME)
             .into_iter()
             .collect(),
       }
@@ -72,18 +78,23 @@ impl Wave4ChatOpsAnchors {
 
    pub(crate) fn extend_targets(&self, out: &mut HashSet<u64>) {
       out.extend(&self.typeid_vas);
+      out.extend(&self.pane_view_str_vas);
    }
 }
 
-/// Populates `chat_pane_ops_typeid_rva`, `chat_pane_ops_get_rva`,
-/// `chat_pane_reply_rva`, and `chat_pane_edit_rva` on `out` when uniquely
-/// resolved.
+/// Populates `chat_pane_view_typeid_rva`, `chat_pane_ops_typeid_rva`,
+/// `chat_pane_ops_get_rva`, `chat_pane_reply_rva`, and `chat_pane_edit_rva` on
+/// `out` when uniquely resolved.
 pub(crate) fn populate_wave4_chat_ops(
    img: &BinaryImage<'_>,
    anchors: &Wave4ChatOpsAnchors,
    all_refs: &[CodeRef],
    out: &mut Wave3HookSigs,
 ) {
+   out.chat_pane_view_typeid_rva =
+      locate_chat_pane_view_typeid(img, &anchors.pane_view_str_vas, all_refs)
+         .map(|va| img.va_to_rva(va));
+
    if anchors.typeid_vas.len() != 1 {
       return;
    }
@@ -145,6 +156,68 @@ fn collect_typeid_owners(
       }
    }
    owners
+}
+
+/// Locates `TypeId::of::<ChatPaneView>()` (`u128`) dynamically by finding a
+/// code reference to `"discord_desktop_chat::chat::pane::ChatPaneView"` paired
+/// with length `0x2e` (`46`) and an adjacent 16-byte rodata `TypeId` load.
+fn locate_chat_pane_view_typeid(
+   img: &BinaryImage<'_>,
+   str_vas: &HashSet<u64>,
+   all_refs: &[CodeRef],
+) -> Option<u64> {
+   if str_vas.is_empty() {
+      return None;
+   }
+   let arg2 = func_decode::arg2_reg(img);
+   let in_rodata = |va: u64| {
+      img.rodata
+         .iter()
+         .any(|sec| va >= sec.va && va.saturating_add(16) <= sec.end_va())
+   };
+   let mut adjacent = BTreeSet::new();
+   let mut general = BTreeSet::new();
+   for r in all_refs {
+      if !str_vas.contains(&r.target_va) {
+         continue;
+      }
+      let Some(fr) = img.find_function(r.insn_va) else {
+         continue;
+      };
+      let steps = func_decode::decode_func(img, fr.start, fr.end);
+      let Some(pos) = steps.iter().position(|s| s.va == r.insn_va) else {
+         continue;
+      };
+      let lo = pos.saturating_sub(12);
+      let hi = (pos + 8).min(steps.len());
+      let passes_len_46 = steps[pos.saturating_sub(4)..hi].iter().any(|s| {
+         matches!(
+            s.op,
+            StepOp::MovImm { reg, value } if reg == arg2 && value == CHAT_PANE_VIEW_NAME.len() as u64
+         )
+      });
+      if !passes_len_46 {
+         continue;
+      }
+      let adj_va = r.target_va.checked_sub(16);
+      for s in &steps[lo..pos.saturating_add(4).min(steps.len())] {
+         let StepOp::Addr { target, .. } = s.op else {
+            continue;
+         };
+         if target == r.target_va || !in_rodata(target) {
+            continue;
+         }
+         if Some(target) == adj_va {
+            adjacent.insert(target);
+         } else {
+            general.insert(target);
+         }
+      }
+   }
+   if !adjacent.is_empty() {
+      return (adjacent.len() == 1).then(|| *adjacent.iter().next().unwrap());
+   }
+   (general.len() == 1).then(|| *general.iter().next().unwrap())
 }
 
 /// Checks whether `f` references a `dyn Any` vtable `[drop, size=0xB0, align=8,

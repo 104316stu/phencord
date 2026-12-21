@@ -888,7 +888,11 @@ fn fails_closed_on_ambiguous_wave3b_candidates() {
          Op::LocSlot(S_PROFILE_THEME_RS),
          Op::Pad(0x420),
       ]));
-      program.push(("shiki_other_caller", vec![Op::Call("hlpk_wrap")]));
+      program.push(("shiki_other_caller", vec![
+         Op::CmpImmU32(0x6973_6E61),
+         Op::CmpImmU32(0x2711),
+         Op::Call("hlpk_wrap"),
+      ]));
       program.push(("attach_open_dup", vec![Op::Call("attach_menu_builder")]));
       let (sigs, _) = scan_fixture(format, arch, &program, &vts);
       let ctx = format!("{format:?}/{arch:?}");
@@ -902,6 +906,28 @@ fn fails_closed_on_ambiguous_wave3b_candidates() {
       assert_eq!(sigs.profile_theme_render_rva, None, "{ctx}");
       assert_eq!(sigs.syntax_highlight_dispatch_rva, None, "{ctx}");
       assert_eq!(sigs.channel_attach_open_rva, None, "{ctx}");
+   }
+}
+
+#[test]
+fn shiki_bfs_finds_unique_dispatch_across_branching_callers() {
+   for (format, arch) in targets() {
+      let (mut program, vts) = full_wave3b_program(0);
+      // Add a decoy caller branching off `hlpk_wrap` and another off
+      // `shiki_mid` (`ansi` only, missing `0x2711`), matching `2.0.101991`'s
+      // BFS graph.
+      program.push(("shiki_decoy_wrap_caller", vec![Op::Call("hlpk_wrap")]));
+      program.push(("shiki_decoy_ansi_only", vec![
+         Op::CmpImmU32(0x6973_6E61),
+         Op::Call("shiki_mid"),
+      ]));
+      let (sigs, at) = scan_fixture(format, arch, &program, &vts);
+      let ctx = format!("{format:?}/{arch:?}");
+      assert_eq!(
+         sigs.syntax_highlight_dispatch_rva,
+         at("shiki_dispatch"),
+         "{ctx}"
+      );
    }
 }
 

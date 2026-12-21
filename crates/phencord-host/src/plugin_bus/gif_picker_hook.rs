@@ -1,19 +1,21 @@
-//! Cross-OS `betterGifPicker` `sret` detour on `GifPicker::new` (`2.0.101686`):
-//! - macOS `arm64`: `0x2604fb4` (`x8 = sret`, `x0..x3` args)
-//! - Windows PE `x86_64`: `0x0365b41d` (`rcx = sret`, `rdx, r8, r9, [rsp+0x28]`
-//!   args, returns `rax = sret`)
-//! - Linux ELF `x86_64`: `0x0d06f6ba` (`rdi = sret`, `rsi, rdx, rcx, r8` args,
-//!   returns `rax = sret`)
+//! Cross-OS `betterGifPicker` `sret` detour on `GifPicker::new`:
+//! - macOS `arm64`: `0x2604fb4` (`2.0.101686`) / `0x20d8fac` (`2.0.101991`)
+//!   (`x8 = sret`, `x0..x3` args)
+//! - Windows PE `x86_64`: `rcx = sret`, `rdx, r8, r9, [rsp+0x28]` args, returns
+//!   `rax = sret`
+//! - Linux ELF `x86_64`: `rdi = sret`, `rsi, rdx, rcx, r8` args, returns `rax =
+//!   sret`
 //!
 //! `GifPicker::new` already launches both `fetch_front_page` and
-//! `load_favorites` tasks unconditionally and returns a `0x4f0`-byte struct
-//! with identical offsets across all three OSes. When
-//! `POLICY_BETTER_GIF_PICKER` is active, the optional embedded Expression
-//! Picker context pointer is unset (`+0x4d8 == 0`), and the picker starts on
-//! Home (`+0x4e7 == 0`, `+0x4e8 == 0xff`), the detour switches the initial view
-//! to Favorites (`+0x4e7 = 4`, `+0x4e8 = 1`) with zero extra REST calls.
-//! Initial search queries leave `+0x4d8 == 0` and are preserved because
-//! `GifPicker::new` initializes them with `+0x4e7 = 1, +0x4e8 = 3`.
+//! `load_favorites` tasks unconditionally. Its struct size and tail offsets are
+//! decoded dynamically by `phencord-sigscan` (`0x4f0/0x4d8/0x4e7/0x4e8` on
+//! `2.0.101686`, `0x4c8/0x4b0/0x4bf/0x4c0` on `2.0.101991`), and this hook
+//! fails closed without attaching unless all four layout fields are valid. When
+//! `POLICY_BETTER_GIF_PICKER` is active, `embedded_ctx == 0`, and the picker
+//! starts on Home (`view == 0`, `flag == 0xff`), the detour switches the
+//! initial view to Favorites (`view = 4`, `flag = 1`) with zero extra REST
+//! calls. Search queries (`view = 1`, `flag = 3` on `101686` or `4` on
+//! `101991`) are preserved.
 
 #[cfg(any(
    test,
@@ -52,12 +54,48 @@ use super::{
    wave3_hooks::Wave3InstallSummary,
 };
 
-pub(super) const GIF_PICKER_STRUCT_LEN: usize = 0x4F0;
-/// Optional pointer to embedded `"Expression Picker"` state (`None == 0`),
-/// zeroed unconditionally by `GifPicker::new` (`2.0.101686`).
-pub(super) const GIF_PICKER_EMBEDDED_CTX_OFF: usize = 0x4D8;
-pub(super) const GIF_PICKER_ACTIVE_VIEW_OFF: usize = 0x4E7;
-pub(super) const GIF_PICKER_FAVORITES_FLAG_OFF: usize = 0x4E8;
+/// Dynamically validated `GifPicker` struct layout decoded by
+/// `phencord-sigscan`.
+#[cfg(any(
+   test,
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct GifPickerLayout {
+   pub(super) struct_len: usize,
+   pub(super) ctx_off:    usize,
+   pub(super) view_off:   usize,
+   pub(super) flag_off:   usize,
+}
+
+#[cfg(any(
+   test,
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
+impl GifPickerLayout {
+   pub(super) fn from_sigs(sigs: &Wave3HookSigs) -> Option<Self> {
+      let layout = Self {
+         struct_len: sigs.gif_picker_struct_len?,
+         ctx_off:    sigs.gif_picker_ctx_off?,
+         view_off:   sigs.gif_picker_view_off?,
+         flag_off:   sigs.gif_picker_flag_off?,
+      };
+      let valid = (0x300..=0x1000).contains(&layout.struct_len)
+         && layout
+            .ctx_off
+            .checked_add(8)
+            .is_some_and(|e| e <= layout.struct_len)
+         && layout.view_off < layout.struct_len
+         && layout.flag_off < layout.struct_len
+         && layout.flag_off == layout.view_off.saturating_add(1);
+      valid.then_some(layout)
+   }
+}
+
 #[cfg(any(
    test,
    all(target_os = "macos", target_arch = "aarch64"),
@@ -87,10 +125,6 @@ pub(super) const GIF_PICKER_FAVORITES_FLAG_UNSET: u8 = 0xFF;
 ))]
 pub(super) const GIF_PICKER_FAVORITES_FLAG_ON: u8 = 1;
 
-const _: () = assert!(GIF_PICKER_EMBEDDED_CTX_OFF + 8 <= GIF_PICKER_STRUCT_LEN);
-const _: () = assert!(GIF_PICKER_ACTIVE_VIEW_OFF < GIF_PICKER_STRUCT_LEN);
-const _: () = assert!(GIF_PICKER_FAVORITES_FLAG_OFF < GIF_PICKER_STRUCT_LEN);
-
 #[cfg(any(
    test,
    all(target_os = "macos", target_arch = "aarch64"),
@@ -98,6 +132,74 @@ const _: () = assert!(GIF_PICKER_FAVORITES_FLAG_OFF < GIF_PICKER_STRUCT_LEN);
    all(target_os = "linux", target_arch = "x86_64")
 ))]
 static ORIG_GIF_PICKER_NEW: AtomicUsize = AtomicUsize::new(0);
+#[cfg(any(
+   test,
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
+static GIF_PICKER_STRUCT_LEN: AtomicUsize = AtomicUsize::new(0);
+#[cfg(any(
+   test,
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
+static GIF_PICKER_CTX_OFF: AtomicUsize = AtomicUsize::new(0);
+#[cfg(any(
+   test,
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
+static GIF_PICKER_VIEW_OFF: AtomicUsize = AtomicUsize::new(0);
+#[cfg(any(
+   test,
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
+static GIF_PICKER_FLAG_OFF: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(any(
+   test,
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
+fn load_layout() -> Option<GifPickerLayout> {
+   let struct_len = GIF_PICKER_STRUCT_LEN.load(Ordering::Acquire);
+   if struct_len == 0 {
+      return None;
+   }
+   let layout = GifPickerLayout {
+      struct_len,
+      ctx_off: GIF_PICKER_CTX_OFF.load(Ordering::Acquire),
+      view_off: GIF_PICKER_VIEW_OFF.load(Ordering::Acquire),
+      flag_off: GIF_PICKER_FLAG_OFF.load(Ordering::Acquire),
+   };
+   (layout
+      .ctx_off
+      .checked_add(8)
+      .is_some_and(|e| e <= struct_len)
+      && layout.view_off < struct_len
+      && layout.flag_off < struct_len
+      && layout.flag_off == layout.view_off.saturating_add(1))
+   .then_some(layout)
+}
+
+#[cfg(any(
+   test,
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "linux", target_arch = "x86_64")
+))]
+fn store_layout(layout: GifPickerLayout) {
+   GIF_PICKER_CTX_OFF.store(layout.ctx_off, Ordering::Release);
+   GIF_PICKER_VIEW_OFF.store(layout.view_off, Ordering::Release);
+   GIF_PICKER_FLAG_OFF.store(layout.flag_off, Ordering::Release);
+   GIF_PICKER_STRUCT_LEN.store(layout.struct_len, Ordering::Release);
+}
 
 #[cfg(any(
    test,
@@ -113,24 +215,27 @@ type GifPickerNewFn = unsafe extern "C" fn(
    *mut c_void,
 ) -> *mut u8;
 
-/// Switches a freshly constructed `GifPicker` buffer (`0x4f0` bytes) from Home
-/// (`+0x4e7 == 0`, `+0x4e8 == 0xff`) to Favorites (`+0x4e7 = 4`, `+0x4e8 = 1`)
-/// when the optional embedded Expression Picker context pointer is unset
-/// (`+0x4d8 == 0`). Initial search queries leave `+0x4d8 == 0` and are
-/// preserved because `GifPicker::new` sets `+0x4e7 = 1, +0x4e8 = 3`. Returns
-/// `true` when mutated.
+/// Switches a freshly constructed `GifPicker` buffer from Home (`view == 0`,
+/// `flag == 0xff`) to Favorites (`view = 4`, `flag = 1`) using the scanned
+/// `layout` when `embedded_ctx == 0`. Returns `true` when mutated.
 #[cfg(any(
    test,
    all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
    all(target_os = "linux", target_arch = "x86_64")
 ))]
-pub(super) fn apply_favorites_default(out: &mut [u8]) -> bool {
-   if out.len() < GIF_PICKER_STRUCT_LEN {
+pub(super) fn apply_favorites_default(out: &mut [u8], layout: GifPickerLayout) -> bool {
+   if out.len() < layout.struct_len
+      || layout
+         .ctx_off
+         .checked_add(8)
+         .is_none_or(|e| e > layout.struct_len)
+      || layout.view_off >= layout.struct_len
+      || layout.flag_off >= layout.struct_len
+   {
       return false;
    }
-   let Some(ctx_slice) = out.get(GIF_PICKER_EMBEDDED_CTX_OFF..GIF_PICKER_EMBEDDED_CTX_OFF + 8)
-   else {
+   let Some(ctx_slice) = out.get(layout.ctx_off..layout.ctx_off + 8) else {
       return false;
    };
    let Ok(ctx_bytes) = <[u8; 8]>::try_from(ctx_slice) else {
@@ -138,11 +243,11 @@ pub(super) fn apply_favorites_default(out: &mut [u8]) -> bool {
    };
    let embedded_ctx = u64::from_ne_bytes(ctx_bytes);
    if embedded_ctx == 0
-      && out[GIF_PICKER_ACTIVE_VIEW_OFF] == GIF_PICKER_VIEW_HOME
-      && out[GIF_PICKER_FAVORITES_FLAG_OFF] == GIF_PICKER_FAVORITES_FLAG_UNSET
+      && out[layout.view_off] == GIF_PICKER_VIEW_HOME
+      && out[layout.flag_off] == GIF_PICKER_FAVORITES_FLAG_UNSET
    {
-      out[GIF_PICKER_ACTIVE_VIEW_OFF] = GIF_PICKER_VIEW_FAVORITES;
-      out[GIF_PICKER_FAVORITES_FLAG_OFF] = GIF_PICKER_FAVORITES_FLAG_ON;
+      out[layout.view_off] = GIF_PICKER_VIEW_FAVORITES;
+      out[layout.flag_off] = GIF_PICKER_FAVORITES_FLAG_ON;
       return true;
    }
    false
@@ -150,7 +255,8 @@ pub(super) fn apply_favorites_default(out: &mut [u8]) -> bool {
 
 /// Lazily installs the cross-OS `GifPicker::new` `sret` detour (`aarch64`
 /// `x8`, Win64 `rcx`, SysV `rdi`) on verified targets only (`macos/aarch64`,
-/// `windows/x86_64`, `linux/x86_64`); skips elsewhere.
+/// `windows/x86_64`, `linux/x86_64`) when `sigs` supplies a validated
+/// `GifPicker` layout; fails closed otherwise.
 ///
 /// # Safety
 /// `sigs.gif_picker_new_rva`, when `Some(rva)`, must point to the validated
@@ -169,10 +275,18 @@ pub(super) unsafe fn install_gif_picker_hook(
    ))]
    {
       let enabled = !only_active || is_policy_enabled(POLICY_BETTER_GIF_PICKER);
-      // SAFETY: `gif_picker_new_rva` is verified as a `0x4f0`-byte `sret`
-      // constructor across macOS `arm64`, Windows PE `x86_64`, and Linux ELF
-      // `x86_64` (`2.0.101686`). `attach_if_needed` publishes the trampoline
-      // via `InlineHook::attach_sret_into` strictly before patching.
+      let Some(layout) = GifPickerLayout::from_sigs(sigs) else {
+         if enabled && sigs.gif_picker_new_rva.is_some() {
+            summary.skipped += 1;
+         }
+         return;
+      };
+      if ORIG_GIF_PICKER_NEW.load(Ordering::Acquire) == 0 {
+         store_layout(layout);
+      }
+      // SAFETY: `gif_picker_new_rva` and its `GifPickerLayout` were validated
+      // by `phencord-sigscan`; `store_layout` publishes the layout with Release
+      // ordering before `attach_if_needed` installs the detour.
       unsafe {
          attach_if_needed(
             summary,
@@ -218,18 +332,16 @@ unsafe extern "C" fn detour_gif_picker_new(
    }
    // SAFETY: Published via `InlineHook::attach_sret_into` before patching.
    let orig: GifPickerNewFn = unsafe { std::mem::transmute(tramp) };
-   // SAFETY: Forwarding unchanged `sret` arguments (`x8, x0..x3` on `aarch64`,
-   // `rcx, rdx, r8, r9, [rsp+0x28]` on Win64, `rdi, rsi, rdx, rcx, r8` on
-   // SysV) to `GifPicker::new`.
+   // SAFETY: Forwarding unchanged `sret` arguments to `GifPicker::new`.
    let ret = unsafe { orig(out, cfg, init_mode, window, cx) };
    if !out.is_null() && is_policy_enabled(POLICY_BETTER_GIF_PICKER) {
-      // SAFETY: `orig` just initialized the `0x4f0`-byte `GifPicker` struct at
-      // `out` (verified on macOS `arm64`, Windows `x86_64`, and Linux `x86_64`
-      // `2.0.101686`).
-      let buf = unsafe { std::slice::from_raw_parts_mut(out, GIF_PICKER_STRUCT_LEN) };
-      apply_favorites_default(buf);
+      if let Some(layout) = load_layout() {
+         // SAFETY: `orig` just initialized the `layout.struct_len`-byte
+         // `GifPicker` struct at `out` validated by `phencord-sigscan`.
+         let buf = unsafe { std::slice::from_raw_parts_mut(out, layout.struct_len) };
+         apply_favorites_default(buf, layout);
+      }
    }
-   // Preserve `rax = sret` on `x86_64`.
    ret
 }
 
@@ -245,98 +357,98 @@ mod tests {
       *,
    };
 
-   #[test]
-   fn apply_favorites_default_switches_only_home_without_embedded_ctx() {
-      let mut buf = vec![0xAAu8; GIF_PICKER_STRUCT_LEN];
-      buf[GIF_PICKER_EMBEDDED_CTX_OFF..GIF_PICKER_EMBEDDED_CTX_OFF + 8].fill(0);
-      buf[GIF_PICKER_ACTIVE_VIEW_OFF] = GIF_PICKER_VIEW_HOME;
-      buf[GIF_PICKER_FAVORITES_FLAG_OFF] = GIF_PICKER_FAVORITES_FLAG_UNSET;
-
-      assert!(apply_favorites_default(&mut buf));
-      assert_eq!(buf[GIF_PICKER_ACTIVE_VIEW_OFF], GIF_PICKER_VIEW_FAVORITES);
-      assert_eq!(
-         buf[GIF_PICKER_FAVORITES_FLAG_OFF],
-         GIF_PICKER_FAVORITES_FLAG_ON
-      );
-      assert_eq!(buf[0], 0xAA);
-      assert_eq!(buf[GIF_PICKER_EMBEDDED_CTX_OFF - 1], 0xAA);
-      assert_eq!(buf[GIF_PICKER_FAVORITES_FLAG_OFF + 1], 0xAA);
-
-      // Re-running on Favorites is a no-op.
-      assert!(!apply_favorites_default(&mut buf));
-   }
+   const LAYOUT_101686: GifPickerLayout = GifPickerLayout {
+      struct_len: 0x4F0,
+      ctx_off:    0x4D8,
+      view_off:   0x4E7,
+      flag_off:   0x4E8,
+   };
+   const LAYOUT_101991: GifPickerLayout = GifPickerLayout {
+      struct_len: 0x4C8,
+      ctx_off:    0x4B0,
+      view_off:   0x4BF,
+      flag_off:   0x4C0,
+   };
 
    #[test]
-   fn apply_favorites_default_preserves_embedded_ctx_non_home_bad_sentinel_and_short_buffer() {
-      let mut with_embedded_ctx = vec![0u8; GIF_PICKER_STRUCT_LEN];
-      with_embedded_ctx[GIF_PICKER_EMBEDDED_CTX_OFF] = 1;
-      with_embedded_ctx[GIF_PICKER_FAVORITES_FLAG_OFF] = GIF_PICKER_FAVORITES_FLAG_UNSET;
-      assert!(!apply_favorites_default(&mut with_embedded_ctx));
-      assert_eq!(
-         with_embedded_ctx[GIF_PICKER_ACTIVE_VIEW_OFF],
-         GIF_PICKER_VIEW_HOME
-      );
-      assert_eq!(
-         with_embedded_ctx[GIF_PICKER_FAVORITES_FLAG_OFF],
-         GIF_PICKER_FAVORITES_FLAG_UNSET
-      );
-
-      let mut with_high_byte_ctx = vec![0u8; GIF_PICKER_STRUCT_LEN];
-      with_high_byte_ctx[GIF_PICKER_EMBEDDED_CTX_OFF + 7] = 1;
-      with_high_byte_ctx[GIF_PICKER_FAVORITES_FLAG_OFF] = GIF_PICKER_FAVORITES_FLAG_UNSET;
-      assert!(!apply_favorites_default(&mut with_high_byte_ctx));
-      assert_eq!(
-         with_high_byte_ctx[GIF_PICKER_ACTIVE_VIEW_OFF],
-         GIF_PICKER_VIEW_HOME
-      );
-      assert_eq!(
-         with_high_byte_ctx[GIF_PICKER_FAVORITES_FLAG_OFF],
-         GIF_PICKER_FAVORITES_FLAG_UNSET
-      );
-
-      // Initial search query: +0x4d8 == 0, +0x4e7 = 1, +0x4e8 = 3.
-      let mut search = vec![0u8; GIF_PICKER_STRUCT_LEN];
-      search[GIF_PICKER_ACTIVE_VIEW_OFF] = 1;
-      search[GIF_PICKER_FAVORITES_FLAG_OFF] = 3;
-      assert!(!apply_favorites_default(&mut search));
-      assert_eq!(search[GIF_PICKER_ACTIVE_VIEW_OFF], 1);
-      assert_eq!(search[GIF_PICKER_FAVORITES_FLAG_OFF], 3);
-
-      let mut trending = vec![0u8; GIF_PICKER_STRUCT_LEN];
-      trending[GIF_PICKER_ACTIVE_VIEW_OFF] = 3;
-      trending[GIF_PICKER_FAVORITES_FLAG_OFF] = GIF_PICKER_FAVORITES_FLAG_UNSET;
-      assert!(!apply_favorites_default(&mut trending));
-      assert_eq!(trending[GIF_PICKER_ACTIVE_VIEW_OFF], 3);
-      assert_eq!(
-         trending[GIF_PICKER_FAVORITES_FLAG_OFF],
-         GIF_PICKER_FAVORITES_FLAG_UNSET
-      );
-
-      // Non-`0xFF` sentinel at `+0x4e8` (e.g. `0`, `1`, `3`) fails closed.
-      for bad_flag in [0u8, 1, 3, 0xFE] {
-         let mut shifted = vec![0u8; GIF_PICKER_STRUCT_LEN];
-         shifted[GIF_PICKER_ACTIVE_VIEW_OFF] = GIF_PICKER_VIEW_HOME;
-         shifted[GIF_PICKER_FAVORITES_FLAG_OFF] = bad_flag;
-         assert!(
-            !apply_favorites_default(&mut shifted),
-            "must reject +0x4e8 == {bad_flag:#x}"
-         );
-         assert_eq!(shifted[GIF_PICKER_ACTIVE_VIEW_OFF], GIF_PICKER_VIEW_HOME);
-         assert_eq!(shifted[GIF_PICKER_FAVORITES_FLAG_OFF], bad_flag);
+   fn layout_validation_fails_closed_on_missing_or_oob_offsets() {
+      assert_eq!(GifPickerLayout::from_sigs(&Wave3HookSigs::default()), None);
+      let bad = Wave3HookSigs {
+         gif_picker_struct_len: Some(0x4C8),
+         gif_picker_ctx_off: Some(0x4D8), // OOB for 101991!
+         gif_picker_view_off: Some(0x4E7),
+         gif_picker_flag_off: Some(0x4E8),
+         ..Wave3HookSigs::default()
+      };
+      assert_eq!(GifPickerLayout::from_sigs(&bad), None);
+      let bad_flag_gap = Wave3HookSigs {
+         gif_picker_struct_len: Some(0x4C8),
+         gif_picker_ctx_off: Some(0x4B0),
+         gif_picker_view_off: Some(0x4BF),
+         gif_picker_flag_off: Some(0x4C1),
+         ..Wave3HookSigs::default()
+      };
+      assert_eq!(GifPickerLayout::from_sigs(&bad_flag_gap), None);
+      for bad_len in [0x2F8usize, 0x1008usize] {
+         let bad_size = Wave3HookSigs {
+            gif_picker_struct_len: Some(bad_len),
+            gif_picker_ctx_off: Some(0x2E0),
+            gif_picker_view_off: Some(0x2EF),
+            gif_picker_flag_off: Some(0x2F0),
+            ..Wave3HookSigs::default()
+         };
+         assert_eq!(GifPickerLayout::from_sigs(&bad_size), None);
       }
-
-      let mut short = vec![0u8; GIF_PICKER_STRUCT_LEN - 1];
-      short[GIF_PICKER_FAVORITES_FLAG_OFF] = GIF_PICKER_FAVORITES_FLAG_UNSET;
-      assert!(!apply_favorites_default(&mut short));
-      assert_eq!(short[GIF_PICKER_ACTIVE_VIEW_OFF], GIF_PICKER_VIEW_HOME);
-      assert_eq!(
-         short[GIF_PICKER_FAVORITES_FLAG_OFF],
-         GIF_PICKER_FAVORITES_FLAG_UNSET
-      );
+      let ok = Wave3HookSigs {
+         gif_picker_struct_len: Some(0x4C8),
+         gif_picker_ctx_off: Some(0x4B0),
+         gif_picker_view_off: Some(0x4BF),
+         gif_picker_flag_off: Some(0x4C0),
+         ..Wave3HookSigs::default()
+      };
+      assert_eq!(GifPickerLayout::from_sigs(&ok), Some(LAYOUT_101991));
    }
 
    #[test]
-   fn detour_gif_picker_new_forwards_sret_and_args_cross_os() {
+   fn apply_favorites_default_switches_only_home_for_both_101686_and_101991() {
+      for (layout, search_flag) in [(LAYOUT_101686, 3u8), (LAYOUT_101991, 4u8)] {
+         let mut buf = vec![0xAAu8; layout.struct_len];
+         buf[layout.ctx_off..layout.ctx_off + 8].fill(0);
+         buf[layout.view_off] = GIF_PICKER_VIEW_HOME;
+         buf[layout.flag_off] = GIF_PICKER_FAVORITES_FLAG_UNSET;
+
+         assert!(apply_favorites_default(&mut buf, layout));
+         assert_eq!(buf[layout.view_off], GIF_PICKER_VIEW_FAVORITES);
+         assert_eq!(buf[layout.flag_off], GIF_PICKER_FAVORITES_FLAG_ON);
+         assert_eq!(buf[0], 0xAA);
+         assert_eq!(buf[layout.ctx_off - 1], 0xAA);
+         assert_eq!(buf[layout.flag_off + 1], 0xAA);
+         assert!(!apply_favorites_default(&mut buf, layout));
+
+         // Embedded ctx set -> untouched.
+         let mut with_ctx = vec![0u8; layout.struct_len];
+         with_ctx[layout.ctx_off] = 1;
+         with_ctx[layout.flag_off] = GIF_PICKER_FAVORITES_FLAG_UNSET;
+         assert!(!apply_favorites_default(&mut with_ctx, layout));
+
+         // Initial search query (flag=3 on 101686, flag=4 on 101991) ->
+         // untouched.
+         let mut search = vec![0u8; layout.struct_len];
+         search[layout.view_off] = 1;
+         search[layout.flag_off] = search_flag;
+         assert!(!apply_favorites_default(&mut search, layout));
+         assert_eq!(search[layout.view_off], 1);
+         assert_eq!(search[layout.flag_off], search_flag);
+
+         // Short buffer -> untouched.
+         let mut short = vec![0u8; layout.struct_len - 1];
+         short[layout.flag_off] = GIF_PICKER_FAVORITES_FLAG_UNSET;
+         assert!(!apply_favorites_default(&mut short, layout));
+      }
+   }
+
+   #[test]
+   fn detour_gif_picker_new_forwards_sret_and_respects_dynamic_layout() {
       struct MockArgs {
          seen_cfg:    usize,
          seen_window: usize,
@@ -351,21 +463,22 @@ mod tests {
          cx: *mut c_void,
       ) -> *mut u8 {
          if !cx.is_null() {
-            // SAFETY: Test passes a valid `&mut MockArgs` as the 5th argument
-            // (`x3` on `aarch64`, `[rsp+0x28]` on Win64, `r8` on SysV).
+            // SAFETY: The test passes a live `&mut MockArgs` as `cx`.
             let seen = unsafe { &mut *cx.cast::<MockArgs>() };
             seen.seen_cfg = cfg as usize;
             seen.seen_window = window as usize;
             seen.seen_cx = cx as usize;
          }
          if !out.is_null() {
-            // SAFETY: Test passes a `GIF_PICKER_STRUCT_LEN`-byte buffer.
-            let dst = unsafe { std::slice::from_raw_parts_mut(out, GIF_PICKER_STRUCT_LEN) };
+            // SAFETY: The test allocates `buf` with `LAYOUT_101991.struct_len`
+            // bytes.
+            let dst = unsafe { std::slice::from_raw_parts_mut(out, LAYOUT_101991.struct_len) };
             dst.fill(0);
-            dst[GIF_PICKER_FAVORITES_FLAG_OFF] = GIF_PICKER_FAVORITES_FLAG_UNSET;
+            dst[LAYOUT_101991.flag_off] = GIF_PICKER_FAVORITES_FLAG_UNSET;
             if !init_mode.is_null() {
-               // SAFETY: Test passes a single `u8` initial view discriminant.
-               dst[GIF_PICKER_ACTIVE_VIEW_OFF] = unsafe { *init_mode.cast::<u8>() };
+               // SAFETY: When non-null, the test passes a valid `&u8` for
+               // `init_mode`.
+               dst[LAYOUT_101991.view_off] = unsafe { *init_mode.cast::<u8>() };
             }
          }
          out
@@ -375,9 +488,14 @@ mod tests {
          .lock()
          .unwrap_or_else(PoisonError::into_inner);
       let prev_tramp = ORIG_GIF_PICKER_NEW.load(Ordering::Acquire);
+      let prev_len = GIF_PICKER_STRUCT_LEN.load(Ordering::Acquire);
+      let prev_ctx = GIF_PICKER_CTX_OFF.load(Ordering::Acquire);
+      let prev_view = GIF_PICKER_VIEW_OFF.load(Ordering::Acquire);
+      let prev_flag = GIF_PICKER_FLAG_OFF.load(Ordering::Acquire);
       reset_policy_state();
+      store_layout(LAYOUT_101991);
 
-      let mut buf = vec![0x55u8; GIF_PICKER_STRUCT_LEN];
+      let mut buf = vec![0x55u8; LAYOUT_101991.struct_len];
       let mut args = MockArgs {
          seen_cfg:    0,
          seen_window: 0,
@@ -388,19 +506,38 @@ mod tests {
       let cx_ptr = (&raw mut args).cast::<c_void>();
       let null = std::ptr::null();
 
-      // Zero trampoline returns `out` untouched.
       ORIG_GIF_PICKER_NEW.store(0, Ordering::Release);
-      // SAFETY: Safe mock call with zero trampoline.
+      // SAFETY: `buf` is `LAYOUT_101991.struct_len` bytes and `cx_ptr` points
+      // to `args`.
       let ret = unsafe {
          detour_gif_picker_new(buf.as_mut_ptr(), cfg_sentinel, null, win_sentinel, cx_ptr)
       };
       assert_eq!(ret, buf.as_mut_ptr());
-      assert_eq!(buf[GIF_PICKER_ACTIVE_VIEW_OFF], 0x55);
+      assert_eq!(buf[LAYOUT_101991.view_off], 0x55);
 
       ORIG_GIF_PICKER_NEW.store(mock_orig as *const () as usize, Ordering::Release);
+      // Policy disabled: leave Home / unset flag untouched.
+      // SAFETY: `buf` is `LAYOUT_101991.struct_len` bytes and `cx_ptr` points
+      // to `args`.
+      let ret = unsafe {
+         detour_gif_picker_new(buf.as_mut_ptr(), cfg_sentinel, null, win_sentinel, cx_ptr)
+      };
+      assert_eq!(ret, buf.as_mut_ptr());
+      assert_eq!(buf[LAYOUT_101991.view_off], GIF_PICKER_VIEW_HOME);
+      assert_eq!(buf[LAYOUT_101991.flag_off], GIF_PICKER_FAVORITES_FLAG_UNSET);
 
-      // Policy disabled leaves Home and `0xff` flag untouched, returns `sret`.
-      // SAFETY: `buf` is `GIF_PICKER_STRUCT_LEN` bytes.
+      // Unpublished layout fails closed even when the policy is enabled.
+      GIF_PICKER_STRUCT_LEN.store(0, Ordering::Release);
+      set_policy_state(POLICY_BETTER_GIF_PICKER, 200, 0);
+      // SAFETY: `buf` is `LAYOUT_101991.struct_len` bytes and `cx_ptr` points
+      // to `args`.
+      unsafe { detour_gif_picker_new(buf.as_mut_ptr(), cfg_sentinel, null, win_sentinel, cx_ptr) };
+      assert_eq!(buf[LAYOUT_101991.view_off], GIF_PICKER_VIEW_HOME);
+      assert_eq!(buf[LAYOUT_101991.flag_off], GIF_PICKER_FAVORITES_FLAG_UNSET);
+      store_layout(LAYOUT_101991);
+
+      // SAFETY: `buf` is `LAYOUT_101991.struct_len` bytes and `cx_ptr` points
+      // to `args`.
       let ret = unsafe {
          detour_gif_picker_new(buf.as_mut_ptr(), cfg_sentinel, null, win_sentinel, cx_ptr)
       };
@@ -408,30 +545,12 @@ mod tests {
       assert_eq!(args.seen_cfg, 0x1111);
       assert_eq!(args.seen_window, 0x2222);
       assert_eq!(args.seen_cx, cx_ptr as usize);
-      assert_eq!(buf[GIF_PICKER_ACTIVE_VIEW_OFF], GIF_PICKER_VIEW_HOME);
-      assert_eq!(
-         buf[GIF_PICKER_FAVORITES_FLAG_OFF],
-         GIF_PICKER_FAVORITES_FLAG_UNSET
-      );
+      assert_eq!(buf[LAYOUT_101991.view_off], GIF_PICKER_VIEW_FAVORITES);
+      assert_eq!(buf[LAYOUT_101991.flag_off], GIF_PICKER_FAVORITES_FLAG_ON);
 
-      // Policy enabled switches Home -> Favorites and `0xff -> 1`, returns
-      // `sret`.
-      set_policy_state(POLICY_BETTER_GIF_PICKER, 200, 0);
-      // SAFETY: `buf` is `GIF_PICKER_STRUCT_LEN` bytes.
-      let ret = unsafe {
-         detour_gif_picker_new(buf.as_mut_ptr(), cfg_sentinel, null, win_sentinel, cx_ptr)
-      };
-      assert_eq!(ret, buf.as_mut_ptr());
-      assert_eq!(buf[GIF_PICKER_ACTIVE_VIEW_OFF], GIF_PICKER_VIEW_FAVORITES);
-      assert_eq!(
-         buf[GIF_PICKER_FAVORITES_FLAG_OFF],
-         GIF_PICKER_FAVORITES_FLAG_ON
-      );
-
-      // Policy enabled still preserves explicit non-Home view (e.g. Trending).
       let trending_mode = 3u8;
-      // SAFETY: `buf` is `GIF_PICKER_STRUCT_LEN` bytes, `trending_mode` is
-      // valid `u8`.
+      // SAFETY: `buf` is `LAYOUT_101991.struct_len` bytes and `trending_mode`
+      // lives for the call.
       let ret = unsafe {
          detour_gif_picker_new(
             buf.as_mut_ptr(),
@@ -442,14 +561,10 @@ mod tests {
          )
       };
       assert_eq!(ret, buf.as_mut_ptr());
-      assert_eq!(buf[GIF_PICKER_ACTIVE_VIEW_OFF], 3);
-      assert_eq!(
-         buf[GIF_PICKER_FAVORITES_FLAG_OFF],
-         GIF_PICKER_FAVORITES_FLAG_UNSET
-      );
+      assert_eq!(buf[LAYOUT_101991.view_off], 3);
+      assert_eq!(buf[LAYOUT_101991.flag_off], GIF_PICKER_FAVORITES_FLAG_UNSET);
 
-      // Null `out` pointer is a safe no-op even when policy is enabled.
-      // SAFETY: `mock_orig` and `detour_gif_picker_new` both guard null `out`.
+      // SAFETY: `mock_orig` and `detour_gif_picker_new` handle null `out`.
       let null_ret = unsafe {
          detour_gif_picker_new(
             std::ptr::null_mut(),
@@ -462,6 +577,10 @@ mod tests {
       assert!(null_ret.is_null());
 
       reset_policy_state();
+      GIF_PICKER_CTX_OFF.store(prev_ctx, Ordering::Release);
+      GIF_PICKER_VIEW_OFF.store(prev_view, Ordering::Release);
+      GIF_PICKER_FLAG_OFF.store(prev_flag, Ordering::Release);
+      GIF_PICKER_STRUCT_LEN.store(prev_len, Ordering::Release);
       ORIG_GIF_PICKER_NEW.store(prev_tramp, Ordering::Release);
    }
 }

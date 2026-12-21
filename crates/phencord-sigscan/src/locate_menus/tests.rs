@@ -449,3 +449,131 @@ fn refuses_ambiguous_duplicate_candidates() {
    assert!(sigs.convert_app_menu_rva.is_some());
    assert!(sigs.hosted_menu_render_rva.is_some());
 }
+
+#[test]
+fn locates_role_settings_fallback_for_101991_keeping_role_menu_separate() {
+   // Arm64 `2.0.101991` shape: `role_menu` is 0x140 B (caller lacks
+   // roles_page.rs), while the 0x5a4 B role-settings builder takes packed
+   // permission bools in `x0` (`mov x20, x0; tbz w20, #8, ...`) rather than a
+   // role id, so `role_settings_menu_items_rva` must stay fail-closed (`None`).
+   let mut syn = SyntheticImg::arm64();
+   let s_copy_id = syn.add_rodata(b"COPY_ID_ROLE");
+   let s_copy_label = syn.add_rodata(b"Copy Role ID");
+   let s_dup_role = syn.add_rodata(b"DUPLICATE_ROLE");
+   let s_view_as = syn.add_rodata(b"VIEW_AS_ROLE");
+
+   let role_menu_va = syn.add_arm64_func(&[], 0x140, &[s_copy_id, s_copy_label]);
+   let caller1_pc = syn.text_va + syn.text.len().next_multiple_of(16) as u64;
+   syn.add_arm64_func(&[arm64_bl(caller1_pc, role_menu_va)], 0x10, &[]);
+   let _decoy_guild_va = syn.add_arm64_func(&[], 0x478, &[s_copy_id, s_view_as]);
+   let role_settings_va = syn.add_arm64_func(
+      &[
+         0xAA00_03F4, // mov x20, x0
+         0x3640_0034, // tbz w20, #8, +4
+         ARM64_RET,
+      ],
+      0x5A4,
+      &[s_copy_id, s_copy_label, s_dup_role, s_view_as],
+   );
+   let caller2_pc = syn.text_va + syn.text.len().next_multiple_of(16) as u64;
+   syn.add_arm64_func(&[arm64_bl(caller2_pc, role_settings_va)], 0x10, &[]);
+
+   let built = syn.build();
+   let anchors = MenuAnchors::collect(&built);
+   let sigs = anchors
+      .locate(&built, &syn.refs, Some(0x10), Some(0x20))
+      .expect("role menu resolves");
+   assert_eq!(sigs.role_menu_items_rva, Some(role_menu_va - syn.base));
+   assert_eq!(sigs.role_settings_menu_items_rva, None);
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn locates_role_settings_fallback_for_101991_keeping_role_menu_separate_x64() {
+   // Equivalent x64 PE check.
+   let mut x64 = SyntheticImg::x64_pe();
+   let x_copy_id = x64.add_rodata(b"COPY_ID_ROLE");
+   let x_copy_label = x64.add_rodata(b"Copy Role ID");
+   let x_dup_role = x64.add_rodata(b"DUPLICATE_ROLE");
+   let x_view_as = x64.add_rodata(b"VIEW_AS_ROLE");
+
+   let x_role_menu = x64.add_x64_func(&[], 0x140, &[x_copy_id, x_copy_label]);
+   let x_caller_pc = x64.text_va + x64.text.len().next_multiple_of(16) as u64;
+   let rel = (x_role_menu as i64 - (x_caller_pc + 5) as i64) as i32;
+   let mut call_code = vec![0xE8];
+   call_code.extend_from_slice(&rel.to_le_bytes());
+   x64.add_x64_func(&call_code, 0x20, &[]);
+   let _x_decoy = x64.add_x64_func(&[], 0x478, &[x_copy_id, x_view_as]);
+   let _x_role_settings = x64.add_x64_func(&[], 0x5A4, &[
+      x_copy_id,
+      x_copy_label,
+      x_dup_role,
+      x_view_as,
+   ]);
+
+   let x_built = x64.build();
+   let x_anchors = MenuAnchors::collect(&x_built);
+   let x_sigs = x_anchors
+      .locate(&x_built, &x64.refs, Some(0x10), Some(0x20))
+      .expect("x64 role menu resolves");
+   assert_eq!(x_sigs.role_menu_items_rva, Some(x_role_menu - x64.base));
+   assert_eq!(x_sigs.role_settings_menu_items_rva, None);
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn elf64_classifies_desktop_menus_caller_as_role_settings_fallback() {
+   let mut elf = SyntheticImg {
+      arch:      Arch::X64,
+      format:    BinaryFormat::Elf,
+      base:      0,
+      text_va:   0x10_0000,
+      text:      Vec::new(),
+      rodata_va: 0x20_0000,
+      rodata:    Vec::new(),
+      data_va:   0x30_0000,
+      data:      Vec::new(),
+      starts:    Vec::new(),
+      refs:      Vec::new(),
+   };
+   let loc_dmenus = elf.add_location("desktop/discord-desktop/src/nav/menus.rs", 262, 1);
+   let s_copy_id = elf.add_rodata(b"COPY_ID_ROLE");
+   let s_copy_label = elf.add_rodata(b"Copy Role ID");
+
+   let role_menu = elf.add_x64_func(&[], 0x120, &[s_copy_id, s_copy_label]);
+   let role_settings = elf.add_x64_func(&[], 0x120, &[s_copy_id, s_copy_label]);
+
+   let emit_call = |syn: &mut SyntheticImg, dst: u64, locs: &[u64]| {
+      let pc = syn.text_va + syn.text.len().next_multiple_of(16) as u64;
+      let rel = (dst as i64 - (pc + 5) as i64) as i32;
+      let mut code = vec![0xE8];
+      code.extend_from_slice(&rel.to_le_bytes());
+      syn.add_x64_func(&code, 0x20, locs);
+   };
+   // Caller outside roles_page.rs and menus.rs -> profile role_menu_items_rva.
+   emit_call(&mut elf, role_menu, &[]);
+   // Caller inside discord-desktop/src/nav/menus.rs must NOT be published as
+   // role_settings_menu_items_rva (fail-closed None).
+   emit_call(&mut elf, role_settings, &[loc_dmenus]);
+
+   let built = elf.build();
+   let anchors = MenuAnchors::collect(&built);
+   let sigs = anchors
+      .locate(&built, &elf.refs, Some(0x10), Some(0x20))
+      .expect("ELF64 role menu resolves");
+   assert_eq!(sigs.role_menu_items_rva, Some(role_menu));
+   assert_eq!(sigs.role_settings_menu_items_rva, None);
+
+   // Even with a larger DUPLICATE_ROLE + VIEW_AS_ROLE builder present,
+   // role_settings_menu_items_rva stays fail-closed (`None`).
+   let s_dup = elf.add_rodata(b"DUPLICATE_ROLE");
+   let s_view = elf.add_rodata(b"VIEW_AS_ROLE");
+   let _large_settings = elf.add_x64_func(&[], 0x5A4, &[s_copy_id, s_dup, s_view]);
+   let built2 = elf.build();
+   let anchors2 = MenuAnchors::collect(&built2);
+   let sigs2 = anchors2
+      .locate(&built2, &elf.refs, Some(0x10), Some(0x20))
+      .expect("ELF64 role menu stays resolved with large builder");
+   assert_eq!(sigs2.role_menu_items_rva, Some(role_menu));
+   assert_eq!(sigs2.role_settings_menu_items_rva, None);
+}

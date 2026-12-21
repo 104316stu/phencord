@@ -163,8 +163,8 @@ fn store_locators_fail_closed_on_ambiguous_lock_and_tied_caller_offsets() {
       b.add_ref(f, s_lock_order);
    }
 
-   // Valid `user_get`, but callers vote 3 vs 3 for two different offsets ->
-   // `users_off` must be None.
+   // Valid `user_get`, but callers vote 3 vs 3 for two non-`CacheLock`
+   // (`!= 0x10` apart) offsets -> `users_off` must be None.
    let user_get = b.add_fn(
       &[
          arm64_ldr64(8, 0, 0x30),
@@ -175,7 +175,7 @@ fn store_locators_fail_closed_on_ambiguous_lock_and_tied_caller_offsets() {
       0x100,
    );
    b.add_ref(user_get, loc_cm_get);
-   for off in [0x1AA0u32, 0x1AA0, 0x1AA0, 0x1AB0, 0x1AB0, 0x1AB0] {
+   for off in [0x1AA0u32, 0x1AA0, 0x1AA0, 0x1AC0, 0x1AC0, 0x1AC0] {
       let caller = b.begin_fn();
       push_words(&mut b.text, &[arm64_movz(8, off)]);
       let pc = b.text_va + b.text.len() as u64;

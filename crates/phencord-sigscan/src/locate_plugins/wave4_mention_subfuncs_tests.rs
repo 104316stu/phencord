@@ -746,10 +746,32 @@ fn pe_x64_resolves_overlay_with_pdata_less_style_helpers_and_tail_jump() {
    assert_eq!(sigs.mention_div_children_rva, Some(fn_va("div_children")));
 }
 
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn pe_x64_falls_back_to_message_text_without_trailing_space() {
+   const S_MESSAGE_TEXT_NO_SPACE: &[u8] = b"message-text\x0echat-messag";
+   let (mut program, vtables) = full_fixture(S_USER_MENTION_FMT, S_ROLE_MENTION_FMT);
+   program
+      .iter_mut()
+      .find(|(n, _)| *n == "message_content_root")
+      .unwrap()
+      .1 = vec![
+      Op::Bytes(S_MESSAGE_CONTENT),
+      Op::Bytes(S_MESSAGE_TEXT_NO_SPACE),
+      Op::Call("chat_hop1"),
+      Op::Call("tree_hop1"),
+      Op::Pad(0x40),
+   ];
+   let (sigs, at, vt_at) = scan_fixture(BinaryFormat::Pe, Arch::X64, &program, &vtables);
+   assert_eq!(sigs.bind_user_mention_rva, at("bind_chat"));
+   assert_eq!(sigs.user_mention_vtable_rva, vt_at("vt_chat"));
+   assert_eq!(sigs.role_mention_vtable_rva, vt_at("vt_role_chat"));
+}
+
 #[test]
 fn mention_subfunc_defaults_and_field_count_match() {
    let d = Wave3HookSigs::default();
-   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 62);
+   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 63);
    assert_eq!(d.all_fields().len(), Wave3HookSigs::TOTAL_FIELDS);
    assert_eq!(d.mention_bounds_overlay_rva, None);
    assert_eq!(d.mention_div_children_rva, None);

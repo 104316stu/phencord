@@ -5,11 +5,20 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import sys
 import unittest
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from phoenix_report_test_helpers import (
+    fill as _fill,
+    make_elf_report as _make_elf_report,
+    make_report as _make_report,
+)
+
 SCRIPT_PATH = REPO_ROOT / "scripts" / "check-phoenix-report.py"
 PINS_PATH = REPO_ROOT / ".github" / "phoenix-pins.json"
 
@@ -19,123 +28,12 @@ cpr = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(cpr)
 
 
-def _patch(rva: int = 100) -> dict[str, Any]:
-    return {"rva": rva, "orig_bytes": [1, 2, 3, 4], "patch_bytes": [5, 6, 7, 8]}
-
-
-def _site(rva: int = 200, off: int = 16) -> dict[str, int]:
-    return {"rva": rva, "state_offset": off}
-
-
-def _fill(fields: tuple[str, ...], start: int = 100) -> dict[str, int]:
-    return {name: start + idx for idx, name in enumerate(fields)}
-
-
-def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 49) -> dict[str, Any]:
-    gpui: dict[str, Any] = _fill(cpr.GPUI_REQUIRED_INTS, 1000)
-    gpui["style"] = {"bytes": 648, "display": 631, "flex_direction": 632, "align_self": 634}
-    ui_tap = _fill(cpr.UI_TAP_FIELDS, 2000)
-    ui_tap["style_alloc_size"] = 640
-    ui_tap["hover_style_off"] = 1176
-    gpui["ui_tap"] = ui_tap
-    rstyle = _fill(cpr.THEME_P2_RESOLVED_STYLE_FIELDS, 16)
-    rstyle["size_bytes"] = 632
-    node = _fill(cpr.THEME_P2_NODE_FIELDS, 3000)
-    node["resolved_style"] = rstyle
-    gpui["theme_p2"] = {
-        "paint": _fill(cpr.THEME_P2_PAINT_FIELDS, 3100),
-        "fonts": _fill(cpr.THEME_P2_FONT_FIELDS, 3200),
-        "node": node,
-    }
-    settings: dict[str, Any] = _fill(cpr.SETTINGS_REQUIRED_INTS, 4000)
-    settings.update(
-        visibility_guards=[], is_page_visible_rva=4100, push_rva=None,
-        entry_grow_one_rva=4200, sidebar_entries_rva=4300,
-        overlay_vec_push_rva=None, overlay_grow_one_rva=4400,
-        icons={"names": ["Settings"]},
-    )
-    ph: dict[str, Any] = _fill(cpr.PLUGIN_HOOKS_REQUIRED_INTS, 5000)
-    ph["presence_update_is_sret"] = False
-    for name in cpr.PLUGIN_HOOKS_REQUIRED_PATCHES:
-        ph[name] = _patch(5100)
-    ph["shell_execute_slot_rvas"] = [6000] if fmt == "pe" else []
-    ph["taskbar_overlay_patch"] = _patch(6100) if (fmt == "pe" and arch == "x64") else None
-    ph["tray_unread_patch"] = _patch(6200) if (fmt == "pe" and arch == "x64") else None
-    ph["presence_loop"] = _fill(cpr.PH_PRESENCE_LOOP_FIELDS, 5200)
-    ph["client"] = _fill(cpr.PH_CLIENT_FIELDS, 5300)
-    ph["telemetry"] = {k: _site(5400 + i) for i, k in enumerate(cpr.PH_TELEMETRY_SITES)}
-    comp: dict[str, Any] = _fill(cpr.PH_COMPOSER_FIELDS, 5500)
-    for k in cpr.PH_COMPOSER_SITES:
-        comp[k] = _site(5600)
-    ph["composer"] = comp
-    mg: dict[str, Any] = _fill(cpr.PH_MESSAGE_GATE_FIELDS, 5700)
-    mg.update(upload_string_from_rva=None, upload_slot_req_rva=5800, upload_value_from_str_rva=5801)
-    ph["message_gates"] = mg
-    w3: dict[str, Any] = _fill(
-        cpr.PH_WAVE3_REQUIRED_FIELDS
-        + cpr.PH_WAVE4_REQUIRED_FIELDS
-        + cpr.PH_WAVE4B_REQUIRED_FIELDS
-        + cpr.PH_WAVE4C_REQUIRED_FIELDS
-        + cpr.PH_WAVE4D_REQUIRED_FIELDS
-        + cpr.PH_WAVE4E_REQUIRED_FIELDS
-        + cpr.PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS,
-        5900,
-    )
-    w3["blocked_row_builder_rvas"] = [5950, 5951]
-    w3["mention_pill_builder_rvas"] = [5960, 5961]
-    for k in cpr.PH_WAVE3_OPTIONAL_FIELDS:
-        w3[k] = None
-    ph["wave3"] = w3
-    actions: dict[str, Any] = _fill(cpr.ACTIONS_CORE_FIELDS + cpr.ACTIONS_LAYOUT_FIELDS, 7000)
-    rest = _fill(cpr.ACTIONS_REST_FIELDS, 7100)
-    rest.update(_fill(cpr.ACTIONS_REST_INTERCEPT_FIELDS, 7150))
-    rest["options_default_rva"] = None
-    rest["inner_attempt_poll_rva"] = None
-    actions["rest"] = rest
-    actions["store"] = _fill(cpr.ACTIONS_STORE_FIELDS, 7200)
-    actions["ops"] = _fill(cpr.ACTIONS_OPS_FIELDS, 7300)
-    menus = _fill(cpr.MENU_FIELDS, 8000)
-    menus.update(menu_item_stride=544, msg_target_msg_off=128, hosted_item_stride=232)
-    return {
-        "schema_version": schema, "format": fmt, "arch": arch,
-        "base_va": 4096, "text_size": 8192, "function_count": 1024,
-        "access_gate": {"Ok": {"evaluator_rvas": [100], "matched_experiments": ["exp"]}},
-        "mana_theme": {"Ok": {
-            "mana_theme_ref_rvas": [110], "active_theme_rva": 111, "global_theme_rva": 112,
-            "semantic_get_mut_rva": 113, "semantic_get_rva": 114,
-            "mana_theme_bytes": 384, "semantic_table_bytes": 3012,
-            "semantic_anchor_count": 2, "semantic_tag1_offset": 112,
-        }},
-        "gateway": {"Ok": {"socket_adopt_rvas": [120], "dispatch_observer_rvas": [121]}},
-        "settings": {"Ok": settings}, "gpui": {"Ok": gpui},
-        "fake_nitro": {"Ok": _fill(cpr.FAKE_NITRO_FIELDS, 9000)},
-        "plugin_hooks": {"Ok": ph}, "actions": {"Ok": actions}, "menus": {"Ok": menus},
-    }
+def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 50) -> dict[str, Any]:
+    return _make_report(cpr, fmt, arch, schema)
 
 
 def make_elf_report(schema: int, wave3_fields: tuple[str, ...]) -> dict[str, Any]:
-    rep = make_report("elf", "x64", schema=schema)
-    rep["base_va"] = 0
-    for missing in ("has_premium_feature_rva", "from_str_message_rva", "channel_perms_rva"):
-        rep["fake_nitro"]["Ok"][missing] = None
-    ph = rep["plugin_hooks"]["Ok"]
-    for opt in cpr.PLUGIN_HOOKS_ELF_OPTIONAL_INTS | cpr.PLUGIN_HOOKS_ELF_OPTIONAL_PATCHES:
-        ph[opt] = None
-    ph["client"] = {k: None for k in cpr.PH_CLIENT_FIELDS}
-    comp: dict[str, Any] = {k: None for k in cpr.PH_COMPOSER_FIELDS + cpr.PH_COMPOSER_SITES}
-    comp["toggle_burst_takes_picker"] = False
-    ph["composer"] = comp
-    ph["wave3"] = {k: None for k in wave3_fields}
-    ph["wave3"]["blocked_row_builder_rvas"] = []
-    ph["wave3"]["mention_pill_builder_rvas"] = []
-    act: dict[str, Any] = {k: None for k in cpr.ACTIONS_CORE_FIELDS + cpr.ACTIONS_LAYOUT_FIELDS}
-    rest = {k: None for k in cpr.ACTIONS_REST_FIELDS}
-    rest.update(_fill(cpr.ACTIONS_REST_INTERCEPT_FIELDS, 7150))
-    act["rest"] = rest
-    act["store"] = {k: None for k in cpr.ACTIONS_STORE_FIELDS}
-    act["ops"] = {k: None for k in cpr.ACTIONS_OPS_FIELDS}
-    rep["actions"]["Ok"] = act
-    return rep
+    return _make_elf_report(cpr, schema, wave3_fields)
 
 
 class CheckPhoenixReportTests(unittest.TestCase):
@@ -448,9 +346,73 @@ class CheckPhoenixReportTests(unittest.TestCase):
             + cpr.PH_WAVE4C_REQUIRED_FIELDS
             + cpr.PH_WAVE4D_REQUIRED_FIELDS
             + cpr.PH_WAVE4E_REQUIRED_FIELDS
-            + cpr.PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS,
+            + cpr.PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS
+        + cpr.PH_SCHEMA_V50_REQUIRED_FIELDS,
         )
         self.assertEqual(self._validate(elf_v49, "linux-x64", cpr.default_expect("linux-x64")), [])
+
+    def test_schema_v50_requires_view_typeid_and_gif_picker_layout_and_keeps_v49_compatible(self) -> None:
+        v49_ok = make_report(schema=49)
+        for field in cpr.PH_SCHEMA_V50_REQUIRED_FIELDS:
+            del v49_ok["plugin_hooks"]["Ok"]["wave3"][field]
+        self.assertEqual(self._validate(v49_ok), [])
+
+        for field in cpr.PH_SCHEMA_V50_REQUIRED_FIELDS:
+            bad = make_report(schema=50)
+            bad["plugin_hooks"]["Ok"]["wave3"][field] = None
+            self.assertTrue(self._validate(bad), f"expected failure for wave3.{field}=None")
+
+        for bad_val in (0, -1, True, "0x10"):
+            bad = make_report(schema=50)
+            bad["plugin_hooks"]["Ok"]["wave3"]["chat_pane_view_typeid_rva"] = bad_val
+            self.assertTrue(self._validate(bad), f"expected failure for chat_pane_view_typeid_rva={bad_val!r}")
+
+        elf_v50 = make_elf_report(
+            50,
+            cpr.PH_WAVE3_REQUIRED_FIELDS
+            + cpr.PH_WAVE3_OPTIONAL_FIELDS
+            + cpr.PH_WAVE4_REQUIRED_FIELDS
+            + cpr.PH_WAVE4B_REQUIRED_FIELDS
+            + cpr.PH_WAVE4C_REQUIRED_FIELDS
+            + cpr.PH_WAVE4D_REQUIRED_FIELDS
+            + cpr.PH_WAVE4E_REQUIRED_FIELDS
+            + cpr.PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS
+            + cpr.PH_SCHEMA_V50_REQUIRED_FIELDS,
+        )
+        self.assertEqual(self._validate(elf_v50, "linux-x64", cpr.default_expect("linux-x64")), [])
+
+    def test_macos_arm64_only_wave4e_and_v50_fields_are_target_gated(self) -> None:
+        mac_only = sorted(
+            cpr.PH_WAVE4E_MACOS_ARM64_ONLY_FIELDS | cpr.PH_SCHEMA_V50_MACOS_ARM64_ONLY_FIELDS
+        )
+        self.assertEqual(len(mac_only), 7)
+
+        for field in mac_only:
+            bad_mac = make_report("macho", "arm64", schema=50)
+            bad_mac["plugin_hooks"]["Ok"]["wave3"][field] = None
+            self.assertTrue(self._validate(bad_mac, "osx-arm64"), f"osx-arm64 must require {field}")
+
+        win_ok = make_report("pe", "x64", schema=50)
+        for field in mac_only:
+            win_ok["plugin_hooks"]["Ok"]["wave3"][field] = None
+        self.assertEqual(self._validate(win_ok, "win-x64"), [])
+
+        win_arm64_ok = make_report("pe", "arm64", schema=50)
+        for field in mac_only:
+            win_arm64_ok["plugin_hooks"]["Ok"]["wave3"][field] = None
+        self.assertEqual(self._validate(win_arm64_ok, "win-arm64"), [])
+
+        # Non-null malformed values for those 7 fields still fail on win-x64.
+        for field in mac_only:
+            bad_win = copy.deepcopy(win_ok)
+            bad_win["plugin_hooks"]["Ok"]["wave3"][field] = 0
+            self.assertTrue(self._validate(bad_win, "win-x64"), f"win-x64 must reject {field}=0")
+
+        # Shared fields stay required on win-x64.
+        for shared in ("window_dispatch_action_rva", "bind_user_mention_rva", "gif_picker_struct_len"):
+            bad_win = copy.deepcopy(win_ok)
+            bad_win["plugin_hooks"]["Ok"]["wave3"][shared] = None
+            self.assertTrue(self._validate(bad_win, "win-x64"), f"win-x64 must require {shared}")
 
     def test_rejects_zero_negative_bool_rvas_and_bad_code_patches(self) -> None:
         # Zero offset is allowed.
@@ -550,23 +512,60 @@ class CheckPhoenixReportTests(unittest.TestCase):
 
     def test_honors_lower_actions_total_min_without_hardcoded_75(self) -> None:
         rep = copy.deepcopy(make_report())
-        rep["actions"]["Ok"]["ops"]["pick_status_rva"] = None
-        rep["actions"]["Ok"]["ops"]["status_label_rva"] = None
-        rep["actions"]["Ok"]["ops"]["mark_guilds_read_fut_size"] = None
+        for k in (
+            "mark_channel_read_spawn_rva",
+            "mark_channel_read_detach_rva",
+            "mark_channel_read_fut_size",
+            "mark_guilds_read_spawn_rva",
+            "mark_guilds_read_detach_rva",
+            "mark_guilds_read_fut_size",
+        ):
+            rep["actions"]["Ok"]["ops"][k] = None
+        rep["menus"]["Ok"]["role_settings_menu_items_rva"] = None
         exp_low = cpr.default_expect("osx-arm64")
-        exp_low["actions_total_min"] = 70
-        self.assertEqual(self._validate(rep, "osx-arm64", exp_low), [])
-        self.assertTrue(self._validate(rep, "osx-arm64"))
+        exp_low["actions_total_min"] = 67
+        # Pinned 2.0.101991 floors (actions=68, menus=19) pass when both
+        # mark_channel_read_* and mark_guilds_read_* (6 fields) and
+        # role_settings_menu_items_rva (1 field) are fail-closed None, while
+        # still rejecting 67 raw actions or 18 menus.
+        self.assertEqual(cpr.load_expect(PINS_PATH, "osx-arm64")["actions_total_min"], 68)
+        self.assertEqual(cpr.load_expect(PINS_PATH, "win-x64")["actions_total_min"], 68)
+        for target in ("osx-arm64", "osx-x64", "win-x64", "win-arm64", "linux-x64", "linux-arm64"):
+            self.assertEqual(cpr.load_expect(PINS_PATH, target)["menus_total_min"], 19)
+        self.assertEqual(self._validate(rep, "osx-arm64"), [])
+        self.assertTrue(self._validate(rep, "osx-arm64", cpr.default_expect("osx-arm64")))
 
-        # Exact 70/75 raw AND 70/75 eff (options_default_rva populated, not inlined) must pass.
+        rep_18_menus = copy.deepcopy(rep)
+        rep_18_menus["menus"]["Ok"]["role_menu_items_rva"] = None
+        self.assertTrue(self._validate(rep_18_menus, "osx-arm64"))
+
+        win_101991 = copy.deepcopy(make_report("pe", "x64"))
+        for k in (
+            "mark_channel_read_spawn_rva",
+            "mark_channel_read_detach_rva",
+            "mark_channel_read_fut_size",
+            "mark_guilds_read_spawn_rva",
+            "mark_guilds_read_detach_rva",
+            "mark_guilds_read_fut_size",
+        ):
+            win_101991["actions"]["Ok"]["ops"][k] = None
+        win_101991["menus"]["Ok"]["role_settings_menu_items_rva"] = None
+        self.assertEqual(self._validate(win_101991, "win-x64"), [])
+        win_101991["actions"]["Ok"]["ops"]["pick_status_rva"] = None
+        self.assertTrue(self._validate(win_101991, "win-x64"))
+
+        # Exact 67/75 raw AND 67/75 eff (options_default_rva populated, not inlined) must pass.
         non_inlined = copy.deepcopy(make_report())
         non_inlined["actions"]["Ok"]["rest"]["options_default_rva"] = 7101
         for k in (
             "pick_status_rva",
             "status_label_rva",
+            "mark_guilds_read_spawn_rva",
+            "mark_guilds_read_detach_rva",
             "mark_guilds_read_fut_size",
+            "mark_channel_read_spawn_rva",
+            "mark_channel_read_detach_rva",
             "mark_channel_read_fut_size",
-            "fetch_attachment_rva",
         ):
             non_inlined["actions"]["Ok"]["ops"][k] = None
         self.assertEqual(self._validate(non_inlined, "osx-arm64", exp_low), [])
@@ -577,7 +576,7 @@ class CheckPhoenixReportTests(unittest.TestCase):
         non_inlined_74 = copy.deepcopy(make_report())
         non_inlined_74["actions"]["Ok"]["rest"]["options_default_rva"] = 7101
         non_inlined_74["actions"]["Ok"]["ops"]["pick_status_rva"] = None
-        self.assertTrue(self._validate(non_inlined_74, "osx-arm64"))
+        self.assertTrue(self._validate(non_inlined_74, "osx-arm64", cpr.default_expect("osx-arm64")))
 
 
 if __name__ == "__main__":

@@ -582,7 +582,7 @@ fn arm64_orr_xzr_bitmask_and_x64_bt_match_moderate_members() {
 #[test]
 fn wave3c_defaults_and_field_count_match() {
    let d = Wave3HookSigs::default();
-   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 62);
+   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 63);
    assert_eq!(d.all_fields().len(), Wave3HookSigs::TOTAL_FIELDS);
    assert_eq!(d.gif_picker_new_rva, None);
    assert_eq!(d.friend_requests_sort_rva, None);
@@ -656,4 +656,74 @@ fn resolves_friend_requests_sort_across_split_win64_owners() {
    program.retain(|(n, _)| *n != "fsb_morph_owner");
    let (sigs_missing, _) = scan_fixture(BinaryFormat::Pe, Arch::X64, &program);
    assert_eq!(sigs_missing.friend_requests_sort_rva, None);
+}
+
+#[test]
+fn resolves_101991_inlined_save_folders_and_mod_view_gate_after_early_ret() {
+   for (format, arch) in targets() {
+      let mut program = full_wave3c_program(0, false, false);
+      // Remove `folder_save` and inline `get` + `write`/`notify` into
+      // `folder_mutator` (3 methods referencing `guilds_bar.expanded_folders`).
+      program.retain(|(n, _)| {
+         !matches!(
+            *n,
+            "folder_save" | "folder_get" | "folder_set" | "folder_toggle" | "folder_collapse_all"
+         )
+      });
+      program.push(("folder_mutator", vec![
+         Op::DescSlot(S_FOLDERS_KEY),
+         Op::Call("folder_has_key"),
+         Op::Call("folder_get_val"),
+         Op::Call("folder_write"),
+         Op::Call("folder_notify"),
+         Op::Pad(0x160),
+      ]));
+      program.push(("folder_get_only", vec![
+         Op::DescSlot(S_FOLDERS_KEY),
+         Op::Call("folder_has_key"),
+         Op::Call("folder_get_val"),
+         Op::Pad(0x80),
+      ]));
+      program.push(("folder_collapse_101991", vec![
+         Op::DescSlot(S_FOLDERS_KEY),
+         Op::Call("folder_write"),
+         Op::Call("folder_notify"),
+         Op::Pad(0x60),
+      ]));
+      // Compact `0x38`-ish `folder_toggle` calling `folder_mutator` then a
+      // post-save hook (`folder_track`).
+      program.push(("folder_toggle_101991", vec![
+         Op::Pad(0x28),
+         Op::Call("folder_mutator"),
+         Op::Call("folder_track"),
+      ]));
+      // Insert an early `ret` inside `pb_mod_caller` BEFORE calling
+      // `mod_view_gate_thunk`.
+      if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == "pb_mod_caller") {
+         *ops = vec![
+            Op::Call("pb_mod_owner"),
+            Op::Ret,
+            Op::Call("mod_view_gate_thunk"),
+         ];
+      }
+      // Remove `mod_title_owner_1` call so `mod_view_perm_gate` is reachable
+      // strictly through `pb_mod_caller` past the early `ret`.
+      if let Some((_, ops)) = program.iter_mut().find(|(n, _)| *n == "mod_title_owner_1") {
+         ops.retain(|op| !matches!(op, Op::Call("mod_view_perm_gate")));
+      }
+
+      let (sigs, at) = scan_fixture(format, arch, &program);
+      let ctx = format!("{format:?}/{arch:?}");
+      assert_eq!(sigs.folder_toggle_rva, at("folder_toggle_101991"), "{ctx}");
+      assert_eq!(
+         sigs.folder_collapse_all_rva,
+         at("folder_collapse_101991"),
+         "{ctx}"
+      );
+      assert_eq!(
+         sigs.mod_view_perm_gate_rva,
+         at("mod_view_perm_gate"),
+         "{ctx}"
+      );
+   }
 }

@@ -66,15 +66,23 @@ pub fn locate_access_gate(img: &BinaryImage<'_>) -> Result<AccessGateSigs, Strin
          }
       }
    }
-   let funcs = if direct_funcs.is_empty() {
-      struct_funcs
+   let direct_bool: BTreeSet<u64> = direct_funcs
+      .into_iter()
+      .filter(|&rva| is_bool_access_gate(img, rva))
+      .collect();
+   let struct_bool: BTreeSet<u64> = struct_funcs
+      .into_iter()
+      .filter(|&rva| is_bool_access_gate(img, rva))
+      .collect();
+   let funcs = if direct_bool.is_empty() {
+      struct_bool
    } else {
-      direct_funcs
+      direct_bool
    };
 
    if funcs.is_empty() {
       return Err(
-         "descriptor slots found, but no code references resolved to functions".to_owned(),
+         "descriptor slots found, but no bool-returning access gate functions matched".to_owned(),
       );
    }
 
@@ -82,6 +90,112 @@ pub fn locate_access_gate(img: &BinaryImage<'_>) -> Result<AccessGateSigs, Strin
       evaluator_rvas:      funcs.into_iter().collect(),
       matched_experiments: matched,
    })
+}
+
+/// Returns `true` when the function at `rva` only produces `Option<bool>`
+/// values (`0`, `1`, or `2`) in its return register (`w0`/`x0` on arm64,
+/// `al`/`eax`/`rax` on x64) across all reachable `ret` paths.
+///
+/// Rejects non-bool enum evaluators such as `2.0.101991`'s `0xb06f4a4`, which
+/// returns enum variants `3`/`4`/`5`/`0xff` (`mov w19, #4; ...; mov x0, x19;
+/// ret`) and would be corrupted by `patch_return_true`.
+pub(super) fn is_bool_access_gate(img: &BinaryImage<'_>, rva: u64) -> bool {
+   let va = img.base_va.wrapping_add(rva);
+   let Some(range) = img.find_function(va) else {
+      return false;
+   };
+   let steps = func_decode::decode_func(img, range.start, range.end);
+   if steps.is_empty() {
+      return false;
+   }
+   let va_to_idx: BTreeMap<u64, usize> = steps
+      .iter()
+      .enumerate()
+      .map(|(idx, s)| (s.va, idx))
+      .collect();
+   let callee_saved_mask: u32 = match (img.arch, img.format) {
+      (crate::image::Arch::Arm64, _) => (19..=28).fold(0u32, |m, r| m | (1u32 << r)),
+      (crate::image::Arch::X64, crate::image::BinaryFormat::Pe) => {
+         [3, 5, 6, 7, 12, 13, 14, 15]
+            .into_iter()
+            .fold(0u32, |m, r| m | (1u32 << r))
+      },
+      (crate::image::Arch::X64, _) => {
+         [3, 5, 12, 13, 14, 15]
+            .into_iter()
+            .fold(0u32, |m, r| m | (1u32 << r))
+      },
+   };
+   let mut in_mask = vec![0u32; steps.len()];
+   let mut visited = vec![false; steps.len()];
+   let mut worklist = vec![0usize];
+   visited[0] = true;
+
+   let mut saw_ret = false;
+   while let Some(idx) = worklist.pop() {
+      let step = steps[idx];
+      let mut out_mask = in_mask[idx];
+      let bit = |r: u8| -> u32 { if r < 32 { 1u32 << r } else { 0 } };
+      match step.op {
+         StepOp::MovImm { reg, value } => {
+            let b = bit(reg);
+            if value >= 3 {
+               out_mask |= b;
+            } else {
+               out_mask &= !b;
+            }
+         },
+         StepOp::MovReg { rd, rm } => {
+            let db = bit(rd);
+            if (out_mask & bit(rm)) != 0 {
+               out_mask |= db;
+            } else {
+               out_mask &= !db;
+            }
+         },
+         StepOp::Load { reg, .. } | StepOp::Addr { reg, .. } | StepOp::AddImm { rd: reg, .. } => {
+            out_mask &= !bit(reg);
+         },
+         StepOp::Call { .. } => {
+            out_mask &= callee_saved_mask;
+         },
+         StepOp::Ret => {
+            saw_ret = true;
+            if (out_mask & 1) != 0 {
+               return false;
+            }
+            continue;
+         },
+         StepOp::Jump { target } => {
+            if let Some(&dst) = va_to_idx.get(&target) {
+               if !visited[dst] || (out_mask & !in_mask[dst]) != 0 {
+                  visited[dst] = true;
+                  in_mask[dst] |= out_mask;
+                  worklist.push(dst);
+               }
+            }
+            continue;
+         },
+         StepOp::CondBranch { target } => {
+            if let Some(&dst) = va_to_idx.get(&target) {
+               if !visited[dst] || (out_mask & !in_mask[dst]) != 0 {
+                  visited[dst] = true;
+                  in_mask[dst] |= out_mask;
+                  worklist.push(dst);
+               }
+            }
+         },
+         StepOp::IndirectBranch => continue,
+         StepOp::PreIdxLoad { .. } | StepOp::Store { .. } | StepOp::Other => {},
+      }
+      let next = idx + 1;
+      if next < steps.len() && (!visited[next] || (out_mask & !in_mask[next]) != 0) {
+         visited[next] = true;
+         in_mask[next] |= out_mask;
+         worklist.push(next);
+      }
+   }
+   saw_ret
 }
 
 /// Locates `ManaTheme` global accessors and `SemanticColors::get` / `get_mut`.
@@ -397,7 +511,7 @@ pub fn locate_gateway(img: &BinaryImage<'_>) -> Result<GatewaySigs, String> {
    })
 }
 
-#[cfg(all(test, any(target_arch = "x86_64", feature = "all-targets")))]
+#[cfg(test)]
 mod tests {
    use super::*;
    use crate::image::{
@@ -407,8 +521,133 @@ mod tests {
       Section,
    };
 
+   fn single_fn_img(arch: Arch, format: BinaryFormat, code: &[u8]) -> BinaryImage<'_> {
+      let base = 0x1_0000_1000u64;
+      BinaryImage {
+         format,
+         arch,
+         base_va: base,
+         slide: 0,
+         text: Section {
+            name:       ".text".to_owned(),
+            va:         base,
+            bytes:      code,
+            executable: true,
+         },
+         rodata: Vec::new(),
+         data: Vec::new(),
+         function_starts: vec![base, base + code.len() as u64],
+         pointer_mode: PointerMode::Direct,
+         relocs: Vec::new(),
+      }
+   }
+
+   #[test]
+   fn is_bool_access_gate_accepts_option_bool_and_rejects_enums_arm64() {
+      // Option<bool> returning 2 or `and w0, w9, #1` -> accepted.
+      let good: Vec<u8> = [
+         0x5280_0040u32, // mov w0, #2
+         0xD65F_03C0,    // ret
+      ]
+      .iter()
+      .flat_map(|w| w.to_le_bytes())
+      .collect();
+      assert!(is_bool_access_gate(
+         &single_fn_img(Arch::Arm64, BinaryFormat::MachO, &good),
+         0
+      ));
+
+      // `mov w0, #0x40; bl +8; mov w0, #1; ret` -> call clears w0, accepted.
+      let call_then_bool: Vec<u8> = [
+         0x5280_0800u32, // mov w0, #0x40
+         0x9400_0003,    // bl +12 (skip to nop)
+         0x5280_0020,    // mov w0, #1
+         0xD65F_03C0,    // ret
+         0xD65F_03C0,    // ret (dummy callee)
+      ]
+      .iter()
+      .flat_map(|w| w.to_le_bytes())
+      .collect();
+      assert!(is_bool_access_gate(
+         &single_fn_img(Arch::Arm64, BinaryFormat::MachO, &call_then_bool),
+         0
+      ));
+
+      // Enum returning 4, 5, or 0xff directly or via callee-saved x19 ->
+      // rejected.
+      for (name, mov_w19) in [
+         ("4", 0x5280_0093u32),
+         ("5", 0x5280_00B3u32),
+         ("0xff", 0x5280_1FF3u32),
+      ] {
+         let indirect: Vec<u8> = [
+            mov_w19,     // mov w19, #(4|5|0xff)
+            0x9400_0003, // bl +12 (drop)
+            0xAA13_03E0, // mov x0, x19
+            0xD65F_03C0, // ret
+            0xD65F_03C0, // ret (dummy drop)
+         ]
+         .iter()
+         .flat_map(|w| w.to_le_bytes())
+         .collect();
+         assert!(
+            !is_bool_access_gate(
+               &single_fn_img(Arch::Arm64, BinaryFormat::MachO, &indirect),
+               0
+            ),
+            "arm64 indirect enum {name} must be rejected"
+         );
+      }
+
+      for (name, mov_w0) in [
+         ("4", 0x5280_0080u32),
+         ("5", 0x5280_00A0u32),
+         ("0xff", 0x5280_1FE0u32),
+      ] {
+         let direct: Vec<u8> = [mov_w0, 0xD65F_03C0]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+         assert!(
+            !is_bool_access_gate(&single_fn_img(Arch::Arm64, BinaryFormat::MachO, &direct), 0),
+            "arm64 direct enum {name} must be rejected"
+         );
+      }
+   }
+
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   #[test]
+   fn is_bool_access_gate_accepts_option_bool_and_rejects_enums_x64() {
+      for format in [BinaryFormat::Pe, BinaryFormat::Elf] {
+         let good = [0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3]; // mov eax, 2; ret
+         assert!(
+            is_bool_access_gate(&single_fn_img(Arch::X64, format, &good), 0),
+            "{format:?} bool evaluator must pass"
+         );
+         for val in [4u8, 5, 0xFF] {
+            let direct = [0xB8, val, 0x00, 0x00, 0x00, 0xC3]; // mov eax, val; ret
+            assert!(
+               !is_bool_access_gate(&single_fn_img(Arch::X64, format, &direct), 0),
+               "{format:?} direct enum {val:#x} must be rejected"
+            );
+            let indirect = [
+               0x41, 0xBE, val, 0x00, 0x00, 0x00, // mov r14d, val
+               0xE8, 0x04, 0x00, 0x00, 0x00, // call +4 (drop)
+               0x44, 0x89, 0xF0, // mov eax, r14d
+               0xC3, // ret
+               0xC3, // drop: ret
+            ];
+            assert!(
+               !is_bool_access_gate(&single_fn_img(Arch::X64, format, &indirect), 0),
+               "{format:?} indirect enum {val:#x} must be rejected"
+            );
+         }
+      }
+   }
+
    /// Builds sigs for an image whose only function is
    /// `SemanticColors::get_mut`.
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
    fn table_bytes(arch: Arch, get_mut: &[u8]) -> usize {
       let base = 0x1_4000_1000u64;
       let img = BinaryImage {
@@ -431,6 +670,7 @@ mod tests {
       build_mana_theme_sigs(&img, &BTreeSet::new(), Some(0), None, 1).semantic_table_bytes
    }
 
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
    #[test]
    fn semantic_table_covers_the_saturation_behind_the_last_colour() {
       let x64 = [

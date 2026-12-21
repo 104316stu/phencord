@@ -246,12 +246,16 @@ fn is_pure_leaf_bounded(
 }
 
 /// Locates `(forum_default_sort, forum_default_layout,
-/// forum_default_tag_setting)` as the last three distinct medium-sized callees
+/// forum_default_tag_setting)` from the last 3-4 distinct medium-sized callees
 /// before the earliest `"match_some"` / `"match_all"` reference inside a
-/// shared owner where all three getters share at least one common callee
-/// (the guild/channel store lookup helper) representing >50% of the largest
-/// callee set, rejecting unrelated owners that merely reference `"match_some"`
-/// / `"match_all"`.
+/// shared owner.
+///
+/// Prefers a clean subset triple where `sort` and `tag_setting` share the exact
+/// same store callee set (a subset of `layout`'s callees), skipping an
+/// expanded `GameInvitesListView` helper inserted between `sort` and `layout`
+/// in Phoenix `2.0.101991` (macOS, Windows, Linux). Falls back to the legacy
+/// `shared * 2 >= max_len` check on the last 3 callees when no clean triple
+/// exists, rejecting unrelated owners and the `2.0.101686` decoy.
 fn locate_forum_defaults(
    img: &BinaryImage<'_>,
    anchors: &Wave4Anchors,
@@ -277,7 +281,7 @@ fn locate_forum_defaults(
 
       let calls = func_calls(img, owner.0, owner.1);
       let mut seen = HashSet::new();
-      let mut picked = Vec::with_capacity(3);
+      let mut picked = Vec::with_capacity(4);
       for &(site_va, dst_va) in calls.iter().rev() {
          if site_va >= anchor_va || !seen.insert(dst_va) {
             continue;
@@ -287,44 +291,65 @@ fn locate_forum_defaults(
          };
          if fr.start == dst_va && FORUM_DEFAULT_SIZE_RANGE.contains(&size((fr.start, fr.end))) {
             picked.push((fr.start, fr.end));
-            if picked.len() == 3 {
+            if picked.len() == 4 {
                break;
             }
          }
       }
-      if picked.len() != 3 {
+      if picked.len() < 3 {
          continue;
       }
       picked.reverse();
 
+      let n = picked.len();
+      let layout = picked[n - 2];
+      let tag = picked[n - 1];
+      let layout_set = callee_set(img, layout);
+      let tag_set = callee_set(img, tag);
       let first_idx = |target: u64| {
          calls
             .iter()
             .position(|&(site_va, dst_va)| site_va < anchor_va && dst_va == target)
       };
-      let (Some(i0), Some(i1), Some(i2)) = (
-         first_idx(picked[0].0),
-         first_idx(picked[1].0),
-         first_idx(picked[2].0),
-      ) else {
-         continue;
+      let eval_sort = |sort: Func| -> Option<(usize, usize, bool)> {
+         let (Some(i0), Some(i1), Some(i2)) =
+            (first_idx(sort.0), first_idx(layout.0), first_idx(tag.0))
+         else {
+            return None;
+         };
+         if !(i0 < i1 && i1 < i2) {
+            return None;
+         }
+         let sort_set = callee_set(img, sort);
+         let max_len = sort_set.len().max(layout_set.len()).max(tag_set.len());
+         let shared = sort_set
+            .iter()
+            .filter(|dst| layout_set.contains(*dst) && tag_set.contains(*dst))
+            .count();
+         let clean = shared >= 1 && sort_set == tag_set && sort_set.is_subset(&layout_set);
+         Some((shared, max_len, clean))
       };
-      if !(i0 < i1 && i1 < i2) {
+
+      let sort3 = picked[n - 3];
+      let stats3 = eval_sort(sort3);
+      if stats3.is_some_and(|(_, _, clean)| clean) {
+         candidates.insert((sort3.0, layout.0, tag.0));
          continue;
       }
-
-      let sets: [HashSet<u64>; 3] = [
-         callee_set(img, picked[0]),
-         callee_set(img, picked[1]),
-         callee_set(img, picked[2]),
-      ];
-      let max_len = sets[0].len().max(sets[1].len()).max(sets[2].len());
-      let shared = sets[0]
-         .iter()
-         .filter(|dst| sets[1].contains(*dst) && sets[2].contains(*dst))
-         .count();
-      if shared >= 1 && shared * 2 > max_len {
-         candidates.insert((picked[0].0, picked[1].0, picked[2].0));
+      if n == 4 {
+         let sort3_len = callee_set(img, sort3).len();
+         let sort3_is_inserted_helper =
+            sort3_len > tag_set.len() || stats3.is_some_and(|(shared, ..)| shared == 0);
+         let sort4 = picked[0];
+         if sort3_is_inserted_helper && eval_sort(sort4).is_some_and(|(_, _, clean)| clean) {
+            candidates.insert((sort4.0, layout.0, tag.0));
+            continue;
+         }
+      }
+      if let Some((shared, max_len, _)) = stats3 {
+         if shared >= 1 && shared * 2 >= max_len {
+            candidates.insert((sort3.0, layout.0, tag.0));
+         }
       }
    }
 

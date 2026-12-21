@@ -235,6 +235,9 @@ impl MenuAnchors {
       }
       let callers_map = batch_direct_callers(img, &caller_targets);
 
+      // `2.0.101991`'s role-settings builder takes packed permission bools in
+      // `arg0` rather than a `role_id`, so it cannot back
+      // `role_settings_menu_items_detour(out, role_id)`; leave it `None`.
       let (role_menu_items_rva, role_settings_menu_items_rva) = classify_role_menus(
          img,
          &role_candidates,

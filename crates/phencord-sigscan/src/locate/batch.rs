@@ -95,7 +95,13 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
    let adopt_vas = rodata_set(img, b"gateway connect adopted the early socket");
    let dispatch_vas = rodata_set(img, b"dispatch observer panicked");
    let settings_vas = rodata_set(img, b"DESKTOP_PHOENIX");
-   let privacy_vas = rodata_set(img, b"privacy-loading");
+   let privacy_vas = {
+      let mut s = rodata_set(img, b"privacy-loading");
+      s.extend(rodata_set(img, b"billing-loading"));
+      s.extend(rodata_set(img, b"accessibility-loading"));
+      s.extend(rodata_set(img, b"family-center-loading"));
+      s
+   };
    let notif_vas = rodata_set(img, b"notifications-loading");
    let logout_vas = rodata_set(img, b"us-logout");
    let lang_time_vas = rodata_set(img, b"LANGUAGE_AND_TIME");
@@ -285,10 +291,18 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
       }
    }
 
-   let gate_funcs = if gate_direct_funcs.is_empty() {
-      gate_struct_funcs
+   let gate_direct_bool: BTreeSet<u64> = gate_direct_funcs
+      .into_iter()
+      .filter(|&rva| super::core::is_bool_access_gate(img, rva))
+      .collect();
+   let gate_struct_bool: BTreeSet<u64> = gate_struct_funcs
+      .into_iter()
+      .filter(|&rva| super::core::is_bool_access_gate(img, rva))
+      .collect();
+   let gate_funcs = if gate_direct_bool.is_empty() {
+      gate_struct_bool
    } else {
-      gate_direct_funcs
+      gate_direct_bool
    };
    let access_gate = if matched_exps.is_empty() {
       Err("no phoenix-app-access experiment strings found".to_owned())
@@ -550,5 +564,231 @@ mod tests {
       };
       let found = gpui_location_slots(&img, &[b"src", b"text_system.rs"]);
       assert_eq!(found, expected.into_iter().collect());
+   }
+
+   fn arm64_adrp_add(pc: u64, target: u64, rd: u32) -> [u32; 2] {
+      let pages = ((target >> 12) as i64 - (pc >> 12) as i64) as u32;
+      [
+         0x9000_0000 | ((pages & 3) << 29) | (((pages >> 2) & 0x7_FFFF) << 5) | rd,
+         0x9100_0000 | (((target & 0xFFF) as u32) << 10) | (rd << 5) | rd,
+      ]
+   }
+
+   fn arm64_bl(pc: u64, target: u64) -> u32 {
+      0x9400_0000 | (((target as i64 - pc as i64) >> 2) as u32 & 0x03FF_FFFF)
+   }
+
+   fn access_gate_test_image<'a>(
+      format: BinaryFormat,
+      arch: Arch,
+      base: u64,
+      text: &'a [u8],
+      rodata: &'a [u8],
+      data: &'a [u8],
+      starts: Vec<u64>,
+   ) -> BinaryImage<'a> {
+      BinaryImage {
+         format,
+         arch,
+         base_va: base,
+         slide: 0,
+         text: Section {
+            name:       ".text".to_owned(),
+            va:         base,
+            bytes:      text,
+            executable: true,
+         },
+         rodata: vec![Section {
+            name:       ".rodata".to_owned(),
+            va:         base + 0x10_0000,
+            bytes:      rodata,
+            executable: false,
+         }],
+         data: vec![Section {
+            name:       ".data".to_owned(),
+            va:         base + 0x20_0000,
+            bytes:      data,
+            executable: false,
+         }],
+         function_starts: starts,
+         pointer_mode: PointerMode::Direct,
+         relocs: Vec::new(),
+      }
+   }
+
+   #[test]
+   fn locate_all_and_access_gate_filter_enum_decoys_arm64() {
+      let exp = b"2026-11-phoenix-app-access";
+      let base = 0x1_0000_1000u64;
+      let ro_va = base + 0x10_0000;
+      let data_va = base + 0x20_0000;
+      let mut rodata = exp.to_vec();
+      while !rodata.len().is_multiple_of(8) {
+         rodata.push(0);
+      }
+      // Reserve 0x10 bytes before the descriptor slot so `data_va` is the
+      // struct header (`slot - 0x10`) and `data_va + 0x10` is the direct slot.
+      let mut data = vec![0u8; 0x10];
+      let slot_va = data_va + 0x10;
+      data.extend_from_slice(&ro_va.to_le_bytes());
+      data.extend_from_slice(&(exp.len() as u64).to_le_bytes());
+
+      for target_va in [slot_va, data_va] {
+         let mut text = Vec::new();
+         let push = |buf: &mut Vec<u8>, ws: &[u32]| {
+            for w in ws {
+               buf.extend_from_slice(&w.to_le_bytes());
+            }
+         };
+         let decoy_va = base;
+         let drop_va = base + 0x20;
+         let gate_va = base + 0x30;
+         let [a0, a1] = arm64_adrp_add(decoy_va + 4, target_va, 8);
+         push(&mut text, &[
+            0x5280_0093, // mov w19, #4
+            a0,
+            a1,
+            arm64_bl(decoy_va + 12, drop_va),
+            0xAA13_03E0, // mov x0, x19
+            0xD65F_03C0, // ret
+         ]);
+         text.resize(0x20, 0);
+         push(&mut text, &[0xD65F_03C0]); // drop: ret
+         text.resize(0x30, 0);
+         let [g0, g1] = arm64_adrp_add(gate_va, target_va, 8);
+         push(&mut text, &[
+            g0,
+            g1,
+            0x5280_0040, // mov w0, #2
+            0xD65F_03C0, // ret
+         ]);
+         let end_va = base + text.len() as u64;
+         let img = access_gate_test_image(
+            BinaryFormat::MachO,
+            Arch::Arm64,
+            base,
+            &text,
+            &rodata,
+            &data,
+            vec![decoy_va, drop_va, gate_va, end_va],
+         );
+         let want = vec![gate_va - base];
+         let standalone = super::super::locate_access_gate(&img).expect("access gate");
+         assert_eq!(standalone.evaluator_rvas, want);
+         let report = super::locate_all(&img);
+         assert_eq!(
+            report
+               .access_gate
+               .expect("locate_all access gate")
+               .evaluator_rvas,
+            want
+         );
+      }
+   }
+
+   #[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+   #[test]
+   fn locate_all_and_access_gate_filter_enum_decoys_x64() {
+      let exp = b"2026-11-phoenix-app-access";
+      let base = 0x1_4000_1000u64;
+      let ro_va = base + 0x10_0000;
+      let data_va = base + 0x20_0000;
+      let mut rodata = exp.to_vec();
+      while !rodata.len().is_multiple_of(8) {
+         rodata.push(0);
+      }
+      let mut data = vec![0u8; 0x10];
+      let slot_va = data_va + 0x10;
+      data.extend_from_slice(&ro_va.to_le_bytes());
+      data.extend_from_slice(&(exp.len() as u64).to_le_bytes());
+
+      let emit_lea = |buf: &mut Vec<u8>, pc: u64, target: u64| {
+         let disp = (target as i64 - (pc + 7) as i64) as i32;
+         buf.extend_from_slice(&[0x48, 0x8D, 0x0D]); // lea rcx, [rip + disp32]
+         buf.extend_from_slice(&disp.to_le_bytes());
+      };
+
+      for target_va in [slot_va, data_va] {
+         let mut text = Vec::new();
+         let decoy_va = base;
+         let drop_va = base + 0x20;
+         let gate_va = base + 0x30;
+         // mov r14d, 4; lea rcx, [rip+target]; call drop; mov rax, r14; ret
+         text.extend_from_slice(&[0x41, 0xBE, 0x04, 0x00, 0x00, 0x00]);
+         let lea_pc = decoy_va + text.len() as u64;
+         emit_lea(&mut text, lea_pc, target_va);
+         let call_rel = (drop_va as i64 - (decoy_va + text.len() as u64 + 5) as i64) as i32;
+         text.push(0xE8);
+         text.extend_from_slice(&call_rel.to_le_bytes());
+         text.extend_from_slice(&[0x4C, 0x89, 0xF0, 0xC3]);
+         text.resize(0x20, 0x90);
+         text.push(0xC3); // drop: ret
+         text.resize(0x30, 0x90);
+         // lea rcx, [rip+target]; mov eax, 2; ret
+         emit_lea(&mut text, gate_va, target_va);
+         text.extend_from_slice(&[0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3]);
+         let end_va = base + text.len() as u64;
+         let img = access_gate_test_image(
+            BinaryFormat::Pe,
+            Arch::X64,
+            base,
+            &text,
+            &rodata,
+            &data,
+            vec![decoy_va, drop_va, gate_va, end_va],
+         );
+         let want = vec![gate_va - base];
+         let standalone = super::super::locate_access_gate(&img).expect("x64 access gate");
+         assert_eq!(standalone.evaluator_rvas, want);
+         let report = super::locate_all(&img);
+         assert_eq!(
+            report
+               .access_gate
+               .expect("locate_all x64 access gate")
+               .evaluator_rvas,
+            want
+         );
+      }
+   }
+
+   #[test]
+   fn locate_all_resolves_settings_section_without_privacy_loading() {
+      let base = 0x1_0000_1000u64;
+      let ro_va = base + 0x10_0000;
+      let billing = b"billing-loading\0";
+      let notif = b"notifications-loading\0";
+      let mut rodata = billing.to_vec();
+      let notif_off = rodata.len();
+      rodata.extend_from_slice(notif);
+
+      let mut text = Vec::new();
+      let [b0, b1] = arm64_adrp_add(base, ro_va, 8);
+      let [n0, n1] = arm64_adrp_add(base + 8, ro_va + notif_off as u64, 9);
+      for w in [
+         b0,
+         b1,
+         n0,
+         n1,
+         0x394F_22C8, // ldrb w8, [x22, #0x3c8]
+         0xD65F_03C0, // ret
+      ] {
+         text.extend_from_slice(&w.to_le_bytes());
+      }
+      let end_va = base + text.len() as u64;
+      let img = access_gate_test_image(
+         BinaryFormat::MachO,
+         Arch::Arm64,
+         base,
+         &text,
+         &rodata,
+         &[],
+         vec![base, end_va],
+      );
+      let report = super::locate_all(&img);
+      let settings = report
+         .settings
+         .expect("settings resolved without privacy-loading");
+      assert_eq!(settings.section_rva, Some(0));
+      assert_eq!(settings.page_offset, Some(0x3C8));
    }
 }

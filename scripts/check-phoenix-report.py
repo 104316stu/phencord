@@ -31,12 +31,15 @@ from phoenix_report_fields import (
     PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS,
     PH_MESSAGE_GATE_FIELDS,
     PH_PRESENCE_LOOP_FIELDS,
+    PH_SCHEMA_V50_MACOS_ARM64_ONLY_FIELDS,
+    PH_SCHEMA_V50_REQUIRED_FIELDS,
     PH_TELEMETRY_SITES,
     PH_WAVE3_OPTIONAL_FIELDS,
     PH_WAVE3_REQUIRED_FIELDS,
     PH_WAVE4B_REQUIRED_FIELDS,
     PH_WAVE4C_REQUIRED_FIELDS,
     PH_WAVE4D_REQUIRED_FIELDS,
+    PH_WAVE4E_MACOS_ARM64_ONLY_FIELDS,
     PH_WAVE4E_REQUIRED_FIELDS,
     PH_WAVE4_REQUIRED_FIELDS,
     PLUGIN_HOOKS_ELF_OPTIONAL_INTS,
@@ -53,6 +56,7 @@ from phoenix_report_fields import (
     SCHEMA_V47,
     SCHEMA_V48,
     SCHEMA_V49,
+    SCHEMA_V50,
     SECTIONS,
     SETTINGS_REQUIRED_INTS,
     THEME_P2_FONT_FIELDS,
@@ -239,10 +243,12 @@ def validate_core_sections(ok_sections: dict[str, dict[str, Any]], is_v40: bool,
 
 def validate_wave3(
     ph: dict[str, Any],
-    is_elf: bool,
+    expect: dict[str, Any],
     schema_int: int,
     errors: list[str],
 ) -> None:
+    is_elf = expect["format"] == "elf"
+    is_osx_arm64 = expect["format"] == "macho" and expect["arch"] == "arm64"
     w3 = ph.get("wave3")
     if w3 is None:
         if schema_int >= SCHEMA_V43:
@@ -264,11 +270,21 @@ def validate_wave3(
     if schema_int >= SCHEMA_V47 and not is_elf:
         require_fields(w3, PH_WAVE4D_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
     if schema_int >= SCHEMA_V48 and not is_elf:
-        require_fields(w3, PH_WAVE4E_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
+        req_4e = tuple(
+            n for n in PH_WAVE4E_REQUIRED_FIELDS
+            if is_osx_arm64 or n not in PH_WAVE4E_MACOS_ARM64_ONLY_FIELDS
+        )
+        require_fields(w3, req_4e, "plugin_hooks.wave3", errors)
         if not is_nonempty_pos_int_list(w3.get("mention_pill_builder_rvas")):
             errors.append("plugin_hooks.wave3.mention_pill_builder_rvas must be a non-empty list of positive integers")
     if schema_int >= SCHEMA_V49 and not is_elf:
         require_fields(w3, PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS, "plugin_hooks.wave3", errors)
+    if schema_int >= SCHEMA_V50 and not is_elf:
+        req_50 = tuple(
+            n for n in PH_SCHEMA_V50_REQUIRED_FIELDS
+            if is_osx_arm64 or n not in PH_SCHEMA_V50_MACOS_ARM64_ONLY_FIELDS
+        )
+        require_fields(w3, req_50, "plugin_hooks.wave3", errors)
     for name in (
         PH_WAVE3_REQUIRED_FIELDS
         + PH_WAVE3_OPTIONAL_FIELDS
@@ -278,6 +294,7 @@ def validate_wave3(
         + PH_WAVE4D_REQUIRED_FIELDS
         + PH_WAVE4E_REQUIRED_FIELDS
         + PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS
+        + PH_SCHEMA_V50_REQUIRED_FIELDS
     ):
         val = w3.get(name)
         if val is not None and not field_ok(name, val):
@@ -342,7 +359,7 @@ def validate_plugin_hooks(
         for name in ("taskbar_overlay_patch", "tray_unread_patch"):
             if not is_code_patch(ph.get(name)):
                 errors.append(f"plugin_hooks.{name} is required on this target")
-    validate_wave3(ph, is_elf, schema_int, errors)
+    validate_wave3(ph, expect, schema_int, errors)
 
 
 def validate_report(

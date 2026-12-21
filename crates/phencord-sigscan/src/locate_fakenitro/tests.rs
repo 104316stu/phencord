@@ -212,6 +212,80 @@ fn x64_sticker_send_reason_is_found_through_split_ctx_builder_wrapper() {
 }
 
 #[test]
+fn x64_and_arm64_sticker_send_reason_support_22c_ctx_wrapper() {
+   // `2.0.101991` shape: parent (0x40) -> ctx_builder (0x22c > old 0x180) ->
+   // caps, parent -> check.
+   let mut x64 = vec![0x90u8; 0x300];
+   x64[0x00] = 0xE8;
+   x64[0x01..0x05].copy_from_slice(&(0x40i32 - 0x05).to_le_bytes());
+   x64[0x05] = 0xE8;
+   x64[0x06..0x0A].copy_from_slice(&(0x2B0i32 - 0x0A).to_le_bytes());
+   x64[0x0A] = 0xC3;
+   x64[0x40] = 0xE8;
+   x64[0x41..0x45].copy_from_slice(&(0x270i32 - 0x45).to_le_bytes());
+   x64[0x45] = 0xC3;
+   x64[0x270] = 0xC3;
+   x64[0x2B0..0x2B0 + X64_STICKER_CHECK.len()].copy_from_slice(&X64_STICKER_CHECK);
+
+   let base_x64 = 0x1_4000_1000;
+   let img_x64 = synthetic_x64_image(&x64, vec![
+      base_x64,
+      base_x64 + 0x40,
+      base_x64 + 0x270,
+      base_x64 + 0x2B0,
+      base_x64 + 0x300,
+   ]);
+   let mut sigs_x64 = FakeNitroSigs::default();
+   stickers::locate_sticker_send_reason(
+      &img_x64,
+      Some(base_x64 + 0x270),
+      &[(base_x64 + 0x40, base_x64 + 0x270)],
+      &mut sigs_x64,
+   );
+   assert_eq!(
+      sigs_x64.sticker_send_reason_rva,
+      Some(img_x64.va_to_rva(base_x64 + 0x2B0))
+   );
+
+   let bl = |from: u64, to: u64| -> u32 {
+      let off = ((to as i64 - from as i64) >> 2) as u32 & 0x03FF_FFFF;
+      0x9400_0000 | off
+   };
+   let mut words = vec![0xD503_201Fu32; 0x300 / 4];
+   words[0] = bl(0x00, 0x40);
+   words[1] = bl(0x04, 0x2B0);
+   words[2] = 0xD65F_03C0;
+   words[0x40 / 4] = bl(0x40, 0x270);
+   words[0x44 / 4] = 0xD65F_03C0;
+   words[0x270 / 4] = 0xD65F_03C0;
+   words[0x2B0 / 4] = 0x3944_6428; // ldrb w8, [x1, #0x119]
+   words[0x2B4 / 4] = 0x3944_6009; // ldrb w9, [x0, #0x118]
+   words[0x2B8 / 4] = 0x3940_C00A; // ldrb w10, [x0, #0x30]
+   words[0x2BC / 4] = 0x3940_C40B; // ldrb w11, [x0, #0x31]
+   words[0x2C0 / 4] = 0xD65F_03C0;
+   let arm_code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+   let base_arm = 0x1_0000_1000;
+   let img_arm = synthetic_arm64_image(&arm_code, vec![
+      base_arm,
+      base_arm + 0x40,
+      base_arm + 0x270,
+      base_arm + 0x2B0,
+      base_arm + 0x300,
+   ]);
+   let mut sigs_arm = FakeNitroSigs::default();
+   stickers::locate_sticker_send_reason(
+      &img_arm,
+      Some(base_arm + 0x270),
+      &[(base_arm + 0x40, base_arm + 0x270)],
+      &mut sigs_arm,
+   );
+   assert_eq!(
+      sigs_arm.sticker_send_reason_rva,
+      Some(img_arm.va_to_rva(base_arm + 0x2B0))
+   );
+}
+
+#[test]
 fn x64_emoji_disabled_reason_skips_guild_lookup_helper_in_wrap() {
    // 0x000 entry (`PREMIUM_LOCKED` ref_va at 0x000): call mid (+0x020); ret
    // 0x020 mid: call wrap (+0x040); ret

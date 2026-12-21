@@ -177,18 +177,24 @@ fn locate_syntax_highlight_dispatch(
    }
    let mut dispatches = BTreeSet::new();
    for owner in owners {
-      let mut cur = owner.0;
-      for _hop in 0..5 {
-         let callers = caller_func_set(img, &HashSet::from([cur]));
-         if callers.len() != 1 {
+      let mut visited = HashSet::from([owner.0]);
+      let mut frontier = HashSet::from([owner.0]);
+      for _ in 0..5 {
+         let mut next_frontier = HashSet::new();
+         for next in caller_func_set(img, &frontier) {
+            if !visited.insert(next.0) {
+               continue;
+            }
+            if has_u32_imm(img, next, ANSI_TAG_U32) && has_u32_imm(img, next, PLAIN_TEXT_CAP) {
+               dispatches.insert(next.0);
+            } else {
+               next_frontier.insert(next.0);
+            }
+         }
+         if next_frontier.is_empty() {
             break;
          }
-         let next = *callers.iter().next()?;
-         if has_u32_imm(img, next, ANSI_TAG_U32) && has_u32_imm(img, next, PLAIN_TEXT_CAP) {
-            dispatches.insert(next.0);
-            break;
-         }
-         cur = next.0;
+         frontier = next_frontier;
       }
    }
    (dispatches.len() == 1).then(|| *dispatches.iter().next().unwrap())

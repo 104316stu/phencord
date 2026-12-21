@@ -24,8 +24,26 @@ fn chat_ops_fails_closed_without_sigs_or_ids() {
       200_000_000_000_000_001
    ));
 
-   // Partial sigs stay uninitialized.
+   // Partial sigs (including missing chat_pane_view_typeid_rva) stay
+   // uninitialized.
+   let missing_view_tid = Wave3HookSigs {
+      chat_pane_ops_typeid_rva: Some(0x20000),
+      chat_pane_ops_get_rva: Some(0x30000),
+      chat_pane_reply_rva: Some(0x40000),
+      chat_pane_edit_rva: Some(0x50000),
+      ..Wave3HookSigs::default()
+   };
+   // SAFETY: Missing view TypeId fails closed without reading memory.
+   unsafe { init(0, &missing_view_tid) };
+   assert!(chat_ops_addrs().is_none());
+
+   let mut fake_view_tid = [
+      0x51u8, 0x75, 0x1A, 0x87, 0x62, 0x99, 0x7A, 0x93, 0x4C, 0x88, 0xFD, 0xDF, 0x59, 0x87, 0x59,
+      0xC3,
+   ];
+   let tid_base = (&raw mut fake_view_tid) as usize;
    let partial = Wave3HookSigs {
+      chat_pane_view_typeid_rva: Some(0),
       chat_pane_ops_typeid_rva: Some(0x20000),
       chat_pane_ops_get_rva: Some(0x30000),
       chat_pane_reply_rva: Some(0x40000),
@@ -33,11 +51,12 @@ fn chat_ops_fails_closed_without_sigs_or_ids() {
       ..Wave3HookSigs::default()
    };
    // SAFETY: Incomplete sigs fail closed without reading memory.
-   unsafe { init(0, &partial) };
+   unsafe { init(tid_base, &partial) };
    assert!(chat_ops_addrs().is_none());
 
    // Identical reply & edit pointers fail closed.
    let dup = Wave3HookSigs {
+      chat_pane_view_typeid_rva: Some(0),
       chat_pane_ops_typeid_rva: Some(0x20000),
       chat_pane_ops_get_rva: Some(0x30000),
       chat_pane_reply_rva: Some(0x40000),
@@ -45,19 +64,21 @@ fn chat_ops_fails_closed_without_sigs_or_ids() {
       ..Wave3HookSigs::default()
    };
    // SAFETY: Equal reply/edit addresses fail closed without reading memory.
-   unsafe { init(0, &dup) };
+   unsafe { init(tid_base, &dup) };
    assert!(chat_ops_addrs().is_none());
 
    // Full sigs without app / pane layout still fail closed.
    let full = Wave3HookSigs {
+      chat_pane_view_typeid_rva: Some(0),
       chat_pane_ops_typeid_rva: Some(0x20000),
       chat_pane_ops_get_rva: Some(0x30000),
       chat_pane_reply_rva: Some(0x40000),
       chat_pane_edit_rva: Some(0x50000),
       ..Wave3HookSigs::default()
    };
-   // SAFETY: Stored pointers are never dereferenced without pane addrs.
-   unsafe { init(0, &full) };
+   // SAFETY: Stored pointers are never dereferenced without pane addrs;
+   // `tid_base` points to the 16-byte stack `fake_view_tid`.
+   unsafe { init(tid_base, &full) };
    assert!(!is_available());
    assert!(!start_reply(0, 200_000_000_000_000_001, None, true));
    assert!(!start_reply(130_000_000_000_000_001, 0, None, true));
@@ -93,6 +114,10 @@ mod mac_arm64 {
    };
 
    const TEST_CHANNEL: u64 = 130_000_000_000_000_077;
+   const TEST_VIEW_TYPEID: [u8; 16] = [
+      0x51, 0x75, 0x1A, 0x87, 0x62, 0x99, 0x7A, 0x93, 0x4C, 0x88, 0xFD, 0xDF, 0x59, 0x87, 0x59,
+      0xC3,
+   ];
    const TEST_MESSAGE: u64 = 200_000_000_000_000_088;
    const TEST_APP: usize = 0x20000;
    const TEST_WINDOW: usize = 0x30000;
@@ -136,7 +161,7 @@ mod mac_arm64 {
 
    extern "C" fn mock_chat_pane_type_id(_self: usize) -> TypeIdSret {
       let mut b = [0u8; 24];
-      b[0..16].copy_from_slice(&CHAT_PANE_VIEW_TYPEID);
+      b[0..16].copy_from_slice(&TEST_VIEW_TYPEID);
       TypeIdSret(b)
    }
 
@@ -269,10 +294,11 @@ mod mac_arm64 {
       a.chat_pane_get_text_slot = Some(0x120);
       a.chat_pane_replace_slot = Some(0x128);
       let ops = ChatPaneOpsAddrs {
-         typeid_va: 0x20000,
-         get_fn:    mock_get_ops as *const () as usize,
-         reply_va:  mock_reply_fn as *const () as usize,
-         edit_va:   mock_edit_fn as *const () as usize,
+         typeid_va:   0x20000,
+         view_typeid: TEST_VIEW_TYPEID,
+         get_fn:      mock_get_ops as *const () as usize,
+         reply_va:    mock_reply_fn as *const () as usize,
+         edit_va:     mock_edit_fn as *const () as usize,
       };
       (a, ops)
    }
@@ -283,10 +309,11 @@ mod mac_arm64 {
          .lock()
          .unwrap_or_else(PoisonError::into_inner);
       let ops = ChatPaneOpsAddrs {
-         typeid_va: 0x20000,
-         get_fn:    mock_get_ops as *const () as usize,
-         reply_va:  0x40000,
-         edit_va:   0x50000,
+         typeid_va:   0x20000,
+         view_typeid: TEST_VIEW_TYPEID,
+         get_fn:      mock_get_ops as *const () as usize,
+         reply_va:    0x40000,
+         edit_va:     0x50000,
       };
       MOCK_REPLY_SLOT.store(0, Ordering::Release);
       MOCK_EDIT_SLOT.store(0, Ordering::Release);
@@ -449,7 +476,7 @@ mod mac_arm64 {
          id_lo:    7,
          id_hi:    3,
          weak_ptr: MOCK_WEAK_COUNTS.as_ptr() as usize,
-         type_id:  CHAT_PANE_VIEW_TYPEID,
+         type_id:  TEST_VIEW_TYPEID,
       };
       let pane = LivePane {
          pane_obj:   &raw const weak_obj as usize,
@@ -573,7 +600,7 @@ mod mac_arm64 {
          read_usize_le(&replies[0].5, 16),
          MOCK_WEAK_COUNTS.as_ptr() as usize
       );
-      assert_eq!(&replies[0].5[24..40], &CHAT_PANE_VIEW_TYPEID);
+      assert_eq!(&replies[0].5[24..40], &TEST_VIEW_TYPEID);
       assert_eq!(replies[1].1, TEST_MESSAGE + 1);
       assert_eq!((replies[1].2, replies[1].3), (0, 1));
       drop(replies);
@@ -591,6 +618,6 @@ mod mac_arm64 {
       assert_eq!(edits[0].0, 0x40000);
       assert_eq!(edits[0].1, TEST_MESSAGE);
       assert_eq!(edits[0].2, TEST_WINDOW);
-      assert_eq!(&edits[0].3[24..40], &CHAT_PANE_VIEW_TYPEID);
+      assert_eq!(&edits[0].3[24..40], &TEST_VIEW_TYPEID);
    }
 }
