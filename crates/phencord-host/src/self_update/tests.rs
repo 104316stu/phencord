@@ -483,7 +483,37 @@ fn dismissed_phoenix_warnings_and_patch_ready_prompts_behave_accurately() {
       deg_draft.dismiss_target,
       DismissTarget::PhencordVersion("0.3.1".to_owned())
    );
-   deg_ready.dismissed = true;
+   handle_prompt_dismiss(&paths, &deg_draft.dismiss_target, DismissKind::Later);
+   let cfg = PhencordConfig::load_or_default(&paths.config_file).unwrap();
+   let mut deg_ready = phencord_updater::compute_banner_for_channel(
+      "0.3.0",
+      "1111111",
+      "beta",
+      UpdateChannel::Beta,
+      Some(&patch_rel),
+      degraded.clone(),
+      cfg.updates.dismissed_version.as_deref(),
+      None,
+   );
+   deg_ready.phoenix = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "0.3.0",
+      current_commit:            "1111111",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.101991",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&patch_rel),
+      installed_phoenix_version: Some("2.0.102043"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-new"),
+      last_phoenix_sha:          Some("sha-old"),
+      upstream_phoenix_version:  Some("2.0.102043"),
+      degraded_subsystems:       &degraded,
+      active_hooks:              6,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: None,
+   });
+   assert!(deg_ready.dismissed);
    assert!(!should_prompt_at_startup(&deg_ready, true));
    assert!(prompt::build_prompt_draft(&deg_ready, UpdateChannel::Beta, false).is_none());
    assert_eq!(
@@ -492,6 +522,102 @@ fn dismissed_phoenix_warnings_and_patch_ready_prompts_behave_accurately() {
          .title,
       "Discord Updated, Patch Ready"
    );
+
+   // 5. `UpstreamSupported` uses its own `supported:<version>` dismissal key so
+   //    a prior `UpstreamWaitForPatch` dismissal does not suppress it and
+   //    dismissing `UpstreamSupported` does not suppress
+   //    `UpstreamWaitForPatch`.
+   let mut sup_after_wait = phencord_updater::compute_banner_for_channel(
+      "0.3.1",
+      "2222222",
+      "beta",
+      UpdateChannel::Beta,
+      Some(&patch_rel),
+      Vec::new(),
+      None,
+      None,
+   );
+   sup_after_wait.phoenix = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "0.3.1",
+      current_commit:            "2222222",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.102043",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&patch_rel),
+      installed_phoenix_version: Some("2.0.101991"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-old"),
+      last_phoenix_sha:          Some("sha-old"),
+      upstream_phoenix_version:  Some("2.0.102043"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: Some("2.0.102043"),
+   });
+   assert_eq!(
+      sup_after_wait.phoenix.status,
+      PhoenixCompatStatus::UpstreamSupported
+   );
+   assert!(!sup_after_wait.phoenix.dismissed);
+   assert!(should_prompt_at_startup(&sup_after_wait, true));
+   let sup_draft = prompt::build_prompt_draft(&sup_after_wait, UpdateChannel::Beta, false).unwrap();
+   assert_eq!(
+      sup_draft.dismiss_target,
+      DismissTarget::PhoenixUpstreamVersion("supported:2.0.102043".to_owned())
+   );
+   handle_prompt_dismiss(&paths, &sup_draft.dismiss_target, DismissKind::Later);
+   let cfg_sup = PhencordConfig::load_or_default(&paths.config_file).unwrap();
+   assert_eq!(
+      cfg_sup.updates.dismissed_phoenix_version.as_deref(),
+      Some("supported:2.0.102043")
+   );
+   sup_after_wait.phoenix = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "0.3.1",
+      current_commit:            "2222222",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.102043",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&patch_rel),
+      installed_phoenix_version: Some("2.0.101991"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-old"),
+      last_phoenix_sha:          Some("sha-old"),
+      upstream_phoenix_version:  Some("2.0.102043"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: cfg_sup.updates.dismissed_phoenix_version.as_deref(),
+   });
+   assert!(sup_after_wait.phoenix.dismissed);
+   assert!(!should_prompt_at_startup(&sup_after_wait, true));
+   assert!(prompt::build_prompt_draft(&sup_after_wait, UpdateChannel::Beta, false).is_none());
+
+   wait_only.phoenix = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "0.3.0",
+      current_commit:            "1111111",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.101991",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&same_rel),
+      installed_phoenix_version: Some("2.0.101991"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-old"),
+      last_phoenix_sha:          Some("sha-old"),
+      upstream_phoenix_version:  Some("2.0.102043"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: cfg_sup.updates.dismissed_phoenix_version.as_deref(),
+   });
+   assert_eq!(
+      wait_only.phoenix.status,
+      PhoenixCompatStatus::UpstreamWaitForPatch
+   );
+   assert!(!wait_only.phoenix.dismissed);
+   assert!(should_prompt_at_startup(&wait_only, true));
 
    let _ = fs::remove_dir_all(&dir);
 }

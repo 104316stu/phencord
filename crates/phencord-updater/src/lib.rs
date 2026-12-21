@@ -234,6 +234,8 @@ pub fn compute_banner_for_channel(
       } else {
          format!("Some hooks did not apply ({summary}). Waiting for a Phencord patch.")
       });
+      state.dismissed =
+         newer_release.is_some_and(|rel| dismissed_version == Some(rel.version.as_str()));
       return state;
    }
 
@@ -260,4 +262,86 @@ pub fn compute_banner_for_channel(
    }
 
    state
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   fn mk_beta_release(version: &str) -> ReleaseInfo {
+      ReleaseInfo {
+         version:                   version.to_owned(),
+         tag_name:                  format!("v{version}"),
+         html_url:                  format!(
+            "https://github.com/aerosstube/phencord/releases/tag/v{version}"
+         ),
+         body:                      String::new(),
+         prerelease:                false,
+         channel:                   UpdateChannel::Beta,
+         commit:                    None,
+         published_at:              None,
+         platform_asset_name:       None,
+         platform_asset_url:        None,
+         archive_asset_name:        None,
+         archive_asset_url:         None,
+         checksums_url:             None,
+         supported_phoenix_version: None,
+      }
+   }
+
+   #[test]
+   fn degraded_banner_sets_dismissed_only_when_dismissed_version_matches_newer_release() {
+      let degraded = vec!["settings".to_owned()];
+      let newer = mk_beta_release("0.3.1");
+      let same = mk_beta_release("0.3.0");
+
+      let matched = compute_banner_for_channel(
+         "0.3.0",
+         "1111111",
+         "beta",
+         UpdateChannel::Beta,
+         Some(&newer),
+         degraded.clone(),
+         Some("0.3.1"),
+         None,
+      );
+      assert_eq!(matched.kind, UpdateKind::PhoenixUpdated);
+      assert!(matched.dismissed);
+
+      let mismatched = compute_banner_for_channel(
+         "0.3.0",
+         "1111111",
+         "beta",
+         UpdateChannel::Beta,
+         Some(&newer),
+         degraded.clone(),
+         Some("0.3.2"),
+         None,
+      );
+      assert!(!mismatched.dismissed);
+
+      let no_release = compute_banner_for_channel(
+         "0.3.0",
+         "1111111",
+         "beta",
+         UpdateChannel::Beta,
+         None,
+         degraded.clone(),
+         Some("0.3.1"),
+         None,
+      );
+      assert!(!no_release.dismissed);
+
+      let not_newer = compute_banner_for_channel(
+         "0.3.0",
+         "1111111",
+         "beta",
+         UpdateChannel::Beta,
+         Some(&same),
+         degraded,
+         Some("0.3.0"),
+         None,
+      );
+      assert!(!not_newer.dismissed);
+   }
 }

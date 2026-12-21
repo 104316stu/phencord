@@ -282,8 +282,10 @@ pub(super) fn build_prompt_draft(
             primary_dismisses:  true,
             dismiss_target:     phx
                .latest_upstream_version
-               .clone()
-               .map(DismissTarget::PhoenixUpstreamVersion)
+               .as_deref()
+               .map(str::trim)
+               .filter(|v| !v.is_empty())
+               .map(|v| DismissTarget::PhoenixUpstreamVersion(format!("supported:{v}")))
                .unwrap_or(DismissTarget::None),
             use_recheck:        false,
          }
