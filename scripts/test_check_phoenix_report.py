@@ -517,8 +517,20 @@ class CheckPhoenixReportTests(unittest.TestCase):
         rep["actions"]["Ok"]["ops"]["mark_guilds_read_fut_size"] = None
         exp_low = cpr.default_expect("osx-arm64")
         exp_low["actions_total_min"] = 70
-        self.assertEqual(self._validate(rep, "osx-arm64", exp_low), [])
-        self.assertTrue(self._validate(rep, "osx-arm64"))
+        # Pinned 2.0.101991 floor (71) passes when the 3 mark_channel_read_*
+        # fields are fail-closed None (71 raw / 72 eff on Win, 71 raw / 71 eff
+        # non-inlined), while still rejecting 70 raw.
+        self.assertEqual(cpr.load_expect(PINS_PATH, "osx-arm64")["actions_total_min"], 71)
+        self.assertEqual(cpr.load_expect(PINS_PATH, "win-x64")["actions_total_min"], 71)
+        self.assertEqual(self._validate(rep, "osx-arm64"), [])
+        self.assertTrue(self._validate(rep, "osx-arm64", cpr.default_expect("osx-arm64")))
+
+        win_101991 = copy.deepcopy(make_report("pe", "x64"))
+        for k in ("mark_channel_read_spawn_rva", "mark_channel_read_detach_rva", "mark_channel_read_fut_size"):
+            win_101991["actions"]["Ok"]["ops"][k] = None
+        self.assertEqual(self._validate(win_101991, "win-x64"), [])
+        win_101991["actions"]["Ok"]["ops"]["pick_status_rva"] = None
+        self.assertTrue(self._validate(win_101991, "win-x64"))
 
         # Exact 70/75 raw AND 70/75 eff (options_default_rva populated, not inlined) must pass.
         non_inlined = copy.deepcopy(make_report())
@@ -539,7 +551,7 @@ class CheckPhoenixReportTests(unittest.TestCase):
         non_inlined_74 = copy.deepcopy(make_report())
         non_inlined_74["actions"]["Ok"]["rest"]["options_default_rva"] = 7101
         non_inlined_74["actions"]["Ok"]["ops"]["pick_status_rva"] = None
-        self.assertTrue(self._validate(non_inlined_74, "osx-arm64"))
+        self.assertTrue(self._validate(non_inlined_74, "osx-arm64", cpr.default_expect("osx-arm64")))
 
 
 if __name__ == "__main__":
