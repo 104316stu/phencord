@@ -33,8 +33,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-linux
-      - name: Run workspace tests
-        run: cargo test --workspace
+      - name: Run workspace tests (excluding wasm_e2e)
+        run: |
+          cargo test --workspace --exclude phencord-wasm-host
+          cargo test -p phencord-wasm-host --lib
       - name: Run sigscan all-targets tests
         run: cargo test -p phencord-sigscan --features all-targets
       - name: Run strict clippy
@@ -66,8 +68,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-macos
-      - name: Run workspace tests
-        run: cargo test --workspace
+      - name: Run workspace tests (excluding wasm_e2e)
+        run: |
+          cargo test --workspace --exclude phencord-wasm-host
+          cargo test -p phencord-wasm-host --lib
       - name: Run strict clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Verify embedded installer cfg clippy
@@ -98,8 +102,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-windows
-      - name: Run workspace tests
-        run: cargo test --workspace
+      - name: Run workspace tests (excluding wasm_e2e)
+        shell: pwsh
+        run: |
+          cargo test --workspace --exclude phencord-wasm-host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p phencord-wasm-host --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run strict clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Verify embedded installer cfg clippy
@@ -454,4 +463,4 @@ jobs:
           ls -lh target/wasm-plugins
       - name: Run phencord-wasm-host end-to-end tests
         if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
-        run: cargo test -p phencord-wasm-host --test wasm_e2e
+        run: PHENCORD_WASM_E2E_PREBUILT_DIR="$PWD/target/wasm-plugins" cargo test -p phencord-wasm-host --test wasm_e2e
