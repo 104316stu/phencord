@@ -152,3 +152,79 @@ pub fn render_phencord_page(sret: *mut RawAnyElement) -> bool {
    b.write_any(root, sret);
    true
 }
+
+/// Returns `true` when GPUI symbols required to build and prepend a native
+/// `Img` element (`img_from_url`, `img_into_element`, `div_child_img`,
+/// `div_push_any`, `style`) are available.
+#[cfg_attr(
+   not(all(target_os = "macos", target_arch = "aarch64")),
+   allow(dead_code)
+)]
+pub(crate) fn supports_img_child() -> bool {
+   SYMBOLS.get().is_some_and(|s| {
+      s.img_from_url.is_some()
+         && s.img_into_element.is_some()
+         && s.div_child_img.is_some()
+         && s.div_push_any.is_some()
+         && s.style.is_some()
+   })
+}
+
+/// Builds a native GPUI `Img` element for `url` without interning `url` or
+/// the static element ID literal. Validates required symbols and image handle
+/// strictly before allocating a `RawDiv`.
+#[cfg_attr(
+   not(all(target_os = "macos", target_arch = "aarch64")),
+   allow(dead_code)
+)]
+pub(crate) fn build_img_element(url: &str, size_px: f32, radius_px: f32) -> Option<RawAnyElement> {
+   if url.is_empty() || !supports_img_child() {
+      return None;
+   }
+   let sym = SYMBOLS.get()?;
+   let b = Builder::new(sym);
+   let div = b.new_img_div(builder::UI_IMG_ELEMENT_ID, url, size_px, radius_px)?;
+   Some(b.div_into_any(div))
+}
+
+/// Configures a live `Div` as an inline centered flex row with `gap_px` spacing
+/// via Discord's `div_style_mut` helper (zero hardcoded `Div` struct offsets).
+///
+/// Returns `false` without mutating if `div_style_mut`, `StyleOffsets.display`,
+/// or `StyleOffsets.flex_direction` is unavailable.
+///
+/// # Safety
+/// `div` must point to a live `Div` (or wrapper such as `Stateful<Div>` whose
+/// first field is `Div`) with initialized `Interactivity` not yet laid out.
+#[cfg_attr(
+   not(all(target_os = "macos", target_arch = "aarch64")),
+   allow(dead_code)
+)]
+pub(crate) unsafe fn style_div_inline_row(div: *mut RawDiv, gap_px: f32) -> bool {
+   if div.is_null() {
+      return false;
+   }
+   let Some(sym) = SYMBOLS.get() else {
+      return false;
+   };
+   let (Some(style_mut_fn), Some(st)) = (sym.div_style_mut, sym.style) else {
+      return false;
+   };
+   if st.display.is_none() || st.flex_direction.is_none() {
+      return false;
+   }
+   // SAFETY: Caller guarantees `div` points to a live `Div` with initialized
+   // `Interactivity`.
+   let ptr = unsafe { style_mut_fn(div) };
+   if ptr.is_null() {
+      return false;
+   }
+   // SAFETY: `ptr` points to a valid uniquely mutable `StyleRefinement`
+   // matching `st`.
+   let mut style = unsafe { StyleMut::new(ptr, st) };
+   style.display(style::DISPLAY_FLEX);
+   style.flex_direction(style::FLEX_DIR_ROW);
+   style.align_items(style::ALIGN_CENTER);
+   style.gap(gap_px, gap_px);
+   true
+}

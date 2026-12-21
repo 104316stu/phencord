@@ -29,12 +29,17 @@ mod text;
 #[cfg(test)] mod text_fixture;
 mod theme_rules;
 
-#[cfg(test)]
-pub(crate) use alloc::dealloc_bytes as dealloc_raw;
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+pub(crate) use alloc::drop_shared_string;
 pub(crate) use alloc::{
    alloc_bytes as alloc_raw,
    owned_shared_string,
    rc_box,
+};
+#[cfg(test)]
+pub(crate) use alloc::{
+   dealloc_bytes as dealloc_raw,
+   test_hooks::Guard as AllocGuardForTests,
 };
 use std::sync::{
    Arc,

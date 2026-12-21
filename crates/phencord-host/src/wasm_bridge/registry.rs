@@ -44,6 +44,8 @@ static UI_MOUSE_GRANT_IDS: LazyLock<RwLock<HashSet<String>>> =
    LazyLock::new(|| RwLock::new(HashSet::new()));
 static DISCORD_REST_WRITE_IDS: LazyLock<RwLock<HashSet<String>>> =
    LazyLock::new(|| RwLock::new(HashSet::new()));
+static MESSAGE_ACTIONS_GRANT_IDS: LazyLock<RwLock<HashSet<String>>> =
+   LazyLock::new(|| RwLock::new(HashSet::new()));
 
 pub(super) fn set_shadowed_snapshot(next: HashSet<String>) -> bool {
    let mut guard = SHADOWED_IDS.write().unwrap_or_else(PoisonError::into_inner);
@@ -253,6 +255,25 @@ pub(super) fn plugin_has_discord_rest_write_grant(id: &str) -> bool {
       .unwrap_or(false)
 }
 
+pub(super) fn publish_message_actions_grant_ids(ids: HashSet<String>) {
+   *MESSAGE_ACTIONS_GRANT_IDS
+      .write()
+      .unwrap_or_else(PoisonError::into_inner) = ids;
+}
+
+/// Lock-free-when-empty check whether `id` is an active (or restarting) WASM
+/// plugin holding `GrantV2::MessageActions`.
+#[inline]
+pub(super) fn plugin_has_message_actions_grant(id: &str) -> bool {
+   if !has_active_grant_v2(GrantV2::MessageActions) {
+      return false;
+   }
+   MESSAGE_ACTIONS_GRANT_IDS
+      .read()
+      .map(|s| s.contains(id))
+      .unwrap_or(false)
+}
+
 #[cfg(test)]
 pub(super) fn set_discord_rest_write_for_tests(id: &str, granted: bool) {
    let bit = GrantSet::bit_v2(GrantV2::DiscordRestWrite);
@@ -271,7 +292,6 @@ pub(super) fn set_discord_rest_write_for_tests(id: &str, granted: bool) {
       }
    }
 }
-
 #[cfg(test)]
 pub(crate) fn set_active_grants_for_tests(grants: GrantSet) {
    TEST_EXTRA_GRANTS_U64.store(grants.bits_u64(), Ordering::Release);
@@ -297,6 +317,10 @@ pub(super) fn reset_snapshots_for_tests() {
       .unwrap_or_else(PoisonError::into_inner)
       .clear();
    DISCORD_REST_WRITE_IDS
+      .write()
+      .unwrap_or_else(PoisonError::into_inner)
+      .clear();
+   MESSAGE_ACTIONS_GRANT_IDS
       .write()
       .unwrap_or_else(PoisonError::into_inner)
       .clear();

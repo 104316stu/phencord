@@ -55,6 +55,10 @@ pub(super) fn enter_mouse_action_scope() -> MouseActionScopeGuard {
    MouseActionScopeGuard
 }
 
+pub(super) fn in_mouse_action_scope() -> bool {
+   MOUSE_ACTION_SCOPE_DEPTH.with(Cell::get) > 0
+}
+
 fn chord_key_to_host(key: ChordKey) -> HostKeyCode {
    match key {
       ChordKey::ArrowUp => HostKeyCode::ArrowUp,

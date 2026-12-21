@@ -21,7 +21,7 @@ use super::{
 
 const MAX_COMPOSER_READ_BYTES: usize = 1024 * 1024;
 
-fn has_pane_addrs(a: &ResolvedActions) -> bool {
+pub(super) fn has_pane_addrs(a: &ResolvedActions) -> bool {
    a.has_update_wrapper()
       && a.platform_state.is_some()
       && a.window_workspace.is_some()

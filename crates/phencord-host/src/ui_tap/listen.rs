@@ -208,6 +208,7 @@ unsafe extern "C" fn click_trampoline(
       arg: d.arg,
       clicks,
       modifiers,
+      trusted_pointer: button.is_some(),
    };
    let _ = catch_unwind(|| dispatch_action(d.plugin as usize, action));
 }
@@ -257,6 +258,7 @@ unsafe extern "C" fn mouse_trampoline(
       arg: d.arg,
       clicks,
       modifiers,
+      trusted_pointer: true,
    };
    let dynamic_stop = catch_unwind(|| dispatch_action(d.plugin as usize, action)).unwrap_or(false);
    if dynamic_stop && !app.is_null() {

@@ -48,6 +48,8 @@ pub(super) const NOTICE_BORDER: Hsla = [0.653, 0.86, 0.65, 0.45];
 pub(super) const TAB_ACTIVE_LINE: Hsla = [0.653, 0.86, 0.65, 1.0];
 
 pub(super) const ALIGN_CENTER: u8 = 4;
+pub(super) const DISPLAY_FLEX: u8 = 1;
+pub(super) const FLEX_DIR_ROW: u8 = 0;
 pub(super) const JUSTIFY_END: u8 = 3;
 pub(super) const JUSTIFY_CENTER: u8 = 4;
 pub(super) const JUSTIFY_SPACE_BETWEEN: u8 = 6;
@@ -387,6 +389,28 @@ impl<'a> StyleMut<'a> {
       unsafe {
          *self.base.add(self.st.overflow) = x;
          *self.base.add(self.st.overflow + 1) = y;
+      }
+   }
+
+   #[inline]
+   pub(super) fn display(&mut self, disp: u8) {
+      if let Some(off) = self.st.display {
+         if off < self.style_limit {
+            // SAFETY: `self.base + off` is `Option<Display>` within
+            // `self.style_limit`.
+            unsafe { *self.base.add(off) = disp };
+         }
+      }
+   }
+
+   #[inline]
+   pub(super) fn flex_direction(&mut self, dir: u8) {
+      if let Some(off) = self.st.flex_direction {
+         if off < self.style_limit {
+            // SAFETY: `self.base + off` is `Option<FlexDirection>` within
+            // `self.style_limit`.
+            unsafe { *self.base.add(off) = dir };
+         }
       }
    }
 
@@ -794,5 +818,39 @@ mod tests {
          let val = f32::from_ne_bytes(buf[offs.opacity + 4..offs.opacity + 8].try_into().unwrap());
          assert_eq!(val, expected);
       }
+   }
+
+   #[test]
+   fn display_and_flex_direction_respect_offsets_and_limit() {
+      let mut offs = mock_offsets();
+      offs.display = Some(0xF9);
+      offs.flex_direction = Some(0xFA);
+      let mut buf = [0xAAu8; 0x100];
+      // SAFETY: `buf` is 0x100 bytes matching `offs`.
+      unsafe {
+         let mut sm = StyleMut::new(buf.as_mut_ptr(), offs);
+         sm.display(DISPLAY_FLEX);
+         sm.flex_direction(FLEX_DIR_ROW);
+         sm.align_items(ALIGN_CENTER);
+         sm.gap(4.0, 4.0);
+      }
+      assert_eq!(buf[0xF9], DISPLAY_FLEX);
+      assert_eq!(buf[0xFA], FLEX_DIR_ROW);
+      assert_eq!(buf[offs.align_items], ALIGN_CENTER);
+      assert_eq!(
+         u64::from_ne_bytes(buf[offs.gap..offs.gap + 8].try_into().unwrap()),
+         gpui_px(4.0)
+      );
+
+      let mut bounded = [0xBBu8; 0x100];
+      // SAFETY: `bounded` is 0x100 bytes matching `offs`, clamped below 0xF9.
+      unsafe {
+         let mut sm = StyleMut::new(bounded.as_mut_ptr(), offs);
+         sm.set_style_limit(0xF9);
+         sm.display(DISPLAY_FLEX);
+         sm.flex_direction(FLEX_DIR_ROW);
+      }
+      assert_eq!(bounded[0xF9], 0xBB);
+      assert_eq!(bounded[0xFA], 0xBB);
    }
 }

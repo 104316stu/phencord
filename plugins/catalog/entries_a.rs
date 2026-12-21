@@ -19,17 +19,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       [],
    ),
    spec!(
-      "betterUploadButton",
-      "BetterUploadButton",
-      "Upload with a single click, open menu with right click",
-      ["aerosstube"],
-      ["Utility", "Shortcuts"],
-      (false, false, true, false),
-      [],
-      HookCaps::DYNAMIC_THEME,
-      [],
-   ),
-   spec!(
       "betterYoutubeEmbeds.desktop",
       "BetterYouTubeEmbeds",
       "Block ads & bypass UMG blocks",

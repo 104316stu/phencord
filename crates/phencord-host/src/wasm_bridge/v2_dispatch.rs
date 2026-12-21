@@ -50,6 +50,7 @@ use super::{
    registry::{
       has_active_grant,
       has_active_grant_v2,
+      plugin_has_message_actions_grant,
       plugin_has_ui_mouse_grant,
    },
 };
@@ -127,9 +128,15 @@ fn dispatch_ui_mouse_action(plugin_id: &str, ev: &UiMouseEvent) -> UiMouseVerdic
       return UiMouseVerdict::default();
    }
    let _scope = super::v2_backend_wave3::enter_mouse_action_scope();
-   with_host(UiMouseVerdict::default(), |host| {
+   let mut verdict = with_host(UiMouseVerdict::default(), |host| {
       host.dispatch_ui_mouse_action(plugin_id, ev)
-   })
+   });
+   if let Some(override_stop) =
+      super::v2_wave4_bridge::after_ui_mouse_action(plugin_id, ev, verdict)
+   {
+      verdict.stop_propagation = override_stop;
+   }
+   verdict
 }
 
 fn dispatch_build_menu_items(plugin_id: &str, target: &MenuTarget) -> Vec<DynamicMenuItem> {
@@ -256,20 +263,21 @@ pub(super) fn register_io_callbacks() {
    wasm_v2_io::http_fetch::set_http_response_callback(Some(Arc::new(dispatch_http_response)));
    super::v2_backend_wave3::register_keybind_dispatch();
    wasm_v2_io::set_callbacks(IoCallbacks {
-      on_ui:                  Some(Arc::new(dispatch_ui_node)),
-      on_ui_text:             Some(Arc::new(dispatch_ui_text)),
-      on_ui_action:           Some(Arc::new(dispatch_ui_action)),
-      on_ui_mouse_action:     Some(Arc::new(dispatch_ui_mouse_action)),
-      has_ui_mouse_grant:     Some(Arc::new(plugin_has_ui_mouse_grant)),
-      build_menu_items:       Some(Arc::new(dispatch_build_menu_items)),
-      on_menu_click:          Some(Arc::new(dispatch_menu_click)),
-      on_picker_send:         Some(Arc::new(dispatch_picker_send)),
-      rewrite_upload_name:    Some(Arc::new(dispatch_rewrite_upload_name)),
-      on_rest_response:       Some(Arc::new(dispatch_rest_response)),
-      on_rest_intercept:      Some(Arc::new(dispatch_rest_intercept)),
-      on_attachment_response: Some(Arc::new(dispatch_attachment_response)),
-      on_store_response:      Some(Arc::new(dispatch_store_response)),
-      on_composer_text:       Some(Arc::new(dispatch_composer_text)),
-      on_visible_channel:     Some(Arc::new(dispatch_visible_channel)),
+      on_ui:                     Some(Arc::new(dispatch_ui_node)),
+      on_ui_text:                Some(Arc::new(dispatch_ui_text)),
+      on_ui_action:              Some(Arc::new(dispatch_ui_action)),
+      on_ui_mouse_action:        Some(Arc::new(dispatch_ui_mouse_action)),
+      has_ui_mouse_grant:        Some(Arc::new(plugin_has_ui_mouse_grant)),
+      has_message_actions_grant: Some(Arc::new(plugin_has_message_actions_grant)),
+      build_menu_items:          Some(Arc::new(dispatch_build_menu_items)),
+      on_menu_click:             Some(Arc::new(dispatch_menu_click)),
+      on_picker_send:            Some(Arc::new(dispatch_picker_send)),
+      rewrite_upload_name:       Some(Arc::new(dispatch_rewrite_upload_name)),
+      on_rest_response:          Some(Arc::new(dispatch_rest_response)),
+      on_rest_intercept:         Some(Arc::new(dispatch_rest_intercept)),
+      on_attachment_response:    Some(Arc::new(dispatch_attachment_response)),
+      on_store_response:         Some(Arc::new(dispatch_store_response)),
+      on_composer_text:          Some(Arc::new(dispatch_composer_text)),
+      on_visible_channel:        Some(Arc::new(dispatch_visible_channel)),
    });
 }

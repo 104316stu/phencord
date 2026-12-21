@@ -9,6 +9,7 @@
 #![allow(dead_code)]
 
 use std::sync::atomic::{
+   AtomicBool,
    AtomicU8,
    AtomicU32,
    Ordering,
@@ -39,6 +40,7 @@ pub const POLICY_MUTED_SERVERS_BADGE: u32 = 1 << 21;
 pub const POLICY_FAV_EMOJI_FIRST: u32 = 1 << 22;
 pub const POLICY_NO_SERVER_EMOJIS: u32 = 1 << 23;
 pub const POLICY_NO_SERVER_EMOJIS_CURRENT: u32 = 1 << 24;
+pub const POLICY_MENTION_AVATARS: u32 = 1 << 25;
 
 pub const EMOJI_FILTER_ONLY_UNICODE: u8 = 1;
 pub const EMOJI_FILTER_CURRENT_SERVER: u8 = 2;
@@ -54,6 +56,8 @@ pub const FRIEND_SORT_DESC: u8 = 2;
 static POLICY_BITS: AtomicU32 = AtomicU32::new(0);
 static AVATAR_ZOOM_X100: AtomicU32 = AtomicU32::new(DEFAULT_AVATAR_ZOOM_X100);
 static FRIEND_SORT_MODE: AtomicU8 = AtomicU8::new(FRIEND_SORT_DEFAULT);
+static MENTION_AVATARS_SHOW_AT: AtomicBool = AtomicBool::new(true);
+static MENTION_AVATARS_SHOW_ROLE_ICONS: AtomicBool = AtomicBool::new(true);
 
 /// Clamps an integer `zoom * 100` multiplier into `100..=1600`.
 #[inline]
@@ -123,6 +127,35 @@ pub fn set_policy_state(bits: u32, zoom_x100: u32, friend_sort_mode: u8) {
    if (prev & POLICY_REVEAL_ALL_SPOILERS) != 0 && (bits & POLICY_REVEAL_ALL_SPOILERS) == 0 {
       super::spoiler_reveal::clear_all();
    }
+   if (prev & POLICY_MENTION_AVATARS) != 0 && (bits & POLICY_MENTION_AVATARS) == 0 {
+      MENTION_AVATARS_SHOW_AT.store(true, Ordering::Release);
+      MENTION_AVATARS_SHOW_ROLE_ICONS.store(true, Ordering::Release);
+      super::mention_avatars_cache::clear_all();
+   }
+}
+
+/// Updates `mentionAvatars` display option atomics (`show_at_symbol`,
+/// `show_role_icons`).
+#[inline]
+pub fn set_mention_avatars_options(show_at: bool, show_role_icons: bool) {
+   MENTION_AVATARS_SHOW_AT.store(show_at, Ordering::Release);
+   MENTION_AVATARS_SHOW_ROLE_ICONS.store(show_role_icons, Ordering::Release);
+}
+
+/// Returns whether user mentions should keep their leading `'@'` symbol.
+#[inline]
+#[cfg_attr(
+   not(any(test, all(target_os = "macos", target_arch = "aarch64"))),
+   allow(dead_code)
+)]
+pub fn mention_avatars_show_at() -> bool {
+   MENTION_AVATARS_SHOW_AT.load(Ordering::Acquire)
+}
+
+/// Returns whether role mentions should display cached role icons.
+#[inline]
+pub fn mention_avatars_show_role_icons() -> bool {
+   MENTION_AVATARS_SHOW_ROLE_ICONS.load(Ordering::Acquire)
 }
 
 /// Returns the current Wave 3 policy bitmask.
@@ -196,6 +229,9 @@ pub fn friend_sort_mode() -> u8 {
 pub fn reset_policy_state() {
    set_policy_state(0, DEFAULT_AVATAR_ZOOM_X100, FRIEND_SORT_DEFAULT);
    super::spoiler_reveal::clear_all();
+   MENTION_AVATARS_SHOW_AT.store(true, Ordering::Release);
+   MENTION_AVATARS_SHOW_ROLE_ICONS.store(true, Ordering::Release);
+   super::mention_avatars_cache::clear_all();
 }
 
 /// Returns `true` only for `http://` or `https://` URLs (case-insensitive).

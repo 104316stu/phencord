@@ -100,10 +100,10 @@ unsafe extern "C" fn ui_click_callback(
    // SAFETY: Discord calls the closure with the `UiClick` inside the live
    // `RcBox` built in `click_rc`, which it keeps alive for the duration of the
    // call, and `event` is null or a live GPUI `ClickEvent`.
-   let (click, clicks, modifiers) = unsafe {
+   let (click, clicks, modifiers, button) = unsafe {
       let click = value.read();
-      let (clicks, modifiers, _) = crate::ui_tap::decode_click_event(event);
-      (click, clicks, modifiers)
+      let (clicks, modifiers, button) = crate::ui_tap::decode_click_event(event);
+      (click, clicks, modifiers, button)
    };
    let _ = std::panic::catch_unwind(|| {
       dispatch_ui_click(click.plugin, UiAction {
@@ -111,6 +111,7 @@ unsafe extern "C" fn ui_click_callback(
          arg: click.arg,
          clicks,
          modifiers,
+         trusted_pointer: button.is_some(),
       });
    });
 }
