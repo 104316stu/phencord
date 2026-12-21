@@ -78,6 +78,20 @@ pub(super) fn spawn_install_update(paths: &PhencordPaths) {
    }
 }
 
+pub(super) fn spawn_update_discord(paths: &PhencordPaths) {
+   if !self_update::start_discord_update(paths.clone()) {
+      set_notice("An update is already in progress...");
+      native_input::schedule_ui_refresh();
+   }
+}
+
+pub(super) fn spawn_update_combined(paths: &PhencordPaths) {
+   if !self_update::start_combined_update(paths.clone()) {
+      set_notice("An update is already in progress...");
+      native_input::schedule_ui_refresh();
+   }
+}
+
 pub(super) fn spawn_sync_online_themes(paths: &PhencordPaths) {
    let cfg = cached_config(paths);
    if cfg.online_themes.is_empty() {

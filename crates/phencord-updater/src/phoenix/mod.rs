@@ -1,6 +1,7 @@
 #[cfg(feature = "phoenix-download")] mod extract;
 #[cfg(all(test, feature = "phoenix-download"))]
 mod extract_tests;
+#[cfg(feature = "phoenix-download")] mod fs_copy;
 #[cfg(all(feature = "phoenix-download", target_os = "macos"))]
 mod macos_install;
 #[cfg(feature = "phoenix-download")] mod paths;
@@ -27,7 +28,14 @@ use anyhow::{
    bail,
 };
 #[cfg(feature = "phoenix-download")]
-use extract::verify_extract_and_swap_from_reader;
+use extract::verify_extract_and_swap_from_reader_with_progress;
+#[cfg(feature = "phoenix-download")]
+pub use fs_copy::{
+   copy_dir_recursive,
+   is_cross_device,
+};
+#[cfg(all(feature = "phoenix-download", target_os = "macos"))]
+pub use macos_install::find_staged_macos_app_bundle;
 use serde::{
    Deserialize,
    Serialize,
@@ -337,12 +345,17 @@ pub fn fetch_phoenix_manifest(platform: &str, arch: &str) -> Result<PhoenixManif
 
 /// Downloads Discord's official brotli-compressed `full.distro`, verifies exact
 /// `SHA-256` strictly before decompressing, and extracts into `dest_dir` safely
-/// via backup swap.
+/// via backup swap, invoking `on_progress(downloaded, expected_total)` while
+/// streaming.
 #[cfg(feature = "phoenix-download")]
-pub fn download_and_extract_phoenix(
+pub fn download_and_extract_phoenix_with_progress<F>(
    manifest: &PhoenixManifest,
    dest_dir: &Path,
-) -> Result<PathBuf> {
+   mut on_progress: F,
+) -> Result<PathBuf>
+where
+   F: FnMut(u64, Option<u64>),
+{
    validate_platform_arch(&manifest.platform, &manifest.arch)?;
    validate_discord_distro_cdn_url(&manifest.url)?;
    let expected_sha = validate_sha256_hex(&manifest.sha256)?;
@@ -364,7 +377,7 @@ pub fn download_and_extract_phoenix(
    let resp = fetch_with_verified_redirects(&agent, &manifest.url, false)
       .with_context(|| format!("failed to download {}", manifest.url))?;
 
-   verify_extract_and_swap_from_reader(
+   verify_extract_and_swap_from_reader_with_progress(
       resp.into_reader(),
       &expected_sha,
       manifest.size,
@@ -372,7 +385,19 @@ pub fn download_and_extract_phoenix(
       MAX_COMPRESSED_BYTES,
       MAX_DECOMPRESSED_BYTES,
       MAX_ARCHIVE_ENTRIES,
+      &mut on_progress,
    )
+}
+
+/// Downloads Discord's official brotli-compressed `full.distro`, verifies exact
+/// `SHA-256` strictly before decompressing, and extracts into `dest_dir` safely
+/// via backup swap.
+#[cfg(feature = "phoenix-download")]
+pub fn download_and_extract_phoenix(
+   manifest: &PhoenixManifest,
+   dest_dir: &Path,
+) -> Result<PathBuf> {
+   download_and_extract_phoenix_with_progress(manifest, dest_dir, |_, _| {})
 }
 
 /// Downloads Discord's official `full.distro`, verifies exact `SHA-256`, and

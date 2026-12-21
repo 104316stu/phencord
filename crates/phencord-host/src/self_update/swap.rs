@@ -202,7 +202,7 @@ fn launcher_supports_apply_update(launcher: &Path) -> bool {
    cmd.status().is_ok_and(|s| s.success())
 }
 
-fn find_sibling_installed_launcher(live_loader: &Path) -> Option<PathBuf> {
+pub(super) fn find_sibling_installed_launcher(live_loader: &Path) -> Option<PathBuf> {
    let dir = live_loader.parent()?;
    for name in [launcher_staged_name(), "phencord-bin"] {
       let cand = dir.join(name);
@@ -375,25 +375,21 @@ where
 
       #[cfg(target_os = "macos")]
       {
-         // Ad-hoc sign ONLY the dylib file itself; NEVER touch the `.app`
-         // bundle.
-         let status = Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-"])
-            .arg(live_loader)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .context("failed to execute /usr/bin/codesign")?;
-         if !status.success() {
+         // Sign ONLY the dylib file itself (reusing the persistent local
+         // identity when present); NEVER touch the `.app` bundle.
+         if let Err(err) =
+            phencord_sigscan::patcher::sign_macos_dylib_preserve_identity(live_loader)
+         {
             let _ = fs::remove_file(live_loader);
             if had_existing {
                let _ = fs::rename(&sibling_bak, live_loader);
             }
-            bail!(
-               "codesign failed for {} (rolled back previous dylib)",
-               live_loader.display()
-            );
+            return Err(err).with_context(|| {
+               format!(
+                  "codesign failed for {} (rolled back previous dylib)",
+                  live_loader.display()
+               )
+            });
          }
       }
 

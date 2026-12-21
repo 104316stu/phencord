@@ -6,7 +6,7 @@
 //! failure, ad-hoc signs ONLY the dylib on macOS (never re-signing any `.app`
 //! bundle), and relaunches Discord cleanly.
 
-#[path = "apply_update_wasm.rs"] mod wasm;
+#[path = "apply_update_wasm.rs"] pub(crate) mod wasm;
 
 use std::{
    fs::{
@@ -201,41 +201,47 @@ fn validate_dest_not_symlink(dst: &Path, label: &str) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn wait_for_pid_exit(pid: u32, timeout: Duration) {
-   let deadline = Instant::now() + timeout;
+pub(crate) fn wait_for_pid_exit_checked(pid: u32, timeout: Duration) -> bool {
    let pid_str = pid.to_string();
-   while Instant::now() < deadline {
-      let alive = Command::new("/bin/kill")
+   let is_alive = || {
+      Command::new("/bin/kill")
          .args(["-0", &pid_str])
          .stdin(Stdio::null())
          .stdout(Stdio::null())
          .stderr(Stdio::null())
          .status()
-         .is_ok_and(|s| s.success());
-      if !alive {
-         return;
+         .is_ok_and(|s| s.success())
+   };
+   let deadline = Instant::now() + timeout;
+   while Instant::now() < deadline {
+      if !is_alive() {
+         return true;
       }
       std::thread::sleep(Duration::from_millis(100));
    }
+   !is_alive()
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn wait_for_pid_exit(pid: u32, timeout: Duration) {
+pub(crate) fn wait_for_pid_exit_checked(pid: u32, timeout: Duration) -> bool {
    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
    let deadline = Instant::now() + timeout;
    while Instant::now() < deadline {
       if !proc_dir.exists() {
-         return;
+         return true;
       }
       std::thread::sleep(Duration::from_millis(100));
    }
+   !proc_dir.exists()
 }
 
 #[cfg(target_os = "windows")]
-fn wait_for_pid_exit(pid: u32, timeout: Duration) {
+pub(crate) fn wait_for_pid_exit_checked(pid: u32, timeout: Duration) -> bool {
    use std::ffi::c_void;
 
    const SYNCHRONIZE: u32 = 0x0010_0000;
+   const WAIT_OBJECT_0: u32 = 0x0000_0000;
+   const ERROR_ACCESS_DENIED: u32 = 5;
    // SAFETY: Standard Windows SDK `kernel32.dll` symbol declarations matching
    // Win32 ABI.
    #[link(name = "kernel32")]
@@ -243,6 +249,7 @@ fn wait_for_pid_exit(pid: u32, timeout: Duration) {
       fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
       fn WaitForSingleObject(handle: *mut c_void, ms: u32) -> u32;
       fn CloseHandle(handle: *mut c_void) -> i32;
+      fn GetLastError() -> u32;
    }
 
    let ms = u32::try_from(timeout.as_millis()).unwrap_or(15_000);
@@ -251,10 +258,16 @@ fn wait_for_pid_exit(pid: u32, timeout: Duration) {
    unsafe {
       let handle = OpenProcess(SYNCHRONIZE, 0, pid);
       if !handle.is_null() {
-         let _ = WaitForSingleObject(handle, ms);
+         let rc = WaitForSingleObject(handle, ms);
          let _ = CloseHandle(handle);
+         return rc == WAIT_OBJECT_0;
       }
+      GetLastError() != ERROR_ACCESS_DENIED
    }
+}
+
+pub(crate) fn wait_for_pid_exit(pid: u32, timeout: Duration) {
+   let _ = wait_for_pid_exit_checked(pid, timeout);
 }
 
 fn rename_with_retry(from: &Path, to: &Path) -> Result<()> {
@@ -366,25 +379,19 @@ fn swap_binary_file_keep_backup(src: &Path, dst: &Path, bytes: &[u8]) -> Result<
 
    #[cfg(target_os = "macos")]
    {
-      // Ad-hoc sign ONLY the swapped binary/dylib itself; NEVER touch any
-      // `.app` bundle.
-      let status = Command::new("/usr/bin/codesign")
-         .args(["--force", "--sign", "-"])
-         .arg(dst)
-         .stdin(Stdio::null())
-         .stdout(Stdio::null())
-         .stderr(Stdio::null())
-         .status()
-         .context("failed to execute /usr/bin/codesign")?;
-      if !status.success() {
+      // Sign ONLY the swapped binary/dylib itself (reusing the persistent
+      // local identity when present); NEVER touch any `.app` bundle.
+      if let Err(err) = phencord_sigscan::patcher::sign_macos_dylib_preserve_identity(dst) {
          let _ = fs::remove_file(dst);
          if had_existing {
             let _ = rename_with_retry(&sibling_bak, dst);
          }
-         bail!(
-            "codesign failed ({status}) for {} (rolled back previous binary)",
-            dst.display()
-         );
+         return Err(err).with_context(|| {
+            format!(
+               "codesign failed for {} (rolled back previous binary)",
+               dst.display()
+            )
+         });
       }
    }
 
@@ -434,7 +441,7 @@ where
    Ok(())
 }
 
-fn relaunch_target(target: &Path) -> Result<()> {
+pub(crate) fn relaunch_target(target: &Path) -> Result<()> {
    if !target.exists() {
       bail!("relaunch target does not exist: {}", target.display());
    }

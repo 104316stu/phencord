@@ -419,7 +419,9 @@ fn dismissed_phoenix_warnings_and_patch_ready_prompts_behave_accurately() {
    assert!(!up_ready.phoenix.dismissed);
    assert!(should_prompt_at_startup(&up_ready, true));
    let up_ready_draft = prompt::build_prompt_draft(&up_ready, UpdateChannel::Beta, false).unwrap();
-   assert_eq!(up_ready_draft.title, "Patch Ready for Discord 2.0.102043");
+   assert_eq!(up_ready_draft.title, "Discord 2.0.102043 & Phencord v0.3.1");
+   assert_eq!(up_ready_draft.primary_label, "Update All & Restart");
+   assert_eq!(up_ready_draft.action, prompt::PromptAction::UpdateBoth);
    assert_eq!(
       up_ready_draft.dismiss_target,
       DismissTarget::PhencordVersion("0.3.1".to_owned())
@@ -562,6 +564,11 @@ fn dismissed_phoenix_warnings_and_patch_ready_prompts_behave_accurately() {
    assert!(!sup_after_wait.phoenix.dismissed);
    assert!(should_prompt_at_startup(&sup_after_wait, true));
    let sup_draft = prompt::build_prompt_draft(&sup_after_wait, UpdateChannel::Beta, false).unwrap();
+   assert_eq!(sup_draft.title, "Discord 2.0.102043 Available");
+   assert_eq!(sup_draft.primary_label, "Update Discord");
+   assert_eq!(sup_draft.secondary_label.as_deref(), Some("Later"));
+   assert!(!sup_draft.primary_dismisses);
+   assert_eq!(sup_draft.action, prompt::PromptAction::UpdateDiscord);
    assert_eq!(
       sup_draft.dismiss_target,
       DismissTarget::PhoenixUpstreamVersion("supported:2.0.102043".to_owned())

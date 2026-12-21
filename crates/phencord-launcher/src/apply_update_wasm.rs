@@ -23,14 +23,14 @@ use phencord_updater::{
    stage_builtin_plugins_from_bundle,
 };
 
-pub(super) struct PreparedWasmStage {
-   pub(super) stage_dir:     PathBuf,
-   pub(super) bundle_path:   PathBuf,
-   pub(super) manifest_path: Option<PathBuf>,
-   pub(super) staged:        StagedBuiltinBundle,
+pub(crate) struct PreparedWasmStage {
+   pub(crate) stage_dir:     PathBuf,
+   pub(crate) bundle_path:   PathBuf,
+   pub(crate) manifest_path: Option<PathBuf>,
+   pub(crate) staged:        StagedBuiltinBundle,
 }
 
-fn strip_trailing_separators(path: &Path) -> PathBuf {
+pub(crate) fn strip_trailing_separators(path: &Path) -> PathBuf {
    #[cfg(unix)]
    {
       use std::os::unix::ffi::OsStrExt;
@@ -162,7 +162,7 @@ pub(super) fn read_contained_staged_capped(
 /// Validates containment of `--wasm-bundle` (and optional `--wasm-manifest`)
 /// inside `cache/staged-update`, reads them with size caps, and stages the
 /// verified bundle inside `<root>/plugins/`.
-pub(super) fn prepare_wasm_stage(
+pub(crate) fn prepare_wasm_stage(
    paths: &PhencordPaths,
    wasm_bundle: &Path,
    wasm_manifest: Option<&Path>,
@@ -198,7 +198,7 @@ pub(super) fn prepare_wasm_stage(
 
 /// Removes `path` ONLY when it is a regular non-symlink file directly inside
 /// the verified `canon_stage` directory, then removes `canon_stage` if empty.
-pub(super) fn cleanup_contained_staged_file(path: &Path, canon_stage: &Path) {
+pub(crate) fn cleanup_contained_staged_file(path: &Path, canon_stage: &Path) {
    let Ok(meta) = fs::symlink_metadata(path) else {
       return;
    };

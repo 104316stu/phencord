@@ -381,4 +381,88 @@ fn beta_channel_never_notifies_or_offers_nightly_release_in_banner_or_compat() {
    });
    assert_eq!(compat.status, PhoenixCompatStatus::UpstreamWaitForPatch);
    assert!(!compat.status.has_installable_patch());
+   assert!(!compat.status.can_update_discord());
+   assert!(!compat.can_update_discord_and_phencord());
+}
+
+#[test]
+fn can_update_discord_helpers_match_supported_and_combined_states() {
+   let rel_with_target = mk_release("0.3.2", Some("2.0.102100"));
+   let rel_no_target = mk_release("0.3.2", None);
+
+   let supported = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "0.3.2",
+      current_commit:            "aaa1111",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.102100",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&rel_with_target),
+      installed_phoenix_version: Some("2.0.102043"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-old"),
+      last_phoenix_sha:          Some("sha-old"),
+      upstream_phoenix_version:  Some("2.0.102100"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: None,
+   });
+   assert!(supported.status.can_update_discord());
+   assert!(!supported.can_update_discord_and_phencord());
+   assert!(
+      supported
+         .settings_summary(Some("0.3.2"))
+         .contains("Ready to update Discord")
+   );
+
+   let combined = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "0.3.1",
+      current_commit:            "bbb2222",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.102043",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&rel_with_target),
+      installed_phoenix_version: Some("2.0.102043"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-old"),
+      last_phoenix_sha:          Some("sha-old"),
+      upstream_phoenix_version:  Some("2.0.102100"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: None,
+   });
+   assert!(combined.status.can_update_discord());
+   assert!(combined.can_update_discord_and_phencord());
+   assert!(
+      combined
+         .settings_summary(Some("0.3.2"))
+         .contains("Update both in place")
+   );
+
+   let phencord_only = evaluate_phoenix_compat(&PhoenixCompatInput {
+      current_phencord_version:  "0.3.1",
+      current_commit:            "bbb2222",
+      current_build_channel:     "beta",
+      built_for_phoenix_version: "2.0.102043",
+      channel:                   UpdateChannel::Beta,
+      release:                   Some(&rel_no_target),
+      installed_phoenix_version: Some("2.0.102043"),
+      installed_phoenix_channel: Some("development"),
+      installed_phoenix_sha:     Some("sha-old"),
+      last_phoenix_sha:          Some("sha-old"),
+      upstream_phoenix_version:  Some("2.0.102100"),
+      degraded_subsystems:       &[],
+      active_hooks:              7,
+      total_hooks:               7,
+      dismissed_phoenix_sha:     None,
+      dismissed_phoenix_version: None,
+   });
+   assert_eq!(
+      phencord_only.status,
+      PhoenixCompatStatus::UpstreamPatchReady
+   );
+   assert!(!phencord_only.can_update_discord_and_phencord());
 }

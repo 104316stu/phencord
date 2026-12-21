@@ -1,5 +1,6 @@
 #![cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
 
+mod apply_phoenix;
 mod apply_update;
 mod check;
 mod check_actions;
@@ -46,6 +47,7 @@ fn print_usage() {
            phencord download-phoenix [--out <dir>] [--platform <osx|win|linux>] [--arch <arm64|x64>] [--channel <development|canary|ptb|stable> | --url <https://...> --sha256 <64-hex> --size <bytes>]\n\
            phencord update [--channel <beta|nightly>]\n\
            phencord apply-update --pid <pid> --src <lib> --dst <lib> --relaunch <target> [--wasm-bundle <tar.gz> [--wasm-manifest <json>] [--wasm-sha256 <64-hex>]]\n\
+           phencord apply-phoenix-update --pid <pid> --staged <dir> --target <dir> --relaunch <target> [--wasm-bundle <tar.gz> [--wasm-manifest <json>] [--wasm-sha256 <64-hex>]]\n\
            phencord init"
    );
 }
@@ -152,6 +154,9 @@ fn main() -> Result<()> {
    let cmd = args[0].as_str();
    if cmd == "apply-update" {
       return apply_update::cmd_apply_update(&args[1..]);
+   }
+   if cmd == "apply-phoenix-update" {
+      return apply_phoenix::cmd_apply_phoenix_update(&args[1..]);
    }
    if cmd == "download-phoenix" {
       return download_phoenix::cmd_download_phoenix(&args[1..]);

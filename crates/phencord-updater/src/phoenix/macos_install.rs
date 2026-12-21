@@ -22,12 +22,15 @@ use super::{
    PhoenixManifest,
    download_and_extract_phoenix,
    extract::swap_staged_into_dest,
+   fs_copy::{
+      copy_dir_recursive,
+      is_cross_device,
+   },
    paths::TempPathGuard,
    unique_tag,
 };
 
 const PREFERRED_BUNDLE_NAME: &str = "Discord Development.app";
-const MAX_COPY_DEPTH: usize = 64;
 
 enum InstallDirErr {
    Fallback,
@@ -67,6 +70,13 @@ fn is_valid_app_bundle(path: &Path) -> bool {
       && path.join("Contents").join("Info.plist").is_file()
 }
 
+/// Finds the extracted macOS `.app` bundle inside `stage_root` (preferring
+/// `Discord Development.app`, otherwise accepting a single valid `.app`
+/// bundle).
+pub fn find_staged_macos_app_bundle(stage_root: &Path) -> Result<Option<(PathBuf, OsString)>> {
+   find_extracted_app_bundle(stage_root)
+}
+
 fn find_extracted_app_bundle(stage_root: &Path) -> Result<Option<(PathBuf, OsString)>> {
    let preferred = stage_root.join(PREFERRED_BUNDLE_NAME);
    if is_valid_app_bundle(&preferred) {
@@ -102,45 +112,12 @@ fn is_valid_bundle_name(name: &OsStr) -> bool {
       && Path::new(name).extension().and_then(|e| e.to_str()) == Some("app")
 }
 
-fn is_cross_device(err: &io::Error) -> bool {
-   // macOS EXDEV = 18.
-   err.raw_os_error() == Some(18)
-}
-
 fn is_fallback_io_error(err: &io::Error) -> bool {
    // macOS EPERM = 1, EACCES = 13, EROFS = 30.
    matches!(
       err.kind(),
       io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
    ) || matches!(err.raw_os_error(), Some(1 | 13 | 30))
-}
-
-fn copy_dir_preserving_symlinks(src: &Path, dst: &Path, depth: usize) -> io::Result<()> {
-   if depth > MAX_COPY_DEPTH {
-      return Err(io::Error::new(
-         io::ErrorKind::InvalidData,
-         "directory nesting too deep while copying macOS app bundle",
-      ));
-   }
-   let src_meta = fs::symlink_metadata(src)?;
-   fs::create_dir(dst)?;
-   fs::set_permissions(dst, src_meta.permissions())?;
-
-   for entry in fs::read_dir(src)? {
-      let entry = entry?;
-      let entry_path = entry.path();
-      let out_path = dst.join(entry.file_name());
-      let ft = entry.file_type()?;
-      if ft.is_symlink() {
-         let link_target = fs::read_link(&entry_path)?;
-         std::os::unix::fs::symlink(&link_target, &out_path)?;
-      } else if ft.is_dir() {
-         copy_dir_preserving_symlinks(&entry_path, &out_path, depth + 1)?;
-      } else if ft.is_file() {
-         fs::copy(&entry_path, &out_path)?;
-      }
-   }
-   Ok(())
 }
 
 fn try_install_bundle_in_dir(
@@ -189,7 +166,7 @@ fn try_install_bundle_in_dir(
    let moved_into_apps = match fs::rename(staged_app, &staged_in_apps) {
       Ok(()) => true,
       Err(err) if is_cross_device(&err) => {
-         if let Err(copy_err) = copy_dir_preserving_symlinks(staged_app, &staged_in_apps, 0) {
+         if let Err(copy_err) = copy_dir_recursive(staged_app, &staged_in_apps) {
             let _ = fs::remove_dir_all(&staged_in_apps);
             return Err(if is_fallback_io_error(&copy_err) {
                InstallDirErr::Fallback
@@ -466,7 +443,7 @@ mod tests {
       let dst = root.join("copied.app");
       populate_staged_bundle(&stage, "copy-check");
 
-      copy_dir_preserving_symlinks(&stage.join(PREFERRED_BUNDLE_NAME), &dst, 0).unwrap();
+      copy_dir_recursive(&stage.join(PREFERRED_BUNDLE_NAME), &dst).unwrap();
 
       let exe_meta = fs::symlink_metadata(dst.join("Contents/MacOS/Discord Development")).unwrap();
       assert_eq!(exe_meta.permissions().mode() & 0o111, 0o111);

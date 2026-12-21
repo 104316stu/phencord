@@ -61,6 +61,12 @@ impl PhoenixCompatStatus {
    pub const fn has_installable_patch(self) -> bool {
       matches!(self, Self::UpstreamPatchReady | Self::DegradedPatchReady)
    }
+
+   /// Returns `true` when Phencord can update Discord Phoenix directly (either
+   /// right now or alongside a Phencord update).
+   pub const fn can_update_discord(self) -> bool {
+      matches!(self, Self::UpstreamSupported | Self::UpstreamPatchReady)
+   }
 }
 
 /// Snapshot of Discord Phoenix compatibility rendered in both the popup and
@@ -84,6 +90,13 @@ pub struct PhoenixCompatInfo {
 }
 
 impl PhoenixCompatInfo {
+   /// Returns `true` when Phencord can update BOTH Phencord and Discord Phoenix
+   /// in one restart (because the newer Phencord release explicitly targets the
+   /// newer Discord build).
+   pub const fn can_update_discord_and_phencord(&self) -> bool {
+      matches!(self.status, PhoenixCompatStatus::UpstreamPatchReady) && self.patch_targets_build
+   }
+
    /// Short label for the Discord build involved in this status (upstream if
    /// ahead, else installed).
    pub fn relevant_phoenix_version(&self) -> Option<&str> {
@@ -130,11 +143,19 @@ impl PhoenixCompatInfo {
          },
          PhoenixCompatStatus::UpstreamSupported => {
             format!(
-               "Discord {up} is out and already supported by this Phencord build. Safe to update."
+               "Discord {up} is out and already supported by this Phencord build. Ready to update Discord."
             )
          },
          PhoenixCompatStatus::UpstreamPatchReady => {
-            format!("Discord {up} is out. Update Phencord to {rel} first before updating Discord.")
+            if self.patch_targets_build {
+               format!(
+                  "Discord {up} and Phencord {rel} are ready. Update both in place and restart."
+               )
+            } else {
+               format!(
+                  "Discord {up} is out. Update Phencord to {rel} first before updating Discord."
+               )
+            }
          },
          PhoenixCompatStatus::UpstreamWaitForPatch => {
             format!(

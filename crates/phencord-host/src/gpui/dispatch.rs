@@ -389,6 +389,8 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
       },
       Action::CheckUpdates => dispatch_async::spawn_update_check(&paths),
       Action::InstallUpdate => dispatch_async::spawn_install_update(&paths),
+      Action::UpdateDiscord => dispatch_async::spawn_update_discord(&paths),
+      Action::UpdateDiscordAndPhencord => dispatch_async::spawn_update_combined(&paths),
       Action::SyncOnlineThemes => dispatch_async::spawn_sync_online_themes(&paths),
       Action::ExportSettings => dispatch_async::spawn_export_settings(&paths),
       Action::ImportSettings => dispatch_async::spawn_import_settings(&paths),
