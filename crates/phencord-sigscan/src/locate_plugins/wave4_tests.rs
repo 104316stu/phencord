@@ -884,6 +884,89 @@ fn forum_defaults_accept_101991_exact_half_overlap_and_reject_101686_decoy() {
 }
 
 #[test]
+fn forum_defaults_skip_inserted_game_invites_helper_across_targets() {
+   for (format, arch) in targets() {
+      // 1) macOS 2.0.101991 shape: sort={a,b}, game_decoy={a,b,e1,e2},
+      //    layout={a,b,e1,e2}, tag={a,b}.
+      // 2) Win/Linux 2.0.101991 shape: sort={a}, game_decoy={a,e1,e2},
+      //    layout={a,e1,e2}, tag={a}.
+      // 3) Disjoint 3-callee decoy: sort={a}, game_decoy={e1,e2,e3},
+      //    layout={a}, tag={a}.
+      for (label, two_store, layout_has_exp, decoy_disjoint) in [
+         ("mac-101991", true, true, false),
+         ("x64-101991-exp-layout", false, true, false),
+         ("x64-101991-disjoint-decoy", false, false, true),
+      ] {
+         let mut program = full_wave4_program(false, false);
+         let base_stores: &[&'static str] = if two_store {
+            &["store_lookup_a", "store_lookup_b"]
+         } else {
+            &["store_lookup_a"]
+         };
+         let set_calls = |prog: &mut Prog, name: &str, pad: usize, callees: &[&'static str]| {
+            let (_, ops) = prog.iter_mut().find(|(n, _)| *n == name).unwrap();
+            ops.clear();
+            ops.push(Op::Pad(pad));
+            for &c in callees {
+               ops.push(Op::Call(c));
+            }
+         };
+         let mut layout_callees = base_stores.to_vec();
+         if layout_has_exp {
+            layout_callees.extend_from_slice(&["decoy_extra_1", "decoy_extra_2"]);
+         }
+         set_calls(&mut program, "forum_sort", 0x158, base_stores);
+         set_calls(&mut program, "forum_layout", 0x2A0, &layout_callees);
+         set_calls(&mut program, "forum_tag", 0x178, base_stores);
+
+         let mut decoy_callees = if decoy_disjoint {
+            vec!["decoy_extra_1", "decoy_extra_2", "decoy_extra_3"]
+         } else {
+            let mut v = base_stores.to_vec();
+            v.extend_from_slice(&["decoy_extra_1", "decoy_extra_2"]);
+            v
+         };
+         if decoy_disjoint {
+            decoy_callees.truncate(3);
+         }
+         let mut decoy_ops = vec![Op::Pad(0x180)];
+         for c in decoy_callees {
+            decoy_ops.push(Op::Call(c));
+         }
+         program.push(("game_invites_decoy", decoy_ops));
+
+         let (_, owner_ops) = program
+            .iter_mut()
+            .find(|(n, _)| *n == "forum_owner")
+            .unwrap();
+         *owner_ops = vec![
+            Op::Call("forum_earlier"),
+            Op::Call("forum_sort"),
+            Op::Call("game_invites_decoy"),
+            Op::Call("tiny_helper"),
+            Op::Call("forum_layout"),
+            Op::Call("huge_helper"),
+            Op::Call("forum_tag"),
+            Op::Text(S_MATCH_SOME),
+            Op::Call("forum_after"),
+            Op::Text(S_MATCH_ALL),
+         ];
+
+         let (sigs, at) = scan_fixture(format, arch, &program);
+         let ctx = format!("{format:?}/{arch:?} {label}");
+         assert_eq!(sigs.forum_default_sort_rva, at("forum_sort"), "{ctx}");
+         assert_ne!(
+            sigs.forum_default_sort_rva,
+            at("game_invites_decoy"),
+            "{ctx}"
+         );
+         assert_eq!(sigs.forum_default_layout_rva, at("forum_layout"), "{ctx}");
+         assert_eq!(sigs.forum_default_tag_setting_rva, at("forum_tag"), "{ctx}");
+      }
+   }
+}
+
+#[test]
 fn wave4_field_count_matches_default_array() {
    let d = Wave3HookSigs::default();
    assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 63);

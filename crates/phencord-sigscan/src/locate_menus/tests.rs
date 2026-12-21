@@ -518,3 +518,61 @@ fn locates_role_settings_fallback_for_101991_keeping_role_menu_separate() {
       Some(x_role_settings - x64.base)
    );
 }
+
+#[test]
+fn elf64_classifies_desktop_menus_caller_as_role_settings_fallback() {
+   let mut elf = SyntheticImg {
+      arch:      Arch::X64,
+      format:    BinaryFormat::Elf,
+      base:      0,
+      text_va:   0x10_0000,
+      text:      Vec::new(),
+      rodata_va: 0x20_0000,
+      rodata:    Vec::new(),
+      data_va:   0x30_0000,
+      data:      Vec::new(),
+      starts:    Vec::new(),
+      refs:      Vec::new(),
+   };
+   let loc_dmenus = elf.add_location("desktop/discord-desktop/src/nav/menus.rs", 262, 1);
+   let s_copy_id = elf.add_rodata(b"COPY_ID_ROLE");
+   let s_copy_label = elf.add_rodata(b"Copy Role ID");
+
+   let role_menu = elf.add_x64_func(&[], 0x120, &[s_copy_id, s_copy_label]);
+   let role_settings = elf.add_x64_func(&[], 0x120, &[s_copy_id, s_copy_label]);
+
+   let emit_call = |syn: &mut SyntheticImg, dst: u64, locs: &[u64]| {
+      let pc = syn.text_va + syn.text.len().next_multiple_of(16) as u64;
+      let rel = (dst as i64 - (pc + 5) as i64) as i32;
+      let mut code = vec![0xE8];
+      code.extend_from_slice(&rel.to_le_bytes());
+      syn.add_x64_func(&code, 0x20, locs);
+   };
+   // Caller outside roles_page.rs and menus.rs -> profile role_menu_items_rva.
+   emit_call(&mut elf, role_menu, &[]);
+   // Sole caller inside discord-desktop/src/nav/menus.rs -> Linux 2.0.101991
+   // role_settings_menu_items_rva fallback (0xf974c8f shape).
+   emit_call(&mut elf, role_settings, &[loc_dmenus]);
+
+   let built = elf.build();
+   let anchors = MenuAnchors::collect(&built);
+   let sigs = anchors
+      .locate(&built, &elf.refs, Some(0x10), Some(0x20))
+      .expect("ELF64 role menus resolve");
+   assert_eq!(sigs.role_menu_items_rva, Some(role_menu));
+   assert_eq!(sigs.role_settings_menu_items_rva, Some(role_settings));
+   assert_ne!(sigs.role_menu_items_rva, sigs.role_settings_menu_items_rva);
+
+   // When a larger DUPLICATE_ROLE + VIEW_AS_ROLE settings builder exists, it
+   // takes priority over the desktop/nav/menus.rs fallback (macOS 2.0.101991).
+   let s_dup = elf.add_rodata(b"DUPLICATE_ROLE");
+   let s_view = elf.add_rodata(b"VIEW_AS_ROLE");
+   let large_settings = elf.add_x64_func(&[], 0x5A4, &[s_copy_id, s_dup, s_view]);
+   let built2 = elf.build();
+   let anchors2 = MenuAnchors::collect(&built2);
+   let sigs2 = anchors2
+      .locate(&built2, &elf.refs, Some(0x10), Some(0x20))
+      .expect("ELF64 role menus resolve with large builder");
+   assert_eq!(sigs2.role_menu_items_rva, Some(role_menu));
+   assert_eq!(sigs2.role_settings_menu_items_rva, Some(large_settings));
+}

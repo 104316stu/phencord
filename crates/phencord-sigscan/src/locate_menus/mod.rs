@@ -241,13 +241,14 @@ impl MenuAnchors {
       }
       let callers_map = batch_direct_callers(img, &caller_targets);
 
-      let (role_menu_items_rva, mut role_settings_menu_items_rva) = classify_role_menus(
-         img,
-         &role_candidates,
-         &callers_map,
-         &funcs(&self.roles_page_rs),
-         &funcs(&self.desktop_menus_rs),
-      );
+      let (role_menu_items_rva, mut role_settings_menu_items_rva, role_settings_desktop_fallback) =
+         classify_role_menus(
+            img,
+            &role_candidates,
+            &callers_map,
+            &funcs(&self.roles_page_rs),
+            &funcs(&self.desktop_menus_rs),
+         );
       if role_settings_menu_items_rva.is_none() {
          // `2.0.101991`: the role-settings builder grew to `0x5a4` B and its
          // caller dropped the `roles_page.rs` `Location` ref; keep
@@ -264,6 +265,10 @@ impl MenuAnchors {
          });
          role_settings_menu_items_rva =
             only(role_settings_fallback).map(|(va, _)| img.va_to_rva(va));
+      }
+      if role_settings_menu_items_rva.is_none() {
+         role_settings_menu_items_rva =
+            role_settings_desktop_fallback.filter(|&rva| Some(rva) != role_menu_items_rva);
       }
 
       let search_results_funcs = funcs(&self.search_results_rs);

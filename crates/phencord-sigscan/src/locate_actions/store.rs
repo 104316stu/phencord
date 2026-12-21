@@ -2,6 +2,7 @@
 //! lock/unlock, user/channel/guild getters, and `State` map field offsets.
 
 #[path = "store_offsets.rs"] mod offsets;
+#[path = "store_x64.rs"] mod x64;
 
 use std::collections::{
    BTreeMap,
@@ -337,42 +338,35 @@ fn locate_user_and_channel_getters(
    let mut chan_va = chan;
 
    // `2.0.101991`: `ChannelMap::get` dropped its `channel_map.rs` `Location`
-   // ref while `ChannelMap::insert` retained it; probe adjacent sibling
-   // functions (`±0x800` B) using pointer-return shape filtering.
+   // ref while `ChannelMap::insert` retained it; probe direct callees and
+   // adjacent sibling functions (`±0x800` B) using pointer-return shape
+   // filtering. On Win PE x64 `2.0.101991`, `cm_ref_funcs` directly call
+   // `(al: bool, edx: idx)` index-lookup helpers wrapped by `0x20..=0x80` B
+   // pointer-returning getters.
    if (user_va.is_none() || chan_va.is_none()) && !cm_ref_funcs.is_empty() {
-      let mut sib_users = BTreeSet::new();
-      let mut sib_chans = BTreeSet::new();
-      for ref_va in cm_ref_funcs {
-         let lo = ref_va.saturating_sub(0x800);
-         let hi = ref_va.saturating_add(0x800);
-         let start_idx = img.function_starts.partition_point(|&va| va < lo);
-         for &cand_va in &img.function_starts[start_idx..] {
-            if cand_va > hi {
-               break;
-            }
-            let Some(fr) = img.find_function(cand_va) else {
-               continue;
-            };
-            let f = (fr.start, fr.end);
-            if !(0xE0..=0x180).contains(&size(f)) || !has_normal_return(img, f) {
-               continue;
-            }
-            match channel_map_stride(img, f) {
-               Some(0x90) => {
-                  sib_users.insert(f.0);
-               },
-               Some(0xC0) => {
-                  sib_chans.insert(f.0);
-               },
-               _ => {},
-            }
-         }
-      }
+      let direct_callees = x64::cm_direct_callees(img, &cm_ref_funcs);
+      let (sib_users, sib_chans) =
+         x64::find_sibling_or_callee_getters(img, &cm_ref_funcs, &direct_callees);
       if user_va.is_none() {
          user_va = only(sib_users);
       }
       if chan_va.is_none() {
          chan_va = only(sib_chans);
+      }
+      if img.arch == Arch::X64 && (user_va.is_none() || chan_va.is_none()) {
+         let (wrap_user, wrap_chan) = x64::locate_x64_idx_wrappers(
+            img,
+            &cm_ref_funcs,
+            &direct_callees,
+            user_va.is_none(),
+            chan_va.is_none(),
+         );
+         if user_va.is_none() {
+            user_va = wrap_user;
+         }
+         if chan_va.is_none() {
+            chan_va = wrap_chan;
+         }
       }
    }
 
@@ -428,50 +422,10 @@ fn channel_map_stride(img: &BinaryImage<'_>, f: Func) -> Option<usize> {
          found
       },
       Arch::X64 => {
-         // `ChannelMap::get` checks `items == 0` at `[rcx + 0x30]`
-         // (`2.0.101686`) or `[rcx + 0x50]` (`2.0.101991`) near entry, unlike
-         // `insert`/`push`.
-         let head = &bytes[..bytes.len().min(0x38)];
-         let checks_items = head
-            .windows(5)
-            .any(|w| w == [0x48, 0x83, 0x79, 0x30, 0x00] || w == [0x48, 0x83, 0x79, 0x50, 0x00])
-            || func_decode::decode_func(img, f.0, f.0 + head.len() as u64)
-               .iter()
-               .any(|s| {
-                  matches!(s.op, StepOp::Load { base, offset: 0x30 | 0x50, size: 8, .. }
-                        if !is_stack_reg(img.arch, base))
-               });
-         if !checks_items {
+         if !x64::x64_checks_channel_map_items(img, f, bytes) || x64::x64_has_setcc_al(bytes) {
             return None;
          }
-         // Reject `contains_key -> bool` (`setcc al`: `0F 90..=9F C0`).
-         let returns_bool = bytes
-            .windows(3)
-            .any(|w| w[0] == 0x0F && (0x90..=0x9F).contains(&w[1]) && w[2] == 0xC0);
-         if returns_bool {
-            return None;
-         }
-         let has_90 = bytes.windows(8).any(|w| {
-            w[0] == 0x48
-               && w[1] == 0x8D
-               && (w[3] & 0xC0) == 0xC0
-               && w[4] == 0x48
-               && w[5] == 0xC1
-               && w[7] == 4
-         });
-         let has_c0 = bytes.windows(8).any(|w| {
-            w[0] == 0x48
-               && w[1] == 0x8D
-               && (w[3] & 0xC0) == 0x40
-               && w[4] == 0x48
-               && w[5] == 0xC1
-               && w[7] == 6
-         });
-         match (has_90, has_c0) {
-            (true, false) => Some(0x90),
-            (false, true) => Some(0xC0),
-            _ => None,
-         }
+         x64::x64_stride(img, f, bytes)
       },
    }
 }

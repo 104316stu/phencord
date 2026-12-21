@@ -58,6 +58,7 @@ const ROLE_MENTION_FMT: &[u8] = b"\rrole-mention:\xc0\x00";
 const ROLE_MENTION_PLAIN: &[u8] = b"role-mention:";
 const MESSAGE_CONTENT: &[u8] = b"message-content";
 const MESSAGE_TEXT: &[u8] = b"message-text ";
+const MESSAGE_TEXT_FALLBACK: &[u8] = b"message-text";
 
 const OVERLAY_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x80..=0x300;
 const STYLE_HELPER_MAX_SIZE: u64 = 0x80;
@@ -86,15 +87,19 @@ pub(crate) struct Wave4MentionSubfuncAnchors {
 
 impl Wave4MentionSubfuncAnchors {
    pub(crate) fn collect(img: &BinaryImage<'_>) -> Self {
+      let mut message_text = direct_and_slots(img, MESSAGE_TEXT);
+      if message_text.is_empty() {
+         message_text = direct_and_slots(img, MESSAGE_TEXT_FALLBACK);
+      }
       Self {
-         word_splits:        direct_and_slots(img, WORD_SPLITS),
-         link_target:        direct_and_slots(img, LINK_TARGET),
-         user_mention_fmt:   direct_and_slots(img, USER_MENTION_FMT),
+         word_splits: direct_and_slots(img, WORD_SPLITS),
+         link_target: direct_and_slots(img, LINK_TARGET),
+         user_mention_fmt: direct_and_slots(img, USER_MENTION_FMT),
          user_mention_plain: direct_and_slots(img, USER_MENTION_PLAIN),
-         role_mention_fmt:   direct_and_slots(img, ROLE_MENTION_FMT),
+         role_mention_fmt: direct_and_slots(img, ROLE_MENTION_FMT),
          role_mention_plain: direct_and_slots(img, ROLE_MENTION_PLAIN),
-         message_content:    direct_and_slots(img, MESSAGE_CONTENT),
-         message_text:       direct_and_slots(img, MESSAGE_TEXT),
+         message_content: direct_and_slots(img, MESSAGE_CONTENT),
+         message_text,
       }
    }
 

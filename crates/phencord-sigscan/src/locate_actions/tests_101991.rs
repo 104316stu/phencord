@@ -479,3 +479,201 @@ fn channel_map_plus_0x50_rejects_contains_key_x64_and_mark_guilds_read_fallback_
    );
    assert_eq!(sigs.ops.mark_channel_read_fut_size, None);
 }
+
+#[cfg(any(target_arch = "x86_64", feature = "all-targets"))]
+#[test]
+fn win_pe_x64_resolves_channel_map_idx_wrappers_and_rejects_raw_idx_helpers() {
+   let base = 0x1_4000_0000u64;
+   let text_va = base + 0x1000;
+   let ro_va = base + 0x10_0000;
+   let data_va = base + 0x20_0000;
+
+   let path = b"crates\\state-core\\src\\channel_map.rs";
+   let mut rodata = path.to_vec();
+   while !rodata.len().is_multiple_of(8) {
+      rodata.push(0);
+   }
+   let mut data = Vec::new();
+   let loc_insert = data_va;
+   data.extend_from_slice(&ro_va.to_le_bytes());
+   data.extend_from_slice(&(path.len() as u64).to_le_bytes());
+   data.extend_from_slice(&483u32.to_le_bytes());
+   data.extend_from_slice(&1u32.to_le_bytes());
+
+   let mut text = Vec::new();
+   let mut starts = Vec::new();
+   let add_fn = |text: &mut Vec<u8>, starts: &mut Vec<u64>, head: &[u8], len: usize| -> u64 {
+      let va = text_va + text.len() as u64;
+      starts.push(va);
+      text.extend_from_slice(head);
+      while (text_va + text.len() as u64 - va) < (len - 1) as u64 {
+         text.push(0x90);
+      }
+      text.push(0xC3);
+      va
+   };
+   let emit_call = |buf: &mut Vec<u8>, pc: u64, dst: u64| {
+      buf.push(0xE8);
+      buf.extend_from_slice(&((dst as i64 - (pc + 5) as i64) as i32).to_le_bytes());
+   };
+
+   // Direct index-lookup helpers called by `cm_ref_funcs`: return `(al: bool,
+   // edx: idx)` with `[rcx+0x50]` check and `sete al` (`0F 94 C0`). Must NEVER
+   // be returned directly as `user_get_rva` / `channel_get_rva`.
+   let idx_user = add_fn(
+      &mut text,
+      &mut starts,
+      &[0x48, 0x83, 0x79, 0x50, 0x00, 0x0F, 0x94, 0xC0],
+      0x130,
+   );
+   let idx_chan = add_fn(
+      &mut text,
+      &mut starts,
+      &[0x48, 0x83, 0x79, 0x50, 0x00, 0x0F, 0x94, 0xC0],
+      0x130,
+   );
+   // Decoy `0x33` B wrapper with `setcc al` (contains_key) -> must reject.
+   let wrap_bool_pc = text_va + text.len() as u64;
+   let mut wrap_bool_code = vec![0x48, 0x8B, 0x59, 0x38];
+   emit_call(&mut wrap_bool_code, wrap_bool_pc + 4, idx_user);
+   wrap_bool_code.extend_from_slice(&[
+      0x48, 0x8D, 0x0C, 0x52, 0x48, 0xC1, 0xE1, 0x04, 0x0F, 0x94, 0xC0,
+   ]);
+   let _wrap_bool = add_fn(&mut text, &mut starts, &wrap_bool_code, 0x33);
+
+   // Real `0x33` B `user_get` wrapper inside `±0x800` of `cm_ref_funcs`:
+   // saves `self`, calls `idx_user`, multiplies `edx` by `0x90`, loads
+   // `[rbx+0x38]`.
+   let uwrap_pc = text_va + text.len() as u64;
+   let mut uwrap_code = vec![0x48, 0x89, 0xCB]; // mov rbx, rcx
+   emit_call(&mut uwrap_code, uwrap_pc + 3, idx_user);
+   uwrap_code.extend_from_slice(&[
+      0x48, 0x8D, 0x0C, 0xD2, // lea rcx, [rdx+rdx*8]
+      0x48, 0xC1, 0xE1, 0x04, // shl rcx, 4
+      0x48, 0x8B, 0x43, 0x38, // mov rax, [rbx+0x38]
+      0x48, 0x01, 0xC8, // add rax, rcx
+   ]);
+   let user_wrap = add_fn(&mut text, &mut starts, &uwrap_code, 0x33);
+
+   // Decoy `0x33` B index-only wrapper (no stride) -> must reject.
+   let idx_only_pc = text_va + text.len() as u64;
+   let mut idx_only_code = vec![0x48, 0x8B, 0x41, 0x38];
+   emit_call(&mut idx_only_code, idx_only_pc + 4, idx_chan);
+   let _idx_only_wrap = add_fn(&mut text, &mut starts, &idx_only_code, 0x33);
+
+   // `cm_ref_funcs` calling `idx_user` and `idx_chan`.
+   let cm_pc = text_va + text.len() as u64;
+   let mut cm_code = Vec::new();
+   emit_call(&mut cm_code, cm_pc, idx_user);
+   emit_call(&mut cm_code, cm_pc + 5, idx_chan);
+   let cm_ref = add_fn(&mut text, &mut starts, &cm_code, 0x100);
+
+   // Pad > 0x800 bytes so `chan_wrap` sits outside the `±0x800` sibling window,
+   // verifying direct-caller discovery + `imul rcx, rdx, 0xC0`.
+   let _pad = add_fn(&mut text, &mut starts, &[], 0x900);
+   let cwrap_pc = text_va + text.len() as u64;
+   let mut cwrap_code = vec![0x48, 0x89, 0xCB];
+   emit_call(&mut cwrap_code, cwrap_pc + 3, idx_chan);
+   cwrap_code.extend_from_slice(&[
+      0x48, 0x69, 0xCA, 0xC0, 0x00, 0x00, 0x00, // imul rcx, rdx, 0xc0
+      0x48, 0x8B, 0x43, 0x38, // mov rax, [rbx+0x38]
+      0x48, 0x01, 0xC8, // add rax, rcx
+   ]);
+   let chan_wrap = add_fn(&mut text, &mut starts, &cwrap_code, 0x33);
+
+   // 3 callers each for `user_wrap` (0x4100 + 0x10) and `chan_wrap` (0x4140 +
+   // 0x10) to confirm `users_off` / `channels_off` resolve via
+   // `lock_adjusted_off_from_callers`.
+   for (wrap_va, raw_off) in [(user_wrap, 0x4110u32), (chan_wrap, 0x4150u32)] {
+      for _ in 0..3 {
+         let pc = text_va + text.len() as u64;
+         let mut code = vec![0x48, 0x8D, 0x8F]; // lea rcx, [rdi + disp32]
+         code.extend_from_slice(&raw_off.to_le_bytes());
+         emit_call(&mut code, pc + 7, wrap_va);
+         add_fn(&mut text, &mut starts, &code, 0x20);
+      }
+   }
+   starts.push(text_va + text.len() as u64);
+
+   let img = img_with(
+      Arch::X64,
+      BinaryFormat::Pe,
+      base,
+      &text,
+      &rodata,
+      &data,
+      starts,
+   );
+   let img = BinaryImage {
+      text: Section {
+         name:       ".text".to_owned(),
+         va:         text_va,
+         bytes:      &text,
+         executable: true,
+      },
+      rodata: vec![Section {
+         name:       ".rdata".to_owned(),
+         va:         ro_va,
+         bytes:      &rodata,
+         executable: false,
+      }],
+      data: vec![Section {
+         name:       ".data".to_owned(),
+         va:         data_va,
+         bytes:      &data,
+         executable: false,
+      }],
+      ..img
+   };
+   let anchors = ActionAnchors::collect(&img);
+   let refs = vec![CodeRef {
+      insn_va:   cm_ref,
+      target_va: loc_insert,
+   }];
+   let sigs = anchors
+      .locate_all_actions(&img, &refs, None, None, None, None, None, None)
+      .expect("PE x64 wrapper scan succeeds");
+   assert_eq!(sigs.store.user_get_rva, Some(img.va_to_rva(user_wrap)));
+   assert_eq!(sigs.store.channel_get_rva, Some(img.va_to_rva(chan_wrap)));
+   assert_eq!(sigs.store.users_off, Some(0x4100));
+   assert_eq!(sigs.store.channels_off, Some(0x4140));
+   assert_ne!(sigs.store.user_get_rva, Some(img.va_to_rva(idx_user)));
+   assert_ne!(sigs.store.channel_get_rva, Some(img.va_to_rva(idx_chan)));
+
+   // Without a wrapper, an index-only helper must stay `None` (never returned).
+   let mut no_wrap_text = text.clone();
+   // Break `user_wrap`'s stride instruction by overwriting `shl rcx, 4` with
+   // NOPs.
+   let uwrap_off = (user_wrap - text_va) as usize;
+   no_wrap_text[uwrap_off + 12..uwrap_off + 16].fill(0x90);
+   let img_no_wrap = BinaryImage {
+      text: Section {
+         name:       ".text".to_owned(),
+         va:         text_va,
+         bytes:      &no_wrap_text,
+         executable: true,
+      },
+      rodata: vec![Section {
+         name:       ".rdata".to_owned(),
+         va:         ro_va,
+         bytes:      &rodata,
+         executable: false,
+      }],
+      data: vec![Section {
+         name:       ".data".to_owned(),
+         va:         data_va,
+         bytes:      &data,
+         executable: false,
+      }],
+      ..img
+   };
+   let sigs_nw = anchors
+      .locate_all_actions(&img_no_wrap, &refs, None, None, None, None, None, None)
+      .expect("scan succeeds for channel wrapper alone");
+   assert_eq!(sigs_nw.store.user_get_rva, None);
+   assert_eq!(sigs_nw.store.users_off, None);
+   assert_eq!(
+      sigs_nw.store.channel_get_rva,
+      Some(img_no_wrap.va_to_rva(chan_wrap))
+   );
+}
