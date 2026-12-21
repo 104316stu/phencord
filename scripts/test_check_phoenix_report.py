@@ -28,7 +28,7 @@ cpr = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(cpr)
 
 
-def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 50) -> dict[str, Any]:
+def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 51) -> dict[str, Any]:
     return _make_report(cpr, fmt, arch, schema)
 
 

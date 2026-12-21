@@ -17,7 +17,7 @@ def fill(fields: tuple[str, ...], start: int = 100) -> dict[str, int]:
     return {name: start + idx for idx, name in enumerate(fields)}
 
 
-def make_report(cpr: Any, fmt: str = "macho", arch: str = "arm64", schema: int = 50) -> dict[str, Any]:
+def make_report(cpr: Any, fmt: str = "macho", arch: str = "arm64", schema: int = 51) -> dict[str, Any]:
     gpui: dict[str, Any] = fill(cpr.GPUI_REQUIRED_INTS, 1000)
     gpui["style"] = {"bytes": 648, "display": 631, "flex_direction": 632, "align_self": 634}
     ui_tap = fill(cpr.UI_TAP_FIELDS, 2000)
