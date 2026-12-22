@@ -18,6 +18,7 @@ use phencord_sdk::types_v2_ui::{
 
 use super::super::{
    TapSyms,
+   anchors,
    raw::IdPath,
    text::{
       TextContext,
@@ -42,6 +43,60 @@ const MAX_ID_PATH_LEN: usize = 32;
 const MAX_MATCH_ANCESTORS: usize = 64;
 const MAX_TEXT_SNAPSHOT_BYTES: usize = 4 * 1024;
 const MAX_TEXT_RUN_SNAPSHOTS: usize = 256;
+
+/// Component that draws chat rows from Discord 2.0.101686 on. Unlike the other
+/// one, which is still there, it gives the name of the author no id.
+const LOWERED_ROW: &str = "discord_desktop_message_row::chat::row_body::Lowered";
+
+/// Whose name `text` is in a [`LOWERED_ROW`]. Names are buttons labelled with
+/// themselves: the author three plain elements deep in the row, the author of
+/// the message it replies to two.
+fn name_in_lowered_row(
+   text: &str,
+   ancestors: &[(Option<&str>, Option<&str>, Option<&str>)],
+   id_path: &[Option<&str>],
+) -> Option<WitTextContext> {
+   let row = id_path.iter().position(|&name| name == Some(LOWERED_ROW))?;
+   // The element right in it, `{}/reveal`, has an id of its own.
+   let inside = id_path.get(row + 2..)?;
+   if inside.iter().any(|&name| name != Some("el")) {
+      return None;
+   }
+   let depth = ancestors.iter().position(|&(.., label)| label.is_some())?;
+   if ancestors[depth] != (Some("el"), None, Some(text)) {
+      return None;
+   }
+   match (inside.len(), depth) {
+      (3, 2) => Some(WitTextContext::MessageAuthor),
+      (2, 0) => Some(WitTextContext::ReplyAuthor),
+      _ => None,
+   }
+}
+
+/// What plugins get to know about the place of `text`: what it is and the names
+/// of the elements around it, from the root on.
+fn place_of(text: &UiText<'_>, ctx: TextContext) -> (WitTextContext, Vec<String>) {
+   let ancestors: Vec<(Option<&str>, Option<&str>, Option<&str>)> = text
+      .ancestor_infos()
+      .take(MAX_MATCH_ANCESTORS)
+      .map(|a| (a.id_name, a.automation_id, a.label))
+      .collect();
+   let names: Vec<Option<&str>> = text.id_path().take(MAX_ID_PATH_LEN).collect();
+   let in_row = name_in_lowered_row(text.text(), &ancestors, &names);
+   let context = in_row.unwrap_or_else(|| infer_text_context(ctx, &ancestors, &names));
+   let mut id_path: Vec<String> = names
+      .into_iter()
+      .flatten()
+      .map(|s| clamp_utf8(s, MAX_SNAPSHOT_STR_BYTES))
+      .collect();
+   if in_row == Some(WitTextContext::MessageAuthor) {
+      // Plugins know the author by the id the name has in the other rows.
+      if let Some(message) = text.ancestor_message_id() {
+         id_path.push(format!("{}{message}", anchors::MESSAGE_AUTHOR_PREFIX));
+      }
+   }
+   (context, id_path)
+}
 
 fn infer_text_context(
    ctx: TextContext,
@@ -187,18 +242,7 @@ unsafe fn call_wasm_ui_text_hits(
    hits.sort_unstable();
    hits.dedup_by_key(|h| h.plugin_idx);
 
-   let ancestor_tuples: Vec<(Option<&str>, Option<&str>, Option<&str>)> = text
-      .ancestor_infos()
-      .take(MAX_MATCH_ANCESTORS)
-      .map(|a| (a.id_name, a.automation_id, a.label))
-      .collect();
-   let id_path_refs: Vec<Option<&str>> = text.id_path().take(MAX_ID_PATH_LEN).collect();
-   let context = infer_text_context(text_ctx, &ancestor_tuples, &id_path_refs);
-   let id_path: Vec<String> = id_path_refs
-      .into_iter()
-      .flatten()
-      .map(|s| clamp_utf8(s, MAX_SNAPSHOT_STR_BYTES))
-      .collect();
+   let (context, id_path) = place_of(&text, text_ctx);
    let ancestor_divs = u32::try_from(ancestors.len()).unwrap_or(u32::MAX);
    let runs: Vec<TextRunSpan> = text
       .run_spans(MAX_TEXT_RUN_SNAPSHOTS)
@@ -236,6 +280,101 @@ unsafe fn call_wasm_ui_text_hits(
       }));
       if res.is_err() {
          log::warn!("ui_tap: WASM plugin `{plugin_id}` panicked in on_ui_text");
+      }
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use super::{
+      super::super::text_fixture::with_test_ui_text,
+      *,
+   };
+
+   const NONE: (Option<&str>, Option<&str>) = (None, None);
+   const EL: (Option<&str>, Option<&str>) = (Some("el"), None);
+
+   /// Where `text` is, with `inside` around it in the row of message 42.
+   fn place(
+      text: &str,
+      inside: &[&str],
+      nearest: &[(Option<&str>, Option<&str>)],
+   ) -> (WitTextContext, Vec<String>) {
+      let mut path = vec![
+         (Some("chat-rows"), None),
+         (Some("msg"), Some(42)),
+         (Some("chat-visit-{}"), Some(7)),
+         (Some(LOWERED_ROW), None),
+         (Some("{}/reveal"), Some(1)),
+      ];
+      path.extend(inside.iter().map(|&name| (Some(name), Some(3))));
+      let mut divs = nearest.to_vec();
+      divs.extend([(Some("chat-visit-{}"), None), (Some("msg"), None)]);
+      let mut place = None;
+      with_test_ui_text(text, &path, &divs, TextContext::default(), |text| {
+         place = Some(place_of(text, TextContext::default()));
+      });
+      place.unwrap()
+   }
+
+   #[test]
+   fn names_in_lowered_rows_are_found_by_their_place() {
+      let named = |name| (Some("el"), Some(name));
+      let (context, path) = place("Alice", &["el", "el", "el"], &[
+         NONE,
+         NONE,
+         named("Alice"),
+         NONE,
+         EL,
+      ]);
+      assert_eq!(context, WitTextContext::MessageAuthor);
+      assert_eq!(path.last().unwrap(), "message-author-42");
+      assert_eq!(path[path.len() - 2], "el");
+
+      // Above a reply, the one it answers. The id is of the message below.
+      let (context, path) = place("@Alice", &["el", "el"], &[named("@Alice"), NONE, EL]);
+      assert_eq!(context, WitTextContext::ReplyAuthor);
+      assert_eq!(path.last().unwrap(), "el");
+   }
+
+   #[test]
+   fn other_texts_of_lowered_rows_are_no_names() {
+      let named = |name| (Some("el"), Some(name));
+      let question = "Does anyone know how the lab works?";
+      for (text, inside, nearest) in [
+         // The message above a reply, the time, what somebody wrote.
+         (
+            question,
+            &["el", "el"][..],
+            &[NONE, named(question), NONE, EL][..],
+         ),
+         ("15:08", &["el"], &[NONE, NONE, EL]),
+         ("Alice", &["el"], &[NONE, EL]),
+         // Labelled with more than the text.
+         ("Alice", &["el", "el", "el"], &[
+            NONE,
+            NONE,
+            named("Alice, online"),
+            EL,
+         ]),
+         ("Alice", &["el", "el", "el"], &[NONE, NONE, EL, NONE, EL]),
+         // Buttons and embeds have ids of their own.
+         ("Alice", &["el", "component-1", "el"], &[
+            NONE,
+            NONE,
+            named("Alice"),
+            EL,
+         ]),
+         ("1", &["el", "reaction-1-n", "el"], &[
+            NONE,
+            NONE,
+            named("1"),
+            EL,
+         ]),
+      ] {
+         let (context, path) = place(text, inside, nearest);
+         assert_eq!(context, WitTextContext::Unknown, "{text} in {inside:?}");
+         assert!(!path.iter().any(|name| name.starts_with("message-author-")));
       }
    }
 }
