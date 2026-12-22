@@ -270,6 +270,7 @@ impl LivePlugins {
       compiled: Result<Arc<Component>, HostInitError>,
    ) -> Result<(), HostInitError> {
       let now_ms = self.backend.now_ms();
+      slot.status().enabling = true;
       let launched = compiled
          .and_then(|component| Ok((self.ensure_runtime()?, component)))
          .map_err(|err| (err, true))
@@ -287,6 +288,7 @@ impl LivePlugins {
 
       let mut status = slot.status();
       status.starting = false;
+      status.enabling = false;
       let result = match launched {
          Ok(launched) => {
             *instance = Some(launched);

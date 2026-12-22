@@ -88,6 +88,8 @@ pub(super) struct SlotStatus {
    pub(super) running:  bool,
    /// Chosen to run and not started yet.
    pub(super) starting: bool,
+   /// `enable()` of the next instance runs, which may ask for something.
+   pub(super) enabling: bool,
    inbox:               Inbox,
 }
 
@@ -159,6 +161,7 @@ impl PluginSlot {
             breaker: CircuitBreaker::new(),
             running: false,
             starting: false,
+            enabling: false,
             inbox: Inbox::default(),
          }),
          code: Mutex::new(PluginCode {
@@ -306,7 +309,7 @@ impl PluginSlot {
       let mut status = self.status();
       let wanted = match message {
          // Only the instance that asked can use it.
-         Message::Answer(_) => status.running,
+         Message::Answer(_) => status.running || status.enabling,
          Message::Event(_) | Message::Rest(_) => status.holds_grants(),
       };
       if !wanted {

@@ -10,7 +10,10 @@ use std::{
       mpsc::channel,
    },
    thread,
-   time::Duration,
+   time::{
+      Duration,
+      Instant,
+   },
 };
 
 use phencord_sdk::{
@@ -160,6 +163,15 @@ fn without_waiting<R: Send + 'static>(
 fn hand_over(plugins: &Arc<LivePlugins>) -> thread::JoinHandle<()> {
    let plugins = Arc::clone(plugins);
    thread::spawn(move || plugins.run_waiting_events(1))
+}
+
+/// Returns once no plugin takes `event` any more.
+fn wait_until_off(plugins: &LivePlugins, event: &GatewayEvent) {
+   let began = Instant::now();
+   while plugins.queue_gateway_event(event.clone()) {
+      assert!(began.elapsed() < PATIENCE, "too late");
+      thread::sleep(Duration::from_millis(1));
+   }
 }
 
 #[test]
@@ -410,6 +422,39 @@ fn plugin_reads_the_rest_answers_it_subscribed_to() {
    assert!(!read(RestInterceptClass::ChannelMessages, 256 * 1024 + 1));
    assert_eq!(css(&backend, V2).unwrap(), last);
    assert!(!host.queue_rest_event(V1, &rest(RestInterceptClass::ChannelMessages, 3)));
+}
+
+#[test]
+fn answer_that_comes_while_the_plugin_starts_reaches_it() {
+   let (mut host, backend) = both_faulty();
+   let plugins = Arc::clone(host.live());
+   backend.set_string(V2, "mode", "ask_in_enable");
+   let answer = || Answer::VisibleChannel(backend.snapshot().v2.next_req_id, None);
+
+   // `enable()` runs for the first time.
+   assert!(host.choose(&ids(&[V2])));
+   let (entered, release) = backend.hold_next_css();
+   let starter = Arc::clone(&plugins);
+   let start = thread::spawn(move || starter.start_chosen(1, || true));
+   entered.recv_timeout(PATIENCE).unwrap();
+   assert!(plugins.queue_answer(V2, answer()));
+   drop(release);
+   start.join().unwrap();
+   plugins.run_waiting_events(1);
+   assert_eq!(css(&backend, V2).unwrap(), "/* visch:1:None */");
+
+   // And once more after a trap, for a hook call.
+   host.dispatch_gateway_event(&command("panic_trap"));
+   assert!(!plugins.queue_answer(V2, answer()), "nobody asked");
+   let (entered, release) = backend.hold_next_css();
+   let caller = Arc::clone(&plugins);
+   let call = thread::spawn(move || open_url(&caller));
+   entered.recv_timeout(PATIENCE).unwrap();
+   assert!(plugins.queue_answer(V2, answer()));
+   drop(release);
+   call.join().unwrap();
+   plugins.run_waiting_events(1);
+   assert_eq!(css(&backend, V2).unwrap(), "/* visch:2:None */");
 }
 
 #[test]
@@ -723,7 +768,7 @@ fn switching_a_plugin_off_waits_for_its_call_and_for_nothing_else() {
       host
    });
    assert!(off.recv_timeout(Duration::from_millis(200)).is_err());
-   assert!(!plugins.queue_gateway_event(event("ok", "{}")), "too late");
+   wait_until_off(&plugins, &event("ok", "{}"));
    drop(release);
    events.join().unwrap();
    let host = switch.join().unwrap();
@@ -731,6 +776,29 @@ fn switching_a_plugin_off_waits_for_its_call_and_for_nothing_else() {
    assert!(!host.is_active(V1));
    assert_eq!(host.plugin_health(V1), PluginHealth::Disabled);
    assert_eq!(css(&backend, V1), None);
+}
+
+#[test]
+fn plugin_switched_off_while_it_starts_stays_off() {
+   let (mut host, backend) = both_faulty();
+   let plugins = Arc::clone(host.live());
+   assert!(host.choose(&ids(&[V2])));
+   let (entered, release) = backend.hold_next_css();
+   let starter = Arc::clone(&plugins);
+   let start = thread::spawn(move || starter.start_chosen(1, || true));
+   entered.recv_timeout(PATIENCE).unwrap();
+
+   let switch = thread::spawn(move || {
+      host.disable_plugin(V2);
+      host
+   });
+   wait_until_off(&plugins, &command("{}"));
+   drop(release);
+   assert_eq!(start.join().unwrap(), 1);
+   let host = switch.join().unwrap();
+   assert!(!host.is_active(V2));
+   assert_eq!(host.plugin_health(V2), PluginHealth::Disabled);
+   assert_eq!(css(&backend, V2), None);
 }
 
 #[test]

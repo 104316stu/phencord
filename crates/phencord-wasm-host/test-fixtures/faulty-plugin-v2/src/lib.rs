@@ -98,6 +98,9 @@ impl PluginV2 for FaultyPluginV2 {
             .restore_status_on_disable(Some(UserStatus::Online))?;
         cx.system().set_input_policy(Some(true), None)?;
         cx.system().set_input_policy(None, Some(false))?;
+        if cx.settings().mode == "ask_in_enable" {
+            cx.system().request_visible_channel()?;
+        }
         let _ = cx.ui().set_css("/* v2 enabled */");
         Ok(())
     }
