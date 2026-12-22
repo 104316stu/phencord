@@ -36,6 +36,7 @@ fn no_plugins_remain_not_yet_working() {
       "keepCurrentChannel",
       "newGuildSettings",
       "betterSessions",
+      "autoRing",
       "autoDndWhilePlaying.discordDesktop",
       "serverInfo",
       "characterCounter",

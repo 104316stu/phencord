@@ -43,6 +43,7 @@ pub(super) fn availability_probe(id: &'static str) -> PluginSpec {
       "betterRoleContext" => HookCaps::NONE,
       "betterRoleDot" => HookCaps(HookCaps::UI.0 | HookCaps::DYNAMIC_THEME.0),
       "betterSearch" => HookCaps::UI.union(HookCaps::DYNAMIC_THEME),
+      "autoRing" => HookCaps(HookCaps::GATEWAY.0 | HookCaps::NOTIFICATIONS.0),
       "betterSessions" => {
          HookCaps(
             HookCaps::GATEWAY.0

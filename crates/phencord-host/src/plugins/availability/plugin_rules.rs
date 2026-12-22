@@ -16,6 +16,7 @@ pub(super) fn uses_discord_actions(id: &str) -> bool {
          | "keepCurrentChannel"
          | "newGuildSettings"
          | "betterSessions"
+         | "autoRing"
          | "autoDndWhilePlaying.discordDesktop"
          | "characterCounter"
          | "gifPaste"
@@ -71,7 +72,7 @@ pub(super) fn apply_plugin_scan_rules(
                 "the Discord navigation and visible-channel action hooks",
             );
         }
-        "newGuildSettings" if !s.actions_rest => {
+        "newGuildSettings" | "autoRing" if !s.actions_rest => {
             push_unique(scan_missing, "the Discord REST action hooks");
         }
         "betterSessions" => {

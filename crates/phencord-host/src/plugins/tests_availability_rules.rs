@@ -211,6 +211,16 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
          "Gateway dispatch hook",
       ),
       (
+         "autoRing",
+         |s| s.actions_rest = false,
+         "Discord REST action hooks",
+      ),
+      (
+         "autoRing",
+         |s| s.gateway_dispatch = false,
+         "Gateway dispatch hook",
+      ),
+      (
          "betterSessions",
          |s| s.actions_rest = false,
          "Discord REST action hooks",
