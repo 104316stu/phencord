@@ -2,6 +2,7 @@
 //! path, ancestor divs, and per-run text colouring).
 
 use super::{
+   BuilderArgs,
    MODEL_RUNS_LEN_OFF,
    MODEL_RUNS_PTR_OFF,
    MODEL_TEXT_OFF,
@@ -10,6 +11,7 @@ use super::{
    RUN_SIZE,
    TextContext,
    UiText,
+   find_runs,
    same_color,
    spread_runs,
 };
@@ -87,6 +89,36 @@ fn build_multi_run_model(
       model[MODEL_TEXT_OFF + k * 8..MODEL_TEXT_OFF + k * 8 + 8].copy_from_slice(&w.to_ne_bytes());
    }
    (buf, model)
+}
+
+#[test]
+fn runs_are_found_behind_a_text_style_of_either_size() {
+   const NO_RUNS: [u64; 3] = [u64::MAX, 0, 0];
+   let name = "alice";
+   let text = [0x19, name.as_ptr() as u64, name.len() as u64];
+   let runs = [4, 0x1000, 2];
+   let made = [1, 0x2000, 1];
+   let found = |off: usize, model_runs: [u64; 3], given: [u64; 3]| {
+      // A layout, a line height and so on follow the text.
+      let mut model = [7u64; 0x120 / 8];
+      model[off / 8..off / 8 + 3].copy_from_slice(&model_runs);
+      model[off / 8 + 3..off / 8 + 6].copy_from_slice(&text);
+      let model = model.as_mut_ptr().cast::<u8>();
+      // SAFETY: both arguments and `model` are live.
+      unsafe {
+         let args = BuilderArgs::read(text.as_ptr().cast(), given.as_ptr().cast());
+         find_runs(model, &args).map(|at| at.offset_from(model))
+      }
+   };
+   for off in [0xC8, 0xD0] {
+      assert_eq!(found(off, runs, runs), Some(off as isize));
+      assert_eq!(found(off, made, NO_RUNS), Some(off as isize));
+      // Something else in front of the text.
+      assert_eq!(found(off, [0x1000, 4, 2], runs), None);
+      assert_eq!(found(off, [1, 0, 1], NO_RUNS), None);
+   }
+   assert_eq!(found(0xC0, runs, runs), None);
+   assert_eq!(found(0xD8, runs, runs), None);
 }
 
 fn read_run_color(buf: &[u8], i: usize) -> [f32; 4] {

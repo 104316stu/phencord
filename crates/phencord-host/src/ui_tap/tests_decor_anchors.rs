@@ -32,9 +32,9 @@ use crate::plugins::{
    api::UiTarget,
 };
 
-const MODEL_RUNS_PTR_OFF: usize = 0xD8;
-const MODEL_RUNS_LEN_OFF: usize = 0xE0;
-const MODEL_TEXT_OFF: usize = 0xE8;
+const MODEL_RUNS_PTR_OFF: usize = 8;
+const MODEL_RUNS_LEN_OFF: usize = 0x10;
+const MODEL_TEXT_OFF: usize = 0x18;
 
 unsafe extern "C" fn no_inter(_: *mut u8) -> *mut u8 {
    ptr::null_mut()

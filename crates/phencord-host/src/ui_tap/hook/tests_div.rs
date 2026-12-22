@@ -575,8 +575,8 @@ fn pseudo_element_pushes_non_counted_frame_and_preserves_text_color_and_ordinals
             "pseudo-element must not increment host calls"
          );
       });
-      // SAFETY: `model` points at live `run`.
-      unsafe { after_text(model.as_mut_ptr()) };
+      // SAFETY: `model` keeps its runs at +0xD0 and points at live `run`.
+      unsafe { after_text(model.as_mut_ptr().add(0xD0)) };
       // SAFETY: reading back the TextRun color at +0.
       let got = unsafe { run.as_ptr().cast::<[f32; 4]>().read_unaligned() };
       assert_eq!(
@@ -600,6 +600,79 @@ fn pseudo_element_pushes_non_counted_frame_and_preserves_text_color_and_ordinals
    STACK.with_borrow(|s| assert_eq!(s.last().unwrap().meta.ordinal, 1));
    drop(_g_child);
    drop(_g_host);
+}
+
+/// Moves its arguments into the model like Discord, behind a `TextStyle` of the
+/// size `layout` points at.
+unsafe extern "C-unwind" fn build_model(
+   model: *mut u8,
+   layout: *const c_void,
+   text: *mut u8,
+   runs: *mut c_void,
+   _: *mut c_void,
+) -> usize {
+   // SAFETY: the test passes live buffers.
+   unsafe {
+      let at = model.add(layout.cast::<usize>().read()).cast::<[u64; 3]>();
+      at.write_unaligned(runs.cast::<[u64; 3]>().read_unaligned());
+      at.add(1)
+         .write_unaligned(text.cast::<[u64; 3]>().read_unaligned());
+   }
+   0
+}
+
+#[test]
+fn text_is_changed_behind_a_text_style_of_either_size_and_left_alone_elsewhere() {
+   use phencord_themes::{
+      ThemeMode,
+      parse_theme_sheet,
+   };
+
+   use super::{
+      ACTIVE,
+      ORIG_TEXT_MODEL,
+      text_model_detour,
+   };
+   use crate::ui_tap::{
+      THEME_GENERATION,
+      THEME_RULES,
+   };
+
+   let _g = crate::ui_tap::refresh::tests::setup_with_theme_lock(Some(true), Some(true));
+   let css = "#host { color: #ff0000; }";
+   let sheet = parse_theme_sheet(css, "text.theme.css", None, &Default::default());
+   *THEME_RULES.write().unwrap_or_else(PoisonError::into_inner) =
+      Some(Arc::new(sheet.for_mode(ThemeMode::Dark).elements.clone()));
+   THEME_GENERATION.fetch_add(1, Ordering::AcqRel);
+   STACK.with_borrow_mut(Vec::clear);
+   ACTIVE.store(true, Ordering::Release);
+   ORIG_TEXT_MODEL.store(build_model as *const () as usize, Ordering::Release);
+
+   let mut host = make_div(Some("host"), None, 1);
+   let _g_host = enter(&mut host);
+   let red: [f32; 4] = [0.0, 1.0, 0.5, 1.0];
+   for (style_size, expected) in [(0xC8usize, red), (0xD0, red), (0xC0, [0.0; 4])] {
+      let mut run = [0u8; 0x90];
+      // An `Arc<str>`. Read 8 bytes too far on, its tag is the number of runs
+      // and the number of runs is where they are.
+      let mut text = [0x19u64, 0x1000, 5];
+      let mut runs = [1u64, run.as_mut_ptr() as u64, 1];
+      let mut model = [0u8; 0x140];
+      // SAFETY: all buffers live through the call.
+      unsafe {
+         text_model_detour(
+            model.as_mut_ptr(),
+            (&raw const style_size).cast(),
+            text.as_mut_ptr().cast(),
+            runs.as_mut_ptr().cast(),
+            ptr::null_mut(),
+         );
+      }
+      // SAFETY: a run starts with its colour.
+      let color = unsafe { run.as_ptr().cast::<[f32; 4]>().read_unaligned() };
+      assert_eq!(color, expected, "text style of {style_size:#x} bytes");
+   }
+   ORIG_TEXT_MODEL.store(0, Ordering::Release);
 }
 
 #[test]
