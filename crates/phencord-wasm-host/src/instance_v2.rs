@@ -372,7 +372,7 @@ impl ActiveInstanceV2 {
       wd: &EpochWatchdog,
       s: &str,
    ) -> Result<Verdict, String> {
-      arm_call(&mut self.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
+      arm_call(&mut self.store, BUDGET_EVENT.reading(s.len())).map_err(fmt_wt_err)?;
       let _g = wd.enter();
       dispatch_base!(&self.base, call_on_outgoing_message(&mut self.store, s))
          .map(verdict_from_wit)
@@ -380,7 +380,7 @@ impl ActiveInstanceV2 {
    }
 
    pub fn call_on_edit_message(&mut self, wd: &EpochWatchdog, s: &str) -> Result<Verdict, String> {
-      arm_call(&mut self.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
+      arm_call(&mut self.store, BUDGET_EVENT.reading(s.len())).map_err(fmt_wt_err)?;
       let _g = wd.enter();
       dispatch_base!(&self.base, call_on_edit_message(&mut self.store, s))
          .map(verdict_from_wit)
@@ -392,7 +392,7 @@ impl ActiveInstanceV2 {
       wd: &EpochWatchdog,
       s: &str,
    ) -> Result<Verdict, String> {
-      arm_call(&mut self.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
+      arm_call(&mut self.store, BUDGET_EVENT.reading(s.len())).map_err(fmt_wt_err)?;
       let _g = wd.enter();
       dispatch_base!(&self.base, call_on_incoming_message(&mut self.store, s))
          .map(verdict_from_wit)

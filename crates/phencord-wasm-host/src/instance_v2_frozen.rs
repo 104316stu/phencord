@@ -362,7 +362,8 @@ pub(crate) fn call_on_rest_response(
    let Some(ref guest) = exports.async_cb else {
       return Ok(());
    };
-   arm_call(store, BUDGET_V2_REST).map_err(fmt_wt_err)?;
+   let bytes = res.map_or(0, |answer| answer.body_json.len());
+   arm_call(store, BUDGET_V2_REST.reading(bytes)).map_err(fmt_wt_err)?;
    let wit_res = res
       .map(|r| rest_response_v3_to_v2(&rest_response_to_wit(r)))
       .map_err(host_error_to_wit);
@@ -381,7 +382,8 @@ pub(crate) fn call_on_rest_intercept(
    let Some(ref guest) = exports.async_cb else {
       return Ok(Verdict::Pass);
    };
-   arm_call(store, BUDGET_V2_ASYNC).map_err(fmt_wt_err)?;
+   let budget = BUDGET_V2_ASYNC.reading(ev.body_json.len());
+   arm_call(store, budget).map_err(fmt_wt_err)?;
    let wit_ev = rest_intercept_event_v3_to_v2(&rest_intercept_event_to_wit(ev));
    let _g = wd.enter();
    guest
@@ -400,7 +402,8 @@ pub(crate) fn call_on_attachment_response(
    let Some(ref guest) = exports.async_cb else {
       return Ok(());
    };
-   arm_call(store, BUDGET_V2_ATTACHMENT).map_err(fmt_wt_err)?;
+   let bytes = res.map_or(0, |file| file.bytes.len());
+   arm_call(store, BUDGET_V2_ATTACHMENT.reading(bytes)).map_err(fmt_wt_err)?;
    let wit_res = res
       .map(|p| attachment_payload_v3_to_v2(&attachment_payload_to_wit(p)))
       .map_err(host_error_to_wit);

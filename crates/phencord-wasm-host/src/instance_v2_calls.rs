@@ -296,7 +296,8 @@ impl ActiveInstanceV2 {
       let Some(ref guest) = exports.async_cb else {
          return Ok(());
       };
-      arm_call(&mut self.store, BUDGET_V2_REST).map_err(fmt_wt_err)?;
+      let bytes = res.map_or(0, |answer| answer.body_json.len());
+      arm_call(&mut self.store, BUDGET_V2_REST.reading(bytes)).map_err(fmt_wt_err)?;
       let wit_res = res.map(rest_response_to_wit).map_err(host_error_to_wit);
       let _g = wd.enter();
       guest
@@ -318,7 +319,8 @@ impl ActiveInstanceV2 {
       let Some(ref guest) = exports.async_cb else {
          return Ok(Verdict::Pass);
       };
-      arm_call(&mut self.store, BUDGET_V2_ASYNC).map_err(fmt_wt_err)?;
+      let budget = BUDGET_V2_ASYNC.reading(ev.body_json.len());
+      arm_call(&mut self.store, budget).map_err(fmt_wt_err)?;
       let wit_ev = rest_intercept_event_to_wit(ev);
       let _g = wd.enter();
       guest
@@ -350,7 +352,8 @@ impl ActiveInstanceV2 {
       let Some(ref guest) = exports.async_cb else {
          return Ok(());
       };
-      arm_call(&mut self.store, BUDGET_V2_ATTACHMENT).map_err(fmt_wt_err)?;
+      let bytes = res.map_or(0, |file| file.bytes.len());
+      arm_call(&mut self.store, BUDGET_V2_ATTACHMENT.reading(bytes)).map_err(fmt_wt_err)?;
       let wit_res = res
          .map(attachment_payload_to_wit)
          .map_err(host_error_to_wit);
@@ -512,7 +515,8 @@ impl ActiveInstanceV2 {
       let Some(ref guest) = exports.async_cb else {
          return Ok(());
       };
-      arm_call(&mut self.store, BUDGET_V2_ATTACHMENT).map_err(fmt_wt_err)?;
+      let budget = BUDGET_V2_ATTACHMENT.reading(ev.body.len());
+      arm_call(&mut self.store, budget).map_err(fmt_wt_err)?;
       let wit_ev = http_response_event_to_wit(ev);
       let _g = wd.enter();
       guest
