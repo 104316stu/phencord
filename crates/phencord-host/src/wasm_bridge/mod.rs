@@ -648,12 +648,13 @@ pub(super) fn sync_config_inner(
 
          host.choose(&enabled);
 
-         // Dispatch live setting updates to plugins that stayed active across
-         // `choose`.
+         // A plugin that restarts on another thread may have read the old
+         // settings already. One that does not run ignores the call and reads
+         // them later.
          let setting_defs: Vec<(String, Vec<SettingDef>)> = host
             .discovered_manifests()
             .into_iter()
-            .filter(|m| was_active.contains(&m.id) && host.is_active(&m.id))
+            .filter(|m| enabled.contains(&m.id))
             .map(|m| (m.id.clone(), m.settings.clone()))
             .collect();
          for (id, defs) in setting_defs {
