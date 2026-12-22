@@ -177,10 +177,11 @@ impl host_composer::Host for PluginStoreState {
    }
 }
 
-impl host_rest::Host for PluginStoreState {
-   fn rest_send(&mut self, route: host_rest::RestRoute) -> Result<u64, wt::HostError> {
-      let converted = rest_route_from_wit(route);
-      let required_grant = match converted {
+impl PluginStoreState {
+   /// Checks grant, arguments, and limits of `route`, then hands it to the
+   /// backend. `import` names the called function in the log.
+   fn send_rest_route(&mut self, route: &RestRoute, import: &str) -> Result<u64, wt::HostError> {
+      let required_grant = match route {
          RestRoute::GetReactions(_)
          | RestRoute::GetAuthSessions
          | RestRoute::GetMessage(_)
@@ -192,12 +193,13 @@ impl host_rest::Host for PluginStoreState {
          | RestRoute::CreateFriendInvite
          | RestRoute::RevokeFriendInvite(_)
          | RestRoute::PutGuildIncidents(..)
-         | RestRoute::GreetChannel(..) => GrantV2::DiscordRestWrite,
+         | RestRoute::GreetChannel(..)
+         | RestRoute::RingCall(..) => GrantV2::DiscordRestWrite,
       };
       self
-         .require_grant_v2(required_grant, "host-rest::rest-send")
+         .require_grant_v2(required_grant, import)
          .map_err(host_error_to_wit)?;
-      let normalized = validate_rest_route(&converted).map_err(host_error_to_wit)?;
+      let normalized = validate_rest_route(route).map_err(host_error_to_wit)?;
       let now_ms = self.backend.now_ms();
       if !self.owned_v2.limiters.rest_send.try_acquire(now_ms) {
          return Err(wt::HostError::LimitExceeded);
@@ -214,6 +216,23 @@ impl host_rest::Host for PluginStoreState {
          .in_flight_requests
          .insert(req_id, RequestKind::Rest);
       Ok(req_id)
+   }
+}
+
+impl host_rest::Host for PluginStoreState {
+   fn rest_send(&mut self, route: host_rest::RestRoute) -> Result<u64, wt::HostError> {
+      self.send_rest_route(&rest_route_from_wit(route), "host-rest::rest-send")
+   }
+
+   fn ring_call(
+      &mut self,
+      channel_id: String,
+      recipients: Vec<String>,
+   ) -> Result<u64, wt::HostError> {
+      self.send_rest_route(
+         &RestRoute::RingCall(channel_id, recipients),
+         "host-rest::ring-call",
+      )
    }
 
    fn cancel_request(&mut self, req_id: u64) -> Result<(), wt::HostError> {

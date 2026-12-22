@@ -161,6 +161,12 @@ interface host-rest {
     /// Result arrives via guest-async::on-rest-response.
     rest-send: func(route: rest-route) -> result<u64, host-error>;
 
+    /// Requires grant-v2::discord-rest-write. Rings 1..=10 users in a DM or group DM
+    /// call. A function of its own, not a `rest-route` case: a new case would change the
+    /// variant's type and stop plugins built against an earlier `@0.3.0` from loading.
+    /// Returns opaque req-id handle; result arrives via guest-async::on-rest-response.
+    ring-call: func(channel-id: string, recipients: list<string>) -> result<u64, host-error>;
+
     /// Cancels an in-flight REST, attachment, or store-read handle owned by this plugin.
     cancel-request: func(req-id: u64) -> result<_, host-error>;
 

@@ -376,6 +376,18 @@ fn new_rest_routes_and_ui_ops_validate_cleanly() {
       ))
       .is_ok()
    );
+   let ring = |cid: &str, uids: Vec<String>| {
+      validate_rest_route(&RestRoute::RingCall(cid.to_owned(), uids)).is_ok()
+   };
+   assert!(ring(CH, vec![UID.into()]));
+   assert!(ring(CH, vec![UID.into(); 10]));
+   assert!(
+      !ring(CH, vec![UID.into(); 11]),
+      "more than a group DM holds"
+   );
+   assert!(!ring(CH, Vec::new()), "an empty list would ring everyone");
+   assert!(!ring(CH, vec!["../bad".into()]));
+   assert!(!ring("1/../2", vec![UID.into()]));
 
    let mut used = 0usize;
    let rc_op = UiOp::AttachRightClick(UiMouseBinding {

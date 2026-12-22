@@ -19,6 +19,8 @@ use phencord_sdk::{
    },
 };
 
+/// A group DM has at most 10 members.
+pub const MAX_RING_RECIPIENTS: usize = 10;
 pub const MAX_UI_TARGETS: usize = 32;
 pub const MAX_UI_TEXT_SCOPES: usize = 16;
 pub const MAX_UI_PARENT_DEPTH: u8 = 4;
@@ -279,6 +281,15 @@ pub fn validate_rest_route(route: &RestRoute) -> Result<RestRoute, HostError> {
             sid.clone(),
             reply.clone(),
          ))
+      },
+      RestRoute::RingCall(cid, recipients) => {
+         if !is_valid_snowflake(cid)
+            || !(1..=MAX_RING_RECIPIENTS).contains(&recipients.len())
+            || !recipients.iter().all(|uid| is_valid_snowflake(uid))
+         {
+            return Err(HostError::InvalidArgument);
+         }
+         Ok(RestRoute::RingCall(cid.clone(), recipients.clone()))
       },
    }
 }

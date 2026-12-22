@@ -261,6 +261,18 @@ fn wave3_rest_routes_store_fields_and_menu_targets_translate_cleanly() {
    .unwrap();
    assert_eq!((m, path), (Method::Post, format!("/channels/{cid}/greet")));
    assert_eq!(body.unwrap()["sticker_ids"], json!([sid]));
+   assert_eq!(
+      rest_store_bridge::build_rest_request(&RestRoute::RingCall(cid.into(), vec![
+         uid.into(),
+         rid.into()
+      ],))
+      .unwrap(),
+      (
+         Method::Post,
+         format!("/channels/{cid}/call/ring"),
+         Some(json!({ "recipients": [uid, rid] })),
+      )
+   );
 
    // MenuKind + MenuTarget.url.
    let mut target = HostMenuTarget::new(HostMenuKind::ChatImage);

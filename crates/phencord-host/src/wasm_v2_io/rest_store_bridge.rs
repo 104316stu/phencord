@@ -237,6 +237,17 @@ pub(crate) fn build_rest_request(
          }
          Ok((Method::Post, path, Some(body)))
       },
+      RestRoute::RingCall(cid, recipients) => {
+         let path = format!("/channels/{cid}/call/ring");
+         if crate::rest_intercept::is_blacklisted_path(&path) {
+            return Err(HostError::PermissionDenied);
+         }
+         Ok((
+            Method::Post,
+            path,
+            Some(json!({ "recipients": recipients })),
+         ))
+      },
    }
 }
 

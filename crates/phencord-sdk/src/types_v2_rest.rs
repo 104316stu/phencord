@@ -100,6 +100,8 @@ pub enum RestRoute {
    RevokeFriendInvite(String),
    PutGuildIncidents(String, Option<String>, Option<String>),
    GreetChannel(String, String, Option<String>),
+   /// Rings `(channel_id, recipients)`; sent through `host-rest::ring-call`.
+   RingCall(String, Vec<String>),
 }
 
 /// Allowlisted route classes eligible for read-only REST response interception.

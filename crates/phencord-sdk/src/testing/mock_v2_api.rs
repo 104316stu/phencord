@@ -150,7 +150,8 @@ impl HostApiV2 for MockHostV2 {
          | RestRoute::CreateFriendInvite
          | RestRoute::RevokeFriendInvite(_)
          | RestRoute::PutGuildIncidents(..)
-         | RestRoute::GreetChannel(..) => GrantV2::DiscordRestWrite,
+         | RestRoute::GreetChannel(..)
+         | RestRoute::RingCall(..) => GrantV2::DiscordRestWrite,
       };
       self.require_v2(need, "rest_send")?;
       let id = self.alloc_req_id();

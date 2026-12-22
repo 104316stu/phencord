@@ -13,7 +13,10 @@ use super::bindings_v2::{
       host_rest as wh_rest,
    },
 };
-use crate::types_v2_rest as st;
+use crate::{
+   types::HostError,
+   types_v2_rest as st,
+};
 
 impl From<&st::UploadFilenamePolicy> for wh_comp::UploadFilenamePolicy {
    fn from(p: &st::UploadFilenamePolicy) -> Self {
@@ -50,9 +53,12 @@ impl From<st::PickerVerdict> for wg_comp::PickerVerdict {
    }
 }
 
-impl From<&st::RestRoute> for wh_rest::RestRoute {
-   fn from(r: &st::RestRoute) -> Self {
-      match r {
+/// Fails for a route that has a host function of its own.
+impl TryFrom<&st::RestRoute> for wh_rest::RestRoute {
+   type Error = HostError;
+
+   fn try_from(r: &st::RestRoute) -> Result<Self, Self::Error> {
+      Ok(match r {
          st::RestRoute::GetReactions(g) => {
             Self::GetReactions(wh_rest::GetReactionsRoute {
                channel_id: g.channel_id.clone(),
@@ -107,7 +113,8 @@ impl From<&st::RestRoute> for wh_rest::RestRoute {
          st::RestRoute::GreetChannel(cid, sid, reply) => {
             Self::GreetChannel((cid.clone(), sid.clone(), reply.clone()))
          },
-      }
+         st::RestRoute::RingCall(..) => return Err(HostError::InvalidArgument),
+      })
    }
 }
 

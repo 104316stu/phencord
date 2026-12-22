@@ -106,6 +106,13 @@ impl host_rest::Host for StubHost {
    fn rest_send(&mut self, _route: host_rest::RestRoute) -> Result<u64, wt::HostError> {
       Err(wt::HostError::PermissionDenied)
    }
+   fn ring_call(
+      &mut self,
+      _channel_id: String,
+      _recipients: Vec<String>,
+   ) -> Result<u64, wt::HostError> {
+      Err(wt::HostError::PermissionDenied)
+   }
    fn cancel_request(&mut self, _req_id: u64) -> Result<(), wt::HostError> {
       Err(wt::HostError::PermissionDenied)
    }

@@ -110,7 +110,10 @@ impl HostApiV2 for WasmHostApiV2 {
       wh_comp::set_upload_filename_callback(enabled).map_err(Into::into)
    }
    fn rest_send(&mut self, route: &st_rest::RestRoute) -> Result<u64, types::HostError> {
-      let wit = route.into();
+      if let st_rest::RestRoute::RingCall(channel_id, recipients) = route {
+         return wh_rest::ring_call(channel_id, recipients).map_err(Into::into);
+      }
+      let wit = route.try_into()?;
       wh_rest::rest_send(&wit).map_err(Into::into)
    }
    fn cancel_request(&mut self, req_id: u64) -> Result<(), types::HostError> {
