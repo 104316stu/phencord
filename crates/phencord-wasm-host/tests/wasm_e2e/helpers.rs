@@ -145,6 +145,7 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "mutedServersActivityBadge",
    "mutualGroupDMs",
    "newGuildSettings",
+   "noAds",
    "noBlockedMessages",
    "noF1",
    "noMaskedUrlPaste",
