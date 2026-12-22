@@ -32,6 +32,7 @@ use phencord_sigscan::{
    BinaryImage,
    SCAN_SCHEMA_VERSION,
    ScanReport,
+   Tables,
    locate_all,
    read_sig_cache,
    write_sig_cache_atomic,
@@ -171,6 +172,7 @@ fn load_or_scan_sigs(
    paths: &PhencordPaths,
    image: &BinaryImage<'_>,
    key: Option<&str>,
+   scan: impl FnOnce() -> ScanReport,
 ) -> ScanReport {
    let cache_path = key.map(|key| paths.sig_cache_path(key));
    if let Some(cached) = cache_path
@@ -185,7 +187,7 @@ fn load_or_scan_sigs(
    }
 
    let t0 = Instant::now();
-   let report = locate_all(image);
+   let report = scan();
    log::info!(
       "sigscan: scanned {:.1} MiB ({} funcs) in {:.1} ms",
       report.text_size as f64 / (1024.0 * 1024.0),
@@ -416,7 +418,7 @@ pub(crate) fn bootstrap_entry() {
    // Phase 1: Live Mach-O/PE/ELF image parse + synchronous access-gate patch in
    // RAM. SAFETY: Inspects the running process's own main executable image
    // during loader init.
-   let image = match unsafe { BinaryImage::current_process() } {
+   let image = match unsafe { BinaryImage::current_process(Tables::Skip) } {
       Ok(img) => img,
       Err(e) => {
          log::error!("sigscan: failed to inspect current process image: {e}");
@@ -428,7 +430,11 @@ pub(crate) fn bootstrap_entry() {
    let base_live = image.base_va as usize;
    // Before the first hook, the key covers samples of the code.
    let sig_key = image.sig_cache_key();
-   let report = load_or_scan_sigs(&paths, &image, Some(&sig_key));
+   let report = load_or_scan_sigs(&paths, &image, Some(&sig_key), || {
+      // SAFETY: As above.
+      let with_tables = unsafe { BinaryImage::current_process(Tables::Read) };
+      locate_all(with_tables.as_ref().unwrap_or(&image))
+   });
    let _ = crate::startup_timings::record_startup_timing("sigscan:done");
    health::set_subsystem(
       "sigscan",
@@ -690,7 +696,8 @@ mod tests {
       let mut stored = locate_all(&image);
       stored.function_count = 4242;
       assert!(prewarm_sig_cache(&paths, &image, &stored));
-      let count = |key| load_or_scan_sigs(&paths, &image, key).function_count;
+      let count =
+         |key| load_or_scan_sigs(&paths, &image, key, || locate_all(&image)).function_count;
       assert_eq!(count(Some(&key)), 4242);
       assert_eq!(count(None), 1);
 

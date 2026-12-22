@@ -17,7 +17,7 @@ use crate::image::{
    BinaryImage,
 };
 
-const KEY_DOMAIN: &[u8] = b"phencord-sigkey-v1\0";
+const KEY_DOMAIN: &[u8] = b"phencord-sigkey-v2\0";
 /// Size of each `.text` sample that goes into the key.
 const TEXT_SAMPLE_BYTES: usize = 4096;
 
@@ -143,9 +143,9 @@ impl BinaryImage<'_> {
    ///
    /// Covers the linker build id, the shape of `.text` and three samples of its
    /// code, and none of what the installer changes: injecting the load command
-   /// or import and signing again keep the key. Reads no files. In a live
-   /// process take it before the first hook, a detour inside a sample changes
-   /// it.
+   /// or import and signing again keep the key. Reads no files and needs no
+   /// tables. In a live process take it before the first hook, a detour inside
+   /// a sample changes it.
    pub fn sig_cache_key(&self) -> String {
       let text = self.text.bytes;
       let build_id = self.build_id.as_deref().unwrap_or_default();
@@ -166,7 +166,6 @@ impl BinaryImage<'_> {
       hasher.update(build_id);
       hasher.update(self.text.va.wrapping_sub(self.base_va).to_le_bytes());
       hasher.update((text.len() as u64).to_le_bytes());
-      hasher.update((self.function_starts.len() as u64).to_le_bytes());
 
       let last = text.len().saturating_sub(TEXT_SAMPLE_BYTES);
       for start in [0, (text.len() / 2).min(last), last] {

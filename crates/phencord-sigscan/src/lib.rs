@@ -26,6 +26,7 @@ pub use image::{
    BinaryImage,
    CodeRef,
    Section,
+   Tables,
 };
 pub use locate::{
    AccessGateSigs,

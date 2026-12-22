@@ -91,6 +91,14 @@ pub enum ParseError {
    MissingSection(&'static str),
 }
 
+/// Whether to read `function_starts` and `relocs`. That takes up to 200 ms, and
+/// only a scan needs them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tables {
+   Read,
+   Skip,
+}
+
 /// Format-agnostic view of a Discord Phoenix executable (offline file or live
 /// memory).
 pub struct BinaryImage<'a> {
@@ -137,18 +145,18 @@ impl<'a> BinaryImage<'a> {
    /// # Safety
    /// Assumes the main executable stays mapped for the lifetime `'a` (always
    /// true for main binary).
-   pub unsafe fn current_process() -> Result<BinaryImage<'static>, ParseError> {
+   pub unsafe fn current_process(tables: Tables) -> Result<BinaryImage<'static>, ParseError> {
       #[cfg(target_os = "macos")]
       {
-         unsafe { macho::parse_live_main() }
+         unsafe { macho::parse_live_main(tables) }
       }
       #[cfg(target_os = "windows")]
       {
-         unsafe { pe::parse_live_main() }
+         unsafe { pe::parse_live_main(tables) }
       }
       #[cfg(all(unix, not(target_os = "macos")))]
       {
-         unsafe { elf::parse_live_main() }
+         unsafe { elf::parse_live_main(tables) }
       }
    }
 
@@ -291,9 +299,30 @@ mod tests {
    fn live_image_and_its_file_share_the_signature_cache_key() {
       let file = std::fs::read(std::env::current_exe().unwrap()).unwrap();
       let offline = BinaryImage::from_bytes(&file).unwrap();
-      // SAFETY: The test executable stays mapped until the process exits.
-      let live = unsafe { BinaryImage::current_process() }.unwrap();
-      assert_eq!(live.build_id, offline.build_id);
-      assert_eq!(live.sig_cache_key(), offline.sig_cache_key());
+      assert!(!offline.function_starts.is_empty());
+      for tables in [Tables::Read, Tables::Skip] {
+         // SAFETY: The test executable stays mapped until the process exits.
+         let live = unsafe { BinaryImage::current_process(tables) }.unwrap();
+         assert_eq!(live.build_id, offline.build_id);
+         assert_eq!(live.sig_cache_key(), offline.sig_cache_key());
+
+         let rvas = |img: &BinaryImage<'_>, vas: &mut dyn Iterator<Item = u64>| {
+            vas.map(|va| img.va_to_rva(va)).collect::<Vec<_>>()
+         };
+         let starts = |img: &BinaryImage<'_>| rvas(img, &mut img.function_starts.iter().copied());
+         let relocs = |img: &BinaryImage<'_>| {
+            rvas(
+               img,
+               &mut img.relocs.iter().flat_map(|r| [r.va, r.target_va]),
+            )
+         };
+         match tables {
+            Tables::Read => {
+               assert_eq!(starts(&live), starts(&offline));
+               assert_eq!(relocs(&live), relocs(&offline));
+            },
+            Tables::Skip => assert!(live.function_starts.is_empty() && live.relocs.is_empty()),
+         }
+      }
    }
 }

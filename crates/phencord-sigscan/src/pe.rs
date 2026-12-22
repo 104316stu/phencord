@@ -1,3 +1,4 @@
+#[cfg(target_os = "windows")] use crate::image::Tables;
 use crate::{
    build_id::pe_build_id,
    image::{
@@ -249,7 +250,7 @@ pub fn parse_offline<'a>(bytes: &'a [u8]) -> Result<BinaryImage<'a>, ParseError>
 /// Assumes the main executable module stays mapped for the lifetime of the
 /// process.
 #[cfg(target_os = "windows")]
-pub unsafe fn parse_live_main() -> Result<BinaryImage<'static>, ParseError> {
+pub unsafe fn parse_live_main(tables: Tables) -> Result<BinaryImage<'static>, ParseError> {
    const IMAGE_SCN_MEM_READ: u32 = 0x4000_0000;
 
    #[link(name = "kernel32")]
@@ -405,6 +406,7 @@ pub unsafe fn parse_live_main() -> Result<BinaryImage<'static>, ParseError> {
 
    let text = text_sec.ok_or(ParseError::MissingSection(".text"))?;
    let function_starts = pdata_slice
+      .filter(|_| tables == Tables::Read)
       .map(|s| parse_pdata_starts(s, base_va, arch, &text))
       .unwrap_or_default();
 

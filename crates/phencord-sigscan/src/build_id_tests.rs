@@ -332,9 +332,9 @@ fn key_follows_build_id_and_sampled_code() {
       assert_ne!(key(&changed), base, "code byte {at}");
    }
 
-   let mut fewer_functions = original.clone();
-   fewer_functions[TEXT_OFF + TEXT_LEN + 3] = 0;
-   assert_ne!(key(&fewer_functions), base);
+   let mut without_tables = BinaryImage::from_bytes(&original).unwrap();
+   without_tables.function_starts.clear();
+   assert_eq!(without_tables.sig_cache_key(), base);
 }
 
 #[test]
