@@ -195,7 +195,8 @@ fn load_or_scan_sigs(
       t0.elapsed().as_secs_f64() * 1000.0
    );
 
-   if let Some(path) = cache_path {
+   // Without the function table the scan finds nothing worth keeping.
+   if let Some(path) = cache_path.filter(|_| report.function_count > 0) {
       if let Err(e) = write_sig_cache_atomic(&path, &report) {
          log::warn!("sigscan: signatures not cached: {e:#}");
       }
@@ -727,6 +728,16 @@ mod tests {
       fs::remove_file(&path).unwrap();
       assert_eq!(count(Some(&key)), 4242);
       assert_eq!(read_sig_cache(&path, &image).unwrap().function_count, 4242);
+
+      // The table could not be read. The next start tries again.
+      fs::remove_file(&path).unwrap();
+      let without_table = BinaryImage {
+         function_starts: Vec::new(),
+         ..image
+      };
+      let scan = || locate_all(&without_table);
+      load_or_scan_sigs(&paths, &without_table, Some(&key), scan);
+      assert!(!path.exists());
 
       let _ = fs::remove_dir_all(&root);
    }
