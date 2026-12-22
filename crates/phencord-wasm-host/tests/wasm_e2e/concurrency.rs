@@ -358,16 +358,20 @@ fn answers_wait_behind_the_events_before_them() {
    };
 
    // Nobody runs the plugin for it here, on Discord's UI thread for example.
-   assert!(host.queue_gateway_event(command("set_ui_ok")));
+   assert!(host.queue_gateway_event(command("attachment_probe")));
    assert!(host.queue_answer(V2, file(20 * 1024)));
    assert_eq!(css(&backend, V2).unwrap(), asked);
+   host.run_waiting_events(1);
+   // The event says what it asked for, and the answer came after it.
+   let read = format!("/* attach:{req_id}:ok:{} */", 20 * 1024);
+   assert_eq!(css(&backend, V2).unwrap(), read);
+   assert_eq!(backend.snapshot().refreshes, [V2]);
+
+   // The answer behind a trap is not for the plugin that runs after it.
    assert!(host.queue_gateway_event(command("panic_trap")));
    assert!(host.queue_answer(V2, file(1)));
    host.run_waiting_events(1);
-   // The long one arrived before the trap, and the one behind it was not for
-   // the plugin that runs now.
    assert_eq!(host.plugin_health(V2), PluginHealth::NeedsRestart);
-   assert_eq!(backend.snapshot().refreshes, [V2]);
    assert!(!host.queue_answer(V2, file(1)), "nobody asked");
    assert!(!host.queue_answer(V1, file(1)), "not granted");
    host.run_waiting_events(1);

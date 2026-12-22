@@ -571,6 +571,48 @@ fn events_reach_a_plugin_that_starts_and_one_that_runs() {
 }
 
 #[test]
+fn answers_reach_the_plugin_that_asked_by_themselves() {
+   use crate::{
+      actions::tests_store::{
+         MockStore,
+         StoreActionsTestGuard,
+      },
+      plugins::api::{
+         actions::StoreGuild,
+         set_current_user_id,
+      },
+   };
+   const GUILD: u64 = 110_000_000_000_000_001;
+
+   let wasm = build_plugin("plugins/wasm/server-info", "phencord-plugin-server-info");
+   let _g = Guard::acquire();
+   let actions = StoreActionsTestGuard::new();
+   actions.set_full_addrs();
+   let mut store = MockStore::default();
+   store.guilds.insert(GUILD, StoreGuild {
+      id: GUILD,
+      name: "Server".to_owned(),
+      ..Default::default()
+   });
+   actions.set_mock_store(store);
+   set_current_user_id(42);
+   let home = TempHome::new("answers");
+   let paths = home.paths();
+   fs::write(paths.plugins_dir.join("serverInfo.wasm"), wasm).unwrap();
+   pre_scan_for_boot(&paths);
+   super::sync_config(&enabled("serverInfo"));
+
+   let panel = || super::get_panel_snapshot("serverInfo", "server-info");
+   assert_eq!(panel(), None);
+   // It asks which servers there are, and then for the one it was told.
+   for _ in 0..2 {
+      crate::actions::on_ui_thread();
+   }
+   let panel = panel().expect("nobody handed it the answers");
+   assert!(panel.contains("\"Server\""), "{panel}");
+}
+
+#[test]
 fn event_names_the_account_of_its_connection() {
    let wasm = build_plugin(
       "plugins/wasm/relationship-notifier",

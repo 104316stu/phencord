@@ -448,6 +448,7 @@ fn one_file_in_two_directories_uses_one_entry() {
       (report, host.discovered_plugins())
    };
    let first = scan();
+   assert_eq!(first.0.rejected, []);
    let before = stamp(&plugins.index);
    assert_eq!(scan(), first);
    assert_eq!(stamp(&plugins.index), before);
