@@ -82,6 +82,7 @@ use crate::{
       BUDGET_V2_ATTACHMENT,
       BUDGET_V2_EVENT,
       BUDGET_V2_REST,
+      store_response_budget,
    },
    store_state_v2::RequestKind,
 };
@@ -382,7 +383,7 @@ impl ActiveInstanceV2 {
       let Some(ref guest) = exports.async_cb else {
          return Ok(());
       };
-      arm_call(&mut self.store, BUDGET_V2_ASYNC).map_err(fmt_wt_err)?;
+      arm_call(&mut self.store, store_response_budget(res)).map_err(fmt_wt_err)?;
       let wit_res = res
          .map(|list| {
             list

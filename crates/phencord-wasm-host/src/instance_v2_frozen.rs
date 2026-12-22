@@ -102,6 +102,7 @@ use crate::{
       BUDGET_V2_ATTACHMENT,
       BUDGET_V2_EVENT,
       BUDGET_V2_REST,
+      store_response_budget,
    },
    store_state::PluginStoreState,
 };
@@ -419,7 +420,7 @@ pub(crate) fn call_on_store_response(
    let Some(ref guest) = exports.async_cb else {
       return Ok(());
    };
-   arm_call(store, BUDGET_V2_ASYNC).map_err(fmt_wt_err)?;
+   arm_call(store, store_response_budget(res)).map_err(fmt_wt_err)?;
    let wit_res = res
       .map(|list| {
          list

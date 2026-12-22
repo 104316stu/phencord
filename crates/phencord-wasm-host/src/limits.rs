@@ -39,6 +39,24 @@ pub struct CallBudget {
    pub epoch_ticks: u64,
 }
 
+impl CallBudget {
+   /// Adds what a plugin needs to read `bytes` of JSON, which is up to 110 fuel
+   /// per byte. Nothing is added for the part above 1 MiB.
+   #[must_use]
+   pub const fn reading(self, bytes: usize) -> Self {
+      const MAX_BYTES: u64 = 1024 * 1024;
+      let bytes = if bytes as u64 > MAX_BYTES {
+         MAX_BYTES
+      } else {
+         bytes as u64
+      };
+      Self {
+         fuel:        self.fuel + bytes * 160,
+         epoch_ticks: self.epoch_ticks + bytes / 4096,
+      }
+   }
+}
+
 /// Budget for reading `export manifest()`.
 pub const BUDGET_MANIFEST: CallBudget = CallBudget {
    fuel:        1_000_000,
