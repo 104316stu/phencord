@@ -102,6 +102,9 @@ fn addr_conflicts(pc: usize, lr: usize, target: usize, patch_end: usize) -> bool
    (pc >= target && pc < patch_end) || (lr >= target && lr < patch_end)
 }
 
+/// Threads that may start while the others are being suspended.
+const SPARE_THREADS: usize = 64;
+
 pub(super) struct ParkedThreads {
    task:    u32,
    threads: Vec<u32>,
@@ -119,46 +122,15 @@ impl ParkedThreads {
       let patch_end = target.saturating_add(patch_len);
 
       for _attempt in 0..8 {
-         let me = unsafe { mach_thread_self() };
-         let mut list: *mut u32 = std::ptr::null_mut();
-         let mut count: u32 = 0;
-
-         let kr = unsafe { task_threads(task, &mut list, &mut count) };
-         if kr != 0 {
-            unsafe { mach_port_deallocate(task, me) };
-            return Err(HookError::MemoryProtect {
-               addr: target,
-               code: kr,
+         let mut parked = Self {
+            task,
+            threads: Vec::new(),
+         };
+         let conflict = !unsafe { parked.suspend_all(target)? }
+            || parked.threads.iter().any(|&th| {
+               unsafe { thread_pc_and_lr(th) }
+                  .is_some_and(|(pc, lr)| addr_conflicts(pc, lr, target, patch_end))
             });
-         }
-
-         // Allocate full capacity BEFORE suspending any thread so `push` never
-         // calls malloc.
-         let mut threads = Vec::with_capacity(count as usize);
-         if !list.is_null() && count > 0 {
-            let slice = unsafe { std::slice::from_raw_parts(list, count as usize) };
-            for &th in slice {
-               if th != me && unsafe { thread_suspend(th) } == 0 {
-                  threads.push(th);
-               } else {
-                  unsafe { mach_port_deallocate(task, th) };
-               }
-            }
-            unsafe {
-               vm_deallocate(
-                  task,
-                  list as usize,
-                  (count as usize) * std::mem::size_of::<u32>(),
-               );
-            }
-         }
-         unsafe { mach_port_deallocate(task, me) };
-
-         let parked = Self { task, threads };
-         let conflict = parked.threads.iter().any(|&th| {
-            unsafe { thread_pc_and_lr(th) }
-               .is_some_and(|(pc, lr)| addr_conflicts(pc, lr, target, patch_end))
-         });
          if !conflict {
             return Ok(parked);
          }
@@ -168,6 +140,62 @@ impl ParkedThreads {
       }
 
       Err(HookError::Busy { addr: target })
+   }
+
+   /// Returns `false` when new threads kept coming.
+   unsafe fn suspend_all(&mut self, target: usize) -> Result<bool> {
+      // A thread may start another one until it is suspended itself.
+      for _pass in 0..8 {
+         if !unsafe { self.suspend_new(target)? } {
+            return Ok(true);
+         }
+      }
+      Ok(false)
+   }
+
+   /// Suspends the threads that still run. Returns whether there were any.
+   unsafe fn suspend_new(&mut self, target: usize) -> Result<bool> {
+      let mut list: *mut u32 = std::ptr::null_mut();
+      let mut count: u32 = 0;
+      let kr = unsafe { task_threads(self.task, &mut list, &mut count) };
+      if kr != 0 {
+         return Err(HookError::MemoryProtect {
+            addr: target,
+            code: kr,
+         });
+      }
+      if list.is_null() {
+         return Ok(false);
+      }
+      if self.threads.is_empty() {
+         // The others still run, so none of them holds the heap lock for good.
+         self.threads.reserve(count as usize + SPARE_THREADS);
+      }
+      let me = unsafe { mach_thread_self() };
+      let mut found = false;
+      let slice = unsafe { std::slice::from_raw_parts(list, count as usize) };
+      for &th in slice {
+         let runs = th != me && !self.threads.contains(&th);
+         found |= runs;
+         if runs
+            && self.threads.len() < self.threads.capacity()
+            && unsafe { thread_suspend(th) } == 0
+         {
+            self.threads.push(th);
+         } else {
+            // Every listing hands out one more reference.
+            unsafe { mach_port_deallocate(self.task, th) };
+         }
+      }
+      unsafe {
+         mach_port_deallocate(self.task, me);
+         vm_deallocate(
+            self.task,
+            list as usize,
+            (count as usize) * std::mem::size_of::<u32>(),
+         );
+      }
+      Ok(found)
    }
 }
 
@@ -186,7 +214,67 @@ impl Drop for ParkedThreads {
 
 #[cfg(test)]
 mod tests {
-   use super::addr_conflicts;
+   use std::{
+      sync::atomic::{
+         AtomicBool,
+         AtomicU64,
+         Ordering,
+      },
+      thread,
+      time::{
+         Duration,
+         Instant,
+      },
+   };
+
+   use super::{
+      ParkedThreads,
+      addr_conflicts,
+   };
+   use crate::memory::{
+      macos::{
+         lock_patch,
+         mach_task_self_,
+      },
+      test_lock,
+   };
+
+   #[test]
+   fn threads_that_start_meanwhile_stand_still_too() {
+      static WORK: AtomicU64 = AtomicU64::new(0);
+
+      let _serial = test_lock();
+      let _patch = lock_patch();
+      let stop = AtomicBool::new(false);
+      let mut moved = 0;
+      thread::scope(|scope| {
+         scope.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+               let short = thread::spawn(|| {
+                  for _ in 0..10_000 {
+                     WORK.fetch_add(1, Ordering::Relaxed);
+                  }
+               });
+               let _ = short.join();
+            }
+         });
+         for _ in 0..500 {
+            // SAFETY: Only this thread runs until `parked` is dropped, and it
+            // neither allocates nor takes a lock.
+            let parked = unsafe { ParkedThreads::suspend_others(mach_task_self_, 0x1000, 16) };
+            let before = WORK.load(Ordering::Relaxed);
+            let began = Instant::now();
+            while began.elapsed() < Duration::from_micros(100) {}
+            moved += u32::from(parked.is_ok() && WORK.load(Ordering::Relaxed) != before);
+            drop(parked);
+            thread::yield_now();
+         }
+         stop.store(true, Ordering::Relaxed);
+      });
+      // Listing the threads once lets one through more than every other time. A
+      // thread whose creator stopped inside the kernel can still slip through.
+      assert!(moved <= 10, "{moved} of 500");
+   }
 
    #[test]
    fn addr_conflicts_catches_both_pc_and_lr_inside_patch_range() {
