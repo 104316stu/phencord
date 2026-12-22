@@ -3,7 +3,6 @@
 
 use std::{
    env,
-   fs,
    sync::{
       Mutex,
       PoisonError,
@@ -28,13 +27,14 @@ use phencord_common::{
       HookState,
    },
    logging,
-   paths::file_sha256,
 };
 use phencord_sigscan::{
    BinaryImage,
    SCAN_SCHEMA_VERSION,
    ScanReport,
    locate_all,
+   read_sig_cache,
+   write_sig_cache_atomic,
 };
 use phencord_themes::ThemeEngine;
 
@@ -170,29 +170,18 @@ where
 fn load_or_scan_sigs(
    paths: &PhencordPaths,
    image: &BinaryImage<'_>,
-   sha: Option<&str>,
+   key: Option<&str>,
 ) -> ScanReport {
-   if let Some(sha) = sha {
-      let cache_path = paths.sig_cache_path(sha);
-      if let Ok(raw) = fs::read_to_string(&cache_path) {
-         if let Ok(cached) = serde_json::from_str::<ScanReport>(&raw) {
-            if cached.schema_version == SCAN_SCHEMA_VERSION
-               && cached.format == image.format
-               && cached.arch == image.arch
-            {
-               log::info!("sigscan: loaded cached signatures v{SCAN_SCHEMA_VERSION} for {sha}");
-               return cached;
-            }
-            log::info!(
-               "sigscan: cached schema/target mismatch (v{}, {:?}/{:?}) != (v{SCAN_SCHEMA_VERSION}, {:?}/{:?}), rescanning",
-               cached.schema_version,
-               cached.format,
-               cached.arch,
-               image.format,
-               image.arch,
-            );
-         }
-      }
+   let cache_path = key.map(|key| paths.sig_cache_path(key));
+   if let Some(cached) = cache_path
+      .as_deref()
+      .and_then(|path| read_sig_cache(path, image))
+   {
+      log::info!(
+         "sigscan: loaded cached signatures v{SCAN_SCHEMA_VERSION} for {}",
+         key.unwrap_or_default()
+      );
+      return cached;
    }
 
    let t0 = Instant::now();
@@ -204,13 +193,9 @@ fn load_or_scan_sigs(
       t0.elapsed().as_secs_f64() * 1000.0
    );
 
-   if let Some(sha) = sha {
-      let cache_path = paths.sig_cache_path(sha);
-      if let Ok(json) = serde_json::to_string_pretty(&report) {
-         let tmp_path = cache_path.with_extension(format!("json.tmp.{}", std::process::id()));
-         if fs::write(&tmp_path, json).is_ok() && fs::rename(&tmp_path, &cache_path).is_err() {
-            let _ = fs::remove_file(&tmp_path);
-         }
+   if let Some(path) = cache_path {
+      if let Err(e) = write_sig_cache_atomic(&path, &report) {
+         log::warn!("sigscan: signatures not cached: {e:#}");
       }
    }
    report
@@ -218,6 +203,15 @@ fn load_or_scan_sigs(
 
 pub(crate) fn apply_all_user_config(paths: &PhencordPaths) {
    apply_all_user_config_scoped(paths, watcher::ReloadScope::ALL);
+}
+
+/// Applies the theme, fonts and backdrop once Discord runs.
+///
+/// `run_plugin_boot` applied everything about plugins before that. Doing it
+/// again here would scan the `.wasm` files a second time and hold the bridge
+/// lock while Discord draws its first frames.
+pub(crate) fn apply_initial_user_config(paths: &PhencordPaths) {
+   apply_all_user_config_scoped(paths, watcher::ReloadScope::ASSETS);
 }
 
 /// Applies user configuration changes limited to `scope`.
@@ -391,15 +385,14 @@ pub(crate) fn bootstrap_entry() {
       return;
    };
    let _ = paths.ensure_dirs();
-   self_update::cleanup_stale_update_artifacts(&paths);
    logging::init_file_logger(&paths.log_file, false);
 
    let mut cfg = PhencordConfig::load_or_default(&paths.config_file).unwrap_or_default();
    let safe_mode = boot_gate::is_safe_start(&mut cfg, &paths.config_file);
 
-   let exe_sha = env::current_exe().ok().and_then(|p| file_sha256(&p).ok());
-   let _ = crate::startup_timings::record_startup_timing("exe_hash:done");
-   health::set_binary_info(exe_sha.clone(), safe_mode);
+   // `phencord-bootstrap` adds the digest of the executable. Hashing 400 MiB
+   // here would keep Discord from its `main()`.
+   health::set_binary_info(None, safe_mode);
 
    // Apply Discord's crash-report env switch synchronously while
    // single-threaded, before Discord spawns background threads or
@@ -409,11 +402,9 @@ pub(crate) fn bootstrap_entry() {
    }
 
    log::info!(
-      "phencord loader initialized (os={}, arch={}, safe_mode={}, sha={})",
+      "phencord loader initialized (os={}, arch={}, safe_mode={safe_mode})",
       env::consts::OS,
       env::consts::ARCH,
-      safe_mode,
-      exe_sha.as_deref().unwrap_or("unknown")
    );
 
    // Phase 1: Live Mach-O/PE/ELF image parse + synchronous access-gate patch in
@@ -427,8 +418,11 @@ pub(crate) fn bootstrap_entry() {
          return;
       },
    };
+   let _ = crate::startup_timings::record_startup_timing("image:open");
    let base_live = image.base_va as usize;
-   let report = load_or_scan_sigs(&paths, &image, exe_sha.as_deref());
+   // Before the first hook, the key covers samples of the code.
+   let sig_key = image.sig_cache_key();
+   let report = load_or_scan_sigs(&paths, &image, Some(&sig_key));
    let _ = crate::startup_timings::record_startup_timing("sigscan:done");
    health::set_subsystem(
       "sigscan",
@@ -519,7 +513,6 @@ pub(crate) fn bootstrap_entry() {
          health::set_subsystem("mana_theme", HookState::Failed, e.clone());
       },
    }
-   let _ = crate::startup_timings::record_startup_timing("settings_theme:hooked");
 
    // Record shared message JSON pipeline & native plugin RVAs WITHOUT attaching
    // any hooks yet (strictly lazy).
@@ -580,15 +573,20 @@ pub(crate) fn bootstrap_entry() {
       unsafe { menus::init(base_live, menu_sigs) };
    }
 
+   let _ = crate::startup_timings::record_startup_timing("hooks:done");
+
    // Zero-Wasmtime manifest pre-scan so shadowed native plugins never activate
    // at cold boot.
    crate::wasm_bridge::pre_scan_for_boot(&paths);
+   let _ = crate::startup_timings::record_startup_timing("wasm:prescan");
    // SAFETY: `base_live` and `fn_sigs` were verified against the live Discord
    // Phoenix image.
    let _ = run_plugin_boot(&report, &cfg, |fn_sigs| unsafe {
       fakenitro::install(base_live, fn_sigs)
    });
+   // Discord's `main()` waited until here.
    let _ = crate::startup_timings::record_startup_timing("plugins:boot_done");
+   crate::startup_timings::log_startup_timings();
 
    // Defer UI/runtime startup to a background thread so dyld/OS loader returns
    // immediately.
@@ -619,9 +617,19 @@ pub(crate) fn bootstrap_entry() {
             Err(e) => health::set_subsystem("gateway", HookState::Failed, e.clone()),
          }
 
-         apply_all_user_config(&paths);
+         apply_initial_user_config(&paths);
          watcher::spawn_file_watcher(paths.clone());
          let _ = crate::startup_timings::record_startup_timing("bootstrap:ready");
+         crate::startup_timings::log_startup_timings();
+
+         // Slow file work nothing above waits for.
+         self_update::cleanup_stale_update_artifacts(&paths);
+         log::info!(
+            "discord binary: sha256={}",
+            self_update::running_binary_sha256(&paths)
+               .as_deref()
+               .unwrap_or("unknown")
+         );
 
          // Background update check -> drives Discord-style interactive update
          // popup.
@@ -633,9 +641,62 @@ pub(crate) fn bootstrap_entry() {
 
 #[cfg(test)]
 mod tests {
+   use std::fs;
+
+   use phencord_sigscan::{
+      Arch,
+      BinaryFormat,
+      Section,
+      image::PointerMode,
+      prewarm_sig_cache,
+   };
    use serde_json::json;
 
    use super::*;
+
+   #[test]
+   fn stored_signatures_replace_the_scan() {
+      let root = env::temp_dir().join(format!("phencord-boot-sigs-{}", std::process::id()));
+      let _ = fs::remove_dir_all(&root);
+      let paths = PhencordPaths::from_root(root.clone());
+      let code = [0u8; 64];
+      let image = BinaryImage {
+         format:          BinaryFormat::MachO,
+         arch:            Arch::Arm64,
+         base_va:         0x1_0000_0000,
+         slide:           0,
+         text:            Section {
+            name:       "__text".to_owned(),
+            va:         0x1_0000_4000,
+            bytes:      &code,
+            executable: true,
+         },
+         rodata:          Vec::new(),
+         data:            Vec::new(),
+         function_starts: vec![0x1_0000_4000],
+         pointer_mode:    PointerMode::Direct,
+         relocs:          Vec::new(),
+         build_id:        None,
+      };
+      let key = image.sig_cache_key();
+
+      // A report of the installer, marked so that a scan would not return it.
+      let mut stored = locate_all(&image);
+      stored.function_count = 4242;
+      assert!(prewarm_sig_cache(&paths, &image, &stored));
+      let count = |key| load_or_scan_sigs(&paths, &image, key).function_count;
+      assert_eq!(count(Some(&key)), 4242);
+      assert_eq!(count(None), 1);
+
+      // One that cannot be used is scanned for and replaced.
+      let path = paths.sig_cache_path(&key);
+      stored.schema_version -= 1;
+      write_sig_cache_atomic(&path, &stored).unwrap();
+      assert_eq!(count(Some(&key)), 1);
+      assert_eq!(read_sig_cache(&path, &image).unwrap().function_count, 1);
+
+      let _ = fs::remove_dir_all(&root);
+   }
 
    #[test]
    fn should_block_crash_reports_at_boot_respects_defaults_aliases_sentry_and_safe_mode() {

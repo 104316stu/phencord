@@ -54,7 +54,10 @@ use phencord_updater::{
    extract_release_archive,
    set_banner,
 };
-pub(crate) use phoenix_info::detect_installed_phoenix;
+pub(crate) use phoenix_info::{
+   detect_installed_phoenix,
+   running_binary_sha256,
+};
 pub(crate) use phoenix_update::{
    start_combined_update,
    start_discord_update,

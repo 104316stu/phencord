@@ -513,3 +513,71 @@ fn boot_scan_keeps_its_index_under_cache_and_refuses_symlinks() {
       assert_eq!(fs::read(&outside).unwrap(), b"keep");
    }
 }
+
+/// What the constructor and then `phencord-bootstrap` do at a start.
+#[test]
+fn first_config_application_loads_the_theme_and_leaves_plugins_alone() {
+   let _g = Guard::acquire();
+   let home = TempHome::new("first-apply");
+   let paths = home.paths();
+   paths.ensure_dirs().unwrap();
+   let add_plugin = |id: &str| {
+      fs::write(
+         paths.plugins_dir.join(format!("{id}.wasm")),
+         encode_manifest_wasm(&manifest(id)),
+      )
+      .unwrap();
+   };
+   add_plugin("disableCallIdle");
+   fs::write(
+      paths.themes_dir.join("first.theme.css"),
+      ":root { --bg-4: #101218; }",
+   )
+   .unwrap();
+   let mut cfg = PhencordConfig {
+      active_theme: Some("first.theme.css".to_owned()),
+      ..PhencordConfig::default()
+   };
+   cfg.plugins.insert("disableCallIdle".to_owned(), true);
+   cfg.save(&paths.config_file).unwrap();
+   let report = serde_json::from_value(serde_json::json!({
+      "format": "macho",
+      "arch": "arm64",
+      "base_va": 0,
+      "text_size": 0,
+      "function_count": 0,
+      "access_gate": { "Err": "" },
+      "mana_theme": { "Err": "" },
+      "gateway": { "Err": "" },
+      "settings": { "Err": "" },
+      "gpui": { "Err": "" },
+      "fake_nitro": { "Err": "" },
+   }))
+   .unwrap();
+
+   pre_scan_for_boot(&paths);
+   crate::bootstrap::run_plugin_boot(&report, &cfg, |_| unreachable!("no FakeNitro signatures"));
+   // The plugin part of the config is in place when the constructor returns.
+   // This plugin has no code, so enabling it trips its breaker.
+   assert_eq!(*current_config_for_tests(), cfg);
+   let booted = ui_snapshot();
+   assert!(matches!(
+      booted.plugins[0].health,
+      PluginHealth::Tripped { .. }
+   ));
+   let theme = phencord_themes::ThemeEngine::global();
+   assert!(theme.active_sheet().is_none());
+
+   // A second scan would find this file.
+   add_plugin("clearURLs");
+   crate::bootstrap::apply_initial_user_config(&paths);
+   drain_worker_for_tests();
+   assert!(theme.active_sheet().is_some());
+   assert_eq!(ui_snapshot().plugins, booted.plugins);
+
+   crate::apply_all_user_config(&paths);
+   drain_worker_for_tests();
+   assert_eq!(ui_snapshot().plugins.len(), 2);
+
+   let _ = theme.reload_from_config(&paths, &PhencordConfig::default());
+}
