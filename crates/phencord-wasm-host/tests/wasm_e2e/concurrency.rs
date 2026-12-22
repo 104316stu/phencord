@@ -272,6 +272,28 @@ fn long_event_after_a_short_one_holds_up_no_frame() {
 }
 
 #[test]
+fn waiting_frame_goes_on_when_something_long_comes() {
+   let (mut host, backend) = both_faulty();
+   host.sync_enabled(&ids(&[V2]));
+   host.dispatch_gateway_event(&command("set_ui_ok"));
+   let plugins = Arc::clone(host.live());
+   assert_eq!(frame(&plugins).len(), 1);
+
+   let (entered, release) = backend.hold_next_event();
+   assert!(plugins.queue_gateway_event(command("{}")));
+   let events = hand_over(&plugins);
+   entered.recv_timeout(PATIENCE).unwrap();
+   let (tx, drawn) = channel();
+   let screen = Arc::clone(&plugins);
+   thread::spawn(move || tx.send(frame(&screen).len()));
+   assert!(drawn.recv_timeout(Duration::from_millis(100)).is_err());
+   assert!(plugins.queue_gateway_event(long_event("SESSIONS_REPLACE")));
+   assert_eq!(drawn.recv_timeout(PATIENCE), Ok(1));
+   drop(release);
+   events.join().unwrap();
+}
+
+#[test]
 fn frame_waits_for_a_short_event_also_after_a_long_one() {
    let (mut host, backend) = both_faulty();
    host.sync_enabled(&ids(&[V2]));
@@ -391,6 +413,39 @@ fn answers_wait_behind_the_events_before_them() {
 }
 
 #[test]
+fn answer_that_comes_while_the_plugin_starts_reaches_it() {
+   let (mut host, backend) = both_faulty();
+   let plugins = Arc::clone(host.live());
+   backend.set_string(V2, "mode", "ask_in_enable");
+   let answer = || Answer::VisibleChannel(backend.snapshot().v2.next_req_id, None);
+
+   // `enable()` runs for the first time.
+   assert!(host.choose(&ids(&[V2])));
+   let (entered, release) = backend.hold_next_css();
+   let starter = Arc::clone(&plugins);
+   let start = thread::spawn(move || starter.start_chosen(1, || true));
+   entered.recv_timeout(PATIENCE).unwrap();
+   assert!(plugins.queue_answer(V2, answer()));
+   drop(release);
+   start.join().unwrap();
+   plugins.run_waiting_events(1);
+   assert_eq!(css(&backend, V2).unwrap(), "/* visch:1:None */");
+
+   // And once more after a trap, for a hook call.
+   host.dispatch_gateway_event(&command("panic_trap"));
+   assert!(!plugins.queue_answer(V2, answer()), "nobody asked");
+   let (entered, release) = backend.hold_next_css();
+   let caller = Arc::clone(&plugins);
+   let call = thread::spawn(move || open_url(&caller));
+   entered.recv_timeout(PATIENCE).unwrap();
+   assert!(plugins.queue_answer(V2, answer()));
+   drop(release);
+   call.join().unwrap();
+   plugins.run_waiting_events(1);
+   assert_eq!(css(&backend, V2).unwrap(), "/* visch:2:None */");
+}
+
+#[test]
 fn plugin_reads_the_rest_answers_it_subscribed_to() {
    let (mut host, backend) = both_faulty();
    host.sync_enabled(&ids(&[V2]));
@@ -422,39 +477,6 @@ fn plugin_reads_the_rest_answers_it_subscribed_to() {
    assert!(!read(RestInterceptClass::ChannelMessages, 256 * 1024 + 1));
    assert_eq!(css(&backend, V2).unwrap(), last);
    assert!(!host.queue_rest_event(V1, &rest(RestInterceptClass::ChannelMessages, 3)));
-}
-
-#[test]
-fn answer_that_comes_while_the_plugin_starts_reaches_it() {
-   let (mut host, backend) = both_faulty();
-   let plugins = Arc::clone(host.live());
-   backend.set_string(V2, "mode", "ask_in_enable");
-   let answer = || Answer::VisibleChannel(backend.snapshot().v2.next_req_id, None);
-
-   // `enable()` runs for the first time.
-   assert!(host.choose(&ids(&[V2])));
-   let (entered, release) = backend.hold_next_css();
-   let starter = Arc::clone(&plugins);
-   let start = thread::spawn(move || starter.start_chosen(1, || true));
-   entered.recv_timeout(PATIENCE).unwrap();
-   assert!(plugins.queue_answer(V2, answer()));
-   drop(release);
-   start.join().unwrap();
-   plugins.run_waiting_events(1);
-   assert_eq!(css(&backend, V2).unwrap(), "/* visch:1:None */");
-
-   // And once more after a trap, for a hook call.
-   host.dispatch_gateway_event(&command("panic_trap"));
-   assert!(!plugins.queue_answer(V2, answer()), "nobody asked");
-   let (entered, release) = backend.hold_next_css();
-   let caller = Arc::clone(&plugins);
-   let call = thread::spawn(move || open_url(&caller));
-   entered.recv_timeout(PATIENCE).unwrap();
-   assert!(plugins.queue_answer(V2, answer()));
-   drop(release);
-   call.join().unwrap();
-   plugins.run_waiting_events(1);
-   assert_eq!(css(&backend, V2).unwrap(), "/* visch:2:None */");
 }
 
 #[test]

@@ -17,6 +17,8 @@ use std::{
          Ordering,
       },
    },
+   thread,
+   time::Duration,
 };
 
 use phencord_sdk::{
@@ -61,6 +63,10 @@ use crate::{
       HostInitError,
    },
 };
+
+/// How often a frame that waits for a plugin looks whether it is still worth
+/// it.
+const FRAME_CHECK_INTERVAL: Duration = Duration::from_micros(50);
 
 /// # Locks
 /// `instance` is held for a whole guest call, `code` while the plugin compiles,
@@ -191,16 +197,20 @@ impl PluginSlot {
    /// Same as [`Self::instance`] for a frame Discord lays out now, which goes
    /// on without the plugin when that is busy for long.
    pub(super) fn instance_for_frame(&self) -> Option<MutexGuard<'_, Option<ActiveInstance>>> {
-      match self.instance.try_lock() {
-         Ok(instance) => Some(instance),
-         Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-         Err(TryLockError::WouldBlock) => {
-            // The holder begins the long call before it takes a long message
-            // out of the inbox, so one of the two shows it.
-            let busy =
-               self.waiting() == Some(Waiting::Long) || self.long_call.load(Ordering::SeqCst);
-            (!busy).then(|| self.instance())
-         },
+      loop {
+         match self.instance.try_lock() {
+            Ok(instance) => return Some(instance),
+            Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => {},
+         }
+         // The holder begins the long call before it takes a long message out
+         // of the inbox, so one of the two shows it.
+         if self.waiting() == Some(Waiting::Long) || self.long_call.load(Ordering::SeqCst) {
+            return None;
+         }
+         // Something long may come while the holder is busy with short
+         // messages.
+         thread::sleep(FRAME_CHECK_INTERVAL);
       }
    }
 
