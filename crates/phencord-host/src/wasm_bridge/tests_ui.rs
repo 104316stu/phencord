@@ -570,10 +570,19 @@ fn first_config_application_loads_the_theme_and_leaves_plugins_alone() {
 
    // A second scan would find this file.
    add_plugin("clearURLs");
-   crate::bootstrap::apply_initial_user_config(&paths);
+   crate::bootstrap::apply_initial_user_config(&paths, &cfg);
    drain_worker_for_tests();
    assert!(theme.active_sheet().is_some());
    assert_eq!(ui_snapshot().plugins, booted.plugins);
+
+   // Edited while the constructor ran.
+   let mut edited = cfg.clone();
+   edited.plugins.insert("disableCallIdle".to_owned(), false);
+   edited.save(&paths.config_file).unwrap();
+   crate::bootstrap::apply_initial_user_config(&paths, &cfg);
+   drain_worker_for_tests();
+   assert_eq!(*current_config_for_tests(), edited);
+   assert_eq!(ui_snapshot().plugins.len(), 2);
 
    crate::apply_all_user_config(&paths);
    drain_worker_for_tests();

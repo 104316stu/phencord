@@ -284,12 +284,15 @@ impl WasmPluginHost {
    /// first enable.
    pub fn enable_plugin(&mut self, id: &str) -> Result<(), HostInitError> {
       let result = self.activate_plugin(id);
-      if let Err(
-         HostInitError::Io(_)
-         | HostInitError::ManifestMismatch(_)
-         | HostInitError::DisallowedImport(_),
-      ) = &result
-      {
+      let about_the_file = |err: &HostInitError| {
+         !matches!(
+            err,
+            HostInitError::PluginNotFound(_)
+               | HostInitError::BreakerTripped { .. }
+               | HostInitError::EngineInit(_)
+         )
+      };
+      if result.as_ref().is_err_and(about_the_file) {
          // The file is not what the index says, the next scan has to read it.
          if let Some(wasm) = self.slots.get(id).and_then(|s| s.source_path.as_deref()) {
             discovery_index::forget(self.discovery_index.as_deref(), wasm);
@@ -676,4 +679,12 @@ impl Drop for WasmPluginHost {
          self.disable_plugin(&id);
       }
    }
+}
+
+#[cfg(test)]
+pub(crate) fn sha256_hex_for_tests(bytes: &[u8]) -> String {
+   sha256_bytes(bytes)
+      .iter()
+      .map(|b| format!("{b:02x}"))
+      .collect()
 }

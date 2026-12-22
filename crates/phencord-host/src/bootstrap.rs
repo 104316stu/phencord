@@ -210,8 +210,14 @@ pub(crate) fn apply_all_user_config(paths: &PhencordPaths) {
 /// `run_plugin_boot` applied everything about plugins before that. Doing it
 /// again here would scan the `.wasm` files a second time and hold the bridge
 /// lock while Discord draws its first frames.
-pub(crate) fn apply_initial_user_config(paths: &PhencordPaths) {
-   apply_all_user_config_scoped(paths, watcher::ReloadScope::ASSETS);
+pub(crate) fn apply_initial_user_config(paths: &PhencordPaths, booted: &PhencordConfig) {
+   let edited = PhencordConfig::load_or_default(&paths.config_file).is_ok_and(|cfg| cfg != *booted);
+   let scope = if edited {
+      watcher::ReloadScope::ALL
+   } else {
+      watcher::ReloadScope::ASSETS
+   };
+   apply_all_user_config_scoped(paths, scope);
 }
 
 /// Applies user configuration changes limited to `scope`.
@@ -617,7 +623,7 @@ pub(crate) fn bootstrap_entry() {
             Err(e) => health::set_subsystem("gateway", HookState::Failed, e.clone()),
          }
 
-         apply_initial_user_config(&paths);
+         apply_initial_user_config(&paths, &cfg);
          watcher::spawn_file_watcher(paths.clone());
          let _ = crate::startup_timings::record_startup_timing("bootstrap:ready");
          crate::startup_timings::log_startup_timings();

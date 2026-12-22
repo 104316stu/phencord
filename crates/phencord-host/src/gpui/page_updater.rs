@@ -5,7 +5,6 @@ use std::sync::PoisonError;
 
 use phencord_common::{
    PhencordConfig,
-   PhencordPaths,
    health::{
       self,
       HookState,
@@ -74,9 +73,7 @@ fn render_phoenix_compat_section(b: &Builder, banner: &UpdateBannerState) -> Raw
       } else {
          let info = crate::self_update::detect_installed_phoenix(
             std::env::current_exe().ok().as_deref(),
-            PhencordPaths::resolve()
-               .ok()
-               .and_then(|paths| crate::self_update::running_binary_sha256(&paths)),
+            snap.binary_sha256.clone(),
          );
          (info.version, Some(info.channel))
       };

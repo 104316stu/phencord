@@ -462,3 +462,47 @@ fn host_compiles_into_the_configured_directory() {
    assert!(host.enable_plugin("alpha").is_err());
    assert_eq!(compiled_files(&cache).len(), 1);
 }
+
+/// A build that got stricter reads an index of the build before it.
+#[test]
+fn file_rejected_by_this_build_leaves_the_index() {
+   let plugins = Plugins::new("index-stricter");
+   let wasm = plugins.write("demo.wasm", &sample_manifest("demo"));
+   assert!(plugins.start().0.has_discovered("demo"));
+
+   let mut bytes = fs::read(&wasm).unwrap();
+   append_custom_section(&mut bytes, MANIFEST_SECTION_NAME, b"{}");
+   fs::write(&wasm, &bytes).unwrap();
+   let sha: String = crate::host::sha256_hex_for_tests(&bytes);
+   let stamp = stamp(&wasm);
+   plugins.edit_entry(&wasm, |entry| {
+      entry["stamp"] = stamp;
+      entry["sha256"] = json!(sha);
+   });
+
+   let mut host = plugins.start().0;
+   assert!(matches!(
+      host.enable_plugin("demo"),
+      Err(HostInitError::DuplicateManifest)
+   ));
+   assert!(!plugins.start().0.has_discovered("demo"));
+}
+
+#[test]
+fn discovery_index_with_different_build_commit_is_ignored() {
+   let plugins = Plugins::new("index-commit-mismatch");
+   let wasm = plugins.write("demo.wasm", &sample_manifest("demo"));
+   assert!(plugins.start().0.has_discovered("demo"));
+
+   // Mutate `host_commit` and poison the cached manifest name to prove the
+   // stale nightly index is discarded and re-read from disk.
+   let mut raw: serde_json::Value =
+      serde_json::from_slice(&fs::read(&plugins.index).unwrap()).unwrap();
+   raw["host_commit"] = json!("deadbeef");
+   let key = fs::canonicalize(&wasm).unwrap().display().to_string();
+   raw["files"][&key]["manifest"]["V1"]["name"] = json!("Poisoned Name");
+   fs::write(&plugins.index, serde_json::to_vec(&raw).unwrap()).unwrap();
+
+   let (host, _) = plugins.start();
+   assert_eq!(host.manifest("demo").unwrap().name, "Sample Plugin");
+}

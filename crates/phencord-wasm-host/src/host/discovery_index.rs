@@ -38,12 +38,14 @@ use crate::manifest::{
 
 const INDEX_SCHEMA: u32 = 1;
 const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
+const HOST_COMMIT: Option<&str> = option_env!("PHENCORD_BUILD_COMMIT");
 const MAX_INDEX_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct IndexFile {
    schema:       u32,
    host_version: String,
+   host_commit:  Option<String>,
    /// Keyed by canonical path.
    files:        BTreeMap<String, IndexedFile>,
 }
@@ -120,7 +122,11 @@ impl DiscoveryIndex {
       let pending = path
          .and_then(|p| read_private(p, MAX_INDEX_BYTES))
          .and_then(|raw| serde_json::from_slice::<IndexFile>(&raw).ok())
-         .filter(|index| index.schema == INDEX_SCHEMA && index.host_version == HOST_VERSION)
+         .filter(|index| {
+            index.schema == INDEX_SCHEMA
+               && index.host_version == HOST_VERSION
+               && index.host_commit.as_deref() == HOST_COMMIT
+         })
          .map(|index| index.files)
          .unwrap_or_default();
       Self {
@@ -183,6 +189,7 @@ impl DiscoveryIndex {
       let index = IndexFile {
          schema:       INDEX_SCHEMA,
          host_version: HOST_VERSION.to_owned(),
+         host_commit:  HOST_COMMIT.map(str::to_owned),
          files:        self.current,
       };
       let saved = serde_json::to_vec(&index)
