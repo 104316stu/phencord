@@ -257,6 +257,11 @@ pub fn launch_with_loader(
    let abs_loader =
       phencord_common::windows_shell::strip_verbatim_prefix(&std::fs::canonicalize(loader_lib)?);
    let app_w = to_wide(exe.as_os_str());
+   // Local change: forward extra Discord arguments, such as `--start-inactive`.
+   let mut cmd_w: Option<Vec<u16>> = std::env::var("PHENCORD_DISCORD_ARGS")
+      .ok()
+      .filter(|v| !v.trim().is_empty())
+      .map(|v| to_wide(OsStr::new(&format!("\"{}\" {v}", exe.display()))));
    let dll_w = to_wide(abs_loader.as_os_str());
    let kernel32_w = to_wide(OsStr::new("kernel32.dll"));
 
@@ -272,7 +277,7 @@ pub fn launch_with_loader(
    let ok = unsafe {
       CreateProcessW(
          app_w.as_ptr(),
-         ptr::null_mut(),
+         cmd_w.as_mut().map_or(ptr::null_mut(), |c| c.as_mut_ptr()),
          ptr::null(),
          ptr::null(),
          0,
