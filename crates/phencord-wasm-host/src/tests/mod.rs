@@ -521,6 +521,28 @@ fn epoch_watchdog_parks_when_idle_and_ticks_only_in_flight() {
 }
 
 #[test]
+fn failed_start_revokes_what_the_host_set_up_early() {
+   let backend = Arc::new(MockHostBackend::new());
+   let mut host = WasmPluginHost::new(Arc::clone(&backend) as Arc<_>);
+   let json = serde_json::to_vec(&sample_manifest("noCode")).unwrap();
+   host
+      .register_wasm_bytes(encode_component_with_sections(&[(
+         MANIFEST_SECTION_NAME,
+         &json,
+      )]))
+      .unwrap();
+   assert!(host.choose(&BTreeSet::from(["noCode".to_owned()])));
+   // The host may do this for a plugin that is only chosen.
+   backend.with_state_mut(|state| {
+      state.css.insert("noCode".to_owned(), "early".to_owned());
+   });
+
+   assert_eq!(host.start_chosen(1, || true), 1);
+   assert!(!host.is_active("noCode") && !host.is_starting("noCode"));
+   assert_eq!(backend.snapshot().css.get("noCode"), None);
+}
+
+#[test]
 fn plugins_that_hide_something_or_hear_messages_start_first() {
    let mut host = WasmPluginHost::new(Arc::new(MockHostBackend::new()));
    let mut all = BTreeSet::new();
@@ -564,4 +586,26 @@ fn plugins_that_hide_something_or_hear_messages_start_first() {
       all.remove(&tried);
    }
    assert_eq!(order, "cccccbbba");
+}
+
+#[test]
+fn switching_a_tripped_plugin_off_and_on_tries_it_again() {
+   let mut host = WasmPluginHost::new(Arc::new(MockHostBackend::new()));
+   let json = serde_json::to_vec(&sample_manifest("noCode")).unwrap();
+   host
+      .register_wasm_bytes(encode_component_with_sections(&[(
+         MANIFEST_SECTION_NAME,
+         &json,
+      )]))
+      .unwrap();
+   let on = BTreeSet::from(["noCode".to_owned()]);
+   host.sync_enabled(&on);
+   assert!(matches!(
+      host.plugin_health("noCode"),
+      PluginHealth::Tripped { .. }
+   ));
+   assert!(!host.choose(&on), "it stays off by itself");
+   assert!(!host.choose(&BTreeSet::new()));
+   assert_eq!(host.plugin_health("noCode"), PluginHealth::Disabled);
+   assert!(host.choose(&on));
 }

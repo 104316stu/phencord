@@ -221,6 +221,34 @@ fn nothing_shows_that_a_plugin_about_to_start_may_hide() {
 }
 
 #[test]
+fn rest_answers_go_to_a_plugin_about_to_start() {
+   use crate::{
+      rest_intercept::ALL_CLASSES_MASK,
+      wasm_v2_io::state::{
+         subscribed_plugins_for_bit,
+         subscribed_rest_classes,
+      },
+   };
+
+   let _g = Guard::acquire();
+   let home = TempHome::new("rest-readers");
+   let paths = home.paths();
+   add_plugin_that_may(GrantV2::DiscordRestIntercept, &paths, "memberCount");
+   add_plugin_that_may(GrantV2::DiscordRestRead, &paths, "callTimer");
+   pre_scan_for_boot(&paths);
+   let mut cfg = enabled("memberCount");
+   cfg.plugins.insert("callTimer".to_owned(), true);
+   assert_eq!(subscribed_rest_classes(), 0);
+
+   assert!(choose_for_boot(&cfg));
+   assert_eq!(subscribed_rest_classes(), ALL_CLASSES_MASK);
+   assert_eq!(subscribed_plugins_for_bit(1), ["memberCount"]);
+   apply_on_worker(&cfg);
+   assert_eq!(subscribed_rest_classes(), 0);
+   assert!(subscribed_plugins_for_bit(1).is_empty());
+}
+
+#[test]
 fn update_compiles_only_plugins_in_use() {
    let _g = Guard::acquire();
    let home = TempHome::new("precompile");
@@ -281,6 +309,99 @@ fn add_plugins_without_code(paths: &PhencordPaths, ids: &[&str]) {
    }
 }
 
+fn health_of(id: &str) -> PluginHealth {
+   let snapshot = ui_snapshot();
+   let plugin = snapshot.plugins.iter().find(|p| p.manifest.id == id);
+   plugin.unwrap().health.clone()
+}
+
+#[test]
+fn command_during_the_starts_goes_first_and_the_rest_follows() {
+   let _g = Guard::acquire();
+   let home = TempHome::new("newer-command");
+   let paths = home.paths();
+   paths.ensure_dirs().unwrap();
+   let ids = ["callTimer", "memberCount", "platformIndicators"];
+   add_plugins_without_code(&paths, &ids);
+   pre_scan_for_boot(&paths);
+   let mut all = PhencordConfig::default();
+   all.plugins.extend(ids.map(|id| (id.to_owned(), true)));
+   let mut without_second = all.clone();
+   without_second
+      .plugins
+      .insert("memberCount".to_owned(), false);
+   {
+      // The worker takes the first command and waits here, so the second one
+      // comes while the plugins of the first are still to start.
+      let _bridge = super::bridge_get().unwrap().lock().unwrap();
+      enqueue_sync_config(next_config_gen(), Arc::new(all));
+      std::thread::sleep(Duration::from_millis(100));
+      enqueue_sync_config(next_config_gen(), Arc::new(without_second));
+   }
+   drain_worker_for_tests();
+
+   // Files without code trip the breaker once they are started.
+   assert!(matches!(
+      health_of("callTimer"),
+      PluginHealth::Tripped { .. }
+   ));
+   assert_eq!(health_of("memberCount"), PluginHealth::Disabled);
+   assert!(matches!(
+      health_of("platformIndicators"),
+      PluginHealth::Tripped { .. }
+   ));
+   // A failed start takes the plugin out of the index, so this one never was
+   // started.
+   let index = fs::read_to_string(paths.cache_dir.join("wasm-discovery-index.json")).unwrap();
+   assert!(index.contains("memberCount"));
+   assert!(!index.contains("callTimer"));
+}
+
+#[test]
+fn started_plugins_are_published_while_others_start() {
+   let _g = Guard::acquire();
+   let home = TempHome::new("publish-starts");
+   let paths = home.paths();
+   let ids = ["callTimer", "memberCount", "platformIndicators"];
+   add_plugins_without_code(&paths, &ids);
+   pre_scan_for_boot(&paths);
+   let mut cfg = PhencordConfig::default();
+   cfg.plugins.extend(ids.map(|id| (id.to_owned(), true)));
+   assert!(choose_for_boot(&cfg));
+
+   let mut first_is_active = Vec::new();
+   super::background::start_chosen(|| {
+      first_is_active.push(is_plugin_active("callTimer"));
+      std::thread::sleep(Duration::from_millis(40));
+      true
+   });
+   assert_eq!(first_is_active.len(), 3);
+   assert_eq!(first_is_active.last(), Some(&false));
+}
+
+#[test]
+fn hook_call_publishes_what_it_changed() {
+   let _g = Guard::acquire();
+   let home = TempHome::new("publish-call");
+   let paths = home.paths();
+   add_plugins_without_code(&paths, &["memberCount"]);
+   pre_scan_for_boot(&paths);
+   assert!(choose_for_boot(&enabled("memberCount")));
+   assert!(is_plugin_active("memberCount"));
+
+   // Hook calls publish again after the worker is through.
+   drop(live::StartPublisher::new(&live::get().unwrap()));
+   // The call stops the plugin, which has no code.
+   live::with_plugins((), |plugins| {
+      plugins.start_chosen(1, || true);
+   });
+   assert!(!is_plugin_active("memberCount"));
+   assert!(matches!(
+      health_of("memberCount"),
+      PluginHealth::Tripped { .. }
+   ));
+}
+
 #[test]
 fn hook_call_does_not_wait_for_a_busy_bridge() {
    let _g = Guard::acquire();
@@ -311,29 +432,225 @@ fn hook_call_does_not_wait_for_a_busy_bridge() {
 }
 
 #[test]
-fn rest_answers_go_to_a_plugin_about_to_start() {
-   use crate::{
-      rest_intercept::ALL_CLASSES_MASK,
-      wasm_v2_io::state::{
-         subscribed_plugins_for_bit,
-         subscribed_rest_classes,
-      },
+fn hook_calls_let_go_of_plugins_without_files() {
+   let _g = Guard::acquire();
+   let home = TempHome::new("no-files");
+   let paths = home.paths();
+   add_plugins_without_code(&paths, &["memberCount"]);
+   pre_scan_for_boot(&paths);
+   assert!(live::get().is_some());
+
+   fs::remove_file(paths.plugins_dir.join("memberCount.wasm")).unwrap();
+   super::enqueue_rescan(paths, None);
+   drain_worker_for_tests();
+   assert!(live::get().is_none());
+}
+
+#[test]
+fn sync_config_returns_after_the_plugins_started() {
+   let _g = Guard::acquire();
+   let home = TempHome::new("sync-starts");
+   let paths = home.paths();
+   add_plugins_without_code(&paths, &["memberCount"]);
+   pre_scan_for_boot(&paths);
+   super::sync_config(&enabled("memberCount"));
+   assert!(matches!(
+      health_of("memberCount"),
+      PluginHealth::Tripped { .. }
+   ));
+}
+
+#[test]
+fn early_telemetry_policy_follows_settings_and_grant() {
+   let _g = Guard::acquire();
+   let home = TempHome::new("early-policy");
+   let paths = home.paths();
+   add_no_track(&paths);
+   let policy_at_boot = |cfg: &PhencordConfig| {
+      super::reset_for_tests();
+      pre_scan_for_boot(&paths);
+      assert!(choose_for_boot(cfg));
+      super::v2_policy_state::telemetry_policy()
+   };
+   let on = enabled("noTrack");
+   assert_eq!(policy_at_boot(&on), (true, true, true));
+   let mut crash_reports_allowed = on.clone();
+   crash_reports_allowed.set_plugin_setting("noTrack", "enableSentry", json!(true));
+   assert_eq!(policy_at_boot(&crash_reports_allowed), (true, true, false));
+
+   // A plugin of that name that may not set the policy.
+   add_plugins_without_code(&paths, &["noTrack"]);
+   assert_eq!(policy_at_boot(&on), (false, false, false));
+   telemetry::set_blocking(false);
+}
+
+#[test]
+fn waiting_events_run_as_their_account_inside_the_hook_scope() {
+   use phencord_wasm_host::HostBackend as _;
+
+   use crate::plugins::api::{
+      actions::StoreGuild,
+      current_user_id,
+      set_current_user_id,
    };
 
    let _g = Guard::acquire();
-   let home = TempHome::new("rest-readers");
-   let paths = home.paths();
-   add_plugin_that_may(GrantV2::DiscordRestIntercept, &paths, "memberCount");
-   add_plugin_that_may(GrantV2::DiscordRestRead, &paths, "callTimer");
-   pre_scan_for_boot(&paths);
-   let mut cfg = enabled("memberCount");
-   cfg.plugins.insert("callTimer".to_owned(), true);
-   assert_eq!(subscribed_rest_classes(), 0);
+   let actions = crate::actions::tests_store::StoreActionsTestGuard::new();
+   actions.set_full_addrs();
+   let mut store = crate::actions::tests_store::MockStore::default();
+   store.guilds.insert(101, StoreGuild {
+      id: 101,
+      ..Default::default()
+   });
+   actions.set_mock_store(store);
+   set_current_user_id(42);
+   let backend = super::LoaderHostBackend::new(Arc::default());
+   // What Discord's store answers to a read that runs now.
+   let read_now = || {
+      let answer = Arc::new(Mutex::new(None));
+      let out = Arc::clone(&answer);
+      assert!(crate::actions::read(
+         |store| store.guild(101).is_some(),
+         move |found| *out.lock().unwrap() = Some(found),
+      ));
+      crate::actions::on_ui_thread();
+      let answer = answer.lock().unwrap().take();
+      answer
+   };
 
+   let mut inside = None;
+   backend.run_as_account(Some("43"), &mut || {
+      inside = Some((current_user_id(), read_now()));
+   });
+   // Reading the store inside a hook would deadlock Discord.
+   assert_eq!(inside, Some((Some(43), Some(None))));
+   assert_eq!(current_user_id(), Some(42));
+   assert_eq!(read_now(), Some(Some(true)));
+}
+
+/// Builds a plugin that runs, the same way as `wasm_e2e`.
+fn build_plugin(dir: &str, package: &str) -> Vec<u8> {
+   let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+   let target = std::env::var_os("CARGO_TARGET_DIR")
+      .map_or_else(|| root.join("target"), std::path::PathBuf::from)
+      .join("wasm-plugins-test/faulty-target");
+   phencord_wasm_build::build_crate_to_component(
+      &root.join(dir).join("Cargo.toml"),
+      package,
+      &target,
+   )
+   .expect("build the plugin")
+   .0
+}
+
+#[test]
+fn events_reach_a_plugin_that_starts_and_one_that_runs() {
+   let wasm = build_plugin(
+      "crates/phencord-wasm-host/test-fixtures/faulty-plugin",
+      "faulty-plugin",
+   );
+   let _g = Guard::acquire();
+   let home = TempHome::new("events");
+   let paths = home.paths();
+   fs::write(paths.plugins_dir.join("faultyPlugin.wasm"), wasm).unwrap();
+   pre_scan_for_boot(&paths);
+   let cfg = enabled("faultyPlugin");
    assert!(choose_for_boot(&cfg));
-   assert_eq!(subscribed_rest_classes(), ALL_CLASSES_MASK);
-   assert_eq!(subscribed_plugins_for_bit(1), ["memberCount"]);
+
+   // Waits for the start, and nothing else hands it over.
+   super::dispatch_gateway_event("panic_trap", &json!({}));
+   assert_eq!(health_of("faultyPlugin"), PluginHealth::Disabled);
    apply_on_worker(&cfg);
-   assert_eq!(subscribed_rest_classes(), 0);
-   assert!(subscribed_plugins_for_bit(1).is_empty());
+   assert_eq!(health_of("faultyPlugin"), PluginHealth::NeedsRestart);
+
+   // The next event restarts it, one more trap stops it again.
+   super::dispatch_gateway_event("ok", &json!({}));
+   assert_eq!(health_of("faultyPlugin"), PluginHealth::Active);
+   super::dispatch_gateway_event("panic_trap", &json!({}));
+   assert_eq!(health_of("faultyPlugin"), PluginHealth::NeedsRestart);
+}
+
+#[test]
+fn event_names_the_account_of_its_connection() {
+   let wasm = build_plugin(
+      "plugins/wasm/relationship-notifier",
+      "phencord-plugin-relationship-notifier",
+   );
+   let _g = Guard::acquire();
+   let home = TempHome::new("event-account");
+   let paths = home.paths();
+   fs::write(paths.plugins_dir.join("relationshipNotifier.wasm"), wasm).unwrap();
+   pre_scan_for_boot(&paths);
+   super::sync_config(&enabled("relationshipNotifier"));
+   assert_eq!(health_of("relationshipNotifier"), PluginHealth::Active);
+
+   for (connection, user) in [(0x10, "42"), (0x20, "43")] {
+      let ready = json!({
+         "user": { "id": user },
+         "relationships": [{ "id": "7", "type": 1, "user": { "id": "7", "username": "friend" } }],
+         "guilds": [],
+         "private_channels": [],
+      });
+      crate::plugins::dispatch_gateway_event_from(connection, "READY", &ready);
+   }
+   let backend = super::bridge_get()
+      .unwrap()
+      .lock()
+      .unwrap()
+      .backend
+      .clone()
+      .unwrap();
+   let stored = phencord_wasm_host::HostBackend::store_load(&*backend, "relationshipNotifier");
+   let meta: serde_json::Value = serde_json::from_str(&stored.unwrap()["meta"]).unwrap();
+   let accounts: Vec<_> = meta["accounts"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|account| account["id"].clone())
+      .collect();
+   assert_eq!(accounts, ["42", "43"]);
+}
+
+#[test]
+fn wake_up_during_a_run_leads_to_another_one() {
+   let first = build_plugin(
+      "crates/phencord-wasm-host/test-fixtures/faulty-plugin",
+      "faulty-plugin",
+   );
+   let second = build_plugin(
+      "plugins/wasm/relationship-notifier",
+      "phencord-plugin-relationship-notifier",
+   );
+   let _g = Guard::acquire();
+   let backend = Arc::new(MockHostBackend::new());
+   let mut host = WasmPluginHost::new(Arc::clone(&backend) as Arc<_>);
+   host.register_wasm_bytes(first).unwrap();
+   host.register_wasm_bytes(second).unwrap();
+   host.enable_plugin("faultyPlugin").unwrap();
+   live::set(Some(Arc::clone(host.live())));
+   let ready = || {
+      let user = json!({ "id": "42" });
+      phencord_sdk::types::GatewayEvent {
+         name:            "READY".to_owned(),
+         payload_json:    json!({ "user": user, "relationships": [], "guilds": [] }).to_string(),
+         current_user_id: Some("42".to_owned()),
+      }
+   };
+
+   let (entered, release) = backend.hold_next_event();
+   assert!(host.queue_gateway_event(ready()));
+   wake_event_thread();
+   entered.recv_timeout(Duration::from_secs(20)).unwrap();
+   // The run that is under way does not look at this plugin any more.
+   host.enable_plugin("relationshipNotifier").unwrap();
+   assert!(host.queue_gateway_event(ready()));
+   wake_event_thread();
+   drop(release);
+
+   let deadline = Instant::now() + Duration::from_secs(20);
+   while backend.store_snapshot("relationshipNotifier").is_empty() {
+      assert!(Instant::now() < deadline, "the second wake-up was lost");
+      std::thread::yield_now();
+   }
+   live::set(None);
 }

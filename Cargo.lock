@@ -2268,6 +2268,7 @@ dependencies = [
  "phencord-sigscan",
  "phencord-themes",
  "phencord-updater",
+ "phencord-wasm-build",
  "phencord-wasm-host",
  "rustix",
  "serde",
