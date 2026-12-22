@@ -56,6 +56,7 @@ struct MockNavHost {
    ui_targets:       Vec<UiTarget>,
    navigations:      Vec<NavRoute>,
    visible_requests: u64,
+   no_answers:       bool,
    cancelled:        Vec<u64>,
 }
 
@@ -183,6 +184,9 @@ impl HostApiV2 for MockNavHost {
    }
 
    fn request_visible_channel(&mut self) -> Result<u64, HostError> {
+      if self.no_answers {
+         return Err(HostError::Unavailable);
+      }
       self.visible_requests += 1;
       Ok(self.visible_requests)
    }
@@ -426,6 +430,57 @@ fn restores_once_per_account_and_skips_reidentify() {
       &ev("READY", sample_ready(ACCT_OTHER)),
    );
    assert!(host.navigations.is_empty());
+}
+
+#[test]
+fn late_ready_moves_nobody_who_opened_a_channel() {
+   let saved_route = || NavRoute::GuildChannel(LAB_GUILD.to_string(), LAB_LINKS.to_string());
+   // The plugin comes up while Discord is logged in already.
+   let ready = |host: &mut MockNavHost, account| {
+      host.current_user_id = Some(ACCT_ME.to_owned());
+      let mut p = KeepCurrentChannel::default();
+      p.apply_enable(&mut CxV2::new(host)).unwrap();
+      p.record_channel(
+         Some(account),
+         Some(&LAB_GUILD.to_string()),
+         &LAB_LINKS.to_string(),
+         10_000,
+      );
+      p.handle_gateway_event(&mut CxV2::new(host), &ev("READY", sample_ready(account)));
+      p
+   };
+
+   for (open, navigations) in [
+      (Some(LAB_GENERAL.to_string()), vec![]),
+      (None, vec![saved_route()]),
+   ] {
+      let mut host = MockNavHost::default();
+      let mut p = ready(&mut host, ACCT_ME);
+      assert!(host.navigations.is_empty(), "asks first");
+      p.on_visible_channel(&mut CxV2::new(&mut host), 1, open.as_deref());
+      assert_eq!(host.navigations, navigations);
+      // It is over with this answer.
+      p.on_visible_channel(&mut CxV2::new(&mut host), 1, None);
+      assert_eq!(host.navigations, navigations);
+   }
+
+   // Nobody can have opened a channel of an account that comes later.
+   let mut host = MockNavHost::default();
+   ready(&mut host, ACCT_OTHER);
+   assert_eq!(host.navigations, vec![saved_route()]);
+
+   // Discord does not tell which channel is open.
+   let mut host = MockNavHost {
+      no_answers: true,
+      ..Default::default()
+   };
+   ready(&mut host, ACCT_ME);
+   assert_eq!(host.navigations, vec![saved_route()]);
+
+   let mut host = MockNavHost::default();
+   let mut p = ready(&mut host, ACCT_ME);
+   p.apply_disable(&mut CxV2::new(&mut host));
+   assert_eq!(host.cancelled, [1]);
 }
 
 #[test]
