@@ -37,7 +37,10 @@ use wasmtime::component::Component;
 use super::{
    PluginSource,
    discovery_index,
-   drawn::Drawn,
+   drawn::{
+      Drawn,
+      HeapBytes,
+   },
    inbox::{
       Message,
       Waiting,
@@ -494,7 +497,7 @@ impl LivePlugins {
    /// Asks the plugin what to do with `element` of the frame Discord lays out
    /// now. While the plugin is busy for long the frame goes on with the last
    /// answer for the same element, and one more frame is asked for afterwards.
-   pub(super) fn call_for_frame<Op: Clone>(
+   pub(super) fn call_for_frame<Op: Clone + HeapBytes>(
       &self,
       slot: &PluginSlot,
       drawn: &Mutex<Drawn<Op>>,
