@@ -12,14 +12,19 @@ use phencord_sdk::{
    types::{
       GatewayEvent,
       Grant,
+      Verdict,
    },
    types_v2_rest::{
+      AttachmentPayload,
+      RestResponse,
       StoreQuery,
       StoreSnapshotEntry,
    },
+   types_v2_wave3::HttpResponseEvent,
 };
 use phencord_wasm_host::{
    Answer,
+   LivePlugins,
    MAX_GATEWAY_LARGE_PAYLOAD_BYTES,
    MockHostBackend,
    PluginHealth,
@@ -33,6 +38,7 @@ use serde_json::{
 use crate::helpers::{
    answer,
    fixtures,
+   host_with_faulty_v2,
    host_with_pilot,
 };
 
@@ -260,22 +266,30 @@ fn large_events() -> [GatewayEvent; 4] {
    })
 }
 
-#[test]
-fn large_events_stop_no_plugin() {
-   let backend = Arc::new(MockHostBackend::new());
-   let mut host = WasmPluginHost::new(backend);
+/// Starts all plugins that hold `grant`.
+fn host_with_all_that_hold(grant: Grant) -> (WasmPluginHost, BTreeSet<String>) {
+   let mut host = WasmPluginHost::new(Arc::new(MockHostBackend::new()));
    host
       .scan_dir(&fixtures().pilots_dir)
       .expect("scan plugins dir");
-   let listeners: BTreeSet<String> = host
+   let holders: BTreeSet<String> = host
       .discovered_plugins()
       .into_iter()
-      .filter(|plugin| plugin.grants.contains(Grant::Gateway))
+      .filter(|plugin| plugin.grants.contains(grant))
       .map(|plugin| plugin.manifest.id)
       .collect();
-   host.choose(&listeners);
+   host.choose(&holders);
    host.start_chosen(4, || true);
+   (host, holders)
+}
 
+fn stopped<'a>(host: &WasmPluginHost, plugins: &'a BTreeSet<String>) -> Vec<&'a String> {
+   plugins.iter().filter(|id| !host.is_active(id)).collect()
+}
+
+#[test]
+fn large_events_stop_no_plugin() {
+   let (host, listeners) = host_with_all_that_hold(Grant::Gateway);
    for event in large_events() {
       let size = event.payload_json.len();
       assert!(
@@ -284,13 +298,161 @@ fn large_events_stop_no_plugin() {
          event.name
       );
       host.dispatch_gateway_event(&event);
-      let stopped: Vec<&String> = listeners.iter().filter(|id| !host.is_active(id)).collect();
+      let stopped = stopped(&host, &listeners);
       assert!(
          stopped.is_empty(),
          "{} of {size} bytes stops {stopped:?}",
          event.name
       );
    }
+}
+
+#[test]
+fn long_messages_stop_no_plugin() {
+   type Hook = fn(&LivePlugins, &str) -> Verdict;
+   let hooks: [(Grant, Hook); 3] = [
+      (
+         Grant::IncomingMessage,
+         LivePlugins::dispatch_incoming_message,
+      ),
+      (
+         Grant::OutgoingMessage,
+         LivePlugins::dispatch_outgoing_message,
+      ),
+      (Grant::EditMessage, LivePlugins::dispatch_edit_message),
+   ];
+   // The longest text and embeds Discord allows, in letters of two bytes, and
+   // the same in the message it replies to.
+   let message = |n: usize| {
+      json!({
+         "id": snowflake(n), "channel_id": snowflake(1000), "guild_id": snowflake(9), "type": 0,
+         "author": member(n)["user"], "content": "\"слово\" ".repeat(500), "mentions": [],
+         "embeds": many(3, |_| json!({ "title": "слово", "description": "слово ".repeat(330) })),
+      })
+   };
+   let mut reply = message(101);
+   reply["referenced_message"] = message(102);
+   let reply = reply.to_string();
+   for &(grant, hook) in &hooks {
+      let (host, listeners) = host_with_all_that_hold(grant);
+      hook(&host, &reply);
+      let stopped = stopped(&host, &listeners);
+      assert!(
+         stopped.is_empty(),
+         "{grant:?}: {} bytes stop {stopped:?}",
+         reply.len()
+      );
+   }
+
+   // These two read every byte in every hook, one for each version of the ABI.
+   let mut host = WasmPluginHost::new(Arc::new(MockHostBackend::new()));
+   let both: BTreeSet<String> = [&fixtures().faulty_bytes, &fixtures().frozen_v2_bytes]
+      .map(|wasm| host.register_wasm_bytes(wasm.clone()).expect("register").id)
+      .into();
+   host.sync_enabled(&both);
+   for (grant, hook) in hooks {
+      hook(&host, &"x".repeat(64 * 1024));
+      let stopped = stopped(&host, &both);
+      assert!(stopped.is_empty(), "{grant:?} stops {stopped:?}");
+   }
+}
+
+#[test]
+fn large_answers_do_not_stop_the_plugins_that_asked() {
+   let session = |n: usize| {
+      json!({
+         "id_hash": format!("{n:064x}"), "approx_last_used_time": "2026-12-22T10:00:00+00:00",
+         "client_info": { "os": "Windows", "platform": "Discord Client", "location": "Amsterdam" }
+      })
+   };
+   let sessions = json!({ "user_sessions": many(80, session) }).to_string();
+   let (mut host, backend) = host_with_pilot("betterSessions");
+   host.enable_plugin("betterSessions").expect("enable");
+   host.dispatch_gateway_event(&GatewayEvent {
+      name:            "READY".to_owned(),
+      payload_json:    json!({ "auth_session_id_hash": "0a1b2c" }).to_string(),
+      current_user_id: None,
+   });
+   let (_, req_id, _) = backend
+      .snapshot()
+      .v2
+      .rest_requests
+      .pop()
+      .expect("a request");
+   answer(
+      &host,
+      "betterSessions",
+      Answer::Rest(
+         req_id,
+         Ok(RestResponse {
+            status_code: 200,
+            body_json:   sessions,
+         }),
+      ),
+   );
+   assert_eq!(host.plugin_health("betterSessions"), PluginHealth::Active);
+   assert!(!backend.store_snapshot("betterSessions").is_empty());
+
+   let banners: serde_json::Map<String, Value> = (0..8_000)
+      .map(|n| (snowflake(n), json!("0123456789abcdef0123456789abcdef")))
+      .collect();
+   let list = json!({
+      "endpoint": "https://usrbg.is-hardly.online", "bucket": "usrbg", "prefix": "/usrbg/",
+      "users": banners
+   });
+   let (mut host, backend) = host_with_pilot("usrbg");
+   host.enable_plugin("usrbg").expect("enable");
+   let (_, req_id, _) = backend
+      .snapshot()
+      .v2
+      .http_requests
+      .pop()
+      .expect("a request");
+   answer(
+      &host,
+      "usrbg",
+      Answer::Http(HttpResponseEvent {
+         req_id,
+         status: 200,
+         headers: Vec::new(),
+         body: list.to_string().into_bytes(),
+         error: None,
+      }),
+   );
+   assert_eq!(host.plugin_health("usrbg"), PluginHealth::Active);
+   let css = &backend.snapshot().css["usrbg"];
+   assert!(css.contains("entries: 2048"), "{css}");
+
+   const ID: &str = "faultyPluginV2";
+   let (mut host, backend) = host_with_faulty_v2();
+   host.enable_plugin(ID).expect("enable");
+   host.dispatch_gateway_event(&GatewayEvent {
+      name:            "SESSIONS_REPLACE".to_owned(),
+      payload_json:    "attachment_probe".to_owned(),
+      current_user_id: None,
+   });
+   let (_, req_id, _) = backend
+      .snapshot()
+      .v2
+      .attachment_fetches
+      .pop()
+      .expect("a request");
+   answer(
+      &host,
+      ID,
+      Answer::Attachment(
+         req_id,
+         Ok(AttachmentPayload {
+            content_type: None,
+            bytes:        vec![1; 512 * 1024],
+         }),
+      ),
+   );
+   assert_eq!(host.plugin_health(ID), PluginHealth::Active);
+   assert_eq!(
+      backend.snapshot().css[ID],
+      format!("/* attach:{req_id}:ok:524288 */")
+   );
 }
 
 #[test]

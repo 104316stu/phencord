@@ -635,8 +635,8 @@ fn budgets_grow_with_what_the_plugin_reads() {
 
    let grown = |base: CallBudget, bytes: u64| {
       CallBudget {
-         fuel:        base.fuel + bytes * 160,
-         epoch_ticks: base.epoch_ticks + bytes / 4096,
+         fuel:        base.fuel + bytes * 320,
+         epoch_ticks: base.epoch_ticks + bytes / 2048,
       }
    };
    let event = |name: &str, bytes: usize| {

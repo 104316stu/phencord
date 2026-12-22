@@ -16,13 +16,23 @@ use exports::phencord::plugin0_2_0::{
 };
 use phencord::plugin0_1_0::host_ui;
 use phencord::plugin0_1_0::types::{Grant, HostError, PluginManifest};
-use phencord::plugin0_2_0::host_rest::{self, RestRoute};
+use phencord::plugin0_2_0::host_rest::{self, RestInterceptClass, RestRoute};
 use phencord::plugin0_2_0::host_system::{self, ClientUiPolicyPatch};
 use phencord::plugin0_2_0::host_ui_tap::{self, MenuKind};
 use phencord::plugin0_2_0::host_urls;
 use phencord::plugin0_2_0::types_v2::{GrantV2, ImplementedHooks};
 
 struct FrozenV2Compat;
+
+/// Says how much it read, which takes about half as long as to parse it.
+fn report(what: &str, bytes: &[u8]) {
+    for _ in 0..4 {
+        for byte in bytes {
+            core::hint::black_box(*byte);
+        }
+    }
+    let _ = host_ui::set_css(&format!("/* frozen_{what}:{} */", bytes.len()));
+}
 
 impl Guest for FrozenV2Compat {
     fn manifest_v2() -> PluginManifestV2 {
@@ -38,13 +48,21 @@ impl Guest for FrozenV2Compat {
                 default_enabled: false,
                 requires_restart: false,
                 dependencies: vec![],
-                needs: vec![Grant::Gateway, Grant::IncomingMessage, Grant::DynamicTheme],
+                needs: vec![
+                    Grant::Gateway,
+                    Grant::IncomingMessage,
+                    Grant::OutgoingMessage,
+                    Grant::EditMessage,
+                    Grant::DynamicTheme,
+                ],
                 settings: vec![],
             },
             needs_v2: vec![
                 GrantV2::OpenUrl,
                 GrantV2::ContextMenus,
                 GrantV2::DiscordRestRead,
+                GrantV2::DiscordRestIntercept,
+                GrantV2::AttachmentFetch,
                 GrantV2::DiscordStoreRead,
                 GrantV2::ClientUiPolicy,
                 GrantV2::Timers,
@@ -52,6 +70,8 @@ impl Guest for FrozenV2Compat {
             gateway_events: vec!["USER_UPDATE".to_owned()],
             hooks: ImplementedHooks::GATEWAY_EVENT
                 | ImplementedHooks::INCOMING_MESSAGE
+                | ImplementedHooks::OUTGOING_MESSAGE
+                | ImplementedHooks::EDIT_MESSAGE
                 | ImplementedHooks::URL_EVAL
                 | ImplementedHooks::MENU_CONTRIBUTOR
                 | ImplementedHooks::ASYNC_CALLBACKS
@@ -75,8 +95,12 @@ impl Guest for FrozenV2Compat {
         let _ = host_system::set_client_ui_policy(&ClientUiPolicyPatch::NoMosaic(false));
     }
 
+    /// Asks for one of everything.
     fn on_setting_changed(_key: String, _value: SettingValue) {
         let _ = host_rest::store_read(&[host_rest::StoreQuery::GuildList]);
+        let _ = host_rest::rest_send(&RestRoute::GetAuthSessions);
+        let _ = host_rest::fetch_attachment("https://cdn.discordapp.com/attachments/1/2/a.png");
+        let _ = host_rest::subscribe_rest_responses(&[RestInterceptClass::ChannelMessages]);
     }
 
     fn on_gateway_event(event: GatewayEvent) {
@@ -86,15 +110,18 @@ impl Guest for FrozenV2Compat {
         }
     }
 
-    fn on_outgoing_message(_payload_json: String) -> Verdict {
+    fn on_outgoing_message(payload_json: String) -> Verdict {
+        report("outgoing", payload_json.as_bytes());
         Verdict::Pass
     }
 
-    fn on_edit_message(_content: String) -> Verdict {
+    fn on_edit_message(content: String) -> Verdict {
+        report("edit", content.as_bytes());
         Verdict::Pass
     }
 
     fn on_incoming_message(payload_json: String) -> Verdict {
+        report("incoming", payload_json.as_bytes());
         if payload_json.contains("frozen-ping") {
             Verdict::Modified(payload_json.replace("frozen-ping", "frozen-pong"))
         } else {
@@ -166,6 +193,7 @@ impl guest_composer::Guest for FrozenV2Compat {
 impl guest_async::Guest for FrozenV2Compat {
     fn on_rest_response(req_id: u64, res: Result<guest_async::RestResponse, HostError>) {
         match res {
+            Ok(resp) if resp.body_json.len() > 1024 => report("rest", resp.body_json.as_bytes()),
             Ok(resp) => {
                 let _ = host_ui::set_css(&format!(
                     "/* frozen_rest_resp:{req_id}:{}:{} */",
@@ -177,22 +205,23 @@ impl guest_async::Guest for FrozenV2Compat {
             }
         }
     }
-    fn on_rest_intercept(_ev: guest_async::RestInterceptEvent) -> Verdict {
+    fn on_rest_intercept(ev: guest_async::RestInterceptEvent) -> Verdict {
+        report("intercept", ev.body_json.as_bytes());
         Verdict::Pass
     }
     fn on_attachment_response(
         _req_id: u64,
-        _res: Result<guest_async::AttachmentPayload, HostError>,
+        res: Result<guest_async::AttachmentPayload, HostError>,
     ) {
+        report("file", &res.map(|file| file.bytes).unwrap_or_default());
     }
     fn on_store_response(
-        req_id: u64,
+        _req_id: u64,
         res: Result<Vec<guest_async::StoreSnapshotEntry>, HostError>,
     ) {
         let entries = res.unwrap_or_default();
-        let bytes = entries.iter().filter_map(|e| e.snapshot_json.as_deref()).flat_map(str::bytes);
-        let sum = bytes.fold(0u64, |sum, byte| core::hint::black_box(sum + u64::from(byte)));
-        let _ = host_ui::set_css(&format!("/* frozen_store:{req_id}:{sum} */"));
+        let json: String = entries.into_iter().filter_map(|e| e.snapshot_json).collect();
+        report("store", json.as_bytes());
     }
     fn on_composer_text(_req_id: u64, _text: Option<String>) {}
     fn on_visible_channel(_req_id: u64, _channel_id: Option<String>) {}

@@ -264,7 +264,10 @@ impl PluginV2 for FaultyPluginV2 {
         res: Result<&AttachmentPayload, HostError>,
     ) {
         let tag = match res {
-            Ok(p) => format!("ok:{}", p.bytes.len()),
+            Ok(p) => {
+                read_all(&p.bytes);
+                format!("ok:{}", p.bytes.len())
+            }
             Err(e) => format!("err:{e:?}"),
         };
         let _ = cx.ui().set_css(&format!("/* attach:{req_id}:{tag} */"));
@@ -393,6 +396,15 @@ fn run_security_probes(cx: &mut CxV2<'_, FaultyV2Settings>) {
     let _ = cx.ui().set_css(&format!(
         "/* sec:attach={bad_attach}:port={bad_port}:ov={huge_overlay}:up={bad_upload}:sf={bad_sf}:wr={no_write}:mus={bad_music}:btn={bad_rpc_btn} */"
     ));
+}
+
+/// Takes about half as long as to parse JSON of that size.
+fn read_all(bytes: &[u8]) {
+    for _ in 0..4 {
+        for byte in bytes {
+            core::hint::black_box(*byte);
+        }
+    }
 }
 
 fn run_timer_probes(cx: &mut CxV2<'_, FaultyV2Settings>) {

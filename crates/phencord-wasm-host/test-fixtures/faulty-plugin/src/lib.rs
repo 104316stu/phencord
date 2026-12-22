@@ -4,7 +4,7 @@
 #![deny(unsafe_code)]
 
 use phencord_sdk::{
-    Cx, GatewayEvent, HostError, Plugin, PluginError, PluginManifest, Settings,
+    Cx, GatewayEvent, HostError, Plugin, PluginError, PluginManifest, Settings, Verdict,
 };
 
 const CSS_OK_MARKER: &str = "/* faulty */";
@@ -28,7 +28,7 @@ pub struct FaultySettings {
     authors = ["Phencord Tests"],
     tags = ["Developers"],
     default_enabled = false,
-    needs = [Gateway, DynamicTheme]
+    needs = [Gateway, DynamicTheme, OutgoingMessage, EditMessage]
 )]
 #[derive(Debug, Default)]
 pub struct FaultyPlugin;
@@ -74,6 +74,29 @@ impl Plugin for FaultyPlugin {
             "panic_trap" => panic!("boom in callback"),
             "ungranted_calls" => report_ungranted_calls(cx),
             _ => {}
+        }
+    }
+
+    fn on_outgoing_message(
+        &mut self,
+        _cx: &mut Cx<'_, Self::Settings>,
+        payload_json: &str,
+    ) -> Verdict {
+        read_all(payload_json.as_bytes());
+        Verdict::Pass
+    }
+
+    fn on_edit_message(&mut self, _cx: &mut Cx<'_, Self::Settings>, content: &str) -> Verdict {
+        read_all(content.as_bytes());
+        Verdict::Pass
+    }
+}
+
+/// Takes about half as long as to parse JSON of that size.
+fn read_all(bytes: &[u8]) {
+    for _ in 0..4 {
+        for byte in bytes {
+            core::hint::black_box(*byte);
         }
     }
 }

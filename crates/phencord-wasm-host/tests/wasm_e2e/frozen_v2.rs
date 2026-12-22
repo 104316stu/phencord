@@ -18,7 +18,13 @@ use phencord_sdk::{
       OpenUrlRequest,
       UrlVerdict,
    },
-   types_v2_rest::RestResponse,
+   types_v2_rest::{
+      AttachmentPayload,
+      RestInterceptClass,
+      RestInterceptEvent,
+      RestResponse,
+      StoreSnapshotEntry,
+   },
    types_v2_ui::{
       MenuKind,
       MenuTarget,
@@ -321,7 +327,7 @@ fn frozen_v2_component_loads_and_runs_alongside_v1_and_v3_plugins() {
 }
 
 #[test]
-fn large_store_answer_does_not_stop_a_frozen_plugin() {
+fn large_answers_do_not_stop_a_frozen_plugin() {
    const ID: &str = "frozenV2Compat";
    let backend = Arc::new(MockHostBackend::new());
    let mut host = WasmPluginHost::new(Arc::clone(&backend) as Arc<_>);
@@ -330,20 +336,46 @@ fn large_store_answer_does_not_stop_a_frozen_plugin() {
       .expect("register");
    host.enable_plugin(ID).expect("enable");
    host.dispatch_setting_changed(ID, "ask", &phencord_sdk::types::SettingValue::Bool(true));
-   let (_, req_id, _) = backend.snapshot().v2.store_reads.pop().expect("a query");
-   let snapshot = phencord_sdk::types_v2_rest::StoreSnapshotEntry {
+   let asked = backend.snapshot().v2;
+   let read_all = |what: &str, bytes: usize| {
+      assert_eq!(host.plugin_health(ID), PluginHealth::Active, "{what}");
+      let css = format!("/* frozen_{what}:{bytes} */");
+      assert_eq!(backend.snapshot().css[ID], css);
+   };
+
+   let snapshot = StoreSnapshotEntry {
       query_index:   0,
       found:         true,
-      snapshot_json: Some("1".repeat(512 * 1024)),
+      snapshot_json: Some("1".repeat(64 * 1024)),
    };
-   answer(&host, ID, Answer::Store(req_id, Ok(vec![snapshot])));
-   assert_eq!(host.plugin_health(ID), PluginHealth::Active);
-   // It read all of it.
-   assert_eq!(
-      backend.snapshot().css[ID],
-      format!(
-         "/* frozen_store:{req_id}:{} */",
-         512 * 1024 * u64::from(b'1')
-      )
-   );
+   let store = Answer::Store(asked.store_reads[0].1, Ok(vec![snapshot]));
+   answer(&host, ID, store);
+   read_all("store", 64 * 1024);
+
+   let sessions = RestResponse {
+      status_code: 200,
+      body_json:   "1".repeat(128 * 1024),
+   };
+   let rest = Answer::Rest(asked.rest_requests[0].1, Ok(sessions));
+   answer(&host, ID, rest);
+   read_all("rest", 128 * 1024);
+
+   let file = AttachmentPayload {
+      content_type: None,
+      bytes:        vec![1; 512 * 1024],
+   };
+   let file = Answer::Attachment(asked.attachment_fetches[0].1, Ok(file));
+   answer(&host, ID, file);
+   read_all("file", 512 * 1024);
+
+   let page = Arc::new(RestInterceptEvent {
+      class:       RestInterceptClass::ChannelMessages,
+      status_code: 200,
+      channel_id:  None,
+      guild_id:    None,
+      body_json:   "1".repeat(64 * 1024),
+   });
+   assert!(host.queue_rest_event(ID, &page));
+   host.run_waiting_events(1);
+   read_all("intercept", 64 * 1024);
 }
