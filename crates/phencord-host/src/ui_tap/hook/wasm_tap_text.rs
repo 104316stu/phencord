@@ -50,7 +50,8 @@ const LOWERED_ROW: &str = "discord_desktop_message_row::chat::row_body::Lowered"
 
 /// Whose name `text` is in a [`LOWERED_ROW`]. Names are buttons labelled with
 /// themselves: the author three plain elements deep in the row, the author of
-/// the message it replies to two.
+/// the message it replies to two. The compact mode has the author's in the
+/// content of the message.
 fn name_in_lowered_row(
    text: &str,
    ancestors: &[(Option<&str>, Option<&str>, Option<&str>)],
@@ -59,16 +60,18 @@ fn name_in_lowered_row(
    let row = id_path.iter().position(|&name| name == Some(LOWERED_ROW))?;
    // The element right in it, `{}/reveal`, has an id of its own.
    let inside = id_path.get(row + 2..)?;
-   if inside.iter().any(|&name| name != Some("el")) {
-      return None;
-   }
    let depth = ancestors.iter().position(|&(.., label)| label.is_some())?;
    if ancestors[depth] != (Some("el"), None, Some(text)) {
       return None;
    }
-   match (inside.len(), depth) {
-      (3, 2) => Some(WitTextContext::MessageAuthor),
-      (2, 0) => Some(WitTextContext::ReplyAuthor),
+   match (inside, depth) {
+      ([Some("el"), Some("el"), Some("el")], 2) => Some(WitTextContext::MessageAuthor),
+      ([Some("el"), Some(content), Some("el"), Some("el")], 2)
+         if content.starts_with(anchors::MESSAGE_CONTENT_PREFIX) =>
+      {
+         Some(WitTextContext::MessageAuthor)
+      },
+      ([Some("el"), Some("el")], 0) => Some(WitTextContext::ReplyAuthor),
       _ => None,
    }
 }
@@ -331,6 +334,11 @@ mod tests {
       assert_eq!(path.last().unwrap(), "message-author-42");
       assert_eq!(path[path.len() - 2], "el");
 
+      let compact = ["el", "message-content-42", "el", "el"];
+      let (context, path) = place("Alice", &compact, &[NONE, NONE, named("Alice"), NONE, EL]);
+      assert_eq!(context, WitTextContext::MessageAuthor);
+      assert_eq!(path.last().unwrap(), "message-author-42");
+
       // Above a reply, the one it answers. The id is of the message below.
       let (context, path) = place("@Alice", &["el", "el"], &[named("@Alice"), NONE, EL]);
       assert_eq!(context, WitTextContext::ReplyAuthor);
@@ -349,6 +357,15 @@ mod tests {
             &[NONE, named(question), NONE, EL][..],
          ),
          ("15:08", &["el"], &[NONE, NONE, EL]),
+         ("15:08", &["el", "message-content-42", "el", "el"], &[
+            NONE, NONE, EL, NONE, EL,
+         ]),
+         ("@Alice", &["el", "message-content-42", "chat-row-42.1"], &[
+            NONE,
+            NONE,
+            named("@Alice"),
+            EL,
+         ]),
          ("Alice", &["el"], &[NONE, EL]),
          // Labelled with more than the text.
          ("Alice", &["el", "el", "el"], &[
@@ -360,6 +377,12 @@ mod tests {
          ("Alice", &["el", "el", "el"], &[NONE, NONE, EL, NONE, EL]),
          // Buttons and embeds have ids of their own.
          ("Alice", &["el", "component-1", "el"], &[
+            NONE,
+            NONE,
+            named("Alice"),
+            EL,
+         ]),
+         ("Alice", &["el", "embed-article-42-0", "el", "el"], &[
             NONE,
             NONE,
             named("Alice"),
