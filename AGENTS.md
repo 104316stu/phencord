@@ -100,7 +100,7 @@ WASM plugin toolchain & SDK:
 | `themes/` | Built-in starter `.theme.css` theme (`phencord-glass.theme.css`) |
 | `assets/` | App icons (`phencord.svg` vector source, `Phencord.icns`, `phencord.ico`, `phencord.png`, `phencord-128.png`) and Retina DMG background (`dmg-background.png`) |
 | `scripts/` | `check-file-lines.sh`, `check_file_lines.py`, `check-git-conventions.sh`, `check-phoenix-report.py`, `package-macos.sh`, `create-dmg.sh`, `gen-dmg-background.m`, `package-windows.ps1`, `package-linux.sh`, `install.sh`, `install.ps1` |
-| `.github/workflows/` | `ci.yml` (line-limit check + Linux/macOS/Windows tests + strict clippy), `conventions.yml`, `release.yml` (Beta `v0.x.y` releases + WASM bundle), `nightly.yml` (scheduled daily / manual `v0.x.y-nightly.YYYYMMDD.<run>` prereleases from `main`) |
+| `.github/workflows/` | `ci.yml` (line-limit check + Linux/macOS/Windows tests + strict clippy), `conventions.yml`, `release.yml` (Beta `v0.x.y` releases + WASM bundle), `nightly.yml` (scheduled daily / manual `v0.x.y-nightly.YYYYMMDD.<run>` prereleases from `main`). While the repository variable `MAC_RUNNER` is set, the macOS jobs run on the owner's Mac instead of `macos-latest` |
 
 ### Key Architectural Entry Points
 
