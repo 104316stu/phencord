@@ -63,6 +63,7 @@ wasmtime = { version = "51", default-features = false, features = [
     "cranelift",
     "pulley",
     "component-model",
+    "cache",
     "anyhow",
 ] }
 wit-bindgen = { version = "0.61", default-features = false, features = [

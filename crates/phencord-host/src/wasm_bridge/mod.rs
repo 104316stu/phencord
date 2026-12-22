@@ -9,6 +9,7 @@ mod dispatch;
 mod expressions_bridge;
 mod expressions_bridge_codec;
 #[cfg(test)] mod expressions_bridge_tests;
+mod host_caches;
 mod host_impl;
 mod host_ui;
 mod mention_avatars_bridge;
@@ -233,7 +234,7 @@ impl WasmBridgeState {
       }
    }
 
-   fn ensure_host(&mut self) -> (&mut WasmPluginHost, Arc<LoaderHostBackend>) {
+   fn ensure_host(&mut self, paths: &PhencordPaths) -> &mut WasmPluginHost {
       let created_backend = self.backend.is_none();
       let backend = self
          .backend
@@ -245,7 +246,9 @@ impl WasmBridgeState {
       if created_backend {
          v2_dispatch::register_io_callbacks();
       }
-      (host, backend)
+      backend.set_paths(paths);
+      host_caches::attach(host, paths);
+      host
    }
 
    pub(super) fn publish_atomics(&self) {
@@ -483,8 +486,7 @@ pub(crate) fn pre_scan_for_boot(paths: &PhencordPaths) {
    }
    let builtin_dir = paths.builtin_plugins_dir();
    let mut st = bridge_lock().lock().unwrap_or_else(PoisonError::into_inner);
-   let (host, backend) = st.ensure_host();
-   backend.set_paths(paths);
+   let host = st.ensure_host(paths);
    match host.scan_dirs(&[&builtin_dir, &paths.plugins_dir]) {
       Ok(report) => {
          let (shadowed, forbidden) = collect_shadowed_and_count_forbidden(host);
@@ -545,8 +547,7 @@ pub(super) fn rescan_disk_no_apply(paths: &PhencordPaths) -> (bool, bool, bool) 
          (changed, dt_changed, None)
       } else {
          let builtin_dir = paths.builtin_plugins_dir();
-         let (host, backend) = st.ensure_host();
-         backend.set_paths(paths);
+         let host = st.ensure_host(paths);
          match host.scan_dirs(&[&builtin_dir, &paths.plugins_dir]) {
             Ok(report) => {
                let (next_shadowed, forbidden) = collect_shadowed_and_count_forbidden(host);

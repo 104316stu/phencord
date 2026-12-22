@@ -480,3 +480,36 @@ fn coalesced_batch_and_direct_sync_reject_out_of_order_older_generation() {
       Some(&true)
    );
 }
+
+#[test]
+fn boot_scan_keeps_its_index_under_cache_and_refuses_symlinks() {
+   let _g = Guard::acquire();
+   let home = TempHome::new("index");
+   let paths = home.paths();
+   paths.ensure_dirs().unwrap();
+   let index = paths.cache_dir.join("wasm-discovery-index.json");
+   fs::write(
+      paths.plugins_dir.join("disableCallIdle.wasm"),
+      encode_manifest_wasm(&manifest("disableCallIdle")),
+   )
+   .unwrap();
+
+   pre_scan_for_boot(&paths);
+   let listed = fs::read_to_string(&index).unwrap();
+   assert!(listed.contains("disableCallIdle"));
+   // Nothing is compiled before a plugin is enabled.
+   assert!(!has_engine_for_tests());
+   assert!(!paths.cache_dir.join("wasmtime").exists());
+
+   #[cfg(unix)]
+   {
+      let outside = home.0.join("outside.json");
+      fs::write(&outside, b"keep").unwrap();
+      fs::remove_file(&index).unwrap();
+      std::os::unix::fs::symlink(&outside, &index).unwrap();
+      reset_for_tests();
+      pre_scan_for_boot(&paths);
+      assert_eq!(ui_snapshot().plugins.len(), 1);
+      assert_eq!(fs::read(&outside).unwrap(), b"keep");
+   }
+}
