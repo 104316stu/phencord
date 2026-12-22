@@ -289,6 +289,10 @@ impl HostBackend for MockHostBackend {
       self.with_state_mut(|s| s.refreshes.push(p.to_owned()));
       Ok(())
    }
+   fn run_as_account(&self, _user_id: Option<&str>, call: &mut dyn FnMut()) {
+      self.wait_if_held();
+      call();
+   }
    fn revoke_plugin_resources(&self, p: &str) {
       self.with_state_mut(|s| {
          s.call_idle_policies.remove(p);

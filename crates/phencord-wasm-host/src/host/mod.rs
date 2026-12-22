@@ -7,6 +7,8 @@ mod discovery;
 mod discovery_index;
 mod dispatch;
 mod dispatch_v2;
+mod live;
+mod slot;
 
 use std::{
    collections::{
@@ -14,16 +16,15 @@ use std::{
       BTreeSet,
    },
    fs,
+   mem,
+   ops::Deref,
    path::{
       Path,
       PathBuf,
    },
    sync::{
       Arc,
-      atomic::{
-         AtomicU64,
-         Ordering,
-      },
+      atomic::Ordering,
    },
 };
 
@@ -31,15 +32,7 @@ use phencord_sdk::{
    types::PluginManifest,
    types_v2::PluginManifestV2,
 };
-use wasmtime::component::Component;
 
-use self::discovery::{
-   path_under_any,
-   read_plugin_for_enable,
-   sha256_bytes,
-   stage_scan_dirs,
-};
-pub use self::dispatch::MAX_GATEWAY_LARGE_PAYLOAD_BYTES;
 #[cfg(test)]
 pub(crate) use self::dispatch::{
    clamp_sound_volume,
@@ -47,18 +40,22 @@ pub(crate) use self::dispatch::{
    is_valid_sound_name,
    max_modified_message_len,
 };
+use self::{
+   discovery::{
+      path_under_any,
+      sha256_bytes,
+      stage_scan_dirs,
+   },
+   live::SlotMap,
+   slot::PluginSlot,
+};
+pub use self::{
+   dispatch::MAX_GATEWAY_LARGE_PAYLOAD_BYTES,
+   live::LivePlugins,
+};
 use crate::{
    backend::HostBackend,
-   breaker::{
-      CircuitBreaker,
-      PluginHealth,
-   },
-   engine::EngineRuntime,
-   instance::{
-      ActiveInstance,
-      compile_and_audit_for_abi,
-      instantiate_and_verify_discovered,
-   },
+   breaker::PluginHealth,
    manifest::{
       DiscoveredManifest,
       GrantSet,
@@ -105,34 +102,27 @@ pub struct DiscoveredPlugin {
    pub permission_denials: u64,
 }
 
-struct PluginSlot {
-   manifest:           DiscoveredManifest,
-   grants:             GrantSet,
-   sha256:             [u8; 32],
-   /// Retained only for uncompiled in-memory plugins; disk-backed plugins
-   /// reload lazily on enable.
-   wasm_bytes:         Option<Vec<u8>>,
-   compiled:           Option<Arc<Component>>,
-   source_path:        Option<PathBuf>,
-   source:             PluginSource,
-   active:             Option<ActiveInstance>,
-   breaker:            CircuitBreaker,
-   permission_denials: Arc<AtomicU64>,
-}
-
 /// Manages discovered and active WASM Component plugins with lazy Wasmtime
 /// initialization.
 ///
 /// Scanning or registering plugins never creates a Wasmtime `Engine` or spawns
 /// the epoch watchdog.
+///
+/// The host decides which plugins run. Threads that start them and hand them
+/// events share its [`LivePlugins`] and never wait for the host itself.
 pub struct WasmPluginHost {
-   backend:                        Arc<dyn HostBackend>,
-   runtime:                        Option<Arc<EngineRuntime>>,
-   slots:                          BTreeMap<String, PluginSlot>,
-   state_revision:                 Arc<AtomicU64>,
-   last_oversized_gateway_warn_ms: [Option<u64>; 2],
-   cache_dir:                      Option<PathBuf>,
-   discovery_index:                Option<PathBuf>,
+   live:  Arc<LivePlugins>,
+   /// The table `live` shows after [`Self::publish`]. A change goes through
+   /// [`Arc::make_mut`].
+   slots: Arc<SlotMap>,
+}
+
+impl Deref for WasmPluginHost {
+   type Target = LivePlugins;
+
+   fn deref(&self) -> &LivePlugins {
+      &self.live
+   }
 }
 
 impl WasmPluginHost {
@@ -140,48 +130,38 @@ impl WasmPluginHost {
    /// first enable.
    pub fn new(backend: Arc<dyn HostBackend>) -> Self {
       Self {
-         backend,
-         runtime: None,
-         slots: BTreeMap::new(),
-         state_revision: Arc::new(AtomicU64::new(0)),
-         last_oversized_gateway_warn_ms: [None, None],
-         cache_dir: None,
-         discovery_index: None,
+         live:  Arc::new(LivePlugins::new(backend)),
+         slots: Arc::default(),
       }
+   }
+
+   /// The plugins for threads that start them or hand them events.
+   pub fn live(&self) -> &Arc<LivePlugins> {
+      &self.live
    }
 
    /// Keeps compiled plugins in `cache_dir` between runs. Counts for engines
    /// created after the call.
    pub fn set_cache_dir(&mut self, cache_dir: PathBuf) {
-      self.cache_dir = Some(cache_dir);
+      self.live.files().cache_dir = Some(cache_dir);
    }
 
    /// Keeps manifests and digests of scanned files at `path`, so that later
    /// scans read only new and changed files.
    pub fn set_discovery_index(&mut self, path: PathBuf) {
-      self.discovery_index = Some(path);
+      self.live.files().discovery_index = Some(path);
    }
 
    #[cfg(test)]
    pub(crate) fn register_v2_slot_for_tests(&mut self, manifest: PluginManifestV2) {
-      let id = manifest.base.id.clone();
-      let grants = GrantSet::from_all_grants(&manifest.base.needs, &manifest.needs_v2);
-      self.slots.insert(id, PluginSlot {
-         manifest: DiscoveredManifest::V2(manifest),
-         grants,
-         sha256: [0u8; 32],
-         wasm_bytes: None,
-         compiled: None,
-         source_path: None,
-         source: PluginSource::User,
-         active: None,
-         breaker: CircuitBreaker::new(),
-         permission_denials: Arc::new(AtomicU64::new(0)),
-      });
-   }
-
-   pub(super) fn bump_revision(&self) {
-      self.state_revision.fetch_add(1, Ordering::Release);
+      self.insert_slot(PluginSlot::new(
+         DiscoveredManifest::V2(manifest),
+         [0u8; 32],
+         None,
+         None,
+         PluginSource::User,
+      ));
+      self.publish();
    }
 
    /// Scans `dir` for `*.wasm` files in deterministic order using `wasmparser`
@@ -243,8 +223,8 @@ impl WasmPluginHost {
          .map(|(id, slot)| (id.clone(), slot.source_path.clone()))
          .collect();
 
-      let (staged, report) =
-         stage_scan_dirs(dirs, &existing_external, self.discovery_index.as_deref())?;
+      let index = self.live.files().discovery_index.clone();
+      let (staged, report) = stage_scan_dirs(dirs, &existing_external, index.as_deref())?;
       let mut kept_ids = BTreeSet::new();
       for (id, entry) in staged {
          kept_ids.insert(id);
@@ -257,6 +237,7 @@ impl WasmPluginHost {
          );
       }
       self.remove_stale_dir_slots(&roots, &kept_ids);
+      self.publish();
       Ok(report)
    }
 
@@ -277,196 +258,67 @@ impl WasmPluginHost {
       }
       let out = manifest.base().clone();
       self.upsert_slot(manifest, digest, Some(bytes), None, PluginSource::User);
+      self.publish();
       Ok(out)
    }
 
    /// Activates a discovered plugin, lazily creating the Pulley64 `Engine` on
    /// first enable.
    pub fn enable_plugin(&mut self, id: &str) -> Result<(), HostInitError> {
-      let result = self.activate_plugin(id);
-      let about_the_file = |err: &HostInitError| {
-         !matches!(
-            err,
-            HostInitError::PluginNotFound(_)
-               | HostInitError::BreakerTripped { .. }
-               | HostInitError::EngineInit(_)
-         )
-      };
-      if result.as_ref().is_err_and(about_the_file) {
-         // The file is not what the index says, the next scan has to read it.
-         if let Some(wasm) = self.slots.get(id).and_then(|s| s.source_path.as_deref()) {
-            discovery_index::forget(self.discovery_index.as_deref(), wasm);
-         }
-      }
-      result
-   }
-
-   fn activate_plugin(&mut self, id: &str) -> Result<(), HostInitError> {
-      let (is_active, tripped_reason, was_needs_restart) = {
-         let slot = self
-            .slots
-            .get(id)
-            .ok_or_else(|| HostInitError::PluginNotFound(id.to_owned()))?;
-         let tripped = match slot.breaker.health() {
-            PluginHealth::Tripped { reason } => Some(reason.clone()),
-            _ => None,
-         };
-         (slot.active.is_some(), tripped, slot.breaker.needs_restart())
-      };
-      if is_active {
-         return Ok(());
-      }
-      if let Some(reason) = tripped_reason {
-         return Err(HostInitError::BreakerTripped {
-            id: id.to_owned(),
-            reason,
-         });
-      }
-
-      let runtime = self.ensure_runtime()?;
-      let backend = Arc::clone(&self.backend);
-      let state_revision = Arc::clone(&self.state_revision);
-      let now_ms = backend.now_ms();
       let slot = self
          .slots
-         .get_mut(id)
+         .get(id)
          .ok_or_else(|| HostInitError::PluginNotFound(id.to_owned()))?;
-
-      let component = match &slot.compiled {
-         Some(existing) => Arc::clone(existing),
-         None => {
-            let loaded_bytes;
-            let wasm_slice = match slot.wasm_bytes.as_deref() {
-               Some(in_mem) => in_mem,
-               None => {
-                  let Some(path) = slot.source_path.as_deref() else {
-                     let err = HostInitError::Io(
-                        "missing in-memory bytes and source path for plugin".to_owned(),
-                     );
-                     slot.breaker.record_enable_trap(err.to_string());
-                     self.bump_revision();
-                     return Err(err);
-                  };
-                  match read_plugin_for_enable(path, &slot.sha256, &slot.manifest) {
-                     Ok(bytes) => {
-                        loaded_bytes = bytes;
-                        loaded_bytes.as_slice()
-                     },
-                     Err(err) => {
-                        slot.breaker.record_enable_trap(err.to_string());
-                        self.bump_revision();
-                        return Err(err);
-                     },
-                  }
-               },
-            };
-            match compile_and_audit_for_abi(
-               &runtime.engine,
-               wasm_slice,
-               slot.manifest.abi_version(),
-            ) {
-               Ok(compiled) => {
-                  slot.compiled = Some(Arc::clone(&compiled));
-                  slot.wasm_bytes = None;
-                  compiled
-               },
-               Err(err) => {
-                  slot.breaker.record_enable_trap(err.to_string());
-                  self.bump_revision();
-                  return Err(err);
-               },
-            }
-         },
-      };
-
-      match instantiate_and_verify_discovered(
-         &runtime,
-         &component,
-         &slot.manifest,
-         slot.grants,
-         backend,
-         Arc::clone(&slot.permission_denials),
-         state_revision,
-      ) {
-         Ok(instance) => {
-            slot.active = Some(instance);
-            slot.breaker.mark_active();
-            self.bump_revision();
-            Ok(())
-         },
-         Err((err, trip)) => {
-            if trip {
-               slot.breaker.record_enable_trap(err.to_string());
-            } else if was_needs_restart {
-               slot.breaker.record_trap(now_ms, err.to_string());
-            } else {
-               slot.breaker.mark_enable_failed();
-            }
-            self.bump_revision();
-            Err(err)
-         },
+      if slot.choose()? {
+         self.live.start(slot)?;
       }
+      Ok(())
    }
 
    /// Gracefully disables an active plugin, drops its `Store`, and revokes all
    /// host resources.
    pub fn disable_plugin(&mut self, id: &str) {
-      let runtime = self.runtime.clone();
-      let mut changed = false;
-      if let Some(slot) = self.slots.get_mut(id) {
-         changed =
-            slot.active.is_some() || !matches!(slot.breaker.health(), PluginHealth::Disabled);
-         if let Some(instance) = slot.active.take() {
-            if let Some(rt) = &runtime {
-               instance.shutdown(&rt.watchdog);
-            } else {
-               instance.cleanup_after_trap();
-            }
-         } else {
-            self.backend.revoke_plugin_resources(id);
-            self.backend.revoke_plugin_v2_resources(id);
-         }
-         slot.breaker.mark_disabled();
-      }
-      if changed {
-         self.bump_revision();
+      if let Some(slot) = self.slots.get(id) {
+         self.live.stop(slot);
       }
    }
 
    /// Disables `id` if active, revokes host resources, and clears any tripped
    /// circuit breaker.
    pub fn reset_plugin(&mut self, id: &str) {
-      self.disable_plugin(id);
-      if let Some(slot) = self.slots.get_mut(id) {
-         slot.breaker.reset();
-         self.bump_revision();
+      if let Some(slot) = self.slots.get(id) {
+         self.live.stop(slot);
+         slot.status().breaker.reset();
+         self.live.bump_revision();
       }
    }
 
    /// Reconciles active plugins against `enabled_ids` without auto-retrying
    /// tripped plugins.
    pub fn sync_enabled(&mut self, enabled_ids: &BTreeSet<String>) {
-      let all_ids: Vec<String> = self.slots.keys().cloned().collect();
-      for id in all_ids {
-         if enabled_ids.contains(&id) {
-            let should_enable = self
-               .slots
-               .get(&id)
-               .is_some_and(|s| s.active.is_none() && !s.breaker.is_tripped());
-            if should_enable {
-               if let Err(err) = self.enable_plugin(&id) {
-                  log::warn!("failed to enable wasm plugin `{id}`: {err}");
-               }
-            }
-         } else {
-            let was_active_or_tripped = self.slots.get(&id).is_some_and(|s| {
-               s.active.is_some() || !matches!(s.breaker.health(), PluginHealth::Disabled)
-            });
-            if was_active_or_tripped {
-               self.reset_plugin(&id);
-            }
+      self.choose(enabled_ids);
+      self.live.start_chosen(1, || true);
+   }
+
+   /// Stops the plugins `enabled_ids` leaves out and leaves the others to
+   /// [`LivePlugins::start_chosen`], except tripped ones. Returns whether there
+   /// is one to start.
+   ///
+   /// From here on the grants of a chosen plugin count, and gateway events wait
+   /// for it.
+   pub fn choose(&mut self, enabled_ids: &BTreeSet<String>) -> bool {
+      let mut chosen = false;
+      for (id, slot) in self.slots.iter() {
+         if enabled_ids.contains(id) {
+            chosen |= slot.choose() == Ok(true);
+         } else if !slot.status().is_off() {
+            self.live.stop(slot);
          }
       }
+      if chosen {
+         self.live.bump_revision();
+      }
+      chosen
    }
 
    /// Returns all discovered plugin manifests sorted by plugin ID.
@@ -477,36 +329,15 @@ impl WasmPluginHost {
    /// Returns pure-data snapshots of all discovered plugins sorted by plugin ID
    /// without initializing Wasmtime.
    pub fn discovered_plugins(&self) -> Vec<DiscoveredPlugin> {
-      self
-         .slots
-         .values()
-         .map(|s| {
-            let file_name = s
-               .source_path
-               .as_deref()
-               .and_then(|p| p.file_name())
-               .and_then(|n| n.to_str())
-               .map(str::to_owned);
-            DiscoveredPlugin {
-               manifest: s.manifest.base().clone(),
-               file_name,
-               source_path: s.source_path.clone(),
-               source: s.source,
-               grants: s.grants,
-               health: s.breaker.health().clone(),
-               is_active: s.active.is_some(),
-               permission_denials: s.permission_denials.load(Ordering::Relaxed),
-            }
-         })
-         .collect()
+      self.slots.values().map(|s| s.describe()).collect()
    }
 
-   /// Returns the union of capability grants held by active and auto-restarting
-   /// plugins.
+   /// Returns the union of capability grants held by active, starting and
+   /// auto-restarting plugins.
    pub fn active_grants(&self) -> GrantSet {
       let mut combined = GrantSet::EMPTY;
       for slot in self.slots.values() {
-         if slot.active.is_some() || slot.breaker.needs_restart() {
+         if slot.status().holds_grants() {
             combined |= slot.grants;
          }
       }
@@ -525,7 +356,7 @@ impl WasmPluginHost {
       let mut out = BTreeSet::new();
       for slot in self.slots.values() {
          if slot.grants.contains(phencord_sdk::types::Grant::Gateway)
-            && (slot.active.is_some() || slot.breaker.needs_restart())
+            && slot.status().holds_grants()
          {
             if let Some(m2) = slot.manifest.v2() {
                out.extend(m2.gateway_events.iter().cloned());
@@ -537,7 +368,12 @@ impl WasmPluginHost {
 
    /// Returns `true` if `id` currently holds a live instantiated WASM store.
    pub fn is_active(&self, id: &str) -> bool {
-      self.slots.get(id).is_some_and(|s| s.active.is_some())
+      self.slots.get(id).is_some_and(|s| s.status().running)
+   }
+
+   /// Returns `true` if `id` is chosen to run and not started yet.
+   pub fn is_starting(&self, id: &str) -> bool {
+      self.slots.get(id).is_some_and(|s| s.status().starting)
    }
 
    /// Returns `true` if `id` has been discovered by `scan_dir` or
@@ -559,10 +395,9 @@ impl WasmPluginHost {
    /// Returns the health status for `id`, or [`PluginHealth::Disabled`] when
    /// unknown.
    pub fn plugin_health(&self, id: &str) -> PluginHealth {
-      self
-         .slots
-         .get(id)
-         .map_or(PluginHealth::Disabled, |s| s.breaker.health().clone())
+      self.slots.get(id).map_or(PluginHealth::Disabled, |s| {
+         s.status().breaker.health().clone()
+      })
    }
 
    /// Returns the total count of ungranted host-call denials recorded for `id`.
@@ -573,41 +408,20 @@ impl WasmPluginHost {
          .map_or(0, |s| s.permission_denials.load(Ordering::Relaxed))
    }
 
-   /// Returns the monotonic revision incremented on slot changes, active/health
-   /// transitions, and permission denials.
-   pub fn state_revision(&self) -> u64 {
-      self.state_revision.load(Ordering::Acquire)
-   }
-
-   /// Returns `true` only after at least one plugin activation initialized the
-   /// Pulley64 engine.
-   pub fn has_engine(&self) -> bool {
-      self.runtime.is_some()
-   }
-
    #[cfg(test)]
    pub(crate) fn has_retained_wasm_bytes(&self, id: &str) -> bool {
-      self.slots.get(id).is_some_and(|s| s.wasm_bytes.is_some())
+      self
+         .slots
+         .get(id)
+         .is_some_and(|s| s.has_retained_wasm_bytes())
    }
 
    #[cfg(test)]
    pub(crate) fn record_trap_for_test(&mut self, id: &str, now_ms: u64) {
-      if let Some(slot) = self.slots.get_mut(id) {
-         slot.breaker.record_trap(now_ms, "test trap");
-         self.bump_revision();
+      if let Some(slot) = self.slots.get(id) {
+         slot.status().breaker.record_trap(now_ms, "test trap");
+         self.live.bump_revision();
       }
-   }
-
-   fn ensure_runtime(&mut self) -> Result<Arc<EngineRuntime>, HostInitError> {
-      if let Some(rt) = &self.runtime {
-         return Ok(Arc::clone(rt));
-      }
-      let rt = Arc::new(
-         EngineRuntime::new(self.cache_dir.as_deref())
-            .map_err(|e| HostInitError::EngineInit(format!("{e:#}")))?,
-      );
-      self.runtime = Some(Arc::clone(&rt));
-      Ok(rt)
    }
 
    fn upsert_slot(
@@ -618,34 +432,31 @@ impl WasmPluginHost {
       path: Option<PathBuf>,
       source: PluginSource,
    ) {
-      let id = manifest.id().to_owned();
-      if let Some(existing) = self.slots.get_mut(&id) {
+      if let Some(existing) = self.slots.get(manifest.id()) {
          if existing.sha256 == sha256
             && existing.source_path == path
             && existing.manifest == manifest
          {
-            if existing.source != source {
-               existing.source = source;
-               self.bump_revision();
+            let old_source = mem::replace(&mut existing.status().source, source);
+            if old_source != source {
+               self.live.bump_revision();
             }
             return;
          }
+         self.live.stop(existing);
       }
-      self.disable_plugin(&id);
-      let grants = manifest.grants();
-      self.slots.insert(id, PluginSlot {
-         manifest,
-         grants,
-         sha256,
-         wasm_bytes,
-         compiled: None,
-         source_path: path,
-         source,
-         active: None,
-         breaker: CircuitBreaker::new(),
-         permission_denials: Arc::new(AtomicU64::new(0)),
-      });
-      self.bump_revision();
+      self.insert_slot(PluginSlot::new(manifest, sha256, wasm_bytes, path, source));
+   }
+
+   fn insert_slot(&mut self, slot: PluginSlot) {
+      Arc::make_mut(&mut self.slots).insert(slot.id().to_owned(), Arc::new(slot));
+   }
+
+   /// Shows the table to the event threads if it changed.
+   fn publish(&self) {
+      if !Arc::ptr_eq(&self.slots, &self.live.slots()) {
+         self.live.publish_slots(Arc::clone(&self.slots));
+      }
    }
 
    fn remove_stale_dir_slots(&mut self, roots: &[(PathBuf, PathBuf)], kept_ids: &BTreeSet<String>) {
@@ -661,22 +472,17 @@ impl WasmPluginHost {
          })
          .map(|(id, _)| id.clone())
          .collect();
-      let removed = !stale.is_empty();
       for id in stale {
          self.disable_plugin(&id);
-         self.slots.remove(&id);
-      }
-      if removed {
-         self.bump_revision();
+         Arc::make_mut(&mut self.slots).remove(&id);
       }
    }
 }
 
 impl Drop for WasmPluginHost {
    fn drop(&mut self) {
-      let ids: Vec<String> = self.slots.keys().cloned().collect();
-      for id in ids {
-         self.disable_plugin(&id);
+      for slot in self.slots.values() {
+         self.live.stop(slot);
       }
    }
 }

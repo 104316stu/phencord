@@ -8,7 +8,15 @@ use std::{
       BTreeMap,
       BTreeSet,
    },
-   sync::Mutex,
+   sync::{
+      Mutex,
+      PoisonError,
+      mpsc::{
+         Receiver,
+         Sender,
+         channel,
+      },
+   },
 };
 
 use phencord_sdk::types::{
@@ -61,11 +69,35 @@ pub struct MockHostState {
 #[derive(Debug, Default)]
 pub struct MockHostBackend {
    pub(super) state: Mutex<MockHostState>,
+   held_event:       Mutex<Option<(Sender<()>, Receiver<()>)>>,
 }
 
 impl MockHostBackend {
    pub fn new() -> Self {
       Self::default()
+   }
+   /// Holds up the next gateway event handed to a plugin. The receiver hears
+   /// when the plugin got there, and the event goes on once the sender is
+   /// dropped.
+   pub fn hold_next_event(&self) -> (Receiver<()>, Sender<()>) {
+      let (entered_tx, entered_rx) = channel();
+      let (release_tx, release_rx) = channel();
+      *self
+         .held_event
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner) = Some((entered_tx, release_rx));
+      (entered_rx, release_tx)
+   }
+   pub(super) fn wait_if_held(&self) {
+      let held = self
+         .held_event
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .take();
+      if let Some((entered, release)) = held {
+         let _ = entered.send(());
+         let _ = release.recv();
+      }
    }
    pub fn with_state_mut<R>(&self, f: impl FnOnce(&mut MockHostState) -> R) -> R {
       let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());

@@ -348,7 +348,7 @@ impl WasmBridgeState {
    /// and reports subsystem health only when `WasmPluginHost::state_revision`
    /// changed (slot change, active/breaker flip, or permission denial).
    pub(super) fn refresh_snapshot_on_health_change(&mut self) -> Option<(HookState, String, bool)> {
-      let cur_rev = self.host.as_ref().map(WasmPluginHost::state_revision);
+      let cur_rev = self.host.as_ref().map(|host| host.state_revision());
       if cur_rev == self.last_state_revision {
          return None;
       }
@@ -810,7 +810,7 @@ pub(super) fn has_engine_for_tests() -> bool {
             .unwrap_or_else(PoisonError::into_inner)
             .host
             .as_ref()
-            .is_some_and(WasmPluginHost::has_engine)
+            .is_some_and(|host| host.has_engine())
       })
       .unwrap_or(false)
 }

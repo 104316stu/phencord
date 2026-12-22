@@ -58,14 +58,14 @@ use phencord_sdk::{
 /// built and tested standalone against [`crate::MockHostBackend`].
 ///
 /// # Concurrency & Ordering Contract
-/// - **Non-reentrant:** [`crate::WasmPluginHost`] holds `&mut self` for the
-///   duration of every guest-to-host callback. Implementations MUST NOT
-///   synchronously re-enter `WasmPluginHost` from inside any trait method
-///   (otherwise callers guarding `WasmPluginHost` with a `Mutex` or `RwLock`
-///   will deadlock).
+/// - **Several plugins at once:** plugins run on several threads at the same
+///   time. A plugin is locked for the duration of every guest-to-host callback,
+///   so its own callbacks never overlap.
+/// - **Non-reentrant:** implementations MUST NOT synchronously call back into
+///   the plugin from inside any trait method, its lock is held.
 /// - **Settings ordering:** Persist updated settings into the backing store
 ///   returned by `get_setting_*` *before* calling
-///   [`crate::WasmPluginHost::dispatch_setting_changed`].
+///   [`crate::LivePlugins::dispatch_setting_changed`].
 pub trait HostBackend: Send + Sync {
    /// Emits a truncated, rate-limited log line attributed to `plugin_id`.
    fn log(&self, plugin_id: &str, level: LogLevel, message: &str);
@@ -197,6 +197,14 @@ pub trait HostBackend: Send + Sync {
 
    /// Requests a UI/theme refresh pass.
    fn request_refresh(&self, plugin_id: &str) -> Result<(), HostError>;
+
+   /// Runs `call`, which hands a plugin a gateway event of the account
+   /// `user_id`. The event may have waited since Discord dispatched it, so a
+   /// host that answers [`Self::current_user_id`] per connection names the
+   /// account here.
+   fn run_as_account(&self, _user_id: Option<&str>, call: &mut dyn FnMut()) {
+      call();
+   }
 
    /// Deterministically revokes every host resource and policy owned by
    /// `plugin_id`.
