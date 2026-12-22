@@ -1,15 +1,16 @@
 //! Hook calls into running plugins.
 //!
 //! They never wait for `BRIDGE`, which is held while plugins are scanned,
-//! stopped or reconfigured. Only a call that stopped or restarted a plugin
-//! takes it afterwards, to publish that.
+//! stopped or reconfigured.
 
 #![forbid(unsafe_code)]
 
 use std::sync::{
    Arc,
+   MutexGuard,
    PoisonError,
    RwLock,
+   TryLockError,
    atomic::{
       AtomicBool,
       AtomicU64,
@@ -20,6 +21,8 @@ use std::sync::{
 use phencord_wasm_host::LivePlugins;
 
 use super::{
+   WasmBridgeState,
+   background::wake_event_thread,
    bridge_get,
    dispatch::{
       flush_dispatch_transition,
@@ -52,23 +55,50 @@ pub(super) fn with_plugins<R>(default: R, f: impl FnOnce(&LivePlugins) -> R) -> 
       return default;
    };
    let out = f(&plugins);
-   if !STARTING.load(Ordering::Acquire) {
-      publish(&plugins);
+   if STARTING.load(Ordering::Acquire) {
+      return out;
+   }
+   if is_published(&plugins) {
+      flush_dispatch_transition(None);
+      return out;
+   }
+   match bridge_get().map(|lock| lock.try_lock()) {
+      Some(Ok(st)) => publish_with(st),
+      Some(Err(TryLockError::Poisoned(poisoned))) => publish_with(poisoned.into_inner()),
+      // The event thread publishes after every run, and may wait.
+      Some(Err(TryLockError::WouldBlock)) => wake_event_thread(),
+      None => {},
    }
    out
 }
 
-/// Publishes a changed state of `plugins` and runs the side effects their calls
-/// left.
-fn publish(plugins: &LivePlugins) {
-   let mut transition = None;
-   if plugins.state_revision() != PUBLISHED_REVISION.load(Ordering::Acquire) {
-      if let Some(lock) = bridge_get() {
-         let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-         transition = publish_after_dispatch(&mut st);
-      }
-   }
+fn is_published(plugins: &LivePlugins) -> bool {
+   plugins.state_revision() == PUBLISHED_REVISION.load(Ordering::Acquire)
+}
+
+fn publish_with(mut bridge: MutexGuard<'_, WasmBridgeState>) {
+   let transition = publish_after_dispatch(&mut bridge);
+   drop(bridge);
    flush_dispatch_transition(transition);
+}
+
+/// Publishes a changed state of `plugins` and runs the side effects their calls
+/// left. Waits for `BRIDGE`.
+fn publish_now(plugins: &LivePlugins) {
+   match bridge_get() {
+      Some(lock) if !is_published(plugins) => {
+         publish_with(lock.lock().unwrap_or_else(PoisonError::into_inner));
+      },
+      _ => flush_dispatch_transition(None),
+   }
+}
+
+/// Same as [`publish_now`], and leaves it to the worker while that starts
+/// plugins.
+pub(super) fn publish(plugins: &LivePlugins) {
+   if !STARTING.load(Ordering::Acquire) {
+      publish_now(plugins);
+   }
 }
 
 /// Takes publishing over from the hook calls while plugins start. Every start
@@ -82,13 +112,13 @@ impl<'a> StartPublisher<'a> {
    }
 
    pub(super) fn publish(&self) {
-      publish(self.0);
+      publish_now(self.0);
    }
 
    pub(super) fn finish(self) {
       let plugins = self.0;
       drop(self);
-      publish(plugins);
+      publish_now(plugins);
    }
 }
 

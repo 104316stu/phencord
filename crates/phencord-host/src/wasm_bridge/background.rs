@@ -171,11 +171,13 @@ pub(super) fn hand_over_events() {
 }
 
 fn run_waiting_events() {
-   live::with_plugins((), |plugins| {
+   if let Some(plugins) = live::get() {
       plugins.run_waiting_events(helper_threads(4));
-   });
+      live::publish(&plugins);
+   }
 }
 
+/// Has the event thread hand over what waits, and publish what changed.
 pub(super) fn wake_event_thread() {
    {
       let mut waker = EVENT_THREAD.lock().unwrap_or_else(PoisonError::into_inner);

@@ -7,6 +7,7 @@ use std::{
    sync::{
       Arc,
       Mutex,
+      mpsc::channel,
    },
    time::{
       Duration,
@@ -277,5 +278,34 @@ fn add_plugins_without_code(paths: &PhencordPaths, ids: &[&str]) {
          encode_section_wasm(MANIFEST_SECTION_NAME, &manifest(id)),
       )
       .unwrap();
+   }
+}
+
+#[test]
+fn hook_call_does_not_wait_for_a_busy_bridge() {
+   let _g = Guard::acquire();
+   let home = TempHome::new("busy-bridge");
+   let paths = home.paths();
+   add_plugins_without_code(&paths, &["memberCount"]);
+   pre_scan_for_boot(&paths);
+   assert!(choose_for_boot(&enabled("memberCount")));
+
+   let bridge = super::bridge_get().unwrap().lock().unwrap();
+   let (tx, returned) = channel();
+   std::thread::spawn(move || {
+      // The call stops the plugin, which has no code.
+      live::with_plugins((), |plugins| {
+         plugins.start_chosen(1, || true);
+      });
+      let _ = tx.send(());
+   });
+   let returned = returned.recv_timeout(Duration::from_secs(20));
+   drop(bridge);
+   assert_eq!(returned, Ok(()), "the call waits");
+
+   let deadline = Instant::now() + Duration::from_secs(20);
+   while is_plugin_active("memberCount") {
+      assert!(Instant::now() < deadline, "nobody publishes the change");
+      std::thread::yield_now();
    }
 }
