@@ -184,3 +184,32 @@ impl Inbox {
       self.bytes = self.messages.iter().map(Message::bytes).sum();
    }
 }
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn full_inbox_takes_answers_only() {
+      let megabyte = Arc::new(GatewayEvent {
+         name:            "GUILD_CREATE".to_owned(),
+         payload_json:    "x".repeat(1024 * 1024),
+         current_user_id: None,
+      });
+      let event = || Message::Event(Arc::clone(&megabyte));
+      let mut inbox = Inbox::default();
+      for _ in 0..MAX_BYTES / megabyte.payload_json.len() {
+         assert!(inbox.push(event()));
+      }
+      assert!(!inbox.push(event()));
+      assert_eq!(inbox.missed, 1);
+      let answer = Answer::ComposerText(1, Some("x".repeat(1024 * 1024)));
+      assert!(inbox.push(Message::Answer(answer)));
+
+      // Room for one more event comes with the second one taken.
+      assert!(inbox.pop().is_some());
+      assert!(!inbox.push(event()));
+      assert!(inbox.pop().is_some());
+      assert!(inbox.push(event()));
+   }
+}
