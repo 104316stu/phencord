@@ -62,6 +62,37 @@ fn launcher_supports_apply_phoenix(launcher: &Path, work_dir: &Path) -> bool {
    cmd.status().is_ok_and(|s| s.success())
 }
 
+/// Runs a newly downloaded `phencord` CLI's `check --app <staged_target>` so a
+/// combined Phencord + Discord update pre-warms the signature cache with the
+/// incoming release's `SCAN_SCHEMA_VERSION`.
+pub(super) fn prewarm_with_staged_launcher(
+   paths: &PhencordPaths,
+   staged_launcher: &Path,
+   staged_target: &Path,
+) -> bool {
+   if !fs::symlink_metadata(staged_launcher)
+      .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+   {
+      return false;
+   }
+   let mut cmd = Command::new(staged_launcher);
+   cmd.args(["check", "--app"])
+      .arg(staged_target)
+      .current_dir(&paths.root)
+      .env("PHENCORD_HOME", &paths.root)
+      .stdin(Stdio::null())
+      .stdout(Stdio::null())
+      .stderr(Stdio::null());
+   #[cfg(all(unix, not(target_os = "macos")))]
+   cmd.env_remove("LD_PRELOAD");
+   #[cfg(target_os = "windows")]
+   {
+      use std::os::windows::process::CommandExt;
+      cmd.creation_flags(CREATE_NO_WINDOW);
+   }
+   cmd.status().is_ok_and(|s| s.success())
+}
+
 /// On Windows, a helper executable residing inside `target_root` locks the
 /// directory against `fs::rename`. Relocate it into `paths.cache_dir` before
 /// spawning.

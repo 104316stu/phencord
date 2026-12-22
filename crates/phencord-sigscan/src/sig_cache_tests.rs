@@ -151,3 +151,67 @@ fn symlinked_cache_file_is_neither_read_nor_replaced() {
    assert!(!prewarm_sig_cache(&home.0, &img, &report));
    assert_eq!(fs::read(&moved).unwrap(), before);
 }
+
+fn minimal_elf64_with_text() -> Vec<u8> {
+   let shstrtab = b"\0.text\0.shstrtab\0";
+   let text_off = 0x100usize;
+   let text_len = 64usize;
+   let str_off = text_off + text_len;
+   let shoff = (str_off + shstrtab.len() + 7) & !7;
+   let mut buf = vec![0u8; shoff + 3 * 64];
+   buf[0..4].copy_from_slice(b"\x7fELF");
+   buf[4] = 2; // ELFCLASS64
+   buf[5] = 1; // ELFDATA2LSB
+   buf[6] = 1; // EV_CURRENT
+   buf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes()); // EM_X86_64
+   buf[40..48].copy_from_slice(&(shoff as u64).to_le_bytes());
+   buf[58..60].copy_from_slice(&64u16.to_le_bytes());
+   buf[60..62].copy_from_slice(&3u16.to_le_bytes());
+   buf[62..64].copy_from_slice(&2u16.to_le_bytes());
+   buf[text_off..text_off + text_len].fill(0x90);
+   buf[str_off..str_off + shstrtab.len()].copy_from_slice(shstrtab);
+
+   let mut write_shdr =
+      |idx: usize, name: u32, kind: u32, flags: u64, va: u64, off: u64, sz: u64| {
+         let o = shoff + idx * 64;
+         buf[o..o + 4].copy_from_slice(&name.to_le_bytes());
+         buf[o + 4..o + 8].copy_from_slice(&kind.to_le_bytes());
+         buf[o + 8..o + 16].copy_from_slice(&flags.to_le_bytes());
+         buf[o + 16..o + 24].copy_from_slice(&va.to_le_bytes());
+         buf[o + 24..o + 32].copy_from_slice(&off.to_le_bytes());
+         buf[o + 32..o + 40].copy_from_slice(&sz.to_le_bytes());
+      };
+   write_shdr(1, 1, 1, 0x6, 0x40_1000, text_off as u64, text_len as u64);
+   write_shdr(2, 7, 3, 0, 0, str_off as u64, shstrtab.len() as u64);
+   buf
+}
+
+#[test]
+fn prewarm_executable_follows_patched_linux_orig_backup() {
+   let home = Home::new("linux-orig");
+   let bin_dir = home.0.root.join("app/bin");
+   fs::create_dir_all(&bin_dir).unwrap();
+   let wrapper = bin_dir.join("discord-phoenix");
+   let orig = bin_dir.join("discord-phoenix.phencord-orig");
+   fs::write(
+      &wrapper,
+      b"#!/bin/sh\nexec LD_PRELOAD=libphencord.so \"$0.phencord-orig\"\n",
+   )
+   .unwrap();
+   let elf = minimal_elf64_with_text();
+   fs::write(&orig, &elf).unwrap();
+
+   assert_eq!(resolve_scan_executable(&wrapper), orig);
+   assert!(prewarm_executable(&home.0, &wrapper));
+   let parsed = BinaryImage::from_bytes(&elf).unwrap();
+   assert!(read_sig_cache(&home.cache_path(&parsed), &parsed).is_some());
+
+   #[cfg(unix)]
+   {
+      let real = bin_dir.join("outside.bin");
+      fs::rename(&orig, &real).unwrap();
+      std::os::unix::fs::symlink(&real, &orig).unwrap();
+      // Symlinked `.phencord-orig` must be ignored.
+      assert_eq!(resolve_scan_executable(&wrapper), wrapper);
+   }
+}

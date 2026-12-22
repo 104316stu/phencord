@@ -17,8 +17,9 @@ use phencord_sigscan::{
    BinaryImage,
    locate_all,
    patcher,
+   prewarm_executable,
    prewarm_sig_cache,
-   read_sig_cache,
+   resolve_scan_executable,
 };
 #[cfg(target_os = "windows")]
 use phencord_updater::CURRENT_VERSION;
@@ -40,8 +41,9 @@ use super::{
 
 pub fn scan_phoenix_binary(app_path: &Path) -> Result<SigSummary> {
    let target = validate_phoenix_target(app_path)?;
-   let bytes = fs::read(&target.canon_exe)
-      .with_context(|| format!("Failed to read {}", target.canon_exe.display()))?;
+   let scan_exe = resolve_scan_executable(&target.canon_exe);
+   let bytes =
+      fs::read(&scan_exe).with_context(|| format!("Failed to read {}", scan_exe.display()))?;
    let img = BinaryImage::from_bytes(&bytes)?;
    let r = locate_all(&img);
    if let Ok(paths) = PhencordPaths::resolve() {
@@ -114,14 +116,7 @@ fn ensure_starter_home() -> Result<PhencordPaths> {
 /// finds the signatures in the cache instead of scanning before its window
 /// opens. An executable that cannot be scanned here is left to that start.
 pub(super) fn prewarm_signatures(paths: &PhencordPaths, exe: &Path) -> bool {
-   let Ok(bytes) = fs::read(exe) else {
-      return false;
-   };
-   let Ok(img) = BinaryImage::from_bytes(&bytes) else {
-      return false;
-   };
-   read_sig_cache(&paths.sig_cache_path(&img.sig_cache_key()), &img).is_some()
-      || prewarm_sig_cache(paths, &img, &locate_all(&img))
+   prewarm_executable(paths, exe)
 }
 
 pub fn install_phencord(phoenix_app: &Path, repair: bool) -> Result<String> {
@@ -135,7 +130,7 @@ pub fn install_phencord(phoenix_app: &Path, repair: bool) -> Result<String> {
    let loader = resolve_bundled_binary(loader_name())
       .context("Phencord loader library was not found next to the installer")?;
    // Before patching: on Linux the patch puts a script in place of the
-   // executable. The cache key is the same on both sides of it.
+   // executable (`prewarm_executable` follows `<exe>.phencord-orig` on Repair).
    prewarm_signatures(&paths, &target.canon_exe);
    #[cfg(target_os = "macos")]
    {

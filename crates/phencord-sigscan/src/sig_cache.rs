@@ -4,7 +4,10 @@
 //! The key does not change when Discord is patched and signed again, so a
 //! report the installer or the launcher stores saves the first start its scan.
 
-use std::path::Path;
+use std::path::{
+   Path,
+   PathBuf,
+};
 
 use anyhow::Result;
 use phencord_common::{
@@ -20,6 +23,7 @@ use crate::{
    locate::{
       SCAN_SCHEMA_VERSION,
       ScanReport,
+      locate_all,
    },
 };
 
@@ -70,6 +74,35 @@ pub fn prewarm_sig_cache(
       log::debug!("sigscan: report not cached: {e:#}");
    }
    stored.is_ok()
+}
+
+/// Returns `<exe>.phencord-orig` when a regular non-symlink backup exists
+/// (patched Linux wrapper installs store the real ELF binary there), otherwise
+/// `exe`.
+pub fn resolve_scan_executable(exe: &Path) -> PathBuf {
+   let mut orig = exe.as_os_str().to_os_string();
+   orig.push(".phencord-orig");
+   let orig_path = PathBuf::from(orig);
+   if std::fs::symlink_metadata(&orig_path)
+      .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+   {
+      return orig_path;
+   }
+   exe.to_path_buf()
+}
+
+/// Scans the executable at `exe` (following `<exe>.phencord-orig` on patched
+/// Linux installs) unless its report is already stored.
+pub fn prewarm_executable(paths: &PhencordPaths, exe: &Path) -> bool {
+   let real_exe = resolve_scan_executable(exe);
+   let Ok(bytes) = std::fs::read(&real_exe) else {
+      return false;
+   };
+   let Ok(img) = BinaryImage::from_bytes(&bytes) else {
+      return false;
+   };
+   read_sig_cache(&paths.sig_cache_path(&img.sig_cache_key()), &img).is_some()
+      || prewarm_sig_cache(paths, &img, &locate_all(&img))
 }
 
 #[cfg(test)]

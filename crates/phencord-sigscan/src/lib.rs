@@ -69,7 +69,9 @@ pub use locate_settings::{
    VisibilityGuardSig,
 };
 pub use sig_cache::{
+   prewarm_executable,
    prewarm_sig_cache,
    read_sig_cache,
+   resolve_scan_executable,
    write_sig_cache_atomic,
 };

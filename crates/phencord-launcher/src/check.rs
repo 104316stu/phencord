@@ -70,7 +70,8 @@ fn print_ui_tap(ui_tap: Option<UiTapSigs>) {
 
 pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> {
    let app_path = platform::find_phoenix_app(app_arg)?;
-   let exe_path = platform::resolve_executable(&app_path)?;
+   let exe_path =
+      phencord_sigscan::resolve_scan_executable(&platform::resolve_executable(&app_path)?);
 
    let t0 = Instant::now();
    let sha = file_sha256(&exe_path)?;
