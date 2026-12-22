@@ -23,6 +23,7 @@ use phencord_sdk::{
 };
 
 use super::{
+   inbox::Message,
    live::LivePlugins,
    slot::PluginSlot,
 };
@@ -107,7 +108,7 @@ impl LivePlugins {
       let mut waits = false;
       for slot in self.slots().values() {
          if slot.subscribes_to_gateway_event(&event.name) {
-            waits |= slot.push_event(&event);
+            waits |= slot.push(Message::Event(Arc::clone(&event)));
          }
       }
       waits
@@ -551,7 +552,7 @@ mod tests {
          host
             .slots()
             .values()
-            .filter(|slot| slot.next_event().is_some())
+            .filter(|slot| slot.next_message().is_some())
             .map(|slot| slot.id().to_owned())
             .collect()
       };

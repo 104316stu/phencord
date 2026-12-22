@@ -1,5 +1,5 @@
-//! Threads that start plugins and hand them gateway events, so that neither
-//! Discord's `main()` nor its gateway client waits for that.
+//! Threads that start plugins and hand them messages, so that neither Discord's
+//! `main()` nor its gateway client nor its UI thread waits for that.
 
 #![forbid(unsafe_code)]
 
@@ -50,7 +50,7 @@ const PUBLISH_INTERVAL: Duration = Duration::from_millis(30);
 const PRECOMPILE_LIMIT: Duration = Duration::from_secs(30);
 const NO_TRACK_ID: &str = "noTrack";
 
-/// Wakes the thread that hands events to the plugins.
+/// Wakes the thread that hands messages to the plugins.
 static EVENT_THREAD: Mutex<Option<SyncSender<()>>> = Mutex::new(None);
 
 /// Half of the processors: Discord starts at the same time.
@@ -138,6 +138,7 @@ pub(super) fn start_chosen(mut go_on: impl FnMut() -> bool) {
       started.elapsed().as_secs_f64() * 1000.0
    );
    // Discord may show the window already and have no reason for a new frame.
+   // Nobody can ask for one on Linux.
    crate::ui_tap::request_theme_repaint();
 }
 
@@ -161,13 +162,12 @@ pub(crate) fn precompile_update(
    }
 }
 
-/// Has the waiting gateway events handed to the plugins.
+/// Has the waiting messages handed to the plugins.
 pub(super) fn hand_over_events() {
-   // Tests look at the plugins right after the event.
-   #[cfg(test)]
-   run_waiting_events();
-   #[cfg(not(test))]
    wake_event_thread();
+   // Tests look at the plugins right afterwards.
+   #[cfg(test)]
+   wait_for_event_thread();
 }
 
 fn run_waiting_events() {
@@ -202,6 +202,21 @@ pub(super) fn wake_event_thread() {
       }
    }
    run_waiting_events();
+}
+
+/// Returns after a run that began after the last wake-up.
+#[cfg(test)]
+fn wait_for_event_thread() {
+   let waker = EVENT_THREAD
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .clone();
+   if let Some(waker) = waker {
+      // There is room for the first one once the run for the wake-up began, and
+      // for the second one once that run ended.
+      let _ = waker.send(());
+      let _ = waker.send(());
+   }
 }
 
 fn event_loop(rx: &Receiver<()>) {

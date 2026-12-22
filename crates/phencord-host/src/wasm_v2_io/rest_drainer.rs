@@ -11,6 +11,7 @@
 
 use std::{
    sync::{
+      Arc,
       LazyLock,
       Mutex,
       PoisonError,
@@ -81,8 +82,8 @@ pub(crate) fn drain_once() -> usize {
    };
    for host_ev in events {
       let (bit, wit_ev) = observed_to_event(host_ev);
-      let subscribers = state::subscribed_plugins_for_bit(bit);
-      for plugin_id in subscribers {
+      let wit_ev = Arc::new(wit_ev);
+      for plugin_id in state::subscribed_plugins_for_bit(bit) {
          cb(&plugin_id, &wit_ev);
       }
    }

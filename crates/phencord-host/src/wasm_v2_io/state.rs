@@ -73,7 +73,7 @@ pub(crate) type OnPickerSendCallback =
 pub(crate) type RewriteFilenameCallback = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
 pub(crate) type OnRestResponseCallback =
    Arc<dyn Fn(&str, u64, Result<RestResponse, HostError>) + Send + Sync>;
-pub(crate) type OnRestInterceptCallback = Arc<dyn Fn(&str, &RestInterceptEvent) + Send + Sync>;
+pub(crate) type OnRestInterceptCallback = Arc<dyn Fn(&str, &Arc<RestInterceptEvent>) + Send + Sync>;
 pub(crate) type OnAttachmentResponseCallback =
    Arc<dyn Fn(&str, u64, Result<AttachmentPayload, HostError>) + Send + Sync>;
 pub(crate) type OnStoreResponseCallback =
@@ -190,6 +190,7 @@ pub(crate) struct IoState {
    pub(crate) upload_policies:    BTreeMap<String, UploadFilenamePolicy>,
    pub(crate) upload_callbacks:   BTreeSet<String>,
    pub(crate) rest_subscriptions: BTreeMap<String, u32>,
+   awaited_rest_readers:          BTreeSet<String>,
    pub(crate) in_flight:          BTreeMap<u64, InFlightRequest>,
    mouse_slots:                   HashMap<u64, BoundMouseAction>,
    mouse_by_plugin:               BTreeMap<String, PluginMouseSlots>,
@@ -395,9 +396,26 @@ pub(super) fn publish_flags(st: &IoState) -> u32 {
       Ordering::Release,
    );
    HAS_UPLOAD_FILENAME_CALLBACK.store(!st.upload_callbacks.is_empty(), Ordering::Release);
-   let combined = st.rest_subscriptions.values().fold(0u32, |acc, &m| acc | m);
+   let mut combined = st.rest_subscriptions.values().fold(0u32, |acc, &m| acc | m);
+   if !st.awaited_rest_readers.is_empty() {
+      combined |= crate::rest_intercept::ALL_CLASSES_MASK;
+   }
    SUBSCRIBED_REST_CLASSES.store(combined, Ordering::Release);
    combined
+}
+
+/// Names the plugins that may read REST answers and do not run yet. What they
+/// will subscribe to is not known, so they get everything until they do.
+pub(crate) fn set_awaited_rest_readers(plugin_ids: BTreeSet<String>) {
+   let mut st = lock_state();
+   if st.awaited_rest_readers == plugin_ids {
+      return;
+   }
+   st.awaited_rest_readers = plugin_ids;
+   let before = subscribed_rest_classes();
+   if publish_flags(&st) != before {
+      mark_io_dirty(IO_DIRTY_REST_SYNC);
+   }
 }
 
 /// Allocates a new plugin-owned in-flight request handle, enforcing
@@ -507,11 +525,16 @@ pub(crate) fn mouse_slot_count_for_plugin(plugin_id: &str) -> usize {
 
 pub(crate) fn subscribed_plugins_for_bit(bit: u32) -> Vec<String> {
    let st = lock_state();
-   st.rest_subscriptions
+   let subscribed = st
+      .rest_subscriptions
       .iter()
       .filter(|&(_, &mask)| (mask & bit) != 0)
-      .map(|(id, _)| id.clone())
-      .collect()
+      .map(|(id, _)| id);
+   let awaited = st
+      .awaited_rest_readers
+      .iter()
+      .filter(|id| !st.rest_subscriptions.contains_key(*id));
+   subscribed.chain(awaited).cloned().collect()
 }
 
 pub(crate) fn is_menu_contributor_active(plugin_id: &str, kind: MenuKind) -> bool {

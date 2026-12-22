@@ -9,17 +9,13 @@ use std::sync::Arc;
 use phencord_sdk::{
    types::{
       Grant,
-      HostError,
       UiActionEvent,
    },
    types_v2::GrantV2,
    types_v2_rest::{
-      AttachmentPayload,
       PickerSendEvent,
       PickerVerdict,
       RestInterceptEvent,
-      RestResponse,
-      StoreSnapshotEntry,
    },
    types_v2_ui::{
       DynamicMenuItem,
@@ -37,9 +33,14 @@ use phencord_sdk::{
       KeybindEvent,
    },
 };
+use phencord_wasm_host::Answer;
 
 use super::{
-   live::with_plugins,
+   background::hand_over_events,
+   live::{
+      self,
+      with_plugins,
+   },
    registry::{
       has_active_grant,
       has_active_grant_v2,
@@ -136,54 +137,20 @@ fn dispatch_rewrite_upload_name(plugin_id: &str, original_name: &str) -> Option<
    })
 }
 
-fn dispatch_rest_response(plugin_id: &str, req_id: u64, res: Result<RestResponse, HostError>) {
-   with_plugins((), |p| {
-      p.dispatch_rest_response(plugin_id, req_id, res.as_ref().map_err(|&e| e));
-   });
-}
-
-fn dispatch_rest_intercept(plugin_id: &str, ev: &RestInterceptEvent) {
-   if !has_active_grant_v2(GrantV2::DiscordRestIntercept) {
-      return;
+fn queue_rest_event(plugin_id: &str, event: &Arc<RestInterceptEvent>) {
+   if live::get().is_some_and(|p| p.queue_rest_event(plugin_id, event)) {
+      hand_over_events();
    }
-   with_plugins((), |p| {
-      let _ = p.dispatch_rest_intercept_for(plugin_id, ev);
-   });
 }
 
-fn dispatch_attachment_response(
-   plugin_id: &str,
-   req_id: u64,
-   res: Result<AttachmentPayload, HostError>,
-) {
-   with_plugins((), |p| {
-      p.dispatch_attachment_response(plugin_id, req_id, res.as_ref().map_err(|&e| e));
-   });
+/// Leaves the answer to the event thread. Most come on Discord's UI thread.
+fn queue_answer(plugin_id: &str, answer: Answer) {
+   if live::get().is_some_and(|p| p.queue_answer(plugin_id, answer)) {
+      hand_over_events();
+   }
 }
 
-fn dispatch_store_response(
-   plugin_id: &str,
-   req_id: u64,
-   res: Result<Vec<StoreSnapshotEntry>, HostError>,
-) {
-   with_plugins((), |p| {
-      p.dispatch_store_response(plugin_id, req_id, res.as_deref().map_err(|&e| e));
-   });
-}
-
-fn dispatch_composer_text(plugin_id: &str, req_id: u64, text: Option<String>) {
-   with_plugins((), |p| {
-      p.dispatch_composer_text(plugin_id, req_id, text.as_deref());
-   });
-}
-
-fn dispatch_visible_channel(plugin_id: &str, req_id: u64, channel_id: Option<String>) {
-   with_plugins((), |p| {
-      p.dispatch_visible_channel(plugin_id, req_id, channel_id.as_deref());
-   });
-}
-
-fn dispatch_http_response(
+fn queue_http_response(
    plugin_id: &str,
    req_id: u64,
    resp: phencord_wasm_host::security_v2_http::HttpFetchResponse,
@@ -204,9 +171,7 @@ fn dispatch_http_response(
       body: resp.body,
       error: resp.error,
    };
-   with_plugins((), |p| {
-      p.dispatch_http_response(plugin_id, &ev);
-   });
+   queue_answer(plugin_id, Answer::Http(ev));
 }
 
 pub(super) fn dispatch_keybind(plugin_id: &str, ev: &KeybindEvent) {
@@ -221,7 +186,7 @@ pub(super) fn dispatch_keybind(plugin_id: &str, ev: &KeybindEvent) {
 /// Registers all `wasm_bridge` dispatchers into `wasm_v2_io` and
 /// `native_input::keybinds`.
 pub(super) fn register_io_callbacks() {
-   wasm_v2_io::http_fetch::set_http_response_callback(Some(Arc::new(dispatch_http_response)));
+   wasm_v2_io::http_fetch::set_http_response_callback(Some(Arc::new(queue_http_response)));
    super::v2_backend_wave3::register_keybind_dispatch();
    wasm_v2_io::set_callbacks(IoCallbacks {
       on_ui:                     Some(Arc::new(dispatch_ui_node)),
@@ -234,11 +199,21 @@ pub(super) fn register_io_callbacks() {
       on_menu_click:             Some(Arc::new(dispatch_menu_click)),
       on_picker_send:            Some(Arc::new(dispatch_picker_send)),
       rewrite_upload_name:       Some(Arc::new(dispatch_rewrite_upload_name)),
-      on_rest_response:          Some(Arc::new(dispatch_rest_response)),
-      on_rest_intercept:         Some(Arc::new(dispatch_rest_intercept)),
-      on_attachment_response:    Some(Arc::new(dispatch_attachment_response)),
-      on_store_response:         Some(Arc::new(dispatch_store_response)),
-      on_composer_text:          Some(Arc::new(dispatch_composer_text)),
-      on_visible_channel:        Some(Arc::new(dispatch_visible_channel)),
+      on_rest_response:          Some(Arc::new(|id, req_id, res| {
+         queue_answer(id, Answer::Rest(req_id, res));
+      })),
+      on_rest_intercept:         Some(Arc::new(queue_rest_event)),
+      on_attachment_response:    Some(Arc::new(|id, req_id, res| {
+         queue_answer(id, Answer::Attachment(req_id, res));
+      })),
+      on_store_response:         Some(Arc::new(|id, req_id, res| {
+         queue_answer(id, Answer::Store(req_id, res));
+      })),
+      on_composer_text:          Some(Arc::new(|id, req_id, text| {
+         queue_answer(id, Answer::ComposerText(req_id, text));
+      })),
+      on_visible_channel:        Some(Arc::new(|id, req_id, channel| {
+         queue_answer(id, Answer::VisibleChannel(req_id, channel));
+      })),
    });
 }

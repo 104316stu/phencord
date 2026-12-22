@@ -7,6 +7,8 @@ mod discovery;
 mod discovery_index;
 mod dispatch;
 mod dispatch_v2;
+mod drawn;
+mod inbox;
 mod live;
 mod slot;
 
@@ -51,6 +53,7 @@ use self::{
 };
 pub use self::{
    dispatch::MAX_GATEWAY_LARGE_PAYLOAD_BYTES,
+   inbox::Answer,
    live::LivePlugins,
 };
 use crate::{

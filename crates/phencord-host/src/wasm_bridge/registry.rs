@@ -75,6 +75,7 @@ pub(super) fn publish_plugins(host: Option<&WasmPluginHost>) {
    let mut message_actions_ids = HashSet::new();
    let mut gw_events = BTreeSet::new();
    let mut starting = GrantSet::EMPTY;
+   let mut starting_rest_readers = BTreeSet::new();
    let grants = host.map_or(GrantSet::EMPTY, |host| {
       let mut combined = host.active_grants();
       for m in host.discovered_manifests() {
@@ -96,6 +97,9 @@ pub(super) fn publish_plugins(host: Option<&WasmPluginHost>) {
                combined |= GrantSet::from_grants_v2(&m2.needs_v2);
                if is_starting {
                   starting |= GrantSet::from_grants_v2(&m2.needs_v2);
+                  if m2.needs_v2.contains(&GrantV2::DiscordRestIntercept) {
+                     starting_rest_readers.insert(m.id.clone());
+                  }
                }
                if m2.needs_v2.contains(&GrantV2::UiTapMouse) {
                   ui_mouse_ids.insert(m.id.clone());
@@ -129,6 +133,7 @@ pub(super) fn publish_plugins(host: Option<&WasmPluginHost>) {
    if !awaits_plugin_with(GrantV2::PresenceControl) {
       v2_policy_state::publish_held_back_activity();
    }
+   crate::wasm_v2_io::state::set_awaited_rest_readers(starting_rest_readers);
 }
 
 /// Fast lock-free check whether a plugin holding `grant` is chosen and does not

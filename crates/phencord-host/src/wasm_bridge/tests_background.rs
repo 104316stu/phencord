@@ -309,3 +309,31 @@ fn hook_call_does_not_wait_for_a_busy_bridge() {
       std::thread::yield_now();
    }
 }
+
+#[test]
+fn rest_answers_go_to_a_plugin_about_to_start() {
+   use crate::{
+      rest_intercept::ALL_CLASSES_MASK,
+      wasm_v2_io::state::{
+         subscribed_plugins_for_bit,
+         subscribed_rest_classes,
+      },
+   };
+
+   let _g = Guard::acquire();
+   let home = TempHome::new("rest-readers");
+   let paths = home.paths();
+   add_plugin_that_may(GrantV2::DiscordRestIntercept, &paths, "memberCount");
+   add_plugin_that_may(GrantV2::DiscordRestRead, &paths, "callTimer");
+   pre_scan_for_boot(&paths);
+   let mut cfg = enabled("memberCount");
+   cfg.plugins.insert("callTimer".to_owned(), true);
+   assert_eq!(subscribed_rest_classes(), 0);
+
+   assert!(choose_for_boot(&cfg));
+   assert_eq!(subscribed_rest_classes(), ALL_CLASSES_MASK);
+   assert_eq!(subscribed_plugins_for_bit(1), ["memberCount"]);
+   apply_on_worker(&cfg);
+   assert_eq!(subscribed_rest_classes(), 0);
+   assert!(subscribed_plugins_for_bit(1).is_empty());
+}

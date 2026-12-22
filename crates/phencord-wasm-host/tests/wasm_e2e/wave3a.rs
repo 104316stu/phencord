@@ -24,12 +24,14 @@ use phencord_sdk::{
    },
 };
 use phencord_wasm_host::{
+   Answer,
    MockHostBackend,
    PluginHealth,
    WasmPluginHost,
 };
 
 use crate::helpers::{
+   answer,
    fixtures,
    host_with_wave3a_v2,
 };
@@ -102,13 +104,17 @@ fn wave3a_e2e_http_keybind_policy_budget_and_incoming_block() {
       .unwrap();
 
    backend.with_state_mut(|s| s.css.remove("wave3aPluginV2"));
-   host.dispatch_http_response("wave3aPluginV2", &HttpResponseEvent {
-      req_id,
-      status: 200,
-      headers: Vec::new(),
-      body: vec![42u8; 16],
-      error: None,
-   });
+   answer(
+      &host,
+      "wave3aPluginV2",
+      Answer::Http(HttpResponseEvent {
+         req_id,
+         status: 200,
+         headers: Vec::new(),
+         body: vec![42u8; 16],
+         error: None,
+      }),
+   );
    assert_eq!(host.plugin_health("wave3aPluginV2"), PluginHealth::Active);
    let http_resp_css = backend
       .snapshot()
@@ -137,13 +143,16 @@ fn wave3a_e2e_http_keybind_policy_budget_and_incoming_block() {
       .parse()
       .unwrap();
    backend.with_state_mut(|s| s.css.remove("wave3aPluginV2"));
-   host.dispatch_attachment_response(
+   answer(
+      &host,
       "wave3aPluginV2",
-      attach_req_id,
-      Ok(&AttachmentPayload {
-         content_type: Some("image/png".to_owned()),
-         bytes:        vec![7u8; 32],
-      }),
+      Answer::Attachment(
+         attach_req_id,
+         Ok(AttachmentPayload {
+            content_type: Some("image/png".to_owned()),
+            bytes:        vec![7u8; 32],
+         }),
+      ),
    );
    assert_eq!(host.plugin_health("wave3aPluginV2"), PluginHealth::Active);
    let attach_resp_css = backend
@@ -224,13 +233,16 @@ fn wave3a_e2e_on_rest_response_delivers_and_releases_slots_for_least_privilege_g
          .unwrap_or_else(|_| panic!("expected send Ok(id) on iter {i}, got {send_css}"));
 
       msg_backend.with_state_mut(|s| s.css.remove(msg_id));
-      msg_host.dispatch_rest_response(
+      answer(
+         &msg_host,
          msg_id,
-         req_id,
-         Ok(&RestResponse {
-            status_code: 200,
-            body_json:   "{}".to_owned(),
-         }),
+         Answer::Rest(
+            req_id,
+            Ok(RestResponse {
+               status_code: 200,
+               body_json:   "{}".to_owned(),
+            }),
+         ),
       );
       let resp_css = msg_backend.snapshot().css.get(msg_id).cloned().unwrap();
       assert_eq!(resp_css, format!("/* rest_resp:{req_id}:ok:200 */"));
@@ -267,13 +279,16 @@ fn wave3a_e2e_on_rest_response_delivers_and_releases_slots_for_least_privilege_g
          .unwrap_or_else(|_| panic!("expected dl Ok(id) on iter {i}, got {dl_css}"));
 
       dl_backend.with_state_mut(|s| s.css.remove(dl_id));
-      dl_host.dispatch_rest_response(
+      answer(
+         &dl_host,
          dl_id,
-         req_id,
-         Ok(&RestResponse {
-            status_code: 200,
-            body_json:   r#"{"saved":true}"#.to_owned(),
-         }),
+         Answer::Rest(
+            req_id,
+            Ok(RestResponse {
+               status_code: 200,
+               body_json:   r#"{"saved":true}"#.to_owned(),
+            }),
+         ),
       );
       let resp_css = dl_backend.snapshot().css.get(dl_id).cloned().unwrap();
       assert_eq!(resp_css, format!("/* rest_resp:{req_id}:ok:200 */"));

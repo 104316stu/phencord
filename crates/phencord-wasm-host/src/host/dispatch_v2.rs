@@ -9,10 +9,7 @@ use std::sync::{
 };
 
 use phencord_sdk::{
-   types::{
-      HostError,
-      Verdict,
-   },
+   types::HostError,
    types_v2::{
       GrantV2,
       ImplementedHooks,
@@ -20,12 +17,9 @@ use phencord_sdk::{
       UrlVerdict,
    },
    types_v2_rest::{
-      AttachmentPayload,
       PickerSendEvent,
       PickerVerdict,
       RestInterceptEvent,
-      RestResponse,
-      StoreSnapshotEntry,
    },
    types_v2_ui::{
       DynamicMenuItem,
@@ -37,14 +31,14 @@ use phencord_sdk::{
       UiTextOp,
       UiTextSnapshot,
    },
-   types_v2_wave3::{
-      HttpResponseEvent,
-      KeybindEvent,
-   },
+   types_v2_wave3::KeybindEvent,
 };
 
 use super::{
-   dispatch::max_modified_message_len,
+   inbox::{
+      Answer,
+      Message,
+   },
    live::LivePlugins,
    slot::PluginSlot,
 };
@@ -86,12 +80,6 @@ impl LivePlugins {
       self.slot(id).filter(|slot| slot.listens_v2(grant, hook))
    }
 
-   /// Plugin `id` if it holds one of `grants`, for an answer that only the
-   /// instance that asked for it takes.
-   fn asker(&self, id: &str, grants: &[GrantV2]) -> Option<Arc<PluginSlot>> {
-      self.slot(id).filter(|slot| slot.grants.has_any_v2(grants))
-   }
-
    /// Evaluates an `OPEN_URL` request across active `open-url` plugins,
    /// re-validating every rewrite.
    pub fn dispatch_open_url(&self, req: &OpenUrlRequest) -> UrlVerdict {
@@ -119,9 +107,7 @@ impl LivePlugins {
          return Vec::new();
       };
       let allow_mouse = slot.grants.contains_v2(GrantV2::UiTapMouse);
-      let Some(ops) = self.call_for_frame(&slot, |i, wd| i.call_on_ui(wd, node)) else {
-         return Vec::new();
-      };
+      let ops = self.call_for_frame(&slot, &slot.drawn_ui, node, |i, wd| i.call_on_ui(wd, node));
       match validate_and_bound_ui_ops(ops, allow_mouse, frame_ops_used) {
          Ok(valid) => valid,
          Err(HostError::PermissionDenied) => {
@@ -150,9 +136,9 @@ impl LivePlugins {
          );
          return Vec::new();
       }
-      let Some(ops) = self.call_for_frame(&slot, |i, wd| i.call_on_ui_text(wd, snap)) else {
-         return Vec::new();
-      };
+      let ops = self.call_for_frame(&slot, &slot.drawn_text, snap, |i, wd| {
+         i.call_on_ui_text(wd, snap)
+      });
       match validate_and_bound_ui_text_ops(ops) {
          Ok(valid) => valid,
          Err(err) => {
@@ -258,125 +244,40 @@ impl LivePlugins {
       None
    }
 
-   /// Delivers a REST completion strictly to an already-live instance holding
-   /// REST read/write, message-action, or downloads-write grants.
-   pub fn dispatch_rest_response(
-      &self,
-      id: &str,
-      req_id: u64,
-      res: Result<&RestResponse, HostError>,
-   ) {
-      if let Some(slot) = self.asker(id, &[
-         GrantV2::DiscordRestRead,
-         GrantV2::DiscordRestWrite,
-         GrantV2::MessageActions,
-         GrantV2::DownloadsWrite,
-      ]) {
-         self.call_running(&slot, |i, wd| i.call_on_rest_response(wd, req_id, res));
-      }
-   }
-
-   /// Runs `on-rest-intercept` for a single plugin with strict input and
-   /// `Verdict::Modified` bounds.
-   pub fn dispatch_rest_intercept_for(&self, id: &str, ev: &RestInterceptEvent) -> Verdict {
-      let Some(slot) = self.listener_v2(
-         id,
-         GrantV2::DiscordRestIntercept,
-         ImplementedHooks::ASYNC_CALLBACKS,
-      ) else {
-         return Verdict::Pass;
+   /// Keeps an answer Discord got to a request of its own for plugin `id`,
+   /// which reads it if it subscribed to that class.
+   /// [`Self::run_waiting_events`] hands it over, or the next hook call of the
+   /// plugin does. Returns whether it waits.
+   pub fn queue_rest_event(&self, id: &str, event: &Arc<RestInterceptEvent>) -> bool {
+      let Some(slot) = self.slot(id).filter(|slot| {
+         slot.grants.contains_v2(GrantV2::DiscordRestIntercept)
+            && slot.implements_hook(ImplementedHooks::ASYNC_CALLBACKS)
+      }) else {
+         return false;
       };
-      if ev.body_json.len() > MAX_REST_INTERCEPT_BODY_BYTES {
+      if event.body_json.len() > MAX_REST_INTERCEPT_BODY_BYTES {
          log::warn!(
             "skipping rest intercept for `{id}`: body {} bytes exceeds {MAX_REST_INTERCEPT_BODY_BYTES}",
-            ev.body_json.len()
+            event.body_json.len()
          );
-         return Verdict::Pass;
+         return false;
       }
-      let max_out = max_modified_message_len(ev.body_json.len());
-      let Some(v) = self.call(&slot, |i, wd| i.call_on_rest_intercept(wd, ev)) else {
-         return Verdict::Pass;
-      };
-      match v {
-         Verdict::Modified(ref next) if next.len() > max_out => {
-            log::warn!("wasm plugin `{id}` rest intercept output exceeded {max_out} bytes");
-            Verdict::Pass
+      slot.push(Message::Rest(Arc::clone(event)))
+   }
+
+   /// Keeps the answer to a request of plugin `id` for the instance that asked,
+   /// behind the events that came before it. It is handed over the same way as
+   /// in [`Self::queue_rest_event`]. Returns whether it waits.
+   pub fn queue_answer(&self, id: &str, answer: Answer) -> bool {
+      let answer = match answer {
+         Answer::Attachment(req_id, Ok(file)) if file.bytes.len() > MAX_ATTACHMENT_BYTES => {
+            Answer::Attachment(req_id, Err(HostError::LimitExceeded))
          },
          other => other,
-      }
-   }
-
-   /// Runs `on-rest-intercept` with strict input and `Verdict::Modified` output
-   /// bounds.
-   pub fn dispatch_rest_intercept(&self, ev: &RestInterceptEvent) -> Verdict {
-      if ev.body_json.len() > MAX_REST_INTERCEPT_BODY_BYTES {
-         log::warn!(
-            "skipping rest intercept: body {} bytes exceeds {MAX_REST_INTERCEPT_BODY_BYTES}",
-            ev.body_json.len()
-         );
-         return Verdict::Pass;
-      }
-      for slot in self.listeners_v2(
-         GrantV2::DiscordRestIntercept,
-         ImplementedHooks::ASYNC_CALLBACKS,
-      ) {
-         let verdict = self.dispatch_rest_intercept_for(slot.id(), ev);
-         if !matches!(verdict, Verdict::Pass) {
-            return verdict;
-         }
-      }
-      Verdict::Pass
-   }
-
-   /// Delivers an attachment fetch completion strictly to a live instance
-   /// holding `AttachmentFetch`, enforcing `MAX_ATTACHMENT_BYTES`.
-   pub fn dispatch_attachment_response(
-      &self,
-      id: &str,
-      req_id: u64,
-      res: Result<&AttachmentPayload, HostError>,
-   ) {
-      let Some(slot) = self.asker(id, &[GrantV2::AttachmentFetch]) else {
-         return;
       };
-      let checked = match res {
-         Ok(payload) if payload.bytes.len() > MAX_ATTACHMENT_BYTES => Err(HostError::LimitExceeded),
-         other => other,
-      };
-      self.call_running(&slot, |i, wd| {
-         i.call_on_attachment_response(wd, req_id, checked)
-      });
-   }
-
-   /// Delivers a store-read completion strictly to a live instance holding
-   /// `DiscordStoreRead`.
-   pub fn dispatch_store_response(
-      &self,
-      id: &str,
-      req_id: u64,
-      res: Result<&[StoreSnapshotEntry], HostError>,
-   ) {
-      if let Some(slot) = self.asker(id, &[GrantV2::DiscordStoreRead]) {
-         self.call_running(&slot, |i, wd| i.call_on_store_response(wd, req_id, res));
-      }
-   }
-
-   /// Delivers a composer-text completion strictly to a live instance holding
-   /// `ComposerRead`.
-   pub fn dispatch_composer_text(&self, id: &str, req_id: u64, text: Option<&str>) {
-      if let Some(slot) = self.asker(id, &[GrantV2::ComposerRead]) {
-         self.call_running(&slot, |i, wd| i.call_on_composer_text(wd, req_id, text));
-      }
-   }
-
-   /// Delivers a visible-channel completion strictly to a live instance holding
-   /// `Navigation`.
-   pub fn dispatch_visible_channel(&self, id: &str, req_id: u64, channel_id: Option<&str>) {
-      if let Some(slot) = self.asker(id, &[GrantV2::Navigation]) {
-         self.call_running(&slot, |i, wd| {
-            i.call_on_visible_channel(wd, req_id, channel_id)
-         });
-      }
+      self.slot(id).is_some_and(|slot| {
+         slot.grants.has_any_v2(answer.grants()) && slot.push(Message::Answer(answer))
+      })
    }
 
    /// Fires a timer strictly on an already-live instance holding `Timers` and
@@ -384,14 +285,6 @@ impl LivePlugins {
    pub fn dispatch_timer(&self, id: &str, timer_id: u64, now_ms: u64) {
       if let Some(slot) = self.listener_v2(id, GrantV2::Timers, ImplementedHooks::TIMER_CALLBACK) {
          self.call_running(&slot, |i, wd| i.call_on_timer(wd, timer_id, now_ms));
-      }
-   }
-
-   /// Delivers a public HTTPS response strictly to an already-live instance
-   /// holding `HttpFetch`.
-   pub fn dispatch_http_response(&self, id: &str, ev: &HttpResponseEvent) {
-      if let Some(slot) = self.asker(id, &[GrantV2::HttpFetch]) {
-         self.call_running(&slot, |i, wd| i.call_on_http_response(wd, ev));
       }
    }
 

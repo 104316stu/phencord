@@ -289,7 +289,8 @@ impl HostBackend for MockHostBackend {
       self.with_state_mut(|s| s.refreshes.push(p.to_owned()));
       Ok(())
    }
-   fn run_as_account(&self, _user_id: Option<&str>, call: &mut dyn FnMut()) {
+   fn run_as_account(&self, user_id: Option<&str>, call: &mut dyn FnMut()) {
+      self.with_state_mut(|s| s.event_accounts.push(user_id.map(str::to_owned)));
       self.wait_if_held();
       call();
    }

@@ -36,6 +36,7 @@ use phencord_wasm_build::{
    extract_any_manifest,
 };
 use phencord_wasm_host::{
+   Answer,
    MockHostBackend,
    PluginHealth,
    WasmPluginHost,
@@ -45,7 +46,10 @@ use wasmparser::{
    Payload,
 };
 
-use crate::helpers::fixtures;
+use crate::helpers::{
+   answer,
+   fixtures,
+};
 
 fn assert_strictly_frozen_v2_component(bytes: &[u8]) {
    let mut saw_v2_import = false;
@@ -193,13 +197,16 @@ fn frozen_v2_component_loads_and_runs_alongside_v1_and_v3_plugins() {
       .unwrap_or_else(|_| panic!("unexpected req css: {req_css}"));
 
    backend.with_state_mut(|s| s.css.remove("frozenV2Compat"));
-   host.dispatch_rest_response(
+   answer(
+      &host,
       "frozenV2Compat",
-      req_id,
-      Ok(&RestResponse {
-         status_code: 200,
-         body_json:   r#"{"ok":true}"#.to_owned(),
-      }),
+      Answer::Rest(
+         req_id,
+         Ok(RestResponse {
+            status_code: 200,
+            body_json:   r#"{"ok":true}"#.to_owned(),
+         }),
+      ),
    );
    assert_eq!(
       backend
@@ -269,13 +276,17 @@ fn frozen_v2_component_loads_and_runs_alongside_v1_and_v3_plugins() {
    );
 
    // @0.3.0-only callbacks safely no-op on frozen @0.2.0 instance.
-   host.dispatch_http_response("frozenV2Compat", &HttpResponseEvent {
-      req_id:  999,
-      status:  200,
-      headers: Vec::new(),
-      body:    Vec::new(),
-      error:   None,
-   });
+   answer(
+      &host,
+      "frozenV2Compat",
+      Answer::Http(HttpResponseEvent {
+         req_id:  999,
+         status:  200,
+         headers: Vec::new(),
+         body:    Vec::new(),
+         error:   None,
+      }),
+   );
    host.dispatch_keybind("frozenV2Compat", &KeybindEvent {
       chord:         KeyChord {
          key:       ChordKey::ArrowUp,
@@ -307,4 +318,32 @@ fn frozen_v2_component_loads_and_runs_alongside_v1_and_v3_plugins() {
          .contains(&"frozenV2Compat".to_owned())
    );
    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn large_store_answer_does_not_stop_a_frozen_plugin() {
+   const ID: &str = "frozenV2Compat";
+   let backend = Arc::new(MockHostBackend::new());
+   let mut host = WasmPluginHost::new(Arc::clone(&backend) as Arc<_>);
+   host
+      .register_wasm_bytes(fixtures().frozen_v2_bytes.clone())
+      .expect("register");
+   host.enable_plugin(ID).expect("enable");
+   host.dispatch_setting_changed(ID, "ask", &phencord_sdk::types::SettingValue::Bool(true));
+   let (_, req_id, _) = backend.snapshot().v2.store_reads.pop().expect("a query");
+   let snapshot = phencord_sdk::types_v2_rest::StoreSnapshotEntry {
+      query_index:   0,
+      found:         true,
+      snapshot_json: Some("1".repeat(512 * 1024)),
+   };
+   answer(&host, ID, Answer::Store(req_id, Ok(vec![snapshot])));
+   assert_eq!(host.plugin_health(ID), PluginHealth::Active);
+   // It read all of it.
+   assert_eq!(
+      backend.snapshot().css[ID],
+      format!(
+         "/* frozen_store:{req_id}:{} */",
+         512 * 1024 * u64::from(b'1')
+      )
+   );
 }

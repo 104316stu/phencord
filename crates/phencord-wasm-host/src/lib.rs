@@ -63,6 +63,7 @@ pub use engine::{
    build_pulley_engine_with_cache,
 };
 pub use host::{
+   Answer,
    DiscoveredPlugin,
    LivePlugins,
    MAX_GATEWAY_LARGE_PAYLOAD_BYTES,

@@ -7,7 +7,8 @@ use phencord_sdk::{
     ClientUiPolicyPatch, CustomRpcSnapshot, Cx, CxV2, DispatchPhase, FilenameAnonymiseMode,
     GatewayEvent, GetMessageRoute, HostError, LocalOverlayRequest, LocalOverlayTransport,
     MouseButton, MusicRpcSnapshot, OpenUrlRequest, PickerSendEvent, PickerVerdict, Plugin,
-    PluginError, PluginManifest, PluginManifestV2, PluginV2, RestInterceptEvent, RestResponse,
+    PluginError, PluginManifest, PluginManifestV2, PluginV2, RestInterceptClass, RestInterceptEvent,
+    RestResponse,
     RestRoute, RpcButton, Settings, StoreSnapshotEntry, UiBoxSpec, UiElement, UiLeafElement,
     UiMouseBinding, UiNodeSnapshot, UiOp, UiTextSpec, UploadFilenamePolicy, UrlVerdict,
     UserStatus, Verdict, AttachmentPayload, PatchMessageEmbedsRoute,
@@ -69,7 +70,6 @@ pub struct FaultyPluginV2 {
     url_mode: String,
     upload_mode: String,
     picker_mode: String,
-    intercept_mode: String,
 }
 
 impl Plugin for FaultyPluginV2 {
@@ -126,7 +126,11 @@ impl PluginV2 for FaultyPluginV2 {
             "set_upload_bidi" => self.upload_mode = "bidi".to_owned(),
             "set_upload_con" => self.upload_mode = "con".to_owned(),
             "set_picker_huge" => self.picker_mode = "huge".to_owned(),
-            "set_intercept_huge" => self.intercept_mode = "huge".to_owned(),
+            "read_messages" => {
+                let _ = cx
+                    .rest()
+                    .subscribe_rest_responses(&[RestInterceptClass::ChannelMessages]);
+            }
             "security_probes" => run_security_probes(cx),
             "timer_probes" => run_timer_probes(cx),
             "attachment_probe" => {
@@ -233,14 +237,13 @@ impl PluginV2 for FaultyPluginV2 {
 
     fn on_rest_intercept(
         &mut self,
-        _cx: &mut CxV2<'_, Self::Settings>,
-        _ev: &RestInterceptEvent,
+        cx: &mut CxV2<'_, Self::Settings>,
+        ev: &RestInterceptEvent,
     ) -> Verdict {
-        if self.intercept_mode == "huge" {
-            Verdict::Modified("m".repeat(300 * 1024))
-        } else {
-            Verdict::Pass
-        }
+        let _ = cx
+            .ui()
+            .set_css(&format!("/* {:?}:{} */", ev.class, ev.body_json.len()));
+        Verdict::Pass
     }
 
     fn on_rest_response(

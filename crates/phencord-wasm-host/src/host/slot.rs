@@ -1,10 +1,9 @@
-//! One discovered plugin: its file, its health, the gateway events that wait
-//! for it, and the instance that runs it.
+//! One discovered plugin: its file, its health, the messages that wait for it,
+//! and the instance that runs it.
 
 #![forbid(unsafe_code)]
 
 use std::{
-   collections::VecDeque,
    path::PathBuf,
    sync::{
       Arc,
@@ -21,13 +20,14 @@ use std::{
 };
 
 use phencord_sdk::{
-   types::{
-      GatewayEvent,
-      Grant,
-   },
+   types::Grant,
    types_v2::{
       GrantV2,
       ImplementedHooks,
+   },
+   types_v2_ui::{
+      UiOp,
+      UiTextOp,
    },
 };
 use wasmtime::{
@@ -39,6 +39,12 @@ use super::{
    DiscoveredPlugin,
    PluginSource,
    discovery::read_plugin_for_enable,
+   drawn::Drawn,
+   inbox::{
+      Inbox,
+      Message,
+      Waiting,
+   },
 };
 use crate::{
    breaker::{
@@ -56,14 +62,6 @@ use crate::{
    },
 };
 
-/// Most gateway events kept for one plugin. Only a plugin that is not started
-/// yet lets them pile up.
-const MAX_WAITING_EVENTS: usize = 4096;
-
-/// Waiting events above this size keep a plugin busy for longer than a frame
-/// may wait.
-const LONG_EVENTS_BYTES: usize = 16 * 1024;
-
 /// # Locks
 /// `instance` is held for a whole guest call, `code` while the plugin compiles,
 /// `status` only for a moment. Whoever needs several takes them in this order,
@@ -77,10 +75,10 @@ pub(super) struct PluginSlot {
    status:                        Mutex<SlotStatus>,
    code:                          Mutex<PluginCode>,
    instance:                      Mutex<Option<ActiveInstance>>,
-   /// The holder of `instance` works through [`LONG_EVENTS_BYTES`] or more.
+   /// The holder of `instance` is busy for longer than a frame may wait.
    long_call:                     AtomicBool,
-   /// A frame was laid out without the plugin because of `long_call`.
-   frame_skipped:                 AtomicBool,
+   pub(super) drawn_ui:           Mutex<Drawn<UiOp>>,
+   pub(super) drawn_text:         Mutex<Drawn<UiTextOp>>,
 }
 
 pub(super) struct SlotStatus {
@@ -90,9 +88,7 @@ pub(super) struct SlotStatus {
    pub(super) running:  bool,
    /// Chosen to run and not started yet.
    pub(super) starting: bool,
-   events:              VecDeque<Arc<GatewayEvent>>,
-   /// An event was dropped because too many wait.
-   missed_events:       bool,
+   inbox:               Inbox,
 }
 
 struct PluginCode {
@@ -128,10 +124,20 @@ impl SlotStatus {
       !self.running && !self.starting && matches!(self.breaker.health(), PluginHealth::Disabled)
    }
 
-   pub(super) fn forget_events(&mut self) {
-      self.events = VecDeque::new();
-      self.missed_events = false;
+   /// Drops the messages the plugin will not take any more, after its instance
+   /// went.
+   pub(super) fn drop_messages(&mut self) {
+      if self.takes_calls() {
+         // The next instance did not ask.
+         self.inbox.forget_answers();
+      } else {
+         self.inbox = Inbox::default();
+      }
    }
+}
+
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+   mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl PluginSlot {
@@ -153,8 +159,7 @@ impl PluginSlot {
             breaker: CircuitBreaker::new(),
             running: false,
             starting: false,
-            events: VecDeque::new(),
-            missed_events: false,
+            inbox: Inbox::default(),
          }),
          code: Mutex::new(PluginCode {
             wasm_bytes,
@@ -162,7 +167,8 @@ impl PluginSlot {
          }),
          instance: Mutex::new(None),
          long_call: AtomicBool::new(false),
-         frame_skipped: AtomicBool::new(false),
+         drawn_ui: Mutex::default(),
+         drawn_text: Mutex::default(),
       }
    }
 
@@ -171,29 +177,26 @@ impl PluginSlot {
    }
 
    pub(super) fn status(&self) -> MutexGuard<'_, SlotStatus> {
-      self.status.lock().unwrap_or_else(PoisonError::into_inner)
+      lock(&self.status)
    }
 
    /// Waits for the guest call that runs now, if any.
    pub(super) fn instance(&self) -> MutexGuard<'_, Option<ActiveInstance>> {
-      self.instance.lock().unwrap_or_else(PoisonError::into_inner)
+      lock(&self.instance)
    }
 
-   /// Same as [`Self::instance`] for a frame Discord lays out now: gives up at
-   /// once when the plugin is busy for long, and remembers that the frame went
-   /// on without it.
+   /// Same as [`Self::instance`] for a frame Discord lays out now, which goes
+   /// on without the plugin when that is busy for long.
    pub(super) fn instance_for_frame(&self) -> Option<MutexGuard<'_, Option<ActiveInstance>>> {
       match self.instance.try_lock() {
          Ok(instance) => Some(instance),
          Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
          Err(TryLockError::WouldBlock) => {
-            // Before the check, so that the end of the long call sees it.
-            self.frame_skipped.store(true, Ordering::SeqCst);
-            if self.long_call.load(Ordering::SeqCst) {
-               return None;
-            }
-            self.frame_skipped.store(false, Ordering::SeqCst);
-            Some(self.instance())
+            // The holder begins the long call before it takes a long message
+            // out of the inbox, so one of the two shows it.
+            let busy =
+               self.waiting() == Some(Waiting::Long) || self.long_call.load(Ordering::SeqCst);
+            (!busy).then(|| self.instance())
          },
       }
    }
@@ -201,11 +204,6 @@ impl PluginSlot {
    pub(super) fn begin_long_call(&self) -> LongCall<'_> {
       self.long_call.store(true, Ordering::SeqCst);
       LongCall(self)
-   }
-
-   /// Whether a frame went on without the plugin since the last call.
-   pub(super) fn take_skipped_frame(&self) -> bool {
-      self.frame_skipped.swap(false, Ordering::SeqCst)
    }
 
    pub(super) fn implements_hook(&self, hook: ImplementedHooks) -> bool {
@@ -236,7 +234,7 @@ impl PluginSlot {
 
    /// Plugins with a lower number start first: those that keep something from
    /// other people, then those that miss messages for good while they are not
-   /// started. Gateway events wait for a plugin.
+   /// started. Gateway events and REST answers wait for a plugin.
    pub(super) fn start_order(&self) -> u8 {
       let hides = self.grants.has_any_v2(&[
          GrantV2::PresenceControl,
@@ -257,6 +255,11 @@ impl PluginSlot {
          (_, true) => 1,
          _ => 2,
       }
+   }
+
+   pub(super) fn forget_drawn(&self) {
+      *lock(&self.drawn_ui) = Drawn::default();
+      *lock(&self.drawn_text) = Drawn::default();
    }
 
    /// Whether the plugin changes what Discord lays out, so that new data of it
@@ -285,45 +288,57 @@ impl PluginSlot {
       Ok(true)
    }
 
-   /// Keeps `event` until the plugin takes it. Returns `false` when the plugin
-   /// is off.
-   pub(super) fn push_event(&self, event: &Arc<GatewayEvent>) -> bool {
+   /// Keeps calls and messages away from the plugin from now on. Returns
+   /// whether it was off already.
+   pub(super) fn turn_off(&self) -> bool {
       let mut status = self.status();
-      if !status.holds_grants() {
-         return false;
-      }
-      if status.events.len() >= MAX_WAITING_EVENTS {
-         if !std::mem::replace(&mut status.missed_events, true) {
-            log::warn!(
-               "wasm plugin `{}` misses gateway events, {MAX_WAITING_EVENTS} already wait",
-               self.id()
-            );
-         }
-         return false;
-      }
-      status.events.push_back(Arc::clone(event));
-      true
+      let was_off = status.is_off();
+      status.running = false;
+      status.starting = false;
+      status.breaker.mark_disabled();
+      status.drop_messages();
+      was_off
    }
 
-   pub(super) fn next_event(&self) -> Option<Arc<GatewayEvent>> {
-      self.status().events.pop_front()
+   /// Keeps `message` until the plugin takes it. Returns `false` when it never
+   /// will.
+   pub(super) fn push(&self, message: Message) -> bool {
+      let mut status = self.status();
+      let wanted = match message {
+         // Only the instance that asked can use it.
+         Message::Answer(_) => status.running,
+         Message::Event(_) | Message::Rest(_) => status.holds_grants(),
+      };
+      if !wanted {
+         return false;
+      }
+      let kept = status.inbox.push(message);
+      if !kept && status.inbox.missed == 1 {
+         log::warn!(
+            "wasm plugin `{}` misses events, too much already waits for it",
+            self.id()
+         );
+      }
+      kept
    }
 
-   /// Whether events wait that the plugin can take now, and whether they are
-   /// long.
-   pub(super) fn waiting_events(&self) -> Option<bool> {
+   pub(super) fn next_message(&self) -> Option<Message> {
+      self.status().inbox.pop()
+   }
+
+   /// What waits for the plugin, if it can take it now.
+   pub(super) fn waiting(&self) -> Option<Waiting> {
       let status = self.status();
-      if status.events.is_empty() || !status.takes_calls() {
-         return None;
-      }
-      let bytes: usize = status.events.iter().map(|ev| ev.payload_json.len()).sum();
-      Some(bytes >= LONG_EVENTS_BYTES)
+      status
+         .takes_calls()
+         .then(|| status.inbox.waiting())
+         .flatten()
    }
 
    /// Reads, checks and compiles the plugin unless that is done already. Slow;
    /// a second caller waits for the first one.
    pub(super) fn compile(&self, engine: &Engine) -> Result<Arc<Component>, HostInitError> {
-      let mut code = self.code.lock().unwrap_or_else(PoisonError::into_inner);
+      let mut code = lock(&self.code);
       if let Some(compiled) = &code.compiled {
          return Ok(Arc::clone(compiled));
       }
@@ -366,7 +381,71 @@ impl PluginSlot {
 
    #[cfg(test)]
    pub(super) fn has_retained_wasm_bytes(&self) -> bool {
-      let code = self.code.lock().unwrap_or_else(PoisonError::into_inner);
+      let code = lock(&self.code);
       code.wasm_bytes.is_some()
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use std::{
+      sync::mpsc::channel,
+      thread,
+      time::Duration,
+   };
+
+   use phencord_sdk::types::{
+      ABI_VERSION,
+      GatewayEvent,
+      PluginManifest,
+   };
+
+   use super::*;
+
+   fn slot() -> PluginSlot {
+      let manifest = PluginManifest {
+         abi_version:      ABI_VERSION,
+         id:               "busy".to_owned(),
+         name:             "busy".to_owned(),
+         version:          "1.0.0".to_owned(),
+         description:      String::new(),
+         authors:          Vec::new(),
+         tags:             Vec::new(),
+         default_enabled:  false,
+         requires_restart: false,
+         dependencies:     Vec::new(),
+         needs:            vec![Grant::Gateway],
+         settings:         Vec::new(),
+      };
+      let slot = PluginSlot::new(
+         DiscoveredManifest::V1(manifest),
+         [0; 32],
+         None,
+         None,
+         PluginSource::User,
+      );
+      slot.status().running = true;
+      slot
+   }
+
+   #[test]
+   fn frame_that_meets_somebody_about_to_take_a_long_message_goes_on() {
+      let slot = slot();
+      let event = GatewayEvent {
+         name:            "READY".to_owned(),
+         payload_json:    "x".repeat(20 * 1024),
+         current_user_id: None,
+      };
+      assert!(slot.push(Message::Event(Arc::new(event))));
+      // The long call has not begun, only the instance is taken for it.
+      let taken = slot.instance();
+      thread::scope(|scope| {
+         let (tx, skipped) = channel();
+         let slot = &slot;
+         scope.spawn(move || tx.send(slot.instance_for_frame().is_none()));
+         let skipped = skipped.recv_timeout(Duration::from_secs(20));
+         drop(taken);
+         assert_eq!(skipped, Ok(true), "the frame waits");
+      });
    }
 }

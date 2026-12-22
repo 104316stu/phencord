@@ -60,6 +60,7 @@ pub struct MockHostState {
    pub css:                        BTreeMap<String, String>,
    pub semantic_tokens:            BTreeMap<String, Vec<ThemeToken>>,
    pub refreshes:                  Vec<String>,
+   pub event_accounts:             Vec<Option<String>>,
    pub revoked_plugins:            Vec<String>,
    pub v2:                         MockHostStateV2,
 }

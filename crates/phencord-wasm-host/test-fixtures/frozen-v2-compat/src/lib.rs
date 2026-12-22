@@ -45,6 +45,7 @@ impl Guest for FrozenV2Compat {
                 GrantV2::OpenUrl,
                 GrantV2::ContextMenus,
                 GrantV2::DiscordRestRead,
+                GrantV2::DiscordStoreRead,
                 GrantV2::ClientUiPolicy,
                 GrantV2::Timers,
             ],
@@ -74,7 +75,9 @@ impl Guest for FrozenV2Compat {
         let _ = host_system::set_client_ui_policy(&ClientUiPolicyPatch::NoMosaic(false));
     }
 
-    fn on_setting_changed(_key: String, _value: SettingValue) {}
+    fn on_setting_changed(_key: String, _value: SettingValue) {
+        let _ = host_rest::store_read(&[host_rest::StoreQuery::GuildList]);
+    }
 
     fn on_gateway_event(event: GatewayEvent) {
         if event.name == "USER_UPDATE" {
@@ -183,9 +186,13 @@ impl guest_async::Guest for FrozenV2Compat {
     ) {
     }
     fn on_store_response(
-        _req_id: u64,
-        _res: Result<Vec<guest_async::StoreSnapshotEntry>, HostError>,
+        req_id: u64,
+        res: Result<Vec<guest_async::StoreSnapshotEntry>, HostError>,
     ) {
+        let entries = res.unwrap_or_default();
+        let bytes = entries.iter().filter_map(|e| e.snapshot_json.as_deref()).flat_map(str::bytes);
+        let sum = bytes.fold(0u64, |sum, byte| core::hint::black_box(sum + u64::from(byte)));
+        let _ = host_ui::set_css(&format!("/* frozen_store:{req_id}:{sum} */"));
     }
     fn on_composer_text(_req_id: u64, _text: Option<String>) {}
     fn on_visible_channel(_req_id: u64, _channel_id: Option<String>) {}

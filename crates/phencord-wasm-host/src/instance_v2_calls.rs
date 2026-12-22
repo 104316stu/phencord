@@ -305,11 +305,15 @@ impl ActiveInstanceV2 {
          .map_err(fmt_wt_err)
    }
 
+   /// Does nothing for a class the plugin did not subscribe to.
    pub fn call_on_rest_intercept(
       &mut self,
       wd: &EpochWatchdog,
       ev: &RestInterceptEvent,
    ) -> Result<Verdict, String> {
+      if !self.store.data().owned_v2.rest_classes.contains(&ev.class) {
+         return Ok(Verdict::Pass);
+      }
       let exports = match &self.exports {
          V2OptionalExports::FrozenV2(f) => {
             return frozen::call_on_rest_intercept(&mut self.store, f, wd, ev);

@@ -19,6 +19,7 @@ use phencord_sdk::{
    },
 };
 use phencord_wasm_host::{
+   Answer,
    MAX_GATEWAY_LARGE_PAYLOAD_BYTES,
    MockHostBackend,
    PluginHealth,
@@ -30,6 +31,7 @@ use serde_json::{
 };
 
 use crate::helpers::{
+   answer,
    fixtures,
    host_with_pilot,
 };
@@ -296,7 +298,7 @@ fn large_store_answer_does_not_stop_the_plugin_that_asked() {
    const ID: &str = "serverInfo";
    let (mut host, backend) = host_with_pilot(ID);
    host.enable_plugin(ID).expect("enable serverInfo");
-   let answer = || {
+   let answer_store = || {
       let snapshot = |query: &StoreQuery| {
          match query {
             StoreQuery::GuildList => json!(many(8, |n| json!(snowflake(n)))),
@@ -316,11 +318,12 @@ fn large_store_answer_does_not_stop_the_plugin_that_asked() {
             }
          })
          .collect();
-      host.dispatch_store_response(ID, req_id, Ok(&entries));
-      entries.len()
+      let queries = entries.len();
+      answer(&host, ID, Answer::Store(req_id, Ok(entries)));
+      queries
    };
-   assert_eq!(answer(), 1, "the ids of the servers");
-   assert_eq!(answer(), 16, "every server and its roles");
+   assert_eq!(answer_store(), 1, "the ids of the servers");
+   assert_eq!(answer_store(), 16, "every server and its roles");
    assert_eq!(host.plugin_health(ID), PluginHealth::Active);
    let panel = &backend.snapshot().v2.panel_snapshots[ID]["server-info"];
    assert!(panel.contains("\"role_count\":100"), "{panel}");
