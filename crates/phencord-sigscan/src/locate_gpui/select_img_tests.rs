@@ -369,6 +369,7 @@ fn locate_select_helpers_finds_far_relocated_selected_and_anchors_options_near_n
       data:            Vec::new(),
       function_starts: fx.starts,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let anchors = HashSet::from([fx.anchor_va]);
    let refs = find_code_refs(&img, &anchors);
@@ -409,6 +410,7 @@ fn locate_select_helpers_rejects_far_decoy_without_none_discriminant_or_above_pl
          data:            Vec::new(),
          function_starts: fx.starts,
          relocs:          Vec::new(),
+         build_id:        None,
       };
       let anchors = HashSet::from([fx.anchor_va]);
       let refs = find_code_refs(&img, &anchors);
@@ -540,6 +542,7 @@ fn locate_select_helpers_finds_far_relocated_selected_on_x64() {
       data:            Vec::new(),
       function_starts: starts,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let anchors = HashSet::from([anchor_va]);
    let refs = find_code_refs(&img, &anchors);
@@ -581,6 +584,7 @@ fn locate_img_helpers_breaks_at_first_image_element_and_rejects_decoy() {
       data:            Vec::new(),
       function_starts: fx.starts,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let banners = HashSet::from([fx.banner_va]);
    let refs = find_code_refs(&img, &banners);
@@ -621,6 +625,7 @@ fn locate_img_helpers_skips_decoy_without_image_element_marker() {
       data:            Vec::new(),
       function_starts: fx.starts,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let banners = HashSet::from([fx.banner_va]);
    let refs = find_code_refs(&img, &banners);
@@ -673,6 +678,7 @@ fn locate_img_helpers_accepts_inlined_0x320_in_div_child_img() {
       data:            Vec::new(),
       function_starts: fx.starts,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let banners = HashSet::from([fx.banner_va]);
    let refs = find_code_refs(&img, &banners);

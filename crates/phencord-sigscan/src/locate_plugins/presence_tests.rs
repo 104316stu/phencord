@@ -198,6 +198,7 @@ fn locate(arch: Arch, broken: Break) -> PresenceLoopSigs {
       function_starts: starts.to_vec(),
       pointer_mode: PointerMode::Direct,
       relocs: Vec::new(),
+      build_id: None,
    };
    let presence: BTreeSet<(u64, u64)> = starts.iter().map(|&s| (s, s + FN_SIZE)).collect();
    let select = match broken {
@@ -278,6 +279,7 @@ fn arm64_presence_update_abi_distinguishes_serialize_from_sret_to_value() {
          function_starts: vec![TEXT],
          pointer_mode:    PointerMode::Direct,
          relocs:          Vec::new(),
+         build_id:        None,
       };
       super::presence::arm64_reads_x1_before_x8(&img, TEXT, TEXT + len)
    };

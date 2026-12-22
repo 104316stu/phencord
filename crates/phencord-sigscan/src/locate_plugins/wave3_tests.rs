@@ -230,6 +230,7 @@ fn scan_fixture(
       }],
       function_starts: starts.clone(),
       relocs,
+      build_id: None,
    };
 
    let anchors = Wave3Anchors::collect(&img);
@@ -580,6 +581,7 @@ fn decode_gif_picker_layout_matches_101686_and_101991_on_arm64_and_x64() {
          function_starts: vec![new_va, sub_va, memcpy_va, base + arm.len() as u64],
          pointer_mode:    PointerMode::Direct,
          relocs:          Vec::new(),
+         build_id:        None,
       };
       let got_arm = super::wave3::decode_gif_picker_layout(&arm_img, new_va).expect("arm64 layout");
       assert_eq!(got_arm.struct_len, struct_len as usize);
@@ -631,6 +633,7 @@ fn decode_gif_picker_layout_matches_101686_and_101991_on_arm64_and_x64() {
             function_starts: vec![base, base + 0x40, base + 0x80, base + x.len() as u64],
             pointer_mode:    PointerMode::Direct,
             relocs:          Vec::new(),
+            build_id:        None,
          };
          let got_x = super::wave3::decode_gif_picker_layout(&x_img, base).expect("x64 layout");
          assert_eq!(got_x.struct_len, struct_len as usize);

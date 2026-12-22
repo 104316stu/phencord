@@ -231,6 +231,7 @@ pub(super) fn scan_fixture(
       }],
       function_starts: starts.clone(),
       relocs: Vec::new(),
+      build_id: None,
    };
 
    let anchors = MessageGateAnchors::collect(&img);

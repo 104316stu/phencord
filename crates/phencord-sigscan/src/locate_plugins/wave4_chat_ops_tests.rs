@@ -286,6 +286,7 @@ fn scan_fixture(
       }],
       function_starts: starts.clone(),
       relocs,
+      build_id: None,
    };
 
    let anchors = Wave3Anchors::collect(&img);
@@ -569,6 +570,7 @@ fn elf64_chat_ops_set_with_got_mov_vtable_load_is_not_mistaken_for_get() {
       }],
       function_starts: starts.clone(),
       relocs,
+      build_id: None,
    };
    let anchors = Wave3Anchors::collect(&img);
    let mut target_vas = HashSet::new();
@@ -643,6 +645,7 @@ fn locates_chat_pane_view_typeid_dynamically_for_arm64_and_x64() {
       function_starts: vec![TEXT_VA, TEXT_VA + arm_text.len() as u64],
       pointer_mode:    PointerMode::Direct,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let arm_anchors = Wave3Anchors::collect(&arm_img);
    let mut arm_targets = HashSet::new();
@@ -683,6 +686,7 @@ fn locates_chat_pane_view_typeid_dynamically_for_arm64_and_x64() {
          function_starts: vec![TEXT_VA, TEXT_VA + x_text.len() as u64],
          pointer_mode:    PointerMode::Direct,
          relocs:          Vec::new(),
+         build_id:        None,
       };
       let x_anchors = Wave3Anchors::collect(&x_img);
       let mut x_targets = HashSet::new();

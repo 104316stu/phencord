@@ -108,6 +108,9 @@ pub struct BinaryImage<'a> {
    pub function_starts: Vec<u64>,
    pub pointer_mode:    PointerMode,
    pub relocs:          Vec<RelativeReloc>,
+   /// Id the linker gave this build: Mach-O `LC_UUID`, PE time stamp, code size
+   /// and entry point plus PDB GUID and age, ELF `NT_GNU_BUILD_ID`.
+   pub build_id:        Option<Vec<u8>>,
 }
 
 impl<'a> BinaryImage<'a> {
@@ -275,5 +278,22 @@ impl<'a> BinaryImage<'a> {
          return false;
       };
       path.ends_with(b".rs") && path.iter().all(|b| b.is_ascii_graphic() || *b == b' ')
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   /// The installer scans the file and the loader scans the running process:
+   /// both must arrive at the same signature cache entry.
+   #[test]
+   fn live_image_and_its_file_share_the_signature_cache_key() {
+      let file = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+      let offline = BinaryImage::from_bytes(&file).unwrap();
+      // SAFETY: The test executable stays mapped until the process exits.
+      let live = unsafe { BinaryImage::current_process() }.unwrap();
+      assert_eq!(live.build_id, offline.build_id);
+      assert_eq!(live.sig_cache_key(), offline.sig_cache_key());
    }
 }

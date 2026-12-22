@@ -388,6 +388,7 @@ mod tests {
          function_starts: vec![base, base + 0x10, base + 0x20],
          pointer_mode:    PointerMode::Direct,
          relocs:          Vec::new(),
+         build_id:        None,
       };
 
       let guards = locate_visibility_guards(&img);

@@ -12,6 +12,7 @@ all-targets = ["dep:iced-x86"]
 anyhow.workspace = true
 memchr.workspace = true
 serde.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 iced-x86 = { workspace = true, optional = true }
 

@@ -345,6 +345,7 @@ fn elf_binary_returns_empty_store_rest_ops_sigs() {
       function_starts: vec![0x40_1000],
       pointer_mode:    PointerMode::Direct,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let anchors = ActionAnchors::collect(&img);
    let mut targets = HashSet::new();
@@ -442,6 +443,7 @@ fn x64_channel_map_rejects_insert_and_get_mut_decoys_even_with_shifted_lines() {
          function_starts: starts,
          pointer_mode:    PointerMode::Direct,
          relocs:          Vec::new(),
+         build_id:        None,
       };
       let anchors = ActionAnchors::collect(&img);
       let sigs = anchors

@@ -88,6 +88,7 @@ impl Text {
          function_starts: self.starts.clone(),
          pointer_mode: PointerMode::Direct,
          relocs: Vec::new(),
+         build_id: None,
       }
    }
 }

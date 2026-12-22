@@ -22,6 +22,7 @@ fn synthetic_x64_image<'a>(text: &'a [u8], starts: Vec<u64>) -> BinaryImage<'a> 
       function_starts: starts,
       pointer_mode:    PointerMode::Direct,
       relocs:          Vec::new(),
+      build_id:        None,
    }
 }
 
@@ -89,6 +90,7 @@ fn synthetic_arm64_image<'a>(text: &'a [u8], starts: Vec<u64>) -> BinaryImage<'a
       function_starts: starts,
       pointer_mode:    PointerMode::Direct,
       relocs:          Vec::new(),
+      build_id:        None,
    }
 }
 

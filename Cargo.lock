@@ -2206,7 +2206,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "winreg",
 ]
 
@@ -2257,7 +2257,7 @@ dependencies = [
  "phencord-updater",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tao",
  "wry",
 ]
@@ -3473,6 +3473,7 @@ dependencies = [
  "libc",
  "memchr",
  "serde",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
 ]
 
@@ -3500,7 +3501,7 @@ dependencies = [
  "phencord-common",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tar",
  "ureq",
 ]
@@ -3514,7 +3515,7 @@ dependencies = [
  "phencord-updater",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "wasm-encoder 0.263.0",
  "wasmtime",
  "wit-component 0.263.0",
@@ -3532,7 +3533,7 @@ dependencies = [
  "phencord-wasm-build",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "wasmparser 0.263.0",
  "wasmtime",

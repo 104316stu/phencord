@@ -3,6 +3,7 @@
 
 #[forbid(unsafe_code)] pub mod arch_arm64;
 #[forbid(unsafe_code)] pub mod arch_x64;
+#[forbid(unsafe_code)] pub(crate) mod build_id;
 pub mod elf;
 #[forbid(unsafe_code)] pub mod func_decode;
 pub mod image;
