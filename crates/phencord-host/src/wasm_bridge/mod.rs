@@ -100,6 +100,7 @@ use registry::{
 #[allow(unused_imports)]
 pub(crate) use registry::{
    active_hook_caps,
+   awaits_plugin_with,
    has_active_grant,
    has_active_grant_v2,
    is_plugin_active,

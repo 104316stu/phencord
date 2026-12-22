@@ -57,6 +57,11 @@ pub fn request_presence_publish() {
    FORCE_GEN.fetch_add(1, Ordering::AcqRel);
 }
 
+#[cfg(test)]
+pub fn presence_publish_requests() -> u64 {
+   FORCE_GEN.load(Ordering::Acquire)
+}
+
 /// Threshold the idle task should use. `user_ms == None` means never idle.
 ///
 /// While the OS idle time is known the value never exceeds `os_idle + stock`:

@@ -234,16 +234,29 @@ impl PluginSlot {
          }
    }
 
-   /// Whether the plugin misses something for good while it is not started.
-   pub(super) fn hears_messages(&self) -> bool {
-      [
-         Grant::Gateway,
+   /// Plugins with a lower number start first: those that keep something from
+   /// other people, then those that miss messages for good while they are not
+   /// started. Gateway events wait for a plugin.
+   pub(super) fn start_order(&self) -> u8 {
+      let hides = self.grants.has_any_v2(&[
+         GrantV2::PresenceControl,
+         GrantV2::SystemBadge,
+         GrantV2::TelemetryPolicy,
+         GrantV2::TypingPolicy,
+         GrantV2::UploadFilename,
+      ]);
+      let hears = [
          Grant::IncomingMessage,
          Grant::OutgoingMessage,
          Grant::EditMessage,
       ]
       .into_iter()
-      .any(|grant| self.grants.contains(grant))
+      .any(|grant| self.grants.contains(grant));
+      match (hides, hears) {
+         (true, _) => 0,
+         (_, true) => 1,
+         _ => 2,
+      }
    }
 
    /// Whether the plugin changes what Discord lays out, so that new data of it

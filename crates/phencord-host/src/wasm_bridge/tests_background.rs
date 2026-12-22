@@ -65,7 +65,10 @@ use super::{
    v2_backend_policy,
 };
 use crate::{
-   plugin_bus::telemetry,
+   plugin_bus::{
+      presence_publish_requests,
+      telemetry,
+   },
    plugins::api::HookCaps,
 };
 
@@ -80,22 +83,27 @@ fn apply_on_worker(cfg: &PhencordConfig) {
    drain_worker_for_tests();
 }
 
-fn add_no_track(paths: &PhencordPaths) {
+/// The file has no code, so the plugin never starts.
+fn add_plugin_that_may(grant: GrantV2, paths: &PhencordPaths, id: &str) {
    let manifest = PluginManifestV2 {
       base:           PluginManifest {
          abi_version: ABI_VERSION_V2,
          needs: vec![Grant::OutgoingMessage],
-         ..manifest("noTrack")
+         ..manifest(id)
       },
-      needs_v2:       vec![GrantV2::TelemetryPolicy],
+      needs_v2:       vec![grant],
       gateway_events: Vec::new(),
       hooks:          ImplementedHooks::OUTGOING_MESSAGE,
    };
    fs::write(
-      paths.plugins_dir.join("noTrack.wasm"),
+      paths.plugins_dir.join(format!("{id}.wasm")),
       encode_section_wasm(MANIFEST_V2_SECTION_NAME, &manifest),
    )
    .unwrap();
+}
+
+fn add_no_track(paths: &PhencordPaths) {
+   add_plugin_that_may(GrantV2::TelemetryPolicy, paths, "noTrack");
 }
 
 #[test]
@@ -170,6 +178,46 @@ fn uploads_are_blocked_before_no_track_runs() {
    assert!(boot(&on));
    apply_on_worker(&off);
    assert!(!telemetry::is_blocking());
+}
+
+#[test]
+fn nothing_shows_that_a_plugin_about_to_start_may_hide() {
+   let _g = Guard::acquire();
+   let home = TempHome::new("fail-closed");
+   let paths = home.paths();
+   let plugins = [
+      ("silentTyping", GrantV2::TypingPolicy),
+      ("gameActivityToggle", GrantV2::PresenceControl),
+      ("noSystemBadge", GrantV2::SystemBadge),
+      ("anonymiseFileNames", GrantV2::UploadFilename),
+   ];
+   for (id, grant) in plugins {
+      add_plugin_that_may(grant, &paths, id);
+   }
+   let hidden = || {
+      [
+         super::should_suppress_typing("1", None),
+         super::should_filter_outbound_activity(0, "Game", None),
+         super::should_suppress_system_badge(),
+      ]
+   };
+   for (chosen, (id, _)) in plugins.iter().enumerate() {
+      super::reset_for_tests();
+      pre_scan_for_boot(&paths);
+      assert_eq!(hidden(), [false; 3]);
+      let cfg = enabled(id);
+      assert!(choose_for_boot(&cfg));
+      assert_eq!(hidden(), [0, 1, 2].map(|kind| kind == chosen), "{id}");
+      // Custom Status is no activity.
+      assert!(!super::should_filter_outbound_activity(4, "", None));
+
+      let publishes = presence_publish_requests();
+      apply_on_worker(&cfg);
+      assert_eq!(hidden(), [false; 3], "{id}");
+      // Discord sends the activity it was told to leave out.
+      let expected = publishes + u64::from(chosen == 1);
+      assert_eq!(presence_publish_requests(), expected, "{id}");
+   }
 }
 
 #[test]

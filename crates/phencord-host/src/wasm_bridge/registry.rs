@@ -37,6 +37,8 @@ use crate::plugins::api::HookCaps;
 pub(super) static WASM_ACTIVE_CAPS: AtomicU32 = AtomicU32::new(0);
 pub(super) static WASM_ACTIVE_GRANTS: AtomicU32 = AtomicU32::new(0);
 pub(super) static WASM_ACTIVE_GRANTS_U64: AtomicU64 = AtomicU64::new(0);
+/// ABI v2 grants of plugins that are chosen and do not run yet.
+static STARTING_GRANTS: AtomicU64 = AtomicU64::new(0);
 pub(super) static WASM_SHADOWED_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub(super) static WASM_ACTIVE_COUNT: AtomicUsize = AtomicUsize::new(0);
 #[cfg(test)]
@@ -72,6 +74,7 @@ pub(super) fn publish_plugins(host: Option<&WasmPluginHost>) {
    let mut rest_write_ids = HashSet::new();
    let mut message_actions_ids = HashSet::new();
    let mut gw_events = BTreeSet::new();
+   let mut starting = GrantSet::EMPTY;
    let grants = host.map_or(GrantSet::EMPTY, |host| {
       let mut combined = host.active_grants();
       for m in host.discovered_manifests() {
@@ -79,7 +82,8 @@ pub(super) fn publish_plugins(host: Option<&WasmPluginHost>) {
             continue;
          }
          // Discord's events wait for a plugin that is about to start.
-         let is_active = host.is_active(&m.id) || host.is_starting(&m.id);
+         let is_starting = host.is_starting(&m.id);
+         let is_active = host.is_active(&m.id) || is_starting;
          let needs_restart = matches!(host.plugin_health(&m.id), PluginHealth::NeedsRestart);
          if is_active {
             active_set.insert(crate::plugins::canonical_plugin_id(&m.id).to_owned());
@@ -90,6 +94,9 @@ pub(super) fn publish_plugins(host: Option<&WasmPluginHost>) {
             combined |= GrantSet::from_grants(&m.needs);
             if let Some(m2) = host.manifest_v2(&m.id) {
                combined |= GrantSet::from_grants_v2(&m2.needs_v2);
+               if is_starting {
+                  starting |= GrantSet::from_grants_v2(&m2.needs_v2);
+               }
                if m2.needs_v2.contains(&GrantV2::UiTapMouse) {
                   ui_mouse_ids.insert(m.id.clone());
                }
@@ -118,6 +125,17 @@ pub(super) fn publish_plugins(host: Option<&WasmPluginHost>) {
    crate::actions::set_active_channel_tracking(track_channel);
    publish_message_actions_grant_ids(message_actions_ids);
    publish_active_snapshot(active_set, ui_mouse_ids, rest_write_ids, grants);
+   STARTING_GRANTS.store(starting.bits_u64(), Ordering::SeqCst);
+   if !awaits_plugin_with(GrantV2::PresenceControl) {
+      v2_policy_state::publish_held_back_activity();
+   }
+}
+
+/// Fast lock-free check whether a plugin holding `grant` is chosen and does not
+/// run yet. Nobody knows what it will do with the grant.
+#[inline]
+pub(crate) fn awaits_plugin_with(grant: GrantV2) -> bool {
+   (STARTING_GRANTS.load(Ordering::SeqCst) & GrantSet::bit_v2(grant)) != 0
 }
 
 pub(super) fn publish_active_snapshot(
@@ -391,6 +409,7 @@ pub(super) fn reset_snapshots_for_tests() {
    WASM_ACTIVE_CAPS.store(0, Ordering::Release);
    WASM_ACTIVE_GRANTS.store(0, Ordering::Release);
    WASM_ACTIVE_GRANTS_U64.store(0, Ordering::Release);
+   STARTING_GRANTS.store(0, Ordering::SeqCst);
    WASM_SHADOWED_COUNT.store(0, Ordering::Release);
    WASM_ACTIVE_COUNT.store(0, Ordering::Release);
 }

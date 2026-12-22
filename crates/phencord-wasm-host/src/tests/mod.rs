@@ -26,16 +26,23 @@ use std::{
    time::Duration,
 };
 
-use phencord_sdk::types::{
-   ABI_VERSION,
-   Grant,
-   NumberRange,
-   PluginManifest,
-   SelectChoice,
-   SelectSpec,
-   SettingDef,
-   SettingKind,
-   StringSpec,
+use phencord_sdk::{
+   types::{
+      ABI_VERSION,
+      Grant,
+      NumberRange,
+      PluginManifest,
+      SelectChoice,
+      SelectSpec,
+      SettingDef,
+      SettingKind,
+      StringSpec,
+   },
+   types_v2::{
+      GrantV2,
+      ImplementedHooks,
+      PluginManifestV2,
+   },
 };
 
 use crate::{
@@ -511,4 +518,50 @@ fn epoch_watchdog_parks_when_idle_and_ticks_only_in_flight() {
 
    std::thread::sleep(Duration::from_millis(50));
    assert_eq!(watchdog.tick_count(), after_call);
+}
+
+#[test]
+fn plugins_that_hide_something_or_hear_messages_start_first() {
+   let mut host = WasmPluginHost::new(Arc::new(MockHostBackend::new()));
+   let mut all = BTreeSet::new();
+   let mut add = |id: String, needs: Vec<Grant>, needs_v2: Vec<GrantV2>| {
+      all.insert(id.clone());
+      host.register_v2_slot_for_tests(PluginManifestV2 {
+         base: PluginManifest {
+            needs,
+            ..sample_manifest(&id)
+         },
+         needs_v2,
+         gateway_events: Vec::new(),
+         hooks: ImplementedHooks::EMPTY,
+      });
+   };
+   // What comes over the gateway waits for the plugin.
+   add("a".to_owned(), vec![Grant::Gateway], vec![GrantV2::Timers]);
+   for grant in [
+      Grant::IncomingMessage,
+      Grant::OutgoingMessage,
+      Grant::EditMessage,
+   ] {
+      add(format!("b{grant:?}"), vec![grant], Vec::new());
+   }
+   for grant in [
+      GrantV2::PresenceControl,
+      GrantV2::SystemBadge,
+      GrantV2::TelemetryPolicy,
+      GrantV2::TypingPolicy,
+      GrantV2::UploadFilename,
+   ] {
+      add(format!("c{grant:?}"), Vec::new(), vec![grant]);
+   }
+
+   host.choose(&all);
+   let mut order = String::new();
+   // They have no code, so each one is done with after it was tried.
+   while host.start_chosen(1, || false) == 1 {
+      let tried = all.iter().find(|id| !host.is_starting(id)).unwrap().clone();
+      order.push_str(&tried[..1]);
+      all.remove(&tried);
+   }
+   assert_eq!(order, "cccccbbba");
 }

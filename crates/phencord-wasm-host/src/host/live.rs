@@ -148,7 +148,7 @@ impl LivePlugins {
          .filter(|slot| slot.status().starting)
          .cloned()
          .collect();
-      chosen.sort_by_key(|slot| !slot.hears_messages());
+      chosen.sort_by_key(|slot| slot.start_order());
 
       let next = AtomicUsize::new(0);
       let stopped = AtomicBool::new(false);
