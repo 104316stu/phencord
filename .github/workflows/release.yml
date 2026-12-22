@@ -103,7 +103,8 @@ jobs:
             arch: arm64
           - target: x86_64-apple-darwin
             arch: x86_64
-    runs-on: macos-latest
+    # MAC_RUNNER is set while the owner's Mac takes the builds
+    runs-on: ${{ vars.MAC_RUNNER || 'macos-latest' }}
     env:
       PHENCORD_BUILD_CHANNEL: ${{ needs.meta.outputs.channel }}
       PHENCORD_BUILD_COMMIT: ${{ needs.meta.outputs.commit }}
@@ -113,10 +114,12 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: dist-macos-${{ matrix.arch }}
       - name: Build ${{ matrix.arch }} binaries
-        run: cargo build --release --target ${{ matrix.target }} -p phencord-launcher -p phencord-loader -p phencord-installer
+        # --target-dir: the owner's Mac keeps the builds of CI in another folder
+        run: cargo build --release --target-dir target --target ${{ matrix.target }} -p phencord-launcher -p phencord-loader -p phencord-installer
       - uses: actions/upload-artifact@v7
         with:
           name: macos-bins-${{ matrix.arch }}

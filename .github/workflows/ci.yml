@@ -182,7 +182,8 @@ jobs:
 
   test-macos:
     if: github.event_name != 'push'
-    runs-on: macos-latest
+    # MAC_RUNNER is set while the owner's Mac takes the builds. Pull requests of other people always go to GitHub.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.user.login == 'aerosstube') && vars.MAC_RUNNER || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -190,6 +191,7 @@ jobs:
           components: clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           prefix-key: v1-rust
           shared-key: ci-macos
@@ -215,13 +217,14 @@ jobs:
   check-macos-x86_64:
     name: check-macos-x86_64
     if: github.event_name != 'push'
-    runs-on: macos-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.user.login == 'aerosstube') && vars.MAC_RUNNER || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           prefix-key: v1-rust
           shared-key: ci-macos-x64
@@ -615,7 +618,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || github.event.pull_request.user.login == 'aerosstube') && vars.MAC_RUNNER || matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -628,7 +631,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
+        if: runner.environment == 'github-hosted' && hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
         with:
           prefix-key: v1-rust
           shared-key: ci-wasm-e2e-${{ matrix.os }}
