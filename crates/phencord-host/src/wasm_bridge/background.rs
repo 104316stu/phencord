@@ -93,6 +93,9 @@ pub(crate) fn choose_for_boot(cfg: &PhencordConfig) -> bool {
    if has_active_grant_v2(GrantV2::UiTapLayout) || has_active_grant_v2(GrantV2::UiTapText) {
       crate::ui_tap::attach_at_boot();
    }
+   if has_active_grant_v2(GrantV2::ContextMenus) {
+      crate::menus::ensure_wasm_hooks(true, true, true);
+   }
    true
 }
 
