@@ -14,7 +14,7 @@ use crate::NoAds;
 
 const TOGGLES: [(&str, bool, &str); 6] = [
    ("quests", true, "quest-bar"),
-   ("questsTab", true, "dm-quests-row"),
+   ("questsTab", true, "dm-quests"),
    ("shopMarketing", true, "shop-nagbar"),
    ("shopTab", false, "dm-shop-row"),
    ("nitroPromos", true, "premium-marketing-nagbar"),
