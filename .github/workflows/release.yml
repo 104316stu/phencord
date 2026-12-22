@@ -105,13 +105,15 @@ jobs:
             arch: x86_64
     # MAC_RUNNER is set while the owner's Mac takes the builds
     runs-on: ${{ vars.MAC_RUNNER || 'macos-latest' }}
+    timeout-minutes: 45
     env:
       PHENCORD_BUILD_CHANNEL: ${{ needs.meta.outputs.channel }}
       PHENCORD_BUILD_COMMIT: ${{ needs.meta.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
