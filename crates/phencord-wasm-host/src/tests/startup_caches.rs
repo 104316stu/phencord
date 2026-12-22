@@ -7,7 +7,10 @@ use std::{
       Path,
       PathBuf,
    },
-   sync::Arc,
+   sync::{
+      Arc,
+      Mutex,
+   },
    time::{
       Duration,
       SystemTime,
@@ -461,6 +464,43 @@ fn host_compiles_into_the_configured_directory() {
    // The component has no exports, it compiles and then fails to instantiate.
    assert!(host.enable_plugin("alpha").is_err());
    assert_eq!(compiled_files(&cache).len(), 1);
+}
+
+#[test]
+fn precompiled_components_are_loaded_from_the_cache_next_time() {
+   let plugins = Plugins::new("precompile");
+   let cache = plugins.root.join("wasmtime");
+   let components = |ids: &[&str]| -> Vec<Vec<u8>> {
+      let component = |id: &&str| component_with_code(&sample_manifest(id));
+      ids.iter().map(component).collect()
+   };
+   let (mut host, _) = plugins.start();
+   host.set_cache_dir(cache.clone());
+
+   let seen = Mutex::new(Vec::new());
+   let update = components(&["alpha", "beta", "gamma"]);
+   host
+      .precompile(&update, 2, |done| {
+         seen.lock().unwrap().push(done);
+         true
+      })
+      .unwrap();
+   let mut seen = seen.into_inner().unwrap();
+   seen.sort_unstable();
+   assert_eq!(seen, [1, 2, 3]);
+   assert_eq!(compiled_files(&cache).len(), 3);
+   let next_start = open_compile_cache(&cache).unwrap();
+   let engine = build_engine(Some(next_start.clone())).unwrap();
+   for wasm in &update {
+      Component::from_binary(&engine, wasm).unwrap();
+   }
+   assert_eq!(next_start.cache_hits(), 3);
+
+   // Told to stop, it compiles no more.
+   host
+      .precompile(&components(&["delta", "epsilon"]), 1, |_| false)
+      .unwrap();
+   assert_eq!(compiled_files(&cache).len(), 4);
 }
 
 /// A build that got stricter reads an index of the build before it.

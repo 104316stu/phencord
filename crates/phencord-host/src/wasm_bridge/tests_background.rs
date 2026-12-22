@@ -3,8 +3,12 @@
 #![forbid(unsafe_code)]
 
 use std::{
+   collections::BTreeMap,
    fs,
-   sync::Arc,
+   sync::{
+      Arc,
+      Mutex,
+   },
    time::{
       Duration,
       Instant,
@@ -50,6 +54,7 @@ use super::{
    live,
    next_config_gen,
    pre_scan_for_boot,
+   precompile_update,
    tests_ui::{
       Guard,
       TempHome,
@@ -165,6 +170,30 @@ fn uploads_are_blocked_before_no_track_runs() {
    assert!(boot(&on));
    apply_on_worker(&off);
    assert!(!telemetry::is_blocking());
+}
+
+#[test]
+fn update_compiles_only_plugins_in_use() {
+   let _g = Guard::acquire();
+   let home = TempHome::new("precompile");
+   let paths = home.paths();
+   let wasm = encode_section_wasm(MANIFEST_SECTION_NAME, &manifest("memberCount"));
+   fs::write(paths.plugins_dir.join("memberCount.wasm"), &wasm).unwrap();
+   pre_scan_for_boot(&paths);
+   let compiled = || {
+      let seen = Mutex::new(Vec::new());
+      let update = ["memberCount", "callTimer"].map(|id| (id.to_owned(), wasm.clone()));
+      precompile_update(BTreeMap::from(update), |done, total| {
+         seen.lock().unwrap().push((done, total));
+      });
+      seen.into_inner().unwrap()
+   };
+
+   choose_for_boot(&PhencordConfig::default());
+   assert_eq!(compiled(), []);
+   assert!(!has_engine_for_tests());
+   choose_for_boot(&enabled("memberCount"));
+   assert_eq!(compiled(), [(1, 1)]);
 }
 
 #[test]

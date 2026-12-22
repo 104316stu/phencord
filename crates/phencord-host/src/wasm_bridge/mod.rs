@@ -58,7 +58,10 @@ use std::{
    },
 };
 
-pub(crate) use background::choose_for_boot;
+pub(crate) use background::{
+   choose_for_boot,
+   precompile_update,
+};
 use dispatch::dispatch_voice_event;
 #[cfg(test)]
 use dispatch::{

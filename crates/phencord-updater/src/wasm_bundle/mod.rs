@@ -374,6 +374,20 @@ fn is_installed_up_to_date(
    actual_count == expected_entries.len()
 }
 
+/// Verifies a built-in WASM plugin bundle and returns its components by plugin
+/// id.
+pub fn read_builtin_plugins(bundle_bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
+   let bundle_sha = verify_bundle_header_and_sha(bundle_bytes, None)?;
+   let mut bundle =
+      verify_and_extract_bundle_with_sha(bundle_bytes, bundle_sha, None, MAX_WASM_STREAM_BYTES)?;
+   let manifest = parse_and_validate_manifest(&bundle.manifest_bytes)?;
+   let component = |plugin: BuiltinPluginEntry| {
+      let wasm = bundle.wasm_files.remove(&plugin.file)?;
+      Some((plugin.id, wasm))
+   };
+   Ok(manifest.plugins.into_iter().filter_map(component).collect())
+}
+
 /// Validates and stages a built-in WASM plugin bundle inside
 /// `<root>/plugins/.plugins-builtin-new.<pid>.<seq>.<nonce>` without modifying
 /// `plugins/builtin/` until `StagedBuiltinBundle::commit()` is called.

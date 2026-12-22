@@ -194,6 +194,35 @@ impl LivePlugins {
       slot.compile(&self.ensure_runtime()?.engine)
    }
 
+   /// Compiles components on up to `threads` threads and leaves them in the
+   /// compile cache for the next start of Discord.
+   ///
+   /// `go_on` gets how many are done and stops the work with `false`.
+   pub fn precompile(
+      &self,
+      components: &[Vec<u8>],
+      threads: usize,
+      go_on: impl Fn(usize) -> bool + Sync,
+   ) -> Result<(), HostInitError> {
+      let engine = &self.ensure_runtime()?.engine;
+      let next = AtomicUsize::new(0);
+      let done = AtomicUsize::new(0);
+      share_work(
+         "phencord-wasm-compile",
+         threads.min(components.len()),
+         || {
+            while let Some(wasm) = components.get(next.fetch_add(1, Ordering::Relaxed)) {
+               // The version that runs it reports the error.
+               let _ = Component::from_binary(engine, wasm);
+               if !go_on(done.fetch_add(1, Ordering::Relaxed) + 1) {
+                  next.store(components.len(), Ordering::Relaxed);
+               }
+            }
+         },
+      );
+      Ok(())
+   }
+
    /// Starts `slot` if it is chosen to run.
    pub(super) fn start(&self, slot: &PluginSlot) -> Result<(), HostInitError> {
       // Before `instance` is taken, hook calls would wait for it.

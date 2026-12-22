@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
+   collections::BTreeMap,
    num::NonZeroUsize,
    sync::{
       Mutex,
@@ -36,7 +37,10 @@ use super::{
       self,
       StartPublisher,
    },
-   registry::has_active_grant_v2,
+   registry::{
+      has_active_grant_v2,
+      is_plugin_active,
+   },
    sync_config,
    v2_backend_policy,
    worker::log_panic,
@@ -44,6 +48,9 @@ use super::{
 
 /// How often the worker publishes started plugins while it starts more.
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(30);
+/// How long an update may take to compile plugins. The next start of Discord
+/// compiles the rest.
+const PRECOMPILE_LIMIT: Duration = Duration::from_secs(30);
 const NO_TRACK_ID: &str = "noTrack";
 
 /// Wakes the thread that hands events to the plugins.
@@ -132,6 +139,31 @@ pub(super) fn start_chosen(mut go_on: impl FnMut() -> bool) {
    );
    // Discord may show the window already and have no reason for a new frame.
    crate::ui_tap::request_theme_repaint();
+}
+
+/// Compiles the plugins in use as an update brings them, by id, so that Discord
+/// does not have to after the restart. `progress` gets how many are done, and
+/// of how many.
+pub(crate) fn precompile_update(
+   mut update: BTreeMap<String, Vec<u8>>,
+   progress: impl Fn(usize, usize) + Sync,
+) {
+   let Some(plugins) = live::get() else {
+      return;
+   };
+   update.retain(|id, _| is_plugin_active(id));
+   if update.is_empty() {
+      return;
+   }
+   let components: Vec<Vec<u8>> = update.into_values().collect();
+   let began = Instant::now();
+   let go_on = |done| {
+      progress(done, components.len());
+      began.elapsed() < PRECOMPILE_LIMIT
+   };
+   if let Err(err) = plugins.precompile(&components, helper_threads(6), go_on) {
+      log::warn!("wasm_plugins: the update is not compiled ahead: {err}");
+   }
 }
 
 /// Has the waiting gateway events handed to the plugins.
