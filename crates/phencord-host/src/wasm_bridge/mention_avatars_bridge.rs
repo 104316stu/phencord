@@ -8,12 +8,18 @@ use phencord_sdk::types::HostError;
 use phencord_wasm_host::security_v2::MAX_PANEL_SNAPSHOT_BYTES;
 
 use super::v2_policy_wave3;
-use crate::plugin_bus::{
-   MENTION_AVATARS_PANEL_ID,
-   MENTION_AVATARS_PLUGIN_ID,
-   POLICY_MENTION_AVATARS,
-   apply_mention_avatars_snapshot_json,
-   clear_mention_avatars,
+use crate::{
+   plugin_bus::{
+      MENTION_AVATARS_PANEL_ID,
+      MENTION_AVATARS_PLUGIN_ID,
+      POLICY_MENTION_AVATARS,
+      apply_mention_avatars_snapshot_json,
+      clear_mention_avatars,
+   },
+   wasm_v2_io::deferred::{
+      IO_DIRTY_UI_REFRESH,
+      mark_io_dirty,
+   },
 };
 
 #[inline]
@@ -37,6 +43,8 @@ pub(super) fn sync_panel_snapshot(
    }
    let (enabled, _show_at, _show_role_icons) = apply_mention_avatars_snapshot_json(snapshot_json)
       .map_err(|()| HostError::InvalidArgument)?;
+   // Discord may have laid out the messages before the plugin came to them.
+   mark_io_dirty(IO_DIRTY_UI_REFRESH);
    let bits = if enabled { POLICY_MENTION_AVATARS } else { 0 };
    v2_policy_wave3::set_wave3_client_policy(plugin_id, bits, None, None)
 }
@@ -84,6 +92,10 @@ mod tests {
          LoaderHostBackend,
          v2_backend_policy,
          v2_policy_state,
+      },
+      wasm_v2_io::{
+         deferred::flush_deferred_io_side_effects,
+         state::dirty_io_flags_for_tests,
       },
    };
 
@@ -147,10 +159,12 @@ mod tests {
       );
       assert!(!is_policy_enabled(POLICY_MENTION_AVATARS));
 
-      // Owner sync enables policy and populates cache.
+      // Owner sync enables policy, populates cache and shows it.
+      flush_deferred_io_side_effects();
       backend
          .publish_panel_snapshot(MENTION_AVATARS_PLUGIN_ID, MENTION_AVATARS_PANEL_ID, &snap)
          .unwrap();
+      assert_ne!(dirty_io_flags_for_tests() & IO_DIRTY_UI_REFRESH, 0);
       assert!(is_policy_enabled(POLICY_MENTION_AVATARS));
       assert!(!mention_avatars_show_at());
       assert!(mention_avatars_show_role_icons());
