@@ -325,7 +325,7 @@ mod linux_impl {
                            .max(attempt_deadline)
                            .min(budget_end)
                      };
-                     wait_for_range_acks(pid, slots, gen, count, new_count, pass_deadline);
+                     wait_for_range_acks(pid, sig, slots, gen, count, new_count, pass_deadline);
                      count = new_count;
                      #[cfg(test)]
                      if pass == 0 {
@@ -375,7 +375,11 @@ mod linux_impl {
                   }
                } else if gs == signaled_state {
                   let tid = slot.tid.load(Ordering::Relaxed);
-                  match classify_non_responder(pid, tid, sig) {
+                  let state = match slot.asleep_pc(gen) {
+                     Some(pc) => NonResponderState::BlockedInSyscall { pc },
+                     None => classify_non_responder(pid, tid, sig),
+                  };
+                  match state {
                      NonResponderState::Exited => {},
                      NonResponderState::Deliverable => {
                         retry_needed = true;
