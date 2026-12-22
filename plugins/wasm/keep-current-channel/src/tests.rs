@@ -496,14 +496,18 @@ fn late_ready_of_two_accounts_moves_nobody_and_forgets_no_channel() {
            ACCT_OTHER: { "channel_id": DM_ALICE.to_string(), "saved_at_ms": 2 }
        }
    });
-   for (open, navigations) in [
-      (Some(LAB_GENERAL.to_string()), vec![]),
-      (None, vec![NavRoute::DmChannel(DM_ALICE.to_string())]),
+   let both = vec![ACCT_ME, ACCT_OTHER];
+   let alice = || vec![NavRoute::DmChannel(DM_ALICE.to_string())];
+   for (own_accounts, open, asks_for_both, navigations) in [
+      (both.clone(), Some(LAB_GENERAL.to_string()), true, vec![]),
+      (both, None, true, alice()),
+      // The other one logs in before the answer for the first one is there.
+      (vec![ACCT_ME], None, false, alice()),
    ] {
       // `current_user_id` names the account that logged in first.
       let mut host = MockNavHost {
          current_user_id: Some(ACCT_ME.to_owned()),
-         own_accounts: vec![ACCT_ME, ACCT_OTHER],
+         own_accounts,
          ..Default::default()
       };
       host
@@ -518,7 +522,7 @@ fn late_ready_of_two_accounts_moves_nobody_and_forgets_no_channel() {
       for ready in [sample_ready(ACCT_ME), other_server] {
          p.handle_gateway_event(&mut CxV2::new(&mut host), &ev("READY", ready));
       }
-      assert!(host.navigations.is_empty(), "asks for both");
+      assert_eq!(host.navigations.is_empty(), asks_for_both);
       for req_id in [1, 2] {
          p.on_visible_channel(&mut CxV2::new(&mut host), req_id, open.as_deref());
       }
