@@ -17,6 +17,8 @@ use phencord_sigscan::{
    BinaryImage,
    locate_all,
    patcher,
+   prewarm_sig_cache,
+   read_sig_cache,
 };
 #[cfg(target_os = "windows")]
 use phencord_updater::CURRENT_VERSION;
@@ -42,6 +44,9 @@ pub fn scan_phoenix_binary(app_path: &Path) -> Result<SigSummary> {
       .with_context(|| format!("Failed to read {}", target.canon_exe.display()))?;
    let img = BinaryImage::from_bytes(&bytes)?;
    let r = locate_all(&img);
+   if let Ok(paths) = PhencordPaths::resolve() {
+      prewarm_sig_cache(&paths, &img, &r);
+   }
 
    let (ag_ok, ag_det) = match r.access_gate {
       Ok(g) => (true, format!("{} evaluator(s)", g.evaluator_rvas.len())),
@@ -105,6 +110,20 @@ fn ensure_starter_home() -> Result<PhencordPaths> {
    Ok(paths)
 }
 
+/// Scans the executable now, so that the first Discord start after the install
+/// finds the signatures in the cache instead of scanning before its window
+/// opens. An executable that cannot be scanned here is left to that start.
+pub(super) fn prewarm_signatures(paths: &PhencordPaths, exe: &Path) -> bool {
+   let Ok(bytes) = fs::read(exe) else {
+      return false;
+   };
+   let Ok(img) = BinaryImage::from_bytes(&bytes) else {
+      return false;
+   };
+   read_sig_cache(&paths.sig_cache_path(&img.sig_cache_key()), &img).is_some()
+      || prewarm_sig_cache(paths, &img, &locate_all(&img))
+}
+
 pub fn install_phencord(phoenix_app: &Path, repair: bool) -> Result<String> {
    let target = validate_phoenix_target(phoenix_app)?;
    let paths = ensure_starter_home()?;
@@ -115,6 +134,9 @@ pub fn install_phencord(phoenix_app: &Path, repair: bool) -> Result<String> {
    let _ = sync_bundled_wasm_plugins(&paths, repair)?;
    let loader = resolve_bundled_binary(loader_name())
       .context("Phencord loader library was not found next to the installer")?;
+   // Before patching: on Linux the patch puts a script in place of the
+   // executable. The cache key is the same on both sides of it.
+   prewarm_signatures(&paths, &target.canon_exe);
    #[cfg(target_os = "macos")]
    {
       patcher::patch_install(&target.macos_bundle, &loader)

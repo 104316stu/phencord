@@ -18,6 +18,7 @@ pub mod image;
 pub mod macho;
 #[forbid(unsafe_code)] pub mod patcher;
 pub mod pe;
+#[forbid(unsafe_code)] pub mod sig_cache;
 
 pub use image::{
    Arch,
@@ -66,4 +67,9 @@ pub use locate_settings::{
    SettingsIcons,
    SettingsSigs,
    VisibilityGuardSig,
+};
+pub use sig_cache::{
+   prewarm_sig_cache,
+   read_sig_cache,
+   write_sig_cache_atomic,
 };

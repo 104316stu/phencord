@@ -11,11 +11,15 @@ use anyhow::{
    Context,
    Result,
 };
-use phencord_common::paths::file_sha256;
+use phencord_common::{
+   PhencordPaths,
+   paths::file_sha256,
+};
 use phencord_sigscan::{
    BinaryImage,
    UiTapSigs,
    locate_all,
+   prewarm_sig_cache,
 };
 
 use crate::{
@@ -75,6 +79,9 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
    let image = BinaryImage::from_bytes(&bytes)?;
    let report = locate_all(&image);
    let elapsed = t0.elapsed();
+   if let Ok(paths) = PhencordPaths::resolve() {
+      prewarm_sig_cache(&paths, &image, &report);
+   }
 
    if json_out {
       println!("{}", serde_json::to_string_pretty(&report)?);

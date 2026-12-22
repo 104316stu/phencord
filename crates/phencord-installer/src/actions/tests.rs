@@ -20,6 +20,7 @@ use super::{
    ops::{
       cleanup_managed_dirs,
       launch_phencord,
+      prewarm_signatures,
    },
    payload::materialize_payload_file,
    target::validate_phoenix_target,
@@ -520,6 +521,79 @@ fn cleanup_managed_dirs_removes_builtin_preserves_user_data_and_blocks_symlink()
       assert!(cleanup_managed_dirs(&paths).is_err());
       assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"SAFE");
    }
+
+   let _ = fs::remove_dir_all(&root);
+}
+
+/// Smallest arm64 Mach-O the scanner parses, 64 bytes of code and no symbols.
+fn tiny_macho() -> Vec<u8> {
+   let mut buf = vec![0u8; 0x140];
+   let mut put = |off: usize, bytes: &[u8]| buf[off..off + bytes.len()].copy_from_slice(bytes);
+   for (off, v) in [
+      (0, 0xFEED_FACFu32),
+      (4, 0x0100_000C),
+      (12, 2),
+      (16, 1),   // one load command
+      (20, 152), // of this size
+      (32, 0x19),
+      (36, 152),
+      (92, 5),
+      (96, 1),
+      (104 + 48, 0x100),
+      (104 + 64, 0x8000_0400),
+   ] {
+      put(off, &v.to_le_bytes());
+   }
+   put(40, b"__TEXT");
+   put(104, b"__text");
+   put(120, b"__TEXT");
+   for (off, v) in [
+      (56, 0x1_0000_0000u64),
+      (64, 0x1000),
+      (80, 0x140),
+      (104 + 32, 0x1_0000_0100),
+      (104 + 40, 0x40),
+   ] {
+      put(off, &v.to_le_bytes());
+   }
+   buf
+}
+
+#[test]
+fn install_scans_once_and_leaves_the_report_for_the_first_start() {
+   let root = temp_dir("prewarm");
+   let paths = PhencordPaths::from_root(root.join("home"));
+   let exe = root.join("Discord Development");
+   let cached = || -> Vec<PathBuf> {
+      fs::read_dir(&paths.cache_dir)
+         .map(|dir| dir.map(|e| e.unwrap().path()).collect())
+         .unwrap_or_default()
+   };
+
+   // Nothing to scan, nothing written, and no error for the install.
+   assert!(!prewarm_signatures(&paths, &exe));
+   fs::write(&exe, b"#!/bin/sh\n").unwrap();
+   assert!(!prewarm_signatures(&paths, &exe));
+   assert!(cached().is_empty());
+
+   fs::write(&exe, tiny_macho()).unwrap();
+   assert!(prewarm_signatures(&paths, &exe));
+   let [report] = &cached()[..] else {
+      panic!("one report expected, got {:?}", cached());
+   };
+   let name = report.file_name().unwrap().to_str().unwrap();
+   assert!(name.starts_with("sigs-") && name.ends_with(".json"));
+
+   // A report of this build is not scanned for again.
+   let mut json = fs::read_to_string(report).unwrap();
+   json.push('\n');
+   fs::write(report, &json).unwrap();
+   assert!(prewarm_signatures(&paths, &exe));
+   assert_eq!(fs::read_to_string(report).unwrap(), json);
+   // A damaged one is.
+   fs::write(report, b"{").unwrap();
+   assert!(prewarm_signatures(&paths, &exe));
+   assert_eq!(fs::read_to_string(report).unwrap(), json.trim_end());
 
    let _ = fs::remove_dir_all(&root);
 }

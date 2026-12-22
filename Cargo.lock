@@ -3471,8 +3471,11 @@ dependencies = [
  "anyhow",
  "iced-x86",
  "libc",
+ "log",
  "memchr",
+ "phencord-common",
  "serde",
+ "serde_json",
  "sha2 0.11.3",
  "thiserror 2.0.21",
 ]

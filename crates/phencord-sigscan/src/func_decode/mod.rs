@@ -5,13 +5,10 @@
 //! functions.
 
 mod arm64;
+mod callers;
 mod x64;
 
-use std::collections::{
-   HashMap,
-   HashSet,
-};
-
+pub use callers::find_callers;
 pub(crate) use x64::scan_x64_cmp_imm64;
 
 use crate::image::{
@@ -231,65 +228,4 @@ pub fn func_calls(img: &BinaryImage<'_>, start: u64, end: u64) -> Vec<(u64, u64)
          }
       })
       .collect()
-}
-
-/// Scans the entire `.text` section for direct calls/tail-jumps targeting any
-/// VA in `targets`.
-pub fn find_callers(img: &BinaryImage<'_>, targets: &HashSet<u64>) -> Vec<(u64, u64)> {
-   if targets.is_empty() {
-      return Vec::new();
-   }
-   let mut hits = Vec::new();
-   let base_va = img.text.va;
-   let bytes = img.text.bytes;
-   match img.arch {
-      Arch::Arm64 => {
-         for (idx, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
-            let word = u32::from_le_bytes(*chunk);
-            if (word & 0x7C00_0000) == 0x1400_0000 {
-               let imm26 = sign_extend((word & 0x03FF_FFFF) as u64, 26) << 2;
-               let pc = base_va + (idx as u64) * 4;
-               let dst = (pc as i64).wrapping_add(imm26) as u64;
-               if targets.contains(&dst) {
-                  hits.push((pc, dst));
-               }
-            }
-         }
-      },
-      Arch::X64 => {
-         let mut got_map: HashMap<u64, u64> = HashMap::new();
-         if !img.relocs.is_empty() {
-            for r in &img.relocs {
-               if targets.contains(&r.target_va) {
-                  got_map.insert(r.va, r.target_va);
-               }
-            }
-         }
-         if bytes.len() >= 5 {
-            for i in 0..bytes.len() - 4 {
-               let op = bytes[i];
-               if op == 0xE8 || op == 0xE9 {
-                  let rel = i32::from_le_bytes(bytes[i + 1..i + 5].try_into().unwrap()) as i64;
-                  let next_rip = base_va + (i + 5) as u64;
-                  let dst = (next_rip as i64).wrapping_add(rel) as u64;
-                  if targets.contains(&dst) {
-                     hits.push((base_va + i as u64, dst));
-                  }
-               } else if !got_map.is_empty()
-                  && op == 0xFF
-                  && i + 5 < bytes.len()
-                  && (bytes[i + 1] == 0x15 || bytes[i + 1] == 0x25)
-               {
-                  let rel = i32::from_le_bytes(bytes[i + 2..i + 6].try_into().unwrap()) as i64;
-                  let next_rip = base_va + (i + 6) as u64;
-                  let slot = (next_rip as i64).wrapping_add(rel) as u64;
-                  if let Some(&dst) = got_map.get(&slot) {
-                     hits.push((base_va + i as u64, dst));
-                  }
-               }
-            }
-         }
-      },
-   }
-   hits
 }
