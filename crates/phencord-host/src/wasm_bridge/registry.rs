@@ -4,7 +4,10 @@
 #![forbid(unsafe_code)]
 
 use std::{
-   collections::HashSet,
+   collections::{
+      BTreeSet,
+      HashSet,
+   },
    sync::{
       LazyLock,
       PoisonError,
@@ -22,8 +25,13 @@ use phencord_sdk::{
    types::Grant,
    types_v2::GrantV2,
 };
-use phencord_wasm_host::GrantSet;
+use phencord_wasm_host::{
+   GrantSet,
+   PluginHealth,
+   WasmPluginHost,
+};
 
+use super::v2_policy_state;
 use crate::plugins::api::HookCaps;
 
 pub(super) static WASM_ACTIVE_CAPS: AtomicU32 = AtomicU32::new(0);
@@ -54,6 +62,62 @@ pub(super) fn set_shadowed_snapshot(next: HashSet<String>) -> bool {
    *guard = next;
    WASM_SHADOWED_COUNT.store(len, Ordering::Release);
    changed
+}
+
+/// Publishes the plugins of `host` that run or are about to, and what they may
+/// do.
+pub(super) fn publish_plugins(host: Option<&WasmPluginHost>) {
+   let mut active_set = HashSet::new();
+   let mut ui_mouse_ids = HashSet::new();
+   let mut rest_write_ids = HashSet::new();
+   let mut message_actions_ids = HashSet::new();
+   let mut gw_events = BTreeSet::new();
+   let grants = host.map_or(GrantSet::EMPTY, |host| {
+      let mut combined = host.active_grants();
+      for m in host.discovered_manifests() {
+         if is_shadow_forbidden(&m.id) {
+            continue;
+         }
+         // Discord's events wait for a plugin that is about to start.
+         let is_active = host.is_active(&m.id) || host.is_starting(&m.id);
+         let needs_restart = matches!(host.plugin_health(&m.id), PluginHealth::NeedsRestart);
+         if is_active {
+            active_set.insert(crate::plugins::canonical_plugin_id(&m.id).to_owned());
+         }
+         // Preserve grants/caps while a plugin awaits lazy auto-restart
+         // after a transient trap.
+         if is_active || needs_restart {
+            combined |= GrantSet::from_grants(&m.needs);
+            if let Some(m2) = host.manifest_v2(&m.id) {
+               combined |= GrantSet::from_grants_v2(&m2.needs_v2);
+               if m2.needs_v2.contains(&GrantV2::UiTapMouse) {
+                  ui_mouse_ids.insert(m.id.clone());
+               }
+               if m2.needs_v2.contains(&GrantV2::DiscordRestWrite) {
+                  rest_write_ids.insert(m.id.clone());
+               }
+               if m2.needs_v2.contains(&GrantV2::MessageActions) {
+                  message_actions_ids.insert(m.id.clone());
+               }
+               if m.needs.contains(&Grant::Gateway) {
+                  gw_events.extend(m2.gateway_events.iter().cloned());
+               }
+            }
+         }
+      }
+      combined
+   });
+   v2_policy_state::set_active_gateway_events_mask(v2_policy_state::compute_gateway_events_mask(
+      &gw_events,
+   ));
+   let track_channel = grants.contains(Grant::OutgoingMessage)
+      || grants.contains(Grant::EditMessage)
+      || grants.contains(Grant::IncomingMessage)
+      || grants.contains_v2(GrantV2::Keybind)
+      || grants.contains_v2(GrantV2::Navigation);
+   crate::actions::set_active_channel_tracking(track_channel);
+   publish_message_actions_grant_ids(message_actions_ids);
+   publish_active_snapshot(active_set, ui_mouse_ids, rest_write_ids, grants);
 }
 
 pub(super) fn publish_active_snapshot(

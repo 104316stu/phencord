@@ -240,17 +240,22 @@ fn init_at_boot_inner(
    // live WASM caps.
    ACTIVE_CAPS_MASK.store(buckets.caps.0, Ordering::Release);
 
-   if sync_wasm {
-      // Activate enabled WASM plugins only after shadowed native plugins have
-      // been excluded.
-      crate::wasm_bridge::sync_config(cfg);
-   }
+   // Choose enabled WASM plugins only after shadowed native plugins have been
+   // excluded.
+   let start_wasm = sync_wasm && crate::wasm_bridge::choose_for_boot(cfg);
 
    // Attach ONLY the native hooks required by enabled plugins (plus FakeNitro
    // if installed).
    let total_bus_caps = boot_bus_caps(active_caps(), cfg, fakenitro_installed);
    if !total_bus_caps.is_empty() {
       crate::plugin_bus::ensure_caps(total_bus_caps);
+   }
+   if start_wasm {
+      // After the hooks, which attach fastest while this is the only thread.
+      crate::wasm_bridge::enqueue_sync_config(
+         crate::wasm_bridge::next_config_gen(),
+         Arc::new(cfg.clone()),
+      );
    }
 
    // Log one line per active plugin running with partial availability on this

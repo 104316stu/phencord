@@ -1,0 +1,186 @@
+//! Unit tests for plugins that boot only chooses and the worker starts.
+
+#![forbid(unsafe_code)]
+
+use std::{
+   fs,
+   sync::Arc,
+   time::{
+      Duration,
+      Instant,
+   },
+};
+
+use phencord_common::{
+   PhencordConfig,
+   PhencordPaths,
+};
+use phencord_sdk::{
+   types::{
+      Grant,
+      PluginManifest,
+   },
+   types_v2::{
+      ABI_VERSION_V2,
+      GrantV2,
+      ImplementedHooks,
+      PluginManifestV2,
+   },
+};
+use phencord_wasm_host::{
+   MANIFEST_SECTION_NAME,
+   MANIFEST_V2_SECTION_NAME,
+   MockHostBackend,
+   PluginHealth,
+   WasmPluginHost,
+};
+use serde_json::json;
+
+use super::{
+   active_hook_caps,
+   background::{
+      choose_for_boot,
+      wake_event_thread,
+   },
+   drain_worker_for_tests,
+   enqueue_sync_config,
+   has_active_grant,
+   has_engine_for_tests,
+   is_plugin_active,
+   live,
+   next_config_gen,
+   pre_scan_for_boot,
+   tests_ui::{
+      Guard,
+      TempHome,
+      encode_section_wasm,
+      manifest,
+   },
+   ui_snapshot,
+   v2_backend_policy,
+};
+use crate::{
+   plugin_bus::telemetry,
+   plugins::api::HookCaps,
+};
+
+fn enabled(id: &str) -> PhencordConfig {
+   let mut cfg = PhencordConfig::default();
+   cfg.plugins.insert(id.to_owned(), true);
+   cfg
+}
+
+fn apply_on_worker(cfg: &PhencordConfig) {
+   enqueue_sync_config(next_config_gen(), Arc::new(cfg.clone()));
+   drain_worker_for_tests();
+}
+
+fn add_no_track(paths: &PhencordPaths) {
+   let manifest = PluginManifestV2 {
+      base:           PluginManifest {
+         abi_version: ABI_VERSION_V2,
+         needs: vec![Grant::OutgoingMessage],
+         ..manifest("noTrack")
+      },
+      needs_v2:       vec![GrantV2::TelemetryPolicy],
+      gateway_events: Vec::new(),
+      hooks:          ImplementedHooks::OUTGOING_MESSAGE,
+   };
+   fs::write(
+      paths.plugins_dir.join("noTrack.wasm"),
+      encode_section_wasm(MANIFEST_V2_SECTION_NAME, &manifest),
+   )
+   .unwrap();
+}
+
+#[test]
+fn boot_only_chooses_plugins_and_the_worker_starts_them() {
+   let _g = Guard::acquire();
+   let home = TempHome::new("choose");
+   let paths = home.paths();
+   let gateway_plugin = PluginManifest {
+      needs: vec![Grant::Gateway],
+      ..manifest("memberCount")
+   };
+   fs::write(
+      paths.plugins_dir.join("memberCount.wasm"),
+      encode_section_wasm(MANIFEST_SECTION_NAME, &gateway_plugin),
+   )
+   .unwrap();
+   pre_scan_for_boot(&paths);
+
+   // Nothing enabled leaves nothing to the worker.
+   assert!(!choose_for_boot(&PhencordConfig::default()));
+   assert!(!has_active_grant(Grant::Gateway));
+
+   let cfg = enabled("memberCount");
+   assert!(choose_for_boot(&cfg));
+   assert!(!has_engine_for_tests(), "boot must not compile");
+   assert_eq!(ui_snapshot().plugins[0].health, PluginHealth::Disabled);
+   // Its hook attaches during boot, and `READY` waits for it.
+   assert!(active_hook_caps().contains(HookCaps::GATEWAY));
+   assert!(is_plugin_active("memberCount"));
+   crate::plugins::dispatch_gateway_event("READY", &json!({ "user": { "id": "42" } }));
+
+   // The file has no code, so the start fails and gives the grants back.
+   apply_on_worker(&cfg);
+   assert!(matches!(
+      ui_snapshot().plugins[0].health,
+      PluginHealth::Tripped { .. }
+   ));
+   assert!(!is_plugin_active("memberCount"));
+   assert!(!has_active_grant(Grant::Gateway));
+}
+
+#[test]
+fn uploads_are_blocked_before_no_track_runs() {
+   let _g = Guard::acquire();
+   let home = TempHome::new("no-track");
+   let paths = home.paths();
+   add_no_track(&paths);
+
+   let boot = |cfg: &PhencordConfig| {
+      super::reset_for_tests();
+      telemetry::set_blocking(false);
+      pre_scan_for_boot(&paths);
+      choose_for_boot(cfg);
+      telemetry::is_blocking()
+   };
+   let on = enabled("noTrack");
+   let mut off = on.clone();
+   off.plugins.insert("noTrack".to_owned(), false);
+   let mut analytics_allowed = on.clone();
+   analytics_allowed.set_plugin_setting("noTrack", "disableAnalytics", json!(false));
+
+   assert!(!boot(&off));
+   assert!(!boot(&analytics_allowed));
+   assert!(boot(&on));
+   assert!(!has_engine_for_tests());
+
+   // The file has no code, and nothing stays of a plugin that cannot start.
+   apply_on_worker(&on);
+   assert!(!telemetry::is_blocking());
+
+   // Switched off before the worker came to it.
+   assert!(boot(&on));
+   apply_on_worker(&off);
+   assert!(!telemetry::is_blocking());
+}
+
+#[test]
+fn event_thread_runs_after_every_wake_up() {
+   let _g = Guard::acquire();
+   let host = WasmPluginHost::new(Arc::new(MockHostBackend::new()));
+   live::set(Some(Arc::clone(host.live())));
+   for _ in 0..3 {
+      // The thread clears this mark after it handed the events over.
+      v2_backend_policy::mark_bus_sync_dirty();
+      wake_event_thread();
+      let deadline = Instant::now() + Duration::from_secs(20);
+      while v2_backend_policy::dirty_flags_for_tests().0 {
+         assert!(Instant::now() < deadline, "the event thread never ran");
+         std::thread::yield_now();
+      }
+   }
+   live::set(None);
+}

@@ -202,6 +202,8 @@ fn discovered_disabled_wasm_shadows_native_voice_plugin_without_starting_engine(
    // shadowing blocks it.
    cfg.plugins.insert("disableCallIdle".to_owned(), true);
    crate::plugins::init_at_boot(&cfg);
+   // The worker finds no code in the .wasm file.
+   super::drain_worker_for_tests();
    assert!(
       !crate::plugins::is_active("disableCallIdle"),
       "shadowed native disableCallIdle must not activate"

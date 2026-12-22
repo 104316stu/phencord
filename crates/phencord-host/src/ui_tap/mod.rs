@@ -388,6 +388,14 @@ fn defer_attach() {
    }
 }
 
+/// Attaches the hooks for UI plugins that start later. During boot Discord has
+/// no other thread yet, so this needs neither to stop one nor to wait for the
+/// UI thread.
+pub fn attach_at_boot() {
+   let _guard = ATTACH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+   attach();
+}
+
 /// Follows the active plugins (called by `plugin_bus::ensure_caps`): attaches
 /// the hooks the first time a UI plugin is enabled, rebuilds the target table,
 /// and lays the window out again when the set of UI plugins or the config they

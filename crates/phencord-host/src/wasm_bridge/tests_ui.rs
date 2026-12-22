@@ -30,7 +30,7 @@ use phencord_wasm_host::{
 };
 
 use super::{
-   current_config_for_tests,
+   current_config,
    drain_worker_for_tests,
    enqueue_rescan,
    enqueue_sync_config,
@@ -53,10 +53,10 @@ use super::{
 
 static UI_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-struct TempHome(PathBuf);
+pub(super) struct TempHome(PathBuf);
 
 impl TempHome {
-   fn new(label: &str) -> Self {
+   pub(super) fn new(label: &str) -> Self {
       let seq = UI_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
       let dir = std::env::temp_dir().join(format!(
          "phencord-wasm-ui-{label}-{}-{seq}",
@@ -67,7 +67,7 @@ impl TempHome {
       Self(dir)
    }
 
-   fn paths(&self) -> PhencordPaths {
+   pub(super) fn paths(&self) -> PhencordPaths {
       PhencordPaths::from_root(self.0.clone())
    }
 }
@@ -93,11 +93,15 @@ fn push_uleb128(out: &mut Vec<u8>, mut value: usize) {
 }
 
 fn encode_manifest_wasm(manifest: &PluginManifest) -> Vec<u8> {
+   encode_section_wasm(MANIFEST_SECTION_NAME, manifest)
+}
+
+/// A component without code that only carries `manifest` in section `name`.
+pub(super) fn encode_section_wasm(name: &str, manifest: &impl serde::Serialize) -> Vec<u8> {
    let json = serde_json::to_vec(manifest).expect("serialize manifest");
-   let name = MANIFEST_SECTION_NAME.as_bytes();
    let mut payload = Vec::new();
    push_uleb128(&mut payload, name.len());
-   payload.extend_from_slice(name);
+   payload.extend_from_slice(name.as_bytes());
    payload.extend_from_slice(&json);
    let mut wasm = vec![0x00, b'a', b's', b'm', 0x0D, 0x00, 0x01, 0x00, 0x00];
    push_uleb128(&mut wasm, payload.len());
@@ -105,7 +109,7 @@ fn encode_manifest_wasm(manifest: &PluginManifest) -> Vec<u8> {
    wasm
 }
 
-fn manifest(id: &str) -> PluginManifest {
+pub(super) fn manifest(id: &str) -> PluginManifest {
    PluginManifest {
       abi_version:      ABI_VERSION,
       id:               id.to_owned(),
@@ -122,12 +126,12 @@ fn manifest(id: &str) -> PluginManifest {
    }
 }
 
-struct Guard {
+pub(super) struct Guard {
    _lock: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Guard {
-   fn acquire() -> Self {
+   pub(super) fn acquire() -> Self {
       let lock = crate::plugins::api::THEME_TEST_LOCK
          .lock()
          .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -305,10 +309,8 @@ fn coalesced_batch_orderings_never_roll_back_config_or_reenable() {
       ],
    );
    execute_batch(b1);
-   assert_eq!(
-      current_config_for_tests().plugins.get("disableCallIdle"),
-      Some(&true)
-   );
+   super::background::start_chosen(|| true);
+   assert_eq!(current_config().plugins.get("disableCallIdle"), Some(&true));
    assert!(matches!(
       ui_snapshot().plugins[0].health,
       PluginHealth::Tripped { .. }
@@ -334,7 +336,7 @@ fn coalesced_batch_orderings_never_roll_back_config_or_reenable() {
    );
    execute_batch(b2);
    assert_eq!(
-      current_config_for_tests().plugins.get("disableCallIdle"),
+      current_config().plugins.get("disableCallIdle"),
       Some(&false)
    );
    assert_eq!(ui_snapshot().plugins[0].health, PluginHealth::Disabled);
@@ -361,7 +363,7 @@ fn coalesced_batch_orderings_never_roll_back_config_or_reenable() {
    );
    execute_batch(b3);
    assert_eq!(
-      current_config_for_tests().plugins.get("disableCallIdle"),
+      current_config().plugins.get("disableCallIdle"),
       Some(&false)
    );
    assert_eq!(ui_snapshot().plugins[0].health, PluginHealth::Disabled);
@@ -389,20 +391,14 @@ fn stale_config_generation_rejected_across_worker_batches() {
 
    enqueue_rescan(paths.clone(), Some((newer_gen, Arc::new(cfg_new))));
    drain_worker_for_tests();
-   assert_eq!(
-      current_config_for_tests().plugins.get("disableCallIdle"),
-      Some(&true)
-   );
+   assert_eq!(current_config().plugins.get("disableCallIdle"), Some(&true));
 
    // Delayed watcher rescan and standalone sync carrying `stale_gen` must NOT
-   // revert `current_config_for_tests()` or clear the tripped breaker.
+   // revert `current_config()` or clear the tripped breaker.
    enqueue_rescan(paths, Some((stale_gen, Arc::new(cfg_old.clone()))));
    enqueue_sync_config(stale_gen, Arc::new(cfg_old));
    drain_worker_for_tests();
-   assert_eq!(
-      current_config_for_tests().plugins.get("disableCallIdle"),
-      Some(&true)
-   );
+   assert_eq!(current_config().plugins.get("disableCallIdle"), Some(&true));
    assert!(matches!(
       ui_snapshot().plugins[0].health,
       PluginHealth::Tripped { .. }
@@ -469,16 +465,10 @@ fn coalesced_batch_and_direct_sync_reject_out_of_order_older_generation() {
    // Direct `sync_config_inner` must also reject an older generation without
    // going through `resolve_batch_config` (kills GW-M2).
    execute_batch(batch);
-   assert_eq!(
-      current_config_for_tests().plugins.get("disableCallIdle"),
-      Some(&true)
-   );
+   assert_eq!(current_config().plugins.get("disableCallIdle"), Some(&true));
    let (snap_changed, dt_changed) = super::sync_config_inner(&cfg_old, g_old, false);
    assert!(!snap_changed && !dt_changed);
-   assert_eq!(
-      current_config_for_tests().plugins.get("disableCallIdle"),
-      Some(&true)
-   );
+   assert_eq!(current_config().plugins.get("disableCallIdle"), Some(&true));
 }
 
 #[test]
@@ -558,8 +548,9 @@ fn first_config_application_loads_the_theme_and_leaves_plugins_alone() {
    pre_scan_for_boot(&paths);
    crate::bootstrap::run_plugin_boot(&report, &cfg, |_| unreachable!("no FakeNitro signatures"));
    // The plugin part of the config is in place when the constructor returns.
-   // This plugin has no code, so enabling it trips its breaker.
-   assert_eq!(*current_config_for_tests(), cfg);
+   // The worker starts the plugin, which has no code and trips its breaker.
+   assert_eq!(*current_config(), cfg);
+   drain_worker_for_tests();
    let booted = ui_snapshot();
    assert!(matches!(
       booted.plugins[0].health,
@@ -581,7 +572,7 @@ fn first_config_application_loads_the_theme_and_leaves_plugins_alone() {
    edited.save(&paths.config_file).unwrap();
    crate::bootstrap::apply_initial_user_config(&paths, &cfg);
    drain_worker_for_tests();
-   assert_eq!(*current_config_for_tests(), edited);
+   assert_eq!(*current_config(), edited);
    assert_eq!(ui_snapshot().plugins.len(), 2);
 
    crate::apply_all_user_config(&paths);

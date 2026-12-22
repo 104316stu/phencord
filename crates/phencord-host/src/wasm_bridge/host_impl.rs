@@ -386,6 +386,13 @@ impl HostBackend for LoaderHostBackend {
       Ok(())
    }
 
+   fn run_as_account(&self, user_id: Option<&str>, call: &mut dyn FnMut()) {
+      let account = user_id.and_then(|id| id.parse().ok()).unwrap_or(0);
+      // The same surroundings as inside the gateway hook.
+      let _hook = crate::actions::enter_hook_scope();
+      crate::plugins::api::with_dispatch_user_id(account, call);
+   }
+
    fn revoke_plugin_resources(&self, plugin_id: &str) {
       self.theme_owners.revoke(plugin_id);
       voice_hooks::clear_voice_policies_for(plugin_id);
