@@ -417,41 +417,9 @@ impl PhencordConfig {
          return Err(err);
       }
 
-      #[cfg(unix)]
-      {
-         if let Err(err) = fs::rename(&tmp, path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(err)
-               .with_context(|| format!("failed to replace config {}", path.display()));
-         }
-      }
-
-      #[cfg(windows)]
-      {
-         if path.exists() {
-            let bak_name = format!("config.{pid}.{seq}.bak");
-            let backup = match parent_dir {
-               Some(parent) => parent.join(&bak_name),
-               None => PathBuf::from(&bak_name),
-            };
-            if let Err(err) = fs::rename(path, &backup) {
-               let _ = fs::remove_file(&tmp);
-               return Err(err).with_context(|| {
-                  format!("failed to back up existing config {}", path.display())
-               });
-            }
-            if let Err(err) = fs::rename(&tmp, path) {
-               let _ = fs::rename(&backup, path);
-               let _ = fs::remove_file(&tmp);
-               return Err(err)
-                  .with_context(|| format!("failed to replace config {}", path.display()));
-            }
-            let _ = fs::remove_file(&backup);
-         } else if let Err(err) = fs::rename(&tmp, path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(err)
-               .with_context(|| format!("failed to replace config {}", path.display()));
-         }
+      if let Err(err) = fs::rename(&tmp, path) {
+         let _ = fs::remove_file(&tmp);
+         return Err(err).with_context(|| format!("failed to replace config {}", path.display()));
       }
 
       Ok(())

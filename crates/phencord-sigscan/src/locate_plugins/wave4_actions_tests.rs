@@ -268,6 +268,7 @@ fn scan_fixture(
       }],
       function_starts: starts.clone(),
       relocs,
+      build_id: None,
    };
 
    let anchors = Wave3Anchors::collect(&img);
@@ -545,6 +546,7 @@ fn elf64_rip_refs_x64_resolves_got_mov_loads_without_dereferencing_lea() {
             target_va: tid_va,
          },
       ],
+      build_id:        None,
    };
    let refs = super::wave4_actions::rip_or_addr_refs(&img, (fn_va, fn_va + text.len() as u64));
    assert!(refs.contains(&tid_va), "mov [rip+got] must resolve reloc");

@@ -3,6 +3,7 @@
 
 #[forbid(unsafe_code)] pub mod arch_arm64;
 #[forbid(unsafe_code)] pub mod arch_x64;
+#[forbid(unsafe_code)] pub(crate) mod build_id;
 pub mod elf;
 #[forbid(unsafe_code)] pub mod func_decode;
 pub mod image;
@@ -17,6 +18,7 @@ pub mod image;
 pub mod macho;
 #[forbid(unsafe_code)] pub mod patcher;
 pub mod pe;
+#[forbid(unsafe_code)] pub mod sig_cache;
 
 pub use image::{
    Arch,
@@ -65,4 +67,11 @@ pub use locate_settings::{
    SettingsIcons,
    SettingsSigs,
    VisibilityGuardSig,
+};
+pub use sig_cache::{
+   prewarm_executable,
+   prewarm_sig_cache,
+   read_sig_cache,
+   resolve_scan_executable,
+   write_sig_cache_atomic,
 };

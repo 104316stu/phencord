@@ -79,6 +79,7 @@ fn make_img<'a>(arch: Arch, text: &'a [u8], rodata: &'a [u8], starts: Vec<u64>) 
       function_starts: starts,
       pointer_mode: PointerMode::Direct,
       relocs: Vec::new(),
+      build_id: None,
    }
 }
 

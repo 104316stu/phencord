@@ -30,6 +30,7 @@ fn build_section_img(arch: Arch, format: BinaryFormat, text: &[u8]) -> BinaryIma
       function_starts: vec![base, base + 0x40, base + 0x80],
       pointer_mode: PointerMode::Direct,
       relocs: Vec::new(),
+      build_id: None,
    }
 }
 
@@ -192,6 +193,7 @@ fn page_setter_falls_through_direct_decoy_to_delegated_setter_with_select() {
       ],
       pointer_mode:    PointerMode::Direct,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let (setter, page_changed, select, notify) = super::navigation::locate_page_setters(&img, 0x3C8);
    assert_eq!(setter, Some(0x100));

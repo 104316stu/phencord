@@ -81,6 +81,7 @@ fn find_location_slots_by_suffix_resolves_elf64_rela_relocs() {
          va:        0x3000,
          target_va: 0x2000,
       }],
+      build_id:        None,
    };
 
    let slots = super::find_location_slots_by_suffix(&img, b"user_volume.rs");
@@ -119,6 +120,7 @@ fn gateway_dispatch_x64_rejects_oversized_apply_batch_candidates() {
          function_starts: vec![0x1000],
          pointer_mode:    PointerMode::Direct,
          relocs:          vec![],
+         build_id:        None,
       }
    }
 
@@ -252,6 +254,7 @@ fn typing_dots_leaf_accepts_win_pe_0x69a_render_function() {
       function_starts: starts,
       pointer_mode:    PointerMode::Direct,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let leaf_set = BTreeSet::from([(outer_va, outer_va + 0x200)]);
    let (_, leaf_patch) =

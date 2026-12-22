@@ -1,10 +1,13 @@
-use crate::image::{
-   Arch,
-   BinaryFormat,
-   BinaryImage,
-   ParseError,
-   PointerMode,
-   Section,
+use crate::{
+   build_id::pe_build_id,
+   image::{
+      Arch,
+      BinaryFormat,
+      BinaryImage,
+      ParseError,
+      PointerMode,
+      Section,
+   },
 };
 
 const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
@@ -222,7 +225,7 @@ pub fn parse_offline<'a>(bytes: &'a [u8]) -> Result<BinaryImage<'a>, ParseError>
       .map(|s| parse_pdata_starts(s, image_base, arch, &text))
       .unwrap_or_default();
 
-   Ok(BinaryImage {
+   let mut img = BinaryImage {
       format: BinaryFormat::Pe,
       arch,
       base_va: image_base,
@@ -233,7 +236,10 @@ pub fn parse_offline<'a>(bytes: &'a [u8]) -> Result<BinaryImage<'a>, ParseError>
       function_starts,
       pointer_mode: PointerMode::Direct,
       relocs: Vec::new(),
-   })
+      build_id: None,
+   };
+   img.build_id = pe_build_id(&img);
+   Ok(img)
 }
 
 /// Parses the live Windows PE32+ main module in memory into a `'static` image
@@ -402,7 +408,7 @@ pub unsafe fn parse_live_main() -> Result<BinaryImage<'static>, ParseError> {
       .map(|s| parse_pdata_starts(s, base_va, arch, &text))
       .unwrap_or_default();
 
-   Ok(BinaryImage {
+   let mut img = BinaryImage {
       format: BinaryFormat::Pe,
       arch,
       base_va,
@@ -413,7 +419,10 @@ pub unsafe fn parse_live_main() -> Result<BinaryImage<'static>, ParseError> {
       function_starts,
       pointer_mode: PointerMode::Direct,
       relocs: Vec::new(),
-   })
+      build_id: None,
+   };
+   img.build_id = pe_build_id(&img);
+   Ok(img)
 }
 
 #[cfg(test)]

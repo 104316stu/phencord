@@ -539,6 +539,7 @@ mod tests {
          function_starts: vec![base, base + code.len() as u64],
          pointer_mode: PointerMode::Direct,
          relocs: Vec::new(),
+         build_id: None,
       }
    }
 
@@ -666,6 +667,7 @@ mod tests {
          function_starts: vec![base],
          pointer_mode: PointerMode::Direct,
          relocs: Vec::new(),
+         build_id: None,
       };
       build_mana_theme_sigs(&img, &BTreeSet::new(), Some(0), None, 1).semantic_table_bytes
    }

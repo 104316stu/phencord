@@ -5,6 +5,7 @@
 
 mod security;
 mod security_imports;
+mod startup_caches;
 mod store_imports;
 mod v2_foundation;
 mod v2_hardening;

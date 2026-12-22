@@ -10,8 +10,12 @@ all-targets = ["dep:iced-x86"]
 
 [dependencies]
 anyhow.workspace = true
+log.workspace = true
 memchr.workspace = true
+phencord-common.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 iced-x86 = { workspace = true, optional = true }
 

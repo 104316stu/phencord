@@ -20,7 +20,7 @@ mod macho;
 #[cfg(target_os = "macos")] mod macos_sign;
 mod pe;
 mod pe_header;
-#[cfg(test)] mod tests;
+#[cfg(test)] pub(crate) mod tests;
 #[cfg(target_os = "windows")] mod windows;
 
 use std::{

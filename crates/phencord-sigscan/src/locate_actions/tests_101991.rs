@@ -54,6 +54,7 @@ fn img_with<'a>(
       function_starts: starts,
       pointer_mode: PointerMode::Direct,
       relocs: Vec::new(),
+      build_id: None,
    }
 }
 
@@ -319,6 +320,7 @@ fn channel_map_plus_0x50_finds_sibling_getters_and_rejects_contains_key_arm64() 
       function_starts: starts,
       pointer_mode:    PointerMode::Direct,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let anchors = ActionAnchors::collect(&img);
    let refs = vec![CodeRef {
@@ -470,6 +472,7 @@ fn channel_map_plus_0x50_rejects_contains_key_x64_and_mark_guilds_read_fallback_
       function_starts: starts,
       pointer_mode:    PointerMode::Direct,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let anchors = ActionAnchors::collect(&img);
    let mut targets = HashSet::new();
@@ -1006,6 +1009,7 @@ mod pe_x64_101991_push_and_offsets {
          function_starts: starts,
          pointer_mode:    PointerMode::Direct,
          relocs:          Vec::new(),
+         build_id:        None,
       };
       let anchors = ActionAnchors::collect(&img);
       let sigs = anchors
@@ -1096,6 +1100,7 @@ mod pe_x64_101991_push_and_offsets {
          function_starts: starts,
          pointer_mode:    PointerMode::Direct,
          relocs:          Vec::new(),
+         build_id:        None,
       };
       let anchors = ActionAnchors::collect(&img);
       let refs = vec![
@@ -1223,6 +1228,7 @@ mod pe_x64_101991_push_and_offsets {
          function_starts: starts,
          pointer_mode:    PointerMode::Direct,
          relocs:          Vec::new(),
+         build_id:        None,
       };
       let anchors = ActionAnchors::collect(&img);
       let sigs = anchors

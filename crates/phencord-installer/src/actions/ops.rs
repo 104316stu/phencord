@@ -17,6 +17,9 @@ use phencord_sigscan::{
    BinaryImage,
    locate_all,
    patcher,
+   prewarm_executable,
+   prewarm_sig_cache,
+   resolve_scan_executable,
 };
 #[cfg(target_os = "windows")]
 use phencord_updater::CURRENT_VERSION;
@@ -38,10 +41,14 @@ use super::{
 
 pub fn scan_phoenix_binary(app_path: &Path) -> Result<SigSummary> {
    let target = validate_phoenix_target(app_path)?;
-   let bytes = fs::read(&target.canon_exe)
-      .with_context(|| format!("Failed to read {}", target.canon_exe.display()))?;
+   let scan_exe = resolve_scan_executable(&target.canon_exe);
+   let bytes =
+      fs::read(&scan_exe).with_context(|| format!("Failed to read {}", scan_exe.display()))?;
    let img = BinaryImage::from_bytes(&bytes)?;
    let r = locate_all(&img);
+   if let Ok(paths) = PhencordPaths::resolve() {
+      prewarm_sig_cache(&paths, &img, &r);
+   }
 
    let (ag_ok, ag_det) = match r.access_gate {
       Ok(g) => (true, format!("{} evaluator(s)", g.evaluator_rvas.len())),
@@ -105,6 +112,13 @@ fn ensure_starter_home() -> Result<PhencordPaths> {
    Ok(paths)
 }
 
+/// Scans the executable now, so that the first Discord start after the install
+/// finds the signatures in the cache instead of scanning before its window
+/// opens. An executable that cannot be scanned here is left to that start.
+pub(super) fn prewarm_signatures(paths: &PhencordPaths, exe: &Path) -> bool {
+   prewarm_executable(paths, exe)
+}
+
 pub fn install_phencord(phoenix_app: &Path, repair: bool) -> Result<String> {
    let target = validate_phoenix_target(phoenix_app)?;
    let paths = ensure_starter_home()?;
@@ -115,6 +129,9 @@ pub fn install_phencord(phoenix_app: &Path, repair: bool) -> Result<String> {
    let _ = sync_bundled_wasm_plugins(&paths, repair)?;
    let loader = resolve_bundled_binary(loader_name())
       .context("Phencord loader library was not found next to the installer")?;
+   // Before patching: on Linux the patch puts a script in place of the
+   // executable (`prewarm_executable` follows `<exe>.phencord-orig` on Repair).
+   prewarm_signatures(&paths, &target.canon_exe);
    #[cfg(target_os = "macos")]
    {
       patcher::patch_install(&target.macos_bundle, &loader)

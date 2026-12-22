@@ -36,7 +36,10 @@ use phencord_common::{
    PhencordConfig,
    PhencordPaths,
 };
-use phencord_sigscan::patcher;
+use phencord_sigscan::{
+   patcher,
+   prewarm_executable,
+};
 use phencord_updater::{
    BUILD_CHANNEL,
    BUILD_COMMIT,
@@ -60,7 +63,10 @@ use super::{
    broadcast_progress,
    format_download_progress,
    phoenix_info::detect_installed_phoenix,
-   phoenix_swap::apply_phoenix_and_schedule_relaunch,
+   phoenix_swap::{
+      apply_phoenix_and_schedule_relaunch,
+      prewarm_with_staged_launcher,
+   },
    platform,
    swap::{
       self,
@@ -324,6 +330,21 @@ fn download_stage_and_patch_phoenix(plan: &PhoenixStagePlan<'_>) -> Result<()> {
       plan.staged_phencord.and_then(|s| s.launcher.as_deref()),
       plan.live_loader,
    );
+   broadcast_progress(
+      &format!("Scanning Discord {} signatures...", manifest.version),
+      PromptProgress::Indeterminate,
+      false,
+      true,
+   );
+   let warmed_by_new_cli = plan
+      .staged_phencord
+      .and_then(|s| s.launcher.as_deref())
+      .is_some_and(|cli| prewarm_with_staged_launcher(plan.paths, cli, &staged_target));
+   if !warmed_by_new_cli {
+      if let Ok(exe) = patcher::resolve_executable(&staged_target) {
+         prewarm_executable(plan.paths, &exe);
+      }
+   }
    patcher::patch_install(&staged_target, plan.loader_src)
       .context("failed to patch staged Discord build with Phencord")?;
 

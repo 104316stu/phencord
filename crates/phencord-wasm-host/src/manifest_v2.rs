@@ -24,6 +24,10 @@ use phencord_sdk::{
       PluginManifestV2,
    },
 };
+use serde::{
+   Deserialize,
+   Serialize,
+};
 
 use crate::{
    manifest::{
@@ -147,7 +151,7 @@ pub(crate) fn validate_frozen_v2_manifest_caps(
 
 /// Discovered plugin manifest supporting both frozen `@0.1.0` and additive
 /// `@0.2.0` binaries.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DiscoveredManifest {
    V1(PluginManifest),
    V2(PluginManifestV2),

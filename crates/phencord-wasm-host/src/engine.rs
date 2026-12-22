@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 use std::{
+   fs,
+   path::Path,
    sync::{
       Arc,
       Condvar,
@@ -22,15 +24,27 @@ use std::{
    },
 };
 
-use anyhow::Result;
+use anyhow::{
+   Context,
+   Result,
+   bail,
+};
+use phencord_common::private_file::is_symlink;
 use wasmtime::{
+   Cache,
+   CacheConfig,
    Config,
    Engine,
 };
 
+use crate::limits::MAX_DISCOVERED_PLUGINS;
+
 /// Wall-clock interval between epoch increments while at least one WASM call is
 /// in flight.
 pub const EPOCH_TICK_INTERVAL: Duration = Duration::from_millis(10);
+
+/// Compiled plugins above this size are dropped, the longest unused first.
+const COMPILE_CACHE_SOFT_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Builds a Wasmtime `Engine` targeting the `pulley64` optimizing bytecode
 /// interpreter.
@@ -38,6 +52,49 @@ pub const EPOCH_TICK_INTERVAL: Duration = Duration::from_millis(10);
 /// Zero executable memory mappings, zero process-wide signal handlers, zero
 /// WASI/async fibers.
 pub fn build_pulley_engine() -> Result<Engine> {
+   build_pulley_engine_with_cache(None)
+}
+
+/// Same as [`build_pulley_engine`], and keeps compiled components in
+/// `cache_dir`, so that a plugin is compiled once and loaded from then on.
+///
+/// Without a usable directory the engine compiles every time.
+pub fn build_pulley_engine_with_cache(cache_dir: Option<&Path>) -> Result<Engine> {
+   let cache = cache_dir.and_then(|dir| {
+      open_compile_cache(dir)
+         .inspect_err(|e| {
+            log::warn!("wasm compile cache is off: {e:#}");
+         })
+         .ok()
+   });
+   build_engine(cache)
+}
+
+/// Opens the compile cache in `dir`, private to the user.
+///
+/// Wasmtime trusts what it reads from there, therefore a symlink in place of
+/// the directory is refused. Its cache worker lowers its own priority with
+/// `nice(3)`, which on macOS raises the nice value of the whole process.
+pub(crate) fn open_compile_cache(dir: &Path) -> Result<Cache> {
+   if is_symlink(dir) {
+      bail!("{} is a symlink", dir.display());
+   }
+   fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+   #[cfg(unix)]
+   {
+      use std::os::unix::fs::PermissionsExt;
+      fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+         .with_context(|| format!("failed to set permissions on {}", dir.display()))?;
+   }
+   let mut cfg = CacheConfig::new();
+   cfg.with_directory(dir)
+      .with_files_total_size_soft_limit(COMPILE_CACHE_SOFT_LIMIT_BYTES)
+      // One usage event per plugin at start-up, the default of 16 drops them.
+      .with_worker_event_queue_size(MAX_DISCOVERED_PLUGINS as u64);
+   Ok(Cache::new(cfg)?)
+}
+
+pub(crate) fn build_engine(cache: Option<Cache>) -> Result<Engine> {
    let mut cfg = Config::new();
    cfg.target("pulley64")?;
    cfg.wasm_component_model(true);
@@ -58,6 +115,7 @@ pub fn build_pulley_engine() -> Result<Engine> {
    cfg.wasm_relaxed_simd(false);
    cfg.wasm_tail_call(false);
    cfg.debug_info(false);
+   cfg.cache(cache);
    Ok(Engine::new(&cfg)?)
 }
 
@@ -198,8 +256,8 @@ pub(crate) struct EngineRuntime {
 }
 
 impl EngineRuntime {
-   pub fn new() -> Result<Self> {
-      let engine = build_pulley_engine()?;
+   pub fn new(cache_dir: Option<&Path>) -> Result<Self> {
+      let engine = build_pulley_engine_with_cache(cache_dir)?;
       let watchdog = EpochWatchdog::new(engine.clone())?;
       Ok(Self { engine, watchdog })
    }

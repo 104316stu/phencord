@@ -2,7 +2,10 @@ use std::{
    env,
    ffi::OsString,
    fs,
-   io::ErrorKind,
+   io::{
+      ErrorKind,
+      Read,
+   },
    path::{
       Component,
       Path,
@@ -18,6 +21,11 @@ use sha2::{
    Digest,
    Sha256,
 };
+
+use crate::private_file::is_symlink;
+
+/// Read size of the streaming file hash.
+const HASH_CHUNK_BYTES: usize = 256 * 1024;
 
 /// Cross-platform directory layout for Phencord user data.
 #[derive(Clone, Debug)]
@@ -160,6 +168,15 @@ impl PhencordPaths {
       self.cache_dir.join(format!("sigs-invalid-{hex}.json"))
    }
 
+   /// Path of the entry `leaf` directly inside `cache/`, or `None` when it
+   /// leaves the Phencord root or the entry itself is a symlink.
+   pub fn contained_cache_path(&self, leaf: &str) -> Option<PathBuf> {
+      if is_symlink(&self.cache_dir.join(leaf)) {
+         return None;
+      }
+      self.resolve_contained(&format!("cache/{leaf}"))
+   }
+
    /// Resolves a relative path safely inside `root` (preventing path traversal
    /// and symlink escapes).
    pub fn resolve_contained(&self, relative: &str) -> Option<PathBuf> {
@@ -253,8 +270,16 @@ pub fn file_sha256_bytes(path: &Path) -> Result<[u8; 32]> {
    let mut file =
       fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
    let mut hasher = Sha256::new();
-   std::io::copy(&mut file, &mut hasher)
-      .with_context(|| format!("failed to hash {}", path.display()))?;
+   let mut buf = vec![0u8; HASH_CHUNK_BYTES];
+   loop {
+      let read = match file.read(&mut buf) {
+         Ok(0) => break,
+         Ok(n) => n,
+         Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+         Err(e) => return Err(e).with_context(|| format!("failed to hash {}", path.display())),
+      };
+      hasher.update(&buf[..read]);
+   }
    Ok(hasher.finalize().into())
 }
 

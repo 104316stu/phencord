@@ -227,6 +227,7 @@ fn scan_fixture(
       }],
       function_starts,
       relocs,
+      build_id: None,
    };
 
    let anchors = Wave3Anchors::collect(&img);

@@ -95,6 +95,7 @@ fn image<'a>(format: BinaryFormat, code: &'a [u8], data: &'a [u8]) -> BinaryImag
          .to_vec(),
       pointer_mode: PointerMode::Direct,
       relocs: Vec::new(),
+      build_id: None,
    }
 }
 
@@ -214,6 +215,7 @@ fn tray_stack_table_entry_redirects_unread_entry_to_plain_tray_icon() {
       function_starts: vec![TEXT, TEXT + 0x60],
       pointer_mode:    PointerMode::Direct,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let refs = find_references(&img.text, &anchor_vas(&img));
    let patch = locate_tray_unread_patch(&img, &refs).expect("tray table patch");
@@ -252,6 +254,7 @@ fn tray_stack_table_entry_redirects_unread_entry_to_plain_tray_icon() {
       function_starts: vec![TEXT, TEXT + 0x60],
       pointer_mode:    PointerMode::Direct,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let refs_bad = find_references(&img_bad.text, &anchor_vas(&img_bad));
    assert_eq!(locate_tray_unread_patch(&img_bad, &refs_bad), None);

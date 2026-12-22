@@ -101,7 +101,11 @@ fn linux_orig_path_and_shell_quoting_are_safe() {
    let _ = fs::remove_file(&non_elf_path);
 }
 
-fn synthetic_pe64(machine: u16, dep_load_flags: u16, with_security_cert: bool) -> Vec<u8> {
+pub(crate) fn synthetic_pe64(
+   machine: u16,
+   dep_load_flags: u16,
+   with_security_cert: bool,
+) -> Vec<u8> {
    // File layout:
    //   0x000..0x400  Headers (DOS + PE32+ + 2 section headers + zero padding)
    //   0x400..0x600  .text  (VA 0x1000)

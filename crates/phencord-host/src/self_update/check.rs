@@ -33,7 +33,10 @@ use phencord_updater::{
    fetch_phoenix_manifest_for_channel,
 };
 
-use super::phoenix_info::detect_installed_phoenix;
+use super::phoenix_info::{
+   detect_installed_phoenix,
+   running_binary_sha256,
+};
 use crate::gpui;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,7 +140,7 @@ pub(crate) fn run_full_update_check(
 
    let installed = detect_installed_phoenix(
       env::current_exe().ok().as_deref(),
-      snap.binary_sha256.clone(),
+      running_binary_sha256(paths),
    );
    let channel = UpdateChannel::parse(&upd_cfg.channel);
    let rel_res = check_release(&upd_cfg.github_repo, channel);

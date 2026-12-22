@@ -108,6 +108,7 @@ fn image<'a>(
       function_starts: starts,
       pointer_mode: PointerMode::Direct,
       relocs: Vec::new(),
+      build_id: None,
    }
 }
 

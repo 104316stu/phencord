@@ -579,6 +579,7 @@ mod tests {
          function_starts: starts,
          pointer_mode:    PointerMode::Direct,
          relocs:          Vec::new(),
+         build_id:        None,
       };
 
       let c1 = collect_insert_prim_calls(&img, straight_imm);
@@ -647,6 +648,7 @@ mod tests {
          function_starts: starts,
          pointer_mode:    PointerMode::Direct,
          relocs:          Vec::new(),
+         build_id:        None,
       };
 
       let calls = collect_insert_prim_calls(&img, caller);

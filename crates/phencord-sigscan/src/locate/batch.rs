@@ -561,6 +561,7 @@ mod tests {
          function_starts: vec![0x1000],
          pointer_mode:    PointerMode::Direct,
          relocs:          Vec::new(),
+         build_id:        None,
       };
       let found = gpui_location_slots(&img, &[b"src", b"text_system.rs"]);
       assert_eq!(found, expected.into_iter().collect());
@@ -613,6 +614,7 @@ mod tests {
          function_starts: starts,
          pointer_mode: PointerMode::Direct,
          relocs: Vec::new(),
+         build_id: None,
       }
    }
 

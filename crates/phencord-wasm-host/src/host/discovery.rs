@@ -31,6 +31,10 @@ use sha2::{
 use super::{
    PluginSource,
    ScanReport,
+   discovery_index::{
+      DiscoveryIndex,
+      file_stamp,
+   },
 };
 use crate::{
    limits::MAX_DISCOVERED_PLUGINS,
@@ -63,13 +67,18 @@ pub(super) fn path_under_any(path: &Path, roots: &[(PathBuf, PathBuf)]) -> bool 
 /// [`PluginSource::Builtin`] entry override it as
 /// [`PluginSource::UserOverride`]. Duplicate IDs within the same directory or
 /// across two user directories are rejected.
+///
+/// Files that did not change since the scan that wrote `index_path` are not
+/// read.
 pub(super) fn stage_scan_dirs(
    dirs: &[(&Path, PluginSource)],
    existing_external: &BTreeMap<String, Option<PathBuf>>,
+   index_path: Option<&Path>,
 ) -> Result<(BTreeMap<String, StagedPlugin>, ScanReport), HostInitError> {
    let mut report = ScanReport::default();
    let mut staged: BTreeMap<String, StagedPlugin> = BTreeMap::new();
    let mut discovered_ids = BTreeSet::new();
+   let mut index = DiscoveryIndex::load(index_path);
 
    for &(dir, base_source) in dirs {
       let Some(names) = collect_sorted_wasm_names(dir, &mut report)? else {
@@ -91,20 +100,29 @@ pub(super) fn stage_scan_dirs(
          if !seen_canon.insert(resolved.clone()) {
             continue;
          }
-         let bytes = match read_bounded_wasm(&resolved) {
-            Ok(Some(data)) => data,
-            Ok(None) => continue,
-            Err(err) => {
-               report.rejected.push((resolved, err));
-               continue;
-            },
-         };
-         let manifest = match extract_discovered_manifest_from_wasm(&bytes) {
-            Ok(m) => m,
-            Err(err) => {
-               log::warn!("rejecting wasm plugin `{}`: {err}", resolved.display());
-               report.rejected.push((resolved, err));
-               continue;
+         let (manifest, digest) = match index.reuse(&resolved) {
+            Some(known) => known,
+            None => {
+               let stamp = file_stamp(&resolved);
+               let bytes = match read_bounded_wasm(&resolved) {
+                  Ok(Some(data)) => data,
+                  Ok(None) => continue,
+                  Err(err) => {
+                     report.rejected.push((resolved, err));
+                     continue;
+                  },
+               };
+               let manifest = match extract_discovered_manifest_from_wasm(&bytes) {
+                  Ok(m) => m,
+                  Err(err) => {
+                     log::warn!("rejecting wasm plugin `{}`: {err}", resolved.display());
+                     report.rejected.push((resolved, err));
+                     continue;
+                  },
+               };
+               let digest = sha256_bytes(&bytes);
+               index.remember(&resolved, stamp, &manifest, &digest);
+               (manifest, digest)
             },
          };
          let id = manifest.id().to_owned();
@@ -153,7 +171,6 @@ pub(super) fn stage_scan_dirs(
             },
          };
 
-         let digest = sha256_bytes(&bytes);
          seen_in_dir.insert(id.clone());
          discovered_ids.insert(id.clone());
          staged.insert(id, StagedPlugin {
@@ -165,6 +182,7 @@ pub(super) fn stage_scan_dirs(
       }
    }
 
+   index.save();
    report.discovered = discovered_ids.into_iter().collect();
    Ok((staged, report))
 }
@@ -273,6 +291,22 @@ pub(super) fn read_verified_wasm_from_disk(
    if &sha256_bytes(&bytes) != expected_sha256 {
       return Err(HostInitError::Io(
          "wasm file changed since discovery".to_owned(),
+      ));
+   }
+   Ok(bytes)
+}
+
+/// Reads a plugin that is about to be enabled and audits the live file in full,
+/// because `manifest` and `expected_sha256` may come from the discovery index.
+pub(super) fn read_plugin_for_enable(
+   path: &Path,
+   expected_sha256: &[u8; 32],
+   manifest: &DiscoveredManifest,
+) -> Result<Vec<u8>, HostInitError> {
+   let bytes = read_verified_wasm_from_disk(path, expected_sha256)?;
+   if &extract_discovered_manifest_from_wasm(&bytes)? != manifest {
+      return Err(HostInitError::ManifestMismatch(
+         "embedded manifest differs from the discovered one".to_owned(),
       ));
    }
    Ok(bytes)

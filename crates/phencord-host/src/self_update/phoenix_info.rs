@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
+   env,
    fs::{
       self,
       File,
@@ -15,6 +16,11 @@ use std::{
    path::Path,
 };
 
+use phencord_common::{
+   PhencordPaths,
+   exe_hash::file_sha256_cached,
+   health,
+};
 use phencord_updater::{
    parse_phoenix_version,
    validate_discord_channel,
@@ -146,6 +152,24 @@ fn read_pe_file_version(exe: &Path) -> Option<String> {
    None
 }
 
+/// SHA-256 of the running Discord executable.
+///
+/// `phencord-bootstrap` computes it after the start. Whoever asks earlier
+/// computes it here, and `health` keeps it for the rest.
+pub(crate) fn running_binary_sha256(paths: &PhencordPaths) -> Option<String> {
+   binary_sha256_of(paths, &env::current_exe().ok()?)
+}
+
+fn binary_sha256_of(paths: &PhencordPaths, exe: &Path) -> Option<String> {
+   let known = health::snapshot();
+   if known.binary_sha256.is_some() {
+      return known.binary_sha256;
+   }
+   let sha = file_sha256_cached(paths, exe).ok()?;
+   health::set_binary_info(Some(sha.clone()), known.safe_mode);
+   Some(sha)
+}
+
 /// Detects the installed Discord Phoenix version and release channel from
 /// bundle metadata or PE `.rsrc`.
 pub(crate) fn detect_installed_phoenix(
@@ -222,6 +246,30 @@ pub(crate) fn detect_installed_phoenix(
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn binary_digest_is_computed_on_demand_and_kept_in_health() {
+      let root = env::temp_dir().join(format!("phencord-binary-sha-{}", std::process::id()));
+      let _ = fs::remove_dir_all(&root);
+      let paths = PhencordPaths::from_root(root.join("home"));
+      paths.ensure_dirs().unwrap();
+      let exe = root.join("Discord");
+      assert_eq!(health::snapshot().binary_sha256, None);
+      assert_eq!(binary_sha256_of(&paths, &exe), None);
+
+      fs::write(&exe, b"abc").unwrap();
+      let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+      assert_eq!(binary_sha256_of(&paths, &exe).as_deref(), Some(sha));
+      assert_eq!(health::snapshot().binary_sha256.as_deref(), Some(sha));
+      assert!(paths.cache_dir.join("exe-sha256.json").is_file());
+
+      // Known by now, the file is not needed.
+      fs::remove_file(&exe).unwrap();
+      assert_eq!(binary_sha256_of(&paths, &exe).as_deref(), Some(sha));
+
+      health::set_binary_info(None, health::snapshot().safe_mode);
+      let _ = fs::remove_dir_all(&root);
+   }
 
    #[test]
    fn parses_macos_build_info_and_plist() {

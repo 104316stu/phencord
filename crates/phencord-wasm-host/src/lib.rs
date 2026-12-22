@@ -60,6 +60,7 @@ pub use engine::{
    EpochWatchdog,
    InFlightGuard,
    build_pulley_engine,
+   build_pulley_engine_with_cache,
 };
 pub use host::{
    DiscoveredPlugin,

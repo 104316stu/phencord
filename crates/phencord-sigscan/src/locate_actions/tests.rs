@@ -127,6 +127,7 @@ fn elf_collect_skips_non_rest_anchors_and_only_populates_alloc_and_rest() {
       function_starts: Vec::new(),
       pointer_mode:    PointerMode::Direct,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let anchors = ActionAnchors::collect(&img);
    let mut targets = HashSet::new();
@@ -239,6 +240,7 @@ fn pe_x64_handles_mixed_slash_locations_and_leaf_thunks() {
       function_starts: starts,
       pointer_mode:    PointerMode::Direct,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let refs = vec![
       CodeRef {

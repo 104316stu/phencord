@@ -1,10 +1,13 @@
-use crate::image::{
-   Arch,
-   BinaryFormat,
-   BinaryImage,
-   ParseError,
-   PointerMode,
-   Section,
+use crate::{
+   build_id::macho_uuid,
+   image::{
+      Arch,
+      BinaryFormat,
+      BinaryImage,
+      ParseError,
+      PointerMode,
+      Section,
+   },
 };
 
 const MH_MAGIC_64: u32 = 0xFEED_FACF;
@@ -12,6 +15,7 @@ const CPU_TYPE_X86_64: u32 = 0x0100_0007;
 const CPU_TYPE_ARM64: u32 = 0x0100_000C;
 
 const LC_SEGMENT_64: u32 = 0x19;
+const LC_UUID: u32 = 0x1B;
 const LC_FUNCTION_STARTS: u32 = 0x26;
 const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
 
@@ -101,6 +105,7 @@ pub fn parse_offline<'a>(bytes: &'a [u8]) -> Result<BinaryImage<'a>, ParseError>
    let mut text_base = 0u64;
    let mut func_starts_loc: Option<(usize, usize)> = None;
    let mut fixups_loc: Option<(usize, usize)> = None;
+   let mut build_id = None;
 
    let mut off = 32usize; // sizeof(mach_header_64)
    for _ in 0..ncmds {
@@ -219,6 +224,7 @@ pub fn parse_offline<'a>(bytes: &'a [u8]) -> Result<BinaryImage<'a>, ParseError>
                rd_u32(bytes, off + 12).ok_or(ParseError::Malformed("fixups size"))? as usize;
             fixups_loc = Some((dataoff, datasize));
          },
+         LC_UUID => build_id = macho_uuid(&bytes[off..cmd_end]),
          _ => {},
       }
 
@@ -248,6 +254,7 @@ pub fn parse_offline<'a>(bytes: &'a [u8]) -> Result<BinaryImage<'a>, ParseError>
       function_starts,
       pointer_mode,
       relocs: Vec::new(),
+      build_id,
    })
 }
 
@@ -310,6 +317,7 @@ pub unsafe fn parse_live_main() -> Result<BinaryImage<'static>, ParseError> {
    let mut linkedit_fileoff = 0u64;
    let mut linkedit_vmsize = 0usize;
    let mut func_starts_loc: Option<(u64, usize)> = None;
+   let mut build_id = None;
 
    let mut off = 0usize;
    for _ in 0..ncmds {
@@ -410,6 +418,7 @@ pub unsafe fn parse_live_main() -> Result<BinaryImage<'static>, ParseError> {
             let datasize = rd_u32(cmds, off + 12).unwrap_or(0) as usize;
             func_starts_loc = Some((dataoff, datasize));
          },
+         LC_UUID => build_id = macho_uuid(&cmds[off..cmd_end]),
          _ => {},
       }
       off = cmd_end;
@@ -457,5 +466,6 @@ pub unsafe fn parse_live_main() -> Result<BinaryImage<'static>, ParseError> {
       function_starts,
       pointer_mode: PointerMode::Direct, // dyld already rebased pointers in RAM
       relocs: Vec::new(),
+      build_id,
    })
 }

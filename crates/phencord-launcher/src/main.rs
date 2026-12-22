@@ -212,6 +212,11 @@ fn main() -> Result<()> {
          ensure_starter_assets(&paths)?;
          let app_path = platform::find_phoenix_app(app_arg)?;
          let loader_lib = resolve_loader_library(dylib_arg)?;
+         // Pre-warm before patching so a patched Linux wrapper never hides
+         // the ELF binary and the first Discord launch skips a cold scan.
+         if let Ok(exe_path) = platform::resolve_executable(&app_path) {
+            phencord_sigscan::prewarm_executable(&paths, &exe_path);
+         }
          let msg = patcher::patch_install(&app_path, &loader_lib)?;
          #[cfg(target_os = "windows")]
          if let Ok(exe_path) = platform::resolve_executable(&app_path) {

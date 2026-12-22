@@ -196,6 +196,7 @@ fn scan_fixture(
       }],
       function_starts: starts.clone(),
       relocs,
+      build_id: None,
    };
 
    let anchors = Wave3Anchors::collect(&img);
@@ -565,6 +566,7 @@ fn locates_open_user_profile_and_drop_from_menu_chain_and_rejects_wrong_slot() {
       pointer_mode:    PointerMode::Direct,
       relocs:          Vec::new(),
       function_starts: starts,
+      build_id:        None,
    };
    let menu_fr = img.find_function(menu_va).unwrap();
    assert_eq!(
@@ -594,6 +596,7 @@ fn locates_open_user_profile_and_drop_from_menu_chain_and_rejects_wrong_slot() {
       pointer_mode:    PointerMode::Direct,
       relocs:          Vec::new(),
       function_starts: bad_starts,
+      build_id:        None,
    };
    let bad_fr = bad_img.find_function(bad_menu).unwrap();
    assert_eq!(
@@ -628,6 +631,7 @@ fn rejects_arm64_open_user_profile_load_without_call_or_from_stack_base() {
          pointer_mode:    PointerMode::Direct,
          relocs:          Vec::new(),
          function_starts: starts,
+         build_id:        None,
       };
       let menu_fr = img.find_function(menu_va).unwrap();
       let got = super::wave4_profile_mentions::locate_open_user_profile(
@@ -873,6 +877,7 @@ fn run_open_profile_x64_fixture(
       pointer_mode: PointerMode::Direct,
       relocs,
       function_starts: starts,
+      build_id: None,
    };
    let menu_fr = img.find_function(menu_va).unwrap();
    let (got_open, got_drop) =
@@ -1150,6 +1155,7 @@ fn preserves_arg_adjusting_drop_wrapper_and_rejects_mid_function_vtable_slots() 
          pointer_mode,
          relocs: Vec::new(),
          function_starts: starts.clone(),
+         build_id: None,
       };
       let menu_fr = img.find_function(menu_va).unwrap();
       assert_eq!(
@@ -1190,6 +1196,7 @@ fn preserves_arg_adjusting_drop_wrapper_and_rejects_mid_function_vtable_slots() 
       pointer_mode:    PointerMode::Direct,
       relocs:          Vec::new(),
       function_starts: starts.clone(),
+      build_id:        None,
    };
    let menu_fr = img_pure.find_function(menu_va).unwrap();
    assert_eq!(
@@ -1231,6 +1238,7 @@ fn preserves_arg_adjusting_drop_wrapper_and_rejects_mid_function_vtable_slots() 
          pointer_mode:    PointerMode::Direct,
          relocs:          Vec::new(),
          function_starts: starts.clone(),
+         build_id:        None,
       };
       let menu_fr = img_keep.find_function(menu_va).unwrap();
       assert_eq!(
@@ -1292,6 +1300,7 @@ fn preserves_x64_arg_adjusting_drop_wrapper_va() {
       pointer_mode: PointerMode::Direct,
       relocs,
       function_starts: starts,
+      build_id: None,
    };
    let menu_fr = img.find_function(menu_va).unwrap();
    assert_eq!(

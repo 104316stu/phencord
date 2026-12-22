@@ -270,6 +270,7 @@ fn scan_fixture(
       }],
       function_starts: starts.clone(),
       relocs,
+      build_id: None,
    };
 
    let anchors = Wave3Anchors::collect(&img);
@@ -549,6 +550,7 @@ fn arm64_orr_xzr_bitmask_and_x64_bt_match_moderate_members() {
       data:            Vec::new(),
       function_starts: vec![0x1000],
       relocs:          Vec::new(),
+      build_id:        None,
    };
    assert!(has_u64_imm(&arm_img, (0x1000, 0x1008), MODERATE_MEMBERS));
    assert!(!has_u64_imm(&arm_img, (0x1000, 0x1008), MOD_VIEW_MASK));
@@ -573,6 +575,7 @@ fn arm64_orr_xzr_bitmask_and_x64_bt_match_moderate_members() {
          data:            Vec::new(),
          function_starts: vec![0x1000],
          relocs:          Vec::new(),
+         build_id:        None,
       };
       assert!(has_u64_imm(&x64_img, (0x1000, 0x1006), MODERATE_MEMBERS));
       assert!(!has_u64_imm(&x64_img, (0x1000, 0x1006), MOD_VIEW_MASK));

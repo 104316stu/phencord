@@ -911,6 +911,7 @@ fn pe_x64_and_elf_x64_data_rel_ro_resolve_all_8_rest_intercept_fields() {
          function_starts: fx.starts.clone(),
          pointer_mode: PointerMode::Direct,
          relocs: fx.relocs.clone(),
+         build_id: None,
       };
 
       let anchors = ActionAnchors::collect(&img);
@@ -1018,6 +1019,7 @@ fn run_custom_x64_intercept(drop_code: &[u8], poll_code: &[u8]) -> Option<u64> {
       function_starts: starts,
       pointer_mode: PointerMode::Direct,
       relocs: vec![],
+      build_id: None,
    };
    locate_rest_intercept(
       &img,
@@ -1242,6 +1244,7 @@ fn elf_x64_got_indirect_three_shared_and_cse_call_reg() {
          function_starts: starts,
          pointer_mode: PointerMode::Direct,
          relocs,
+         build_id: None,
       };
       let anchors = ActionAnchors::collect(&img);
       let mut targets = HashSet::new();

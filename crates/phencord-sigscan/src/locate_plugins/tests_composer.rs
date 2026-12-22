@@ -269,6 +269,7 @@ fn scan_as(
       function_starts: starts,
       pointer_mode: PointerMode::Direct,
       relocs: Vec::new(),
+      build_id: None,
    };
    let anchors = ComposerHookAnchors::collect(&img);
    let mut targets = HashSet::new();

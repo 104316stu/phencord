@@ -268,6 +268,7 @@ fn run_scan(
       }],
       function_starts: starts.clone(),
       relocs,
+      build_id: None,
    };
 
    let mut sigs = Wave3HookSigs {
@@ -645,6 +646,7 @@ fn resolves_elf_x64_image_zoom_with_rbp_self_pointer() {
       data:            vec![],
       function_starts: starts,
       relocs:          vec![],
+      build_id:        None,
    };
 
    let anchors = Wave3Anchors::collect(&img);
@@ -789,6 +791,7 @@ fn pe_x64_splits_multi_leaf_pdata_gap_without_aliasing() {
       data:            vec![],
       function_starts: starts,
       relocs:          vec![],
+      build_id:        None,
    };
    let mut sigs = Wave3HookSigs {
       media_viewer_zoom_rva: Some(render_va),
@@ -879,6 +882,7 @@ fn non_pe_bfs_rejects_mid_function_target() {
       data: vec![],
       function_starts: starts,
       relocs: vec![],
+      build_id: None,
    };
    let mut sigs = Wave3HookSigs {
       media_viewer_zoom_rva: Some(render_va),
@@ -993,6 +997,7 @@ fn rejects_rbp_when_win64_frame_pointer_and_rejects_indexed_addressing() {
       data:            vec![],
       function_starts: vec![fp_va, idx_va, mov_fp_va, max_va, set_zoom_fp_va, render_va],
       relocs:          vec![],
+      build_id:        None,
    };
 
    assert!(uses_rbp_frame_pointer_x64(
@@ -1171,6 +1176,7 @@ fn pe_x64_splits_aligned_zero_pad_and_multibyte_nop_leaves_and_keeps_indirect_jm
       data:            vec![],
       function_starts: starts,
       relocs:          vec![],
+      build_id:        None,
    };
    let mut sigs = Wave3HookSigs {
       media_viewer_zoom_rva: Some(render_va),
@@ -1314,6 +1320,7 @@ fn pe_x64_skips_leading_multibyte_nop_at_pdata_gap_start() {
       data:            vec![],
       function_starts: starts,
       relocs:          vec![],
+      build_id:        None,
    };
    let mut sigs = Wave3HookSigs {
       media_viewer_zoom_rva: Some(render_va),
@@ -1520,6 +1527,7 @@ fn pe_x64_splits_aligned_zero_pad_external_tail_jmp_leaves() {
       }],
       function_starts: starts,
       relocs:          vec![],
+      build_id:        None,
    };
    let mut sigs = Wave3HookSigs {
       media_viewer_zoom_rva: Some(render_va),

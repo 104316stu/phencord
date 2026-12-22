@@ -1,11 +1,17 @@
-use crate::image::{
-   Arch,
-   BinaryFormat,
-   BinaryImage,
-   ParseError,
-   PointerMode,
-   RelativeReloc,
-   Section,
+use crate::{
+   build_id::{
+      elf_note_build_id,
+      elf_segment_build_id,
+   },
+   image::{
+      Arch,
+      BinaryFormat,
+      BinaryImage,
+      ParseError,
+      PointerMode,
+      RelativeReloc,
+      Section,
+   },
 };
 
 const EM_X86_64: u16 = 0x3E;
@@ -147,6 +153,7 @@ pub fn parse_offline<'a>(bytes: &'a [u8]) -> Result<BinaryImage<'a>, ParseError>
    let mut data = Vec::new();
    let mut eh_hdr: Option<Section<'a>> = None;
    let mut relocs = Vec::new();
+   let mut build_id = None;
    let rel_type = match arch {
       Arch::Arm64 => R_AARCH64_RELATIVE,
       Arch::X64 => R_X86_64_RELATIVE,
@@ -210,6 +217,8 @@ pub fn parse_offline<'a>(bytes: &'a [u8]) -> Result<BinaryImage<'a>, ParseError>
             bytes: slice,
             executable: false,
          });
+      } else if name == ".note.gnu.build-id" {
+         build_id = elf_note_build_id(slice);
       } else if name == ".rodata" {
          rodata.push(Section {
             name:       name.clone(),
@@ -251,6 +260,7 @@ pub fn parse_offline<'a>(bytes: &'a [u8]) -> Result<BinaryImage<'a>, ParseError>
       function_starts,
       pointer_mode: PointerMode::Direct,
       relocs,
+      build_id: build_id.or_else(|| elf_segment_build_id(bytes)),
    })
 }
 
@@ -333,5 +343,6 @@ pub unsafe fn parse_live_main() -> Result<BinaryImage<'static>, ParseError> {
       function_starts,
       pointer_mode: offline.pointer_mode,
       relocs,
+      build_id: offline.build_id,
    })
 }

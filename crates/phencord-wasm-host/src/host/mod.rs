@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod discovery;
+mod discovery_index;
 mod dispatch;
 mod dispatch_v2;
 
@@ -34,7 +35,7 @@ use wasmtime::component::Component;
 
 use self::discovery::{
    path_under_any,
-   read_verified_wasm_from_disk,
+   read_plugin_for_enable,
    sha256_bytes,
    stage_scan_dirs,
 };
@@ -130,6 +131,8 @@ pub struct WasmPluginHost {
    slots:                          BTreeMap<String, PluginSlot>,
    state_revision:                 Arc<AtomicU64>,
    last_oversized_gateway_warn_ms: [Option<u64>; 2],
+   cache_dir:                      Option<PathBuf>,
+   discovery_index:                Option<PathBuf>,
 }
 
 impl WasmPluginHost {
@@ -142,7 +145,21 @@ impl WasmPluginHost {
          slots: BTreeMap::new(),
          state_revision: Arc::new(AtomicU64::new(0)),
          last_oversized_gateway_warn_ms: [None, None],
+         cache_dir: None,
+         discovery_index: None,
       }
+   }
+
+   /// Keeps compiled plugins in `cache_dir` between runs. Counts for engines
+   /// created after the call.
+   pub fn set_cache_dir(&mut self, cache_dir: PathBuf) {
+      self.cache_dir = Some(cache_dir);
+   }
+
+   /// Keeps manifests and digests of scanned files at `path`, so that later
+   /// scans read only new and changed files.
+   pub fn set_discovery_index(&mut self, path: PathBuf) {
+      self.discovery_index = Some(path);
    }
 
    #[cfg(test)]
@@ -226,7 +243,8 @@ impl WasmPluginHost {
          .map(|(id, slot)| (id.clone(), slot.source_path.clone()))
          .collect();
 
-      let (staged, report) = stage_scan_dirs(dirs, &existing_external)?;
+      let (staged, report) =
+         stage_scan_dirs(dirs, &existing_external, self.discovery_index.as_deref())?;
       let mut kept_ids = BTreeSet::new();
       for (id, entry) in staged {
          kept_ids.insert(id);
@@ -265,6 +283,25 @@ impl WasmPluginHost {
    /// Activates a discovered plugin, lazily creating the Pulley64 `Engine` on
    /// first enable.
    pub fn enable_plugin(&mut self, id: &str) -> Result<(), HostInitError> {
+      let result = self.activate_plugin(id);
+      let about_the_file = |err: &HostInitError| {
+         !matches!(
+            err,
+            HostInitError::PluginNotFound(_)
+               | HostInitError::BreakerTripped { .. }
+               | HostInitError::EngineInit(_)
+         )
+      };
+      if result.as_ref().is_err_and(about_the_file) {
+         // The file is not what the index says, the next scan has to read it.
+         if let Some(wasm) = self.slots.get(id).and_then(|s| s.source_path.as_deref()) {
+            discovery_index::forget(self.discovery_index.as_deref(), wasm);
+         }
+      }
+      result
+   }
+
+   fn activate_plugin(&mut self, id: &str) -> Result<(), HostInitError> {
       let (is_active, tripped_reason, was_needs_restart) = {
          let slot = self
             .slots
@@ -310,7 +347,7 @@ impl WasmPluginHost {
                      self.bump_revision();
                      return Err(err);
                   };
-                  match read_verified_wasm_from_disk(path, &slot.sha256) {
+                  match read_plugin_for_enable(path, &slot.sha256, &slot.manifest) {
                      Ok(bytes) => {
                         loaded_bytes = bytes;
                         loaded_bytes.as_slice()
@@ -565,8 +602,10 @@ impl WasmPluginHost {
       if let Some(rt) = &self.runtime {
          return Ok(Arc::clone(rt));
       }
-      let rt =
-         Arc::new(EngineRuntime::new().map_err(|e| HostInitError::EngineInit(format!("{e:#}")))?);
+      let rt = Arc::new(
+         EngineRuntime::new(self.cache_dir.as_deref())
+            .map_err(|e| HostInitError::EngineInit(format!("{e:#}")))?,
+      );
       self.runtime = Some(Arc::clone(&rt));
       Ok(rt)
    }
@@ -581,7 +620,10 @@ impl WasmPluginHost {
    ) {
       let id = manifest.id().to_owned();
       if let Some(existing) = self.slots.get_mut(&id) {
-         if existing.sha256 == sha256 && existing.source_path == path {
+         if existing.sha256 == sha256
+            && existing.source_path == path
+            && existing.manifest == manifest
+         {
             if existing.source != source {
                existing.source = source;
                self.bump_revision();
@@ -637,4 +679,12 @@ impl Drop for WasmPluginHost {
          self.disable_plugin(&id);
       }
    }
+}
+
+#[cfg(test)]
+pub(crate) fn sha256_hex_for_tests(bytes: &[u8]) -> String {
+   sha256_bytes(bytes)
+      .iter()
+      .map(|b| format!("{b:02x}"))
+      .collect()
 }

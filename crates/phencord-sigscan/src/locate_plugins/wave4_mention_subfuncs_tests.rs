@@ -244,6 +244,7 @@ fn scan_fixture(
       }],
       function_starts: starts.clone(),
       relocs,
+      build_id: None,
    };
 
    let anchors = Wave3Anchors::collect(&img);
@@ -733,6 +734,7 @@ fn pe_x64_resolves_overlay_with_pdata_less_style_helpers_and_tail_jump() {
       }],
       function_starts: pdata_starts,
       relocs:          Vec::new(),
+      build_id:        None,
    };
    let anchors = Wave3Anchors::collect(&img);
    let mut target_vas = HashSet::new();
