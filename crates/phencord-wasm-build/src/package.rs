@@ -44,6 +44,7 @@ use wasm_encoder::{
 use wit_component::ComponentEncoder;
 
 use crate::{
+   batch::DEPENDENCIES_FOR_SIZE,
    manifest_extract::build_manifest_engine,
    manifest_extract_v2::{
       ExtractedManifest,
@@ -202,6 +203,8 @@ pub fn build_crate_to_component_any(
       .arg("--target")
       .arg(WASM_TARGET_TRIPLE)
       .arg("--release")
+      .arg("--config")
+      .arg(DEPENDENCIES_FOR_SIZE)
       .arg("--target-dir")
       .arg(target_dir)
       .output()
