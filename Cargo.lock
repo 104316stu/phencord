@@ -2856,6 +2856,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-no-ads"
+version = "0.3.4"
+dependencies = [
+ "phencord-sdk",
+]
+
+[[package]]
 name = "phencord-plugin-no-blocked-messages"
 version = "0.3.4"
 dependencies = [
