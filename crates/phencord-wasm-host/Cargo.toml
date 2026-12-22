@@ -19,5 +19,10 @@ wasmtime.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+# Wasmtime's compile cache hashes every plugin with this version, `asm` makes it
+# use the SHA-256 instructions.
+[target.'cfg(all(target_arch = "aarch64", not(target_env = "msvc")))'.dependencies]
+sha2-of-wasmtime-cache = { package = "sha2", version = "0.10", features = ["asm"] }
+
 [dev-dependencies]
 phencord-wasm-build = { path = "../phencord-wasm-build" }

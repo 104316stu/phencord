@@ -45,6 +45,8 @@ pub const EPOCH_TICK_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Compiled plugins above this size are dropped, the longest unused first.
 const COMPILE_CACHE_SOFT_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
+/// Zstandard level of compiled plugins.
+const COMPRESSION_LEVEL: i32 = 3;
 
 /// Builds a Wasmtime `Engine` targeting the `pulley64` optimizing bytecode
 /// interpreter.
@@ -90,7 +92,11 @@ pub(crate) fn open_compile_cache(dir: &Path) -> Result<Cache> {
    cfg.with_directory(dir)
       .with_files_total_size_soft_limit(COMPILE_CACHE_SOFT_LIMIT_BYTES)
       // One usage event per plugin at start-up, the default of 16 drops them.
-      .with_worker_event_queue_size(MAX_DISCOVERED_PLUGINS as u64);
+      .with_worker_event_queue_size(MAX_DISCOVERED_PLUGINS as u64)
+      // The default would compress all plugins again at the 256th start-up, and
+      // they would load slower from then on.
+      .with_optimized_compression_level(COMPRESSION_LEVEL)
+      .with_baseline_compression_level(COMPRESSION_LEVEL);
    Ok(Cache::new(cfg)?)
 }
 

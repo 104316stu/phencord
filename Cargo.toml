@@ -97,3 +97,8 @@ lto = "thin"
 strip = true
 opt-level = "s"
 codegen-units = 1
+
+# Wasmtime is among them. Built for size, it takes half as long again to load
+# plugins and a third longer to run them.
+[profile.release.package."*"]
+opt-level = 3
