@@ -7,7 +7,10 @@ use std::{
       AssertUnwindSafe,
       catch_unwind,
    },
-   sync::atomic::Ordering,
+   sync::atomic::{
+      AtomicBool,
+      Ordering,
+   },
 };
 
 use super::{
@@ -23,7 +26,11 @@ use super::{
 };
 use crate::ui_tap::{
    raw::IdPath,
-   text::TextContext,
+   text::{
+      BuilderArgs,
+      TextContext,
+      find_runs,
+   },
 };
 
 pub(in crate::ui_tap) unsafe extern "C-unwind" fn text_model_detour(
@@ -36,14 +43,30 @@ pub(in crate::ui_tap) unsafe extern "C-unwind" fn text_model_detour(
    // SAFETY: `ORIG_TEXT_MODEL` holds the trampoline, published before the hook
    // went live.
    let orig: TextModelFn = unsafe { std::mem::transmute(ORIG_TEXT_MODEL.load(Ordering::Acquire)) };
+   let wanted =
+      ACTIVE.load(Ordering::Relaxed) && !model.is_null() && !text.is_null() && !runs.is_null();
+   // SAFETY: the arguments of the call below.
+   let args = wanted.then(|| unsafe { BuilderArgs::read(text, runs.cast()) });
    // SAFETY: unchanged call of the original.
    let ret = unsafe { orig(model, layout, text, runs, window) };
-   if ACTIVE.load(Ordering::Relaxed) && !model.is_null() {
+   if let Some(args) = args {
       // SAFETY: the original just built `model`; nothing else uses it before
       // this returns.
-      let _ = catch_unwind(AssertUnwindSafe(|| unsafe { after_text(model) }));
+      let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+         match find_runs(model, &args) {
+            Some(found) => after_text(found),
+            None => warn_unknown_model(),
+         }
+      }));
    }
    ret
+}
+
+fn warn_unknown_model() {
+   static WARNED: AtomicBool = AtomicBool::new(false);
+   if !WARNED.swap(true, Ordering::Relaxed) {
+      log::warn!("ui_tap: this Discord builds texts in an unknown way, plugins cannot change them");
+   }
 }
 
 /// Enclosing `Div`s for a text being laid out, its id path, and the layout
@@ -60,6 +83,9 @@ pub(super) fn text_ancestors() -> (Vec<*mut u8>, Option<IdPath>, TextContext) {
    })
 }
 
+/// # Safety
+/// `model` must come from [`find_runs`] on the text model the original just
+/// built.
 pub(super) unsafe fn after_text(model: *mut u8) {
    let (mask, theme_color, wasm_mask) = STACK.with_borrow(|s| {
       s.last().map_or((0, None, 0), |f| {

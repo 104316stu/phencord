@@ -285,7 +285,8 @@ fn real_calls(img: &BinaryImage<'_>, steps: &[Step]) -> Vec<u64> {
 
 /// Checks the parts of the model and of `TextRun` the loader touches: the
 /// default run is `0x90` bytes with its length at `+0x40`, the model keeps the
-/// runs at `+0xd0` and the text at `+0xe8`.
+/// runs at `+0xc8` or `+0xd0` and the text right behind them. The loader sees
+/// in every model which of the two it is.
 fn is_text_model_builder(img: &BinaryImage<'_>, va: u64) -> bool {
    let Some(range) = img.find_function(va) else {
       return false;
