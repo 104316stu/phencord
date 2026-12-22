@@ -2679,6 +2679,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-hide-soundboard-mute"
+version = "0.3.4"
+dependencies = [
+ "phencord-sdk",
+]
+
+[[package]]
 name = "phencord-plugin-i-love-spam"
 version = "0.3.4"
 dependencies = [

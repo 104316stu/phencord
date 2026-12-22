@@ -25,7 +25,7 @@ Currently tested on Discord Phoenix `2.0.102043`, `2.0.101991`, and `2.0.101686`
 
 ## Plugins, themes, and wallpapers
 
-Phencord ships 141 working built-in plugins: native `FakeNitro` plus 140 sandboxed WebAssembly Component plugins compiled for Wasmtime/Pulley64, including `ClearURLs`, `MessageLogger`, `TextReplace`, `CustomCommands`, `AnonymiseFileNames`, `SilentTyping`, `OpenInApp`, `TypingTweaks`, and `VolumeBooster`. Plugins load lazily with zero idle overhead and attach zero hooks when disabled, and you can also drop in custom WASM plugins.
+Phencord ships 142 working built-in plugins: native `FakeNitro` plus 141 sandboxed WebAssembly Component plugins compiled for Wasmtime/Pulley64, including `ClearURLs`, `MessageLogger`, `TextReplace`, `CustomCommands`, `AnonymiseFileNames`, `SilentTyping`, `OpenInApp`, `TypingTweaks`, and `VolumeBooster`. Plugins load lazily with zero idle overhead and attach zero hooks when disabled, and you can also drop in custom WASM plugins.
 
 The other 18 catalog entries are clearly marked in the Plugins tab: 14 are unsupported on Discord Phoenix (they depend on Electron, React, or server-only internals), 4 are already built into Discord Phoenix, and 0 remain unimplemented placeholders.
 
@@ -136,7 +136,7 @@ Local packaging scripts write standalone installers into `dist/`:
 | `crates/phencord-common` | OS paths, `0600` config, rotating logs, health registry |
 | `crates/phencord-launcher` | `phencord` CLI |
 | `crates/phencord-installer` | Cross-platform WebView GUI installer (`tao` + `wry`) |
-| `plugins/` | `plugins/wasm/` (140 WASM plugins), `plugins/fakenitro/`, `plugins/catalog/` |
+| `plugins/` | `plugins/wasm/` (141 WASM plugins), `plugins/fakenitro/`, `plugins/catalog/` |
 
 </details>
 
