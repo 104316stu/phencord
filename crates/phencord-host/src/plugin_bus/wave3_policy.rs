@@ -42,6 +42,7 @@ pub const POLICY_FAV_EMOJI_FIRST: u32 = 1 << 22;
 pub const POLICY_NO_SERVER_EMOJIS: u32 = 1 << 23;
 pub const POLICY_NO_SERVER_EMOJIS_CURRENT: u32 = 1 << 24;
 pub const POLICY_MENTION_AVATARS: u32 = 1 << 25;
+pub const POLICY_KEEP_DELETED: u32 = 1 << 26;
 
 pub const EMOJI_FILTER_ONLY_UNICODE: u8 = 1;
 pub const EMOJI_FILTER_CURRENT_SERVER: u8 = 2;

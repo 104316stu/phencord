@@ -326,6 +326,11 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
          // init_plugin_hooks`.
          let w3_summary =
             unsafe { super::wave3_hooks::sync_wave3_hooks(base_live, &ph.wave3, &mut bus_outcome) };
+         // SAFETY: `ph` was validated and registered via `unsafe
+         // init_plugin_hooks`.
+         unsafe {
+            super::keep_deleted::sync_hook(base_live, ph.delete_handler_rva, &mut bus_outcome);
+         }
          if w3_summary.installed > 0 {
             ATTACHED_CAPS.fetch_or(HookCaps::CLIENT_GATES.0, Ordering::AcqRel);
          }
@@ -333,10 +338,11 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
    }
 
    let already = HookCaps(ATTACHED_CAPS.load(Ordering::Acquire));
-   let want_spoiler_tracking =
-      super::wave3_policy::is_policy_enabled(super::wave3_policy::POLICY_REVEAL_ALL_SPOILERS);
+   let want_message_tracking =
+      super::wave3_policy::is_policy_enabled(super::wave3_policy::POLICY_REVEAL_ALL_SPOILERS)
+         || super::wave3_policy::is_policy_enabled(super::wave3_policy::POLICY_KEEP_DELETED);
    let missing = HookCaps(
-      attach_caps_for(effective_needed, incoming_plugins, want_spoiler_tracking).0 & !already.0,
+      attach_caps_for(effective_needed, incoming_plugins, want_message_tracking).0 & !already.0,
    );
    let want_jump_gate = effective_needed.contains(HookCaps::CLIENT_GATES)
       && (crate::wasm_bridge::is_no_unblock_to_jump_active()

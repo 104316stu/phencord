@@ -20,6 +20,7 @@ mod image_zoom_hook;
 #[cfg(test)] mod image_zoom_hook_tests;
 mod install;
 mod install_plugin_hooks;
+mod keep_deleted;
 mod mac_notifications;
 mod mention_avatars_cache;
 mod mention_avatars_hook;

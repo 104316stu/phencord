@@ -18,6 +18,7 @@ mod client_actions;
 mod composer_decode;
 mod composer_hooks;
 mod composer_offsets;
+mod delete_handler;
 mod message_gates;
 mod presence;
 #[cfg(test)] mod presence_tests;
@@ -126,6 +127,10 @@ pub struct PluginHookSigs {
    /// `payload_json`). Powers `RelationshipNotifier`, `VcNarrator`,
    /// `CallTimer`, `UserVoiceShow`, etc.
    pub gateway_dispatch_rva:        Option<u64>,
+   /// `MESSAGE_DELETE` handler `handler(sret, state, event, out) -> sret`,
+   /// Windows `x86_64` only. Powers `KeepDeleted`.
+   #[serde(default)]
+   pub delete_handler_rva:          Option<u64>,
    /// Voice channel join guard `should_skip_voice_join(window, channel_id,
    /// flag, app) -> bool`. Powers `VoiceChatDoubleClick` (`vcDoubleClick`).
    pub voice_join_guard_rva:        Option<u64>,
@@ -444,6 +449,7 @@ pub(crate) fn locate_plugin_hooks_from_refs(
       sound_cmd_send_rva,
       call_idle_poll_rva,
       gateway_dispatch_rva,
+      delete_handler_rva: delete_handler::locate(img),
       voice_join_guard_rva,
       experiments_page_vis_rva,
       presence_update_rva,

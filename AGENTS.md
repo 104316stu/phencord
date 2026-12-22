@@ -1,6 +1,6 @@
 # Phencord — Agent & Developer Guide
 
-Phencord is a cross-platform (`macOS arm64 + x86_64`, `Windows x86_64 + arm64`, `Linux x86_64 + arm64`) native Rust mod loader for **Discord Phoenix** (currently shipped on the `Discord Development` channel). It injects a thin native library (`libphencord.dylib` / `phencord.dll` / `libphencord.so`) into the GPUI-based Discord binary, delegates runtime logic to `phencord-host`, renders native Vencord-style Settings tabs directly inside Discord's GPUI tree, runs **142 working built-in plugins** (native `FakeNitro` plus **141** sandboxed WebAssembly Component plugins via Wasmtime/Pulley64), applies `.theme.css` themes onto `ManaTheme`, and renders a zero-idle native wallpaper backdrop (Metal on macOS, Win32 on Windows).
+Phencord is a cross-platform (`macOS arm64 + x86_64`, `Windows x86_64 + arm64`, `Linux x86_64 + arm64`) native Rust mod loader for **Discord Phoenix** (currently shipped on the `Discord Development` channel). It injects a thin native library (`libphencord.dylib` / `phencord.dll` / `libphencord.so`) into the GPUI-based Discord binary, delegates runtime logic to `phencord-host`, renders native Vencord-style Settings tabs directly inside Discord's GPUI tree, runs **143 working built-in plugins** (native `FakeNitro` plus **142** sandboxed WebAssembly Component plugins via Wasmtime/Pulley64), applies `.theme.css` themes onto `ManaTheme`, and renders a zero-idle native wallpaper backdrop (Metal on macOS, Win32 on Windows).
 
 > `CLAUDE.md` and `GEMINI.md` are symlinks to this file. Keep all repository-wide instructions here so every AI agent reads the exact same source of truth.
 
@@ -35,7 +35,7 @@ WASM plugin toolchain & SDK:
   phencord-sdk-abi-v2  (isolated wasm32 wit-bindgen bindings for phencord:plugin/plugin-v2@0.3.0)
   phencord-sdk-macros  (#[plugin], #[plugin_v2], #[derive(Settings)] proc-macros)
   wit/                 (WIT contracts: phencord-plugin.wit, wit/v2/, wit/v3/)
-  plugins/wasm/*       (141 sandboxed WebAssembly Component plugin crates)
+  plugins/wasm/*       (142 sandboxed WebAssembly Component plugin crates)
 ```
 
 ### Runtime Lifecycle Inside Discord Phoenix
@@ -49,7 +49,7 @@ WASM plugin toolchain & SDK:
    - `gpui/` builds native GPUI `RawDiv` / `Builder` / `Action` trees matching Vencord's 1-to-1 layout (`Phencord`, `Plugins`, `Themes`, `Updater`, `Backup & Restore`, plus modal plugin settings popups for native and WASM plugins rendered over the dimmed Settings overlay).
    - `native_input/` captures OS keyboard input (macOS `NSEvent` monitor / Win32 hooks) strictly while an input field inside Phencord Settings is focused, enforces UTF-8 length caps, and blurs automatically when Settings closes or tabs switch.
 3. **Lazy Plugin System (`plugins/{api,fakenitro,catalog,wasm}/` + `crates/phencord-host/src/{plugin_bus,plugins,wasm_bridge,wasm_v2_io}/` + `phencord-wasm-host`):**
-   - **142 working built-in plugins**: native `FakeNitro` plus **141** sandboxed WebAssembly Component plugins under `plugins/wasm/*` executed via Wasmtime/Pulley64 in `phencord-wasm-host` (supports `@0.1.0`, frozen `@0.2.0`, and `@0.3.0` WIT ABIs). Users can also drop in custom WASM plugins.
+   - **143 working built-in plugins**: native `FakeNitro` plus **142** sandboxed WebAssembly Component plugins under `plugins/wasm/*` executed via Wasmtime/Pulley64 in `phencord-wasm-host` (supports `@0.1.0`, frozen `@0.2.0`, and `@0.3.0` WIT ABIs). Users can also drop in custom WASM plugins.
    - `plugins/catalog/` holds the **18** non-Native declarative catalog entries (`14` `UnsupportedOnPhoenix`, `4` `BuiltIntoDiscord`, `0` `NotYetWorking`) plus `1` hidden `noMiddleClickPaste` marker; zero stubs are instantiated at runtime.
    - `plugin_bus/` and `wasm_bridge/` dispatch events only to **enabled** plugins. Disabled plugins attach zero hooks and perform zero background work.
    - WASM plugins start off Discord's threads: `phencord-wasm-worker` compiles and starts the chosen ones (`LivePlugins::start_chosen()`), those that hide something from other people first. Until such a plugin runs, typing, activities and the badge stay hidden (`awaits_plugin_with()`).
@@ -93,7 +93,7 @@ WASM plugin toolchain & SDK:
 | Path | Purpose |
 |---|---|
 | `wit/` | WIT contracts: `phencord-plugin.wit` (`@0.1.0`), `wit/v2/` (frozen `@0.2.0`), `wit/v3/` (`@0.3.0`) |
-| `plugins/wasm/*` | **141** built-in sandboxed WebAssembly Component plugin crates |
+| `plugins/wasm/*` | **142** built-in sandboxed WebAssembly Component plugin crates |
 | `plugins/fakenitro/` | Native `FakeNitro` implementation (`mod.rs`, `hooks.rs`, `incoming.rs`, `outgoing.rs`, `state.rs`, `verdict.rs`, `tests*.rs`) |
 | `plugins/catalog/` | **18** non-Native declarative catalog entries (`14` `UnsupportedOnPhoenix`, `4` `BuiltIntoDiscord`, `0` `NotYetWorking`) plus `1` hidden `noMiddleClickPaste` marker |
 | `plugins/api.rs` + `plugins/api/` | `NativePlugin` trait, `PluginSpec`, `PluginContext`, typed settings schema, per-plugin JSON store |

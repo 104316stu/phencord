@@ -2773,6 +2773,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-keep-deleted"
+version = "0.3.4"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "phencord-plugin-loading-quotes"
 version = "0.3.4"
 dependencies = [

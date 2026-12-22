@@ -1,4 +1,4 @@
-//! End-to-end tests running all 141 compiled `.wasm` plugins inside Wasmtime
+//! End-to-end tests running all 144 compiled `.wasm` plugins inside Wasmtime
 //! Pulley64 (27 `@0.1.0` + 113 `@0.3.0`).
 
 #![forbid(unsafe_code)]
@@ -88,9 +88,9 @@ fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
       "rejected: {:?}",
       report.rejected
    );
-   assert_eq!(report.discovered.len(), 141);
+   assert_eq!(report.discovered.len(), 144);
    let unique: BTreeSet<&str> = report.discovered.iter().map(String::as_str).collect();
-   assert_eq!(unique.len(), 141, "duplicate plugin IDs found");
+   assert_eq!(unique.len(), 144, "duplicate plugin IDs found");
    let expected: BTreeSet<&str> = EXPECTED_PILOT_IDS.iter().copied().collect();
    assert_eq!(unique, expected);
    assert!(!host.has_engine(), "scan_dir must never allocate Wasmtime");
@@ -117,7 +117,7 @@ fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
          v2_count += 1;
       }
    }
-   assert_eq!((v1_count, v2_count), (27, 114));
+   assert_eq!((v1_count, v2_count), (27, 117));
 
    let bundle_manifest_path = fx.pilots_dir.join("plugins-manifest.json");
    let bundle_json: Value = serde_json::from_str(
@@ -127,7 +127,7 @@ fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
    let bundle_plugins = bundle_json["plugins"]
       .as_array()
       .expect("plugins array in plugins-manifest.json");
-   assert_eq!(bundle_plugins.len(), 141);
+   assert_eq!(bundle_plugins.len(), 144);
 
    let keys = |id: &str| -> Vec<&str> {
       host
@@ -209,7 +209,7 @@ fn all_140_plugins_enable_disable_smoke() {
    let mut host = WasmPluginHost::new(backend);
    let report = host.scan_dir(&fx.pilots_dir).expect("scan plugins dir");
    assert!(report.rejected.is_empty());
-   assert_eq!(report.discovered.len(), 141);
+   assert_eq!(report.discovered.len(), 144);
 
    for id in EXPECTED_PILOT_IDS {
       host
