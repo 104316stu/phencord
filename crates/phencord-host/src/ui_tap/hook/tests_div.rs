@@ -602,8 +602,8 @@ fn pseudo_element_pushes_non_counted_frame_and_preserves_text_color_and_ordinals
    drop(_g_host);
 }
 
-/// Moves its arguments into the model like Discord, behind a `TextStyle` of the
-/// size `layout` points at.
+/// Moves its arguments into the model like Discord, to the place `layout`
+/// points at.
 unsafe extern "C-unwind" fn build_model(
    model: *mut u8,
    layout: *const c_void,
@@ -617,12 +617,15 @@ unsafe extern "C-unwind" fn build_model(
       at.write_unaligned(runs.cast::<[u64; 3]>().read_unaligned());
       at.add(1)
          .write_unaligned(text.cast::<[u64; 3]>().read_unaligned());
+      // They are gone after the call.
+      runs.cast::<[u64; 3]>().write_unaligned([0; 3]);
+      text.cast::<[u64; 3]>().write_unaligned([0; 3]);
    }
    0
 }
 
 #[test]
-fn text_is_changed_behind_a_text_style_of_either_size_and_left_alone_elsewhere() {
+fn text_is_changed_at_either_place_and_left_alone_elsewhere() {
    use phencord_themes::{
       ThemeMode,
       parse_theme_sheet,
@@ -651,7 +654,7 @@ fn text_is_changed_behind_a_text_style_of_either_size_and_left_alone_elsewhere()
    let mut host = make_div(Some("host"), None, 1);
    let _g_host = enter(&mut host);
    let red: [f32; 4] = [0.0, 1.0, 0.5, 1.0];
-   for (style_size, expected) in [(0xC8usize, red), (0xD0, red), (0xC0, [0.0; 4])] {
+   for (runs_at, expected) in [(0xC8usize, red), (0xD0, red), (0xC0, [0.0; 4])] {
       let mut run = [0u8; 0x90];
       // An `Arc<str>`. Read 8 bytes too far on, its tag is the number of runs
       // and the number of runs is where they are.
@@ -662,7 +665,7 @@ fn text_is_changed_behind_a_text_style_of_either_size_and_left_alone_elsewhere()
       unsafe {
          text_model_detour(
             model.as_mut_ptr(),
-            (&raw const style_size).cast(),
+            (&raw const runs_at).cast(),
             text.as_mut_ptr().cast(),
             runs.as_mut_ptr().cast(),
             ptr::null_mut(),
@@ -670,7 +673,7 @@ fn text_is_changed_behind_a_text_style_of_either_size_and_left_alone_elsewhere()
       }
       // SAFETY: a run starts with its colour.
       let color = unsafe { run.as_ptr().cast::<[f32; 4]>().read_unaligned() };
-      assert_eq!(color, expected, "text style of {style_size:#x} bytes");
+      assert_eq!(color, expected, "runs at {runs_at:#x}");
    }
    ORIG_TEXT_MODEL.store(0, Ordering::Release);
 }

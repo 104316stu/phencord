@@ -27,8 +27,9 @@ use crate::plugins::api::{
 const MODEL_RUNS_PTR_OFF: usize = 8;
 const MODEL_RUNS_LEN_OFF: usize = 0x10;
 const MODEL_TEXT_OFF: usize = 0x18;
-/// Where they start in the model. The `TextStyle` in front of them has another
-/// size in another build of Discord, [`find_runs`] tells which one it is.
+/// Where they start in the model, right behind a `TextStyle` of `0xc8` bytes.
+/// In Discord 2.0.101081 the model has a tag word in front of that,
+/// [`find_runs`] tells whether it does.
 const RUNS_OFFS: [usize; 2] = [0xC8, 0xD0];
 /// `TextRun`: colour (`Hsla`) at 0, byte length at 0x40.
 const RUN_SIZE: usize = 0x90;

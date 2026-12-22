@@ -92,17 +92,17 @@ fn build_multi_run_model(
 }
 
 #[test]
-fn runs_are_found_behind_a_text_style_of_either_size() {
+fn runs_are_found_at_either_place() {
    const NO_RUNS: [u64; 3] = [u64::MAX, 0, 0];
    let name = "alice";
    let text = [0x19, name.as_ptr() as u64, name.len() as u64];
    let runs = [4, 0x1000, 2];
    let made = [1, 0x2000, 1];
-   let found = |off: usize, model_runs: [u64; 3], given: [u64; 3]| {
+   let find = |off: usize, model_runs: [u64; 3], model_text: [u64; 3], given: [u64; 3]| {
       // A layout, a line height and so on follow the text.
       let mut model = [7u64; 0x120 / 8];
       model[off / 8..off / 8 + 3].copy_from_slice(&model_runs);
-      model[off / 8 + 3..off / 8 + 6].copy_from_slice(&text);
+      model[off / 8 + 3..off / 8 + 6].copy_from_slice(&model_text);
       let model = model.as_mut_ptr().cast::<u8>();
       // SAFETY: both arguments and `model` are live.
       unsafe {
@@ -110,12 +110,15 @@ fn runs_are_found_behind_a_text_style_of_either_size() {
          find_runs(model, &args).map(|at| at.offset_from(model))
       }
    };
+   let found = |off, model_runs, given| find(off, model_runs, text, given);
    for off in [0xC8, 0xD0] {
       assert_eq!(found(off, runs, runs), Some(off as isize));
       assert_eq!(found(off, made, NO_RUNS), Some(off as isize));
       // Something else in front of the text.
       assert_eq!(found(off, [0x1000, 4, 2], runs), None);
       assert_eq!(found(off, [1, 0, 1], NO_RUNS), None);
+      // Something else behind the runs.
+      assert_eq!(find(off, runs, [7; 3], runs), None);
    }
    assert_eq!(found(0xC0, runs, runs), None);
    assert_eq!(found(0xD8, runs, runs), None);
