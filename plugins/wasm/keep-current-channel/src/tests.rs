@@ -534,6 +534,57 @@ fn late_ready_of_two_accounts_moves_nobody_and_forgets_no_channel() {
 }
 
 #[test]
+fn late_ready_of_an_account_without_a_channel_moves_nobody() {
+   // Channels are saved for the account that logged in first. The other one
+   // falls back to the last of them, here in a server both are in.
+   let mut first = KeepCurrentChannel::default();
+   first.record_channel(
+      Some(ACCT_ME),
+      Some(&LAB_GUILD.to_string()),
+      &LAB_LINKS.to_string(),
+      1,
+   );
+   let saved = first.persisted.serialize_bounded().unwrap();
+   let saved_route = || NavRoute::GuildChannel(LAB_GUILD.to_string(), LAB_LINKS.to_string());
+   let start = |own_accounts: Vec<&'static str>, logins: &[&str]| {
+      let mut host = MockNavHost {
+         current_user_id: own_accounts.first().map(|&id| id.to_owned()),
+         own_accounts,
+         ..Default::default()
+      };
+      host
+         .store
+         .insert(store::STORE_KEY.to_owned(), saved.clone());
+      let mut p = KeepCurrentChannel::default();
+      p.apply_enable(&mut CxV2::new(&mut host)).unwrap();
+      for account in logins {
+         p.handle_gateway_event(
+            &mut CxV2::new(&mut host),
+            &ev("READY", sample_ready(account)),
+         );
+      }
+      (p, host)
+   };
+
+   for (open, navigations) in [
+      (Some(LAB_GENERAL.to_string()), vec![]),
+      (None, vec![saved_route()]),
+   ] {
+      let both = [ACCT_ME, ACCT_OTHER];
+      let (mut p, mut host) = start(both.to_vec(), &both);
+      assert!(host.navigations.is_empty(), "asks for both");
+      for req_id in [1, 2] {
+         p.on_visible_channel(&mut CxV2::new(&mut host), req_id, open.as_deref());
+      }
+      assert_eq!(host.navigations, navigations);
+   }
+
+   // Nobody was logged in when the plugin came up, so there is nothing to ask.
+   let (_, host) = start(vec![], &[ACCT_OTHER]);
+   assert_eq!(host.navigations, [saved_route()]);
+}
+
+#[test]
 fn defers_unavailable_guild_until_guild_create_and_checks_channel() {
    let mut host = MockNavHost {
       unix_ms: 50_000,

@@ -96,6 +96,9 @@ pub struct KeepCurrentChannel {
    /// Accounts Discord was logged in to before the plugin came up. Their user
    /// may have opened a channel already.
    earlier_logins:        HashSet<String>,
+   /// Discord was logged in before the plugin came up. `earlier_logins` misses
+   /// accounts that have no saved channel of their own.
+   came_late:             bool,
    /// Restored if this request is answered with no open channel.
    restore_request:       Option<(u64, SavedChannelLocation, Option<String>)>,
 }
@@ -271,6 +274,7 @@ impl KeepCurrentChannel {
       // The current user is the one that logged in first, whoever is shown.
       let first_login = cx.gateway().current_user_id().ok().flatten();
       let no_user = first_login.is_none();
+      self.came_late = !no_user;
       self.earlier_logins = first_login.into_iter().collect();
       for id in self.persisted.by_account.keys() {
          if cx.gateway().is_own_account(id).unwrap_or(false) {
@@ -296,6 +300,7 @@ impl KeepCurrentChannel {
          let _ = cx.rest().cancel_request(req_id);
       }
       self.earlier_logins.clear();
+      self.came_late = false;
       self.enabled = false;
       self.last_header_poll_ms = None;
       self.last_restored_user_id = 0;
@@ -345,9 +350,10 @@ impl KeepCurrentChannel {
             let prev = self.last_restored_user_id;
             self.last_restored_user_id = ready_uid.unwrap_or(u64::MAX);
             let should_restore = ready_uid.map_or(prev == 0, |uid| prev != uid);
-            let late = acct
-               .as_ref()
-               .is_some_and(|id| self.earlier_logins.remove(id));
+            let late = acct.as_ref().is_some_and(|id| {
+               self.earlier_logins.remove(id)
+                  || (self.came_late && !self.persisted.by_account.contains_key(id))
+            });
             if should_restore {
                // It would be checked against the channels of another account.
                self.restore_request = None;
