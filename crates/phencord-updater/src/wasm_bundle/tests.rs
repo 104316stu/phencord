@@ -895,3 +895,9 @@ fn accepts_discord_desktop_dotted_plugin_ids_and_rejects_malformed_dots() {
       );
    }
 }
+
+#[test]
+fn bundle_over_the_size_limit_is_not_read() {
+   let err = read_builtin_plugins(&vec![0; MAX_WASM_BUNDLE_BYTES + 1]).unwrap_err();
+   assert!(err.to_string().contains("safety limit"), "{err}");
+}

@@ -2,6 +2,10 @@
 //! let through.
 
 use std::{
+   collections::{
+      BTreeMap,
+      BTreeSet,
+   },
    fs,
    path::{
       Path,
@@ -470,37 +474,61 @@ fn host_compiles_into_the_configured_directory() {
 fn precompiled_components_are_loaded_from_the_cache_next_time() {
    let plugins = Plugins::new("precompile");
    let cache = plugins.root.join("wasmtime");
-   let components = |ids: &[&str]| -> Vec<Vec<u8>> {
-      let component = |id: &&str| component_with_code(&sample_manifest(id));
-      ids.iter().map(component).collect()
-   };
-   let (mut host, _) = plugins.start();
+   let builtin = plugins.root.join("builtin");
+   fs::create_dir_all(&builtin).unwrap();
+   for id in ["alpha", "beta", "gamma", "off"] {
+      let old = component_with_code(&sample_manifest(id));
+      fs::write(builtin.join(format!("{id}.wasm")), old).unwrap();
+   }
+   plugins.write("own.wasm", &sample_manifest("own"));
+   let mut host = WasmPluginHost::new(Arc::new(MockHostBackend::new()));
    host.set_cache_dir(cache.clone());
+   host.scan_dirs(&[&builtin, &plugins.dir]).unwrap();
+   let in_use = ["alpha", "beta", "gamma", "own"].map(str::to_owned);
+   assert!(host.choose(&BTreeSet::from(in_use)));
 
+   // An update brings all built-in plugins, and the user has one of them as a
+   // file of their own.
+   let update = |version: &str| -> BTreeMap<String, Vec<u8>> {
+      let component = |id: &str| {
+         let manifest = PluginManifest {
+            version: version.to_owned(),
+            ..sample_manifest(id)
+         };
+         (id.to_owned(), component_with_code(&manifest))
+      };
+      BTreeMap::from(["alpha", "beta", "gamma", "off", "own", "unknown"].map(component))
+   };
    let seen = Mutex::new(Vec::new());
-   let update = components(&["alpha", "beta", "gamma"]);
-   host
-      .precompile(&update, 2, |done| {
-         seen.lock().unwrap().push(done);
-         true
-      })
-      .unwrap();
-   let mut seen = seen.into_inner().unwrap();
-   seen.sort_unstable();
-   assert_eq!(seen, [1, 2, 3]);
+   let compile = |version, go_on| {
+      host
+         .precompile(update(version), 2, |done, total| {
+            seen.lock().unwrap().push((done, total));
+            go_on
+         })
+         .unwrap();
+      let mut seen = std::mem::take(&mut *seen.lock().unwrap());
+      seen.sort_unstable();
+      seen
+   };
+   assert_eq!(compile("2.0.0", true), [(1, 3), (2, 3), (3, 3)]);
    assert_eq!(compiled_files(&cache).len(), 3);
    let next_start = open_compile_cache(&cache).unwrap();
    let engine = build_engine(Some(next_start.clone())).unwrap();
-   for wasm in &update {
-      Component::from_binary(&engine, wasm).unwrap();
+   for id in ["alpha", "beta", "gamma"] {
+      Component::from_binary(&engine, &update("2.0.0")[id]).unwrap();
    }
    assert_eq!(next_start.cache_hits(), 3);
 
-   // Told to stop, it compiles no more.
-   host
-      .precompile(&components(&["delta", "epsilon"]), 1, |_| false)
-      .unwrap();
-   assert_eq!(compiled_files(&cache).len(), 4);
+   // Told to stop, no thread takes another one.
+   assert!(compile("3.0.0", false).len() <= 2);
+
+   // Without a cache nobody would find the result.
+   let mut host = WasmPluginHost::new(Arc::new(MockHostBackend::new()));
+   host.scan_dirs(&[&builtin]).unwrap();
+   host.choose(&BTreeSet::from(["alpha".to_owned()]));
+   let never = |_, _| -> bool { panic!("compiled for nobody") };
+   host.precompile(update("2.0.0"), 2, never).unwrap();
 }
 
 /// A build that got stricter reads an index of the build before it.

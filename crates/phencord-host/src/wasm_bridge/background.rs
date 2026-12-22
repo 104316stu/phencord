@@ -37,10 +37,7 @@ use super::{
       self,
       StartPublisher,
    },
-   registry::{
-      has_active_grant_v2,
-      is_plugin_active,
-   },
+   registry::has_active_grant_v2,
    sync_config,
    v2_backend_policy,
    worker::log_panic,
@@ -148,23 +145,18 @@ pub(super) fn start_chosen(mut go_on: impl FnMut() -> bool) {
 /// does not have to after the restart. `progress` gets how many are done, and
 /// of how many.
 pub(crate) fn precompile_update(
-   mut update: BTreeMap<String, Vec<u8>>,
+   update: BTreeMap<String, Vec<u8>>,
    progress: impl Fn(usize, usize) + Sync,
 ) {
    let Some(plugins) = live::get() else {
       return;
    };
-   update.retain(|id, _| is_plugin_active(id));
-   if update.is_empty() {
-      return;
-   }
-   let components: Vec<Vec<u8>> = update.into_values().collect();
    let began = Instant::now();
-   let go_on = |done| {
-      progress(done, components.len());
+   let go_on = |done, total| {
+      progress(done, total);
       began.elapsed() < PRECOMPILE_LIMIT
    };
-   if let Err(err) = plugins.precompile(&components, helper_threads(6), go_on) {
+   if let Err(err) = plugins.precompile(update, helper_threads(6), go_on) {
       log::warn!("wasm_plugins: the update is not compiled ahead: {err}");
    }
 }

@@ -62,14 +62,15 @@ pub fn build_pulley_engine() -> Result<Engine> {
 ///
 /// Without a usable directory the engine compiles every time.
 pub fn build_pulley_engine_with_cache(cache_dir: Option<&Path>) -> Result<Engine> {
-   let cache = cache_dir.and_then(|dir| {
-      open_compile_cache(dir)
-         .inspect_err(|e| {
-            log::warn!("wasm compile cache is off: {e:#}");
-         })
-         .ok()
-   });
-   build_engine(cache)
+   build_engine(usable_compile_cache(cache_dir))
+}
+
+fn usable_compile_cache(dir: Option<&Path>) -> Option<Cache> {
+   open_compile_cache(dir?)
+      .inspect_err(|e| {
+         log::warn!("wasm compile cache is off: {e:#}");
+      })
+      .ok()
 }
 
 /// Opens the compile cache in `dir`, private to the user.
@@ -257,14 +258,22 @@ fn watchdog_loop(shared: Arc<WatchdogShared>) {
 
 /// Shared lazy Wasmtime engine paired with its idle-parked epoch watchdog.
 pub(crate) struct EngineRuntime {
-   pub engine:   Engine,
-   pub watchdog: EpochWatchdog,
+   pub engine:     Engine,
+   pub watchdog:   EpochWatchdog,
+   /// Compiled plugins are kept for the next run.
+   pub keeps_code: bool,
 }
 
 impl EngineRuntime {
    pub fn new(cache_dir: Option<&Path>) -> Result<Self> {
-      let engine = build_pulley_engine_with_cache(cache_dir)?;
+      let cache = usable_compile_cache(cache_dir);
+      let keeps_code = cache.is_some();
+      let engine = build_engine(cache)?;
       let watchdog = EpochWatchdog::new(engine.clone())?;
-      Ok(Self { engine, watchdog })
+      Ok(Self {
+         engine,
+         watchdog,
+         keeps_code,
+      })
    }
 }

@@ -33,6 +33,7 @@ use std::{
 use wasmtime::component::Component;
 
 use super::{
+   PluginSource,
    discovery_index,
    slot::PluginSlot,
 };
@@ -194,17 +195,33 @@ impl LivePlugins {
       slot.compile(&self.ensure_runtime()?.engine)
    }
 
-   /// Compiles components on up to `threads` threads and leaves them in the
-   /// compile cache for the next start of Discord.
+   /// Compiles the built-in plugins in use as `update` brings them, by id, on
+   /// up to `threads` threads, and leaves them in the compile cache for the
+   /// next start of Discord.
    ///
-   /// `go_on` gets how many are done and stops the work with `false`.
+   /// `go_on` gets how many of how many are done and stops the work with
+   /// `false`.
    pub fn precompile(
       &self,
-      components: &[Vec<u8>],
+      mut update: BTreeMap<String, Vec<u8>>,
       threads: usize,
-      go_on: impl Fn(usize) -> bool + Sync,
+      go_on: impl Fn(usize, usize) -> bool + Sync,
    ) -> Result<(), HostInitError> {
-      let engine = &self.ensure_runtime()?.engine;
+      update.retain(|id, _| {
+         self.slot(id).is_some_and(|slot| {
+            let status = slot.status();
+            status.holds_grants() && status.source == PluginSource::Builtin
+         })
+      });
+      if update.is_empty() {
+         return Ok(());
+      }
+      let runtime = self.ensure_runtime()?;
+      if !runtime.keeps_code {
+         return Ok(());
+      }
+      let engine = &runtime.engine;
+      let components: Vec<Vec<u8>> = update.into_values().collect();
       let next = AtomicUsize::new(0);
       let done = AtomicUsize::new(0);
       share_work(
@@ -214,7 +231,8 @@ impl LivePlugins {
             while let Some(wasm) = components.get(next.fetch_add(1, Ordering::Relaxed)) {
                // The version that runs it reports the error.
                let _ = Component::from_binary(engine, wasm);
-               if !go_on(done.fetch_add(1, Ordering::Relaxed) + 1) {
+               let done = done.fetch_add(1, Ordering::Relaxed) + 1;
+               if !go_on(done, components.len()) {
                   next.store(components.len(), Ordering::Relaxed);
                }
             }

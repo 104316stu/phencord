@@ -3,7 +3,6 @@
 #![forbid(unsafe_code)]
 
 use std::{
-   collections::BTreeMap,
    fs,
    sync::{
       Arc,
@@ -225,22 +224,31 @@ fn update_compiles_only_plugins_in_use() {
    let _g = Guard::acquire();
    let home = TempHome::new("precompile");
    let paths = home.paths();
-   let wasm = encode_section_wasm(MANIFEST_SECTION_NAME, &manifest("memberCount"));
-   fs::write(paths.plugins_dir.join("memberCount.wasm"), &wasm).unwrap();
+   let builtin = paths.builtin_plugins_dir();
+   fs::create_dir_all(&builtin).unwrap();
+   let ids = ["callTimer", "memberCount", "platformIndicators"];
+   for id in ids {
+      let wasm = encode_section_wasm(MANIFEST_SECTION_NAME, &manifest(id));
+      fs::write(builtin.join(format!("{id}.wasm")), wasm).unwrap();
+   }
+   // The update does not replace what the user put there instead.
+   add_plugins_without_code(&paths, &["platformIndicators"]);
    pre_scan_for_boot(&paths);
    let compiled = || {
       let seen = Mutex::new(Vec::new());
-      let update = ["memberCount", "callTimer"].map(|id| (id.to_owned(), wasm.clone()));
-      precompile_update(BTreeMap::from(update), |done, total| {
-         seen.lock().unwrap().push((done, total));
-      });
+      precompile_update(
+         ids.map(|id| (id.to_owned(), Vec::new())).into(),
+         |done, total| seen.lock().unwrap().push((done, total)),
+      );
       seen.into_inner().unwrap()
    };
 
    choose_for_boot(&PhencordConfig::default());
    assert_eq!(compiled(), []);
    assert!(!has_engine_for_tests());
-   choose_for_boot(&enabled("memberCount"));
+   let mut cfg = enabled("memberCount");
+   cfg.plugins.insert("platformIndicators".to_owned(), true);
+   choose_for_boot(&cfg);
    assert_eq!(compiled(), [(1, 1)]);
 }
 
@@ -260,4 +268,14 @@ fn event_thread_runs_after_every_wake_up() {
       }
    }
    live::set(None);
+}
+
+fn add_plugins_without_code(paths: &PhencordPaths, ids: &[&str]) {
+   for id in ids {
+      fs::write(
+         paths.plugins_dir.join(format!("{id}.wasm")),
+         encode_section_wasm(MANIFEST_SECTION_NAME, &manifest(id)),
+      )
+      .unwrap();
+   }
 }
