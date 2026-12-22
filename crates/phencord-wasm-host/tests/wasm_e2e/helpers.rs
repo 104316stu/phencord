@@ -123,6 +123,7 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "gifPaste",
    "greetStickerPicker",
    "hideAttachments",
+   "hideSoundboardMute",
    "iLoveSpam",
    "ignoreActivities",
    "imageFilename",
