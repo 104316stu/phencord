@@ -52,6 +52,7 @@ struct MockNavHost {
    mono_ms:          u64,
    unix_ms:          u64,
    current_user_id:  Option<String>,
+   own_accounts:     Vec<&'static str>,
    store:            BTreeMap<String, String>,
    ui_targets:       Vec<UiTarget>,
    navigations:      Vec<NavRoute>,
@@ -98,8 +99,8 @@ impl HostApi for MockNavHost {
    fn current_user_id(&mut self) -> Result<Option<String>, HostError> {
       Ok(self.current_user_id.clone())
    }
-   fn is_own_account(&mut self, _: &str) -> Result<bool, HostError> {
-      Ok(false)
+   fn is_own_account(&mut self, id: &str) -> Result<bool, HostError> {
+      Ok(self.own_accounts.contains(&id))
    }
    fn is_foreign_user(&mut self, _: &str) -> Result<bool, HostError> {
       Ok(false)
@@ -481,6 +482,51 @@ fn late_ready_moves_nobody_who_opened_a_channel() {
    let mut p = ready(&mut host, ACCT_ME);
    p.apply_disable(&mut CxV2::new(&mut host));
    assert_eq!(host.cancelled, [1]);
+}
+
+#[test]
+fn late_ready_of_two_accounts_moves_nobody_and_forgets_no_channel() {
+   let saved = json!({
+       "by_account": {
+           ACCT_ME: {
+               "guild_id": LAB_GUILD.to_string(),
+               "channel_id": LAB_LINKS.to_string(),
+               "saved_at_ms": 1
+           },
+           ACCT_OTHER: { "channel_id": DM_ALICE.to_string(), "saved_at_ms": 2 }
+       }
+   });
+   for (open, navigations) in [
+      (Some(LAB_GENERAL.to_string()), vec![]),
+      (None, vec![NavRoute::DmChannel(DM_ALICE.to_string())]),
+   ] {
+      // `current_user_id` names the account that logged in first.
+      let mut host = MockNavHost {
+         current_user_id: Some(ACCT_ME.to_owned()),
+         own_accounts: vec![ACCT_ME, ACCT_OTHER],
+         ..Default::default()
+      };
+      host
+         .store
+         .insert(store::STORE_KEY.to_owned(), saved.to_string());
+      let mut p = KeepCurrentChannel::default();
+      p.apply_enable(&mut CxV2::new(&mut host)).unwrap();
+      let other_server = json!({
+          "user": { "id": ACCT_OTHER },
+          "private_channels": [{ "id": DM_ALICE.to_string() }]
+      });
+      for ready in [sample_ready(ACCT_ME), other_server] {
+         p.handle_gateway_event(&mut CxV2::new(&mut host), &ev("READY", ready));
+      }
+      assert!(host.navigations.is_empty(), "asks for both");
+      for req_id in [1, 2] {
+         p.on_visible_channel(&mut CxV2::new(&mut host), req_id, open.as_deref());
+      }
+      assert_eq!(host.navigations, navigations);
+      for account in [ACCT_ME, ACCT_OTHER] {
+         assert!(p.restore_channel(Some(account)).is_some());
+      }
+   }
 }
 
 #[test]

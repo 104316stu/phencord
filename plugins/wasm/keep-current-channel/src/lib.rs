@@ -93,9 +93,9 @@ pub struct KeepCurrentChannel {
    last_header_poll_ms:   Option<u64>,
    last_restored_user_id: u64,
    pending_visible_req:   Option<(u64, u64)>,
-   /// Discord was logged in to this account before the plugin came up, so its
-   /// user may have opened a channel already.
-   earlier_login:         Option<String>,
+   /// Accounts Discord was logged in to before the plugin came up. Their user
+   /// may have opened a channel already.
+   earlier_logins:        HashSet<String>,
    /// Restored if this request is answered with no open channel.
    restore_request:       Option<(u64, SavedChannelLocation, Option<String>)>,
 }
@@ -268,8 +268,15 @@ impl KeepCurrentChannel {
       }
       let has_saved = self.persisted.has_any();
       let mono_ms = cx.time().now_ms().unwrap_or(0);
-      self.earlier_login = cx.gateway().current_user_id().ok().flatten();
-      let no_user = self.earlier_login.is_none();
+      // The current user is the one that logged in first, whoever is shown.
+      let first_login = cx.gateway().current_user_id().ok().flatten();
+      let no_user = first_login.is_none();
+      self.earlier_logins = first_login.into_iter().collect();
+      for id in self.persisted.by_account.keys() {
+         if cx.gateway().is_own_account(id).unwrap_or(false) {
+            self.earlier_logins.insert(id.clone());
+         }
+      }
       self.runtime = KeepChannelRuntime {
          awaiting_ready_since_ms: (has_saved && no_user).then_some(mono_ms),
          ..KeepChannelRuntime::default()
@@ -288,7 +295,7 @@ impl KeepCurrentChannel {
       for req_id in polled.into_iter().chain(restore) {
          let _ = cx.rest().cancel_request(req_id);
       }
-      self.earlier_login = None;
+      self.earlier_logins.clear();
       self.enabled = false;
       self.last_header_poll_ms = None;
       self.last_restored_user_id = 0;
@@ -338,8 +345,12 @@ impl KeepCurrentChannel {
             let prev = self.last_restored_user_id;
             self.last_restored_user_id = ready_uid.unwrap_or(u64::MAX);
             let should_restore = ready_uid.map_or(prev == 0, |uid| prev != uid);
-            let late = self.earlier_login.take().is_some_and(|id| Some(id) == acct);
+            let late = acct
+               .as_ref()
+               .is_some_and(|id| self.earlier_logins.remove(id));
             if should_restore {
+               // It would be checked against the channels of another account.
+               self.restore_request = None;
                if let Some(saved) = self.restore_channel(acct.as_deref()) {
                   if late {
                      if let Ok(req_id) = cx.system().request_visible_channel() {
