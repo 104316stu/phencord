@@ -3,8 +3,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::PoisonError;
-
 use phencord_common::health;
 use phencord_sdk::{
    types::{
@@ -27,8 +25,12 @@ use phencord_wasm_host::security_v2::{
 use super::{
    WasmBridgeState,
    active_hook_caps,
-   bridge_get,
+   background::hand_over_events,
    has_active_grant,
+   live::{
+      self,
+      with_plugins,
+   },
    v2_backend_policy,
    v2_policy_state,
 };
@@ -122,19 +124,7 @@ pub(crate) fn dispatch_outgoing_message_outcome(
    let Ok(payload) = serde_json::to_string(msg) else {
       return OutgoingDispatchOutcome::Unchanged;
    };
-   let Some(lock) = bridge_get() else {
-      return OutgoingDispatchOutcome::Unchanged;
-   };
-   let (verdict, transition) = {
-      let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-      let verdict = st
-         .host
-         .as_mut()
-         .map_or(Verdict::Pass, |h| h.dispatch_outgoing_message(&payload));
-      let transition = publish_after_dispatch(&mut st);
-      (verdict, transition)
-   };
-   flush_dispatch_transition(transition);
+   let verdict = with_plugins(Verdict::Pass, |p| p.dispatch_outgoing_message(&payload));
    apply_outgoing_verdict(msg, verdict)
 }
 
@@ -143,18 +133,9 @@ pub(crate) fn dispatch_edit_message(content: &mut String) -> bool {
    if !has_active_grant(Grant::EditMessage) {
       return false;
    }
-   let Some(lock) = bridge_get() else {
-      return false;
-   };
-   let ((verdict, saw_block), transition) = {
-      let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-      let outcome = st.host.as_mut().map_or((Verdict::Pass, false), |h| {
-         h.dispatch_edit_message_nonblocking(content)
-      });
-      let transition = publish_after_dispatch(&mut st);
-      (outcome, transition)
-   };
-   flush_dispatch_transition(transition);
+   let (verdict, saw_block) = with_plugins((Verdict::Pass, false), |p| {
+      p.dispatch_edit_message_nonblocking(content)
+   });
    if saw_block {
       log::warn!(
          "wasm_plugins: edit Verdict::Block cannot abort edit in bool dispatcher (preserving earlier edits)"
@@ -252,19 +233,7 @@ pub(crate) fn dispatch_incoming_message_outcome(
    let Ok(payload) = serde_json::to_string(msg) else {
       return IncomingDispatchOutcome::Unchanged;
    };
-   let Some(lock) = bridge_get() else {
-      return IncomingDispatchOutcome::Unchanged;
-   };
-   let (verdict, transition) = {
-      let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-      let verdict = st
-         .host
-         .as_mut()
-         .map_or(Verdict::Pass, |h| h.dispatch_incoming_message(&payload));
-      let transition = publish_after_dispatch(&mut st);
-      (verdict, transition)
-   };
-   flush_dispatch_transition(transition);
+   let verdict = with_plugins(Verdict::Pass, |p| p.dispatch_incoming_message(&payload));
    apply_incoming_verdict(msg, verdict)
 }
 
@@ -289,8 +258,9 @@ pub(crate) fn dispatch_incoming_message(msg: &mut serde_json::Value) -> bool {
    }
 }
 
-/// Dispatches a Discord Gateway event to active WASM plugins holding
-/// [`Grant::Gateway`].
+/// Leaves a Discord Gateway event to the thread that hands it to the WASM
+/// plugins holding [`Grant::Gateway`]. Discord's gateway client does not wait
+/// for them.
 pub(crate) fn dispatch_gateway_event(event: &str, data: &serde_json::Value) {
    if !has_active_grant(Grant::Gateway) {
       return;
@@ -298,22 +268,17 @@ pub(crate) fn dispatch_gateway_event(event: &str, data: &serde_json::Value) {
    let Ok(payload_json) = serde_json::to_string(data) else {
       return;
    };
-   let Some(lock) = bridge_get() else {
+   let Some(plugins) = live::get() else {
       return;
    };
-   let ev = GatewayEvent {
+   let waits = plugins.queue_gateway_event(GatewayEvent {
       name: event.to_owned(),
       payload_json,
       current_user_id: crate::plugins::api::current_user_id().map(|id| id.to_string()),
-   };
-   let transition = {
-      let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-      if let Some(host) = st.host.as_mut() {
-         host.dispatch_gateway_event(&ev);
-      }
-      publish_after_dispatch(&mut st)
-   };
-   flush_dispatch_transition(transition);
+   });
+   if waits {
+      hand_over_events();
+   }
 }
 
 /// Dispatches a voice event to active WASM plugins holding the event's required
@@ -327,20 +292,7 @@ pub(super) fn dispatch_voice_event(event: &VoiceEvent) -> VoiceDecision {
    if !has_active_grant(required) {
       return VoiceDecision::Pass;
    }
-   let Some(lock) = bridge_get() else {
-      return VoiceDecision::Pass;
-   };
-   let (decision, transition) = {
-      let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-      let decision = st
-         .host
-         .as_mut()
-         .map_or(VoiceDecision::Pass, |h| h.dispatch_voice_event(event));
-      let transition = publish_after_dispatch(&mut st);
-      (decision, transition)
-   };
-   flush_dispatch_transition(transition);
-   decision
+   with_plugins(VoiceDecision::Pass, |p| p.dispatch_voice_event(event))
 }
 
 /// Evaluates an `OPEN_URL` request across active WASM `open-url` plugins.
@@ -352,40 +304,17 @@ pub(crate) fn evaluate_open_url(raw_url: &str) -> UrlVerdict {
    let Ok(parsed) = parse_safe_url(raw_url, MAX_URL_BYTES) else {
       return UrlVerdict::Pass;
    };
-   let Some(lock) = bridge_get() else {
-      return UrlVerdict::Pass;
-   };
    let req = OpenUrlRequest {
       url:    raw_url.to_owned(),
       scheme: parsed.scheme,
       host:   parsed.host.map(|h| h.to_ascii_lowercase()),
    };
-   let (verdict, transition) = {
-      let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-      let verdict = st
-         .host
-         .as_mut()
-         .map_or(UrlVerdict::Pass, |h| h.dispatch_open_url(&req));
-      let transition = publish_after_dispatch(&mut st);
-      (verdict, transition)
-   };
-   flush_dispatch_transition(transition);
-   verdict
+   with_plugins(UrlVerdict::Pass, |p| p.dispatch_open_url(&req))
 }
 
 /// Dispatches a due host-owned timer event into an active WASM plugin.
 pub(crate) fn dispatch_timer(plugin_id: &str, timer_id: u64, now_ms: u64) {
-   let Some(lock) = bridge_get() else {
-      return;
-   };
-   let transition = {
-      let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-      if let Some(host) = st.host.as_mut() {
-         host.dispatch_timer(plugin_id, timer_id, now_ms);
-      }
-      publish_after_dispatch(&mut st)
-   };
-   flush_dispatch_transition(transition);
+   with_plugins((), |p| p.dispatch_timer(plugin_id, timer_id, now_ms));
 }
 
 #[cfg(test)]

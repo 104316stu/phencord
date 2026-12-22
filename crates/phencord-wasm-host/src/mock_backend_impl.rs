@@ -262,6 +262,7 @@ impl HostBackend for MockHostBackend {
       Ok(())
    }
    fn set_css(&self, p: &str, css: &str) -> Result<(), HostError> {
+      self.held_css.wait();
       self.with_state_mut(|s| {
          s.css.insert(p.to_owned(), css.to_owned());
       });
@@ -288,6 +289,11 @@ impl HostBackend for MockHostBackend {
    fn request_refresh(&self, p: &str) -> Result<(), HostError> {
       self.with_state_mut(|s| s.refreshes.push(p.to_owned()));
       Ok(())
+   }
+   fn run_as_account(&self, user_id: Option<&str>, call: &mut dyn FnMut()) {
+      self.with_state_mut(|s| s.event_accounts.push(user_id.map(str::to_owned)));
+      self.held_event.wait();
+      call();
    }
    fn revoke_plugin_resources(&self, p: &str) {
       self.with_state_mut(|s| {

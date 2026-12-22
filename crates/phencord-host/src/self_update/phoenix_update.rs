@@ -68,6 +68,7 @@ use super::{
       prewarm_with_staged_launcher,
    },
    platform,
+   precompile_plugins,
    swap::{
       self,
       StagedFiles,
@@ -499,6 +500,7 @@ fn run_combined_update(paths: &PhencordPaths) -> Result<()> {
    );
    let extracted = extract_release_archive(&archive_name, &archive_bytes)?;
    let staged_phencord = swap::stage_extracted_update(paths, &extracted)?;
+   precompile_plugins(&extracted);
 
    download_stage_and_patch_phoenix(&PhoenixStagePlan {
       paths,

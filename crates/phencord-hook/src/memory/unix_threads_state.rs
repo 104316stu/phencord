@@ -19,7 +19,11 @@ use std::{
 };
 
 use super::{
-   unix_threads_proc::ThreadComm,
+   unix_threads_proc::{
+      NonResponderState,
+      ThreadComm,
+      classify_non_responder,
+   },
    unix_threads_sys::{
       current_tid,
       extract_pc,
@@ -52,15 +56,31 @@ pub(super) struct ThreadSlot {
    pub(super) tid:       AtomicI32,
    pub(super) gen_state: AtomicU64,
    pub(super) pc:        AtomicUsize,
+   /// The parking of this generation met the thread asleep in a syscall at
+   /// `asleep_pc`, with the park signal blocked.
+   asleep_gen:           AtomicU32,
+   asleep_pc:            AtomicUsize,
 }
 
 impl ThreadSlot {
    fn new() -> Self {
       Self {
-         tid:       AtomicI32::new(0),
-         gen_state: AtomicU64::new(SLOT_IDLE),
-         pc:        AtomicUsize::new(0),
+         tid:        AtomicI32::new(0),
+         gen_state:  AtomicU64::new(SLOT_IDLE),
+         pc:         AtomicUsize::new(0),
+         asleep_gen: AtomicU32::new(0),
+         asleep_pc:  AtomicUsize::new(0),
       }
+   }
+
+   fn set_asleep(&self, gen: u32, pc: usize) {
+      self.asleep_pc.store(pc, Ordering::Relaxed);
+      self.asleep_gen.store(gen, Ordering::Relaxed);
+   }
+
+   pub(super) fn asleep_pc(&self, gen: u32) -> Option<usize> {
+      (self.asleep_gen.load(Ordering::Relaxed) == gen)
+         .then(|| self.asleep_pc.load(Ordering::Relaxed))
    }
 }
 
@@ -309,8 +329,14 @@ pub(super) fn signal_range(
    Ok(sent)
 }
 
+/// Returns once every signaled thread of the range is parked, gone, or asleep
+/// with the signal blocked, and at `deadline` at the latest.
+///
+/// Mesa blocks all signals in its threads, a Discord with a window has two
+/// dozen of them. They would keep all others stopped until `deadline`.
 pub(super) fn wait_for_range_acks(
    pid: libc::pid_t,
+   sig: libc::c_int,
    slots: &[ThreadSlot],
    gen: u32,
    start: usize,
@@ -327,15 +353,21 @@ pub(super) fn wait_for_range_acks(
          let gs = slot.gen_state.load(Ordering::Acquire);
          if gs == signaled {
             let tid = slot.tid.load(Ordering::Relaxed);
-            if iter > 0 && tid > 0 && tgkill(pid, tid, 0) != 0 && get_errno() == libc::ESRCH {
-               let _ = slot.gen_state.compare_exchange(
-                  signaled,
-                  SLOT_IDLE,
-                  Ordering::AcqRel,
-                  Ordering::Acquire,
-               );
-            } else {
+            if iter == 0 || tid <= 0 {
                remaining += 1;
+            } else if slot.asleep_pc(gen).is_none() {
+               match classify_non_responder(pid, tid, sig) {
+                  NonResponderState::Exited => {
+                     let _ = slot.gen_state.compare_exchange(
+                        signaled,
+                        SLOT_IDLE,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                     );
+                  },
+                  NonResponderState::BlockedInSyscall { pc } => slot.set_asleep(gen, pc),
+                  _ => remaining += 1,
+               }
             }
          } else if gs == claiming {
             remaining += 1;

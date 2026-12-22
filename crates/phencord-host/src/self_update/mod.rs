@@ -47,11 +47,13 @@ use phencord_updater::{
    BUILD_CHANNEL,
    BUILD_COMMIT,
    CURRENT_VERSION,
+   ExtractedUpdate,
    UpdateChannel,
    check_release,
    download_verified_archive_asset_with_progress,
    ensure_update_target,
    extract_release_archive,
+   read_builtin_plugins,
    set_banner,
 };
 pub(crate) use phoenix_info::{
@@ -67,6 +69,7 @@ pub(crate) use prompt::present_banner_prompt;
 use crate::{
    gpui,
    native_input,
+   wasm_bridge,
 };
 
 static UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
@@ -324,6 +327,25 @@ pub(crate) fn start_native_update(paths: PhencordPaths) -> bool {
    true
 }
 
+/// Compiles the new plugins while Discord still runs, for the start after it.
+fn precompile_plugins(extracted: &ExtractedUpdate) {
+   let Some(bundle) = extracted.wasm_bundle_bytes.as_deref() else {
+      return;
+   };
+   match read_builtin_plugins(bundle) {
+      Ok(plugins) => {
+         wasm_bridge::precompile_update(plugins, |done, total| {
+            let progress = PromptProgress::Determinate {
+               fraction: done as f32 / total as f32,
+               meta:     Some(format!("{done} / {total}")),
+            };
+            broadcast_progress("Preparing plugins...", progress, false, true);
+         });
+      },
+      Err(err) => log::warn!("self_update: new plugins are not compiled ahead: {err:#}"),
+   }
+}
+
 fn run_native_update(paths: &PhencordPaths) -> Result<(), String> {
    let live_loader = platform::current_loader_path().map_err(|e| format!("{e:#}"))?;
    let relaunch_target = platform::current_relaunch_target().map_err(|e| format!("{e:#}"))?;
@@ -356,6 +378,7 @@ fn run_native_update(paths: &PhencordPaths) -> Result<(), String> {
    let extracted =
       extract_release_archive(&archive_name, &archive_bytes).map_err(|e| format!("{e:#}"))?;
    let staged = swap::stage_extracted_update(paths, &extracted).map_err(|e| format!("{e:#}"))?;
+   precompile_plugins(&extracted);
 
    broadcast_progress(
       "Verified. Restarting Discord...",

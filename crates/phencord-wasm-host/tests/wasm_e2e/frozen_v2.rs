@@ -18,7 +18,13 @@ use phencord_sdk::{
       OpenUrlRequest,
       UrlVerdict,
    },
-   types_v2_rest::RestResponse,
+   types_v2_rest::{
+      AttachmentPayload,
+      RestInterceptClass,
+      RestInterceptEvent,
+      RestResponse,
+      StoreSnapshotEntry,
+   },
    types_v2_ui::{
       MenuKind,
       MenuTarget,
@@ -36,6 +42,7 @@ use phencord_wasm_build::{
    extract_any_manifest,
 };
 use phencord_wasm_host::{
+   Answer,
    MockHostBackend,
    PluginHealth,
    WasmPluginHost,
@@ -45,7 +52,10 @@ use wasmparser::{
    Payload,
 };
 
-use crate::helpers::fixtures;
+use crate::helpers::{
+   answer,
+   fixtures,
+};
 
 fn assert_strictly_frozen_v2_component(bytes: &[u8]) {
    let mut saw_v2_import = false;
@@ -193,13 +203,16 @@ fn frozen_v2_component_loads_and_runs_alongside_v1_and_v3_plugins() {
       .unwrap_or_else(|_| panic!("unexpected req css: {req_css}"));
 
    backend.with_state_mut(|s| s.css.remove("frozenV2Compat"));
-   host.dispatch_rest_response(
+   answer(
+      &host,
       "frozenV2Compat",
-      req_id,
-      Ok(&RestResponse {
-         status_code: 200,
-         body_json:   r#"{"ok":true}"#.to_owned(),
-      }),
+      Answer::Rest(
+         req_id,
+         Ok(RestResponse {
+            status_code: 200,
+            body_json:   r#"{"ok":true}"#.to_owned(),
+         }),
+      ),
    );
    assert_eq!(
       backend
@@ -269,13 +282,17 @@ fn frozen_v2_component_loads_and_runs_alongside_v1_and_v3_plugins() {
    );
 
    // @0.3.0-only callbacks safely no-op on frozen @0.2.0 instance.
-   host.dispatch_http_response("frozenV2Compat", &HttpResponseEvent {
-      req_id:  999,
-      status:  200,
-      headers: Vec::new(),
-      body:    Vec::new(),
-      error:   None,
-   });
+   answer(
+      &host,
+      "frozenV2Compat",
+      Answer::Http(HttpResponseEvent {
+         req_id:  999,
+         status:  200,
+         headers: Vec::new(),
+         body:    Vec::new(),
+         error:   None,
+      }),
+   );
    host.dispatch_keybind("frozenV2Compat", &KeybindEvent {
       chord:         KeyChord {
          key:       ChordKey::ArrowUp,
@@ -307,4 +324,58 @@ fn frozen_v2_component_loads_and_runs_alongside_v1_and_v3_plugins() {
          .contains(&"frozenV2Compat".to_owned())
    );
    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn large_answers_do_not_stop_a_frozen_plugin() {
+   const ID: &str = "frozenV2Compat";
+   let backend = Arc::new(MockHostBackend::new());
+   let mut host = WasmPluginHost::new(Arc::clone(&backend) as Arc<_>);
+   host
+      .register_wasm_bytes(fixtures().frozen_v2_bytes.clone())
+      .expect("register");
+   host.enable_plugin(ID).expect("enable");
+   host.dispatch_setting_changed(ID, "ask", &phencord_sdk::types::SettingValue::Bool(true));
+   let asked = backend.snapshot().v2;
+   let read_all = |what: &str, bytes: usize| {
+      assert_eq!(host.plugin_health(ID), PluginHealth::Active, "{what}");
+      let css = format!("/* frozen_{what}:{bytes} */");
+      assert_eq!(backend.snapshot().css[ID], css);
+   };
+
+   let snapshot = StoreSnapshotEntry {
+      query_index:   0,
+      found:         true,
+      snapshot_json: Some("1".repeat(64 * 1024)),
+   };
+   let store = Answer::Store(asked.store_reads[0].1, Ok(vec![snapshot]));
+   answer(&host, ID, store);
+   read_all("store", 64 * 1024);
+
+   let sessions = RestResponse {
+      status_code: 200,
+      body_json:   "1".repeat(128 * 1024),
+   };
+   let rest = Answer::Rest(asked.rest_requests[0].1, Ok(sessions));
+   answer(&host, ID, rest);
+   read_all("rest", 128 * 1024);
+
+   let file = AttachmentPayload {
+      content_type: None,
+      bytes:        vec![1; 512 * 1024],
+   };
+   let file = Answer::Attachment(asked.attachment_fetches[0].1, Ok(file));
+   answer(&host, ID, file);
+   read_all("file", 512 * 1024);
+
+   let page = Arc::new(RestInterceptEvent {
+      class:       RestInterceptClass::ChannelMessages,
+      status_code: 200,
+      channel_id:  None,
+      guild_id:    None,
+      body_json:   "1".repeat(64 * 1024),
+   });
+   assert!(host.queue_rest_event(ID, &page));
+   host.run_waiting_events(1);
+   read_all("intercept", 64 * 1024);
 }

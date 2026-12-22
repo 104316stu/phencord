@@ -9,15 +9,22 @@ use std::net::{
 };
 
 use phencord_sdk::{
-   types::HostError,
+   types::{
+      GatewayEvent,
+      HostError,
+   },
    types_v2::{
       UrlConfirmPolicy,
       UrlConfirmPrompt,
       UrlVerdict,
    },
+   types_v2_rest::StoreSnapshotEntry,
 };
 
-use crate::limits::CallBudget;
+use crate::limits::{
+   BUDGET_EVENT,
+   CallBudget,
+};
 
 /// Budget for `guest-urls::evaluate-open-url`, menus, mouse, and composer
 /// callbacks.
@@ -52,6 +59,26 @@ pub const BUDGET_UI_FRAME: CallBudget = CallBudget {
    fuel:        250_000,
    epoch_ticks: 2,
 };
+
+/// Budget for `event`: every plugin that takes it parses all of its payload.
+pub fn gateway_event_budget(event: &GatewayEvent) -> CallBudget {
+   let base = match event.name.as_str() {
+      "READY" | "GUILD_CREATE" => BUDGET_GATEWAY_READY,
+      _ => BUDGET_EVENT,
+   };
+   base.reading(event.payload_json.len())
+}
+
+/// Budget for `guest-async::on-store-response`: the plugin parses every
+/// snapshot.
+pub fn store_response_budget(res: Result<&[StoreSnapshotEntry], HostError>) -> CallBudget {
+   let snapshots = res.unwrap_or_default().iter();
+   let bytes = snapshots
+      .filter_map(|entry| entry.snapshot_json.as_deref())
+      .map(str::len)
+      .sum();
+   BUDGET_V2_ASYNC.reading(bytes)
+}
 
 pub const MAX_URL_BYTES: usize = 2_048;
 pub const MAX_LISTENBRAINZ_URL_BYTES: usize = 256;

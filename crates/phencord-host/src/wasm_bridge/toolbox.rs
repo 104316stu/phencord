@@ -505,7 +505,9 @@ mod tests {
          let mut st = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-         st.host = Some(WasmPluginHost::new(Arc::new(MockHostBackend::new())));
+         let host = WasmPluginHost::new(Arc::new(MockHostBackend::new()));
+         wasm_bridge::live::set(Some(Arc::clone(host.live())));
+         st.host = Some(host);
       }
       v2_dispatch::dispatch_ui_action_for_tests(TOOLBOX_PLUGIN_ID, &ev);
       assert!(!settings::take_pending_for_tests());

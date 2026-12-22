@@ -257,8 +257,17 @@ fn blocked_signal_sleeping_in_syscall_succeeds() {
    let elapsed = t0.elapsed();
    let stats = parked.stats();
    drop(parked);
+   let fastest = (0..20)
+      .map(|_| {
+         let t0 = Instant::now();
+         drop(ParkedThreads::suspend_others(0x1000, 16));
+         t0.elapsed()
+      })
+      .min();
    drop(_worker_guard);
 
+   // Nobody waits the full 5 ms for the answer of a sleeping thread.
+   assert!(fastest < Some(Duration::from_millis(4)), "{fastest:?}");
    assert!(
       stats.blocked_in_syscall >= 1,
       "expected >= 1 blocked_in_syscall thread, got {stats:?}"

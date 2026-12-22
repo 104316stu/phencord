@@ -49,7 +49,7 @@ pub enum MenuKind {
    ExpressionPicker,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct UiAncestorInfo {
    pub id_name:       Option<String>,
    pub id_number:     Option<u64>,
@@ -57,7 +57,7 @@ pub struct UiAncestorInfo {
    pub label:         Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct UiNodeSnapshot {
    pub node_handle:        u32,
    pub matched_target_idx: u16,
@@ -182,7 +182,7 @@ pub enum TextContext {
    ChannelName,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TextRunSpan {
    pub run_index:  u32,
    pub start_byte: u32,
@@ -190,7 +190,7 @@ pub struct TextRunSpan {
    pub color_rgba: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct UiTextSnapshot {
    pub matched_scope_idx: u16,
    pub text:              String,

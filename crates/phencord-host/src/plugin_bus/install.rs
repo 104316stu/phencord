@@ -18,6 +18,7 @@ use phencord_hook::{
    HookError,
    InlineHook,
 };
+use phencord_sdk::types_v2::GrantV2;
 use phencord_sigscan::FakeNitroSigs;
 
 use super::{
@@ -341,7 +342,8 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
       && (crate::wasm_bridge::is_no_unblock_to_jump_active()
          || crate::plugins::message_pipeline::is_no_unblock_to_jump_active());
    let want_upload_slot = crate::plugins::chat_input::is_anonymise_file_names_active()
-      || crate::wasm_v2_io::has_upload_filename_hook();
+      || crate::wasm_v2_io::has_upload_filename_hook()
+      || crate::wasm_bridge::awaits_plugin_with(GrantV2::UploadFilename);
    let want_forum_post = effective_needed.contains(HookCaps::OUTGOING_MESSAGE);
    if !missing.is_empty() || want_jump_gate || want_upload_slot || want_forum_post {
       let targets = {

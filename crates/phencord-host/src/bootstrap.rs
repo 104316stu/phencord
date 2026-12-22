@@ -32,6 +32,7 @@ use phencord_sigscan::{
    BinaryImage,
    SCAN_SCHEMA_VERSION,
    ScanReport,
+   Tables,
    locate_all,
    read_sig_cache,
    write_sig_cache_atomic,
@@ -171,6 +172,7 @@ fn load_or_scan_sigs(
    paths: &PhencordPaths,
    image: &BinaryImage<'_>,
    key: Option<&str>,
+   scan: impl FnOnce() -> ScanReport,
 ) -> ScanReport {
    let cache_path = key.map(|key| paths.sig_cache_path(key));
    if let Some(cached) = cache_path
@@ -185,7 +187,7 @@ fn load_or_scan_sigs(
    }
 
    let t0 = Instant::now();
-   let report = locate_all(image);
+   let report = scan();
    log::info!(
       "sigscan: scanned {:.1} MiB ({} funcs) in {:.1} ms",
       report.text_size as f64 / (1024.0 * 1024.0),
@@ -193,12 +195,23 @@ fn load_or_scan_sigs(
       t0.elapsed().as_secs_f64() * 1000.0
    );
 
-   if let Some(path) = cache_path {
+   // Without the function table the scan finds nothing worth keeping.
+   if let Some(path) = cache_path.filter(|_| report.function_count > 0) {
       if let Err(e) = write_sig_cache_atomic(&path, &report) {
          log::warn!("sigscan: signatures not cached: {e:#}");
       }
    }
    report
+}
+
+/// Takes over the report that Phencord up to 0.3.3 stored, so that the first
+/// start after its update needs no scan.
+fn old_report_or_scan(paths: &PhencordPaths, image: &BinaryImage<'_>) -> ScanReport {
+   let old = read_sig_cache(&paths.sig_cache_path(&image.old_sig_cache_key()), image);
+   if old.is_some() {
+      log::info!("sigscan: taking over the signatures an older Phencord cached");
+   }
+   old.unwrap_or_else(|| locate_all(image))
 }
 
 pub(crate) fn apply_all_user_config(paths: &PhencordPaths) {
@@ -416,7 +429,7 @@ pub(crate) fn bootstrap_entry() {
    // Phase 1: Live Mach-O/PE/ELF image parse + synchronous access-gate patch in
    // RAM. SAFETY: Inspects the running process's own main executable image
    // during loader init.
-   let image = match unsafe { BinaryImage::current_process() } {
+   let image = match unsafe { BinaryImage::current_process(Tables::Skip) } {
       Ok(img) => img,
       Err(e) => {
          log::error!("sigscan: failed to inspect current process image: {e}");
@@ -428,7 +441,11 @@ pub(crate) fn bootstrap_entry() {
    let base_live = image.base_va as usize;
    // Before the first hook, the key covers samples of the code.
    let sig_key = image.sig_cache_key();
-   let report = load_or_scan_sigs(&paths, &image, Some(&sig_key));
+   let report = load_or_scan_sigs(&paths, &image, Some(&sig_key), || {
+      // SAFETY: As above.
+      let with_tables = unsafe { BinaryImage::current_process(Tables::Read) };
+      old_report_or_scan(&paths, with_tables.as_ref().unwrap_or(&image))
+   });
    let _ = crate::startup_timings::record_startup_timing("sigscan:done");
    health::set_subsystem(
       "sigscan",
@@ -690,7 +707,10 @@ mod tests {
       let mut stored = locate_all(&image);
       stored.function_count = 4242;
       assert!(prewarm_sig_cache(&paths, &image, &stored));
-      let count = |key| load_or_scan_sigs(&paths, &image, key).function_count;
+      let count = |key| {
+         load_or_scan_sigs(&paths, &image, key, || old_report_or_scan(&paths, &image))
+            .function_count
+      };
       assert_eq!(count(Some(&key)), 4242);
       assert_eq!(count(None), 1);
 
@@ -700,6 +720,24 @@ mod tests {
       write_sig_cache_atomic(&path, &stored).unwrap();
       assert_eq!(count(Some(&key)), 1);
       assert_eq!(read_sig_cache(&path, &image).unwrap().function_count, 1);
+
+      // After an update from Phencord 0.3.3 only its report is there.
+      let old_path = paths.sig_cache_path(&image.old_sig_cache_key());
+      stored.schema_version += 1;
+      write_sig_cache_atomic(&old_path, &stored).unwrap();
+      fs::remove_file(&path).unwrap();
+      assert_eq!(count(Some(&key)), 4242);
+      assert_eq!(read_sig_cache(&path, &image).unwrap().function_count, 4242);
+
+      // The table could not be read. The next start tries again.
+      fs::remove_file(&path).unwrap();
+      let without_table = BinaryImage {
+         function_starts: Vec::new(),
+         ..image
+      };
+      let scan = || locate_all(&without_table);
+      load_or_scan_sigs(&paths, &without_table, Some(&key), scan);
+      assert!(!path.exists());
 
       let _ = fs::remove_dir_all(&root);
    }

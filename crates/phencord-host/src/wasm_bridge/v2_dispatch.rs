@@ -1,28 +1,21 @@
 //! Wires Stage 0C-1 (`wasm_bridge`) dispatchers into Stage 0C-2
 //! (`wasm_v2_io::IoCallbacks`) without holding `wasm_v2_io::STATE` across
-//! `BRIDGE` locks.
+//! plugin calls.
 
 #![forbid(unsafe_code)]
 
-use std::sync::{
-   Arc,
-   PoisonError,
-};
+use std::sync::Arc;
 
 use phencord_sdk::{
    types::{
       Grant,
-      HostError,
       UiActionEvent,
    },
    types_v2::GrantV2,
    types_v2_rest::{
-      AttachmentPayload,
       PickerSendEvent,
       PickerVerdict,
       RestInterceptEvent,
-      RestResponse,
-      StoreSnapshotEntry,
    },
    types_v2_ui::{
       DynamicMenuItem,
@@ -40,12 +33,13 @@ use phencord_sdk::{
       KeybindEvent,
    },
 };
+use phencord_wasm_host::Answer;
 
 use super::{
-   bridge_get,
-   dispatch::{
-      flush_dispatch_transition,
-      publish_after_dispatch,
+   background::hand_over_events,
+   live::{
+      self,
+      with_plugins,
    },
    registry::{
       has_active_grant,
@@ -59,27 +53,13 @@ use crate::wasm_v2_io::{
    IoCallbacks,
 };
 
-fn with_host<R>(default: R, f: impl FnOnce(&mut phencord_wasm_host::WasmPluginHost) -> R) -> R {
-   let Some(lock) = bridge_get() else {
-      return default;
-   };
-   let (out, transition) = {
-      let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-      let out = st.host.as_mut().map_or(default, f);
-      let transition = publish_after_dispatch(&mut st);
-      (out, transition)
-   };
-   flush_dispatch_transition(transition);
-   out
-}
-
 fn dispatch_ui_node(plugin_id: &str, snap: &UiNodeSnapshot) -> Vec<UiOp> {
    if !has_active_grant_v2(GrantV2::UiTapLayout) {
       return Vec::new();
    }
-   with_host(Vec::new(), |host| {
+   with_plugins(Vec::new(), |p| {
       let mut node_ops_used = 0usize;
-      host.dispatch_ui(plugin_id, snap, &mut node_ops_used)
+      p.dispatch_ui(plugin_id, snap, &mut node_ops_used)
    })
 }
 
@@ -87,34 +67,16 @@ fn dispatch_ui_text(plugin_id: &str, snap: &UiTextSnapshot) -> Vec<UiTextOp> {
    if !has_active_grant_v2(GrantV2::UiTapText) {
       return Vec::new();
    }
-   with_host(Vec::new(), |host| host.dispatch_ui_text(plugin_id, snap))
+   with_plugins(Vec::new(), |p| p.dispatch_ui_text(plugin_id, snap))
 }
 
 fn dispatch_ui_action(plugin_id: &str, ev: &UiActionEvent) {
    if !has_active_grant(Grant::UiSurface) {
       return;
    }
-   let Some(lock) = bridge_get() else {
-      return;
-   };
-   let (toolbox_cfg, transition) = {
-      let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-      let handled = st
-         .host
-         .as_mut()
-         .is_some_and(|host| host.dispatch_ui_action_for(plugin_id, ev));
-      let toolbox_cfg = (handled && super::toolbox::is_toolbox_plugin(plugin_id)).then(|| {
-         st.config
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-      });
-      let transition = publish_after_dispatch(&mut st);
-      (toolbox_cfg, transition)
-   };
-   flush_dispatch_transition(transition);
-   if let Some(cfg) = toolbox_cfg {
-      super::toolbox::handle_ui_action(ev, &cfg);
+   let handled = with_plugins(false, |p| p.dispatch_ui_action_for(plugin_id, ev));
+   if handled && super::toolbox::is_toolbox_plugin(plugin_id) {
+      super::toolbox::handle_ui_action(ev, &super::current_config());
    }
 }
 
@@ -128,8 +90,8 @@ fn dispatch_ui_mouse_action(plugin_id: &str, ev: &UiMouseEvent) -> UiMouseVerdic
       return UiMouseVerdict::default();
    }
    let _scope = super::v2_backend_wave3::enter_mouse_action_scope();
-   let mut verdict = with_host(UiMouseVerdict::default(), |host| {
-      host.dispatch_ui_mouse_action(plugin_id, ev)
+   let mut verdict = with_plugins(UiMouseVerdict::default(), |p| {
+      p.dispatch_ui_mouse_action(plugin_id, ev)
    });
    if let Some(override_stop) =
       super::v2_wave4_bridge::after_ui_mouse_action(plugin_id, ev, verdict)
@@ -143,8 +105,8 @@ fn dispatch_build_menu_items(plugin_id: &str, target: &MenuTarget) -> Vec<Dynami
    if !has_active_grant_v2(GrantV2::ContextMenus) {
       return Vec::new();
    }
-   with_host(Vec::new(), |host| {
-      host.dispatch_build_menu_items(plugin_id, target)
+   with_plugins(Vec::new(), |p| {
+      p.dispatch_build_menu_items(plugin_id, target)
    })
 }
 
@@ -152,8 +114,8 @@ fn dispatch_menu_click(plugin_id: &str, item_id: &str, target: &MenuTarget) {
    if !has_active_grant_v2(GrantV2::ContextMenus) {
       return;
    }
-   with_host((), |host| {
-      host.dispatch_menu_click(plugin_id, item_id, target);
+   with_plugins((), |p| {
+      p.dispatch_menu_click(plugin_id, item_id, target);
    });
 }
 
@@ -161,8 +123,8 @@ fn dispatch_picker_send(plugin_id: &str, ev: &PickerSendEvent) -> PickerVerdict 
    if !has_active_grant_v2(GrantV2::PickerSend) {
       return PickerVerdict::Pass;
    }
-   with_host(PickerVerdict::Pass, |host| {
-      host.dispatch_picker_send_for(plugin_id, ev)
+   with_plugins(PickerVerdict::Pass, |p| {
+      p.dispatch_picker_send_for(plugin_id, ev)
    })
 }
 
@@ -170,59 +132,25 @@ fn dispatch_rewrite_upload_name(plugin_id: &str, original_name: &str) -> Option<
    if !has_active_grant_v2(GrantV2::UploadFilename) {
       return None;
    }
-   with_host(None, |host| {
-      host.dispatch_rewrite_upload_filename_for(plugin_id, original_name)
+   with_plugins(None, |p| {
+      p.dispatch_rewrite_upload_filename_for(plugin_id, original_name)
    })
 }
 
-fn dispatch_rest_response(plugin_id: &str, req_id: u64, res: Result<RestResponse, HostError>) {
-   with_host((), |host| {
-      host.dispatch_rest_response(plugin_id, req_id, res.as_ref().map_err(|&e| e));
-   });
-}
-
-fn dispatch_rest_intercept(plugin_id: &str, ev: &RestInterceptEvent) {
-   if !has_active_grant_v2(GrantV2::DiscordRestIntercept) {
-      return;
+fn queue_rest_event(plugin_id: &str, event: &Arc<RestInterceptEvent>) {
+   if live::get().is_some_and(|p| p.queue_rest_event(plugin_id, event)) {
+      hand_over_events();
    }
-   with_host((), |host| {
-      let _ = host.dispatch_rest_intercept_for(plugin_id, ev);
-   });
 }
 
-fn dispatch_attachment_response(
-   plugin_id: &str,
-   req_id: u64,
-   res: Result<AttachmentPayload, HostError>,
-) {
-   with_host((), |host| {
-      host.dispatch_attachment_response(plugin_id, req_id, res.as_ref().map_err(|&e| e));
-   });
+/// Leaves the answer to the event thread. Most come on Discord's UI thread.
+fn queue_answer(plugin_id: &str, answer: Answer) {
+   if live::get().is_some_and(|p| p.queue_answer(plugin_id, answer)) {
+      hand_over_events();
+   }
 }
 
-fn dispatch_store_response(
-   plugin_id: &str,
-   req_id: u64,
-   res: Result<Vec<StoreSnapshotEntry>, HostError>,
-) {
-   with_host((), |host| {
-      host.dispatch_store_response(plugin_id, req_id, res.as_deref().map_err(|&e| e));
-   });
-}
-
-fn dispatch_composer_text(plugin_id: &str, req_id: u64, text: Option<String>) {
-   with_host((), |host| {
-      host.dispatch_composer_text(plugin_id, req_id, text.as_deref());
-   });
-}
-
-fn dispatch_visible_channel(plugin_id: &str, req_id: u64, channel_id: Option<String>) {
-   with_host((), |host| {
-      host.dispatch_visible_channel(plugin_id, req_id, channel_id.as_deref());
-   });
-}
-
-fn dispatch_http_response(
+fn queue_http_response(
    plugin_id: &str,
    req_id: u64,
    resp: phencord_wasm_host::security_v2_http::HttpFetchResponse,
@@ -243,24 +171,22 @@ fn dispatch_http_response(
       body: resp.body,
       error: resp.error,
    };
-   with_host((), |host| {
-      host.dispatch_http_response(plugin_id, &ev);
-   });
+   queue_answer(plugin_id, Answer::Http(ev));
 }
 
 pub(super) fn dispatch_keybind(plugin_id: &str, ev: &KeybindEvent) {
    if !has_active_grant_v2(GrantV2::Keybind) {
       return;
    }
-   with_host((), |host| {
-      host.dispatch_keybind(plugin_id, ev);
+   with_plugins((), |p| {
+      p.dispatch_keybind(plugin_id, ev);
    });
 }
 
 /// Registers all `wasm_bridge` dispatchers into `wasm_v2_io` and
 /// `native_input::keybinds`.
 pub(super) fn register_io_callbacks() {
-   wasm_v2_io::http_fetch::set_http_response_callback(Some(Arc::new(dispatch_http_response)));
+   wasm_v2_io::http_fetch::set_http_response_callback(Some(Arc::new(queue_http_response)));
    super::v2_backend_wave3::register_keybind_dispatch();
    wasm_v2_io::set_callbacks(IoCallbacks {
       on_ui:                     Some(Arc::new(dispatch_ui_node)),
@@ -273,11 +199,21 @@ pub(super) fn register_io_callbacks() {
       on_menu_click:             Some(Arc::new(dispatch_menu_click)),
       on_picker_send:            Some(Arc::new(dispatch_picker_send)),
       rewrite_upload_name:       Some(Arc::new(dispatch_rewrite_upload_name)),
-      on_rest_response:          Some(Arc::new(dispatch_rest_response)),
-      on_rest_intercept:         Some(Arc::new(dispatch_rest_intercept)),
-      on_attachment_response:    Some(Arc::new(dispatch_attachment_response)),
-      on_store_response:         Some(Arc::new(dispatch_store_response)),
-      on_composer_text:          Some(Arc::new(dispatch_composer_text)),
-      on_visible_channel:        Some(Arc::new(dispatch_visible_channel)),
+      on_rest_response:          Some(Arc::new(|id, req_id, res| {
+         queue_answer(id, Answer::Rest(req_id, res));
+      })),
+      on_rest_intercept:         Some(Arc::new(queue_rest_event)),
+      on_attachment_response:    Some(Arc::new(|id, req_id, res| {
+         queue_answer(id, Answer::Attachment(req_id, res));
+      })),
+      on_store_response:         Some(Arc::new(|id, req_id, res| {
+         queue_answer(id, Answer::Store(req_id, res));
+      })),
+      on_composer_text:          Some(Arc::new(|id, req_id, text| {
+         queue_answer(id, Answer::ComposerText(req_id, text));
+      })),
+      on_visible_channel:        Some(Arc::new(|id, req_id, channel| {
+         queue_answer(id, Answer::VisibleChannel(req_id, channel));
+      })),
    });
 }

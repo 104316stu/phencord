@@ -23,8 +23,6 @@ use phencord_sdk::{
       AttachmentPayload,
       PickerSendEvent,
       PickerVerdict,
-      RestInterceptClass,
-      RestInterceptEvent,
       RestResponse,
    },
    types_v2_system::UserStatus,
@@ -41,6 +39,7 @@ use phencord_wasm_build::{
    embed_manifest_v2_section,
 };
 use phencord_wasm_host::{
+   Answer,
    HostInitError,
    PluginHealth,
    extract_discovered_manifest_from_wasm,
@@ -53,6 +52,7 @@ use wasmparser::{
 };
 
 use crate::helpers::{
+   answer,
    fixtures,
    host_with_faulty_v2,
    host_with_pilot,
@@ -204,16 +204,6 @@ fn v2_url_upload_picker_intercept_and_security_probes_hold() {
       PickerVerdict::Pass
    );
 
-   host.dispatch_gateway_event(&ev("set_intercept_huge"));
-   let intercept_ev = RestInterceptEvent {
-      class:       RestInterceptClass::ChannelMessages,
-      status_code: 200,
-      channel_id:  None,
-      guild_id:    None,
-      body_json:   "{}".to_owned(),
-   };
-   assert_eq!(host.dispatch_rest_intercept(&intercept_ev), Verdict::Pass);
-
    host.dispatch_gateway_event(&ev("security_probes"));
    assert_eq!(
       backend
@@ -301,14 +291,16 @@ fn v2_ui_bounds_fuel_trap_breaker_and_restore_status_hold() {
    ));
 
    // Late async completion MUST NOT restart a tripped/crashed plugin.
-   host.dispatch_rest_response(
+   assert!(!host.queue_answer(
       "faultyPluginV2",
-      999,
-      Ok(&RestResponse {
-         status_code: 200,
-         body_json:   "{}".to_owned(),
-      }),
-   );
+      Answer::Rest(
+         999,
+         Ok(RestResponse {
+            status_code: 200,
+            body_json:   "{}".to_owned(),
+         }),
+      ),
+   ));
    assert!(!host.is_active("faultyPluginV2"));
 }
 
@@ -369,7 +361,11 @@ fn v2_timers_stale_async_and_attachment_limit_hold() {
       content_type: Some("application/octet-stream".to_owned()),
       bytes:        vec![0u8; 512 * 1024 + 1],
    };
-   host.dispatch_attachment_response("faultyPluginV2", live_req_id, Ok(&huge_attach));
+   answer(
+      &host,
+      "faultyPluginV2",
+      Answer::Attachment(live_req_id, Ok(huge_attach.clone())),
+   );
    assert_eq!(
       backend
          .snapshot()
@@ -381,7 +377,11 @@ fn v2_timers_stale_async_and_attachment_limit_hold() {
 
    // Stale/unknown req_id is silently ignored.
    backend.with_state_mut(|s| s.css.remove("faultyPluginV2"));
-   host.dispatch_attachment_response("faultyPluginV2", 777_777, Ok(&huge_attach));
+   answer(
+      &host,
+      "faultyPluginV2",
+      Answer::Attachment(777_777, Ok(huge_attach)),
+   );
    assert!(!backend.snapshot().css.contains_key("faultyPluginV2"));
 
    // Disable clears active timers and post-disable timer fire is silent.

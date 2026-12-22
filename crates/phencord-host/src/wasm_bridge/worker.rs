@@ -29,6 +29,7 @@ use phencord_common::{
 };
 
 use super::{
+   background::start_chosen,
    bridge_get,
    paths_have_wasm_file,
    rescan_disk_no_apply,
@@ -177,8 +178,23 @@ pub(super) fn execute_batch(batch: CoalescedBatch) {
    }
 }
 
+/// Runs `f` and logs its panic under the name of the thread.
+pub(super) fn log_panic(thread: &str, f: impl FnOnce()) {
+   if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+      let msg = payload
+         .downcast_ref::<&str>()
+         .copied()
+         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+         .unwrap_or("non-string panic payload");
+      log::error!("wasm_plugins: {thread} panicked: {msg}");
+   }
+}
+
 fn worker_loop(rx: Receiver<WasmCmd>) {
-   while let Ok(first) = rx.recv() {
+   let mut newer = None;
+   #[cfg(test)]
+   let mut barriers = Vec::new();
+   while let Some(first) = newer.take().or_else(|| rx.recv().ok()) {
       let mut extra = Vec::new();
       while let Ok(next) = rx.try_recv() {
          extra.push(next);
@@ -186,20 +202,21 @@ fn worker_loop(rx: Receiver<WasmCmd>) {
       #[allow(unused_mut)]
       let mut batch = coalesce_cmds(first, extra);
       #[cfg(test)]
-      let barriers = std::mem::take(&mut batch.barriers);
-      if let Err(payload) =
-         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute_batch(batch)))
-      {
-         let msg = payload
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("non-string panic payload");
-         log::error!("wasm_plugins: phencord-wasm-worker panicked: {msg}");
-      }
+      barriers.append(&mut batch.barriers);
+      log_panic("phencord-wasm-worker", || {
+         execute_batch(batch);
+         // A command that comes meanwhile goes first, and what is left to start
+         // follows it.
+         start_chosen(|| {
+            newer = rx.try_recv().ok();
+            newer.is_none()
+         });
+      });
       #[cfg(test)]
-      for tx in barriers {
-         let _ = tx.send(());
+      if newer.is_none() {
+         for tx in barriers.drain(..) {
+            let _ = tx.send(());
+         }
       }
    }
 }

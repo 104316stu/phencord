@@ -22,12 +22,15 @@ use crate::plugins::api::{
    UiTarget,
 };
 
-/// Text model (`UiTapSigs::text_model_rva`): the runs `Vec<TextRun>` (`cap`,
-/// `ptr`, `len`) and the text. `locate_ui_tap` checks these stores before it
-/// reports the builder.
-const MODEL_RUNS_PTR_OFF: usize = 0xD8;
-const MODEL_RUNS_LEN_OFF: usize = 0xE0;
-const MODEL_TEXT_OFF: usize = 0xE8;
+/// The runs `Vec<TextRun>` (`cap`, `ptr`, `len`) of a text model
+/// (`UiTapSigs::text_model_rva`) and the text right behind it.
+const MODEL_RUNS_PTR_OFF: usize = 8;
+const MODEL_RUNS_LEN_OFF: usize = 0x10;
+const MODEL_TEXT_OFF: usize = 0x18;
+/// Where they start in the model, right behind a `TextStyle` of `0xc8` bytes.
+/// In Discord 2.0.101081 the model has a tag word in front of that,
+/// [`find_runs`] tells whether it does.
+const RUNS_OFFS: [usize; 2] = [0xC8, 0xD0];
 /// `TextRun`: colour (`Hsla`) at 0, byte length at 0x40.
 const RUN_SIZE: usize = 0x90;
 const RUN_COLOR_OFF: usize = 0;
@@ -68,9 +71,9 @@ pub struct UiText<'a> {
 #[allow(dead_code)]
 impl<'a> UiText<'a> {
    /// # Safety
-   /// `model` must be a text model the original builder just filled, used by
-   /// nobody else for `'a`, `ancestors` live `Interactivity`s of the `Div`s
-   /// around it and `path` the live id path of the nearest of them with an id.
+   /// `model` must come from [`find_runs`] on a text model used by nobody else
+   /// for `'a`, `ancestors` be live `Interactivity`s of the `Div`s around it
+   /// and `path` the live id path of the nearest of them with an id.
    pub(super) unsafe fn new(
       model: *mut u8,
       syms: &'static TapSyms,
@@ -394,19 +397,57 @@ impl<'a> UiText<'a> {
    }
 }
 
+/// What the text model builder takes over from its arguments: a `SharedString`
+/// and an `Option<Vec<TextRun>>`.
+#[derive(Clone, Copy)]
+pub(super) struct BuilderArgs {
+   text: [u64; 3],
+   runs: [u64; 3],
+}
+
+impl BuilderArgs {
+   /// # Safety
+   /// `text` and `runs` must be the arguments of a call that has not begun.
+   pub(super) unsafe fn read(text: *const u8, runs: *const u8) -> Self {
+      // SAFETY: per the contract both hold three words.
+      unsafe {
+         Self {
+            text: text.cast::<[u64; 3]>().read_unaligned(),
+            runs: runs.cast::<[u64; 3]>().read_unaligned(),
+         }
+      }
+   }
+}
+
+/// Finds the runs and the text in a `model` the builder filled from `args`.
+/// Returns `None` when they are not where any known Discord keeps them.
+///
+/// # Safety
+/// `model` must be a text model the original builder just filled.
+pub(super) unsafe fn find_runs(model: *mut u8, args: &BuilderArgs) -> Option<*mut u8> {
+   RUNS_OFFS.into_iter().find_map(|off| {
+      // SAFETY: a model is larger than the six words behind either offset.
+      let (at, [runs, text]) = unsafe {
+         let at = model.add(off);
+         (at, at.cast::<[[u64; 3]; 2]>().read_unaligned())
+      };
+      // Without runs the builder makes one for the whole text.
+      let one_run = matches!(runs, [1, ptr, 1] if ptr != 0);
+      (text == args.text && (runs == args.runs || one_run)).then_some(at)
+   })
+}
+
 /// Applies an arbitrary GPUI HSLA color (`[h, s, l, a]`) to every run in
 /// `model`.
 ///
 /// # Safety
-/// `model` must be a live text model just built by Discord's text model
-/// builder.
+/// `model` must come from [`find_runs`] on a live text model.
 pub(super) unsafe fn apply_text_color(model: *mut u8, hsla: [f32; 4]) -> bool {
    if model.is_null() {
       return false;
    }
    // SAFETY: `model` holds `Vec<TextRun>` `(ptr, len)` at `MODEL_RUNS_PTR_OFF`
-   // / `MODEL_RUNS_LEN_OFF` (verified by
-   // `locate_ui_tap::is_text_model_builder`).
+   // / `MODEL_RUNS_LEN_OFF` (see `find_runs`).
    let (ptr, len) = unsafe {
       (
          model

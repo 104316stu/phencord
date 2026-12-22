@@ -238,7 +238,10 @@ fn rest_subscriptions_union_and_drainer_delivers_then_stops() {
    let rec_cb = Arc::clone(&received);
    state::set_callbacks(IoCallbacks {
       on_rest_intercept: Some(Arc::new(move |pid, ev| {
-         rec_cb.lock().unwrap().push((pid.to_owned(), ev.clone()));
+         rec_cb
+            .lock()
+            .unwrap()
+            .push((pid.to_owned(), RestInterceptEvent::clone(ev)));
       })),
       ..IoCallbacks::default()
    });

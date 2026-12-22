@@ -8,7 +8,15 @@ use std::{
       BTreeMap,
       BTreeSet,
    },
-   sync::Mutex,
+   sync::{
+      Mutex,
+      PoisonError,
+      mpsc::{
+         Receiver,
+         Sender,
+         channel,
+      },
+   },
 };
 
 use phencord_sdk::types::{
@@ -52,6 +60,7 @@ pub struct MockHostState {
    pub css:                        BTreeMap<String, String>,
    pub semantic_tokens:            BTreeMap<String, Vec<ThemeToken>>,
    pub refreshes:                  Vec<String>,
+   pub event_accounts:             Vec<Option<String>>,
    pub revoked_plugins:            Vec<String>,
    pub v2:                         MockHostStateV2,
 }
@@ -60,12 +69,45 @@ pub struct MockHostState {
 /// and call log.
 #[derive(Debug, Default)]
 pub struct MockHostBackend {
-   pub(super) state: Mutex<MockHostState>,
+   pub(super) state:      Mutex<MockHostState>,
+   pub(super) held_event: Hold,
+   pub(super) held_css:   Hold,
+}
+
+/// Holds up a plugin until the test lets it go on.
+#[derive(Debug, Default)]
+pub(super) struct Hold(Mutex<Option<(Sender<()>, Receiver<()>)>>);
+
+impl Hold {
+   fn next(&self) -> (Receiver<()>, Sender<()>) {
+      let (entered_tx, entered_rx) = channel();
+      let (release_tx, release_rx) = channel();
+      *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((entered_tx, release_rx));
+      (entered_rx, release_tx)
+   }
+   pub(super) fn wait(&self) {
+      let held = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+      if let Some((entered, release)) = held {
+         let _ = entered.send(());
+         let _ = release.recv();
+      }
+   }
 }
 
 impl MockHostBackend {
    pub fn new() -> Self {
       Self::default()
+   }
+   /// Holds up the next gateway event handed to a plugin. The receiver hears
+   /// when the plugin got there, and the event goes on once the sender is
+   /// dropped.
+   pub fn hold_next_event(&self) -> (Receiver<()>, Sender<()>) {
+      self.held_event.next()
+   }
+   /// Same as [`Self::hold_next_event`] for the next CSS a plugin sets, which
+   /// the test plugins do in `enable()`.
+   pub fn hold_next_css(&self) -> (Receiver<()>, Sender<()>) {
+      self.held_css.next()
    }
    pub fn with_state_mut<R>(&self, f: impl FnOnce(&mut MockHostState) -> R) -> R {
       let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());

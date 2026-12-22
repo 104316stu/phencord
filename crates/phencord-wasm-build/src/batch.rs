@@ -232,6 +232,10 @@ pub(crate) fn resolve_workspace_batches(
    Some(groups.into_values().collect())
 }
 
+/// Keeps plugins built for size, dependencies included. The workspace has its
+/// dependencies built for speed because of Wasmtime.
+pub(crate) const DEPENDENCIES_FOR_SIZE: &str = r#"profile.release.package."*".opt-level="s""#;
+
 fn build_workspace_batch(
    workspace_root: &Path,
    target_dir: &Path,
@@ -242,6 +246,8 @@ fn build_workspace_batch(
    let mut cmd = Command::new(cargo_program());
    cmd.arg("build")
       .arg("--release")
+      .arg("--config")
+      .arg(DEPENDENCIES_FOR_SIZE)
       .arg("--target")
       .arg(WASM_TARGET_TRIPLE)
       .arg("--manifest-path")

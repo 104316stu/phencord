@@ -33,6 +33,8 @@ use phencord_wasm_build::{
    write_atomic,
 };
 use phencord_wasm_host::{
+   Answer,
+   LivePlugins,
    MockHostBackend,
    WasmPluginHost,
 };
@@ -758,6 +760,13 @@ fn read_leb_u32(bytes: &[u8], pos: &mut usize) -> u32 {
       }
       shift += 7;
       assert!(shift < 35, "LEB128 u32 overflow");
+   }
+}
+
+/// Hands plugin `id` the answer to one of its requests.
+pub fn answer(plugins: &LivePlugins, id: &str, answer: Answer) {
+   if plugins.queue_answer(id, answer) {
+      plugins.run_waiting_events(1);
    }
 }
 

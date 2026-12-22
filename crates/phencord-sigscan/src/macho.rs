@@ -1,3 +1,4 @@
+#[cfg(target_os = "macos")] use crate::image::Tables;
 use crate::{
    build_id::macho_uuid,
    image::{
@@ -265,7 +266,7 @@ pub fn parse_offline<'a>(bytes: &'a [u8]) -> Result<BinaryImage<'a>, ParseError>
 /// Assumes the main executable segments reported by dyld stay mapped for the
 /// lifetime of the process.
 #[cfg(target_os = "macos")]
-pub unsafe fn parse_live_main() -> Result<BinaryImage<'static>, ParseError> {
+pub unsafe fn parse_live_main(tables: Tables) -> Result<BinaryImage<'static>, ParseError> {
    const MH_EXECUTE: u32 = 2;
 
    extern "C" {
@@ -425,6 +426,7 @@ pub unsafe fn parse_live_main() -> Result<BinaryImage<'static>, ParseError> {
    }
 
    let text = text_sec.ok_or(ParseError::MissingSection("__TEXT,__text"))?;
+   let func_starts_loc = func_starts_loc.filter(|_| tables == Tables::Read);
    let function_starts = if let Some((dataoff, datasize)) = func_starts_loc {
       if linkedit_base != 0 && datasize > 0 {
          let rel_off = dataoff

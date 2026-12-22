@@ -111,6 +111,8 @@ pub use presence::{
    outgoing_activity_flags,
    transform_outbound_presence_status,
 };
+#[cfg(test)]
+pub use presence_loop::presence_publish_requests;
 #[cfg_attr(test, allow(unused_imports))]
 pub use presence_loop::request_presence_publish;
 #[allow(unused_imports)]

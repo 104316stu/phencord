@@ -125,6 +125,38 @@ fn build_valid_bundle(plugins: &[(&str, &str, Vec<u8>)], dot_slash: bool) -> (Ve
 }
 
 #[test]
+fn bundle_is_read_by_plugin_id_when_it_verifies() {
+   let [one, two] = [b"one", b"two"].map(|tag| fake_component(tag));
+   let (bundle, _) = build_valid_bundle(
+      &[
+         ("alpha", "a.wasm", one.clone()),
+         ("beta", "b.wasm", two.clone()),
+      ],
+      false,
+   );
+   assert_eq!(
+      read_builtin_plugins(&bundle).unwrap(),
+      BTreeMap::from([
+         ("alpha".to_owned(), one.clone()),
+         ("beta".to_owned(), two.clone())
+      ])
+   );
+
+   assert!(read_builtin_plugins(b"not a bundle").is_err());
+   let manifest = build_manifest_json(&[("alpha", "a.wasm", &one)]);
+   let replaced = build_raw_tar_gz(&[
+      (
+         WASM_MANIFEST_ASSET_NAME,
+         EntryType::Regular,
+         &manifest,
+         None,
+      ),
+      ("a.wasm", EntryType::Regular, &two, None),
+   ]);
+   assert!(read_builtin_plugins(&replaced).is_err());
+}
+
+#[test]
 fn roundtrip_install_supports_flat_and_dot_slash_entries_with_0700_0600_perms() {
    for dot_slash in [false, true] {
       let root = temp_dir(if dot_slash { "dotslash" } else { "flat" });
@@ -862,4 +894,10 @@ fn accepts_discord_desktop_dotted_plugin_ids_and_rejects_malformed_dots() {
          "expected invalid id {bad:?}"
       );
    }
+}
+
+#[test]
+fn bundle_over_the_size_limit_is_not_read() {
+   let err = read_builtin_plugins(&vec![0; MAX_WASM_BUNDLE_BYTES + 1]).unwrap_err();
+   assert!(err.to_string().contains("safety limit"), "{err}");
 }

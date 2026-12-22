@@ -14,6 +14,7 @@ use std::{
    sync::{
       PoisonError,
       atomic::{
+         AtomicBool,
          AtomicU64,
          Ordering,
       },
@@ -21,19 +22,24 @@ use std::{
 };
 
 static ACTIVE_GATEWAY_EVENTS_MASK: AtomicU64 = AtomicU64::new(0);
+/// An activity was held back for a plugin that did not run yet.
+static ACTIVITY_HELD_BACK: AtomicBool = AtomicBool::new(false);
 
-use phencord_sdk::types_v2_system::{
-   ClientUiPolicyPatch,
-   MessageAlertPolicy,
-   SearchQueryPolicy,
-   ShowAllButtonsConfig,
-   SuperReactionConfig,
-   UserStatus,
-};
 #[cfg(test)]
 use phencord_sdk::types_v2_system::{
    CustomRpcSnapshot,
    MusicRpcSnapshot,
+};
+use phencord_sdk::{
+   types_v2::GrantV2,
+   types_v2_system::{
+      ClientUiPolicyPatch,
+      MessageAlertPolicy,
+      SearchQueryPolicy,
+      ShowAllButtonsConfig,
+      SuperReactionConfig,
+      UserStatus,
+   },
 };
 use phencord_wasm_host::security_v2::{
    MAX_URL_BYTES,
@@ -42,6 +48,7 @@ use phencord_wasm_host::security_v2::{
 };
 
 use super::{
+   super::registry::awaits_plugin_with,
    AUTO_DND_ACTIVE,
    CUSTOM_IDLE_ACTIVE,
    EXPERIMENTS_ACTIVE,
@@ -114,8 +121,12 @@ pub(crate) fn should_skip_url_confirm(raw_url: &str) -> bool {
       .any(|p| p.trust_all_public_https || p.trusted_domains.iter().any(|d| d == &lower_host))
 }
 
+/// Also `true` until a plugin that may hide typing runs.
 #[inline]
 pub(crate) fn should_suppress_typing(channel_id: &str, guild_id: Option<&str>) -> bool {
+   if awaits_plugin_with(GrantV2::TypingPolicy) {
+      return true;
+   }
    if !TYPING_POLICY_ACTIVE.load(Ordering::Acquire) {
       return false;
    }
@@ -164,7 +175,17 @@ pub(crate) fn message_alert_policy_for(channel_id: u64) -> Option<MessageAlertPo
       .cloned()
 }
 
+/// Also `true` until a plugin that may hide activities runs. Discord sends its
+/// presence again after that, see [`publish_held_back_activity`].
 pub(crate) fn should_filter_outbound_activity(kind: u8, name: &str, app_id: Option<u64>) -> bool {
+   // Custom Status is not an activity to hide.
+   if kind != 4 && awaits_plugin_with(GrantV2::PresenceControl) {
+      ACTIVITY_HELD_BACK.store(true, Ordering::SeqCst);
+      // Unless the plugin came just now and nobody would look at the mark.
+      if awaits_plugin_with(GrantV2::PresenceControl) {
+         return true;
+      }
+   }
    if !PRESENCE_FILTER_ACTIVE.load(Ordering::Acquire) {
       return false;
    }
@@ -195,6 +216,13 @@ pub(crate) fn should_filter_outbound_activity(kind: u8, name: &str, app_id: Opti
       let listed = match_id || match_name;
       if p.whitelist_mode { !listed } else { listed }
    })
+}
+
+/// Has Discord send the activities that waited for a plugin.
+pub(in crate::wasm_bridge) fn publish_held_back_activity() {
+   if ACTIVITY_HELD_BACK.swap(false, Ordering::SeqCst) {
+      crate::plugin_bus::request_presence_publish();
+   }
 }
 
 pub(crate) fn auto_dnd_status_override(has_playing_game: bool, current_status: u8) -> Option<u8> {
@@ -354,9 +382,10 @@ pub(crate) fn is_no_f1_active() -> bool {
 pub(crate) fn is_no_middle_click_paste_active() -> bool {
    INPUT_NO_MIDDLE_CLICK.load(Ordering::Acquire)
 }
+/// Also `true` until a plugin that may hide the badge runs.
 #[inline]
 pub(crate) fn should_suppress_system_badge() -> bool {
-   SYSTEM_BADGE_SUPPRESSED.load(Ordering::Acquire)
+   SYSTEM_BADGE_SUPPRESSED.load(Ordering::Acquire) || awaits_plugin_with(GrantV2::SystemBadge)
 }
 
 pub(crate) fn get_panel_snapshot(plugin_id: &str, panel_id: &str) -> Option<String> {

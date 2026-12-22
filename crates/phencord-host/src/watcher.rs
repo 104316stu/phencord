@@ -1004,7 +1004,7 @@ mod scope_tests {
       );
       crate::wasm_bridge::drain_worker_for_tests();
       assert_eq!(
-         crate::wasm_bridge::current_config_for_tests()
+         crate::wasm_bridge::current_config()
             .plugins
             .get("disableCallIdle"),
          Some(&true)
@@ -1016,7 +1016,7 @@ mod scope_tests {
       crate::wasm_bridge::drain_worker_for_tests();
 
       assert_eq!(
-         crate::wasm_bridge::current_config_for_tests()
+         crate::wasm_bridge::current_config()
             .plugins
             .get("disableCallIdle"),
          Some(&true),

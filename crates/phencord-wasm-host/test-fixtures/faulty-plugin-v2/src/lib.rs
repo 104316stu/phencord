@@ -7,7 +7,8 @@ use phencord_sdk::{
     ClientUiPolicyPatch, CustomRpcSnapshot, Cx, CxV2, DispatchPhase, FilenameAnonymiseMode,
     GatewayEvent, GetMessageRoute, HostError, LocalOverlayRequest, LocalOverlayTransport,
     MouseButton, MusicRpcSnapshot, OpenUrlRequest, PickerSendEvent, PickerVerdict, Plugin,
-    PluginError, PluginManifest, PluginManifestV2, PluginV2, RestInterceptEvent, RestResponse,
+    PluginError, PluginManifest, PluginManifestV2, PluginV2, RestInterceptClass, RestInterceptEvent,
+    RestResponse,
     RestRoute, RpcButton, Settings, StoreSnapshotEntry, UiBoxSpec, UiElement, UiLeafElement,
     UiMouseBinding, UiNodeSnapshot, UiOp, UiTextSpec, UploadFilenamePolicy, UrlVerdict,
     UserStatus, Verdict, AttachmentPayload, PatchMessageEmbedsRoute,
@@ -69,7 +70,6 @@ pub struct FaultyPluginV2 {
     url_mode: String,
     upload_mode: String,
     picker_mode: String,
-    intercept_mode: String,
 }
 
 impl Plugin for FaultyPluginV2 {
@@ -98,6 +98,9 @@ impl PluginV2 for FaultyPluginV2 {
             .restore_status_on_disable(Some(UserStatus::Online))?;
         cx.system().set_input_policy(Some(true), None)?;
         cx.system().set_input_policy(None, Some(false))?;
+        if cx.settings().mode == "ask_in_enable" {
+            cx.system().request_visible_channel()?;
+        }
         let _ = cx.ui().set_css("/* v2 enabled */");
         Ok(())
     }
@@ -126,7 +129,11 @@ impl PluginV2 for FaultyPluginV2 {
             "set_upload_bidi" => self.upload_mode = "bidi".to_owned(),
             "set_upload_con" => self.upload_mode = "con".to_owned(),
             "set_picker_huge" => self.picker_mode = "huge".to_owned(),
-            "set_intercept_huge" => self.intercept_mode = "huge".to_owned(),
+            "read_messages" => {
+                let _ = cx
+                    .rest()
+                    .subscribe_rest_responses(&[RestInterceptClass::ChannelMessages]);
+            }
             "security_probes" => run_security_probes(cx),
             "timer_probes" => run_timer_probes(cx),
             "attachment_probe" => {
@@ -233,14 +240,13 @@ impl PluginV2 for FaultyPluginV2 {
 
     fn on_rest_intercept(
         &mut self,
-        _cx: &mut CxV2<'_, Self::Settings>,
-        _ev: &RestInterceptEvent,
+        cx: &mut CxV2<'_, Self::Settings>,
+        ev: &RestInterceptEvent,
     ) -> Verdict {
-        if self.intercept_mode == "huge" {
-            Verdict::Modified("m".repeat(300 * 1024))
-        } else {
-            Verdict::Pass
-        }
+        let _ = cx
+            .ui()
+            .set_css(&format!("/* {:?}:{} */", ev.class, ev.body_json.len()));
+        Verdict::Pass
     }
 
     fn on_rest_response(
@@ -261,7 +267,10 @@ impl PluginV2 for FaultyPluginV2 {
         res: Result<&AttachmentPayload, HostError>,
     ) {
         let tag = match res {
-            Ok(p) => format!("ok:{}", p.bytes.len()),
+            Ok(p) => {
+                read_all(&p.bytes);
+                format!("ok:{}", p.bytes.len())
+            }
             Err(e) => format!("err:{e:?}"),
         };
         let _ = cx.ui().set_css(&format!("/* attach:{req_id}:{tag} */"));
@@ -390,6 +399,15 @@ fn run_security_probes(cx: &mut CxV2<'_, FaultyV2Settings>) {
     let _ = cx.ui().set_css(&format!(
         "/* sec:attach={bad_attach}:port={bad_port}:ov={huge_overlay}:up={bad_upload}:sf={bad_sf}:wr={no_write}:mus={bad_music}:btn={bad_rpc_btn} */"
     ));
+}
+
+/// Takes about half as long as to parse JSON of that size.
+fn read_all(bytes: &[u8]) {
+    for _ in 0..4 {
+        for byte in bytes {
+            core::hint::black_box(*byte);
+        }
+    }
 }
 
 fn run_timer_probes(cx: &mut CxV2<'_, FaultyV2Settings>) {

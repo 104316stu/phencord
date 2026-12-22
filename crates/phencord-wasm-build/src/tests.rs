@@ -479,7 +479,12 @@ fn packages_faulty_plugin_component_with_embedded_manifest() {
    assert_eq!(manifest.id, "faultyPlugin");
    assert_eq!(manifest.name, "FaultyPlugin");
    assert!(!manifest.default_enabled);
-   assert_eq!(manifest.needs, vec![Grant::Gateway, Grant::DynamicTheme]);
+   assert_eq!(manifest.needs, vec![
+      Grant::Gateway,
+      Grant::DynamicTheme,
+      Grant::OutgoingMessage,
+      Grant::EditMessage
+   ]);
    assert_eq!(manifest.settings.len(), 1);
    assert_eq!(manifest.settings[0].key, "mode");
    assert!(matches!(

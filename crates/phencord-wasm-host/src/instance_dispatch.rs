@@ -56,6 +56,7 @@ use crate::{
       BUDGET_HOT_VOICE,
       BUDGET_LIFECYCLE,
    },
+   security_v2::gateway_event_budget,
 };
 
 impl ActiveInstance {
@@ -99,7 +100,7 @@ impl ActiveInstance {
    ) -> Result<(), String> {
       match self {
          Self::V1(i) => {
-            arm_call(&mut i.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
+            arm_call(&mut i.store, gateway_event_budget(event)).map_err(fmt_wt_err)?;
             let wit_ev = gateway_event_to_wit(event);
             let _g = wd.enter();
             i.bindings
@@ -117,7 +118,7 @@ impl ActiveInstance {
    ) -> Result<Verdict, String> {
       match self {
          Self::V1(i) => {
-            arm_call(&mut i.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
+            arm_call(&mut i.store, BUDGET_EVENT.reading(s.len())).map_err(fmt_wt_err)?;
             let _g = wd.enter();
             i.bindings
                .call_on_outgoing_message(&mut i.store, s)
@@ -131,7 +132,7 @@ impl ActiveInstance {
    pub fn call_on_edit_message(&mut self, wd: &EpochWatchdog, s: &str) -> Result<Verdict, String> {
       match self {
          Self::V1(i) => {
-            arm_call(&mut i.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
+            arm_call(&mut i.store, BUDGET_EVENT.reading(s.len())).map_err(fmt_wt_err)?;
             let _g = wd.enter();
             i.bindings
                .call_on_edit_message(&mut i.store, s)
@@ -149,7 +150,7 @@ impl ActiveInstance {
    ) -> Result<Verdict, String> {
       match self {
          Self::V1(i) => {
-            arm_call(&mut i.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
+            arm_call(&mut i.store, BUDGET_EVENT.reading(s.len())).map_err(fmt_wt_err)?;
             let _g = wd.enter();
             i.bindings
                .call_on_incoming_message(&mut i.store, s)

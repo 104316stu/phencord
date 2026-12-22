@@ -39,6 +39,25 @@ pub struct CallBudget {
    pub epoch_ticks: u64,
 }
 
+impl CallBudget {
+   /// Adds what a plugin needs to work through `bytes` of JSON. Reading it
+   /// takes up to 110 fuel per byte, and betterSessions uses 290 in all.
+   /// Nothing is added for the part above 1 MiB.
+   #[must_use]
+   pub const fn reading(self, bytes: usize) -> Self {
+      const MAX_BYTES: u64 = 1024 * 1024;
+      let bytes = if bytes as u64 > MAX_BYTES {
+         MAX_BYTES
+      } else {
+         bytes as u64
+      };
+      Self {
+         fuel:        self.fuel + bytes * 320,
+         epoch_ticks: self.epoch_ticks + bytes / 2048,
+      }
+   }
+}
+
 /// Budget for reading `export manifest()`.
 pub const BUDGET_MANIFEST: CallBudget = CallBudget {
    fuel:        1_000_000,

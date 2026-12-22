@@ -8,9 +8,12 @@ use std::collections::{
    BTreeSet,
 };
 
-use phencord_sdk::types_v2_system::{
-   ClientUiPolicyPatch,
-   UserStatus,
+use phencord_sdk::{
+   types_v2_rest::RestInterceptClass,
+   types_v2_system::{
+      ClientUiPolicyPatch,
+      UserStatus,
+   },
 };
 
 use crate::{
@@ -108,7 +111,7 @@ pub(crate) struct OwnedResourcesV2 {
    pub has_picker_policy:         bool,
    pub has_upload_policy:         bool,
    pub has_upload_callback:       bool,
-   pub has_rest_intercept_sub:    bool,
+   pub rest_classes:              Vec<RestInterceptClass>,
    pub in_flight_requests:        BTreeMap<u64, RequestKind>,
    pub has_typing_policy:         bool,
    pub has_message_alert_policy:  bool,
@@ -176,7 +179,7 @@ impl OwnedResourcesV2 {
          || self.has_picker_policy
          || self.has_upload_policy
          || self.has_upload_callback
-         || self.has_rest_intercept_sub
+         || !self.rest_classes.is_empty()
          || !self.in_flight_requests.is_empty()
          || self.has_typing_policy
          || self.has_message_alert_policy
@@ -227,7 +230,7 @@ impl OwnedResourcesV2 {
       if std::mem::take(&mut self.has_upload_callback) {
          let _ = backend.set_upload_filename_callback(plugin_id, false);
       }
-      if std::mem::take(&mut self.has_rest_intercept_sub) {
+      if !std::mem::take(&mut self.rest_classes).is_empty() {
          let _ = backend.subscribe_rest_responses(plugin_id, &[]);
       }
       for req_id in std::mem::take(&mut self.in_flight_requests).into_keys() {

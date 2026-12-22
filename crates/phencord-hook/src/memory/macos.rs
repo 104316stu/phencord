@@ -14,8 +14,14 @@ const MAP_JIT: i32 = 0x0800;
 
 static PATCH_LOCK: Mutex<()> = Mutex::new(());
 
+/// Two threads that stop all others at once would stop each other for good.
+#[cfg(test)]
+pub(super) fn lock_patch() -> std::sync::MutexGuard<'static, ()> {
+   PATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 extern "C" {
-   static mach_task_self_: u32;
+   pub(super) static mach_task_self_: u32;
    fn sys_icache_invalidate(start: *mut std::ffi::c_void, len: usize);
    #[cfg(target_arch = "aarch64")]
    fn pthread_jit_write_protect_np(enabled: i32);

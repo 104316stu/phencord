@@ -52,10 +52,12 @@ struct MockNavHost {
    mono_ms:          u64,
    unix_ms:          u64,
    current_user_id:  Option<String>,
+   own_accounts:     Vec<&'static str>,
    store:            BTreeMap<String, String>,
    ui_targets:       Vec<UiTarget>,
    navigations:      Vec<NavRoute>,
    visible_requests: u64,
+   no_answers:       bool,
    cancelled:        Vec<u64>,
 }
 
@@ -97,8 +99,8 @@ impl HostApi for MockNavHost {
    fn current_user_id(&mut self) -> Result<Option<String>, HostError> {
       Ok(self.current_user_id.clone())
    }
-   fn is_own_account(&mut self, _: &str) -> Result<bool, HostError> {
-      Ok(false)
+   fn is_own_account(&mut self, id: &str) -> Result<bool, HostError> {
+      Ok(self.own_accounts.contains(&id))
    }
    fn is_foreign_user(&mut self, _: &str) -> Result<bool, HostError> {
       Ok(false)
@@ -183,6 +185,9 @@ impl HostApiV2 for MockNavHost {
    }
 
    fn request_visible_channel(&mut self) -> Result<u64, HostError> {
+      if self.no_answers {
+         return Err(HostError::Unavailable);
+      }
       self.visible_requests += 1;
       Ok(self.visible_requests)
    }
@@ -426,6 +431,157 @@ fn restores_once_per_account_and_skips_reidentify() {
       &ev("READY", sample_ready(ACCT_OTHER)),
    );
    assert!(host.navigations.is_empty());
+}
+
+#[test]
+fn late_ready_moves_nobody_who_opened_a_channel() {
+   let saved_route = || NavRoute::GuildChannel(LAB_GUILD.to_string(), LAB_LINKS.to_string());
+   // The plugin comes up while Discord is logged in already.
+   let ready = |host: &mut MockNavHost, account| {
+      host.current_user_id = Some(ACCT_ME.to_owned());
+      let mut p = KeepCurrentChannel::default();
+      p.apply_enable(&mut CxV2::new(host)).unwrap();
+      p.record_channel(
+         Some(account),
+         Some(&LAB_GUILD.to_string()),
+         &LAB_LINKS.to_string(),
+         10_000,
+      );
+      p.handle_gateway_event(&mut CxV2::new(host), &ev("READY", sample_ready(account)));
+      p
+   };
+
+   for (open, navigations) in [
+      (Some(LAB_GENERAL.to_string()), vec![]),
+      (None, vec![saved_route()]),
+   ] {
+      let mut host = MockNavHost::default();
+      let mut p = ready(&mut host, ACCT_ME);
+      assert!(host.navigations.is_empty(), "asks first");
+      p.on_visible_channel(&mut CxV2::new(&mut host), 1, open.as_deref());
+      assert_eq!(host.navigations, navigations);
+      // It is over with this answer.
+      p.on_visible_channel(&mut CxV2::new(&mut host), 1, None);
+      assert_eq!(host.navigations, navigations);
+   }
+
+   // Nobody can have opened a channel of an account that comes later.
+   let mut host = MockNavHost::default();
+   ready(&mut host, ACCT_OTHER);
+   assert_eq!(host.navigations, vec![saved_route()]);
+
+   // Discord does not tell which channel is open.
+   let mut host = MockNavHost {
+      no_answers: true,
+      ..Default::default()
+   };
+   ready(&mut host, ACCT_ME);
+   assert_eq!(host.navigations, vec![saved_route()]);
+
+   let mut host = MockNavHost::default();
+   let mut p = ready(&mut host, ACCT_ME);
+   p.apply_disable(&mut CxV2::new(&mut host));
+   assert_eq!(host.cancelled, [1]);
+}
+
+#[test]
+fn late_ready_of_two_accounts_moves_nobody_and_forgets_no_channel() {
+   let saved = json!({
+       "by_account": {
+           ACCT_ME: {
+               "guild_id": LAB_GUILD.to_string(),
+               "channel_id": LAB_LINKS.to_string(),
+               "saved_at_ms": 1
+           },
+           ACCT_OTHER: { "channel_id": DM_ALICE.to_string(), "saved_at_ms": 2 }
+       }
+   });
+   let both = vec![ACCT_ME, ACCT_OTHER];
+   let alice = || vec![NavRoute::DmChannel(DM_ALICE.to_string())];
+   for (own_accounts, open, asks_for_both, navigations) in [
+      (both.clone(), Some(LAB_GENERAL.to_string()), true, vec![]),
+      (both, None, true, alice()),
+      // The other one logs in before the answer for the first one is there.
+      (vec![ACCT_ME], None, false, alice()),
+   ] {
+      // `current_user_id` names the account that logged in first.
+      let mut host = MockNavHost {
+         current_user_id: Some(ACCT_ME.to_owned()),
+         own_accounts,
+         ..Default::default()
+      };
+      host
+         .store
+         .insert(store::STORE_KEY.to_owned(), saved.to_string());
+      let mut p = KeepCurrentChannel::default();
+      p.apply_enable(&mut CxV2::new(&mut host)).unwrap();
+      let other_server = json!({
+          "user": { "id": ACCT_OTHER },
+          "private_channels": [{ "id": DM_ALICE.to_string() }]
+      });
+      for ready in [sample_ready(ACCT_ME), other_server] {
+         p.handle_gateway_event(&mut CxV2::new(&mut host), &ev("READY", ready));
+      }
+      assert_eq!(host.navigations.is_empty(), asks_for_both);
+      for req_id in [1, 2] {
+         p.on_visible_channel(&mut CxV2::new(&mut host), req_id, open.as_deref());
+      }
+      assert_eq!(host.navigations, navigations);
+      for account in [ACCT_ME, ACCT_OTHER] {
+         assert!(p.restore_channel(Some(account)).is_some());
+      }
+   }
+}
+
+#[test]
+fn late_ready_of_an_account_without_a_channel_moves_nobody() {
+   // Channels are saved for the account that logged in first. The other one
+   // falls back to the last of them, here in a server both are in.
+   let mut first = KeepCurrentChannel::default();
+   first.record_channel(
+      Some(ACCT_ME),
+      Some(&LAB_GUILD.to_string()),
+      &LAB_LINKS.to_string(),
+      1,
+   );
+   let saved = first.persisted.serialize_bounded().unwrap();
+   let saved_route = || NavRoute::GuildChannel(LAB_GUILD.to_string(), LAB_LINKS.to_string());
+   let start = |own_accounts: Vec<&'static str>, logins: &[&str]| {
+      let mut host = MockNavHost {
+         current_user_id: own_accounts.first().map(|&id| id.to_owned()),
+         own_accounts,
+         ..Default::default()
+      };
+      host
+         .store
+         .insert(store::STORE_KEY.to_owned(), saved.clone());
+      let mut p = KeepCurrentChannel::default();
+      p.apply_enable(&mut CxV2::new(&mut host)).unwrap();
+      for account in logins {
+         p.handle_gateway_event(
+            &mut CxV2::new(&mut host),
+            &ev("READY", sample_ready(account)),
+         );
+      }
+      (p, host)
+   };
+
+   for (open, navigations) in [
+      (Some(LAB_GENERAL.to_string()), vec![]),
+      (None, vec![saved_route()]),
+   ] {
+      let both = [ACCT_ME, ACCT_OTHER];
+      let (mut p, mut host) = start(both.to_vec(), &both);
+      assert!(host.navigations.is_empty(), "asks for both");
+      for req_id in [1, 2] {
+         p.on_visible_channel(&mut CxV2::new(&mut host), req_id, open.as_deref());
+      }
+      assert_eq!(host.navigations, navigations);
+   }
+
+   // Nobody was logged in when the plugin came up, so there is nothing to ask.
+   let (_, host) = start(vec![], &[ACCT_OTHER]);
+   assert_eq!(host.navigations, [saved_route()]);
 }
 
 #[test]

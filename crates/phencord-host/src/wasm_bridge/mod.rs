@@ -5,6 +5,7 @@
 //! enabled `*.wasm` plugins), Wasmtime's Pulley64 `Engine` is never constructed
 //! and zero watchdog threads spawn.
 
+mod background;
 mod dispatch;
 mod expressions_bridge;
 mod expressions_bridge_codec;
@@ -12,6 +13,7 @@ mod expressions_bridge_codec;
 mod host_caches;
 mod host_impl;
 mod host_ui;
+mod live;
 mod mention_avatars_bridge;
 mod registry;
 mod settings_diff;
@@ -32,6 +34,7 @@ pub(crate) mod voice_hooks;
 mod worker;
 
 #[cfg(test)] mod tests;
+#[cfg(test)] mod tests_background;
 #[cfg(test)] mod tests_fixes;
 #[cfg(test)] mod tests_store;
 #[cfg(test)] mod tests_ui;
@@ -55,6 +58,10 @@ use std::{
    },
 };
 
+pub(crate) use background::{
+   choose_for_boot,
+   precompile_update,
+};
 use dispatch::dispatch_voice_event;
 #[cfg(test)]
 use dispatch::{
@@ -84,20 +91,16 @@ use phencord_sdk::types::{
    Grant,
    SettingDef,
 };
-use phencord_wasm_host::{
-   GrantSet,
-   PluginHealth,
-   WasmPluginHost,
-};
+use phencord_wasm_host::WasmPluginHost;
 #[cfg(test)] use registry::WASM_ACTIVE_GRANTS;
 use registry::{
    WASM_SHADOWED_COUNT,
-   publish_active_snapshot,
    set_shadowed_snapshot,
 };
 #[allow(unused_imports)]
 pub(crate) use registry::{
    active_hook_caps,
+   awaits_plugin_with,
    has_active_grant,
    has_active_grant_v2,
    is_plugin_active,
@@ -243,6 +246,7 @@ impl WasmBridgeState {
       let host = self
          .host
          .get_or_insert_with(|| WasmPluginHost::new(Arc::clone(&backend) as Arc<_>));
+      live::set(Some(Arc::clone(host.live())));
       if created_backend {
          v2_dispatch::register_io_callbacks();
       }
@@ -251,66 +255,16 @@ impl WasmBridgeState {
       host
    }
 
+   fn drop_host(&mut self) {
+      live::set(None);
+      self.host = None;
+   }
+
    pub(super) fn publish_atomics(&self) {
-      let mut active_set = HashSet::new();
-      let mut ui_mouse_ids = HashSet::new();
-      let mut rest_write_ids = HashSet::new();
-      let mut message_actions_ids = HashSet::new();
-      let mut gw_events = BTreeSet::new();
-      let grants = self.host.as_ref().map_or(GrantSet::EMPTY, |host| {
-         let mut combined = host.active_grants();
-         for m in host.discovered_manifests() {
-            if is_shadow_forbidden(&m.id) {
-               continue;
-            }
-            let is_active = host.is_active(&m.id);
-            let needs_restart = matches!(host.plugin_health(&m.id), PluginHealth::NeedsRestart);
-            if is_active {
-               active_set.insert(crate::plugins::canonical_plugin_id(&m.id).to_owned());
-            }
-            // Preserve grants/caps while a plugin awaits lazy auto-restart
-            // after a transient trap.
-            if is_active || needs_restart {
-               combined |= GrantSet::from_grants(&m.needs);
-               if let Some(m2) = host.manifest_v2(&m.id) {
-                  combined |= GrantSet::from_grants_v2(&m2.needs_v2);
-                  if m2
-                     .needs_v2
-                     .contains(&phencord_sdk::types_v2::GrantV2::UiTapMouse)
-                  {
-                     ui_mouse_ids.insert(m.id.clone());
-                  }
-                  if m2
-                     .needs_v2
-                     .contains(&phencord_sdk::types_v2::GrantV2::DiscordRestWrite)
-                  {
-                     rest_write_ids.insert(m.id.clone());
-                  }
-                  if m2
-                     .needs_v2
-                     .contains(&phencord_sdk::types_v2::GrantV2::MessageActions)
-                  {
-                     message_actions_ids.insert(m.id.clone());
-                  }
-                  if m.needs.contains(&Grant::Gateway) {
-                     gw_events.extend(m2.gateway_events.iter().cloned());
-                  }
-               }
-            }
-         }
-         combined
-      });
-      v2_policy_state::set_active_gateway_events_mask(
-         v2_policy_state::compute_gateway_events_mask(&gw_events),
-      );
-      let track_channel = grants.contains(Grant::OutgoingMessage)
-         || grants.contains(Grant::EditMessage)
-         || grants.contains(Grant::IncomingMessage)
-         || grants.contains_v2(phencord_sdk::types_v2::GrantV2::Keybind)
-         || grants.contains_v2(phencord_sdk::types_v2::GrantV2::Navigation);
-      crate::actions::set_active_channel_tracking(track_channel);
-      registry::publish_message_actions_grant_ids(message_actions_ids);
-      publish_active_snapshot(active_set, ui_mouse_ids, rest_write_ids, grants);
+      // Read first, a change from now on is published again.
+      let revision = self.host.as_ref().map_or(0, |host| host.state_revision());
+      registry::publish_plugins(self.host.as_ref());
+      live::set_published(revision);
    }
 
    /// Rebuilds `WasmUiSnapshot` from current host state and returns
@@ -348,7 +302,7 @@ impl WasmBridgeState {
    /// and reports subsystem health only when `WasmPluginHost::state_revision`
    /// changed (slot change, active/breaker flip, or permission denial).
    pub(super) fn refresh_snapshot_on_health_change(&mut self) -> Option<(HookState, String, bool)> {
-      let cur_rev = self.host.as_ref().map(WasmPluginHost::state_revision);
+      let cur_rev = self.host.as_ref().map(|host| host.state_revision());
       if cur_rev == self.last_state_revision {
          return None;
       }
@@ -534,7 +488,7 @@ pub(super) fn rescan_disk_no_apply(paths: &PhencordPaths) -> (bool, bool, bool) 
    let (shadowed_changed, dt_changed, scan_err) = {
       let mut st = bridge_lock().lock().unwrap_or_else(PoisonError::into_inner);
       if !has_files {
-         st.host = None;
+         st.drop_host();
          st.last_rejected = 0;
          st.last_forbidden = 0;
          st.last_scan_rejected.clear();
@@ -557,7 +511,7 @@ pub(super) fn rescan_disk_no_apply(paths: &PhencordPaths) -> (bool, bool, bool) 
                st.last_forbidden = forbidden;
                st.last_scan_rejected = format_scan_rejections(&report.rejected);
                if discovered == 0 && rejected == 0 && forbidden == 0 {
-                  st.host = None;
+                  st.drop_host();
                }
                let changed = set_shadowed_snapshot(next_shadowed.clone());
                st.publish_atomics();
@@ -602,10 +556,12 @@ pub(crate) fn reload_from_disk(paths: &PhencordPaths, cfg: &PhencordConfig) -> b
 }
 
 /// Synchronizes enabled state, preloads KV stores off hot hooks, dispatches
-/// `on_setting_changed`, and refreshes `UI_SNAPSHOT` and health.
+/// `on_setting_changed`, and refreshes `UI_SNAPSHOT` and health. Returns once
+/// the enabled plugins run.
 pub(crate) fn sync_config(cfg: &PhencordConfig) {
    let (snap_changed, dt_changed) = sync_config_inner(cfg, next_config_gen(), true);
    let _ = (snap_changed, dt_changed);
+   background::start_chosen(|| true);
 }
 
 /// Resolves an incoming worker config against `last_config_gen`, returning
@@ -640,6 +596,8 @@ pub(super) fn resolve_batch_config(
    }
 }
 
+/// Applies `cfg` to the running plugins and leaves newly enabled ones to
+/// [`background::start_chosen`].
 pub(super) fn sync_config_inner(
    cfg: &PhencordConfig,
    cfg_gen: u64,
@@ -688,14 +646,15 @@ pub(super) fn sync_config_inner(
             b.preload_stores(&store_ids, &was_active);
          }
 
-         host.sync_enabled(&enabled);
+         host.choose(&enabled);
 
-         // Dispatch live setting updates to plugins that stayed active across
-         // `sync_enabled`.
+         // A plugin that restarts on another thread may have read the old
+         // settings already. One that does not run ignores the call and reads
+         // them later.
          let setting_defs: Vec<(String, Vec<SettingDef>)> = host
             .discovered_manifests()
             .into_iter()
-            .filter(|m| was_active.contains(&m.id) && host.is_active(&m.id))
+            .filter(|m| enabled.contains(&m.id))
             .map(|m| (m.id.clone(), m.settings.clone()))
             .collect();
          for (id, defs) in setting_defs {
@@ -758,7 +717,7 @@ pub(crate) fn reset_for_tests() {
    drain_worker_for_tests();
    if let Some(lock) = BRIDGE.get() {
       let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-      st.host = None;
+      st.drop_host();
       st.backend = None;
       st.last_config_gen = 0;
       st.last_rejected = 0;
@@ -784,8 +743,8 @@ pub(crate) fn reset_for_tests() {
    crate::actions::set_active_channel_tracking(false);
 }
 
-#[cfg(test)]
-pub(super) fn current_config_for_tests() -> Arc<PhencordConfig> {
+/// The config the plugins run with.
+pub(super) fn current_config() -> Arc<PhencordConfig> {
    BRIDGE
       .get()
       .map(|lock| {
@@ -810,7 +769,7 @@ pub(super) fn has_engine_for_tests() -> bool {
             .unwrap_or_else(PoisonError::into_inner)
             .host
             .as_ref()
-            .is_some_and(WasmPluginHost::has_engine)
+            .is_some_and(|host| host.has_engine())
       })
       .unwrap_or(false)
 }

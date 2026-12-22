@@ -17,7 +17,8 @@ use crate::image::{
    BinaryImage,
 };
 
-const KEY_DOMAIN: &[u8] = b"phencord-sigkey-v1\0";
+const KEY_DOMAIN: &[u8] = b"phencord-sigkey-v2\0";
+const OLD_KEY_DOMAIN: &[u8] = b"phencord-sigkey-v1\0";
 /// Size of each `.text` sample that goes into the key.
 const TEXT_SAMPLE_BYTES: usize = 4096;
 
@@ -143,10 +144,20 @@ impl BinaryImage<'_> {
    ///
    /// Covers the linker build id, the shape of `.text` and three samples of its
    /// code, and none of what the installer changes: injecting the load command
-   /// or import and signing again keep the key. Reads no files. In a live
-   /// process take it before the first hook, a detour inside a sample changes
-   /// it.
+   /// or import and signing again keep the key. Reads no files and needs no
+   /// tables. In a live process take it before the first hook, a detour inside
+   /// a sample changes it.
    pub fn sig_cache_key(&self) -> String {
+      self.key_of(KEY_DOMAIN, None)
+   }
+
+   /// Key that Phencord up to 0.3.3 stored the report of this build under. It
+   /// also counts the functions, so the image needs its tables.
+   pub fn old_sig_cache_key(&self) -> String {
+      self.key_of(OLD_KEY_DOMAIN, Some(self.function_starts.len()))
+   }
+
+   fn key_of(&self, domain: &[u8], functions: Option<usize>) -> String {
       let text = self.text.bytes;
       let build_id = self.build_id.as_deref().unwrap_or_default();
       let format = match self.format {
@@ -160,13 +171,15 @@ impl BinaryImage<'_> {
       };
 
       let mut hasher = Sha256::new();
-      hasher.update(KEY_DOMAIN);
+      hasher.update(domain);
       hasher.update([format, arch]);
       hasher.update((build_id.len() as u64).to_le_bytes());
       hasher.update(build_id);
       hasher.update(self.text.va.wrapping_sub(self.base_va).to_le_bytes());
       hasher.update((text.len() as u64).to_le_bytes());
-      hasher.update((self.function_starts.len() as u64).to_le_bytes());
+      if let Some(functions) = functions {
+         hasher.update((functions as u64).to_le_bytes());
+      }
 
       let last = text.len().saturating_sub(TEXT_SAMPLE_BYTES);
       for start in [0, (text.len() / 2).min(last), last] {

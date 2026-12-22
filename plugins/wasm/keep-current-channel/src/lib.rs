@@ -93,6 +93,14 @@ pub struct KeepCurrentChannel {
    last_header_poll_ms:   Option<u64>,
    last_restored_user_id: u64,
    pending_visible_req:   Option<(u64, u64)>,
+   /// Accounts Discord was logged in to before the plugin came up. Their user
+   /// may have opened a channel already.
+   earlier_logins:        HashSet<String>,
+   /// Discord was logged in before the plugin came up. `earlier_logins` misses
+   /// accounts that have no saved channel of their own.
+   came_late:             bool,
+   /// Restored if this request is answered with no open channel.
+   restore_request:       Option<(u64, SavedChannelLocation, Option<String>)>,
 }
 
 impl KeepCurrentChannel {
@@ -263,22 +271,36 @@ impl KeepCurrentChannel {
       }
       let has_saved = self.persisted.has_any();
       let mono_ms = cx.time().now_ms().unwrap_or(0);
-      let no_user = cx.gateway().current_user_id().ok().flatten().is_none();
+      // The current user is the one that logged in first, whoever is shown.
+      let first_login = cx.gateway().current_user_id().ok().flatten();
+      let no_user = first_login.is_none();
+      self.came_late = !no_user;
+      self.earlier_logins = first_login.into_iter().collect();
+      for id in self.persisted.by_account.keys() {
+         if cx.gateway().is_own_account(id).unwrap_or(false) {
+            self.earlier_logins.insert(id.clone());
+         }
+      }
       self.runtime = KeepChannelRuntime {
          awaiting_ready_since_ms: (has_saved && no_user).then_some(mono_ms),
          ..KeepChannelRuntime::default()
       };
       self.last_header_poll_ms = None;
       self.pending_visible_req = None;
+      self.restore_request = None;
       self.enabled = true;
       cx.ui_tap().set_ui_targets(&channel_header_targets())?;
       Ok(())
    }
 
    pub fn apply_disable(&mut self, cx: &mut CxV2<'_, NoSettings>) {
-      if let Some((req_id, _)) = self.pending_visible_req.take() {
+      let polled = self.pending_visible_req.take().map(|(req_id, _)| req_id);
+      let restore = self.restore_request.take().map(|(req_id, ..)| req_id);
+      for req_id in polled.into_iter().chain(restore) {
          let _ = cx.rest().cancel_request(req_id);
       }
+      self.earlier_logins.clear();
+      self.came_late = false;
       self.enabled = false;
       self.last_header_poll_ms = None;
       self.last_restored_user_id = 0;
@@ -328,8 +350,20 @@ impl KeepCurrentChannel {
             let prev = self.last_restored_user_id;
             self.last_restored_user_id = ready_uid.unwrap_or(u64::MAX);
             let should_restore = ready_uid.map_or(prev == 0, |uid| prev != uid);
+            let late = acct.as_ref().is_some_and(|id| {
+               self.earlier_logins.remove(id)
+                  || (self.came_late && !self.persisted.by_account.contains_key(id))
+            });
             if should_restore {
+               // It would be checked against the channels of another account.
+               self.restore_request = None;
                if let Some(saved) = self.restore_channel(acct.as_deref()) {
+                  if late {
+                     if let Ok(req_id) = cx.system().request_visible_channel() {
+                        self.restore_request = Some((req_id, saved, acct));
+                        return;
+                     }
+                  }
                   let mono_ms = cx.time().now_ms().unwrap_or(0);
                   self.attempt_restore(cx, &saved, acct.as_deref(), mono_ms);
                }
@@ -475,6 +509,14 @@ impl PluginV2 for KeepCurrentChannel {
       req_id: u64,
       channel_id: Option<&str>,
    ) {
+      let restore = self.restore_request.take_if(|(id, ..)| *id == req_id);
+      if let Some((_, saved, acct)) = restore {
+         if channel_id.is_none() {
+            let mono_ms = cx.time().now_ms().unwrap_or(0);
+            self.attempt_restore(cx, &saved, acct.as_deref(), mono_ms);
+         }
+         return;
+      }
       if self.pending_visible_req.map(|(id, _)| id) != Some(req_id) {
          return;
       }

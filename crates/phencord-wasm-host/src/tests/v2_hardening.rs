@@ -611,3 +611,66 @@ fn wit_v2_parity_media_command_idle_auto_dnd_gateway_and_ui_text_guard_hold() {
    assert!(host.dispatch_ui_text("uiTextGuard", &oversized).is_empty());
    assert!(host.dispatch_ui_text("nonexistent", &oversized).is_empty());
 }
+
+#[test]
+fn budgets_grow_with_what_the_plugin_reads() {
+   use phencord_sdk::{
+      types::{
+         GatewayEvent,
+         HostError,
+      },
+      types_v2_rest::StoreSnapshotEntry,
+   };
+
+   use crate::{
+      limits::{
+         BUDGET_EVENT,
+         CallBudget,
+      },
+      security_v2::{
+         gateway_event_budget,
+         store_response_budget,
+      },
+   };
+
+   let grown = |base: CallBudget, bytes: u64| {
+      CallBudget {
+         fuel:        base.fuel + bytes * 320,
+         epoch_ticks: base.epoch_ticks + bytes / 2048,
+      }
+   };
+   let event = |name: &str, bytes: usize| {
+      gateway_event_budget(&GatewayEvent {
+         name:            name.to_owned(),
+         payload_json:    "x".repeat(bytes),
+         current_user_id: None,
+      })
+   };
+   const MIB: usize = 1024 * 1024;
+   assert_eq!(event("MESSAGE_CREATE", 0), BUDGET_EVENT);
+   assert_eq!(event("MESSAGE_CREATE", 8192), grown(BUDGET_EVENT, 8192));
+   assert_eq!(event("READY", 8192), grown(BUDGET_GATEWAY_READY, 8192));
+   // A payload of any size does not buy a plugin more than that.
+   assert_eq!(event("PRESENCES", 3 * MIB), event("PRESENCES", MIB));
+
+   let snapshot = |snapshot_json: Option<String>| {
+      StoreSnapshotEntry {
+         query_index: 0,
+         found: snapshot_json.is_some(),
+         snapshot_json,
+      }
+   };
+   let answer = [
+      snapshot(Some("x".repeat(5000))),
+      snapshot(None),
+      snapshot(Some("x".repeat(3192))),
+   ];
+   assert_eq!(
+      store_response_budget(Ok(&answer)),
+      grown(BUDGET_V2_ASYNC, 8192)
+   );
+   assert_eq!(
+      store_response_budget(Err(HostError::Unavailable)),
+      BUDGET_V2_ASYNC
+   );
+}

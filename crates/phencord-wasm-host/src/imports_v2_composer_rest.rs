@@ -249,7 +249,7 @@ impl host_rest::Host for PluginStoreState {
          .backend
          .subscribe_rest_responses(&self.plugin_id, &converted)
          .map_err(host_error_to_wit)?;
-      self.owned_v2.has_rest_intercept_sub = !converted.is_empty();
+      self.owned_v2.rest_classes = converted;
       Ok(())
    }
 

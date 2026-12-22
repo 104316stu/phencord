@@ -87,6 +87,7 @@ pub(crate) use queries::{
 };
 pub(super) use queries::{
    compute_gateway_events_mask,
+   publish_held_back_activity,
    set_active_gateway_events_mask,
 };
 

@@ -88,6 +88,7 @@ pub use wasm_bundle::{
    WASM_MANIFEST_SCHEMA_VERSION,
    cleanup_stale_builtin_plugin_temps,
    parse_and_validate_manifest,
+   read_builtin_plugins,
    remove_builtin_plugins,
    stage_builtin_plugins_from_bundle,
    sync_builtin_plugins_from_bundle,

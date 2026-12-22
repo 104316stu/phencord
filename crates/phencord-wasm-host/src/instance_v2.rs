@@ -86,7 +86,7 @@ use crate::{
       cross_check_manifests_v2,
    },
    manifest_v2::detect_v2_wit_version,
-   security_v2::BUDGET_GATEWAY_READY,
+   security_v2::gateway_event_budget,
    store_state::PluginStoreState,
 };
 
@@ -360,12 +360,7 @@ impl ActiveInstanceV2 {
       wd: &EpochWatchdog,
       event: &GatewayEvent,
    ) -> Result<(), String> {
-      let budget = if matches!(event.name.as_str(), "READY" | "GUILD_CREATE") {
-         BUDGET_GATEWAY_READY
-      } else {
-         BUDGET_EVENT
-      };
-      arm_call(&mut self.store, budget).map_err(fmt_wt_err)?;
+      arm_call(&mut self.store, gateway_event_budget(event)).map_err(fmt_wt_err)?;
       let wit_ev = gateway_event_to_wit(event);
       let _g = wd.enter();
       dispatch_base!(&self.base, call_on_gateway_event(&mut self.store, &wit_ev))
@@ -377,7 +372,7 @@ impl ActiveInstanceV2 {
       wd: &EpochWatchdog,
       s: &str,
    ) -> Result<Verdict, String> {
-      arm_call(&mut self.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
+      arm_call(&mut self.store, BUDGET_EVENT.reading(s.len())).map_err(fmt_wt_err)?;
       let _g = wd.enter();
       dispatch_base!(&self.base, call_on_outgoing_message(&mut self.store, s))
          .map(verdict_from_wit)
@@ -385,7 +380,7 @@ impl ActiveInstanceV2 {
    }
 
    pub fn call_on_edit_message(&mut self, wd: &EpochWatchdog, s: &str) -> Result<Verdict, String> {
-      arm_call(&mut self.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
+      arm_call(&mut self.store, BUDGET_EVENT.reading(s.len())).map_err(fmt_wt_err)?;
       let _g = wd.enter();
       dispatch_base!(&self.base, call_on_edit_message(&mut self.store, s))
          .map(verdict_from_wit)
@@ -397,7 +392,7 @@ impl ActiveInstanceV2 {
       wd: &EpochWatchdog,
       s: &str,
    ) -> Result<Verdict, String> {
-      arm_call(&mut self.store, BUDGET_EVENT).map_err(fmt_wt_err)?;
+      arm_call(&mut self.store, BUDGET_EVENT.reading(s.len())).map_err(fmt_wt_err)?;
       let _g = wd.enter();
       dispatch_base!(&self.base, call_on_incoming_message(&mut self.store, s))
          .map(verdict_from_wit)
