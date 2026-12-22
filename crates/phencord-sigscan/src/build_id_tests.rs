@@ -347,3 +347,22 @@ fn key_accepts_code_shorter_than_the_samples() {
       assert!(seen.insert(img.sig_cache_key()), "text of {len} bytes");
    }
 }
+
+/// The keys were printed by the code of Phencord 0.3.3.
+#[test]
+fn old_key_finds_what_phencord_0_3_3_stored() {
+   for (file, stored) in [
+      (
+         macho_file(Some(&UUID)),
+         "45a90a3a20187678986707a88f8299077a6aa6720dacd0618bf5e09cc557ceac",
+      ),
+      (
+         pe_file(Some(&GUID_AGE)),
+         "4bc57b41f22a03bccc08b78de2762a45ab05340d4dfd1826df48bc1cbeffd53c",
+      ),
+   ] {
+      let img = BinaryImage::from_bytes(&file).unwrap();
+      assert_eq!(img.old_sig_cache_key(), stored);
+      assert_ne!(img.sig_cache_key(), stored);
+   }
+}

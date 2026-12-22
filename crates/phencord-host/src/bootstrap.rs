@@ -203,6 +203,16 @@ fn load_or_scan_sigs(
    report
 }
 
+/// Takes over the report that Phencord up to 0.3.3 stored, so that the first
+/// start after its update needs no scan.
+fn old_report_or_scan(paths: &PhencordPaths, image: &BinaryImage<'_>) -> ScanReport {
+   let old = read_sig_cache(&paths.sig_cache_path(&image.old_sig_cache_key()), image);
+   if old.is_some() {
+      log::info!("sigscan: taking over the signatures an older Phencord cached");
+   }
+   old.unwrap_or_else(|| locate_all(image))
+}
+
 pub(crate) fn apply_all_user_config(paths: &PhencordPaths) {
    apply_all_user_config_scoped(paths, watcher::ReloadScope::ALL);
 }
@@ -433,7 +443,7 @@ pub(crate) fn bootstrap_entry() {
    let report = load_or_scan_sigs(&paths, &image, Some(&sig_key), || {
       // SAFETY: As above.
       let with_tables = unsafe { BinaryImage::current_process(Tables::Read) };
-      locate_all(with_tables.as_ref().unwrap_or(&image))
+      old_report_or_scan(&paths, with_tables.as_ref().unwrap_or(&image))
    });
    let _ = crate::startup_timings::record_startup_timing("sigscan:done");
    health::set_subsystem(
@@ -696,8 +706,10 @@ mod tests {
       let mut stored = locate_all(&image);
       stored.function_count = 4242;
       assert!(prewarm_sig_cache(&paths, &image, &stored));
-      let count =
-         |key| load_or_scan_sigs(&paths, &image, key, || locate_all(&image)).function_count;
+      let count = |key| {
+         load_or_scan_sigs(&paths, &image, key, || old_report_or_scan(&paths, &image))
+            .function_count
+      };
       assert_eq!(count(Some(&key)), 4242);
       assert_eq!(count(None), 1);
 
@@ -707,6 +719,14 @@ mod tests {
       write_sig_cache_atomic(&path, &stored).unwrap();
       assert_eq!(count(Some(&key)), 1);
       assert_eq!(read_sig_cache(&path, &image).unwrap().function_count, 1);
+
+      // After an update from Phencord 0.3.3 only its report is there.
+      let old_path = paths.sig_cache_path(&image.old_sig_cache_key());
+      stored.schema_version += 1;
+      write_sig_cache_atomic(&old_path, &stored).unwrap();
+      fs::remove_file(&path).unwrap();
+      assert_eq!(count(Some(&key)), 4242);
+      assert_eq!(read_sig_cache(&path, &image).unwrap().function_count, 4242);
 
       let _ = fs::remove_dir_all(&root);
    }
