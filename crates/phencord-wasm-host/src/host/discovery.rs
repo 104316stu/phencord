@@ -81,16 +81,23 @@ pub(super) fn stage_scan_dirs(
    let mut index = DiscoveryIndex::load(index_path);
 
    for &(dir, base_source) in dirs {
-      let Some(names) = collect_sorted_wasm_names(dir, &mut report)? else {
+      let Some(files) = collect_sorted_wasm_files(dir, &mut report)? else {
          continue;
       };
       let paths = PhencordPaths::from_root(dir.to_path_buf());
+      let canon_dir = fs::canonicalize(dir).ok();
       let mut seen_canon = BTreeSet::new();
       let mut seen_in_dir = BTreeSet::new();
 
-      for name in names {
+      for (name, is_file) in files {
          let raw_path = dir.join(&name);
-         let Some(resolved) = paths.resolve_contained(&name) else {
+         // A file that is no symlink stays where it is listed. Resolving it
+         // takes Windows longer than everything else here.
+         let resolved = match &canon_dir {
+            Some(dir) if is_file => Some(dir.join(&name)),
+            _ => paths.resolve_contained(&name),
+         };
+         let Some(resolved) = resolved else {
             report.rejected.push((
                raw_path,
                HostInitError::Io("path escapes plugin directory via symlink".to_owned()),
@@ -195,21 +202,21 @@ pub(super) fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
    out
 }
 
-/// Lists `*.wasm` filenames in `dir` sorted lexicographically for deterministic
-/// discovery order.
+/// Lists `*.wasm` entries of `dir` sorted by name for deterministic discovery
+/// order, and whether each is a regular file and no symlink to one.
 ///
 /// Returns `Ok(None)` when `dir` does not exist.
-pub(super) fn collect_sorted_wasm_names(
+pub(super) fn collect_sorted_wasm_files(
    dir: &Path,
    report: &mut ScanReport,
-) -> Result<Option<Vec<String>>, HostInitError> {
+) -> Result<Option<Vec<(String, bool)>>, HostInitError> {
    let entries = match fs::read_dir(dir) {
       Ok(iter) => iter,
       Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
       Err(e) => return Err(HostInitError::Io(e.to_string())),
    };
 
-   let mut names = Vec::new();
+   let mut files = Vec::new();
    for entry_res in entries {
       let entry = match entry_res {
          Ok(e) => e,
@@ -225,11 +232,12 @@ pub(super) fn collect_sorted_wasm_names(
          continue;
       };
       if name.ends_with(".wasm") {
-         names.push(name.to_owned());
+         let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+         files.push((name.to_owned(), is_file));
       }
    }
-   names.sort();
-   Ok(Some(names))
+   files.sort();
+   Ok(Some(files))
 }
 
 /// Opens `path` without following symlinks or blocking on FIFOs and reads up to
