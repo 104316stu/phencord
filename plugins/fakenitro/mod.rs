@@ -47,6 +47,8 @@ mod tests;
 mod tests_send;
 #[forbid(unsafe_code)] mod verdict;
 
+use std::sync::atomic::AtomicUsize;
+
 pub use hooks::install;
 pub use incoming::rewrite_incoming_bytes;
 pub use outgoing::{
@@ -59,3 +61,12 @@ pub use state::{
    apply_config,
    was_hooked_at_boot,
 };
+
+/// Observer of a channel's permissions and the slot of its trampoline, shared
+/// with `showHiddenChannels`: a function takes one hook only.
+pub(crate) fn channel_perms_hook() -> (usize, &'static AtomicUsize) {
+   (
+      hooks::detour_channel_perms as *const () as usize,
+      &state::ORIG_CHANNEL_PERMS,
+   )
+}

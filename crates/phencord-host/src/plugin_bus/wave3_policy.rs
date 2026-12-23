@@ -42,6 +42,9 @@ pub const POLICY_FAV_EMOJI_FIRST: u32 = 1 << 22;
 pub const POLICY_NO_SERVER_EMOJIS: u32 = 1 << 23;
 pub const POLICY_NO_SERVER_EMOJIS_CURRENT: u32 = 1 << 24;
 pub const POLICY_MENTION_AVATARS: u32 = 1 << 25;
+pub const POLICY_SHOW_HIDDEN_CHANNELS: u32 = 1 << 26;
+pub const POLICY_SHOW_HIDDEN_VOICE: u32 = 1 << 27;
+pub const POLICY_SHOW_HIDDEN_VOICE_IN_USE: u32 = 1 << 28;
 
 pub const EMOJI_FILTER_ONLY_UNICODE: u8 = 1;
 pub const EMOJI_FILTER_CURRENT_SERVER: u8 = 2;
@@ -146,6 +149,11 @@ pub fn set_policy_state(bits: u32, zoom_x100: u32, friend_sort_mode: u8) {
       MENTION_AVATARS_SHOW_AT.store(true, Ordering::Release);
       MENTION_AVATARS_SHOW_ROLE_ICONS.store(true, Ordering::Release);
       super::mention_avatars_cache::clear_all();
+   }
+   let hidden_channels =
+      POLICY_SHOW_HIDDEN_CHANNELS | POLICY_SHOW_HIDDEN_VOICE | POLICY_SHOW_HIDDEN_VOICE_IN_USE;
+   if (prev ^ bits) & hidden_channels != 0 {
+      super::hidden_channels::lists_changed();
    }
 }
 

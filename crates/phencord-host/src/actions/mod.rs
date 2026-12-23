@@ -17,6 +17,7 @@ mod expressions;
 #[cfg(test)] mod expressions_tests;
 mod files;
 mod jobs;
+mod lists;
 mod nav;
 mod notice;
 mod notify;
@@ -106,6 +107,7 @@ pub(crate) use jobs::{
    drop_plugin_jobs,
    with_plugin_scope,
 };
+pub(crate) use lists::refresh_lists;
 pub(crate) use nav::{
    navigate,
    open_url,
@@ -133,6 +135,7 @@ pub(crate) use rest::rest;
 pub(crate) use store::{
    StoreBackend,
    enter_hook_scope,
+   occupied_voice_channels,
    read,
 };
 pub(crate) use store_addrs::{

@@ -21,6 +21,7 @@ use phencord_sigscan::{
    SettingsSigs,
    StoreActionSigs,
    StyleOffsets,
+   Wave3HookSigs,
    image::{
       Arch,
       BinaryFormat,
@@ -288,6 +289,12 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
             upload_drop_opt_val_rva:    Some(0x654),
             upload_insert_returns_full: false,
             upload_drop_is_bare_value:  false,
+         },
+         wave3: Wave3HookSigs {
+            channel_list_memo_rva: Some(0x8E0),
+            channel_list_rows_rva: Some(0x8F0),
+            channel_access_rva: Some(0x900),
+            ..Wave3HookSigs::default()
          },
          ..PluginHookSigs::default()
       }),
@@ -958,6 +965,26 @@ fn from_report_checks_every_field_and_multi_field_conjunction() {
          "actions ops fetch_attachment",
          |r| r.actions.as_mut().unwrap().ops.fetch_attachment_rva = None,
          |s| !s.actions_fetch_attachment && s.actions_rest,
+      ),
+      (
+         "channel list memo",
+         |r| r.plugin_hooks.as_mut().unwrap().wave3.channel_list_memo_rva = None,
+         |s| !s.channel_list,
+      ),
+      (
+         "channel list rows",
+         |r| r.plugin_hooks.as_mut().unwrap().wave3.channel_list_rows_rva = None,
+         |s| !s.channel_list,
+      ),
+      (
+         "channel list access",
+         |r| r.plugin_hooks.as_mut().unwrap().wave3.channel_access_rva = None,
+         |s| !s.channel_list,
+      ),
+      (
+         "channel list perms",
+         |r| r.fake_nitro.as_mut().unwrap().channel_perms_rva = None,
+         |s| !s.channel_list && s.gateway_dispatch,
       ),
       (
          "message_gates jump_gate",

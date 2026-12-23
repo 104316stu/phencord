@@ -21,6 +21,9 @@ use super::{
       POLICY_MUTED_SERVERS_BADGE,
       POLICY_NO_SERVER_EMOJIS,
       POLICY_NO_SERVER_EMOJIS_CURRENT,
+      POLICY_SHOW_HIDDEN_CHANNELS,
+      POLICY_SHOW_HIDDEN_VOICE,
+      POLICY_SHOW_HIDDEN_VOICE_IN_USE,
       forum_layout_override,
       forum_sort_override,
       is_policy_enabled,
@@ -43,6 +46,9 @@ fn wave4_policy_bits_are_distinct_and_disjoint_from_wave3() {
       POLICY_NO_SERVER_EMOJIS,
       POLICY_NO_SERVER_EMOJIS_CURRENT,
       POLICY_MENTION_AVATARS,
+      POLICY_SHOW_HIDDEN_CHANNELS,
+      POLICY_SHOW_HIDDEN_VOICE,
+      POLICY_SHOW_HIDDEN_VOICE_IN_USE,
    ];
    let mut union = 0u32;
    for bit in wave4 {
@@ -51,7 +57,7 @@ fn wave4_policy_bits_are_distinct_and_disjoint_from_wave3() {
       assert_eq!(union & bit, 0, "duplicate bit {bit:#x}");
       union |= bit;
    }
-   assert_eq!(union, 0x03FF_0000);
+   assert_eq!(union, 0x1FFF_0000);
 }
 
 #[test]
@@ -165,7 +171,7 @@ fn sync_wave4_hooks_is_lazy_when_disabled_and_skips_none_when_forced() {
    }
    assert_eq!(forced_summary, Wave3InstallSummary {
       installed: 0,
-      skipped:   9,
+      skipped:   10,
       failed:    0,
    });
 

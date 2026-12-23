@@ -401,6 +401,36 @@ pub(super) fn execute_read_under_guard<R>(
    }
 }
 
+/// Voice channels of a server somebody is connected to, in ascending order.
+/// `None` where the layout of `State` is not known or not yet verified.
+///
+/// # Safety
+/// `state_ptr` must be the `State` Discord itself borrows for the call the
+/// current hook sits in.
+pub(crate) unsafe fn occupied_voice_channels(state_ptr: usize, guild_id: u64) -> Option<Vec<u64>> {
+   let addrs = store_addrs()?;
+   addrs.guilds_off?;
+   // SAFETY: Discord's borrow of `State` outlives this call.
+   let mut ids: Vec<u64> = unsafe {
+      let allowed = validate_current_user_gate(
+         cfg!(target_os = "macos"),
+         &MAC_STATE,
+         crate::plugins::api::current_user_id(),
+         || store_read::read_current_user(state_ptr, &addrs).map(|u| u.id),
+      );
+      if !allowed {
+         return None;
+      }
+      store_read::read_voice_states(state_ptr, &addrs, guild_id)
+   }
+   .into_iter()
+   .map(|state| state.channel_id)
+   .collect();
+   ids.sort_unstable();
+   ids.dedup();
+   Some(ids)
+}
+
 /// Looks up `channel_id`'s owning guild ID (`Some(Some(gid))` for guild
 /// channels, `Some(None)` for DMs or uncached channels, or `None` when the
 /// store is unavailable) while already inside `app::with_app_update`.
