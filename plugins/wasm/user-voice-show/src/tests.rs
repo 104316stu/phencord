@@ -379,3 +379,30 @@ fn respects_host_badge_limit_and_bounds_setting_change_hostcalls() {
    }
    assert!(host.inner.badges.is_empty());
 }
+
+#[test]
+fn people_in_voice_at_sign_in_come_with_ready_supplemental() {
+   let mut harness = TestHarness::<UserVoiceShow>::new();
+   harness.enable().expect("enable");
+   harness.dispatch_gateway(&gw_event(
+      "READY",
+      json!({ "guilds": [{ "id": "1", "channels": [
+          { "id": "771", "name": "Lobby" },
+          { "id": "772", "name": "___hidden___" }
+      ] }] }),
+   ));
+   assert!(harness.host().badges.is_empty());
+   harness.dispatch_gateway(&gw_event(
+      "READY_SUPPLEMENTAL",
+      json!({
+          "guilds": [{ "id": "1", "voice_states": [
+              { "user_id": "99", "channel_id": "771" },
+              { "user_id": "98", "channel_id": "772" }
+          ] }],
+          "merged_presences": { "friends": [], "guilds": [[]] }
+      }),
+   ));
+   let badges = &harness.host().badges;
+   assert_eq!(badges["uvs:profile:99"].text, "🔊 Lobby");
+   assert_eq!(badges["uvs:profile:98"].text, "🔊 No Access");
+}

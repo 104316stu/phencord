@@ -46,6 +46,10 @@ use state::{
 
 const MAX_VOICE_STATE_ENTRIES: usize = 1024;
 const MAX_HOST_BADGES: usize = 256;
+/// The name Discord's servers send for a channel the account may not view.
+const NAME_OF_HIDDEN: &str = "___hidden___";
+/// What Discord shows for it.
+const SHOWN_FOR_HIDDEN: &str = "No Access";
 
 #[phencord_sdk::plugin(
     id = "userVoiceShow",
@@ -98,7 +102,11 @@ impl UserVoiceShow {
       if trimmed.is_empty() {
          return None;
       }
-      let owned = trimmed.to_owned();
+      let owned = if trimmed == NAME_OF_HIDDEN {
+         SHOWN_FOR_HIDDEN.to_owned()
+      } else {
+         trimmed.to_owned()
+      };
       self.channel_names.insert(id.clone(), owned.clone());
       Some((id, owned))
    }
@@ -299,7 +307,9 @@ impl Plugin for UserVoiceShow {
          return;
       }
       match event.name.as_str() {
-         "READY" => {
+         // The second one tells who was in a voice channel when Discord
+         // connected.
+         "READY" | "READY_SUPPLEMENTAL" => {
             let Ok(ready) = serde_json::from_str::<ReadyPayload>(&event.payload_json) else {
                return;
             };
