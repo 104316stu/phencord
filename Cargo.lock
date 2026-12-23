@@ -3194,8 +3194,6 @@ name = "phencord-plugin-show-hidden-channels"
 version = "0.3.4"
 dependencies = [
  "phencord-sdk",
- "serde",
- "serde_json",
 ]
 
 [[package]]
