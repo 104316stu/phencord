@@ -23,6 +23,8 @@ pub(super) enum Action {
    HistoryMore,
    HistoryEveryone,
    HistoryOpen,
+   HistoryTab(u8),
+   HistoryProfile(u64),
    // Switches
    ToggleCustomCss,
    ToggleBackdrop,

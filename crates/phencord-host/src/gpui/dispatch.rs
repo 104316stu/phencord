@@ -105,6 +105,10 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
       },
       Action::HistoryMore => super::page_history::show_more(),
       Action::HistoryEveryone => super::page_history::show_everyone(),
+      Action::HistoryTab(index) => super::page_history::show_tab(index),
+      Action::HistoryProfile(id) => {
+         let _ = crate::actions::open_profile(id, None);
+      },
       Action::HistoryOpen => {
          super::page_history::show_everyone();
          let _ = crate::actions::open_history_page();
