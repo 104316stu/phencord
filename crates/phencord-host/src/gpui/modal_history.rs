@@ -37,7 +37,9 @@ const PLUGIN_ID: &str = "profileHistory";
 /// a plugin call may not run long enough to write a long list.
 const PANEL: &str = "window";
 const PAGE: usize = 60;
-const MAX_TEXT: usize = 300;
+/// Longest side of a change; Discord allows bios of 190 characters, or more for
+/// some accounts.
+const MAX_TEXT: usize = 400;
 
 #[derive(Debug, Default, Deserialize)]
 struct Request {
@@ -127,7 +129,7 @@ fn list(mut events: Vec<Event>, request: &Request, offset: impl Fn(i64) -> i64) 
          Row {
             name: e.n.clone(),
             date: date(secs.saturating_add(offset(secs))),
-            text: describe(e).chars().take(MAX_TEXT).collect(),
+            text: describe(e),
          }
       })
       .collect();
@@ -145,10 +147,12 @@ pub(super) fn show_more() {
 /// One line for an event, without the date.
 fn describe(e: &Event) -> String {
    let v = |x: &Option<String>| {
-      x.as_deref()
-         .filter(|s| !s.is_empty())
-         .unwrap_or("nothing")
-         .replace('\n', " ")
+      let text = x.as_deref().filter(|s| !s.is_empty()).unwrap_or("nothing");
+      let text = plain_emoji(&text.replace('\n', " "));
+      match text.char_indices().nth(MAX_TEXT) {
+         Some((end, _)) => format!("{}…", &text[..end]),
+         None => text,
+      }
    };
    match e.k.as_str() {
       "avatar" if e.after.is_none() => "removed their avatar".to_owned(),
@@ -161,6 +165,36 @@ fn describe(e: &Event) -> String {
       "unfriended" => "is no longer your friend".to_owned(),
       other => other.to_owned(),
    }
+}
+
+/// Turns `<:name:123>` and `<a:name:123>` into `:name:`.
+fn plain_emoji(text: &str) -> String {
+   let mut out = String::with_capacity(text.len());
+   let mut rest = text;
+   while let Some(start) = rest.find('<') {
+      out.push_str(&rest[..start]);
+      rest = &rest[start..];
+      let name = rest.find('>').and_then(|end| {
+         let inner = &rest[1..end];
+         let (name, id) = inner
+            .strip_prefix("a:")
+            .or_else(|| inner.strip_prefix(':'))?
+            .split_once(':')?;
+         let valid = !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
+         valid.then_some((name, end + 1))
+      });
+      if let Some((name, end)) = name {
+         out.push(':');
+         out.push_str(name);
+         out.push(':');
+         rest = &rest[end..];
+      } else {
+         out.push('<');
+         rest = &rest[1..];
+      }
+   }
+   out.push_str(rest);
+   out
 }
 
 /// Day of a local Unix time, such as `3 Nov 2026`.
@@ -294,6 +328,21 @@ mod tests {
       assert!(is_open());
       crate::gpui::close_modal_immediate();
       assert!(!is_open());
+   }
+
+   #[test]
+   fn a_long_bio_shows_both_sides() {
+      let event = Event {
+         at:     0,
+         u:      String::new(),
+         n:      String::new(),
+         k:      "bio".to_owned(),
+         before: Some("é".repeat(900)),
+         after:  Some("now <a:hi:12> <3 <:x:y> <:z:9>".to_owned()),
+      };
+      let text = describe(&event);
+      assert!(text.ends_with("… → now :hi: <3 <:x:y> :z:"), "{text}");
+      assert!(text.chars().count() < 450);
    }
 
    #[test]
