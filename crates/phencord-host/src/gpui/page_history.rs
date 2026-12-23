@@ -237,14 +237,14 @@ pub(crate) fn build(part: Part) -> Option<RawAnyElement> {
    let div = match part {
       Part::Row => row(&b, is_shown()),
       _ if !replaces_quests() => return None,
-      Part::Page => view::page(&b, true),
+      Part::Page => view::with_picture(&b, view::page(&b, true)),
       // The same box holds the other pages.
       _ if !on_page => return None,
       Part::Content => {
-         let bar = b.style_div(b.h_row(12.0, false, false), |s| {
+         let bar = b.style_div(b.h_row(8.0, false, false), |s| {
             s.size(gpui_frac(1.0), gpui_px(49.0));
             s.flex_shrink(0.0);
-            s.padding(0.0, 16.0, 0.0, 16.0);
+            s.padding(0.0, view::GUTTER, 0.0, view::GUTTER);
             s.border_widths(0.0, 0.0, 1.0, 0.0);
             s.border_color(b.pal.divider);
          });
@@ -253,7 +253,13 @@ pub(crate) fn build(part: Part) -> Option<RawAnyElement> {
             bar,
             b.text_line("History", 16.0, Some(600.0), b.pal.text_strong),
          );
-         let bar = b.push_div(bar, view::tabs(&b));
+         let line = b.style_div(b.raw_div(), |s| {
+            s.size(gpui_px(1.0), gpui_px(24.0));
+            s.flex_shrink(0.0);
+            s.margin(0.0, 4.0, 0.0, 4.0);
+            s.bg(b.pal.divider);
+         });
+         let bar = b.push_div(b.push_div(bar, line), view::tabs(&b));
          let all = b.style_div(b.flex_col(b.flex(b.raw_div())), |s| {
             s.size(gpui_frac(1.0), gpui_frac(1.0));
             s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
@@ -265,10 +271,11 @@ pub(crate) fn build(part: Part) -> Option<RawAnyElement> {
             s.flex_shrink(1.0);
             s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
          });
-         b.push_div(
+         let all = b.push_div(
             b.push_div(all, bar),
             b.push_div(slot, view::page(&b, false)),
-         )
+         );
+         view::with_picture(&b, all)
       },
       Part::Title => {
          let bar = b.push_div(
@@ -285,19 +292,27 @@ pub(crate) fn build(part: Part) -> Option<RawAnyElement> {
 }
 
 fn clock(b: &Builder, px: f32, color: Hsla) -> RawDiv {
-   let slot = b.style_div(b.raw_div(), |s| {
+   icon(b, "Clock", px, color).unwrap_or_else(|| icon_slot(b, px))
+}
+
+fn icon_slot(b: &Builder, px: f32) -> RawDiv {
+   b.style_div(b.raw_div(), |s| {
       s.size(gpui_px(px), gpui_px(px));
       s.flex_shrink(0.0);
-   });
-   let icon = Ui::Icon {
-      icon:  "Clock",
-      size:  px,
-      color: crate::theme_hook::hsla_to_rgb_u32(color).map(UiColor::Rgb),
-   };
-   match build_ui(&icon, 0) {
-      Some(icon) => b.push_any(slot, icon),
-      None => slot,
-   }
+   })
+}
+
+/// One of Discord's icons, or `None` when it has none of this name.
+fn icon(b: &Builder, name: &'static str, px: f32, color: Hsla) -> Option<RawDiv> {
+   let icon = build_ui(
+      &Ui::Icon {
+         icon:  name,
+         size:  px,
+         color: crate::theme_hook::hsla_to_rgb_u32(color).map(UiColor::Rgb),
+      },
+      0,
+   )?;
+   Some(b.push_any(icon_slot(b, px), icon))
 }
 
 /// A row like those of Discord above the direct messages.
