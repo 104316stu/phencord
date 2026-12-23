@@ -6,16 +6,24 @@
 
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
+
 use phencord_sdk::types::GatewayEvent;
 use serde_json::Value;
 
-use super::json::Object;
+use super::json::{
+   Object,
+   id,
+   list,
+   take_list,
+};
+use crate::limits::MAX_READING_BYTES;
 
-/// Longer events are taken apart.
+/// A longer `READY` or `READY_SUPPLEMENTAL` is taken apart.
 pub const MAX_GATEWAY_LARGE_PAYLOAD_BYTES: usize = 400 * 1024;
 /// Plugins get no longer part. Their budget does not grow beyond, see
 /// [`CallBudget::reading`](crate::CallBudget::reading).
-pub(crate) const MAX_PART_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_PART_BYTES: usize = MAX_READING_BYTES;
 
 /// What a long `READY` keeps next to its servers.
 const READY_FIELDS: &[&str] = &[
@@ -34,6 +42,19 @@ const READY_FIELDS: &[&str] = &[
    "user_guild_settings",
    "country_code",
 ];
+/// What people in servers see of the account. Its `user` in `READY` also has
+/// the email address and the phone number.
+const PUBLIC_USER_FIELDS: &[&str] = &[
+   "id",
+   "username",
+   "global_name",
+   "discriminator",
+   "avatar",
+   "avatar_decoration_data",
+   "public_flags",
+];
+/// Where `READY` may bring a new token for the account.
+const TOKEN: &str = "auth_token";
 /// Lists of a server that its `GUILD_CREATE` brings.
 const GUILD_LISTS: &[&str] = &[
    "channels",
@@ -50,7 +71,7 @@ const GUILD_LISTS: &[&str] = &[
    "soundboard_sounds",
    "partial_updates",
 ];
-/// What a channel of a long `GUILD_CREATE` keeps.
+/// What a channel keeps in a `GUILD_CREATE` too long for plugins.
 const CHANNEL_FIELDS: &[&str] = &[
    "id",
    "type",
@@ -67,11 +88,17 @@ const CHANNEL_FIELDS: &[&str] = &[
 ];
 
 /// `event` the way plugins get it: in one piece if it is short.
-pub(crate) fn parts(event: GatewayEvent) -> Vec<GatewayEvent> {
+pub(crate) fn parts(mut event: GatewayEvent) -> Vec<GatewayEvent> {
+   if event.name == "READY" {
+      if let Cow::Owned(payload) = without_token(&event.payload_json) {
+         event.payload_json = payload;
+      }
+   }
    let split = match event.name.as_str() {
       _ if event.payload_json.len() <= MAX_GATEWAY_LARGE_PAYLOAD_BYTES => None,
       "READY" => Some(split_ready as fn(Object) -> Vec<(&'static str, Object)>),
       "READY_SUPPLEMENTAL" => Some(shorten_supplemental as _),
+      "GUILD_CREATE" if event.payload_json.len() <= MAX_PART_BYTES => None,
       "GUILD_CREATE" => Some((|guild| vec![("GUILD_CREATE", guild)]) as _),
       _ => None,
    };
@@ -85,7 +112,7 @@ pub(crate) fn parts(event: GatewayEvent) -> Vec<GatewayEvent> {
       .into_iter()
       .map(|(name, mut payload)| {
          let mut payload_json = to_json(&payload);
-         if name == "GUILD_CREATE" && payload_json.len() > MAX_GATEWAY_LARGE_PAYLOAD_BYTES {
+         if name == "GUILD_CREATE" && payload_json.len() > MAX_PART_BYTES {
             shorten_channels(&mut payload);
             payload_json = to_json(&payload);
          }
@@ -98,24 +125,37 @@ pub(crate) fn parts(event: GatewayEvent) -> Vec<GatewayEvent> {
       .collect()
 }
 
+/// `ready` without the token of the account, which is nothing for plugins and
+/// not kept.
+pub(super) fn without_token(ready: &str) -> Cow<'_, str> {
+   if !ready.contains(TOKEN) {
+      return Cow::Borrowed(ready);
+   }
+   let mut ready: Object = serde_json::from_str(ready).unwrap_or_default();
+   ready.remove(TOKEN);
+   Cow::Owned(to_json(&ready))
+}
+
 fn to_json(object: &Object) -> String {
    // Only maps with other keys than text fail.
    serde_json::to_string(object).unwrap_or_default()
 }
 
 fn split_ready(mut ready: Object) -> Vec<(&'static str, Object)> {
-   let guilds = ready.remove("guilds");
+   let guilds = take_list(&mut ready, "guilds");
    ready.retain(|key, _| READY_FIELDS.contains(&key.as_str()));
+   let me = ready.get("user").and_then(Value::as_object);
+   let own = ready.get("merged_members").and_then(Value::as_array);
    let mut later = Vec::new();
    let mut named = Vec::new();
-   for guild in guilds
-      .as_ref()
-      .and_then(Value::as_array)
-      .into_iter()
-      .flatten()
-   {
-      let Value::Object(guild) = guild else {
-         continue;
+   for (at, guild) in guilds.into_iter().enumerate() {
+      let mut guild = match guild {
+         Value::Object(guild) => guild,
+         // `merged_members` goes by the place in the list.
+         unknown => {
+            named.push(unknown);
+            continue;
+         },
       };
       let mut name: Object = guild
          .iter()
@@ -123,7 +163,10 @@ fn split_ready(mut ready: Object) -> Vec<(&'static str, Object)> {
          .map(|(key, value)| (key.clone(), value.clone()))
          .collect();
       if name.insert("unavailable".into(), true.into()) != Some(Value::Bool(true)) {
-         later.push(("GUILD_CREATE", guild.clone()));
+         if let Some(Value::Array(own)) = own.and_then(|own| own.get(at)) {
+            list(&mut guild, "members").extend(own.iter().map(|member| member_of(member, me)));
+         }
+         later.push(("GUILD_CREATE", guild));
       }
       named.push(Value::Object(name));
    }
@@ -131,6 +174,23 @@ fn split_ready(mut ready: Object) -> Vec<(&'static str, Object)> {
    let mut parts = vec![("READY", ready)];
    parts.append(&mut later);
    parts
+}
+
+/// An item of `READY.merged_members` the way `GUILD_CREATE` lists it. Plugins
+/// look there for the roles of the account in a server `READY` only names.
+fn member_of(member: &Value, me: Option<&Object>) -> Value {
+   let mut member = member.clone();
+   if let (Some(member), Some(me)) = (member.as_object_mut(), me) {
+      if id(member, "user_id").is_some() && id(member, "user_id") == id(me, "id") {
+         let user: Object = me
+            .iter()
+            .filter(|(key, _)| PUBLIC_USER_FIELDS.contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+         member.insert("user".into(), user.into());
+      }
+   }
+   member
 }
 
 fn shorten_channels(guild: &mut Object) {

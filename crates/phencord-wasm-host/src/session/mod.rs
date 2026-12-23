@@ -27,15 +27,18 @@ use std::sync::{
 
 use phencord_sdk::types::GatewayEvent;
 
-use self::fold::{
-   Change,
-   State,
-   fold,
-};
 pub use self::parts::MAX_GATEWAY_LARGE_PAYLOAD_BYTES;
 pub(crate) use self::parts::{
    MAX_PART_BYTES,
    parts,
+};
+use self::{
+   fold::{
+      Change,
+      State,
+      fold,
+   },
+   parts::without_token,
 };
 
 /// Changes are worked into the state when they are longer than this and than
@@ -153,7 +156,7 @@ impl Session {
          id: connection,
          user,
          state: Arc::new(State {
-            ready:        ready.to_owned(),
+            ready:        without_token(ready).into_owned(),
             supplemental: None,
          }),
          changes: Vec::new(),

@@ -17,6 +17,7 @@ use phencord_sdk::{
    types_v2_ui::UiNodeSnapshot,
 };
 use phencord_wasm_host::{
+   MAX_GATEWAY_LARGE_PAYLOAD_BYTES,
    MockHostBackend,
    MockHostState,
    PluginHealth,
@@ -289,6 +290,54 @@ fn plugin_switched_on_later_shows_the_same_and_reports_no_old_news() {
          },
          _ => assert_eq!(shown(&late, id), shown(&early, id), "{id}"),
       }
+   }
+}
+
+#[test]
+fn long_account_shows_the_same_as_a_short_one() {
+   let mut short = account();
+   // Only a role of the account opens this channel.
+   let first = 200_000_000_000_000_000_u64;
+   short[0].1["guilds"][0]["channels"][0]["permission_overwrites"] = json!([
+      { "id": first.to_string(), "type": 0, "allow": "0", "deny": "1024" },
+      { "id": (first + 1).to_string(), "type": 0, "allow": "1024", "deny": "0" }
+   ]);
+   let playing = json!({
+      "user_id": (ME + 2).to_string(), "status": "dnd", "client_status": { "web": "dnd" },
+      "activities": [{ "type": 0, "id": "f0e1d2c3", "name": "Game", "created_at": 1 }]
+   });
+   short[1].1["merged_presences"]["guilds"][0] = json!([playing]);
+   short[1].1["merged_members"][0] = json!([{ "user_id": (ME + 2).to_string(), "nick": "Nick", "roles": [(first + 1).to_string()] }]);
+   let mut long = short.clone();
+   for (_, payload) in &mut long[..2] {
+      payload["read_state"] = json!("x".repeat(MAX_GATEWAY_LARGE_PAYLOAD_BYTES));
+   }
+
+   let [(whole, ids), (parts, _)] = [&short, &long].map(|account| {
+      let (mut host, backend, ids) = gateway_plugins();
+      switch_on(&mut host, &ids);
+      let states: Vec<MockHostState> = account
+         .iter()
+         .map(|(event, payload)| {
+            hear(&host, event, payload);
+            backend.snapshot()
+         })
+         .collect();
+      (states, ids)
+   });
+   for ((event, _), (whole, parts)) in short.iter().zip(whole.iter().zip(&parts)) {
+      assert_eq!(done(parts), done(whole), "{event}");
+      let others: Vec<&String> = ids
+         .iter()
+         .filter(|id| shown(parts, id) != shown(whole, id))
+         .collect();
+      // The panels of the first hold only what is new since the last ones, and
+      // the second waits for an answer of Discord before it shows more servers.
+      let known = ["mentionAvatars", "serverInfo"];
+      assert!(
+         others.iter().all(|id| known.contains(&id.as_str())),
+         "{event}: {others:?}"
+      );
    }
 }
 

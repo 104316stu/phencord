@@ -689,6 +689,8 @@ fn long_ready_comes_in_the_parts_discord_uses() {
    long["guilds"] =
       json!([big_guild(1, 200), { "id": "2", "unavailable": true }, big_guild(3, 200)]);
    long["guild_experiments"] = json!("x".repeat(300_000));
+   long["user"]["email"] = json!("me@example.com");
+   long["merged_members"] = json!([[{ "user_id": "1", "roles": ["11"] }], [], []]);
    let parts = parts(event("READY", &long));
    let names: Vec<&str> = parts.iter().map(|part| part.name.as_str()).collect();
    assert_eq!(names, ["READY", "GUILD_CREATE", "GUILD_CREATE"]);
@@ -717,24 +719,60 @@ fn long_ready_comes_in_the_parts_discord_uses() {
       assert_eq!(short[key], long[key], "{key}");
    }
    assert_eq!(short.get("guild_experiments"), None);
-   assert_eq!([json(&parts[1]), json(&parts[2])], [
-      big_guild(1, 200),
-      big_guild(3, 200)
-   ]);
+   let [mut first, mut third] = [big_guild(1, 200), big_guild(3, 200)];
+   first["members"] = json!([{
+      "user_id": "1", "roles": ["11"],
+      "user": { "id": "1", "username": "me", "global_name": "Me" }
+   }]);
+   third["members"] = json!([]);
+   assert_eq!([json(&parts[1]), json(&parts[2])], [first, third]);
 }
 
 #[test]
-fn channels_of_a_huge_server_come_without_their_topics() {
-   let [part] = <[_; 1]>::try_from(parts(event("GUILD_CREATE", &big_guild(1, 500))))
-      .unwrap_or_else(|parts| panic!("{} parts", parts.len()));
-   assert!(part.payload_json.len() < MAX_GATEWAY_LARGE_PAYLOAD_BYTES);
-   let guild = json(&part);
-   assert_eq!(guild["channels"].as_array().map(Vec::len), Some(500));
+fn channels_of_a_server_too_long_for_plugins_come_without_their_topics() {
+   let told = |channels: usize| {
+      let whole = big_guild(1, channels);
+      let [part] = <[_; 1]>::try_from(parts(event("GUILD_CREATE", &whole)))
+         .unwrap_or_else(|parts| panic!("{} parts", parts.len()));
+      assert!(part.payload_json.len() <= MAX_PART_BYTES);
+      (json(&part), whole)
+   };
+   let (guild, whole) = told(500);
+   assert!(whole.to_string().len() > MAX_GATEWAY_LARGE_PAYLOAD_BYTES);
+   assert_eq!(guild, whole, "plugins can read all of it");
+
+   let count = MAX_PART_BYTES / 1_000;
+   let (guild, _) = told(count);
+   assert_eq!(guild["channels"].as_array().map(Vec::len), Some(count));
    assert_eq!(
       guild["channels"][3],
       json!({ "id": "10003", "type": 0, "name": "channel 3", "nsfw": true })
    );
    assert_eq!(guild["roles"], json!([{ "id": "1" }]));
+}
+
+#[test]
+fn token_is_neither_kept_nor_told() {
+   let mut with_token = ready();
+   with_token["auth_token"] = json!("secret");
+   let session = Session::default();
+   remember(&session, "READY", &with_token);
+   assert!(!lock(&session.connections)[0].state.ready.contains("secret"));
+   let mut long = with_token.clone();
+   long["read_state"] = json!("x".repeat(MAX_GATEWAY_LARGE_PAYLOAD_BYTES));
+   for told in [
+      session.events(),
+      parts(event("READY", &with_token)),
+      parts(event("READY", &long)),
+   ] {
+      assert_eq!(told[0].name, "READY");
+      assert!(
+         told
+            .iter()
+            .all(|part| !part.payload_json.contains("secret"))
+      );
+      assert_eq!(json(&told[0])["user"], ready()["user"]);
+   }
 }
 
 #[test]

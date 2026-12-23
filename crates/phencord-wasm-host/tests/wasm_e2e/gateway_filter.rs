@@ -126,7 +126,7 @@ fn mention_avatars_receives_ready_and_message_and_skips_oversized_large_events()
    // What is left of an oversized READY or GUILD_CREATE is still longer than
    // the budget of a plugin. It must be skipped gracefully without trapping,
    // disabling, or altering the cached snapshot.
-   let pad = "x".repeat(1024 * 1024);
+   let pad = "x".repeat(4 * 1024 * 1024);
    for ev_name in ["READY", "GUILD_CREATE"] {
       let oversized = GatewayEvent {
          name:            ev_name.to_owned(),
@@ -271,7 +271,14 @@ fn large_events() -> [GatewayEvent; 4] {
 
 /// Starts all plugins that hold `grant`.
 fn host_with_all_that_hold(grant: Grant) -> (WasmPluginHost, BTreeSet<String>) {
-   let mut host = WasmPluginHost::new(Arc::new(MockHostBackend::new()));
+   all_that_hold(grant, &Arc::new(MockHostBackend::new()))
+}
+
+fn all_that_hold(
+   grant: Grant,
+   backend: &Arc<MockHostBackend>,
+) -> (WasmPluginHost, BTreeSet<String>) {
+   let mut host = WasmPluginHost::new(Arc::clone(backend) as Arc<_>);
    host
       .scan_dir(&fixtures().pilots_dir)
       .expect("scan plugins dir");
@@ -332,6 +339,32 @@ fn ready_of_many_servers_reaches_the_plugins_and_stops_none() {
    assert!(
       stopped.is_empty(),
       "READY of {size} bytes stops {stopped:?}"
+   );
+}
+
+/// What is left of `READY` without the servers is long, too, for an account
+/// that knows many people.
+#[test]
+fn ready_of_an_account_with_many_friends_reaches_plugins_and_stops_none() {
+   let backend = Arc::new(MockHostBackend::new());
+   let (host, listeners) = all_that_hold(Grant::Gateway, &backend);
+   let mut ready = ready(0);
+   ready["users"] = many(7_500, |n| member(n + 100)["user"].clone()).into();
+   ready["relationships"] = many(7_500, |n| json!({ "id": snowflake(n + 100), "type": 1 })).into();
+   let event = GatewayEvent {
+      name:            "READY".to_owned(),
+      payload_json:    ready.to_string(),
+      current_user_id: Some(snowflake(ME)),
+   };
+   let size = event.payload_json.len();
+   assert!(size > 1024 * 1024, "{size} bytes");
+   host.dispatch_gateway_event(&event);
+   let stopped = stopped(&host, &listeners);
+   assert!(stopped.is_empty(), "{size} bytes stop {stopped:?}");
+   let panels = &backend.snapshot().v2.panel_snapshots["mentionAvatars"];
+   assert!(
+      panels["mentionAvatars:cache"].contains("0123456789abcdef"),
+      "the plugin read it"
    );
 }
 
