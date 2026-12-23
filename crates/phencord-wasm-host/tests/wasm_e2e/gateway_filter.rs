@@ -123,9 +123,9 @@ fn mention_avatars_receives_ready_and_message_and_skips_oversized_large_events()
       "https://cdn.discordapp.com/avatars/3002/mention_hash.png?size=32"
    );
 
-   // Oversized READY & GUILD_CREATE (650 KiB > 400 KiB cap) must be skipped
+   // Oversized READY & GUILD_CREATE (above the cap) must be skipped
    // gracefully without trapping, disabling, or altering the cached snapshot.
-   let pad = "x".repeat(650 * 1024);
+   let pad = "x".repeat(MAX_GATEWAY_LARGE_PAYLOAD_BYTES);
    for ev_name in ["READY", "GUILD_CREATE"] {
       let oversized = GatewayEvent {
          name:            ev_name.to_owned(),
