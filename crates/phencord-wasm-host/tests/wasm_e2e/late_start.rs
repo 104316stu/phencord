@@ -1,0 +1,449 @@
+//! Plugins switched on while Discord is connected, next to the same plugins
+//! that were on from the start.
+
+#![forbid(unsafe_code)]
+
+use std::{
+   collections::BTreeSet,
+   fmt::Debug,
+   sync::Arc,
+};
+
+use phencord_sdk::{
+   types::{
+      GatewayEvent,
+      Grant,
+   },
+   types_v2_ui::UiNodeSnapshot,
+};
+use phencord_wasm_host::{
+   MockHostBackend,
+   MockHostState,
+   PluginHealth,
+   WasmPluginHost,
+};
+use serde_json::{
+   Value,
+   json,
+};
+
+use crate::helpers::{
+   fixtures,
+   host_with_faulty,
+};
+
+const CONNECTION: usize = 7;
+const ME: u64 = 100_000_000_000_000_001;
+
+/// Tells `host` what the Gateway observer hears.
+fn hear(host: &WasmPluginHost, event: &str, payload: &Value) {
+   let payload_json = payload.to_string();
+   let user = (event == "READY").then_some(ME);
+   host.remember_gateway_event(CONNECTION, user, event, payload_json.as_bytes());
+   host.dispatch_gateway_event(&GatewayEvent {
+      name: event.to_owned(),
+      payload_json,
+      current_user_id: Some(ME.to_string()),
+   });
+}
+
+/// All plugins that hear the gateway, not switched on.
+fn gateway_plugins() -> (WasmPluginHost, Arc<MockHostBackend>, BTreeSet<String>) {
+   let backend = Arc::new(MockHostBackend::new());
+   let mut host = WasmPluginHost::new(Arc::clone(&backend) as Arc<_>);
+   host
+      .scan_dir(&fixtures().pilots_dir)
+      .expect("scan plugins dir");
+   let ids = host
+      .discovered_plugins()
+      .into_iter()
+      .filter(|plugin| plugin.grants.contains(Grant::Gateway))
+      .map(|plugin| plugin.manifest.id)
+      .collect();
+   (host, backend, ids)
+}
+
+fn switch_on(host: &mut WasmPluginHost, ids: &BTreeSet<String>) {
+   host.choose(ids);
+   host.start_chosen(4, || true);
+   host.run_waiting_events(4);
+   for id in ids {
+      assert_eq!(host.plugin_health(id), PluginHealth::Active, "{id}");
+   }
+}
+
+/// What Discord says while it connects, and a few changes after that.
+fn account() -> Vec<(&'static str, Value)> {
+   let user = |n: u64, name: &str| {
+      json!({
+         "id": n.to_string(), "username": name, "global_name": name, "discriminator": "0",
+         "avatar": "0123456789abcdef0123456789abcdef"
+      })
+   };
+   let role = |n: u64, name: &str, color: u32| {
+      json!({
+         "id": n.to_string(), "name": name, "color": color, "position": 1, "permissions": "1024",
+         "icon": "fedcba9876543210fedcba9876543210", "hoist": true
+      })
+   };
+   let channel = |n: u64, kind: u8, name: &str| {
+      json!({
+         "id": n.to_string(), "type": kind, "name": name, "position": 1, "nsfw": n.is_multiple_of(2),
+         "permission_overwrites": [], "rate_limit_per_user": 5, "flags": 0
+      })
+   };
+   let guild = |n: u64| {
+      json!({
+         "id": n.to_string(), "member_count": 50, "joined_at": "2024-01-01T00:00:00+00:00",
+         "properties": {
+            "id": n.to_string(), "name": format!("Server {n}"), "owner_id": (n + 9).to_string(),
+            "icon": "00112233445566778899aabbccddeeff", "features": ["INVITES_DISABLED"]
+         },
+         "roles": [role(n, "@everyone", 0), role(n + 1, "Red", 0xFF_0000)],
+         "channels": [channel(n + 2, 0, "general"), channel(n + 3, 2, "Voice")],
+         "emojis": [{ "id": (n + 4).to_string(), "name": "wave", "animated": false }],
+         "stickers": [], "threads": []
+      })
+   };
+   let (first, second, third) = (
+      200_000_000_000_000_000,
+      300_000_000_000_000_000,
+      400_000_000_000_000_000,
+   );
+   vec![
+      (
+         "READY",
+         json!({
+            "v": 9, "session_id": "abc", "auth_session_id_hash": "c2Vzc2lvbg==",
+            "user": user(ME, "me"),
+            "users": [user(ME + 1, "friend"), user(ME + 2, "blocked")],
+            "relationships": [
+               { "id": (ME + 1).to_string(), "user_id": (ME + 1).to_string(), "type": 1 },
+               { "id": (ME + 2).to_string(), "user_id": (ME + 2).to_string(), "type": 2 }
+            ],
+            "private_channels": [
+               { "id": "500000000000000001", "type": 1, "recipient_ids": [(ME + 1).to_string()] },
+               {
+                  "id": "500000000000000002", "type": 3, "name": "Group",
+                  "recipient_ids": [(ME + 1).to_string(), (ME + 2).to_string()]
+               }
+            ],
+            "guilds": [guild(first), guild(second)],
+            "merged_members": [
+               [{ "user_id": ME.to_string(), "roles": [(first + 1).to_string()] }],
+               [{ "user_id": ME.to_string(), "roles": [] }]
+            ],
+            "user_guild_settings": { "entries": [], "partial": false, "version": 1 },
+            "sessions": [{ "session_id": "abc", "status": "online" }]
+         }),
+      ),
+      (
+         "READY_SUPPLEMENTAL",
+         json!({
+            "guilds": [
+               { "id": first.to_string(), "voice_states": [{
+                  "user_id": (ME + 1).to_string(), "channel_id": (first + 3).to_string(),
+                  "session_id": "def"
+               }] },
+               { "id": second.to_string(), "voice_states": [] }
+            ],
+            "merged_members": [[], []],
+            "merged_presences": {
+               "friends": [{
+                  "user_id": (ME + 1).to_string(), "status": "online",
+                  "client_status": { "mobile": "online" }, "activities": []
+               }],
+               "guilds": [[], []]
+            },
+            "lazy_private_channels": []
+         }),
+      ),
+      ("GUILD_CREATE", guild(third)),
+      (
+         "GUILD_ROLE_UPDATE",
+         json!({
+            "guild_id": first.to_string(), "role": role(first + 1, "Green", 0x00_FF00)
+         }),
+      ),
+      ("CHANNEL_CREATE", {
+         let mut channel = channel(second + 7, 0, "new channel");
+         channel["guild_id"] = second.to_string().into();
+         channel
+      }),
+      (
+         "RELATIONSHIP_ADD",
+         json!({
+            "id": (ME + 3).to_string(), "type": 1, "user": user(ME + 3, "new friend")
+         }),
+      ),
+      (
+         "RELATIONSHIP_REMOVE",
+         json!({ "id": (ME + 1).to_string(), "type": 1 }),
+      ),
+      ("GUILD_DELETE", json!({ "id": second.to_string() })),
+      (
+         "PRESENCE_UPDATE",
+         json!({
+            "user": { "id": (ME + 3).to_string() }, "status": "idle",
+            "client_status": { "desktop": "idle" }, "activities": []
+         }),
+      ),
+   ]
+}
+
+/// One line per plugin and kind of thing in `state`.
+fn lines(kinds: &[(&str, &dyn Debug)]) -> Vec<String> {
+   kinds
+      .iter()
+      .map(|(kind, things)| format!("{kind} {things:?}"))
+      .collect()
+}
+
+/// What the user sees of plugin `id`.
+fn shown(state: &MockHostState, id: &str) -> Vec<String> {
+   lines(&[
+      ("panels", &state.v2.panel_snapshots.get(id)),
+      ("panel items", &state.panel_items.get(id)),
+      ("menu items", &state.menu_items.get(id)),
+      ("badges", &state.badges.get(id)),
+      ("css", &state.css.get(id)),
+      ("tokens", &state.semantic_tokens.get(id)),
+      ("targets", &state.v2.ui_targets.get(id)),
+      ("text", &state.v2.ui_text_scopes.get(id)),
+   ])
+}
+
+/// What plugins did that other people or the user notice.
+fn done(state: &MockHostState) -> Vec<String> {
+   lines(&[
+      ("notices", &state.notices),
+      ("toasts", &state.toasts),
+      ("typed toasts", &state.v2.typed_toasts),
+      ("overlay", &state.v2.overlay_notifications),
+      ("speech", &state.narrator_utterances),
+      ("navigation", &state.v2.navigations),
+      ("messages", &state.v2.sent_messages),
+      ("read channels", &state.v2.marked_channels_read),
+      ("read servers", &state.v2.marked_guilds_read),
+      ("status", &state.v2.status_updates),
+      ("streamer mode", &state.streamer_mode_requests),
+      (
+         "requests",
+         &state
+            .v2
+            .rest_requests
+            .iter()
+            .map(|(id, _, route)| (id, route))
+            .collect::<Vec<_>>(),
+      ),
+   ])
+}
+
+#[test]
+fn plugin_switched_on_later_shows_the_same_and_reports_no_old_news() {
+   let account = account();
+   let (mut early, early_backend, ids) = gateway_plugins();
+   switch_on(&mut early, &ids);
+   for (event, payload) in &account {
+      hear(&early, event, payload);
+   }
+   let early = early_backend.snapshot();
+   assert!(
+      done(&early)
+         .iter()
+         .any(|did| did.contains("Friend Removed")),
+      "the changes are news to plugins"
+   );
+
+   let (mut late, late_backend, _) = gateway_plugins();
+   let (mut calm, calm_backend, _) = gateway_plugins();
+   for (event, payload) in &account {
+      hear(&late, event, payload);
+      if event.starts_with("READY") {
+         hear(&calm, event, payload);
+      }
+   }
+   switch_on(&mut late, &ids);
+   switch_on(&mut calm, &ids);
+   let (late, calm) = (late_backend.snapshot(), calm_backend.snapshot());
+   assert_eq!(done(&late), done(&calm), "old news");
+
+   for id in &ids {
+      match id.as_str() {
+         // Its panels hold only what is new since the last ones.
+         "mentionAvatars" => {
+            let panel = shown(&late, id).concat();
+            assert!(panel.contains("role-icons/200000000000000001/"), "{panel}");
+            assert!(panel.contains("role-icons/400000000000000001/"), "{panel}");
+         },
+         // Forgets no server the account left while it was on.
+         "showHiddenThings" => {
+            let badges = |state: &MockHostState| -> Vec<String> {
+               state.badges[id].keys().cloned().collect()
+            };
+            assert_eq!(badges(&late), [
+               "sht-inv-200000000000000000",
+               "sht-inv-400000000000000000"
+            ]);
+            assert_eq!(badges(&early).len(), 3);
+         },
+         _ => assert_eq!(shown(&late, id), shown(&early, id), "{id}"),
+      }
+   }
+}
+
+#[test]
+fn frame_is_laid_out_again_once_a_plugin_that_draws_caught_up() {
+   let (mut host, backend, _) = gateway_plugins();
+   for (event, payload) in account() {
+      hear(&host, event, &payload);
+   }
+   // This one draws and does not ask for a frame itself.
+   const ID: &str = "viewIcons";
+   let ids = [ID, "relationshipNotifier"].map(str::to_owned);
+   switch_on(&mut host, &BTreeSet::from(ids));
+   assert_eq!(backend.snapshot().refreshes, [ID]);
+
+   // The frame itself may be the first to reach the plugin.
+   host.choose(&BTreeSet::new());
+   host.choose(&BTreeSet::from([ID.to_owned()]));
+   host.start_chosen(1, || true);
+   let before = backend.snapshot();
+   host.dispatch_ui(ID, &element(), &mut 0);
+   let after = backend.snapshot();
+   assert!(after.event_accounts.len() > before.event_accounts.len());
+   assert_eq!(after.refreshes[before.refreshes.len()..], [ID]);
+   host.dispatch_ui(ID, &element(), &mut 0);
+   assert_eq!(backend.snapshot().refreshes, after.refreshes, "only once");
+}
+
+fn element() -> UiNodeSnapshot {
+   UiNodeSnapshot {
+      node_handle:        1,
+      matched_target_idx: 0,
+      id_name:            Some("message".to_owned()),
+      id_number:          None,
+      automation_id:      None,
+      label:              None,
+      child_count:        0,
+      background_rgba:    None,
+      view_id:            None,
+      nearest_id:         None,
+      ancestors:          Vec::new(),
+   }
+}
+
+/// Accounts of the events the plugin took, `None` for those of [`event_that`].
+fn heard(backend: &MockHostBackend) -> Vec<Option<String>> {
+   backend.snapshot().event_accounts
+}
+
+/// The failing plugin does what the name of this event says.
+fn event_that(mode: &str) -> GatewayEvent {
+   GatewayEvent {
+      name:            mode.to_owned(),
+      payload_json:    "{}".to_owned(),
+      current_user_id: None,
+   }
+}
+
+fn tell(host: &WasmPluginHost, mode: &str) {
+   host.dispatch_gateway_event(&event_that(mode));
+}
+
+#[test]
+fn plugin_that_failed_is_told_about_the_account_again() {
+   const ID: &str = "faultyPlugin";
+   let (mut host, backend) = host_with_faulty();
+   host.enable_plugin(ID).expect("enable");
+   for (event, payload) in account().iter().take(2) {
+      hear(&host, event, payload);
+   }
+   for mode in ["panic_trap", "ok"] {
+      host.queue_gateway_event(event_that(mode));
+   }
+   host.run_waiting_events(1);
+   assert!(host.is_active(ID), "it starts anew for what it has to hear");
+   let me = || Some(ME.to_string());
+   assert_eq!(heard(&backend), [me(), me(), None, me(), me(), None]);
+}
+
+#[test]
+fn plugin_that_fails_on_ready_goes_on_without_it() {
+   const ID: &str = "faultyPlugin";
+   // Both when it hears Discord connect and when it starts later.
+   for late in [false, true] {
+      let (mut host, backend) = host_with_faulty();
+      backend.set_string(ID, "mode", "panic_trap");
+      let ready = &account()[0];
+      if late {
+         hear(&host, ready.0, &ready.1);
+         host.enable_plugin(ID).expect("enable");
+         host.run_waiting_events(1);
+      } else {
+         host.enable_plugin(ID).expect("enable");
+         hear(&host, ready.0, &ready.1);
+      }
+      assert_eq!(host.plugin_health(ID), PluginHealth::NeedsRestart, "{late}");
+      for _ in 0..3 {
+         tell(&host, "ok");
+      }
+      assert!(host.is_active(ID), "{late}");
+      assert_eq!(heard(&backend), [Some(ME.to_string()), None, None, None]);
+   }
+}
+
+#[test]
+fn plugin_that_waits_for_ready_gets_it_once() {
+   const ID: &str = "faultyPlugin";
+   let (mut host, backend) = host_with_faulty();
+   let on = BTreeSet::from([ID.to_owned()]);
+   let ready = &account()[0];
+   // Chosen, connected, and chosen again before it could start.
+   host.choose(&on);
+   hear(&host, ready.0, &ready.1);
+   host.choose(&on);
+   host.start_chosen(1, || true);
+   host.run_waiting_events(1);
+   assert_eq!(heard(&backend), [Some(ME.to_string())]);
+
+   // Off and on again is a new start. What Discord says from then on comes
+   // after the account.
+   host.choose(&BTreeSet::new());
+   host.choose(&on);
+   tell(&host, "ok");
+   host.start_chosen(1, || true);
+   host.run_waiting_events(1);
+   assert_eq!(heard(&backend)[1..], [Some(ME.to_string()), None]);
+}
+
+#[test]
+fn late_plugin_hears_only_what_it_asked_for() {
+   let (mut host, backend, _) = gateway_plugins();
+   for (event, payload) in account().iter().take(2) {
+      hear(&host, event, payload);
+   }
+   // It asks for `READY` and not for `READY_SUPPLEMENTAL`.
+   switch_on(&mut host, &BTreeSet::from(["mutualGroupDMs".to_owned()]));
+   assert_eq!(heard(&backend), [Some(ME.to_string())]);
+}
+
+#[test]
+fn only_plugins_that_need_ready_miss_it() {
+   let (mut host, ..) = gateway_plugins();
+   let switch = |host: &mut WasmPluginHost, id: &str| {
+      host.choose(&BTreeSet::from([id.to_owned()]));
+      host.misses_ready()
+   };
+   assert!(
+      !switch(&mut host, "mutualGroupDMs"),
+      "Discord is not connected"
+   );
+   host.remember_gateway_event(CONNECTION, None, "PRESENCE_UPDATE", b"{}");
+   assert!(host.misses_ready());
+   assert!(!switch(&mut host, "whoReacted"), "reads other events");
+   assert!(switch(&mut host, "mutualGroupDMs"));
+   let ready = &account()[0];
+   hear(&host, ready.0, &ready.1);
+   assert!(!host.misses_ready());
+}
