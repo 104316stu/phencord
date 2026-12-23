@@ -1,7 +1,9 @@
 //! Keeps messages on screen after they are deleted.
 //!
 //! While `POLICY_KEEP_DELETED` is on, Discord's `MESSAGE_DELETE` handler is
-//! skipped for messages seen before. Messages never seen and bulk deletes are
+//! skipped for messages seen before. Own deletes, bulk deletes and deletes
+//! found after a reconnect take the message out of its channel by themselves,
+//! so that function is skipped too. Messages never seen and ephemeral ones are
 //! deleted as usual. Ids are kept in RAM only.
 
 use std::{
@@ -40,11 +42,15 @@ const MAX_SEEN: usize = 16_384;
 /// A delete carries three ids.
 const MAX_DELETE_LEN: usize = 1_024;
 const MAX_MESSAGE_LEN: usize = 2 * 1024 * 1024;
+const FLAG_EPHEMERAL: u64 = 1 << 6;
 /// Success result of the handler.
 const HANDLED: i64 = -2;
 
 static ORIG: AtomicUsize = AtomicUsize::new(0);
+static ORIG_REMOVE: AtomicUsize = AtomicUsize::new(0);
 static KEPT: AtomicUsize = AtomicUsize::new(0);
+/// Messages whose removal plugins were told about.
+static TOLD: LazyLock<Mutex<Seen>> = LazyLock::new(|| Mutex::new(Seen::default()));
 static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(|| Mutex::new(Seen::default()));
 
 /// Ids of messages, oldest first.
@@ -55,9 +61,10 @@ struct Seen {
 }
 
 impl Seen {
-   fn add(&mut self, id: u64) {
+   /// Whether `id` is new.
+   fn add(&mut self, id: u64) -> bool {
       if !self.ids.insert(id) {
-         return;
+         return false;
       }
       self.order.push_back(id);
       if self.order.len() > MAX_SEEN {
@@ -65,6 +72,7 @@ impl Seen {
             self.ids.remove(&oldest);
          }
       }
+      true
    }
 }
 
@@ -75,6 +83,8 @@ struct MessageHead<'a> {
    id:      &'a str,
    #[serde(rename = "author")]
    _author: AuthorHead<'a>,
+   #[serde(default)]
+   flags:   u64,
 }
 
 #[derive(Deserialize)]
@@ -100,7 +110,10 @@ pub(super) fn record_message(raw: &[u8]) {
 
 fn message_id(raw: &[u8]) -> Option<u64> {
    let msg: MessageHead<'_> = serde_json::from_slice(raw).ok()?;
-   msg.id.parse().ok()
+   // "Dismiss message" removes ephemeral ones.
+   (msg.flags & FLAG_EPHEMERAL == 0)
+      .then(|| msg.id.parse().ok())
+      .flatten()
 }
 
 fn should_keep(name: &[u8], payload: &[u8], seen: &Seen) -> bool {
@@ -124,11 +137,39 @@ struct RawEvent {
 type HandlerFn =
    unsafe extern "C" fn(*mut i64, *mut c_void, *const RawEvent, *mut c_void) -> *mut i64;
 
-/// Attaches the handler hook once the policy is on.
+/// `remove(channel, message_id) -> removed`.
+type RemoveFn = unsafe extern "C" fn(*mut c_void, u64) -> u8;
+
+/// Attaches the hooks once the policy is on.
 ///
 /// # Safety
-/// `rva` must be the handler found by the scanner in the module at `base_live`.
-pub(super) unsafe fn sync_hook(base_live: usize, rva: Option<u64>, outcome: &mut SyncOutcome) {
+/// `rva` and `remove_rva` must be the handler and the function that takes a
+/// message out of a channel, found by the scanner in the module at `base_live`.
+pub(super) unsafe fn sync_hook(
+   base_live: usize,
+   rva: Option<u64>,
+   remove_rva: Option<u64>,
+   outcome: &mut SyncOutcome,
+) {
+   if is_policy_enabled(POLICY_KEEP_DELETED)
+      && ORIG_REMOVE.load(Ordering::Acquire) == 0
+      && remove_rva.is_some()
+   {
+      // SAFETY: Upheld by the caller; the scanner checked the function's code.
+      let attached = unsafe {
+         attach_once(
+            base_live,
+            remove_rva,
+            detour_remove as *const () as usize,
+            &ORIG_REMOVE,
+            true,
+            outcome,
+         )
+      };
+      if attached {
+         log::info!("keep_deleted: attached the hook for own deletes");
+      }
+   }
    if !is_policy_enabled(POLICY_KEEP_DELETED) || ORIG.load(Ordering::Acquire) != 0 {
       return;
    }
@@ -149,6 +190,31 @@ pub(super) unsafe fn sync_hook(base_live: usize, rva: Option<u64>, outcome: &mut
    } {
       log::info!("keep_deleted: attached MESSAGE_DELETE hook");
    }
+}
+
+unsafe extern "C" fn detour_remove(channel: *mut c_void, id: u64) -> u8 {
+   let keep = is_policy_enabled(POLICY_KEEP_DELETED)
+      && panic::catch_unwind(|| {
+         let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+         seen.ids.contains(&id)
+      })
+      .unwrap_or(false);
+   if keep {
+      let _ = panic::catch_unwind(|| {
+         let new = TOLD.lock().unwrap_or_else(PoisonError::into_inner).add(id);
+         if new {
+            // Not every way here comes with a Gateway event.
+            let data = serde_json::json!({ "id": id.to_string() });
+            crate::wasm_bridge::dispatch_gateway_event("MESSAGE_DELETE", &data);
+         }
+      });
+      return 0;
+   }
+   // SAFETY: `ORIG_REMOVE` holds the trampoline of a function with this ABI,
+   // published before the hook becomes active.
+   let orig: RemoveFn = unsafe { std::mem::transmute(ORIG_REMOVE.load(Ordering::Acquire)) };
+   // SAFETY: Forwards the original arguments.
+   unsafe { orig(channel, id) }
 }
 
 unsafe extern "C" fn detour_delete(
@@ -212,6 +278,9 @@ mod tests {
       assert_eq!(message_id(&message(7, 2)), Some(7));
       assert_eq!(message_id(br#"{"id":"7"}"#), None);
       assert_eq!(message_id(b"[]"), None);
+      let flagged = |flags| format!(r#"{{"id":"7","author":{{"id":"2"}},"flags":{flags}}}"#);
+      assert_eq!(message_id(flagged(4).as_bytes()), Some(7));
+      assert_eq!(message_id(flagged(64).as_bytes()), None, "ephemeral");
    }
 
    #[test]
@@ -235,6 +304,26 @@ mod tests {
       assert_eq!((seen.ids.len(), seen.order.len()), (MAX_SEEN, MAX_SEEN));
       assert!(!seen.ids.contains(&9));
       assert!(seen.ids.contains(&10));
+   }
+
+   #[test]
+   fn seen_messages_stay_in_their_channel() {
+      use crate::plugin_bus::wave3_policy::set_policy_state;
+      unsafe extern "C" fn orig(_: *mut c_void, _: u64) -> u8 {
+         1
+      }
+      let _lock = crate::plugins::api::THEME_TEST_LOCK
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      SEEN.lock().unwrap_or_else(PoisonError::into_inner).add(87);
+      ORIG_REMOVE.store(orig as *const () as usize, Ordering::Release);
+      // SAFETY: `orig` ignores its arguments.
+      let call = |id| unsafe { detour_remove(std::ptr::null_mut(), id) };
+      set_policy_state(POLICY_KEEP_DELETED, 200, 0);
+      assert_eq!((call(87), call(88)), (0, 1));
+      set_policy_state(0, 200, 0);
+      assert_eq!(call(87), 1, "off");
+      ORIG_REMOVE.store(0, Ordering::Release);
    }
 
    #[test]

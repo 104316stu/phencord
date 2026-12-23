@@ -132,6 +132,7 @@ pub struct PluginHookSigs {
    /// Windows `x86_64` only. Powers `KeepDeleted`.
    #[serde(default)]
    pub delete_handler_rva:          Option<u64>,
+   pub remove_message_rva:          Option<u64>,
    /// Voice channel join guard `should_skip_voice_join(window, channel_id,
    /// flag, app) -> bool`. Powers `VoiceChatDoubleClick` (`vcDoubleClick`).
    pub voice_join_guard_rva:        Option<u64>,
@@ -446,11 +447,14 @@ pub(crate) fn locate_plugin_hooks_from_refs(
       return Err("no native plugin hook targets resolved".to_owned());
    }
 
+   let delete_handler_rva = delete_handler::locate(img);
    Ok(PluginHookSigs {
       sound_cmd_send_rva,
       call_idle_poll_rva,
       gateway_dispatch_rva,
-      delete_handler_rva: delete_handler::locate(img),
+      delete_handler_rva,
+      remove_message_rva: delete_handler_rva
+         .and_then(|rva| delete_handler::locate_remove(img, rva)),
       voice_join_guard_rva,
       experiments_page_vis_rva,
       presence_update_rva,

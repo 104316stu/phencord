@@ -93,7 +93,11 @@ impl KeepDeleted {
          channel,
          look: Look::Red,
       };
-      if self.deleted.contains_key(&id) {
+      if let Some(known) = self.deleted.get_mut(&id) {
+         // The host's own events have no channel.
+         if known.channel == 0 {
+            known.channel = channel;
+         }
          return;
       }
       self.deleted.insert(id, message);

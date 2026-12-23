@@ -329,7 +329,12 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
          // SAFETY: `ph` was validated and registered via `unsafe
          // init_plugin_hooks`.
          unsafe {
-            super::keep_deleted::sync_hook(base_live, ph.delete_handler_rva, &mut bus_outcome);
+            super::keep_deleted::sync_hook(
+               base_live,
+               ph.delete_handler_rva,
+               ph.remove_message_rva,
+               &mut bus_outcome,
+            );
          }
          if w3_summary.installed > 0 {
             ATTACHED_CAPS.fetch_or(HookCaps::CLIENT_GATES.0, Ordering::AcqRel);

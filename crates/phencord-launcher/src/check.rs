@@ -340,8 +340,9 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
             p.presence_update_rva.map(|r| format!("{r:#x}")),
          );
          println!(
-            "       keep_deleted -> delete_handler={:?}",
+            "       keep_deleted -> delete_handler={:?}, remove_message={:?}",
             p.delete_handler_rva.map(|r| format!("{r:#x}")),
+            p.remove_message_rva.map(|r| format!("{r:#x}")),
          );
          println!(
             "       wave2_ui     -> expand_roles={:?}, typing_anim=({:?}, {:?}), loading_quotes=({:?}, branch={:?}), mosaic=({:?}, single={:?}, grow={:?})",
