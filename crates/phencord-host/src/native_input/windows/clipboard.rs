@@ -7,6 +7,7 @@ use std::{
 
 use super::super::state::MAX_INPUT_BYTES;
 
+const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 const GMEM_MOVEABLE: u32 = 0x0002;
 
@@ -16,6 +17,7 @@ unsafe extern "system" {
    fn CloseClipboard() -> i32;
    fn EmptyClipboard() -> i32;
    fn GetClipboardData(u_format: u32) -> *mut c_void;
+   fn RegisterClipboardFormatW(name: *const u16) -> u32;
    fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
 }
 
@@ -90,5 +92,48 @@ pub(in crate::native_input) unsafe fn write_clipboard(hwnd: *mut c_void, text: &
          }
       }
       let _ = CloseClipboard();
+   }
+}
+
+/// Puts one picture on the Win32 clipboard as PNG and as `CF_DIB`.
+///
+/// # Safety
+/// `hwnd` must be null or a window of this process.
+#[cfg_attr(test, allow(dead_code))]
+pub(in crate::native_input) unsafe fn write_image(
+   hwnd: *mut c_void,
+   png: &[u8],
+   dib: &[u8],
+) -> bool {
+   let name: Vec<u16> = "PNG".encode_utf16().chain(Some(0)).collect();
+   // SAFETY: `name` ends with NUL. Each buffer is as large as what is copied
+   // into it, and belongs to the clipboard once that took it.
+   unsafe {
+      if OpenClipboard(hwnd) == 0 {
+         return false;
+      }
+      let _ = EmptyClipboard();
+      let mut done = false;
+      for (format, bytes) in [
+         (RegisterClipboardFormatW(name.as_ptr()), png),
+         (CF_DIB, dib),
+      ] {
+         let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+         if hmem.is_null() {
+            continue;
+         }
+         let dst = GlobalLock(hmem).cast::<u8>();
+         if !dst.is_null() {
+            ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+            let _ = GlobalUnlock(hmem);
+            if format != 0 && !SetClipboardData(format, hmem).is_null() {
+               done = true;
+               continue;
+            }
+         }
+         let _ = GlobalFree(hmem);
+      }
+      let _ = CloseClipboard();
+      done
    }
 }

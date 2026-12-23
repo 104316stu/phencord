@@ -754,7 +754,7 @@ fn clamp_img_metrics_clamps_bounds_and_non_finite_values() {
 
    assert_eq!(clamp_img_metrics(16.0, 8.0), (16.0, 8.0));
    assert_eq!(clamp_img_metrics(1.0, 10.0), (4.0, 2.0));
-   assert_eq!(clamp_img_metrics(999.0, 500.0), (512.0, 256.0));
+   assert_eq!(clamp_img_metrics(1999.0, 600.0), (1024.0, 512.0));
    assert_eq!(clamp_img_metrics(20.0, -5.0), (20.0, 0.0));
    assert_eq!(clamp_img_metrics(f32::NAN, f32::INFINITY), (16.0, 0.0));
    assert_eq!(clamp_img_metrics(f32::INFINITY, 5.0), (16.0, 5.0));

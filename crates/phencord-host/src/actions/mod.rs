@@ -134,6 +134,10 @@ pub(crate) use profile::{
 };
 #[allow(unused_imports)]
 pub(crate) use profile_card::init as init_profile_card;
+pub(crate) use profile_card::{
+   mouse,
+   window_size,
+};
 pub(crate) use rest::rest;
 pub(crate) use store::{
    StoreBackend,

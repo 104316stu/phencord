@@ -198,6 +198,16 @@ mod win_dialogs {
       )
    }
 
+   pub(super) fn save_image(default_name: &str) -> Option<PathBuf> {
+      run_file_dialog(
+         true,
+         "Save Image",
+         &[("PNG (*.png)", "*.png")],
+         Some(default_name),
+         Some("png"),
+      )
+   }
+
    pub(super) fn open_image() -> Option<PathBuf> {
       run_file_dialog(
          false,
@@ -284,6 +294,20 @@ pub(super) fn native_open_json_dialog() -> Option<PathBuf> {
       }
       let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
       (!s.is_empty()).then(|| PathBuf::from(s))
+   }
+}
+
+/// Asks where to save a picture. Personal, so only on Windows.
+pub(super) fn native_save_image_dialog(default_name: &str) -> Option<PathBuf> {
+   let name = sanitize_dialog_filename(default_name);
+   #[cfg(target_os = "windows")]
+   {
+      win_dialogs::save_image(&name)
+   }
+   #[cfg(not(target_os = "windows"))]
+   {
+      let _ = name;
+      None
    }
 }
 

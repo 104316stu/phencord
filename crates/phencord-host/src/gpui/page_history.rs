@@ -9,6 +9,7 @@ mod model;
 mod saved;
 mod search;
 mod view;
+mod viewer;
 
 use std::{
    collections::BTreeMap,
@@ -108,9 +109,19 @@ struct List {
    shown:  usize,
    scroll: Scroll,
    bios:   Bios,
-   /// Address of the picture shown large, over the list.
-   large:  Option<String>,
+   /// The picture shown large, over the list.
+   large:  Option<viewer::Large>,
 }
+
+pub(super) use viewer::{
+   close_menu,
+   close_picture,
+   copy_image,
+   open_menu,
+   save_image,
+   show_picture,
+   zoom_picture,
+};
 
 static LIST: LazyLock<Mutex<List>> = LazyLock::new(|| Mutex::new(List::default()));
 
@@ -293,10 +304,6 @@ pub(super) fn show_everyone() {
       .start(None);
 }
 
-pub(super) fn show_picture(url: Option<String>) {
-   LIST.lock().unwrap_or_else(PoisonError::into_inner).large = url;
-}
-
 /// Opens a saved picture with the program for pictures, anything else in the
 /// browser.
 pub(super) fn open_link(url: &str) {
@@ -331,7 +338,7 @@ pub(crate) fn build(part: Part) -> Option<RawAnyElement> {
    let div = match part {
       Part::Row => row(&b, is_shown()),
       _ if !replaces_quests() => return None,
-      Part::Page => view::with_picture(&b, view::page(&b, true)),
+      Part::Page => viewer::with_picture(&b, view::page(&b, true)),
       // The same box holds the other pages.
       _ if !on_page => return None,
       Part::Content => {
@@ -369,7 +376,7 @@ pub(crate) fn build(part: Part) -> Option<RawAnyElement> {
             b.push_div(all, bar),
             b.push_div(slot, view::page(&b, false)),
          );
-         view::with_picture(&b, all)
+         viewer::with_picture(&b, all)
       },
       Part::Title => {
          let bar = b.push_div(

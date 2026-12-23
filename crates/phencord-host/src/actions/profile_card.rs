@@ -76,7 +76,7 @@ pub(super) unsafe fn open(
 
 /// Where the mouse is in Discord's window, in logical pixels.
 #[cfg(all(target_os = "windows", target_arch = "x86_64", not(test)))]
-pub(super) fn mouse() -> Option<[f32; 2]> {
+pub(crate) fn mouse() -> Option<[f32; 2]> {
    use std::ffi::c_void;
 
    #[link(name = "user32")]
@@ -101,7 +101,34 @@ pub(super) fn mouse() -> Option<[f32; 2]> {
 }
 
 #[cfg(any(test, not(all(target_os = "windows", target_arch = "x86_64"))))]
-pub(super) fn mouse() -> Option<[f32; 2]> {
+pub(crate) fn mouse() -> Option<[f32; 2]> {
+   None
+}
+
+/// The size of the inside of Discord's window, in logical pixels.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", not(test)))]
+pub(crate) fn window_size() -> Option<[f32; 2]> {
+   use std::ffi::c_void;
+
+   #[link(name = "user32")]
+   unsafe extern "system" {
+      fn GetClientRect(hwnd: *mut c_void, rect: *mut [i32; 4]) -> i32;
+      fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
+   }
+   let hwnd = crate::native_input::attached_hwnd();
+   let mut rect = [0; 4];
+   // SAFETY: `rect` outlives the call; a stale window only makes it fail.
+   let dpi = unsafe {
+      if hwnd.is_null() || GetClientRect(hwnd, &raw mut rect) == 0 {
+         return None;
+      }
+      GetDpiForWindow(hwnd)
+   };
+   (dpi != 0).then(|| [rect[2], rect[3]].map(|side| side as f32 * 96.0 / dpi as f32))
+}
+
+#[cfg(any(test, not(all(target_os = "windows", target_arch = "x86_64"))))]
+pub(crate) fn window_size() -> Option<[f32; 2]> {
    None
 }
 

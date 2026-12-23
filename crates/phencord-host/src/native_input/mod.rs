@@ -157,6 +157,19 @@ pub fn copy_text(text: &str) -> bool {
    ))
 }
 
+/// Puts a picture on the system clipboard, given as PNG and as `CF_DIB`.
+/// `false` where that failed or is not supported.
+pub fn copy_image(png: &[u8], dib: &[u8]) -> bool {
+   #[cfg(all(target_os = "windows", not(test)))]
+   // SAFETY: the window is Discord's own, or null.
+   return unsafe { windows::write_image(windows::attached_hwnd(), png, dib) };
+   #[cfg(any(test, not(target_os = "windows")))]
+   {
+      let _ = (png, dib);
+      false
+   }
+}
+
 /// Safely dispatches a Settings UI repaint onto the app main thread from any
 /// worker thread.
 pub fn schedule_ui_refresh() {

@@ -12,6 +12,7 @@ use super::{
       Tab,
    },
    search,
+   viewer,
 };
 use crate::{
    gpui::{
@@ -42,8 +43,7 @@ const PICTURE_ID: &str = "pc-history-picture";
 const AVATAR_PX: f32 = 40.0;
 const PICTURE_PX: f32 = 80.0;
 const LARGE_ID: &str = "pc-history-large";
-/// At most what `clamp_img_metrics` lets through.
-const LARGE_PX: f32 = 400.0;
+const ZOOMED_ID: &str = "pc-history-zoomed";
 /// Two would do, but for lists that start over twice before they are drawn.
 const SCROLL_IDS: [&str; 4] = [
    "pc-history-scroll",
@@ -187,67 +187,6 @@ pub(super) fn page(b: &Builder, with_tabs: bool) -> RawDiv {
    b.push_stateful_div(page, body)
 }
 
-/// Puts the picture that is shown large, if any, over all of `div`.
-pub(super) fn with_picture(b: &Builder, div: RawDiv) -> RawDiv {
-   match current().large {
-      Some(url) => b.push_div(div, large(b, &url)),
-      None => div,
-   }
-}
-
-/// A picture over everything else, until the next click.
-fn large(b: &Builder, url: &str) -> RawDiv {
-   let button = |text: &str, action: Action| {
-      let button = b.text_line(text, 14.0, Some(500.0), [0.0, 0.0, 1.0, 1.0]);
-      let button = b.style_div(button, |s| {
-         // 32 high with the line of 20, as Discord's small buttons.
-         s.padding(6.0, 16.0, 6.0, 16.0);
-         s.flex_shrink(0.0);
-         s.corner_radii(8.0, 8.0, 8.0, 8.0);
-         // On the dark cover, whatever the theme.
-         s.bg([0.0, 0.0, 1.0, 0.14]);
-         s.cursor(CURSOR_POINTER);
-      });
-      b.on_mouse_down_action(button, action)
-   };
-   let link = full_size(url);
-   let mut buttons = b.h_row_auto(8.0, false);
-   for (text, action) in [
-      ("Open in browser", Action::HistoryLink(link.clone())),
-      ("Copy link", Action::HistoryCopy(link)),
-      ("Close", Action::HistoryClosePicture),
-   ] {
-      buttons = b.push_div(buttons, button(text, action));
-   }
-   let cover = b.style_div(b.flex_col(b.flex(b.raw_div())), |s| {
-      s.position(POSITION_ABSOLUTE);
-      s.inset(0.0, 0.0, 0.0, 0.0);
-      s.size(gpui_frac(1.0), gpui_frac(1.0));
-      s.align_items(ALIGN_CENTER);
-      s.justify_content(JUSTIFY_CENTER);
-      s.gap(0.0, 16.0);
-      s.bg([0.0, 0.0, 0.0, 0.88]);
-   });
-   let shown = picture(b, Some(&larger(url)), "expired", LARGE_PX, 12.0);
-   let cover = b.push_div(b.push_div(cover, shown), buttons);
-   b.on_mouse_down_action(b.occlude(cover), Action::HistoryClosePicture)
-}
-
-/// The address of the same picture for the large view.
-fn larger(url: &str) -> String {
-   url.replace("?size=128", "?size=1024")
-}
-
-/// The address to open elsewhere, where animated pictures may move.
-fn full_size(url: &str) -> String {
-   let url = larger(url);
-   if url.contains("/a_") {
-      url.replace(".png?", ".gif?")
-   } else {
-      url
-   }
-}
-
 /// Copies `text` on a click.
 pub(super) fn copies(b: &Builder, div: RawDiv, text: String) -> RawDiv {
    if text.is_empty() {
@@ -378,7 +317,7 @@ fn change(b: &Builder, change: &Change) -> Option<RawDiv> {
 
 /// A picture over `under`, which shows while there is none: pictures that
 /// people replaced are deleted by Discord at some point.
-fn picture(b: &Builder, url: Option<&str>, under: &str, px: f32, radius: f32) -> RawDiv {
+pub(super) fn picture(b: &Builder, url: Option<&str>, under: &str, px: f32, radius: f32) -> RawDiv {
    let slot = b.style_div(b.flex(b.raw_div()), |s| {
       s.size(gpui_px(px), gpui_px(px));
       s.flex_shrink(0.0);
@@ -397,7 +336,9 @@ fn picture(b: &Builder, url: Option<&str>, under: &str, px: f32, radius: f32) ->
    };
    let slot = b.push_div(slot, under);
    let image = url.filter(|_| PICTURES).and_then(|url| {
-      let id = if px > PICTURE_PX {
+      let id = if px > viewer::LARGE_PX {
+         ZOOMED_ID
+      } else if px > PICTURE_PX {
          LARGE_ID
       } else if px > AVATAR_PX {
          PICTURE_ID
@@ -418,23 +359,4 @@ fn picture(b: &Builder, url: Option<&str>, under: &str, px: f32, radius: f32) ->
       s.size(gpui_px(px), gpui_px(px));
    });
    b.push_div(slot, image)
-}
-
-#[cfg(test)]
-mod tests {
-   use super::*;
-
-   #[test]
-   fn opens_pictures_large_and_animated_ones_moving() {
-      let url = |hash: &str, end: &str| format!("https://cdn.discordapp.com/avatars/1/{hash}{end}");
-      let small = url("b1", ".png?size=128");
-      assert_eq!(larger(&small), url("b1", ".png?size=1024"));
-      assert_eq!(full_size(&small), url("b1", ".png?size=1024"));
-      assert_eq!(
-         full_size(&url("a_b1", ".png?size=128")),
-         url("a_b1", ".gif?size=1024")
-      );
-      let default = "https://cdn.discordapp.com/embed/avatars/1.png";
-      assert_eq!(full_size(default), default);
-   }
 }

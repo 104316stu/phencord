@@ -63,6 +63,7 @@ pub(super) static ACTION_MD_VTBL: RcFnVtbl =
 
 pub(super) static RIGHT_MD_VTBL: RcFnVtbl =
    RcFnVtbl::sized(right_mouse_down as *const c_void, 0, 1);
+pub(super) static LEFT_MD_VTBL: RcFnVtbl = RcFnVtbl::sized(left_mouse_down as *const c_void, 0, 1);
 
 /// Gives `run` the control behind `self_ptr` when it is in a window over the
 /// chat. Those are no part of the settings window, which is not drawn again.
@@ -282,6 +283,11 @@ unsafe extern "C" fn action_mouse_down(
       let Some(action) = lookup_action(id) else {
          return;
       };
+      if action == Action::HistoryPictureMenu {
+         // SAFETY: `hitbox` is a live `gpui::Hitbox`, which is larger.
+         let numbers = unsafe { hitbox.cast::<[f32; 10]>().read_unaligned() };
+         super::page_history::open_menu(&numbers);
+      }
       dispatch_action(action, window, app);
    });
 }
@@ -297,6 +303,22 @@ unsafe extern "C" fn right_mouse_down(
 ) {
    // SAFETY: Discord passes the live `MouseDownEvent`, or null.
    if unsafe { crate::ui_tap::is_right_button(event) } {
+      // SAFETY: forwards the arguments of this call.
+      unsafe { action_mouse_down(self_ptr, event, phase, hitbox, window, app) };
+   }
+}
+
+/// [`action_mouse_down`] for every other button.
+unsafe extern "C" fn left_mouse_down(
+   self_ptr: *const u64,
+   event: *const c_void,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *mut c_void,
+   app: *mut c_void,
+) {
+   // SAFETY: Discord passes the live `MouseDownEvent`, or null.
+   if !unsafe { crate::ui_tap::is_right_button(event) } {
       // SAFETY: forwards the arguments of this call.
       unsafe { action_mouse_down(self_ptr, event, phase, hitbox, window, app) };
    }

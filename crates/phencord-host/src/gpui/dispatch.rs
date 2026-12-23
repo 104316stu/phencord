@@ -96,6 +96,10 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
          | Action::HistoryProfile(_)
          | Action::HistoryPicture(_)
          | Action::HistoryClosePicture
+         | Action::HistoryZoomPicture
+         | Action::HistoryPictureMenu
+         | Action::HistoryCopyImage(_)
+         | Action::HistorySaveImage(_)
          | Action::HistoryClearSearch
          | Action::HistoryBioMore(_)
          | Action::HistoryBioFormat(_)
@@ -129,13 +133,26 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
       Action::HistoryProfile(id) => {
          let _ = crate::actions::open_profile_card(id);
       },
-      Action::HistoryPicture(url) => super::page_history::show_picture(Some(url)),
-      Action::HistoryClosePicture => super::page_history::show_picture(None),
+      Action::HistoryPicture(url) => super::page_history::show_picture(url),
+      Action::HistoryClosePicture => super::page_history::close_picture(),
+      Action::HistoryZoomPicture => super::page_history::zoom_picture(),
+      Action::HistoryCopyImage(url) => {
+         super::page_history::close_menu();
+         super::page_history::copy_image(url);
+      },
+      Action::HistorySaveImage(url) => {
+         super::page_history::close_menu();
+         super::page_history::save_image(url);
+      },
       Action::HistoryClearSearch => super::page_history::search(""),
       Action::HistoryBioMore(key) => super::page_history::toggle_bio(key),
       Action::HistoryBioFormat(key) => super::page_history::toggle_bio_format(key),
-      Action::HistoryLink(url) => super::page_history::open_link(&url),
+      Action::HistoryLink(url) => {
+         super::page_history::close_menu();
+         super::page_history::open_link(&url);
+      },
       Action::HistoryCopy(text) => {
+         super::page_history::close_menu();
          let text = super::page_history::public_link(text);
          if crate::actions::copy_text(&text) {
             let _ =

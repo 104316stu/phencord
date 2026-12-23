@@ -69,6 +69,20 @@ pub fn decode_picture_bytes(bytes: &[u8]) -> Result<DecodedImage> {
    })
 }
 
+pub fn encode_png(picture: &DecodedImage) -> Result<Vec<u8>> {
+   let mut out = Cursor::new(Vec::new());
+   image::write_buffer_with_format(
+      &mut out,
+      &picture.rgba,
+      picture.width,
+      picture.height,
+      image::ExtendedColorType::Rgba8,
+      image::ImageFormat::Png,
+   )
+   .context("failed to encode picture")?;
+   Ok(out.into_inner())
+}
+
 /// Loads PNG/JPEG/WebP wallpaper from disk into an RGBA8 buffer clamped to
 /// `MAX_DIMENSION`.
 pub fn load_picture(path: &Path) -> Result<DecodedImage> {

@@ -23,7 +23,11 @@ use std::{
 };
 
 use clipboard::read_clipboard;
-pub(super) use clipboard::write_clipboard;
+#[cfg_attr(test, allow(unused_imports))]
+pub(super) use clipboard::{
+   write_clipboard,
+   write_image,
+};
 
 use super::{
    keybinds::{

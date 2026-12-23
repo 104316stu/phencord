@@ -11,6 +11,7 @@ use super::{
    callbacks::{
       ACTION_MD_VTBL,
       BACKDROP_MD_VTBL,
+      LEFT_MD_VTBL,
       RESTART_MD_VTBL,
       RIGHT_MD_VTBL,
    },
@@ -51,7 +52,7 @@ pub(super) const UI_IMG_ELEMENT_ID: &str = "phencord-ui-img";
 #[inline]
 pub(super) fn clamp_img_metrics(size_px: f32, radius_px: f32) -> (f32, f32) {
    let size = if size_px.is_finite() {
-      size_px.clamp(4.0, 512.0)
+      size_px.clamp(4.0, 1024.0)
    } else {
       16.0
    };
@@ -179,6 +180,11 @@ impl Builder {
    pub(super) fn on_mouse_down_action(&self, d: RawDiv, action: Action) -> RawDiv {
       let ptr = box_ptr_for_action(action);
       self.on_mouse_down_data(d, ptr.cast(), &ACTION_MD_VTBL)
+   }
+
+   pub(super) fn on_left_mouse_down_action(&self, d: RawDiv, action: Action) -> RawDiv {
+      let ptr = box_ptr_for_action(action);
+      self.on_mouse_down_data(d, ptr.cast(), &LEFT_MD_VTBL)
    }
 
    pub(super) fn on_right_mouse_down_action(&self, d: RawDiv, action: Action) -> RawDiv {
