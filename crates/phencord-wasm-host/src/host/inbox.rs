@@ -114,6 +114,9 @@ impl Answer {
 
 pub(super) enum Message {
    Event(Arc<GatewayEvent>),
+   /// What Discord said before the plugin started, see
+   /// [`Session::events`](crate::session::Session::events).
+   Session(Arc<GatewayEvent>),
    /// An answer Discord got to a request of its own.
    Rest(Arc<RestInterceptEvent>),
    Answer(Answer),
@@ -122,7 +125,7 @@ pub(super) enum Message {
 impl Message {
    fn bytes(&self) -> usize {
       match self {
-         Self::Event(event) => event.payload_json.len(),
+         Self::Event(event) | Self::Session(event) => event.payload_json.len(),
          Self::Rest(event) => event.body_json.len(),
          Self::Answer(answer) => answer.bytes(),
       }
@@ -160,10 +163,27 @@ impl Inbox {
       true
    }
 
+   /// Puts `message` before all others, however many there are.
+   pub(super) fn push_front(&mut self, message: Message) {
+      self.bytes += message.bytes();
+      self.messages.push_front(message);
+   }
+
    pub(super) fn pop(&mut self) -> Option<Message> {
       let message = self.messages.pop_front()?;
       self.bytes -= message.bytes();
       Some(message)
+   }
+
+   /// Whether the plugin learns about the account from what waits for it.
+   pub(super) fn brings_ready(&self) -> bool {
+      self.messages.iter().any(|message| {
+         match message {
+            Message::Session(_) => true,
+            Message::Event(event) => event.name == "READY",
+            _ => false,
+         }
+      })
    }
 
    pub(super) fn waiting(&self) -> Option<Waiting> {

@@ -62,6 +62,7 @@ use crate::{
       instantiate_and_verify_discovered,
    },
    manifest::HostInitError,
+   session::Session,
 };
 
 pub(super) type SlotMap = BTreeMap<String, Arc<PluginSlot>>;
@@ -79,7 +80,17 @@ pub struct LivePlugins {
    files:                                     Mutex<HostFiles>,
    slots:                                     RwLock<Arc<SlotMap>>,
    state_revision:                            Arc<AtomicU64>,
-   pub(super) last_oversized_gateway_warn_ms: Mutex<[Option<u64>; 2]>,
+   /// What plugins that start later have to know.
+   pub(super) session:                        Session,
+   pub(super) last_oversized_gateway_warn_ms: Mutex<[Option<u64>; 3]>,
+}
+
+/// What a plugin took from its inbox.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Handed {
+   News,
+   /// See [`Message::Session`].
+   Session,
 }
 
 /// Files the host keeps between runs.
@@ -97,7 +108,8 @@ impl LivePlugins {
          files: Mutex::default(),
          slots: RwLock::default(),
          state_revision: Arc::new(AtomicU64::new(0)),
-         last_oversized_gateway_warn_ms: Mutex::new([None, None]),
+         session: Session::default(),
+         last_oversized_gateway_warn_ms: Mutex::new([None; 3]),
       }
    }
 
@@ -395,7 +407,12 @@ impl LivePlugins {
          .breaker
          .record_trap(self.backend.now_ms(), reason.clone());
       status.drop_messages();
+      // What it failed on would only stop it for good.
+      let starts_over = !status.reads_ready;
       drop(status);
+      if starts_over && outcome == BreakerOutcome::NeedsRestart && slot.reads_session() {
+         slot.catch_up(&self.session_events());
+      }
       self.bump_revision();
       let id = slot.id();
       match outcome {
@@ -412,43 +429,56 @@ impl LivePlugins {
    /// has to lay out a new frame for it.
    fn hand_over(&self, slot: &PluginSlot, instance: &mut Option<ActiveInstance>) -> bool {
       let mut long_call = None;
+      let mut caught_up = false;
       while let Some(waiting) = slot.waiting() {
          // Something long may come while short messages are handed over.
          if waiting == Waiting::Long && long_call.is_none() {
             long_call = Some(slot.begin_long_call());
          }
-         if !self.hand_over_next(slot, instance) {
-            break;
+         match self.hand_over_next(slot, instance) {
+            Some(handed) => caught_up |= handed == Handed::Session,
+            None => break,
          }
       }
-      long_call.is_some() && slot.draws()
+      (long_call.is_some() || caught_up) && slot.draws()
    }
 
-   /// Returns `false` when the plugin takes no message now.
-   fn hand_over_next(&self, slot: &PluginSlot, instance: &mut Option<ActiveInstance>) -> bool {
+   /// Returns `None` when the plugin takes no message now.
+   fn hand_over_next(
+      &self,
+      slot: &PluginSlot,
+      instance: &mut Option<ActiveInstance>,
+   ) -> Option<Handed> {
       if !self.revive(slot, instance) {
-         return false;
+         return None;
       }
-      match slot.next_message() {
-         Some(Message::Event(event)) => {
+      let message = slot.next_message()?;
+      let handed = match message {
+         Message::Session(_) => Handed::Session,
+         _ => Handed::News,
+      };
+      match message {
+         Message::Event(event) | Message::Session(event) => {
+            let describes_account = handed == Handed::Session || event.name.starts_with("READY");
+            slot.status().reads_ready = describes_account;
             let account = event.current_user_id.as_deref();
             self.backend.run_as_account(account, &mut || {
                self.invoke(slot, instance, |inst, wd| {
                   inst.call_on_gateway_event(wd, &event)
                });
             });
+            slot.status().reads_ready = false;
          },
-         Some(Message::Rest(event)) => {
+         Message::Rest(event) => {
             self.invoke(slot, instance, |inst, wd| {
                inst.call_on_rest_intercept(wd, &event)
             });
          },
-         Some(Message::Answer(answer)) => {
+         Message::Answer(answer) => {
             self.invoke(slot, instance, |inst, wd| answer.deliver(inst, wd));
          },
-         None => return false,
       }
-      true
+      Some(handed)
    }
 
    /// Runs `f` on a plugin that runs, or that restarts after a trap. The plugin
@@ -508,7 +538,13 @@ impl LivePlugins {
          return lock(drawn).repeat(element);
       };
       // Long messages are left to the thread that hands them over.
-      while slot.waiting() == Some(Waiting::Short) && self.hand_over_next(slot, &mut instance) {}
+      let mut caught_up = false;
+      while slot.waiting() == Some(Waiting::Short) {
+         match self.hand_over_next(slot, &mut instance) {
+            Some(handed) => caught_up |= handed == Handed::Session,
+            None => break,
+         }
+      }
       let ops = if self.revive(slot, &mut instance) {
          self.invoke(slot, &mut instance, f).unwrap_or_default()
       } else {
@@ -516,6 +552,10 @@ impl LivePlugins {
       };
       drop(instance);
       lock(drawn).remember(element, &ops);
+      if caught_up {
+         // The plugin answered for the elements before this one without it.
+         let _ = self.backend.request_refresh(slot.id());
+      }
       ops
    }
 

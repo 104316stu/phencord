@@ -42,6 +42,7 @@ pub mod security_v2_http;
 pub mod security_v2_ops;
 pub mod security_v2_validate;
 pub mod security_v2_wave3;
+mod session;
 mod store_state;
 mod store_state_v2;
 
@@ -66,7 +67,6 @@ pub use host::{
    Answer,
    DiscoveredPlugin,
    LivePlugins,
-   MAX_GATEWAY_LARGE_PAYLOAD_BYTES,
    PluginSource,
    ScanReport,
    WasmPluginHost,
@@ -155,3 +155,4 @@ pub use mock_backend::{
    MockHostState,
 };
 pub use mock_backend_v2::MockHostStateV2;
+pub use session::MAX_GATEWAY_LARGE_PAYLOAD_BYTES;
