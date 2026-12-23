@@ -162,7 +162,7 @@ pub(super) unsafe fn sync_hook(
             remove_rva,
             detour_remove as *const () as usize,
             &ORIG_REMOVE,
-            true,
+            false,
             outcome,
          )
       };
