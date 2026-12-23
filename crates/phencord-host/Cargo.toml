@@ -19,6 +19,7 @@ phencord-updater = { workspace = true, features = ["phoenix-download"] }
 phencord-wasm-host.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]

@@ -6,6 +6,7 @@
 
 use std::{
    collections::HashSet,
+   fmt::Write as _,
    fs,
    hash::{
       BuildHasher,
@@ -33,6 +34,10 @@ use std::{
 };
 
 use phencord_common::paths::PhencordPaths;
+use sha2::{
+   Digest,
+   Sha256,
+};
 
 /// All pictures together, in bytes.
 const LIMIT: u64 = 100 * 1024 * 1024;
@@ -151,6 +156,13 @@ fn worker(queue: &mpsc::Receiver<Vec<Wanted>>) {
       return;
    };
    let agent = crate::gpui::net_backup::hardened_http_agent_with_timeout(Duration::from_secs(15));
+   let cache = std::env::var_os("LOCALAPPDATA").map(|dir| {
+      PathBuf::from(dir)
+         .join("Discord")
+         .join("phoenix")
+         .join("media")
+         .join("public")
+   });
    let mut tried = HashSet::new();
    let mut total: u64 = pictures(&dir).iter().map(|p| p.size).sum();
    while let Ok(wanted) = queue.recv() {
@@ -160,10 +172,31 @@ fn worker(queue: &mpsc::Receiver<Vec<Wanted>>) {
             continue;
          };
          let file = dir.join(&name);
-         if (!w.now && total > ROOM) || file.exists() || !tried.insert(name) {
+         let known = size(&file);
+         if (!w.now && total > ROOM) || known.is_some_and(|n| n > 0) || !tried.insert(name) {
             continue;
          }
-         match download(&agent, &w) {
+         // Discord did not have it at an earlier start; its cache may by now.
+         if known.is_some() {
+            if let Some(bytes) = cache.as_deref().and_then(|dir| cached(dir, &w)) {
+               if store(&file, &bytes) {
+                  total += bytes.len() as u64;
+                  new += 1;
+               }
+            }
+            continue;
+         }
+         let answer = download(&agent, &w).map(|bytes| {
+            if bytes.is_empty() {
+               cache
+                  .as_deref()
+                  .and_then(|dir| cached(dir, &w))
+                  .unwrap_or_default()
+            } else {
+               bytes
+            }
+         });
+         match answer {
             Ok(bytes) => {
                if store(&file, &bytes) {
                   total += bytes.len() as u64;
@@ -205,6 +238,69 @@ fn download(agent: &ureq::Agent, w: &Wanted) -> Result<Vec<u8>, String> {
       return Err("not a picture".to_owned());
    }
    Ok(bytes)
+}
+
+/// The addresses Discord itself loads a picture from, the largest first.
+const CACHED: [&str; 14] = [
+   "webp?size=1024",
+   "png?size=1024",
+   "png?size=512",
+   "webp?size=256&quality=lossless",
+   "png",
+   "webp?size=128",
+   "png?size=128",
+   "webp?size=80",
+   "webp?size=80&animated=true",
+   "png?size=64",
+   "webp?size=32",
+   "webp?size=24",
+   "webp?size=20",
+   "webp?size=16",
+];
+
+/// The largest copy of a picture in the cache of Discord, which names its files
+/// after the hash of their address.
+fn cached(dir: &Path, w: &Wanted) -> Option<Vec<u8>> {
+   CACHED.iter().find_map(|end| {
+      let url = format!(
+         "https://cdn.discordapp.com/avatars/{}/{}.{end}",
+         w.user, w.hash
+      );
+      let name = cache_name(&url);
+      ["large", "small"].iter().find_map(|kind| {
+         let file = dir.join(kind).join(&name);
+         size(&file).filter(|n| *n <= MAX_PICTURE)?;
+         body(&fs::read(file).ok()?).map(<[u8]>::to_vec)
+      })
+   })
+}
+
+fn cache_name(url: &str) -> String {
+   let mut name = String::new();
+   for byte in Sha256::digest(url.as_bytes()) {
+      let _ = write!(name, "{byte:02x}");
+   }
+   name + "-0" + &"-0000000000000000".repeat(5)
+}
+
+/// The picture in a file of the cache: a mark, the length of the headers, the
+/// headers, the picture.
+fn body(file: &[u8]) -> Option<&[u8]> {
+   let rest = file.strip_prefix(b"LDHTTP1\n")?;
+   let (length, rest) = rest.split_first_chunk::<4>()?;
+   let picture = rest.get(usize::try_from(u32::from_le_bytes(*length)).ok()?..)?;
+   kind(picture).map(|_| picture)
+}
+
+/// The type of a picture, `None` when it is something else.
+fn kind(picture: &[u8]) -> Option<&'static str> {
+   if picture.starts_with(b"RIFF") {
+      Some("image/webp")
+   } else if picture.starts_with(b"\x89PNG") {
+      Some("image/png")
+   } else {
+      None
+   }
 }
 
 /// Writes a file that is either complete or not there.
@@ -309,7 +405,8 @@ fn answer(mut stream: TcpStream, dir: &Path, path: &str) {
       .filter(|bytes| !bytes.is_empty());
    let (status, bytes) = bytes.map_or(("404 Not Found", Vec::new()), |b| ("200 OK", b));
    let head = format!(
-      "HTTP/1.1 {status}\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+      "HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+      kind(&bytes).unwrap_or("text/plain"),
       bytes.len()
    );
    let _ = stream
@@ -352,6 +449,29 @@ mod tests {
          requested(&format!("POST /key/{name} HTTP/1.1"), "/key/"),
          None
       );
+   }
+
+   #[test]
+   fn takes_the_largest_copy_from_the_cache() {
+      let dir = Folder::new("cache");
+      let small = dir.0.join("small");
+      fs::create_dir_all(&small).unwrap();
+      let w = Wanted {
+         user: "12".to_owned(),
+         hash: HASH.to_owned(),
+         now:  false,
+      };
+      assert_eq!(cached(&dir.0, &w), None);
+      for (end, picture) in [("webp?size=32", "RIFF32"), ("webp?size=80", "RIFF80")] {
+         let name = cache_name(&format!(
+            "https://cdn.discordapp.com/avatars/12/{HASH}.{end}"
+         ));
+         let file = [b"LDHTTP1\n\x02\0\0\0{}", picture.as_bytes()].concat();
+         fs::write(small.join(name), file).unwrap();
+      }
+      assert_eq!(cached(&dir.0, &w), Some(b"RIFF80".to_vec()));
+      assert_eq!(body(b"LDHTTP1\n\xff\xff\0\0{}RIFF"), None, "cut off");
+      assert_eq!(body(b"LDHTTP1\n\x02\0\0\0{}<html>"), None);
    }
 
    #[test]
