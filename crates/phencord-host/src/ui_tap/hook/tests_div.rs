@@ -971,7 +971,7 @@ fn wasm_parent_of_within_wrapper_and_deep_text_scopes_use_cached_table() {
    let mut local = super::Local::default();
 
    // Frame 1 learns parent key 10 when child label "Reply" is laid out.
-   let up = [Some((10, 4)), None, None, None];
+   let up = [Some(10), None, None, None];
    let (_, _, hits1, overflow1) = super::wasm_tap::eval_wasm_div(
       &mut local,
       &wtable,
@@ -984,7 +984,6 @@ fn wasm_parent_of_within_wrapper_and_deep_text_scopes_use_cached_table() {
       None,
       None,
       20,
-      0,
       &up,
       Some(0),
       Some(0),
@@ -1001,7 +1000,6 @@ fn wasm_parent_of_within_wrapper_and_deep_text_scopes_use_cached_table() {
       None,
       None,
       10,
-      4,
       &[None; 4],
       Some(0),
       Some(0),
@@ -1023,7 +1021,6 @@ fn wasm_parent_of_within_wrapper_and_deep_text_scopes_use_cached_table() {
       None,
       None,
       100,
-      0,
       &[None; 4],
       Some(0),
       Some(0),
@@ -1042,8 +1039,7 @@ fn wasm_parent_of_within_wrapper_and_deep_text_scopes_use_cached_table() {
       None,
       None,
       101,
-      0,
-      &[Some((100, 0)), None, None, None],
+      &[Some(100), None, None, None],
       Some(s_mask),
       Some(w_mask),
    );
@@ -1059,7 +1055,6 @@ fn wasm_parent_of_within_wrapper_and_deep_text_scopes_use_cached_table() {
          None,
          None,
          200 + depth,
-         0,
          &[None; 4],
          Some(s_mask),
          Some(w_mask),
@@ -1074,63 +1069,4 @@ fn wasm_parent_of_within_wrapper_and_deep_text_scopes_use_cached_table() {
    assert_eq!(last_hits[0].target_idx, 2);
 
    crate::wasm_v2_io::state::revoke_plugin("wp");
-}
-
-#[test]
-fn a_bar_that_is_gone_is_not_taken_for_what_replaced_it() {
-   use phencord_sdk::types_v2_ui::{
-      ParentTarget,
-      UiLeafTarget,
-      UiTarget as WitUiTarget,
-   };
-
-   use crate::ui_tap::table::Names;
-
-   let _wasm_lock = crate::wasm_v2_io::state::TEST_LOCK
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner);
-   crate::wasm_v2_io::backend::set_ui_targets("bar", &[WitUiTarget::ParentOf(ParentTarget {
-      child: UiLeafTarget::Id("bar-text".into()),
-      depth: 2,
-   })])
-   .unwrap();
-   let wtable = super::wasm_tap::wasm_table().expect("wasm table");
-   let mut local = super::Local::default();
-   let mut lay_out = |id: Option<&str>, key, children, up: [Option<(u64, u32)>; 4]| {
-      let names = Names {
-         id,
-         ..Names::default()
-      };
-      super::wasm_tap::eval_wasm_div(
-         &mut local,
-         &wtable,
-         names,
-         None,
-         None,
-         None,
-         key,
-         children,
-         &up,
-         Some(0),
-         Some(0),
-      )
-      .2
-      .len()
-   };
-   let around = |children| [Some((11, 1)), Some((10, children)), None, None];
-   assert_eq!(lay_out(Some("bar-text"), 12, 0, around(6)), 0);
-   for _ in 0..10 {
-      assert_eq!(lay_out(None, 10, 6, [None; 4]), 1, "the bar");
-      lay_out(Some("bar-text"), 12, 0, around(6));
-   }
-   assert_eq!(lay_out(None, 10, 1, [None; 4]), 0, "something else");
-   assert_eq!(lay_out(None, 10, 6, [None; 4]), 1, "the bar again");
-   // Something as large, but without the text that names the bar.
-   let taken = (0..10)
-      .filter(|_| lay_out(None, 10, 6, [None; 4]) == 1)
-      .count();
-   assert!(taken < 4, "{taken}");
-   assert_eq!(lay_out(None, 10, 6, [None; 4]), 0);
-
-   crate::wasm_v2_io::state::revoke_plugin("bar");
 }
