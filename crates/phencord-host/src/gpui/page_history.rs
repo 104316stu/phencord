@@ -1,9 +1,13 @@
 //! Personal: the list of the `profileHistory` plugin, drawn in place of the
 //! contents of Discord's Quests page.
 
+mod bio;
 mod diff;
+mod list;
+mod markdown;
 mod model;
 mod saved;
+mod search;
 mod view;
 
 use std::{
@@ -19,6 +23,11 @@ use std::{
    },
 };
 
+use list::{
+   Bios,
+   Info,
+   Scroll,
+};
 use model::{
    Avatars,
    Event,
@@ -47,6 +56,10 @@ use super::{
    ui_kit::build_ui,
 };
 use crate::{
+   native_input::{
+      self,
+      InputField,
+   },
    plugins::api::{
       Ui,
       UiColor,
@@ -80,12 +93,20 @@ struct Request {
 #[derive(Default)]
 struct List {
    /// Whose changes are shown; everyone's when `None`.
-   user:  Option<String>,
-   tab:   Tab,
-   rows:  Vec<Row>,
-   shown: usize,
+   user:   Option<String>,
+   tab:    Tab,
+   /// What is searched for, as it was typed.
+   query:  String,
+   rows:   Vec<Row>,
+   /// Of each row, in the same order.
+   info:   Vec<Info>,
+   /// Places in `rows` of what `user`, `tab` and `query` leave.
+   listed: Vec<usize>,
+   shown:  usize,
+   scroll: Scroll,
+   bios:   Bios,
    /// Address of the picture shown large, over the list.
-   large: Option<String>,
+   large:  Option<String>,
 }
 
 static LIST: LazyLock<Mutex<List>> = LazyLock::new(|| Mutex::new(List::default()));
@@ -123,7 +144,10 @@ pub(crate) fn saw_title(label: Option<&str>) {
    let on = label == Some("Quests");
    if ON_PAGE.swap(on, Ordering::Relaxed) != on {
       if !on {
-         show_picture(None);
+         stop_typing();
+         let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
+         list.large = None;
+         list.scroll.forget();
       }
       crate::ui_tap::request_refresh();
    }
@@ -182,27 +206,67 @@ pub(crate) fn publish(
    saved::keep(model::wanted(&avatars, &events));
    let rows = model::rows(events, &avatars, request.avatars, offset);
    log::info!("history: {panel_id} with {} rows", rows.len());
-   let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
-   list.rows = rows;
+   let info = rows.iter().map(Info::of).collect();
    if panel_id != PANEL_UPDATE {
-      list.user = request.user;
-      list.large = None;
-      list.tab = Tab::All;
-      list.shown = PAGE;
+      stop_typing();
    }
+   let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
+   if panel_id != PANEL_UPDATE {
+      list.start(request.user);
+   }
+   list.set_rows(rows, info);
    drop(list);
    Some(true)
 }
 
-impl List {
-   /// What is listed: of the chosen person, in the chosen tab.
-   fn of_user(&self) -> Vec<&Row> {
-      self
-         .rows
-         .iter()
-         .filter(|r| r.is_in(self.tab) && self.user.as_ref().is_none_or(|u| *u == r.user))
-         .collect()
+/// Gives the keys back to Discord.
+fn stop_typing() {
+   if native_input::is_focused(InputField::HistorySearch) {
+      native_input::blur();
    }
+}
+
+/// Lists only what has `query` in it.
+pub(crate) fn search(query: &str) {
+   LIST
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .search(query);
+}
+
+pub(crate) fn searched() -> String {
+   LIST
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .query
+      .clone()
+}
+
+/// Follows the mouse wheel over Discord's main window, `steps` downwards, to
+/// draw more rows before the end is reached.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn scrolled(steps: f32) {
+   if is_shown()
+      && !crate::settings::is_open()
+      && LIST.try_lock().is_ok_and(|mut list| list.scrolled(steps))
+   {
+      crate::ui_tap::request_refresh();
+   }
+}
+
+/// Shows all of a bio, or only its start.
+pub(super) fn toggle_bio(key: u64) {
+   LIST
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .toggle_bio(key);
+}
+
+pub(super) fn toggle_bio_format(key: u64) {
+   LIST
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .toggle_bio_format(key);
 }
 
 pub(super) fn show_more() {
@@ -211,11 +275,10 @@ pub(super) fn show_more() {
 
 pub(super) fn show_everyone() {
    OPENED.store(true, Ordering::Relaxed);
-   let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
-   list.user = None;
-   list.large = None;
-   list.tab = Tab::All;
-   list.shown = PAGE;
+   LIST
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .start(None);
 }
 
 pub(super) fn show_picture(url: Option<String>) {
@@ -242,10 +305,10 @@ pub(super) fn public_link(url: String) -> String {
 /// Lists only the changes of a tab, given by its place in [`Tab::ALL`].
 pub(super) fn show_tab(index: u8) {
    if let Some((tab, _)) = Tab::ALL.get(usize::from(index)) {
-      let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
-      list.tab = *tab;
-      list.large = None;
-      list.shown = PAGE;
+      LIST
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .set_tab(*tab);
    }
 }
 
@@ -278,7 +341,7 @@ pub(crate) fn build(part: Part) -> Option<RawAnyElement> {
             s.margin(0.0, 4.0, 0.0, 4.0);
             s.bg(b.pal.divider);
          });
-         let bar = b.push_div(b.push_div(bar, line), view::tabs(&b));
+         let bar = view::tools(&b, b.push_div(bar, line));
          let all = b.style_div(b.flex_col(b.flex(b.raw_div())), |s| {
             s.size(gpui_frac(1.0), gpui_frac(1.0));
             s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
@@ -372,6 +435,9 @@ mod tests {
 
    #[test]
    fn keeps_the_filter_until_everyone_is_asked_for() {
+      let _guard = native_input::INPUT_TEST_LOCK
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
       let send = |plugin: &str, panel: &str, json: &str| {
          publish(
             plugin,
@@ -383,7 +449,7 @@ mod tests {
       };
       let shown = || {
          let list = LIST.lock().unwrap();
-         (list.user.clone(), list.of_user().len())
+         (list.user.clone(), list.listed.len())
       };
       assert_eq!(send("other", PANEL_UPDATE, "{}"), None);
       assert_eq!(send(PLUGIN_ID, "x", "{}"), None);

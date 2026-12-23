@@ -6,7 +6,9 @@ mod clipboard;
 pub mod no_f1;
 mod resize;
 #[cfg(test)] mod tests;
+#[cfg(test)] mod tests_typing;
 #[cfg(test)] mod tests_ui_tap;
+pub mod typing;
 pub mod ui_tap;
 
 use std::{
@@ -32,10 +34,10 @@ use super::{
       KeyEdit,
       apply_edit,
       blur,
-      decode_win_utf16_unit,
       ensure_settings_open_for_key_event,
       has_any_focus,
    },
+   text::decode_win_utf16_unit,
    win_keys::{
       self,
       VK_BACK,
@@ -298,12 +300,32 @@ unsafe extern "system" fn subclass_proc(
       return 0;
    }
 
-   // SAFETY: Runs on the window's UI thread inside `catch_unwind`; all Win32
-   // calls use the live `hwnd`.
-   let handled = std::panic::catch_unwind(|| unsafe {
+   // SAFETY: Runs on the window's UI thread with its live `hwnd`.
+   let handled = std::panic::catch_unwind(|| unsafe { handle_key(hwnd, msg, wparam, lparam) })
+      .unwrap_or(false);
+   if handled {
+      0
+   } else {
+      // SAFETY: Forwarding unhandled window message to the next
+      // subclass/default window procedure.
+      unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+   }
+}
+
+/// Takes a key or focus message of `hwnd`. Returns whether Discord must not
+/// get it.
+///
+/// # Safety
+/// Must run on the UI thread, with a live window of that thread.
+unsafe fn handle_key(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> bool {
+   // SAFETY: All Win32 calls use the live `hwnd`.
+   unsafe {
       match msg {
          WM_KILLFOCUS => {
             keybinds::clear_all_held_keys();
+            if super::is_focused(super::InputField::HistorySearch) {
+               blur();
+            }
             false
          },
          WM_KEYUP | WM_SYSKEYUP => {
@@ -426,15 +448,6 @@ unsafe extern "system" fn subclass_proc(
          WM_DEADCHAR => ensure_settings_open_for_key_event() && has_any_focus(),
          _ => false,
       }
-   })
-   .unwrap_or(false);
-
-   if handled {
-      0
-   } else {
-      // SAFETY: Forwarding unhandled window message to the next
-      // subclass/default window procedure.
-      unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
    }
 }
 

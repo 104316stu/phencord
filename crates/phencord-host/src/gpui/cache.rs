@@ -421,7 +421,7 @@ pub(crate) fn commit_theme_param(theme_file: &str, param_name: &str, value: &str
 #[cfg_attr(test, allow(dead_code))]
 pub fn on_native_input_changed(field: InputField, value: &str, submitted: bool) {
    match field {
-      InputField::PluginSearch => {
+      InputField::PluginSearch | InputField::HistorySearch => {
          // Query is kept strictly in `native_input` RAM (zero disk writes, zero
          // reloads).
       },

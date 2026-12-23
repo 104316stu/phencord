@@ -11,72 +11,14 @@ use std::sync::{
    },
 };
 
+use super::text::{
+   collect_sanitized_capped,
+   truncate_utf8_to_max,
+};
+
 /// Maximum UTF-8 byte length accepted by any native Phencord text input
 /// (prevents OOM / huge `config.json`).
 pub const MAX_INPUT_BYTES: usize = 16_384;
-
-fn truncate_utf8_to_max(s: &str, max_bytes: usize) -> String {
-   if s.len() <= max_bytes {
-      return s.to_owned();
-   }
-   let mut end = max_bytes;
-   while end > 0 && !s.is_char_boundary(end) {
-      end -= 1;
-   }
-   s[..end].to_owned()
-}
-
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
-fn collect_sanitized_capped(
-   src: &str,
-   multiline: bool,
-   strip_pua: bool,
-   max_bytes: usize,
-) -> String {
-   if max_bytes == 0 || src.is_empty() {
-      return String::new();
-   }
-   let mut out = String::with_capacity(src.len().min(max_bytes));
-   let mut chars = src.chars().peekable();
-   while let Some(mut c) = chars.next() {
-      if c == '\r' {
-         if chars.peek() == Some(&'\n') {
-            let _ = chars.next();
-         }
-         c = '\n';
-      }
-      if strip_pua && ('\u{F700}'..='\u{F8FF}').contains(&c) {
-         continue;
-      }
-      if c.is_control() && !(multiline && c == '\n') {
-         continue;
-      }
-      if out.len() + c.len_utf8() > max_bytes {
-         break;
-      }
-      out.push(c);
-   }
-   out
-}
-
-/// Decodes a Windows UTF-16 `WM_CHAR` / `WM_IME_CHAR` code unit stream
-/// (including surrogate pairs).
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
-pub(super) fn decode_win_utf16_unit(unit: u16, pending_high: &mut u16) -> Option<char> {
-   if (0xD800..=0xDBFF).contains(&unit) {
-      *pending_high = unit;
-      return None;
-   }
-   if (0xDC00..=0xDFFF).contains(&unit) {
-      let hi = std::mem::take(pending_high);
-      if (0xD800..=0xDBFF).contains(&hi) {
-         return char::decode_utf16([hi, unit]).next().and_then(Result::ok);
-      }
-      return None;
-   }
-   *pending_high = 0;
-   char::from_u32(u32::from(unit))
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InputField {
@@ -85,6 +27,8 @@ pub enum InputField {
    OnlineThemeUrl,
    PluginSettingText,
    ThemeParamText,
+   /// In Discord's main window, unlike the others.
+   HistorySearch,
 }
 
 #[derive(Default)]
@@ -222,6 +166,7 @@ pub fn focus(field: InputField, initial: &str) {
       HAS_FOCUS.store(true, Ordering::Release);
       pending
    };
+   super::sync_typing();
    flush_theme_param_commit(pending, true);
 }
 
@@ -343,9 +288,10 @@ pub fn display_plugin_setting(plugin_id: &str, setting_key: &str, saved: &str) -
 }
 
 pub fn blur() {
-   let (had_focus, pending) = {
+   let (had_focus, in_history, pending) = {
       let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-      let was_focused = st.focused.is_some();
+      let in_history = st.focused == Some(InputField::HistorySearch);
+      let was_focused = st.focused.is_some() && !in_history;
       let pending = st.take_pending_theme_param_commit();
       if st.focused == Some(InputField::PluginSearch) {
          st.plugin_search_query = st.buffer.clone();
@@ -355,8 +301,12 @@ pub fn blur() {
       st.theme_param_orig = None;
       st.select_all = false;
       HAS_FOCUS.store(false, Ordering::Release);
-      (was_focused, pending)
+      (was_focused, in_history, pending)
    };
+   if in_history {
+      super::sync_typing();
+      crate::ui_tap::request_refresh();
+   }
    #[cfg(not(test))]
    spawn_bg_apply(pending, had_focus);
    #[cfg(test)]
@@ -366,12 +316,17 @@ pub fn blur() {
    }
 }
 
-/// Ensures keyboard capture is only active while Phencord Settings is open.
-/// If Settings is closed, automatically blurs any lingering focus and returns
-/// `false`.
+/// Ensures keyboard capture is only active while the page of the focused field
+/// is open: Phencord Settings, or the history for its search box. If it is
+/// closed, automatically blurs any lingering focus and returns `false`.
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub(super) fn ensure_settings_open_for_key_event() -> bool {
-   if !crate::settings::is_open() {
+   let open = if is_focused(InputField::HistorySearch) {
+      crate::gpui::history_is_shown()
+   } else {
+      crate::settings::is_open()
+   };
+   if !open {
       if has_any_focus() {
          blur();
       }
@@ -529,6 +484,9 @@ pub(super) fn apply_edit(edit: KeyEdit) -> Option<String> {
          KeyEdit::Escape => {
             if field == InputField::PluginSearch {
                st.plugin_search_query = st.buffer.clone();
+            } else if field == InputField::HistorySearch {
+               st.buffer.clear();
+               changed = true;
             } else if field == InputField::ThemeParamText {
                // Discard unsaved edits and restore the prior committed value.
                canceled_theme_param = st.active_theme_param.take();
@@ -561,6 +519,14 @@ pub(super) fn apply_edit(edit: KeyEdit) -> Option<String> {
       )
    };
 
+   if field == InputField::HistorySearch {
+      if let Some(query) = updated {
+         crate::gpui::search_history(&query);
+      }
+      super::sync_typing();
+      crate::ui_tap::request_refresh();
+      return copied;
+   }
    flush_theme_param_commit(theme_commit, false);
 
    #[cfg(not(test))]

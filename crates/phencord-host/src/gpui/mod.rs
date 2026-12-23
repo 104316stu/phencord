@@ -52,6 +52,8 @@ pub(crate) use net_backup::{
 };
 use page_backup::render_backup_page;
 use page_general::render_general_page;
+#[cfg(test)]
+pub(crate) use page_history::searched as searched_history;
 pub(crate) use page_history::{
    PANEL_OPEN as HISTORY_OPEN,
    PLUGIN_ID as HISTORY_PLUGIN,
@@ -61,6 +63,8 @@ pub(crate) use page_history::{
    publish as publish_history,
    replaces_quests as history_replaces_quests,
    saw_title as history_saw_title,
+   scrolled as history_scrolled,
+   search as search_history,
 };
 #[cfg(test)]
 pub(crate) use page_plugins::plugin_matches_search;

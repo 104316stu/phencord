@@ -7,9 +7,9 @@ use super::{
    state::{
       KeyEdit,
       apply_edit,
-      decode_win_utf16_unit,
       ensure_settings_open_for_key_event,
    },
+   text::decode_win_utf16_unit,
    *,
 };
 

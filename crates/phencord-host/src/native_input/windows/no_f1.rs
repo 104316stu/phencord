@@ -24,24 +24,30 @@ use super::{
    WM_PHENCORD_SYNC_NO_F1,
 };
 
-const WH_GETMESSAGE: i32 = 3;
-const HC_ACTION: i32 = 0;
-const WM_NULL: u32 = 0x0000;
+pub(super) const WH_GETMESSAGE: i32 = 3;
+pub(super) const HC_ACTION: i32 = 0;
+pub(super) const WM_NULL: u32 = 0x0000;
 const WM_SYSKEYDOWN: u32 = 0x0104;
 const VK_F1: usize = 0x70;
 
-type HookProc = unsafe extern "system" fn(code: i32, wparam: usize, lparam: isize) -> isize;
+pub(super) type HookProc =
+   unsafe extern "system" fn(code: i32, wparam: usize, lparam: isize) -> isize;
 
 #[link(name = "user32")]
 unsafe extern "system" {
-   fn SetWindowsHookExW(
+   pub(super) fn SetWindowsHookExW(
       id_hook: i32,
       lpfn: HookProc,
       h_mod: *mut c_void,
       dw_thread_id: u32,
    ) -> *mut c_void;
-   fn UnhookWindowsHookEx(hhk: *mut c_void) -> i32;
-   fn CallNextHookEx(hhk: *mut c_void, n_code: i32, wparam: usize, lparam: isize) -> isize;
+   pub(super) fn UnhookWindowsHookEx(hhk: *mut c_void) -> i32;
+   pub(super) fn CallNextHookEx(
+      hhk: *mut c_void,
+      n_code: i32,
+      wparam: usize,
+      lparam: isize,
+   ) -> isize;
 }
 
 /// `HHOOK` of the installed hook, `0` when there is none.
