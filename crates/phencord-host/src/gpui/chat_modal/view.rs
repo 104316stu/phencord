@@ -15,7 +15,6 @@ use super::{
    AUTO_TRANSLATE,
    Clock,
    Control,
-   IS_DRAWN,
    IS_OPEN,
    OPEN,
    Picker,
@@ -122,7 +121,6 @@ pub(crate) fn build() -> Option<RawAnyElement> {
       s.justify_content(JUSTIFY_CENTER);
    });
    let all = b.push_div(b.push_div(all, scrim), card);
-   IS_DRAWN.store(true, Ordering::Release);
    Some(b.div_into_any(all))
 }
 

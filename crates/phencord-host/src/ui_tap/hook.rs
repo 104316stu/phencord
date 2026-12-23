@@ -260,12 +260,13 @@ unsafe fn before_div_with(
       }
       super::refresh::saw_main_window(window as usize);
       if crate::gpui::chat_window_is_open() {
-         if let Some(elem) = crate::gpui::build_chat_window() {
-            // Over all else, as the last child.
-            // SAFETY: `div` is live and not laid out yet; `elem` was built for
-            // this frame.
-            unsafe { super::raw::insert_child(div, usize::MAX, elem) };
-         }
+         // Over all else, as the last child. Without it, the keys stay with
+         // Discord.
+         // SAFETY: `div` is live and not laid out yet; the window was built for
+         // this frame.
+         let drawn = crate::gpui::build_chat_window()
+            .is_some_and(|elem| unsafe { super::raw::insert_child(div, usize::MAX, elem) });
+         crate::gpui::chat_window_drawn(drawn);
       }
    }
    let table = table();

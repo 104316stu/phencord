@@ -276,6 +276,11 @@ pub(crate) fn is_open() -> bool {
    IS_OPEN.load(Ordering::Acquire)
 }
 
+/// Tells whether Discord took the window for the frame being laid out.
+pub(crate) fn drawn(yes: bool) {
+   IS_DRAWN.store(yes, Ordering::Release);
+}
+
 /// Whether the keys belong to the window and not to Discord.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn takes_keys() -> bool {

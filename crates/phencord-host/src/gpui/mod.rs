@@ -51,6 +51,7 @@ pub(crate) use chat_modal::{
    build_button as build_chat_button,
    button_extra as chat_button_extra,
    clicked as chat_button_clicked,
+   drawn as chat_window_drawn,
    is_open as chat_window_is_open,
 };
 #[cfg(target_os = "windows")]
