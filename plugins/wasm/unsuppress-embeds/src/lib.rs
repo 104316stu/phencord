@@ -23,6 +23,7 @@ use phencord_sdk::{
    StoreSnapshotEntry,
    ToastKind,
    UiActionEvent,
+   UiColor,
    UiElement,
    UiIconButtonSpec,
    UiInsert,
@@ -59,7 +60,8 @@ pub fn unsuppress_targets() -> Vec<UiTarget> {
    vec![
       UiTarget::ParentOf(ParentTarget {
          child: UiLeafTarget::IdOrAutomation("bar-text-{}-{}".to_owned()),
-         depth: 1,
+         // The bar; each button has an element of its own.
+         depth: 2,
       }),
       UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
          "embed-article-".to_owned(),
@@ -161,7 +163,7 @@ impl UnsuppressEmbeds {
             tooltip:      Some(tooltip.to_owned()),
             target_id:    Some(msg_id.to_string()),
             payload_json: None,
-            color:        None,
+            color:        Some(UiColor::SemanticToken("icon-default".to_owned())),
             active:       is_suppressed,
          },
       )))

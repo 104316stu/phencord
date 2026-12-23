@@ -17,6 +17,7 @@ use phencord_sdk::{
    PluginV2,
    UiActionEvent,
    UiAncestorInfo,
+   UiColor,
    UiElement,
    UiIconButtonSpec,
    UiInsert,
@@ -44,7 +45,8 @@ const MESSAGE_PREFIXES: &[&str] = &[
 pub fn quick_mention_targets() -> Vec<UiTarget> {
    vec![UiTarget::ParentOf(ParentTarget {
       child: UiLeafTarget::IdOrAutomation("bar-text-{}-{}".to_owned()),
-      depth: 1,
+      // The bar; each button has an element of its own.
+      depth: 2,
    })]
 }
 
@@ -121,7 +123,7 @@ pub fn quick_mention_button_element(msg_id: u64) -> UiElement {
       tooltip:      Some("Mention".to_owned()),
       target_id:    Some(msg_id.to_string()),
       payload_json: None,
-      color:        None,
+      color:        Some(UiColor::SemanticToken("icon-default".to_owned())),
       active:       false,
    }))
 }

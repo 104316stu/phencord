@@ -49,7 +49,8 @@ pub(crate) fn validate_snowflake(raw: &str) -> Option<&str> {
 pub(crate) fn hover_bar_targets() -> Vec<UiTarget> {
    vec![UiTarget::ParentOf(ParentTarget {
       child: UiLeafTarget::Id(BAR_TEXT_ID.to_owned()),
-      depth: 1,
+      // The bar; each button has an element of its own.
+      depth: 2,
    })]
 }
 

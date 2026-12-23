@@ -188,7 +188,7 @@ fn manifest_targets_and_store_roundtrip() {
    );
 
    let targets = hide_attachments_targets();
-   assert_eq!(targets.len(), 8);
+   assert_eq!(targets.len(), 9);
    assert!(targets.contains(&UiTarget::ParentOf(ParentTarget {
       child: UiLeafTarget::Id("mh-upper".to_owned()),
       depth: 2,
@@ -233,7 +233,7 @@ fn toggles_persists_hides_media_and_gates_stickers_and_text() {
       .insert(STORE_KEY.to_owned(), format!(r#"["{msg}"]"#));
    let mut plugin = HideAttachments::default();
    plugin.apply_enable(&mut CxV2::new(&mut host)).unwrap();
-   assert_eq!(host.ui_targets.len(), 8);
+   assert_eq!(host.ui_targets.len(), 9);
    assert!(plugin.is_hidden(msg));
 
    // Media node under hidden `message-row-<id>` emits UiOp::Hide.

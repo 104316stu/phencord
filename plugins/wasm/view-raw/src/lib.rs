@@ -47,6 +47,7 @@ use phencord_sdk::{
    StoreSnapshotEntry,
    ToastKind,
    UiActionEvent,
+   UiColor,
    UiElement,
    UiIconButtonSpec,
    UiInsert,
@@ -312,7 +313,7 @@ impl PluginV2 for ViewRaw {
             tooltip:      Some("Copy Raw JSON".to_owned()),
             target_id:    Some(msg_id.to_string()),
             payload_json: None,
-            color:        None,
+            color:        Some(UiColor::SemanticToken("icon-default".to_owned())),
             active:       false,
          })),
       })]

@@ -21,6 +21,7 @@ use phencord_sdk::{
    PluginV2,
    UiActionEvent,
    UiAncestorInfo,
+   UiColor,
    UiElement,
    UiIconButtonSpec,
    UiInsert,
@@ -29,6 +30,7 @@ use phencord_sdk::{
    UiNodeSnapshot,
    UiOp,
    UiTarget,
+   UiTextSpec,
 };
 use serde::Deserialize;
 
@@ -39,6 +41,7 @@ pub const ACTION_TOGGLE_HIDE: &str = "toggle_hide_media";
 
 pub const TARGET_HOVER_BAR: u16 = 0;
 pub const TARGET_STICKER: u16 = 7;
+pub const TARGET_MOSAIC: u16 = 8;
 
 const MESSAGE_PREFIXES: &[&str] = &[
    "message-row-",
@@ -54,7 +57,8 @@ pub fn hide_attachments_targets() -> Vec<UiTarget> {
    vec![
       UiTarget::ParentOf(ParentTarget {
          child: UiLeafTarget::IdOrAutomation("bar-text-{}-{}".to_owned()),
-         depth: 1,
+         // The bar; each button has an element of its own.
+         depth: 2,
       }),
       UiTarget::ParentOf(ParentTarget {
          child: UiLeafTarget::Id("{}-img".to_owned()),
@@ -73,6 +77,10 @@ pub fn hide_attachments_targets() -> Vec<UiTarget> {
          "voice-message-{}-{}-{}".to_owned(),
       )),
       UiTarget::Leaf(UiLeafTarget::Id("{}-{}".to_owned())),
+      // Pictures and videos since `2.0.101989`.
+      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
+         "MessageMediaMosaic.module__visualMediaItemContainer".to_owned(),
+      )),
    ]
 }
 
@@ -196,7 +204,7 @@ pub fn bar_button(msg: u64, hidden: bool, has_media: bool) -> Option<UiElement> 
          tooltip:      Some(tooltip.to_owned()),
          target_id:    Some(msg.to_string()),
          payload_json: None,
-         color:        None,
+         color:        Some(UiColor::SemanticToken("icon-default".to_owned())),
          active:       hidden,
       },
    )))
@@ -346,6 +354,18 @@ impl PluginV2 for HideAttachments {
       }
       self.note_media(msg);
       if self.is_hidden(msg) {
+         if node.matched_target_idx == TARGET_MOSAIC && node.child_count == 1 {
+            return vec![
+               UiOp::RemoveChild(0),
+               UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(UiTextSpec {
+                  text:         "Media Hidden".to_owned(),
+                  color:        Some(UiColor::SemanticToken("text-muted".to_owned())),
+                  font_size_px: Some(14.0),
+                  bold:         false,
+                  tooltip:      None,
+               }))),
+            ];
+         }
          vec![UiOp::Hide]
       } else {
          Vec::new()
