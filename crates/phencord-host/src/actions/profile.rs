@@ -213,7 +213,15 @@ pub(crate) fn open_profile(user_id: u64, guild_id: Option<u64>) -> bool {
 /// Opens the small profile card of `user_id` at the mouse, or the profile modal
 /// where the card is not available.
 pub(crate) fn open_profile_card(user_id: u64) -> bool {
-   open(user_id, None, super::profile_card::mouse())
+   // Opening the card crashed Discord 2.0.101989 about a second later.
+   // TODO: find out why before turning this on.
+   const CARD_WORKS: bool = false;
+   let at = if CARD_WORKS {
+      super::profile_card::mouse()
+   } else {
+      None
+   };
+   open(user_id, None, at)
 }
 
 fn open(user_id: u64, guild_id: Option<u64>, card_at: Option<[f32; 2]>) -> bool {
