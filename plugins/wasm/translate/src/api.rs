@@ -36,12 +36,13 @@ use crate::{
    },
 };
 
-pub const GOOGLE_TRANSLATE_BASE: &str = "https://translate.googleapis.com/translate_a/single";
+/// The original's address and its public key.
+pub const GOOGLE_TRANSLATE_BASE: &str = "https://translate-pa.googleapis.com/v1/translate";
+const GOOGLE_KEY: &str = "AIzaSyDLEeFI5OtFBwYBIoK_jj5m32rZK5CkCXA";
 pub const DEEPL_FREE_URL: &str = "https://api-free.deepl.com/v2/translate";
 pub const DEEPL_PRO_URL: &str = "https://api.deepl.com/v2/translate";
 pub const KAGI_TRANSLATE_URL: &str = "https://translate.kagi.com/api/translate";
 
-const MAX_GOOGLE_SEGMENTS: usize = 128;
 const MAX_HEADER_LEN: usize = 512;
 
 /// Normalized translation provider matching `TranslateSettings::service`.
@@ -141,7 +142,7 @@ pub fn build_translate_request(
    match service {
       TranslateService::Google => {
          let url = format!(
-            "{GOOGLE_TRANSLATE_BASE}?client=gtx&sl={}&tl={}&dt=t&q={}",
+            "{GOOGLE_TRANSLATE_BASE}?params.client=gtx&dataTypes=TRANSLATION&key={GOOGLE_KEY}&query.sourceLanguage={}&query.targetLanguage={}&query.text={}",
             encode_query_component(&src),
             encode_query_component(&dst),
             encode_query_component(&clean_text),
@@ -237,9 +238,8 @@ pub fn parse_translate_response(
 ) -> Option<TranslationResult> {
    let text = std::str::from_utf8(body).ok()?;
    let res = match service {
-      TranslateService::Google => parse_google_response(text)?,
+      TranslateService::Google | TranslateService::Kagi => parse_flat_response(text)?,
       TranslateService::DeepLFree | TranslateService::DeepLPro => parse_deepl_response(text)?,
-      TranslateService::Kagi => parse_kagi_response(text)?,
    };
    let clean = truncate_utf8_bytes(sanitize_text(&res.text, true).trim(), MAX_MSG_TEXT_BYTES);
    if clean.is_empty() {
@@ -315,83 +315,6 @@ macro_rules! ignore_non_target {
          Ok($val)
       }
    };
-}
-
-fn parse_google_response(json: &str) -> Option<TranslationResult> {
-   struct SegmentVisitor;
-   impl<'de> Visitor<'de> for SegmentVisitor {
-      type Value = String;
-      fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-         f.write_str("a Google Translate segment array or any ignored value")
-      }
-      ignore_non_target!(seq => String::new());
-      fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-         let first = seq
-            .next_element::<LenientOptStr>()?
-            .and_then(|s| s.0)
-            .unwrap_or_default();
-         while seq.next_element::<IgnoredAny>()?.is_some() {}
-         Ok(first)
-      }
-   }
-   struct Segment(String);
-   impl<'de> serde::Deserialize<'de> for Segment {
-      fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-         d.deserialize_any(SegmentVisitor).map(Self)
-      }
-   }
-   struct SegmentsVisitor;
-   impl<'de> Visitor<'de> for SegmentsVisitor {
-      type Value = String;
-      fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-         f.write_str("a list of Google Translate segments or any ignored value")
-      }
-      ignore_non_target!(seq => String::new());
-      fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-         let mut joined = String::new();
-         let mut count = 0usize;
-         while let Some(elem) = seq.next_element::<Option<Segment>>()? {
-            if let Some(seg) = elem {
-               joined.push_str(&seg.0);
-               count += 1;
-               if count >= MAX_GOOGLE_SEGMENTS || joined.len() >= MAX_MSG_TEXT_BYTES {
-                  while seq.next_element::<IgnoredAny>()?.is_some() {}
-                  break;
-               }
-            }
-         }
-         Ok(joined)
-      }
-   }
-   struct Segments(String);
-   impl<'de> serde::Deserialize<'de> for Segments {
-      fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-         d.deserialize_any(SegmentsVisitor).map(Self)
-      }
-   }
-   struct RootVisitor;
-   impl<'de> Visitor<'de> for RootVisitor {
-      type Value = TranslationResult;
-      fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-         f.write_str("a Google Translate root array")
-      }
-      fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-         let segs = seq
-            .next_element::<Option<Segments>>()?
-            .flatten()
-            .map(|s| s.0)
-            .unwrap_or_default();
-         let _ = seq.next_element::<IgnoredAny>()?;
-         let detected = seq.next_element::<LenientOptStr>()?.and_then(|s| s.0);
-         while seq.next_element::<IgnoredAny>()?.is_some() {}
-         Ok(TranslationResult {
-            text:            segs,
-            detected_source: detected,
-         })
-      }
-   }
-   let mut de = serde_json::Deserializer::from_str(json);
-   de.deserialize_seq(RootVisitor).ok()
 }
 
 fn parse_deepl_response(json: &str) -> Option<TranslationResult> {
@@ -481,12 +404,13 @@ fn parse_deepl_response(json: &str) -> Option<TranslationResult> {
    de.deserialize_map(RootVisitor).ok().flatten()
 }
 
-fn parse_kagi_response(json: &str) -> Option<TranslationResult> {
+/// The answers of Google and Kagi.
+fn parse_flat_response(json: &str) -> Option<TranslationResult> {
    struct RootVisitor;
    impl<'de> Visitor<'de> for RootVisitor {
       type Value = TranslationResult;
       fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-         f.write_str("a Kagi Translate response object")
+         f.write_str("a Google or Kagi Translate response object")
       }
       fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
          let mut text = String::new();
@@ -500,7 +424,7 @@ fn parse_kagi_response(json: &str) -> Option<TranslationResult> {
                      let _ = map.next_value::<IgnoredAny>()?;
                   }
                },
-               "detected_language" | "source_language" => {
+               "sourceLanguage" | "detected_language" | "source_language" => {
                   detected = map.next_value::<LenientOptStr>()?.0;
                },
                _ => {

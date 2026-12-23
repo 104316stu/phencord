@@ -26,10 +26,7 @@ use phencord_sdk::{
       TestHarnessV2,
    },
 };
-use serde_json::{
-   Value,
-   json,
-};
+use serde_json::json;
 
 use crate::{
    Translate,
@@ -94,7 +91,8 @@ fn manifest_matches_catalog_and_has_no_local_store() {
    assert!(m.base.needs.contains(&Grant::UiSurface));
    assert!(m.needs_v2.contains(&GrantV2::HttpFetch));
    assert!(m.needs_v2.contains(&GrantV2::ContextMenus));
-   assert!(m.needs_v2.contains(&GrantV2::ComposerWrite));
+   assert!(!m.needs_v2.contains(&GrantV2::ComposerRead));
+   assert!(!m.needs_v2.contains(&GrantV2::ComposerWrite));
    assert!(!m.needs_v2.contains(&GrantV2::UiTapMouse));
    assert!(m.hooks.contains(ImplementedHooks::UI_ACTION));
    assert!(!m.hooks.contains(ImplementedHooks::UI_MOUSE));
@@ -174,16 +172,12 @@ fn request_builders_redact_secrets_and_parse_all_providers() {
    assert!(
       g_req
          .url
-         .starts_with("https://translate.googleapis.com/translate_a/single?")
+         .starts_with("https://translate-pa.googleapis.com/v1/translate?")
    );
-   assert!(g_req.url.contains("q=hello%20world"));
+   assert!(g_req.url.contains("query.text=hello%20world"));
    assert!(g_req.headers.iter().all(|h| h.name != "authorization"));
 
-   let g_body = json!([
-      [["Привет ", "hello ", null, null, 1], ["мир", "world"]],
-      null,
-      "en"
-   ]);
+   let g_body = json!({ "translation": "Привет мир", "sourceLanguage": "en" });
    let g_res =
       parse_translate_response(TranslateService::Google, g_body.to_string().as_bytes()).unwrap();
    assert_eq!(g_res.text, "Привет мир");
@@ -204,7 +198,7 @@ fn request_builders_redact_secrets_and_parse_all_providers() {
 }
 
 #[test]
-fn message_menu_draft_composer_replace_chip_and_cleanup() {
+fn message_menu_chip_and_cleanup() {
    let mut h = TestHarnessV2::<Translate>::new();
    h.enable().unwrap();
    assert_eq!(h.host().menu_contributors, vec![MenuKind::Message]);
@@ -224,27 +218,6 @@ fn message_menu_draft_composer_replace_chip_and_cleanup() {
           UiElement::Row(row) if matches!(&row.children[..],
              [UiLeafElement::IconButton(b)] if b.icon_name == "Language"))
    ));
-
-   // Clicking "Language" reads composer text, fetches translation, and replaces
-   // composer.
-   h.dispatch_ui_action(&UiActionEvent {
-      action_id:    "translate.chatbar".to_owned(),
-      target_id:    None,
-      payload_json: None,
-   });
-   let comp_req = h.host().next_req_id;
-   h.set_setting("sentOutput", SettingValue::String("es".to_owned()));
-   h.dispatch_composer_text(comp_req, Some("hello"));
-   assert_eq!(h.host().http_requests.len(), 1);
-   let (draft_http_id, _) = h.host().http_requests[0].clone();
-   h.dispatch_http_response(&HttpResponseEvent {
-      req_id:  draft_http_id,
-      status:  200,
-      headers: Vec::new(),
-      body:    br#"[[["hola","hello"]],null,"en"]"#.to_vec(),
-      error:   None,
-   });
-   assert_eq!(h.host().composer_replaces, vec!["hola"]);
 
    // Incoming message -> context menu -> http fetch ->
    // message-accessories-after chip -> dismiss button.
@@ -273,12 +246,12 @@ fn message_menu_draft_composer_replace_chip_and_cleanup() {
    assert_eq!(items.len(), 1);
    assert_eq!(items[0].item_id, "translate.msg");
    h.dispatch_menu_click("translate.msg", &mt);
-   let (msg_http_id, _) = h.host().http_requests[1].clone();
+   let (msg_http_id, _) = h.host().http_requests[0].clone();
    h.dispatch_http_response(&HttpResponseEvent {
       req_id:  msg_http_id,
       status:  200,
       headers: Vec::new(),
-      body:    br#"[[["hello","bonjour"]],null,"fr"]"#.to_vec(),
+      body:    br#"{"translation":"hello","sourceLanguage":"fr"}"#.to_vec(),
       error:   None,
    });
    assert_eq!(h.plugin().cached_translation(mid), Some("hello"));
@@ -338,199 +311,18 @@ fn message_menu_draft_composer_replace_chip_and_cleanup() {
 }
 
 #[test]
-fn auto_translate_outgoing_substitutes_cache_and_never_uploads_on_miss() {
+fn sent_messages_are_left_to_phencord() {
    let mut h = TestHarnessV2::<Translate>::new();
    h.enable().unwrap();
    h.set_setting("autoTranslate", SettingValue::Bool(true));
-   h.set_setting("sentOutput", SettingValue::String("es".to_owned()));
-
-   // Cache miss: passes untranslated and emits zero external HTTP requests.
-   let outgoing = json!({
-      "id": "140000000000000100",
-      "content": "good morning",
-      "attachments": [{ "id": "0", "filename": "wave.png" }],
-      "flags": 4,
-      "nonce": "55555"
-   });
-   assert_eq!(h.dispatch_outgoing(&outgoing.to_string()), Verdict::Pass);
-   assert!(h.host().http_requests.is_empty());
-   assert_eq!(h.host().typed_toasts.len(), 1, "says so");
-
-   // Populate draft cache via the explicit composer Translate button.
-   h.dispatch_ui_action(&UiActionEvent {
-      action_id:    "translate.chatbar".to_owned(),
-      target_id:    None,
-      payload_json: None,
-   });
-   let comp_req = h.host().next_req_id;
-   h.dispatch_composer_text(comp_req, Some("good morning"));
-   assert_eq!(h.host().http_requests.len(), 1);
-   let (req_id, _) = h.host().http_requests[0].clone();
-   h.dispatch_http_response(&HttpResponseEvent {
-      req_id,
-      status: 200,
-      headers: Vec::new(),
-      body: br#"[[["buenos dias","good morning"]],null,"en"]"#.to_vec(),
-      error: None,
-   });
-
-   // Cache hit: rewrites content in-place and preserves all other fields.
-   let verdict = h.dispatch_outgoing(&outgoing.to_string());
-   let Verdict::Modified(rewritten) = verdict else {
-      panic!("expected Verdict::Modified on cache hit, got {verdict:?}");
-   };
-   let parsed: Value = serde_json::from_str(&rewritten).unwrap();
-   assert_eq!(parsed["content"], "buenos dias");
-   assert_eq!(parsed["id"], "140000000000000100");
-   assert_eq!(parsed["attachments"], outgoing["attachments"]);
-   assert_eq!(parsed["flags"], 4);
-   assert_eq!(parsed["nonce"], "55555");
-   assert_eq!(h.host().http_requests.len(), 1);
-
-   // Different target language is a cache miss: passes with zero new HTTP
-   // calls.
-   h.set_setting("sentOutput", SettingValue::String("fr".to_owned()));
-   assert_eq!(h.dispatch_outgoing(&outgoing.to_string()), Verdict::Pass);
-   assert_eq!(h.host().http_requests.len(), 1);
-   h.set_setting("sentOutput", SettingValue::String("es".to_owned()));
-
-   // Over-256-byte message sharing a cached prefix must not be substituted.
-   let long_prefix = "a".repeat(256);
-   h.dispatch_ui_action(&UiActionEvent {
-      action_id:    "translate.chatbar".to_owned(),
-      target_id:    None,
-      payload_json: None,
-   });
-   let comp_req2 = h.host().next_req_id;
-   h.dispatch_composer_text(comp_req2, Some(&long_prefix));
-   assert_eq!(h.host().http_requests.len(), 2);
-   let (req_id2, _) = h.host().http_requests[1].clone();
-   h.dispatch_http_response(&HttpResponseEvent {
-      req_id:  req_id2,
-      status:  200,
-      headers: Vec::new(),
-      body:    br#"[[["short","aaa"]],null,"en"]"#.to_vec(),
-      error:   None,
-   });
-   let long_msg = json!({ "content": format!("{long_prefix}-extra") }).to_string();
-   assert_eq!(h.dispatch_outgoing(&long_msg), Verdict::Pass);
-   assert_eq!(h.host().http_requests.len(), 2);
-
-   // Disabling autoTranslate in settings passes even cached drafts.
-   h.set_setting("autoTranslate", SettingValue::Bool(false));
-   assert_eq!(h.dispatch_outgoing(&outgoing.to_string()), Verdict::Pass);
-}
-
-#[test]
-fn overlong_drafts_sharing_prefix_never_collide_or_corrupt_256b_outgoing() {
-   let mut h = TestHarnessV2::<Translate>::new();
-   h.enable().unwrap();
-   h.set_setting("autoTranslate", SettingValue::Bool(true));
-   h.set_setting("sentOutput", SettingValue::String("es".to_owned()));
-
-   let prefix = "p".repeat(256);
-   let draft_a = format!("{prefix} part A");
-   let draft_b = format!("{prefix} part B");
-
-   // Translate first >256-byte draft.
-   h.dispatch_ui_action(&UiActionEvent {
-      action_id:    "translate.chatbar".to_owned(),
-      target_id:    None,
-      payload_json: None,
-   });
-   let comp_a = h.host().next_req_id;
-   h.dispatch_composer_text(comp_a, Some(&draft_a));
-   assert_eq!(h.host().http_requests.len(), 1);
-   let (http_a, _) = h.host().http_requests[0].clone();
-   h.dispatch_http_response(&HttpResponseEvent {
-      req_id:  http_a,
-      status:  200,
-      headers: Vec::new(),
-      body:    br#"[[["translated A","raw A"]],null,"en"]"#.to_vec(),
-      error:   None,
-   });
-   assert_eq!(h.host().composer_replaces, vec!["translated A"]);
-
-   // Second >256-byte draft sharing the same 256-byte prefix must not collide.
-   h.dispatch_ui_action(&UiActionEvent {
-      action_id:    "translate.chatbar".to_owned(),
-      target_id:    None,
-      payload_json: None,
-   });
-   let comp_b = h.host().next_req_id;
-   h.dispatch_composer_text(comp_b, Some(&draft_b));
-   assert_eq!(h.host().http_requests.len(), 2);
-   let (http_b, _) = h.host().http_requests[1].clone();
-   h.dispatch_http_response(&HttpResponseEvent {
-      req_id:  http_b,
-      status:  200,
-      headers: Vec::new(),
-      body:    br#"[[["translated B","raw B"]],null,"en"]"#.to_vec(),
-      error:   None,
-   });
-   assert_eq!(h.host().composer_replaces, vec![
-      "translated A",
-      "translated B"
-   ]);
-
-   // Distinct 256-byte outgoing message equal to the prefix stays untouched.
-   let prefix_msg = json!({ "content": prefix }).to_string();
-   assert_eq!(h.dispatch_outgoing(&prefix_msg), Verdict::Pass);
-
-   // Exact 256-byte draft IS cached and does not poison >256-byte drafts.
-   h.dispatch_ui_action(&UiActionEvent {
-      action_id:    "translate.chatbar".to_owned(),
-      target_id:    None,
-      payload_json: None,
-   });
-   let comp_p = h.host().next_req_id;
-   h.dispatch_composer_text(comp_p, Some(&prefix));
-   assert_eq!(h.host().http_requests.len(), 3);
-   let (http_p, _) = h.host().http_requests[2].clone();
-   h.dispatch_http_response(&HttpResponseEvent {
-      req_id:  http_p,
-      status:  200,
-      headers: Vec::new(),
-      body:    br#"[[["translated prefix","raw P"]],null,"en"]"#.to_vec(),
-      error:   None,
-   });
-   match h.dispatch_outgoing(&prefix_msg) {
-      Verdict::Modified(out) => {
-         let parsed: Value = serde_json::from_str(&out).unwrap();
-         assert_eq!(parsed["content"], "translated prefix");
-      },
-      other => panic!("expected Verdict::Modified for exact 256B hit, got {other:?}"),
-   }
-
-   h.dispatch_ui_action(&UiActionEvent {
-      action_id:    "translate.chatbar".to_owned(),
-      target_id:    None,
-      payload_json: None,
-   });
-   let comp_a2 = h.host().next_req_id;
-   h.dispatch_composer_text(comp_a2, Some(&draft_a));
-   assert_eq!(h.host().http_requests.len(), 4);
-   assert_eq!(h.host().composer_replaces.len(), 3);
+   let sent = json!({ "content": "good morning" }).to_string();
+   assert_eq!(h.dispatch_outgoing(&sent), Verdict::Pass);
+   assert!(h.host().http_requests.is_empty() && h.host().typed_toasts.is_empty());
 }
 
 #[test]
 fn streaming_parsers_skip_null_elements_and_drain_after_limits() {
-   let g_nulls = br#"[[null,["Hola ","Hello "],null,["mundo","world"]],null,"es"]"#;
-   let g_res = parse_translate_response(TranslateService::Google, g_nulls).unwrap();
-   assert_eq!(g_res.text, "Hola mundo");
-   assert_eq!(g_res.detected_source.as_deref(), Some("es"));
-
-   let mut segs = Vec::new();
-   for _ in 0..150 {
-      segs.push(json!(["abcd", "x"]));
-   }
-   let g_over = json!([segs, null, "fr"]).to_string();
-   let g_over_res = parse_translate_response(TranslateService::Google, g_over.as_bytes()).unwrap();
-   assert_eq!(g_over_res.text.len(), 128 * 4);
-   assert_eq!(g_over_res.detected_source.as_deref(), Some("fr"));
-
-   let g_long_segs: Vec<_> = (0..10).map(|_| json!(["a".repeat(300), "x"])).collect();
-   let g_long = json!([g_long_segs, null, "de"]).to_string();
+   let g_long = json!({ "translation": "a".repeat(3_000), "sourceLanguage": "de" }).to_string();
    let g_long_res = parse_translate_response(TranslateService::Google, g_long.as_bytes()).unwrap();
    assert_eq!(g_long_res.text.len(), 2_000);
    assert_eq!(g_long_res.detected_source.as_deref(), Some("de"));
@@ -547,8 +339,7 @@ fn streaming_parsers_skip_null_elements_and_drain_after_limits() {
 
 #[test]
 fn streaming_parsers_stay_aligned_on_wrong_types() {
-   let g_weird =
-      json!([[42, {"bad": 1}, [{"nested": 1}, "orig"], ["Bonjour", "Hello"]], null, {"bad": [1]}]);
+   let g_weird = json!({ "sourceLanguage": [1], "x": { "y": [2] }, "translation": "Bonjour" });
    let g_res =
       parse_translate_response(TranslateService::Google, g_weird.to_string().as_bytes()).unwrap();
    assert_eq!(g_res.text, "Bonjour");

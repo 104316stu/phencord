@@ -1,5 +1,5 @@
 //! What a plugin cannot say about its button in the chat bar: the right click,
-//! and the red strike over an icon.
+//! the red strike over an icon, and the bubble while a message is translated.
 
 use phencord_sdk::types_v2_ui::{
    UiElement,
@@ -15,10 +15,14 @@ use crate::{
    gpui::{
       actions::Action,
       builder::Builder,
-      raw_div::RawAnyElement,
+      raw_div::{
+         RawAnyElement,
+         RawDiv,
+      },
       style::{
          ALIGN_CENTER,
          JUSTIFY_CENTER,
+         JUSTIFY_END,
          POSITION_ABSOLUTE,
          POSITION_RELATIVE,
          gpui_frac,
@@ -32,6 +36,9 @@ use crate::{
 };
 
 const STRIKE_PX: f32 = 24.0;
+/// The room for the bubble on the left of the button.
+const BUBBLE_PX: f32 = 220.0;
+const BUBBLE_GAP_PX: f32 = 40.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Extra {
@@ -61,7 +68,14 @@ pub(crate) fn build(ui: &Ui, plugin: usize, extra: Extra) -> Option<RawAnyElemen
    let button = b.ui_div(ui, plugin)?;
    let button = match extra {
       Extra::RightClick => {
-         b.on_right_mouse_down_action(button, Action::Chat(Control::ToggleAutoTranslate))
+         let button =
+            b.on_right_mouse_down_action(button, Action::Chat(Control::ToggleAutoTranslate));
+         if super::sending::bubble_is_shown() {
+            let button = b.style_div(button, |s| s.position(POSITION_RELATIVE));
+            b.push_div(button, bubble(&b))
+         } else {
+            button
+         }
       },
       Extra::Strike => {
          let button = b.style_div(button, |s| s.position(POSITION_RELATIVE));
@@ -81,6 +95,32 @@ pub(crate) fn build(ui: &Ui, plugin: usize, extra: Extra) -> Option<RawAnyElemen
       },
    };
    Some(b.div_into_any(button))
+}
+
+/// A bubble beside the button. Discord cuts off what is drawn over its message
+/// box, where its own bubbles are.
+fn bubble(b: &Builder) -> RawDiv {
+   let text = b.text_line(
+      "Auto Translate Enabled",
+      14.0,
+      Some(500.0),
+      b.pal.text_strong,
+   );
+   let text = b.style_div(text, |s| {
+      s.flex_shrink(0.0);
+      s.padding(6.0, 10.0, 6.0, 10.0);
+      s.corner_radii(8.0, 8.0, 8.0, 8.0);
+      s.border_widths(1.0, 1.0, 1.0, 1.0);
+      s.border_color(b.pal.modal_border);
+      s.bg(b.pal.modal_bg);
+   });
+   let place = b.style_div(b.flex(b.raw_div()), |s| {
+      s.position(POSITION_ABSOLUTE);
+      s.inset(0.0, BUBBLE_GAP_PX, 0.0, -BUBBLE_PX);
+      s.justify_content(JUSTIFY_END);
+      s.align_items(ALIGN_CENTER);
+   });
+   b.push_div(place, text)
 }
 
 #[cfg(test)]

@@ -522,12 +522,25 @@ fn dispatch_outgoing_json_with(
 /// Runs `FakeNitro` + all enabled native/WASM outgoing-message plugins on `raw`
 /// JSON bytes, preserving `Blocked` over earlier edits.
 pub(crate) fn dispatch_outgoing_json_outcome(raw: &[u8]) -> OutgoingJsonOutcome {
-   dispatch_outgoing_json_with(
-      raw,
+   let translated = translate_sent(raw);
+   let outcome = dispatch_outgoing_json_with(
+      translated.as_deref().unwrap_or(raw),
       crate::fakenitro::rewrite_outgoing_bytes,
       crate::plugins::has_active_cap(HookCaps::OUTGOING_MESSAGE),
       crate::plugins::dispatch_outgoing_message_outcome,
-   )
+   );
+   match (outcome, translated) {
+      (OutgoingJsonOutcome::Unchanged, Some(message)) => OutgoingJsonOutcome::Modified(message),
+      (outcome, _) => outcome,
+   }
+}
+
+/// Tests must not depend on the settings of this PC, nor ask a translator.
+fn translate_sent(raw: &[u8]) -> Option<Vec<u8>> {
+   if cfg!(test) {
+      return None;
+   }
+   crate::gpui::translate_sent(raw)
 }
 
 /// Runs `FakeNitro` + all enabled native outgoing-message plugins on `raw` JSON

@@ -7,6 +7,7 @@
 
 mod button;
 mod languages;
+mod sending;
 mod time;
 mod view;
 
@@ -31,6 +32,7 @@ pub(crate) use button::{
    extra as button_extra,
 };
 use phencord_common::PhencordPaths;
+pub(crate) use sending::translate_sent;
 pub(crate) use time::Key;
 use time::{
    Field,

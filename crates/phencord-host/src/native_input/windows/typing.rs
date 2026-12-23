@@ -70,6 +70,14 @@ const VK_SPACE: usize = 0x20;
 /// `HHOOK` of the installed hook, `0` when there is none.
 static HOOK: Mutex<usize> = Mutex::new(0);
 
+/// Whether this is the thread of Discord's window.
+pub(in crate::native_input) fn on_window_thread() -> bool {
+   let hwnd = ATTACHED_HWND.load(Ordering::Acquire) as *mut c_void;
+   // SAFETY: A null or stale `hwnd` yields thread `0`, which is never the
+   // current one.
+   unsafe { GetWindowThreadProcessId(hwnd, ptr::null_mut()) == GetCurrentThreadId() }
+}
+
 /// Installs or removes the hook to match whether it is needed. Only the UI
 /// thread can install it, which is where the box is focused and the window
 /// opened.

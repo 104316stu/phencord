@@ -137,6 +137,14 @@ pub fn attached_hwnd() -> *mut std::ffi::c_void {
    windows::attached_hwnd()
 }
 
+/// Whether this is the thread of Discord's window, which draws it.
+pub fn on_window_thread() -> bool {
+   #[cfg(target_os = "windows")]
+   return windows::typing::on_window_thread();
+   #[cfg(not(target_os = "windows"))]
+   true
+}
+
 /// Puts `text` on the system clipboard for a button in Phencord's Settings.
 /// `false` where Phencord has no clipboard access (Linux).
 pub fn copy_text(text: &str) -> bool {

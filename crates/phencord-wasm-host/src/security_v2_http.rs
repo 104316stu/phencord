@@ -143,6 +143,12 @@ pub const DEFAULT_PUBLIC_HTTP_HOSTS: &[HttpHostRule] = &[
       HTTP_METHOD_GET,
       false,
    ),
+   host_rule(
+      "translate-pa.googleapis.com",
+      &["/v1/translate"],
+      HTTP_METHOD_GET,
+      false,
+   ),
    host_rule("translate.kagi.com", &["/api/"], HTTP_METHOD_POST, true),
    host_rule(
       "api-free.deepl.com",
@@ -655,6 +661,7 @@ mod tests {
 
       for good in [
          "https://translate.googleapis.com/translate_a/single?client=gtx",
+         "https://translate-pa.googleapis.com/v1/translate?params.client=gtx",
          "https://translate.kagi.com/api/translate",
          "https://api-free.deepl.com/v2/translate",
          "https://api.deepl.com/v2/translate",
