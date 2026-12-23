@@ -25,7 +25,10 @@ use phencord_wasm_host::security_v2::{
 use super::{
    WasmBridgeState,
    active_hook_caps,
-   background::hand_over_events,
+   background::{
+      hand_over_events,
+      wake_event_thread,
+   },
    has_active_grant,
    live::{
       self,
@@ -278,6 +281,21 @@ pub(crate) fn dispatch_gateway_event(event: &str, data: &serde_json::Value) {
    });
    if waits {
       hand_over_events();
+   }
+}
+
+/// Keeps a Discord Gateway event for WASM plugins switched on later. `user` is
+/// the account of a `READY`.
+pub(crate) fn remember_gateway_event(
+   connection: usize,
+   user: Option<u64>,
+   event: &str,
+   payload: &[u8],
+) {
+   let much = live::get()
+      .is_some_and(|plugins| plugins.remember_gateway_event(connection, user, event, payload));
+   if much {
+      wake_event_thread();
    }
 }
 
