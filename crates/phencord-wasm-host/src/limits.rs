@@ -32,6 +32,11 @@ pub const MAX_MODIFIED_MESSAGE_BYTES: usize = 256 * 1024;
 /// length (64 KiB).
 pub const MAX_MESSAGE_GROWTH_BYTES: usize = 64 * 1024;
 
+/// Largest JSON a call budget is sized for, and with it the largest `READY` or
+/// `GUILD_CREATE` handed to plugins (4 MiB). An account in 50 servers gets a
+/// `READY` of about 1 MB.
+pub const MAX_READING_BYTES: usize = 4 * 1024 * 1024;
+
 /// Fuel and wall-clock epoch budget for a single guest export invocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallBudget {
@@ -42,12 +47,11 @@ pub struct CallBudget {
 impl CallBudget {
    /// Adds what a plugin needs to work through `bytes` of JSON. Reading it
    /// takes up to 110 fuel per byte, and betterSessions uses 290 in all.
-   /// Nothing is added for the part above 1 MiB.
+   /// Nothing is added for the part above [`MAX_READING_BYTES`].
    #[must_use]
    pub const fn reading(self, bytes: usize) -> Self {
-      const MAX_BYTES: u64 = 1024 * 1024;
-      let bytes = if bytes as u64 > MAX_BYTES {
-         MAX_BYTES
+      let bytes = if bytes > MAX_READING_BYTES {
+         MAX_READING_BYTES as u64
       } else {
          bytes as u64
       };
