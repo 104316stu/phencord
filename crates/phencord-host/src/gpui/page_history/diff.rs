@@ -1,7 +1,7 @@
 //! Which words of a bio changed.
 
 /// More pieces than this in one line are drawn as one.
-const MAX_PIECES: usize = 80;
+pub(super) const MAX_PIECES: usize = 80;
 const MAX_LINES: usize = 40;
 
 /// Text that is drawn, and wrapped, in one go.
@@ -177,7 +177,7 @@ fn line(tokens: &[(&str, bool)]) -> Line {
    out
 }
 
-fn is_right_to_left(c: char) -> bool {
+pub(super) fn is_right_to_left(c: char) -> bool {
    matches!(c, '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}')
 }
 

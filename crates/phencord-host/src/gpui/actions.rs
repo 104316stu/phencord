@@ -27,6 +27,11 @@ pub(super) enum Action {
    HistoryProfile(u64),
    HistoryPicture(String),
    HistoryClosePicture,
+   HistoryClearSearch,
+   /// Shows all of a bio, or only its start.
+   HistoryBioMore(u64),
+   /// Shows a bio as its owner sees it, or what changed.
+   HistoryBioFormat(u64),
    HistoryLink(String),
    HistoryCopy(String),
    // Switches

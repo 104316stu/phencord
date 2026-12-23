@@ -110,7 +110,7 @@ impl AppWindow {
 
    /// Posts a key message and returns the key messages the app gets before
    /// dispatching them.
-   fn press(&self, message: u32, key: usize) -> Vec<(u32, usize)> {
+   pub(super) fn press(&self, message: u32, key: usize) -> Vec<(u32, usize)> {
       let mut seen = Vec::new();
       let mut msg = Msg::zeroed();
       // SAFETY: Pumps this thread's own queue into `msg`, which outlives every

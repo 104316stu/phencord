@@ -92,6 +92,10 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
          | Action::HistoryProfile(_)
          | Action::HistoryPicture(_)
          | Action::HistoryClosePicture
+         | Action::HistoryClearSearch
+         | Action::HistoryBioMore(_)
+         | Action::HistoryBioFormat(_)
+         | Action::FocusInput(InputField::HistorySearch)
          | Action::HistoryLink(_)
          | Action::HistoryCopy(_)
          | Action::HistoryOpen
@@ -123,6 +127,9 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
       },
       Action::HistoryPicture(url) => super::page_history::show_picture(Some(url)),
       Action::HistoryClosePicture => super::page_history::show_picture(None),
+      Action::HistoryClearSearch => super::page_history::search(""),
+      Action::HistoryBioMore(key) => super::page_history::toggle_bio(key),
+      Action::HistoryBioFormat(key) => super::page_history::toggle_bio_format(key),
       Action::HistoryLink(url) => {
          let _ = crate::actions::open_url(&url);
       },
@@ -184,6 +191,7 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
          *OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner) = OpenSelect::None;
          let cfg = cached_config(&paths);
          let joined_themes;
+         let searched;
          let initial = match field {
             InputField::PluginSearch => "",
             InputField::FakeNitroHyperlinkText => cfg.fake_nitro.hyperlink_text.as_str(),
@@ -192,6 +200,10 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
                joined_themes.as_str()
             },
             InputField::PluginSettingText | InputField::ThemeParamText => "",
+            InputField::HistorySearch => {
+               searched = super::page_history::searched();
+               searched.as_str()
+            },
          };
          native_input::focus(field, initial);
       },

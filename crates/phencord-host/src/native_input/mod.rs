@@ -16,6 +16,7 @@ mod keybinds_tests;
 mod macos_keys;
 mod state;
 #[cfg(test)] mod tests;
+#[forbid(unsafe_code)] mod text;
 #[cfg(test)] pub(crate) use tests::INPUT_TEST_LOCK;
 #[forbid(unsafe_code)]
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
@@ -82,6 +83,13 @@ pub(super) fn is_no_f1_active() -> bool {
 pub(super) fn is_no_middle_click_paste_active() -> bool {
    crate::plugins::is_no_middle_click_paste_active()
       || crate::wasm_bridge::is_no_middle_click_paste_active()
+}
+
+/// Keeps keys from Discord exactly while the history's search box is focused
+/// (macOS takes every key before Discord anyway).
+fn sync_typing() {
+   #[cfg(target_os = "windows")]
+   windows::typing::sync();
 }
 
 /// Fast-path check used on Windows UI hooks to attach the window subclass on

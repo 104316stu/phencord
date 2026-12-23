@@ -4,13 +4,16 @@ use std::sync::PoisonError;
 
 use super::{
    LIST,
-   diff::Line,
+   List,
+   bio,
    icon,
+   list::Info,
    model::{
       Change,
       Row,
       Tab,
    },
+   search,
 };
 use crate::{
    gpui::{
@@ -22,7 +25,6 @@ use crate::{
          BtnSize,
          BtnVariant,
          CURSOR_POINTER,
-         FLEX_WRAP,
          JUSTIFY_CENTER,
          OVERFLOW_HIDDEN,
          POSITION_ABSOLUTE,
@@ -44,6 +46,13 @@ const PICTURE_PX: f32 = 80.0;
 const LARGE_ID: &str = "pc-history-large";
 /// At most what `clamp_img_metrics` lets through.
 const LARGE_PX: f32 = 400.0;
+/// Two would do, but for lists that start over twice before they are drawn.
+const SCROLL_IDS: [&str; 4] = [
+   "pc-history-scroll",
+   "pc-history-scroll-1",
+   "pc-history-scroll-2",
+   "pc-history-scroll-3",
+];
 
 /// From the edge of the content to everything in it.
 pub(super) const GUTTER: f32 = 16.0;
@@ -52,22 +61,32 @@ pub(super) const GUTTER: f32 = 16.0;
 const LIST_PAD: f32 = 8.0;
 const ROW_EDGE: f32 = 3.0;
 const INSET: f32 = GUTTER - LIST_PAD;
-/// Widest that both sides of a bio get together.
-const BIO_PX: f32 = 1100.0;
 /// Stands for no limit, as widths and heights are limited together.
-const NO_LIMIT: f32 = 100_000.0;
+pub(super) const NO_LIMIT: f32 = 100_000.0;
 
-const RED: Hsla = [0.995, 0.688, 0.535, 1.0];
-const GREEN: Hsla = [0.404, 0.65, 0.392, 1.0];
+pub(super) const RED: Hsla = [0.995, 0.688, 0.535, 1.0];
+pub(super) const GREEN: Hsla = [0.404, 0.65, 0.392, 1.0];
 const CLEAR: Hsla = [0.0, 0.0, 0.0, 0.0];
 
 /// Grey that shows on light and dark themes.
-const fn grey(alpha: f32) -> Hsla {
+pub(super) const fn grey(alpha: f32) -> Hsla {
    [0.0, 0.0, 0.5, alpha]
 }
 
+/// Adds what chooses the listed changes to a row: the tabs, and the search box
+/// at its end.
+pub(super) fn tools(b: &Builder, row: RawDiv) -> RawDiv {
+   let space = b.style_div(b.raw_div(), |s| {
+      s.flex_grow(1.0);
+      s.flex_shrink(1.0);
+      s.min_width(gpui_px(0.0));
+   });
+   let row = b.push_div(b.push_div(row, tabs(b)), space);
+   b.push_div(row, search::field(b))
+}
+
 /// Buttons that choose which kinds of changes are listed.
-pub(super) fn tabs(b: &Builder) -> RawDiv {
+fn tabs(b: &Builder) -> RawDiv {
    let current = LIST.lock().unwrap_or_else(PoisonError::into_inner).tab;
    let mut row = b.style_div(b.h_row_auto(8.0, false), |s| s.flex_shrink(0.0));
    for (tab, label) in Tab::ALL {
@@ -98,38 +117,49 @@ pub(super) fn tabs(b: &Builder) -> RawDiv {
 /// The list. `with_tabs` puts the buttons on top, for a page without a header
 /// of ours.
 pub(super) fn page(b: &Builder, with_tabs: bool) -> RawDiv {
-   let tabs = with_tabs.then(|| tabs(b));
+   let tabs = with_tabs.then(|| tools(b, b.h_row(8.0, false, false)));
    let list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
-   let rows = list.of_user();
    let page = b.style_div(b.flex_col(b.flex(b.raw_div())), |s| {
       s.size(gpui_frac(1.0), gpui_frac(1.0));
       s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
    });
    let mut body = b.style_div(
-      b.scroll_v_stack("pc-history-scroll", 0.0, 0.0, LIST_PAD),
+      b.scroll_v_stack(
+         SCROLL_IDS[list.scroll.view % SCROLL_IDS.len()],
+         0.0,
+         0.0,
+         LIST_PAD,
+      ),
       |s| {
          s.padding(0.0, LIST_PAD, 24.0, LIST_PAD);
       },
    );
    if let Some(tabs) = tabs {
-      let tabs = b.style_div(tabs, |s| s.margin(16.0, INSET, 0.0, INSET));
+      let tabs = b.style_div(tabs, |s| {
+         s.flex_shrink(0.0);
+         s.padding(16.0, INSET, 0.0, INSET);
+      });
       body = b.push_div(body, tabs);
    }
    if list.user.is_some() {
-      body = b.push_div(body, whose(b, &rows));
+      body = b.push_div(body, whose(b, &list));
    }
-   if rows.is_empty() {
+   if list.listed.is_empty() {
       let empty = b.style_div(b.h_row(0.0, false, false), |s| {
          s.flex_shrink(0.0);
          s.padding(48.0, 0.0, 48.0, 0.0);
          s.justify_content(JUSTIFY_CENTER);
       });
-      let text = "Nothing here yet. Changes show up from now on.";
+      let text = if list.query.trim().is_empty() {
+         "Nothing here yet. Changes show up from now on."
+      } else {
+         "Nothing found."
+      };
       let text = b.text_line(text, 16.0, None, b.pal.text_muted);
       body = b.push_div(body, b.push_div(empty, text));
    }
    let mut day = "";
-   for row in rows.iter().take(list.shown) {
+   for (row, info) in list.listed(list.shown) {
       if row.day != day {
          day = &row.day;
          let head = b.text_line(day, 12.0, Some(600.0), b.pal.text_muted);
@@ -140,9 +170,9 @@ pub(super) fn page(b: &Builder, with_tabs: bool) -> RawDiv {
          });
          body = b.push_div(body, head);
       }
-      body = b.push_div(body, item(b, row));
+      body = b.push_div(body, item(b, row, info, &list));
    }
-   if rows.len() > list.shown {
+   if list.listed.len() > list.shown {
       let wrap = b.style_div(b.h_row(0.0, false, false), |s| {
          s.flex_shrink(0.0);
          s.padding(16.0, INSET, 0.0, INSET);
@@ -222,7 +252,7 @@ fn full_size(url: &str) -> String {
 }
 
 /// Copies `text` on a click.
-fn copies(b: &Builder, div: RawDiv, text: String) -> RawDiv {
+pub(super) fn copies(b: &Builder, div: RawDiv, text: String) -> RawDiv {
    if text.is_empty() {
       return div;
    }
@@ -231,14 +261,14 @@ fn copies(b: &Builder, div: RawDiv, text: String) -> RawDiv {
 }
 
 /// Names the one person whose changes are listed.
-fn whose(b: &Builder, rows: &[&Row]) -> RawDiv {
+fn whose(b: &Builder, list: &List) -> RawDiv {
    let top = b.style_div(b.h_row(12.0, true, false), |s| {
       s.flex_shrink(0.0);
       s.padding(16.0, INSET, 0.0, INSET);
    });
-   let title = rows.first().map_or_else(
+   let title = list.listed(1).next().map_or_else(
       || "No changes".to_owned(),
-      |row| format!("{} \u{2014} {}", row.name, rows.len()),
+      |(row, _)| format!("{} \u{2014} {}", row.name, list.listed.len()),
    );
    let top = b.push_div(
       top,
@@ -256,7 +286,7 @@ fn whose(b: &Builder, rows: &[&Row]) -> RawDiv {
    )
 }
 
-fn item(b: &Builder, row: &Row) -> RawDiv {
+fn item(b: &Builder, row: &Row, info: &Info, list: &List) -> RawDiv {
    let item = b.style_div(b.flex(b.raw_div()), |s| {
       s.width(gpui_frac(1.0));
       s.flex_shrink(0.0);
@@ -286,7 +316,11 @@ fn item(b: &Builder, row: &Row) -> RawDiv {
       s.min_width(gpui_px(0.0));
    });
    body = b.push_div(body, head);
-   if let Some(change) = change(b, &row.change) {
+   let change = match (&row.change, &info.bio) {
+      (Change::Bio(sides), Some(info)) => Some(bio::change(b, sides, info, &list.bios)),
+      (other, _) => change(b, other),
+   };
+   if let Some(change) = change {
       body = b.push_div(body, change);
    }
    b.push_div(b.push_div(item, opens_profile(b, avatar, row.id)), body)
@@ -314,7 +348,7 @@ fn change(b: &Builder, change: &Change) -> Option<RawDiv> {
       b.push_div(b.push_div(b.push_div(row, old), arrow()), new)
    };
    Some(match change {
-      Change::None => return None,
+      Change::None | Change::Bio(_) => return None,
       Change::Note(note) => {
          let note = b.text_line(note, 12.0, None, b.pal.text_muted);
          b.style_div(note, |s| s.line_height(16.0))
@@ -341,16 +375,6 @@ fn change(b: &Builder, change: &Change) -> Option<RawDiv> {
             copies(b, line, name.to_owned())
          };
          sides(show(old, b.pal.text_muted), show(new, b.pal.text_strong))
-      },
-      Change::Bio([old, new]) => {
-         let cards = b.style_div(b.flex(b.raw_div()), |s| {
-            s.width(gpui_frac(1.0));
-            s.max_size(gpui_px(BIO_PX), gpui_px(NO_LIMIT));
-            s.gap(12.0, 0.0);
-            s.margin(8.0, 0.0, 0.0, 0.0);
-         });
-         let cards = b.push_div(cards, card(b, "Before", old, RED));
-         b.push_div(cards, card(b, "After", new, GREEN))
       },
    })
 }
@@ -397,64 +421,6 @@ fn picture(b: &Builder, url: Option<&str>, under: &str, px: f32, radius: f32) ->
       s.size(gpui_px(px), gpui_px(px));
    });
    b.push_div(slot, image)
-}
-
-/// One side of a bio, with an edge in `color`.
-fn card(b: &Builder, label: &str, lines: &[Line], color: Hsla) -> RawDiv {
-   let mut card = b.style_div(b.flex_col(b.flex(b.raw_div())), |s| {
-      s.padding(12.0, 12.0, 12.0, 12.0);
-      s.border_widths(0.0, 0.0, 0.0, 3.0);
-      s.border_color(color);
-      s.corner_radii(8.0, 8.0, 8.0, 8.0);
-      s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
-      s.bg(b.pal.card_bg_subtle);
-   });
-   card = b.make_flex_col_slot(card, 0.5, None);
-   let label = b.text_line(label, 12.0, Some(600.0), b.pal.text_muted);
-   let label = b.style_div(label, |s| {
-      s.line_height(16.0);
-      s.margin(0.0, 0.0, 4.0, 0.0);
-   });
-   card = b.push_div(card, label);
-   if lines.is_empty() {
-      return b.push_div(card, b.text_line("No bio", 12.0, None, b.pal.text_muted));
-   }
-   let mut text = String::new();
-   for (i, pieces) in lines.iter().enumerate() {
-      if i > 0 {
-         text.push('\n');
-      }
-      text.extend(pieces.iter().map(|piece| piece.text.as_str()));
-      card = b.push_div(card, line(b, pieces, color));
-   }
-   copies(b, card, text)
-}
-
-fn line(b: &Builder, pieces: &Line, color: Hsla) -> RawDiv {
-   let mut line = b.style_div(b.flex(b.raw_div()), |s| {
-      s.width(gpui_frac(1.0));
-      s.min_height(gpui_px(20.0));
-      s.flex_wrap(FLEX_WRAP);
-   });
-   let changed = |i: Option<usize>| {
-      i.and_then(|i| pieces.get(i))
-         .is_some_and(|piece| piece.changed)
-   };
-   for (i, piece) in pieces.iter().enumerate() {
-      let mut text = b.text_line(&piece.text, 14.0, None, b.pal.text_primary);
-      text = b.style_div(text, |s| {
-         s.min_width(gpui_px(0.0));
-         if piece.changed {
-            // Words that changed together look like one mark.
-            let left = if changed(i.checked_sub(1)) { 0.0 } else { 3.0 };
-            let right = if changed(Some(i + 1)) { 0.0 } else { 3.0 };
-            s.corner_radii(left, right, right, left);
-            s.bg([color[0], color[1], color[2], 0.35]);
-         }
-      });
-      line = b.push_div(line, text);
-   }
-   line
 }
 
 #[cfg(test)]

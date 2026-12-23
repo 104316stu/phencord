@@ -54,6 +54,9 @@ pub(super) const TRAILING_TIMER: usize = 0x5048_5443; // "PHTC"
 /// Dedicated subclass id for watched UI-thread windows' lifetime and UI-tap
 /// messages.
 const MAIN_SUBCLASS_ID: usize = 0x5048_5549; // "PHUI"
+const WM_MOUSEWHEEL: u32 = 0x020A;
+/// What one step of a mouse wheel counts.
+const WHEEL_DELTA: f32 = 120.0;
 
 /// All top-level UI-thread `HWND`s that existed when `ui_tap::MAIN_WINDOW` was
 /// last learned. Cleared when any watched `HWND` receives `WM_NCDESTROY` or
@@ -157,6 +160,11 @@ unsafe extern "system" fn main_window_subclass_proc(
       return 0;
    }
    resize::saw(hwnd, msg, wparam, lparam);
+   if msg == WM_MOUSEWHEEL {
+      // Up is positive in the upper half of the lower 32 bits.
+      let up = f32::from((wparam >> 16) as u16 as i16) / WHEEL_DELTA;
+      let _ = std::panic::catch_unwind(|| crate::gpui::history_scrolled(-up));
+   }
    // SAFETY: forwarding unhandled window messages to the next subclass/default
    // procedure.
    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
