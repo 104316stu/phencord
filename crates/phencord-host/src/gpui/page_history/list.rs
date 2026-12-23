@@ -152,6 +152,8 @@ impl List {
    pub(super) fn set_rows(&mut self, rows: Vec<Row>, info: Vec<Info>) {
       self.rows = Arc::new(rows);
       self.info = Arc::new(info);
+      // The page may be opened by other ways than its row, such as Back.
+      self.shown = self.shown.max(PAGE);
       self.filter();
    }
 
@@ -284,6 +286,13 @@ mod tests {
          {{"at":3,"u":"33","n":"Cat","k":"avatar","b":"{HASH}","a":null}},
          {{"at":2,"u":"11","n":"Ann","k":"unfriended","a":"ann.x"}}]"#
       ))
+   }
+
+   #[test]
+   fn new_rows_show_without_the_list_being_started() {
+      let mut list = List::default();
+      put(&mut list, many());
+      assert_eq!(list.shown, PAGE);
    }
 
    #[test]

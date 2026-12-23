@@ -110,13 +110,26 @@ pub(crate) fn mouse() -> Option<[f32; 2]> {
 pub(crate) fn window_size() -> Option<[f32; 2]> {
    use std::ffi::c_void;
 
+   #[repr(C)]
+   struct Rect {
+      left:   i32,
+      top:    i32,
+      right:  i32,
+      bottom: i32,
+   }
+
    #[link(name = "user32")]
    unsafe extern "system" {
-      fn GetClientRect(hwnd: *mut c_void, rect: *mut [i32; 4]) -> i32;
+      fn GetClientRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
       fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
    }
    let hwnd = crate::native_input::attached_hwnd();
-   let mut rect = [0; 4];
+   let mut rect = Rect {
+      left:   0,
+      top:    0,
+      right:  0,
+      bottom: 0,
+   };
    // SAFETY: `rect` outlives the call; a stale window only makes it fail.
    let dpi = unsafe {
       if hwnd.is_null() || GetClientRect(hwnd, &raw mut rect) == 0 {
@@ -124,7 +137,9 @@ pub(crate) fn window_size() -> Option<[f32; 2]> {
       }
       GetDpiForWindow(hwnd)
    };
-   (dpi != 0).then(|| [rect[2], rect[3]].map(|side| side as f32 * 96.0 / dpi as f32))
+   (dpi != 0).then(|| {
+      [rect.right - rect.left, rect.bottom - rect.top].map(|side| side as f32 * 96.0 / dpi as f32)
+   })
 }
 
 #[cfg(any(test, not(all(target_os = "windows", target_arch = "x86_64"))))]

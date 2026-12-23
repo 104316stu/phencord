@@ -214,7 +214,7 @@ fn translate(b: &Builder, config: &PhencordConfig) -> RawDiv {
       b.switch_row(
          "pc-chat-auto-translate",
          "Auto Translate",
-         "Automatically translate your messages before sending. You can also Shift+click or right-click the translate button to toggle this",
+         "Does not translate what you send yet: only a notice shows. You can also Shift+click or right-click the translate button to toggle this",
          config.plugin_setting_bool(TRANSLATE, AUTO_TRANSLATE, false),
          Action::Chat(Control::AutoTranslate),
       ),
@@ -224,7 +224,7 @@ fn translate(b: &Builder, config: &PhencordConfig) -> RawDiv {
 fn auto_translate_on(b: &Builder, config: &PhencordConfig) -> RawDiv {
    let card = card(b, "Vencord Auto-Translate Enabled");
    let text = b.text_line(
-      "You just enabled Auto Translate! Any message will automatically be translated before being sent.",
+      "You just enabled Auto Translate! It does not translate what you send yet: messages go out as you wrote them, and a notice tells you so.",
       16.0,
       None,
       b.pal.text_primary,
@@ -276,11 +276,9 @@ fn auto_translate_on(b: &Builder, config: &PhencordConfig) -> RawDiv {
          Control::DisableAutoTranslate,
       ),
    ]);
-   let bottom = b.style_div(b.h_row(GAP, true, false), |s| s.flex_shrink(0.0));
-   b.push_div(
-      b.push_div(card, text),
-      b.push_div(b.push_div(bottom, dismiss), buttons),
-   )
+   // The buttons fill a line of their own.
+   let dismiss = b.style_div(dismiss, |s| s.margin(0.0, 0.0, 16.0, 0.0));
+   b.push_div(b.push_div(b.push_div(card, text), dismiss), buttons)
 }
 
 fn timestamps(b: &Builder, picker: &Picker, clock: Clock) -> Option<RawDiv> {
