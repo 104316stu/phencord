@@ -8,6 +8,7 @@ mod gateway;
 use gateway::{
    PresencePayload,
    ReadyPayload,
+   ReadySupplementalPayload,
 };
 use phencord_sdk::{
    BoundedCache,
@@ -34,7 +35,7 @@ pub struct PlatformIndicatorsSettings {
       label = "List",
       description = "Show indicators in the member list",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub list:                   bool,
    #[setting(
@@ -42,7 +43,7 @@ pub struct PlatformIndicatorsSettings {
       label = "Badges",
       description = "Show indicators in user profiles, as badges",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub badges:                 bool,
    #[setting(
@@ -50,7 +51,7 @@ pub struct PlatformIndicatorsSettings {
       label = "Messages",
       description = "Show indicators inside messages",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub messages:               bool,
    #[setting(
@@ -58,7 +59,7 @@ pub struct PlatformIndicatorsSettings {
       label = "Color Mobile Indicator",
       description = "Whether to make the mobile indicator match the color of the user status.",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub color_mobile_indicator: bool,
 }
@@ -134,7 +135,7 @@ fn build_css(settings: PlatformIndicatorsSettings) -> String {
 }
 
 fn parse_client_platforms(presence: PresencePayload) -> Option<(String, UserClientPlatforms)> {
-   let uid = presence.user?.id?;
+   let uid = presence.user_id.or_else(|| presence.user?.id)?;
    let cs = presence.client_status?;
    let active = |val: Option<&str>| val.is_some_and(|s| !s.is_empty() && s != "offline");
    Some((uid, UserClientPlatforms {
@@ -176,6 +177,19 @@ impl PlatformIndicators {
 
    pub fn platforms_for_user(&self, user_id: &str) -> Option<&UserClientPlatforms> {
       self.presences.get(user_id)
+   }
+
+   /// Keeps who is online while there is room.
+   fn remember(&mut self, presences: impl IntoIterator<Item = PresencePayload>) {
+      for (uid, plats) in presences.into_iter().filter_map(parse_client_platforms) {
+         if !plats.desktop && !plats.mobile && !plats.web {
+            continue;
+         }
+         if self.presences.len() >= MAX_CACHE_ENTRIES && !self.presences.contains_key(&uid) {
+            break;
+         }
+         self.presences.insert(uid, plats);
+      }
    }
 }
 
@@ -223,18 +237,17 @@ impl Plugin for PlatformIndicators {
                return;
             };
             self.presences.clear();
-            for p in ready.presences.into_iter().flatten() {
-               if let Some((uid, plats)) = parse_client_platforms(p) {
-                  if !plats.desktop && !plats.mobile && !plats.web {
-                     continue;
-                  }
-                  if self.presences.len() >= MAX_CACHE_ENTRIES && !self.presences.contains_key(&uid)
-                  {
-                     break;
-                  }
-                  self.presences.insert(uid, plats);
-               }
-            }
+            self.remember(ready.presences.into_iter().flatten());
+         },
+         // Who was online when Discord connected.
+         "READY_SUPPLEMENTAL" => {
+            let Ok(ready) = serde_json::from_str::<ReadySupplementalPayload>(&event.payload_json)
+            else {
+               return;
+            };
+            let merged = ready.merged_presences.unwrap_or_default();
+            self.remember(merged.friends.into_iter().flatten());
+            self.remember(merged.guilds.into_iter().flatten().flatten().flatten());
          },
          "PRESENCE_UPDATE" => {
             let Ok(presence) = serde_json::from_str::<PresencePayload>(&event.payload_json) else {
