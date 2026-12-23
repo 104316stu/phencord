@@ -5,6 +5,7 @@
 
 mod offset;
 mod parser;
+mod picker;
 
 pub use offset::{
    ClosureOffsetProvider,
@@ -25,7 +26,14 @@ use phencord_sdk::{
    PluginV2,
    SettingValue,
    Settings,
+   UiActionEvent,
+   UiNodeSnapshot,
+   UiOp,
    Verdict,
+};
+use picker::{
+   Outcome,
+   Picker,
 };
 use serde_json::Value;
 
@@ -52,11 +60,19 @@ pub struct SendTimestampsSettings {
     default_enabled = false,
     requires_restart = false,
     needs = [OutgoingMessage, EditMessage, Time, DynamicTheme],
-    needs_v2 = [LocalTimezone],
-    hooks = [OutgoingMessage, EditMessage],
+    needs_v2 = [LocalTimezone, UiTapLayout, ComposerWrite],
+    hooks = [OutgoingMessage, EditMessage, UiLayout, UiAction],
 )]
 #[derive(Debug, Default)]
-pub struct SendTimestamps;
+pub struct SendTimestamps {
+   picker: Picker,
+}
+
+fn unix_now(cx: &mut CxV2<'_, SendTimestampsSettings>) -> i64 {
+   cx.time()
+      .unix_ms()
+      .map_or(0, |ms| (ms / 1000).min(i64::MAX as u64) as i64)
+}
 
 impl SendTimestamps {
    fn probe_zone(&self, host: &mut dyn HostApiV2) {
@@ -197,7 +213,47 @@ impl PluginV2 for SendTimestamps {
             .warn("[sendTimestamps] local time zone unknown, times are left as typed");
       }
       cx.ui().set_css(SEND_TIMESTAMPS_CSS)?;
+      // The shortcuts work without the button.
+      if cx.ui_tap().set_ui_targets(&picker::targets()).is_err() {
+         cx.log().warn("[sendTimestamps] no button in the chat bar");
+      }
+      let _ = cx.ui().request_refresh();
       Ok(())
+   }
+
+   fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
+      self.picker.close();
+      let _ = cx.ui_tap().set_ui_targets(&[]);
+      let _ = cx.ui().clear_css();
+      let _ = cx.ui().clear_semantic_tokens();
+      let _ = cx.ui().request_refresh();
+   }
+
+   fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
+      let now = unix_now(cx);
+      let mut zone = ClosureOffsetProvider(|ts| cx.system().local_utc_offset_at(ts).ok().flatten());
+      self
+         .picker
+         .draw(node.matched_target_idx, node.child_count, now, &mut zone)
+   }
+
+   fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
+      let now = unix_now(cx);
+      let mut zone = ClosureOffsetProvider(|ts| cx.system().local_utc_offset_at(ts).ok().flatten());
+      let outcome = self.picker.click(
+         &action.action_id,
+         action.target_id.as_deref(),
+         now,
+         &mut zone,
+      );
+      match outcome {
+         Outcome::Nothing => return,
+         Outcome::Redraw => {},
+         Outcome::Insert(text) => {
+            let _ = cx.composer().composer_insert(&text, true);
+         },
+      }
+      let _ = cx.ui().request_refresh();
    }
 
    fn on_setting_changed_v2(

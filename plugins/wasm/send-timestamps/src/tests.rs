@@ -250,7 +250,11 @@ fn manifest_v2_declares_expected_metadata_and_capabilities() {
       Grant::Time,
       Grant::DynamicTheme,
    ]);
-   assert_eq!(manifest.needs_v2, vec![GrantV2::LocalTimezone]);
+   assert_eq!(manifest.needs_v2, vec![
+      GrantV2::LocalTimezone,
+      GrantV2::UiTapLayout,
+      GrantV2::ComposerWrite,
+   ]);
    assert!(manifest.hooks.contains(ImplementedHooks::OUTGOING_MESSAGE));
    assert!(manifest.hooks.contains(ImplementedHooks::EDIT_MESSAGE));
    assert_eq!(manifest.base.settings.len(), 1);
@@ -387,7 +391,7 @@ fn slash_ts_command_uses_local_time_unless_z_is_given() {
 
 #[test]
 fn plugin_hooks_respect_setting_dst_and_missing_zone_warning() {
-   let mut plugin = SendTimestamps;
+   let mut plugin = SendTimestamps::default();
    let mut host = TzMockHost::fixed(Some(3 * 3600));
    host.inner.set_bool("replaceMessageContents", false);
 
@@ -460,14 +464,14 @@ fn plugin_hooks_respect_setting_dst_and_missing_zone_warning() {
       Verdict::Pass
    );
 
-   let cached = CachedPluginV2::enable(SendTimestamps, &mut call_host).unwrap();
+   let cached = CachedPluginV2::enable(SendTimestamps::default(), &mut call_host).unwrap();
    cached.disable(&mut call_host);
    assert!(call_host.inner.css.is_none());
 }
 
 #[test]
 fn fast_path_angle_flood_and_missing_today_offset_are_safe() {
-   let mut plugin = SendTimestamps;
+   let mut plugin = SendTimestamps::default();
    let mut host = TzMockHost::fixed(Some(3 * 3600));
    let enabled = SendTimestampsSettings {
       replace_message_contents: true,
