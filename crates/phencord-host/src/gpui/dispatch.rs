@@ -84,6 +84,18 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
    ) {
       native_input::blur();
    }
+   let in_history = matches!(
+      action,
+      Action::HistoryMore
+         | Action::HistoryEveryone
+         | Action::HistoryTab(_)
+         | Action::HistoryProfile(_)
+         | Action::HistoryPicture(_)
+         | Action::HistoryClosePicture
+         | Action::HistoryLink(_)
+         | Action::HistoryCopy(_)
+         | Action::HistoryOpen
+   );
    match action {
       Action::SetThemesSubTab(idx) => {
          let next = if idx == 1 {
@@ -416,6 +428,11 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
       Action::ExportSettings => dispatch_async::spawn_export_settings(&paths),
       Action::ImportSettings => dispatch_async::spawn_import_settings(&paths),
       _ => {},
+   }
+   if in_history {
+      // The page is in the main window, not in the settings.
+      crate::ui_tap::request_refresh();
+      return;
    }
    crate::settings::notify_app(app);
    crate::settings::refresh_window(window);
