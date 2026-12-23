@@ -6,7 +6,6 @@
 use std::collections::BTreeSet;
 
 use phencord_sdk::{
-   Cx,
    CxV2,
    Grant,
    GrantV2,
@@ -15,7 +14,6 @@ use phencord_sdk::{
    HostError,
    ImplementedHooks,
    ParentTarget,
-   Plugin,
    PluginV2,
    SettingReader,
    UiActionEvent,
@@ -42,9 +40,12 @@ use crate::{
    parse_store,
 };
 
+const GONE_VIEW: u64 = 99;
+
 struct TestHostV2 {
    inner:      MockHost,
    ui_targets: Vec<UiTarget>,
+   notified:   Vec<u64>,
 }
 
 impl TestHostV2 {
@@ -52,6 +53,7 @@ impl TestHostV2 {
       Self {
          inner:      MockHost::for_plugin::<HideAttachments>(),
          ui_targets: Vec::new(),
+         notified:   Vec::new(),
       }
    }
 }
@@ -170,6 +172,13 @@ impl HostApi for TestHostV2 {
 impl HostApiV2 for TestHostV2 {
    fn set_ui_targets(&mut self, targets: &[UiTarget]) -> Result<(), HostError> {
       self.ui_targets = targets.to_vec();
+      Ok(())
+   }
+   fn notify_view(&mut self, view_id: u64) -> Result<(), HostError> {
+      if view_id == GONE_VIEW {
+         return Err(HostError::Unavailable);
+      }
+      self.notified.push(view_id);
       Ok(())
    }
 }
@@ -329,7 +338,7 @@ fn toggles_persists_hides_media_and_gates_stickers_and_text() {
    assert!(matches!(ops.as_slice(), [UiOp::InsertElement(ins)] if ins.index == 3));
 
    // Toggle off persists empty list and requests refresh.
-   plugin.on_ui_action(&mut Cx::new(&mut host), &UiActionEvent {
+   plugin.on_ui_action_v2(&mut CxV2::new(&mut host), &UiActionEvent {
       action_id:    ACTION_TOGGLE_HIDE.to_owned(),
       target_id:    Some(msg.to_string()),
       payload_json: None,
@@ -350,4 +359,60 @@ fn toggles_persists_hides_media_and_gates_stickers_and_text() {
    plugin.apply_disable(&mut CxV2::new(&mut host));
    assert!(!plugin.has_media(msg));
    assert!(host.ui_targets.is_empty());
+}
+
+#[test]
+fn a_click_lays_out_only_the_message_when_its_views_are_known() {
+   const BAR: u64 = 11;
+   const ROW: u64 = 12;
+   let node = |msg: u64, target: u16, view: Option<u64>| {
+      UiNodeSnapshot {
+         node_handle:        1,
+         matched_target_idx: target,
+         id_name:            Some(format!("embed-{msg}-0")),
+         id_number:          None,
+         automation_id:      None,
+         label:              None,
+         child_count:        2,
+         background_rgba:    None,
+         view_id:            view,
+         nearest_id:         None,
+         ancestors:          vec![UiAncestorInfo {
+            id_name:       None,
+            id_number:     None,
+            automation_id: Some(format!("message-row-{msg}")),
+            label:         None,
+         }],
+      }
+   };
+   let base = 1_580_000_000_000_000_200u64;
+   // What was drawn of a message, what is laid out after a click on its button,
+   // and whether that is the whole window.
+   let cases: [(&[(u16, Option<u64>)], &[u64], usize); 5] = [
+      (
+         &[(4, Some(ROW)), (0, Some(BAR)), (4, Some(ROW))],
+         &[BAR, ROW],
+         0,
+      ),
+      (&[(0, Some(BAR))], &[], 1),
+      (&[(4, Some(ROW)), (4, None)], &[], 1),
+      (&[(4, Some(ROW)), (0, None)], &[ROW], 0),
+      (&[(4, Some(ROW)), (4, Some(GONE_VIEW))], &[ROW], 1),
+   ];
+   for (msg, (drawn, notified, refreshes)) in (base..).zip(cases) {
+      let mut host = TestHostV2::new();
+      let mut plugin = HideAttachments::default();
+      plugin.apply_enable(&mut CxV2::new(&mut host)).unwrap();
+      for &(target, view) in drawn {
+         plugin.on_ui(&mut CxV2::new(&mut host), &node(msg, target, view));
+      }
+      plugin.on_ui_action_v2(&mut CxV2::new(&mut host), &UiActionEvent {
+         action_id:    ACTION_TOGGLE_HIDE.to_owned(),
+         target_id:    Some(msg.to_string()),
+         payload_json: None,
+      });
+      assert!(plugin.is_hidden(msg));
+      assert_eq!(host.notified, notified);
+      assert_eq!(host.inner.refresh_requests as usize, refreshes);
+   }
 }
