@@ -122,7 +122,7 @@ fn parts(url: &str) -> Option<(&str, &str)> {
 }
 
 /// The file behind an address from [`state`].
-pub(crate) fn file_of(url: &str) -> Option<PathBuf> {
+pub(super) fn file_of(url: &str) -> Option<PathBuf> {
    let (user, hash) = parts(url)?;
    Some(folder()?.join(file_name(user, hash)?))
 }

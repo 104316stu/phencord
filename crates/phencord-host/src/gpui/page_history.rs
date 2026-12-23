@@ -3,7 +3,7 @@
 
 mod diff;
 mod model;
-pub(crate) mod saved;
+mod saved;
 mod view;
 
 use std::{
@@ -220,6 +220,23 @@ pub(super) fn show_everyone() {
 
 pub(super) fn show_picture(url: Option<String>) {
    LIST.lock().unwrap_or_else(PoisonError::into_inner).large = url;
+}
+
+/// Opens a saved picture with the program for pictures, anything else in the
+/// browser.
+pub(super) fn open_link(url: &str) {
+   let Some(file) = saved::file_of(url) else {
+      let _ = crate::actions::open_url(url);
+      return;
+   };
+   if let Err(error) = std::process::Command::new("explorer.exe").arg(file).spawn() {
+      log::warn!("history: could not open a picture: {error}");
+   }
+}
+
+/// The address to share: that of Discord for a picture saved on this PC.
+pub(super) fn public_link(url: String) -> String {
+   saved::public(&url).unwrap_or(url)
 }
 
 /// Lists only the changes of a tab, given by its place in [`Tab::ALL`].

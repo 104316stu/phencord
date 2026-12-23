@@ -123,10 +123,9 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
       },
       Action::HistoryPicture(url) => super::page_history::show_picture(Some(url)),
       Action::HistoryClosePicture => super::page_history::show_picture(None),
-      Action::HistoryLink(url) => {
-         let _ = crate::actions::open_url(&url);
-      },
+      Action::HistoryLink(url) => super::page_history::open_link(&url),
       Action::HistoryCopy(text) => {
+         let text = super::page_history::public_link(text);
          if crate::actions::copy_text(&text) {
             let _ =
                crate::actions::toast("Copied", crate::plugins::api::actions::ToastKind::Success);
