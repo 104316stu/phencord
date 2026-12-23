@@ -49,7 +49,7 @@ use crate::{
 fn msg_node(anchor: &str, ancestors: Vec<UiAncestorInfo>) -> UiNodeSnapshot {
    UiNodeSnapshot {
       node_handle: 1,
-      matched_target_idx: 0,
+      matched_target_idx: 1,
       id_name: Some(anchor.to_owned()),
       id_number: None,
       automation_id: Some(anchor.to_owned()),
@@ -209,12 +209,19 @@ fn message_menu_draft_composer_replace_chip_and_cleanup() {
    assert_eq!(h.host().menu_contributors, vec![MenuKind::Message]);
    assert_eq!(h.host().ui_targets.len(), 2);
 
-   // Chat bar renders a single "Language" button.
-   let bar_ops = h.dispatch_ui(&msg_node("chat-bar-panel", Vec::new()));
+   // The chat bar gets a single "Language" button, before Discord's own.
+   let bar_ops = h.dispatch_ui(&UiNodeSnapshot {
+      matched_target_idx: 0,
+      id_name: None,
+      automation_id: None,
+      ..msg_node("", Vec::new())
+   });
    assert_eq!(bar_ops.len(), 1);
    assert!(matches!(
        &bar_ops[0],
-       UiOp::PushElement(UiElement::Leaf(UiLeafElement::Button(b))) if b.label == "Language"
+       UiOp::InsertElement(ins) if ins.index == 0 && matches!(&ins.element,
+          UiElement::Row(row) if matches!(&row.children[..],
+             [UiLeafElement::IconButton(b)] if b.icon_name == "Language"))
    ));
 
    // Clicking "Language" reads composer text, fetches translation, and replaces

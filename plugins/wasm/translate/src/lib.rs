@@ -34,6 +34,7 @@ use phencord_sdk::{
    HttpResponseEvent,
    MenuKind,
    MenuTarget,
+   ParentTarget,
    Plugin,
    PluginError,
    PluginManifest,
@@ -41,9 +42,12 @@ use phencord_sdk::{
    PluginV2,
    ToastKind,
    UiActionEvent,
+   UiBoxSpec,
    UiButtonSpec,
    UiColor,
    UiElement,
+   UiIconButtonSpec,
+   UiInsert,
    UiLeafElement,
    UiLeafTarget,
    UiNodeSnapshot,
@@ -57,6 +61,8 @@ pub use settings::TranslateSettings;
 const MAX_IN_FLIGHT_HTTP: usize = 2;
 const MAX_PENDING_COMPOSER: usize = 8;
 const MAX_DRAFT_CACHE_KEY_BYTES: usize = 256;
+/// Place of the chat bar in [`translate_ui_targets`].
+const CHAT_BAR_TARGET: u16 = 0;
 const CHAT_BAR_ACTION: &str = "translate.chatbar";
 const DISMISS_ACTION: &str = "translate.dismiss";
 const MENU_TRANSLATE_ID: &str = "translate.msg";
@@ -86,7 +92,11 @@ struct PendingFetch {
 /// duplicates).
 pub fn translate_ui_targets() -> Vec<UiTarget> {
    vec![
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomation("chat-bar-panel".to_owned())),
+      // The row of buttons in the chat bar has no name of its own.
+      UiTarget::ParentOf(ParentTarget {
+         child: UiLeafTarget::Id("emoji-tooltip".to_owned()),
+         depth: 1,
+      }),
       UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
          "message-accessories-after".to_owned(),
       )),
@@ -213,13 +223,23 @@ impl Translate {
             settings.sent_output.trim()
          )
       };
-      UiOp::PushElement(UiElement::Leaf(UiLeafElement::Button(UiButtonSpec {
-         action_id:    CHAT_BAR_ACTION.to_owned(),
-         label:        "Language".to_owned(),
-         tooltip:      Some(clamp_tooltip(&tip)),
-         target_id:    None,
-         payload_json: None,
-      })))
+      UiOp::InsertElement(UiInsert {
+         index:   0,
+         // As wide as Discord's own buttons.
+         element: UiElement::Row(UiBoxSpec {
+            gap_px:     None,
+            padding_px: Some(2.0),
+            children:   vec![UiLeafElement::IconButton(UiIconButtonSpec {
+               action_id:    CHAT_BAR_ACTION.to_owned(),
+               icon_name:    "Language".to_owned(),
+               tooltip:      Some(clamp_tooltip(&tip)),
+               target_id:    None,
+               payload_json: None,
+               color:        Some(UiColor::SemanticToken("icon-default".to_owned())),
+               active:       auto_on,
+            })],
+         }),
+      })
    }
 }
 
@@ -397,12 +417,12 @@ impl PluginV2 for Translate {
       if !self.enabled {
          return Vec::new();
       }
+      if node.matched_target_idx == CHAT_BAR_TARGET {
+         let settings = cx.settings().clone();
+         return vec![self.build_chat_bar_button(&settings)];
+      }
       let anchor = node.id_name.as_deref().or(node.automation_id.as_deref());
       match anchor {
-         Some("chat-bar-panel") => {
-            let settings = cx.settings().clone();
-            vec![self.build_chat_bar_button(&settings)]
-         },
          Some("message-accessories-after") => {
             let Some(msg_id) = ancestor_message_id(&node.ancestors) else {
                return Vec::new();
@@ -417,7 +437,7 @@ impl PluginV2 for Translate {
             ));
             let display =
                truncate_utf8_bytes(&sanitize_text(&cached.text, false), MAX_DISPLAY_BYTES);
-            vec![UiOp::PushElement(UiElement::Row(phencord_sdk::UiBoxSpec {
+            vec![UiOp::PushElement(UiElement::Row(UiBoxSpec {
                gap_px:     Some(6.0),
                padding_px: Some(2.0),
                children:   vec![
