@@ -249,6 +249,7 @@ fn manifest_v2_declares_expected_metadata_and_capabilities() {
       Grant::EditMessage,
       Grant::Time,
       Grant::DynamicTheme,
+      Grant::UiSurface,
    ]);
    assert_eq!(manifest.needs_v2, vec![
       GrantV2::LocalTimezone,

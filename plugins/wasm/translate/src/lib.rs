@@ -494,6 +494,10 @@ impl PluginV2 for Translate {
          return;
       }
       let Some(draft) = text.map(str::trim).filter(|s| !s.is_empty()) else {
+         let _ = cx.system().show_typed_toast(
+            "Type a message first, then click to translate it",
+            ToastKind::Warning,
+         );
          return;
       };
       let settings = cx.settings().clone();

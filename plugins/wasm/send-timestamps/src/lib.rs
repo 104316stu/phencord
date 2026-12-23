@@ -59,7 +59,7 @@ pub struct SendTimestampsSettings {
     tags = ["Chat", "Commands"],
     default_enabled = false,
     requires_restart = false,
-    needs = [OutgoingMessage, EditMessage, Time, DynamicTheme],
+    needs = [OutgoingMessage, EditMessage, Time, DynamicTheme, UiSurface],
     needs_v2 = [LocalTimezone, UiTapLayout, ComposerWrite],
     hooks = [OutgoingMessage, EditMessage, UiLayout, UiAction],
 )]

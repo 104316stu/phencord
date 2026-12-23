@@ -185,7 +185,7 @@ impl SilentTypingPolicy {
     description = "Hide that you are typing",
     authors = ["aerosstube"],
     tags = ["Chat", "Privacy"],
-    needs = [DynamicTheme],
+    needs = [DynamicTheme, UiSurface],
     needs_v2 = [TypingPolicy, UiTapLayout],
     hooks = [UiLayout, UiAction],
 )]

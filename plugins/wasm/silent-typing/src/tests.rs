@@ -209,7 +209,7 @@ fn manifest_matches_native_spec() {
    assert!(!m.base.default_enabled);
    assert!(!m.base.requires_restart);
    assert!(m.base.dependencies.is_empty());
-   assert_eq!(m.base.needs, vec![Grant::DynamicTheme]);
+   assert_eq!(m.base.needs, vec![Grant::DynamicTheme, Grant::UiSurface]);
    assert_eq!(m.needs_v2, vec![
       GrantV2::TypingPolicy,
       GrantV2::UiTapLayout
