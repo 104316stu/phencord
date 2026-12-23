@@ -276,11 +276,55 @@ fn parent_levels(mut target: UiTarget) -> (UiTarget, usize) {
 pub(super) struct Learned {
    hits:  HashMap<u64, Vec<Hit>>,
    order: VecDeque<u64>,
+   far:   HashMap<u64, Far>,
 }
+
+/// A container more than one level above the element that names it, such as the
+/// bar over a message. It has no name of its own, and once it is gone Discord
+/// may lay out something else in its place, which must not pass for it.
+#[derive(Clone, Copy, Debug)]
+struct Far {
+   children: u32,
+   /// Layouts since the element that names it was last seen.
+   unseen:   u8,
+}
+
+/// Layouts without the element that names a container, after which it is taken
+/// for something else.
+const MAX_UNSEEN: u8 = 3;
 
 impl Learned {
    pub(super) fn get(&self, key: u64) -> Option<&[Hit]> {
       self.hits.get(&key).map(Vec::as_slice)
+   }
+
+   /// Whether the element with `key`, about to be laid out with `children`,
+   /// still is the container that was learned.
+   pub(super) fn is_still_far(&mut self, key: u64, children: u32) -> bool {
+      let Some(far) = self.far.get_mut(&key) else {
+         return false;
+      };
+      if far.children != children || far.unseen >= MAX_UNSEEN {
+         return false;
+      }
+      far.unseen += 1;
+      true
+   }
+
+   /// Records that the element with `key` and `children` contains the one that
+   /// names it. Returns `true` when that was not known.
+   pub(super) fn see_far(&mut self, key: u64, children: u32) -> bool {
+      if self.far.len() > MAX_LEARNED {
+         self.far.clear();
+      }
+      let now = Far {
+         children,
+         unseen: 0,
+      };
+      match self.far.insert(key, now) {
+         Some(before) => before.children != children || before.unseen >= MAX_UNSEEN,
+         None => true,
+      }
    }
 
    /// Records that the element with `key` contains elements matching `hits`.
@@ -310,6 +354,7 @@ impl Learned {
    pub(super) fn clear(&mut self) {
       self.hits.clear();
       self.order.clear();
+      self.far.clear();
    }
 }
 

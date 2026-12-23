@@ -298,6 +298,7 @@ unsafe fn before_div_with(
       outer_depth,
       has_anon_frame,
       up,
+      up_children,
       frame_snaps,
    ) = STACK.with_borrow_mut(|s| {
       let outer = s
@@ -324,6 +325,10 @@ unsafe fn before_div_with(
       let mut up = [None; MAX_PARENT_LEVELS];
       for (slot, f) in up.iter_mut().zip(s.iter().rev()) {
          *slot = Some(f.key);
+      }
+      let mut up_children = [None; MAX_PARENT_LEVELS];
+      for (slot, f) in up_children.iter_mut().zip(s.iter().rev()) {
+         *slot = Some((f.key, f.meta.child_count));
       }
       let parent_key = s.last().map(|p| p.key);
       let parent_scopes = s.last().map(|p| p.meta.scopes);
@@ -384,6 +389,7 @@ unsafe fn before_div_with(
          outer_depth,
          has_anon_frame,
          up,
+         up_children,
          frame_snaps,
       )
    });
@@ -542,7 +548,8 @@ unsafe fn before_div_with(
             live_stack,
             outer_depth,
             key,
-            &up,
+            meta.child_count,
+            &up_children,
             parent_wasm_scopes,
             parent_wasm_within,
          )

@@ -136,12 +136,12 @@ fn each_div_and_wrapper_name(
 fn learn_wasm(
    learned: &mut Learned,
    table: &WasmUiTable,
-   up: &[Option<u64>; MAX_PARENT_LEVELS],
+   up: &[Option<(u64, u32)>; MAX_PARENT_LEVELS],
    inner_hits: &[WasmUiHit],
 ) -> bool {
    let mut new = false;
    for (level, key) in up.iter().enumerate() {
-      let Some(key) = *key else {
+      let Some((key, children)) = *key else {
          break;
       };
       let mut at: Vec<Hit> = Vec::new();
@@ -160,6 +160,9 @@ fn learn_wasm(
       }
       if !at.is_empty() {
          new |= learned.learn(key, &at);
+         if level > 0 {
+            new |= learned.see_far(key, children);
+         }
       }
    }
    new
@@ -177,7 +180,8 @@ pub(super) fn eval_wasm_div(
    live_stack: Option<IdPath>,
    outer_depth: Option<usize>,
    key: u64,
-   up: &[Option<u64>; MAX_PARENT_LEVELS],
+   children: u32,
+   up: &[Option<(u64, u32)>; MAX_PARENT_LEVELS],
    parent_wasm_scopes: Option<u64>,
    parent_wasm_within: Option<u64>,
 ) -> (u64, u64, Vec<WasmUiHit>, bool) {
@@ -190,6 +194,7 @@ pub(super) fn eval_wasm_div(
          .find(n.id, n.automation, n.label, &mut local.wasm_hits);
    });
 
+   let from = local.wasm_hits.len();
    if let Some(learned) = local.wasm_learned.get(key) {
       for &h in learned {
          local.wasm_hits.push(WasmUiHit {
@@ -197,6 +202,20 @@ pub(super) fn eval_wasm_div(
             target_idx: u16::try_from(h.target).unwrap_or(u16::MAX),
          });
       }
+   }
+   let is_far = |hit: &WasmUiHit| {
+      wtable
+         .parent_hits
+         .iter()
+         .any(|parent| parent.hit == *hit && parent.depth > 1)
+   };
+   if local.wasm_hits[from..].iter().any(is_far) && !local.wasm_learned.is_still_far(key, children)
+   {
+      let mut at = 0;
+      local.wasm_hits.retain(|hit| {
+         at += 1;
+         at <= from || !is_far(hit)
+      });
    }
 
    if !wtable.inner.is_empty() {
