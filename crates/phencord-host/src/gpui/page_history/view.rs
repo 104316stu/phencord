@@ -5,6 +5,7 @@ use std::sync::PoisonError;
 use super::{
    LIST,
    diff::Line,
+   icon,
    model::{
       Change,
       Row,
@@ -41,7 +42,21 @@ const PICTURE_ID: &str = "pc-history-picture";
 const AVATAR_PX: f32 = 40.0;
 const PICTURE_PX: f32 = 80.0;
 const LARGE_ID: &str = "pc-history-large";
-const LARGE_PX: f32 = 400.0;
+/// The builder draws no picture larger; a larger box would leave a gap around
+/// it.
+const LARGE_PX: f32 = 256.0;
+
+/// From the edge of the content to everything in it.
+pub(super) const GUTTER: f32 = 16.0;
+/// From the edge of the content to the rows, whose own edge and padding fill
+/// the rest of the gutter.
+const LIST_PAD: f32 = 8.0;
+const ROW_EDGE: f32 = 3.0;
+const INSET: f32 = GUTTER - LIST_PAD;
+/// Widest that both sides of a bio get together.
+const BIO_PX: f32 = 1100.0;
+/// Stands for no limit, as widths and heights are limited together.
+const NO_LIMIT: f32 = 100_000.0;
 
 const RED: Hsla = [0.995, 0.688, 0.535, 1.0];
 const GREEN: Hsla = [0.404, 0.65, 0.392, 1.0];
@@ -55,17 +70,18 @@ const fn grey(alpha: f32) -> Hsla {
 /// Buttons that choose which kinds of changes are listed.
 pub(super) fn tabs(b: &Builder) -> RawDiv {
    let current = LIST.lock().unwrap_or_else(PoisonError::into_inner).tab;
-   let mut row = b.style_div(b.h_row_auto(4.0, false), |s| s.flex_shrink(0.0));
+   let mut row = b.style_div(b.h_row_auto(8.0, false), |s| s.flex_shrink(0.0));
    for (tab, label) in Tab::ALL {
       let active = tab == current;
       let color = if active {
-         b.pal.text_primary
+         b.pal.text_strong
       } else {
          b.pal.text_muted
       };
-      let button = b.style_div(b.text_line(label, 14.0, Some(500.0), color), |s| {
+      let button = b.style_div(b.text_line(label, 16.0, Some(500.0), color), |s| {
          s.flex_shrink(0.0);
-         s.padding(6.0, 10.0, 6.0, 10.0);
+         // 32 high with the line of 22.
+         s.padding(5.0, 12.0, 5.0, 12.0);
          s.corner_radii(8.0, 8.0, 8.0, 8.0);
          s.cursor(CURSOR_POINTER);
          if active {
@@ -90,10 +106,14 @@ pub(super) fn page(b: &Builder, with_tabs: bool) -> RawDiv {
       s.size(gpui_frac(1.0), gpui_frac(1.0));
       s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
    });
-   let mut body = b.style_div(b.scroll_v_stack("pc-history-scroll", 0.0, 8.0, 20.0), |s| {
-      s.padding(8.0, 20.0, 24.0, 20.0);
-   });
+   let mut body = b.style_div(
+      b.scroll_v_stack("pc-history-scroll", 0.0, 0.0, LIST_PAD),
+      |s| {
+         s.padding(0.0, LIST_PAD, 24.0, LIST_PAD);
+      },
+   );
    if let Some(tabs) = tabs {
+      let tabs = b.style_div(tabs, |s| s.margin(16.0, INSET, 0.0, INSET));
       body = b.push_div(body, tabs);
    }
    if list.user.is_some() {
@@ -116,7 +136,8 @@ pub(super) fn page(b: &Builder, with_tabs: bool) -> RawDiv {
          let head = b.text_line(day, 12.0, Some(600.0), b.pal.text_muted);
          let head = b.style_div(head, |s| {
             s.flex_shrink(0.0);
-            s.margin(16.0, 0.0, 6.0, 0.0);
+            s.line_height(16.0);
+            s.margin(24.0, INSET, 8.0, INSET);
          });
          body = b.push_div(body, head);
       }
@@ -125,7 +146,7 @@ pub(super) fn page(b: &Builder, with_tabs: bool) -> RawDiv {
    if rows.len() > list.shown {
       let wrap = b.style_div(b.h_row(0.0, false, false), |s| {
          s.flex_shrink(0.0);
-         s.padding(12.0, 0.0, 12.0, 0.0);
+         s.padding(16.0, INSET, 0.0, INSET);
       });
       let more = b.button(
          "pc-history-more",
@@ -136,20 +157,28 @@ pub(super) fn page(b: &Builder, with_tabs: bool) -> RawDiv {
       );
       body = b.push_div(body, b.push_button(wrap, more));
    }
-   let page = b.push_stateful_div(page, body);
+   b.push_stateful_div(page, body)
+}
+
+/// Puts the picture that is shown large, if any, over all of `div`.
+pub(super) fn with_picture(b: &Builder, div: RawDiv) -> RawDiv {
+   let list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
    match &list.large {
-      Some(url) => b.push_div(page, large(b, url)),
-      None => page,
+      Some(url) => b.push_div(div, large(b, url)),
+      None => div,
    }
 }
 
-/// A picture over the whole list, until the next click.
+/// A picture over everything else, until the next click.
 fn large(b: &Builder, url: &str) -> RawDiv {
    let button = |text: &str, action: Action| {
       let button = b.text_line(text, 14.0, Some(500.0), [0.0, 0.0, 1.0, 1.0]);
       let button = b.style_div(button, |s| {
-         s.padding(8.0, 14.0, 8.0, 14.0);
+         // 32 high with the line of 20, as Discord's small buttons.
+         s.padding(6.0, 16.0, 6.0, 16.0);
+         s.flex_shrink(0.0);
          s.corner_radii(8.0, 8.0, 8.0, 8.0);
+         // On the dark cover, whatever the theme.
          s.bg([0.0, 0.0, 1.0, 0.14]);
          s.cursor(CURSOR_POINTER);
       });
@@ -171,7 +200,7 @@ fn large(b: &Builder, url: &str) -> RawDiv {
       s.align_items(ALIGN_CENTER);
       s.justify_content(JUSTIFY_CENTER);
       s.gap(0.0, 16.0);
-      s.bg([0.0, 0.0, 0.0, 0.85]);
+      s.bg([0.0, 0.0, 0.0, 0.88]);
    });
    let shown = picture(b, Some(&larger(url)), "expired", LARGE_PX, 12.0);
    let cover = b.push_div(b.push_div(cover, shown), buttons);
@@ -206,7 +235,7 @@ fn copies(b: &Builder, div: RawDiv, text: String) -> RawDiv {
 fn whose(b: &Builder, rows: &[&Row]) -> RawDiv {
    let top = b.style_div(b.h_row(12.0, true, false), |s| {
       s.flex_shrink(0.0);
-      s.padding(8.0, 0.0, 0.0, 0.0);
+      s.padding(16.0, INSET, 0.0, INSET);
    });
    let title = rows.first().map_or_else(
       || "No changes".to_owned(),
@@ -214,7 +243,7 @@ fn whose(b: &Builder, rows: &[&Row]) -> RawDiv {
    );
    let top = b.push_div(
       top,
-      b.text_line(&title, 14.0, Some(500.0), b.pal.text_primary),
+      b.text_line(&title, 16.0, Some(600.0), b.pal.text_strong),
    );
    b.push_button(
       top,
@@ -232,22 +261,26 @@ fn item(b: &Builder, row: &Row) -> RawDiv {
    let item = b.style_div(b.flex(b.raw_div()), |s| {
       s.width(gpui_frac(1.0));
       s.flex_shrink(0.0);
-      s.gap(12.0, 0.0);
-      s.padding(10.0, 12.0, 10.0, 12.0);
-      s.corner_radii(6.0, 6.0, 6.0, 6.0);
+      s.gap(16.0, 0.0);
+      s.padding(8.0, INSET, 8.0, INSET - ROW_EDGE);
+      s.corner_radii(8.0, 8.0, 8.0, 8.0);
       // Always there, so that every row starts at the same place.
-      s.border_widths(0.0, 0.0, 0.0, 3.0);
+      s.border_widths(0.0, 0.0, 0.0, ROW_EDGE);
       s.border_color(if row.bad { RED } else { CLEAR });
    });
    let avatar = picture(b, row.avatar.as_deref(), &row.initial, AVATAR_PX, 20.0);
    let name = b.text_line(&row.name, 16.0, Some(600.0), b.pal.text_strong);
+   let name = b.style_div(name, |s| s.line_height(24.0));
    let head = b.h_row(8.0, false, true);
    let head = b.push_div(head, opens_profile(b, name, row.id));
-   let head = b.push_div(
-      head,
-      b.text_line(&row.title, 14.0, None, b.pal.text_primary),
-   );
-   let head = b.push_div(head, b.text_line(&row.time, 12.0, None, b.pal.text_muted));
+   // Centered lines of smaller text end higher. The space above, of which
+   // half counts, puts them on the baseline of the name.
+   let small = |text: &str, px: f32, above: f32| {
+      let line = b.text_line(text, px, None, b.pal.text_muted);
+      b.style_div(line, |s| s.padding(above, 0.0, 0.0, 0.0))
+   };
+   let head = b.push_div(head, small(&row.title, 14.0, 1.0));
+   let head = b.push_div(head, small(&row.time, 12.0, 3.0));
    let mut body = b.style_div(b.flex_col(b.flex(b.raw_div())), |s| {
       s.flex_grow(1.0);
       s.flex_shrink(1.0);
@@ -269,16 +302,24 @@ fn opens_profile(b: &Builder, div: RawDiv, id: Option<u64>) -> RawDiv {
 }
 
 fn change(b: &Builder, change: &Change) -> Option<RawDiv> {
-   let arrow = || b.text_line("→", 12.0, None, b.pal.text_muted);
+   let arrow = || {
+      ["ArrowLargeRight", "ChevronSmallRight"]
+         .into_iter()
+         .find_map(|name| icon(b, name, 20.0, b.pal.text_muted))
+         .unwrap_or_else(|| b.text_line("→", 20.0, None, b.pal.text_muted))
+   };
    let sides = |old: RawDiv, new: RawDiv| {
-      let row = b.style_div(b.h_row(10.0, false, true), |s| {
-         s.margin(6.0, 0.0, 0.0, 0.0);
+      let row = b.style_div(b.h_row(12.0, false, true), |s| {
+         s.margin(8.0, 0.0, 0.0, 0.0);
       });
       b.push_div(b.push_div(b.push_div(row, old), arrow()), new)
    };
    Some(match change {
       Change::None => return None,
-      Change::Note(note) => b.text_line(note, 12.0, None, b.pal.text_muted),
+      Change::Note(note) => {
+         let note = b.text_line(note, 12.0, None, b.pal.text_muted);
+         b.style_div(note, |s| s.line_height(16.0))
+      },
       Change::Picture([old, new]) => {
          let show = |url: &Option<String>| {
             let small = picture(b, url.as_deref(), "expired", PICTURE_PX, 8.0);
@@ -305,7 +346,8 @@ fn change(b: &Builder, change: &Change) -> Option<RawDiv> {
       Change::Bio([old, new]) => {
          let cards = b.style_div(b.flex(b.raw_div()), |s| {
             s.width(gpui_frac(1.0));
-            s.gap(10.0, 0.0);
+            s.max_size(gpui_px(BIO_PX), gpui_px(NO_LIMIT));
+            s.gap(12.0, 0.0);
             s.margin(8.0, 0.0, 0.0, 0.0);
          });
          let cards = b.push_div(cards, card(b, "Before", old, RED));
@@ -325,11 +367,11 @@ fn picture(b: &Builder, url: Option<&str>, under: &str, px: f32, radius: f32) ->
       s.corner_radii(radius, radius, radius, radius);
       s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
       if px <= PICTURE_PX {
-         s.bg(grey(0.2));
+         s.bg(b.pal.card_bg_subtle);
       }
    });
    let under = if px > AVATAR_PX {
-      b.text_line(under, 10.0, None, b.pal.text_muted)
+      b.text_line(under, 12.0, None, b.pal.text_muted)
    } else {
       b.text_line(under, 16.0, Some(600.0), b.pal.text_muted)
    };
@@ -347,7 +389,7 @@ fn picture(b: &Builder, url: Option<&str>, under: &str, px: f32, radius: f32) ->
    let Some(image) = image else {
       return slot;
    };
-   // Discord does not enlarge a picture that is smaller, so it is centered.
+   // In the middle, should Discord draw it smaller.
    let image = b.style_div(b.flex(image), |s| {
       s.align_items(ALIGN_CENTER);
       s.justify_content(JUSTIFY_CENTER);
@@ -361,16 +403,20 @@ fn picture(b: &Builder, url: Option<&str>, under: &str, px: f32, radius: f32) ->
 /// One side of a bio, with an edge in `color`.
 fn card(b: &Builder, label: &str, lines: &[Line], color: Hsla) -> RawDiv {
    let mut card = b.style_div(b.flex_col(b.flex(b.raw_div())), |s| {
-      s.padding(10.0, 12.0, 10.0, 12.0);
+      s.padding(12.0, 12.0, 12.0, 12.0);
       s.border_widths(0.0, 0.0, 0.0, 3.0);
       s.border_color(color);
       s.corner_radii(8.0, 8.0, 8.0, 8.0);
       s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
-      s.bg(grey(0.08));
+      s.bg(b.pal.card_bg_subtle);
    });
    card = b.make_flex_col_slot(card, 0.5, None);
    let label = b.text_line(label, 12.0, Some(600.0), b.pal.text_muted);
-   card = b.push_div(card, b.style_div(label, |s| s.margin(0.0, 0.0, 4.0, 0.0)));
+   let label = b.style_div(label, |s| {
+      s.line_height(16.0);
+      s.margin(0.0, 0.0, 4.0, 0.0);
+   });
+   card = b.push_div(card, label);
    if lines.is_empty() {
       return b.push_div(card, b.text_line("No bio", 12.0, None, b.pal.text_muted));
    }
