@@ -626,6 +626,7 @@ fn budgets_grow_with_what_the_plugin_reads() {
       limits::{
          BUDGET_EVENT,
          CallBudget,
+         MAX_READING_BYTES,
       },
       security_v2::{
          gateway_event_budget,
@@ -646,12 +647,14 @@ fn budgets_grow_with_what_the_plugin_reads() {
          current_user_id: None,
       })
    };
-   const MIB: usize = 1024 * 1024;
    assert_eq!(event("MESSAGE_CREATE", 0), BUDGET_EVENT);
    assert_eq!(event("MESSAGE_CREATE", 8192), grown(BUDGET_EVENT, 8192));
    assert_eq!(event("READY", 8192), grown(BUDGET_GATEWAY_READY, 8192));
    // A payload of any size does not buy a plugin more than that.
-   assert_eq!(event("PRESENCES", 3 * MIB), event("PRESENCES", MIB));
+   assert_eq!(
+      event("PRESENCES", 3 * MAX_READING_BYTES),
+      event("PRESENCES", MAX_READING_BYTES)
+   );
 
    let snapshot = |snapshot_json: Option<String>| {
       StoreSnapshotEntry {

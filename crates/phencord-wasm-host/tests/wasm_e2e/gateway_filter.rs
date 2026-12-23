@@ -123,9 +123,9 @@ fn mention_avatars_receives_ready_and_message_and_skips_oversized_large_events()
       "https://cdn.discordapp.com/avatars/3002/mention_hash.png?size=32"
    );
 
-   // Oversized READY & GUILD_CREATE (650 KiB > 400 KiB cap) must be skipped
+   // Oversized READY & GUILD_CREATE (above the cap) must be skipped
    // gracefully without trapping, disabling, or altering the cached snapshot.
-   let pad = "x".repeat(650 * 1024);
+   let pad = "x".repeat(MAX_GATEWAY_LARGE_PAYLOAD_BYTES);
    for ev_name in ["READY", "GUILD_CREATE"] {
       let oversized = GatewayEvent {
          name:            ev_name.to_owned(),
@@ -226,15 +226,18 @@ fn guild(n: usize, channels: usize) -> Value {
    })
 }
 
-/// What Discord sends to an account in several big servers.
-fn large_events() -> [GatewayEvent; 4] {
-   let ready = json!({
+fn ready(guilds: usize) -> Value {
+   json!({
       "user": { "id": snowflake(ME), "username": "me", "avatar": null, "discriminator": "0" },
-      "guilds": many(8, |n| guild(n + 1, 60)),
+      "guilds": many(guilds, |n| guild(n + 1, 60)),
       "users": many(100, |n| member(n + 100)["user"].clone()),
       "relationships": many(100, |n| json!({ "id": snowflake(n + 100), "type": 1 })),
       "private_channels": [], "sessions": []
-   });
+   })
+}
+
+/// What Discord sends to an account in several big servers.
+fn large_events() -> [GatewayEvent; 4] {
    let supplemental = json!({
       "guilds": many(60, |n| json!({ "id": snowflake(n), "voice_states": many(10, voice_state) })),
       "merged_members": many(60, |_| json!([])),
@@ -252,7 +255,7 @@ fn large_events() -> [GatewayEvent; 4] {
       }]
    });
    [
-      ("READY", ready),
+      ("READY", ready(8)),
       ("READY_SUPPLEMENTAL", supplemental),
       ("GUILD_CREATE", guild(9, 400)),
       ("GUILD_MEMBER_LIST_UPDATE", member_list),
@@ -305,6 +308,31 @@ fn large_events_stop_no_plugin() {
          event.name
       );
    }
+}
+
+/// `READY` of an account in many servers is over 1 MB. Plugins that never get
+/// it lack the servers, channels, and friends they work with.
+#[test]
+fn ready_of_many_servers_reaches_the_plugins_and_stops_none() {
+   let (host, listeners) = host_with_all_that_hold(Grant::Gateway);
+   let payload_json = ready(32).to_string();
+   let size = payload_json.len();
+   assert!(size > 1024 * 1024, "{size} bytes");
+   let event = GatewayEvent {
+      name: "READY".to_owned(),
+      payload_json,
+      current_user_id: Some(snowflake(ME)),
+   };
+   assert!(
+      host.queue_gateway_event(event),
+      "READY of {size} bytes waits for no plugin"
+   );
+   host.run_waiting_events(1);
+   let stopped = stopped(&host, &listeners);
+   assert!(
+      stopped.is_empty(),
+      "READY of {size} bytes stops {stopped:?}"
+   );
 }
 
 #[test]
