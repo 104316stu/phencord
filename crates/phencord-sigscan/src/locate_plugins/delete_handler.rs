@@ -37,9 +37,9 @@ pub(super) fn locate(img: &BinaryImage<'_>) -> Option<u64> {
    }
    let mut handler = None;
    for sec in img.rodata.iter().chain(&img.data) {
-      let words = sec.bytes.chunks_exact(8);
-      for (i, word) in words.enumerate() {
-         if word != (SINGLE.len() as u64).to_le_bytes() || i == 0 {
+      let (words, _) = sec.bytes.as_chunks::<8>();
+      for (i, word) in words.iter().enumerate() {
+         if *word != (SINGLE.len() as u64).to_le_bytes() || i == 0 {
             continue;
          }
          let entry = sec.va + 8 * (i as u64 - 1);

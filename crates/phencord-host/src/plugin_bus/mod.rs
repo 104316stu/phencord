@@ -26,6 +26,7 @@ mod mention_avatars_cache;
 mod mention_avatars_hook;
 mod message_gates;
 mod messages;
+mod own_text;
 mod presence;
 mod presence_loop;
 #[forbid(unsafe_code)] mod retry;
