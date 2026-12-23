@@ -123,18 +123,18 @@ fn mention_avatars_receives_ready_and_message_and_skips_oversized_large_events()
       "https://cdn.discordapp.com/avatars/3002/mention_hash.png?size=32"
    );
 
-   // Oversized READY & GUILD_CREATE (650 KiB > 400 KiB cap) must be skipped
-   // gracefully without trapping, disabling, or altering the cached snapshot.
-   let pad = "x".repeat(650 * 1024);
+   // What is left of an oversized READY or GUILD_CREATE is still longer than
+   // the budget of a plugin. It must be skipped gracefully without trapping,
+   // disabling, or altering the cached snapshot.
+   let pad = "x".repeat(1024 * 1024);
    for ev_name in ["READY", "GUILD_CREATE"] {
       let oversized = GatewayEvent {
          name:            ev_name.to_owned(),
          payload_json:    format!(
-            "{{\"user\":{{\"id\":\"9999\",\"avatar\":\"should_skip\"}},\"pad\":\"{pad}\"}}"
+            "{{\"user\":{{\"id\":\"9999\",\"avatar\":\"should_skip\",\"pad\":\"{pad}\"}}}}"
          ),
          current_user_id: Some("1001".to_owned()),
       };
-      assert!(oversized.payload_json.len() > MAX_GATEWAY_LARGE_PAYLOAD_BYTES);
       host.dispatch_gateway_event(&oversized);
       assert_eq!(
          host.plugin_health("mentionAvatars"),
@@ -305,6 +305,33 @@ fn large_events_stop_no_plugin() {
          event.name
       );
    }
+}
+
+#[test]
+fn ready_of_a_huge_account_reaches_every_plugin_in_parts() {
+   let (host, listeners) = host_with_all_that_hold(Grant::Gateway);
+   let person = |n: usize| member(n + 100)["user"].clone();
+   let ready = json!({
+      "user": { "id": snowflake(ME), "username": "me", "avatar": null, "discriminator": "0" },
+      "guilds": many(60, |n| guild((n + 1) * 10, 40)),
+      "users": many(1_500, person),
+      "relationships": many(1_500, |n| json!({ "id": snowflake(n + 100), "type": 1 })),
+      "private_channels": many(1_500, |n| json!({
+         "id": snowflake(n + 5_000), "type": 1, "recipient_ids": [snowflake(n + 100)]
+      })),
+      "read_state": { "entries": many(5_000, |n| json!({ "id": snowflake(n), "mention_count": 0 })) },
+      "sessions": []
+   });
+   let event = GatewayEvent {
+      name:            "READY".to_owned(),
+      payload_json:    ready.to_string(),
+      current_user_id: Some(snowflake(ME)),
+   };
+   let size = event.payload_json.len();
+   assert!(size > 5 * MAX_GATEWAY_LARGE_PAYLOAD_BYTES, "{size} bytes");
+   host.dispatch_gateway_event(&event);
+   let stopped = stopped(&host, &listeners);
+   assert!(stopped.is_empty(), "{size} bytes stop {stopped:?}");
 }
 
 #[test]

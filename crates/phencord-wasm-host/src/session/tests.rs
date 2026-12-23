@@ -1,0 +1,772 @@
+//! What a plugin that starts late is told, compared with what Discord would
+//! say if it connected now.
+
+use std::thread;
+
+use base64::{
+   Engine as _,
+   engine::general_purpose::STANDARD as BASE64,
+};
+use serde_json::{
+   Value,
+   json,
+};
+
+use super::*;
+
+const HERE: usize = 0x1000;
+const ME: u64 = 1;
+
+/// Two servers, one friend, one conversation.
+fn ready() -> Value {
+   json!({
+      "v": 9,
+      "user": { "id": "1", "username": "me", "global_name": "Me" },
+      "users": [{ "id": "2", "username": "friend" }],
+      "relationships": [{ "id": "2", "user_id": "2", "type": 1, "nickname": null }],
+      "private_channels": [{ "id": "70", "type": 1, "recipient_ids": ["2"] }],
+      "user_guild_settings": { "version": 4, "entries": [{ "guild_id": "10", "muted": false }] },
+      "sessions": [{ "session_id": "a" }],
+      "guilds": [
+         {
+            "id": "10",
+            "properties": { "id": "10", "name": "First", "owner_id": "2" },
+            "roles": [{ "id": "10", "name": "@everyone", "color": 0 }, { "id": "11", "color": 1 }],
+            "channels": [{ "id": "12", "type": 0, "name": "general" }],
+            "threads": [],
+            "emojis": [{ "id": "13", "name": "wave" }]
+         },
+         { "id": "20", "properties": { "id": "20", "name": "Second" }, "roles": [], "channels": [] }
+      ],
+      "merged_members": [
+         [{ "user_id": "1", "roles": [] }],
+         [{ "user_id": "1", "roles": ["21"] }]
+      ]
+   })
+}
+
+fn supplemental() -> Value {
+   json!({
+      "guilds": [
+         { "id": "10", "voice_states": [{ "user_id": "3", "channel_id": "14" }] },
+         { "id": "20", "voice_states": [] }
+      ],
+      "merged_members": [[{ "user_id": "3", "roles": [] }], []],
+      "merged_presences": {
+         "guilds": [[{ "user_id": "3", "status": "idle" }], []],
+         "friends": [{ "user_id": "2", "status": "online" }]
+      },
+      "lazy_private_channels": []
+   })
+}
+
+fn remember(session: &Session, event: &str, payload: &Value) {
+   let user = (event == "READY").then_some(ME);
+   session.remember(HERE, user, event, payload.to_string().as_bytes());
+}
+
+/// What the plugin gets after Discord sent `changes`, by event name.
+fn told_after(changes: &[(&str, Value)]) -> (Value, Value) {
+   let session = Session::default();
+   remember(&session, "READY", &ready());
+   remember(&session, "READY_SUPPLEMENTAL", &supplemental());
+   for (event, payload) in changes {
+      remember(&session, event, payload);
+   }
+   let events = session.events();
+   let names: Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
+   assert_eq!(names, ["READY", "READY_SUPPLEMENTAL"]);
+   assert!(
+      events
+         .iter()
+         .all(|e| e.current_user_id.as_deref() == Some("1"))
+   );
+   let [ready, supplemental] = [0, 1].map(|at| json(&events[at]));
+   (ready, supplemental)
+}
+
+fn json(event: &GatewayEvent) -> Value {
+   serde_json::from_str(&event.payload_json).expect("JSON")
+}
+
+#[test]
+fn unchanged_account_is_described_as_discord_did() {
+   assert_eq!(told_after(&[]), (ready(), supplemental()));
+}
+
+/// Checks one value of `READY` after some events.
+fn check_ready(at: &str, expected: Value, changes: &[(&str, Value)]) {
+   let (ready, _) = told_after(changes);
+   assert_eq!(ready.pointer(at), Some(&expected), "{at} after {changes:?}");
+}
+
+#[test]
+fn ready_follows_the_account_and_its_people() {
+   check_ready(
+      "/user",
+      json!({ "id": "1", "username": "new", "global_name": "Me" }),
+      &[("USER_UPDATE", json!({ "id": "1", "username": "new" }))],
+   );
+   check_ready("/sessions", json!([{ "session_id": "b" }]), &[(
+      "SESSIONS_REPLACE",
+      json!([{ "session_id": "b" }]),
+   )]);
+
+   let person = json!({ "id": "5", "username": "five" });
+   let added = json!({ "id": "5", "type": 3, "user": person });
+   check_ready("/users/1", person.clone(), &[(
+      "RELATIONSHIP_ADD",
+      added.clone(),
+   )]);
+   check_ready(
+      "/relationships/1",
+      json!({ "id": "5", "user_id": "5", "type": 1, "user": person, "nickname": "V" }),
+      &[
+         ("RELATIONSHIP_ADD", added),
+         (
+            "RELATIONSHIP_UPDATE",
+            json!({ "id": "5", "type": 1, "nickname": "V" }),
+         ),
+      ],
+   );
+   check_ready("/relationships", json!([]), &[(
+      "RELATIONSHIP_REMOVE",
+      json!({ "id": "2", "type": 1 }),
+   )]);
+
+   let group = json!({ "id": "71", "type": 3, "name": "Group", "recipients": [person] });
+   check_ready("/private_channels/1/recipient_ids", json!(["5"]), &[(
+      "CHANNEL_CREATE",
+      group.clone(),
+   )]);
+   check_ready("/users/1", person.clone(), &[(
+      "CHANNEL_CREATE",
+      group.clone(),
+   )]);
+   let member = json!({ "channel_id": "71", "user": { "id": "6", "username": "six" } });
+   check_ready("/private_channels/1/recipient_ids", json!(["5", "6"]), &[
+      ("CHANNEL_CREATE", group.clone()),
+      ("CHANNEL_RECIPIENT_ADD", member.clone()),
+   ]);
+   check_ready("/private_channels/1/recipients", json!([person]), &[
+      ("CHANNEL_CREATE", group.clone()),
+      ("CHANNEL_RECIPIENT_ADD", member.clone()),
+      ("CHANNEL_RECIPIENT_REMOVE", member),
+   ]);
+   // The update of a conversation may leave its people out.
+   check_ready(
+      "/private_channels/0",
+      json!({ "id": "70", "type": 1, "recipient_ids": ["2"], "last_message_id": "9" }),
+      &[(
+         "CHANNEL_UPDATE",
+         json!({ "id": "70", "type": 1, "last_message_id": "9" }),
+      )],
+   );
+   check_ready("/private_channels", json!([]), &[(
+      "CHANNEL_DELETE",
+      json!({ "id": "70", "type": 1 }),
+   )]);
+
+   check_ready(
+      "/user_guild_settings/entries",
+      json!([{ "guild_id": "10", "muted": true }, { "guild_id": null, "muted": true }]),
+      &[
+         (
+            "USER_GUILD_SETTINGS_UPDATE",
+            json!({ "guild_id": "10", "muted": true }),
+         ),
+         (
+            "USER_GUILD_SETTINGS_UPDATE",
+            json!({ "guild_id": null, "muted": true }),
+         ),
+      ],
+   );
+}
+
+#[test]
+fn ready_follows_the_servers() {
+   let role = |id: &str, color: u32| json!({ "id": id, "color": color });
+   check_ready(
+      "/guilds/0/roles",
+      json!([{ "id": "10", "name": "@everyone", "color": 0 }, role("11", 7), role("15", 2)]),
+      &[
+         (
+            "GUILD_ROLE_UPDATE",
+            json!({ "guild_id": "10", "role": role("11", 7) }),
+         ),
+         (
+            "GUILD_ROLE_CREATE",
+            json!({ "guild_id": "10", "role": role("15", 2) }),
+         ),
+         (
+            "GUILD_ROLE_CREATE",
+            json!({ "guild_id": "10", "role": role("16", 3) }),
+         ),
+         (
+            "GUILD_ROLE_DELETE",
+            json!({ "guild_id": "10", "role_id": "16" }),
+         ),
+      ],
+   );
+
+   let channel = |id: &str, name: &str| json!({ "id": id, "guild_id": "20", "name": name });
+   check_ready("/guilds/1/channels", json!([channel("22", "new name")]), &[
+      ("CHANNEL_CREATE", channel("22", "old name")),
+      ("CHANNEL_CREATE", channel("23", "gone")),
+      ("CHANNEL_UPDATE", channel("22", "new name")),
+      ("CHANNEL_DELETE", channel("23", "gone")),
+   ]);
+   check_ready("/guilds/1/threads", json!([channel("24", "thread")]), &[
+      ("THREAD_CREATE", channel("24", "thread")),
+      ("THREAD_CREATE", channel("25", "gone")),
+      ("THREAD_DELETE", channel("25", "gone")),
+   ]);
+   check_ready("/guilds/0/emojis", json!([{ "id": "17" }]), &[(
+      "GUILD_EMOJIS_UPDATE",
+      json!({ "guild_id": "10", "emojis": [{ "id": "17" }] }),
+   )]);
+   check_ready("/guilds/0/stickers", json!([{ "id": "18" }]), &[(
+      "GUILD_STICKERS_UPDATE",
+      json!({ "guild_id": "10", "stickers": [{ "id": "18" }] }),
+   )]);
+
+   let renamed = json!({ "id": "10", "name": "Renamed", "roles": [role("11", 9)] });
+   check_ready(
+      "/guilds/0/properties",
+      json!({ "id": "10", "name": "Renamed", "owner_id": "2" }),
+      &[("GUILD_UPDATE", renamed.clone())],
+   );
+   check_ready("/guilds/0/roles", json!([role("11", 9)]), &[(
+      "GUILD_UPDATE",
+      renamed,
+   )]);
+
+   let own = json!({ "guild_id": "20", "user": { "id": "1" }, "roles": ["21", "26"] });
+   let other = json!({ "guild_id": "20", "user": { "id": "9" }, "roles": ["21"] });
+   check_ready(
+      "/merged_members/1",
+      json!([{ "guild_id": "20", "user_id": "1", "roles": ["21", "26"] }]),
+      &[("GUILD_MEMBER_UPDATE", own), ("GUILD_MEMBER_UPDATE", other)],
+   );
+}
+
+#[test]
+fn lists_stay_in_the_order_of_the_servers() {
+   let joined = json!({
+      "id": "30",
+      "properties": { "id": "30", "name": "Third" },
+      "channels": [{ "id": "31", "type": 2 }],
+      "members": [
+         { "user": { "id": "9" }, "roles": [] },
+         { "user": { "id": "1" }, "roles": ["32"] }
+      ],
+      "presences": [{ "user": { "id": "9" }, "status": "dnd" }],
+      "voice_states": [{ "user_id": "9", "channel_id": "31" }]
+   });
+   let (ready, supplemental) = told_after(&[
+      ("GUILD_CREATE", joined),
+      ("GUILD_DELETE", json!({ "id": "10" })),
+      ("GUILD_DELETE", json!({ "id": "20", "unavailable": true })),
+   ]);
+   let guilds = ready["guilds"].as_array().expect("servers");
+   assert_eq!(guilds.len(), 2);
+   assert_eq!(
+      (&guilds[0]["id"], &guilds[0]["unavailable"]),
+      (&json!("20"), &json!(true))
+   );
+   assert_eq!(
+      guilds[1],
+      json!({
+         "id": "30",
+         "properties": { "id": "30", "name": "Third" },
+         "channels": [{ "id": "31", "type": 2 }]
+      })
+   );
+   assert_eq!(
+      ready["merged_members"],
+      json!([
+         [{ "user_id": "1", "roles": ["21"] }],
+         [{ "user_id": "1", "roles": ["32"] }]
+      ])
+   );
+   assert_eq!(
+      supplemental["guilds"],
+      json!([
+         { "id": "20", "voice_states": [] },
+         { "id": "30", "voice_states": [{ "user_id": "9", "channel_id": "31" }] }
+      ])
+   );
+   assert_eq!(supplemental["merged_members"], json!([[], []]));
+   assert_eq!(
+      supplemental["merged_presences"]["guilds"],
+      json!([[], [{ "user_id": "9", "status": "dnd" }]])
+   );
+
+   // One may go before Discord says who is where.
+   let session = Session::default();
+   remember(&session, "READY", &self::ready());
+   remember(&session, "GUILD_DELETE", &json!({ "id": "10" }));
+   remember(&session, "READY_SUPPLEMENTAL", &self::supplemental());
+   let told = json(&session.events()[1]);
+   assert_eq!(told["guilds"], json!([{ "id": "20", "voice_states": [] }]));
+   assert_eq!(told["merged_members"], json!([[]]));
+   assert_eq!(told["merged_presences"]["guilds"], json!([[]]));
+
+   // It comes back complete after an outage.
+   let back = json!({ "id": "20", "properties": { "name": "Second" }, "channels": [] });
+   check_ready("/guilds/1", back.clone(), &[
+      ("GUILD_DELETE", json!({ "id": "20", "unavailable": true })),
+      ("GUILD_CREATE", back),
+   ]);
+}
+
+#[test]
+fn supplemental_follows_presence_and_voice() {
+   let voice = |user: &str, channel: Value| json!({ "guild_id": "10", "user_id": user, "channel_id": channel, "member": { "roles": [] } });
+   let (_, told) = told_after(&[
+      (
+         "PRESENCE_UPDATE",
+         json!({ "user": { "id": "2" }, "status": "offline" }),
+      ),
+      (
+         "PRESENCE_UPDATE",
+         json!({ "user": { "id": "5" }, "status": "dnd" }),
+      ),
+      (
+         "PRESENCE_UPDATE",
+         json!({ "guild_id": "10", "user": { "id": "3" }, "status": "online" }),
+      ),
+      (
+         "PRESENCE_UPDATE",
+         json!({ "guild_id": "99", "user": { "id": "3" }, "status": "online" }),
+      ),
+      ("VOICE_STATE_UPDATE", voice("4", json!("14"))),
+      ("VOICE_STATE_UPDATE", voice("3", Value::Null)),
+      (
+         "VOICE_STATE_UPDATE",
+         json!({ "guild_id": null, "user_id": "8", "channel_id": "70" }),
+      ),
+   ]);
+   assert_eq!(
+      told["merged_presences"],
+      json!({
+         "guilds": [[{ "user_id": "3", "status": "online" }], []],
+         "friends": [{ "user_id": "5", "status": "dnd" }]
+      })
+   );
+   let in_voice = |users: &[&str]| -> Value {
+      users
+         .iter()
+         .map(|user| json!({ "user_id": user, "channel_id": "14" }))
+         .collect()
+   };
+   assert_eq!(told["guilds"][0]["voice_states"], in_voice(&["4"]));
+
+   // Servers that are not open report in other ways.
+   for (event, payload, users) in [
+      (
+         "VOICE_STATE_UPDATE_BATCH",
+         json!({ "guild_id": "10", "voice_states": in_voice(&["5", "6"]) }),
+         &["3", "5", "6"][..],
+      ),
+      (
+         "PASSIVE_UPDATE_V1",
+         json!({ "guild_id": "10", "voice_states": in_voice(&["5"]) }),
+         &["5"],
+      ),
+      (
+         "PASSIVE_UPDATE_V1",
+         json!({ "guild_id": "10", "channels": [] }),
+         &["3"],
+      ),
+      (
+         "PASSIVE_UPDATE_V2",
+         json!({
+            "guild_id": "10",
+            "updated_voice_states": in_voice(&["7"]),
+            "removed_voice_states": ["3"]
+         }),
+         &["7"],
+      ),
+   ] {
+      let (_, told) = told_after(&[(event, payload)]);
+      assert_eq!(
+         told["guilds"][0]["voice_states"],
+         in_voice(users),
+         "{event}"
+      );
+   }
+}
+
+/// A field with a message or text in it.
+fn field(number: u8, bytes: &[u8]) -> Vec<u8> {
+   let mut out = vec![number << 3 | 2, bytes.len() as u8];
+   out.extend_from_slice(bytes);
+   out
+}
+
+#[test]
+fn part_of_the_settings_replaces_only_what_it_names() {
+   let all = [
+      field(1, b"versions"),
+      field(14, b"two folders"),
+      field(5, b"text"),
+   ]
+   .concat();
+   let folder = field(14, b"one folder");
+   let settings = |kind: u8, partial: bool, proto: &[u8]| {
+      json!({
+         "settings": { "type": kind, "proto": BASE64.encode(proto) },
+         "partial": partial
+      })
+   };
+   let known = ("USER_SETTINGS_PROTO_UPDATE", settings(1, false, &all));
+   let merged = [field(1, b"versions"), field(5, b"text"), folder.clone()].concat();
+   for (change, expected) in [
+      (settings(1, true, &folder), &merged),
+      (settings(1, false, &folder), &folder),
+      // Other settings are not part of `READY`.
+      (settings(2, true, &folder), &all),
+      // A number, eight and four bytes, and what is no message.
+      (
+         settings(1, true, &[0x18, 0xAC, 0x02]),
+         &[all.clone(), vec![0x18, 0xAC, 0x02]].concat(),
+      ),
+      (settings(1, true, &[0x19, 1, 2]), &all),
+      (
+         settings(1, true, &[0x72, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F]),
+         &all,
+      ),
+   ] {
+      check_ready("/user_settings_proto", json!(BASE64.encode(expected)), &[
+         known.clone(),
+         ("USER_SETTINGS_PROTO_UPDATE", change),
+      ]);
+   }
+}
+
+#[test]
+fn moments_are_not_kept() {
+   let session = Session::default();
+   remember(&session, "READY", &ready());
+   for event in [
+      "MESSAGE_CREATE",
+      "TYPING_START",
+      "CALL_CREATE",
+      "MESSAGE_ACK",
+   ] {
+      remember(&session, event, &json!({ "guild_id": "10" }));
+   }
+   assert!(lock(&session.connections)[0].changes.is_empty());
+}
+
+#[test]
+fn unreadable_change_is_left_out() {
+   let session = Session::default();
+   remember(&session, "READY", &ready());
+   session.remember(HERE, None, "GUILD_DELETE", b"{\"id\":");
+   for odd in [
+      json!(null),
+      json!([]),
+      json!({}),
+      json!({ "id": 10 }),
+      json!({ "id": {} }),
+   ] {
+      for event in CHANGES
+         .iter()
+         .filter(|event| **event != "READY_SUPPLEMENTAL")
+      {
+         remember(&session, event, &odd);
+      }
+   }
+   remember(&session, "GUILD_DELETE", &json!({ "id": "20" }));
+   let events = session.events();
+   let ready = json(&events[0]);
+   assert_eq!(ready["guilds"][0]["id"], "10");
+   assert_eq!(ready["guilds"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn every_connection_is_described_with_its_own_account() {
+   let session = Session::default();
+   let ready_of = |user: u64, server: &str| {
+      json!({ "user": { "id": user.to_string() }, "guilds": [{ "id": server }] }).to_string()
+   };
+   let servers = || -> Vec<(String, String)> {
+      session
+         .events()
+         .iter()
+         .map(|event| {
+            let server = json(event)["guilds"][0]["id"].as_str().map(str::to_owned);
+            (event.current_user_id.clone().unwrap(), server.unwrap())
+         })
+         .collect()
+   };
+   let owned = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+      pairs
+         .iter()
+         .map(|&(a, b)| (a.to_owned(), b.to_owned()))
+         .collect()
+   };
+   session.remember(HERE, Some(1), "READY", ready_of(1, "10").as_bytes());
+   session.remember(HERE + 1, Some(2), "READY", ready_of(2, "20").as_bytes());
+   session.remember(
+      HERE + 1,
+      None,
+      "GUILD_UPDATE",
+      br#"{"id":"10","name":"other"}"#,
+   );
+   assert_eq!(servers(), owned(&[("1", "10"), ("2", "20")]));
+
+   // The account connects anew, on the same connection and on another one.
+   session.remember(HERE, Some(1), "READY", ready_of(1, "11").as_bytes());
+   assert_eq!(servers(), owned(&[("2", "20"), ("1", "11")]));
+   session.remember(HERE + 2, Some(1), "READY", ready_of(1, "12").as_bytes());
+   assert_eq!(servers(), owned(&[("2", "20"), ("1", "12")]));
+
+   for user in 3..20 {
+      session.remember(
+         user as usize,
+         Some(user),
+         "READY",
+         ready_of(user, "0").as_bytes(),
+      );
+   }
+   assert_eq!(servers().len(), MAX_CONNECTIONS);
+}
+
+#[test]
+fn many_changes_are_worked_in_and_lost_ones_are_none() {
+   let session = Session::default();
+   remember(&session, "READY", &ready());
+   let presence = json!({
+      "user": { "id": "2" }, "status": "online", "activities": [{ "name": "x".repeat(10_000) }]
+   })
+   .to_string();
+   let mut due = 0;
+   for _ in 0..=LONG_CHANGES / presence.len() + 5 {
+      due += u32::from(session.remember(HERE, None, "PRESENCE_UPDATE", presence.as_bytes()));
+   }
+   assert_eq!(due, 1, "asked for once");
+   let changes = || lock(&session.connections)[0].changes.len();
+   assert!(changes() > 100);
+   session.fold_long();
+   assert_eq!(changes(), 0);
+   assert!(lock(&session.connections)[0].state.len() < 20_000);
+   remember(
+      &session,
+      "PRESENCE_UPDATE",
+      &json!({ "user": { "id": "2" }, "status": "idle" }),
+   );
+   session.fold_long();
+   assert_eq!(changes(), 1, "not worth it yet");
+   let events = session.events();
+   assert_eq!(
+      json(&events[1])["merged_presences"]["friends"][0]["status"],
+      "idle"
+   );
+}
+
+#[test]
+fn changes_that_come_while_others_are_worked_in_do_not_pile_up() {
+   let session = Session::default();
+   remember(&session, "READY", &ready());
+   let change = format!(
+      r#"{{"id":"no server of ours","x":"{}"}}"#,
+      "x".repeat(LONG_CHANGES / 4)
+   );
+   // How often somebody is asked to work them in.
+   let come = |changes: usize| {
+      (0..changes)
+         .filter(|_| session.remember(HERE, None, "GUILD_UPDATE", change.as_bytes()))
+         .count()
+   };
+   // Whoever works them in shares them meanwhile.
+   let taken = || {
+      lock(&session.connections)[0]
+         .changes
+         .first()
+         .is_none_or(|change| Arc::strong_count(change) > 1)
+   };
+   // Enough to be busy with while the next ones come.
+   assert_eq!(come(50), 1);
+   thread::scope(|scope| {
+      scope.spawn(|| session.fold_long());
+      while !taken() {
+         thread::yield_now();
+      }
+      if come(10) > 0 {
+         session.fold_long();
+      }
+   });
+   assert!(!lock(&session.connections)[0].is_long());
+}
+
+#[test]
+fn nothing_is_lost_while_plugins_start() {
+   const LAST: u32 = 3_000;
+   let session = Session::default();
+   remember(&session, "READY", &ready());
+   let color =
+      |session: &Session| json(&session.events()[0])["guilds"][0]["roles"][1]["color"].as_u64();
+   thread::scope(|scope| {
+      let gateway = scope.spawn(|| {
+         for color in 2..=LAST {
+            if color % 50 == 0 {
+               // Discord connects anew.
+               let mut ready = ready();
+               ready["guilds"][0]["roles"][1]["color"] = color.into();
+               remember(&session, "READY", &ready);
+               continue;
+            }
+            let role = json!({ "guild_id": "10", "role": { "id": "11", "color": color } });
+            remember(&session, "GUILD_ROLE_UPDATE", &role);
+         }
+      });
+      let mut last = color(&session);
+      while !gateway.is_finished() {
+         let now = color(&session);
+         assert!(now >= last, "{now:?} after {last:?}");
+         last = now;
+      }
+   });
+   assert_eq!(color(&session), Some(u64::from(LAST)));
+}
+
+#[test]
+fn late_listener_knows_that_it_missed_ready() {
+   let session = Session::default();
+   assert!(!session.missed_ready(), "Discord has not connected yet");
+   remember(&session, "TYPING_START", &json!({}));
+   remember(&session, "PRESENCE_UPDATE", &json!({}));
+   assert!(session.missed_ready());
+   assert!(session.events().is_empty());
+
+   remember(&session, "READY", &ready());
+   assert!(!session.missed_ready());
+   // Another client resumes a connection nobody saw begin.
+   session.remember(HERE + 1, None, "PRESENCE_UPDATE", b"{}");
+   assert!(!session.missed_ready());
+
+   // One that cannot be read looks the same after a restart.
+   let session = Session::default();
+   session.remember(HERE, None, "READY", b"");
+   remember(&session, "PRESENCE_UPDATE", &json!({}));
+   assert!(!session.missed_ready());
+   assert!(session.events().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Long events
+// ---------------------------------------------------------------------------
+
+fn event(name: &str, payload: &Value) -> GatewayEvent {
+   GatewayEvent {
+      name:            name.to_owned(),
+      payload_json:    payload.to_string(),
+      current_user_id: Some("1".to_owned()),
+   }
+}
+
+fn big_guild(id: usize, channels: usize) -> Value {
+   let channels: Vec<Value> = (0..channels)
+      .map(|n| {
+         json!({
+            "id": format!("{id}{n:04}"), "type": 0, "name": format!("channel {n}"), "nsfw": n == 3,
+            "topic": "x".repeat(1_000), "permission_overwrites": []
+         })
+      })
+      .collect();
+   json!({
+      "id": id.to_string(), "properties": { "name": format!("Server {id}") }, "member_count": 5,
+      "roles": [{ "id": id.to_string() }], "channels": channels
+   })
+}
+
+#[test]
+fn long_ready_comes_in_the_parts_discord_uses() {
+   let mut long = ready();
+   long["guilds"] =
+      json!([big_guild(1, 200), { "id": "2", "unavailable": true }, big_guild(3, 200)]);
+   long["guild_experiments"] = json!("x".repeat(300_000));
+   let parts = parts(event("READY", &long));
+   let names: Vec<&str> = parts.iter().map(|part| part.name.as_str()).collect();
+   assert_eq!(names, ["READY", "GUILD_CREATE", "GUILD_CREATE"]);
+   assert!(
+      parts
+         .iter()
+         .all(|part| part.current_user_id.as_deref() == Some("1"))
+   );
+
+   let short = json(&parts[0]);
+   assert_eq!(
+      short["guilds"],
+      json!([
+         { "id": "1", "properties": { "name": "Server 1" }, "member_count": 5, "unavailable": true },
+         { "id": "2", "unavailable": true },
+         { "id": "3", "properties": { "name": "Server 3" }, "member_count": 5, "unavailable": true }
+      ])
+   );
+   for key in [
+      "user",
+      "users",
+      "relationships",
+      "private_channels",
+      "merged_members",
+   ] {
+      assert_eq!(short[key], long[key], "{key}");
+   }
+   assert_eq!(short.get("guild_experiments"), None);
+   assert_eq!([json(&parts[1]), json(&parts[2])], [
+      big_guild(1, 200),
+      big_guild(3, 200)
+   ]);
+}
+
+#[test]
+fn channels_of_a_huge_server_come_without_their_topics() {
+   let [part] = <[_; 1]>::try_from(parts(event("GUILD_CREATE", &big_guild(1, 500))))
+      .unwrap_or_else(|parts| panic!("{} parts", parts.len()));
+   assert!(part.payload_json.len() < MAX_GATEWAY_LARGE_PAYLOAD_BYTES);
+   let guild = json(&part);
+   assert_eq!(guild["channels"].as_array().map(Vec::len), Some(500));
+   assert_eq!(
+      guild["channels"][3],
+      json!({ "id": "10003", "type": 0, "name": "channel 3", "nsfw": true })
+   );
+   assert_eq!(guild["roles"], json!([{ "id": "1" }]));
+}
+
+#[test]
+fn long_supplemental_loses_what_people_in_servers_do() {
+   let playing = json!({ "user_id": "3", "status": "idle", "activities": ["x".repeat(500_000)] });
+   let mut long = supplemental();
+   long["merged_presences"]["guilds"] = json!([[playing], []]);
+   let [part] = <[_; 1]>::try_from(parts(event("READY_SUPPLEMENTAL", &long)))
+      .unwrap_or_else(|parts| panic!("{} parts", parts.len()));
+   let mut expected = supplemental();
+   expected.as_object_mut().unwrap().remove("merged_members");
+   assert_eq!(json(&part), expected);
+}
+
+#[test]
+fn other_events_stay_in_one_piece() {
+   let text = "x".repeat(MAX_GATEWAY_LARGE_PAYLOAD_BYTES + 1);
+   for (name, payload) in [
+      ("READY", ready().to_string()),
+      ("MESSAGE_CREATE", json!({ "content": text }).to_string()),
+      ("READY", text),
+   ] {
+      let whole = GatewayEvent {
+         name:            name.to_owned(),
+         payload_json:    payload.clone(),
+         current_user_id: None,
+      };
+      let parts = parts(whole);
+      assert_eq!(parts.len(), 1);
+      assert_eq!(
+         (parts[0].name.as_str(), &parts[0].payload_json),
+         (name, &payload)
+      );
+   }
+}

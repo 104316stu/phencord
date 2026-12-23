@@ -22,7 +22,10 @@ use std::{
 };
 
 use phencord_sdk::{
-   types::Grant,
+   types::{
+      GatewayEvent,
+      Grant,
+   },
    types_v2::{
       GrantV2,
       ImplementedHooks,
@@ -88,15 +91,17 @@ pub(super) struct PluginSlot {
 }
 
 pub(super) struct SlotStatus {
-   pub(super) source:   PluginSource,
-   pub(super) breaker:  CircuitBreaker,
+   pub(super) source:      PluginSource,
+   pub(super) breaker:     CircuitBreaker,
    /// `instance` holds a live store.
-   pub(super) running:  bool,
+   pub(super) running:     bool,
    /// Chosen to run and not started yet.
-   pub(super) starting: bool,
+   pub(super) starting:    bool,
    /// `enable()` of the next instance runs, which may ask for something.
-   pub(super) enabling: bool,
-   inbox:               Inbox,
+   pub(super) enabling:    bool,
+   /// The plugin reads a description of the account.
+   pub(super) reads_ready: bool,
+   inbox:                  Inbox,
 }
 
 struct PluginCode {
@@ -168,6 +173,7 @@ impl PluginSlot {
             running: false,
             starting: false,
             enabling: false,
+            reads_ready: false,
             inbox: Inbox::default(),
          }),
          code: Mutex::new(PluginCode {
@@ -245,6 +251,13 @@ impl PluginSlot {
          }
    }
 
+   /// Whether the plugin hears about the signed-in accounts.
+   pub(super) fn reads_session(&self) -> bool {
+      ["READY", "READY_SUPPLEMENTAL"]
+         .into_iter()
+         .any(|event| self.subscribes_to_gateway_event(event))
+   }
+
    /// Plugins with a lower number start first: those that keep something from
    /// other people, then those that miss messages for good while they are not
    /// started. Gateway events and REST answers wait for a plugin.
@@ -320,7 +333,7 @@ impl PluginSlot {
       let wanted = match message {
          // Only the instance that asked can use it.
          Message::Answer(_) => status.running || status.enabling,
-         Message::Event(_) | Message::Rest(_) => status.holds_grants(),
+         Message::Event(_) | Message::Session(_) | Message::Rest(_) => status.holds_grants(),
       };
       if !wanted {
          return false;
@@ -333,6 +346,20 @@ impl PluginSlot {
          );
       }
       kept
+   }
+
+   /// Has the plugin read what Discord said before it started, before anything
+   /// else that waits for it.
+   pub(super) fn catch_up(&self, session: &[Arc<GatewayEvent>]) {
+      let mut status = self.status();
+      if !status.holds_grants() || status.inbox.brings_ready() {
+         return;
+      }
+      for event in session.iter().rev() {
+         if self.subscribes_to_gateway_event(&event.name) {
+            status.inbox.push_front(Message::Session(Arc::clone(event)));
+         }
+      }
    }
 
    pub(super) fn next_message(&self) -> Option<Message> {

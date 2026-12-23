@@ -37,9 +37,12 @@ use crate::{
       MAX_SOUND_DECISION_VOLUME,
       MAX_VOICE_DECISION_VOLUME,
    },
+   session::{
+      MAX_PART_BYTES,
+      parts,
+   },
 };
 
-pub const MAX_GATEWAY_LARGE_PAYLOAD_BYTES: usize = 400 * 1024;
 const OVERSIZED_GATEWAY_WARN_INTERVAL_MS: u64 = 60_000;
 
 pub(crate) fn is_valid_sound_name(name: &str) -> bool {
@@ -90,14 +93,23 @@ impl LivePlugins {
    /// over, or the next hook call of the plugin does. Returns whether it waits
    /// for a plugin.
    ///
-   /// ABI v2 plugins receive only events listed in `gateway_events`; oversized
-   /// `READY`/`GUILD_CREATE` payloads are skipped gracefully before entering
-   /// WASM to avoid exhausting fuel and tripping the circuit breaker.
+   /// ABI v2 plugins receive only events listed in `gateway_events`. A long
+   /// `READY`, `READY_SUPPLEMENTAL` or `GUILD_CREATE` reaches plugins in parts,
+   /// and a part too long for their budget is skipped, it would only trip the
+   /// circuit breaker.
    pub fn queue_gateway_event(&self, event: GatewayEvent) -> bool {
+      let mut waits = false;
+      for event in parts(event) {
+         waits |= self.queue_part(event);
+      }
+      waits
+   }
+
+   fn queue_part(&self, event: GatewayEvent) -> bool {
       if is_oversized_gateway_event(&event.name, event.payload_json.len()) {
          if self.should_warn_oversized_gateway(&event.name) {
             log::warn!(
-               "skipping oversized {} gateway event ({} bytes > {MAX_GATEWAY_LARGE_PAYLOAD_BYTES} byte limit) for WASM plugins",
+               "skipping oversized {} gateway event ({} bytes > {MAX_PART_BYTES} byte limit) for WASM plugins",
                event.name,
                event.payload_json.len(),
             );
@@ -302,6 +314,7 @@ impl LivePlugins {
       let idx = match event_name {
          "READY" => 0,
          "GUILD_CREATE" => 1,
+         "READY_SUPPLEMENTAL" => 2,
          _ => return false,
       };
       let now = self.backend.now_ms();
@@ -402,7 +415,8 @@ fn apply_verdict_step(
 }
 
 fn is_oversized_gateway_event(event_name: &str, payload_len: usize) -> bool {
-   matches!(event_name, "READY" | "GUILD_CREATE") && payload_len > MAX_GATEWAY_LARGE_PAYLOAD_BYTES
+   matches!(event_name, "READY" | "READY_SUPPLEMENTAL" | "GUILD_CREATE")
+      && payload_len > MAX_PART_BYTES
 }
 
 #[cfg(test)]
@@ -482,21 +496,15 @@ mod tests {
 
    #[test]
    fn oversized_gateway_guard_applies_strictly_above_cap_for_large_events() {
-      assert!(!is_oversized_gateway_event(
-         "READY",
-         MAX_GATEWAY_LARGE_PAYLOAD_BYTES
-      ));
-      assert!(is_oversized_gateway_event(
-         "READY",
-         MAX_GATEWAY_LARGE_PAYLOAD_BYTES + 1
-      ));
+      assert!(!is_oversized_gateway_event("READY", MAX_PART_BYTES));
+      assert!(is_oversized_gateway_event("READY", MAX_PART_BYTES + 1));
       assert!(is_oversized_gateway_event(
          "GUILD_CREATE",
-         MAX_GATEWAY_LARGE_PAYLOAD_BYTES + 1
+         MAX_PART_BYTES + 1
       ));
       assert!(!is_oversized_gateway_event(
          "MESSAGE_CREATE",
-         MAX_GATEWAY_LARGE_PAYLOAD_BYTES + 1024
+         MAX_PART_BYTES + 1024
       ));
    }
 
