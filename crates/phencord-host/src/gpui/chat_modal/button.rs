@@ -78,14 +78,21 @@ pub(crate) fn build(ui: &Ui, plugin: usize, extra: Extra) -> Option<RawAnyElemen
    let button = b.ui_div(ui, plugin)?;
    let button = match extra {
       Extra::RightClick => {
-         let button =
-            b.on_right_mouse_down_action(button, Action::Chat(Control::ToggleAutoTranslate));
-         if super::sending::bubble_is_shown() {
-            let button = b.style_div(button, |s| s.position(POSITION_RELATIVE));
+         let button = b.style_div(button, |s| s.position(POSITION_RELATIVE));
+         let button = if super::sending::bubble_is_shown() {
             b.push_div(button, bubble(&b))
          } else {
             button
-         }
+         };
+         // Over Discord's button, which may keep the mouse from what is under
+         // it. Other clicks and the hover still get to the button.
+         let cover = b.style_div(b.raw_div(), |s| {
+            s.position(POSITION_ABSOLUTE);
+            s.inset(0.0, 0.0, 0.0, 0.0);
+            s.size(gpui_frac(1.0), gpui_frac(1.0));
+         });
+         let toggle = Action::Chat(Control::ToggleAutoTranslate);
+         b.push_div(button, b.on_right_mouse_down_action(cover, toggle))
       },
       Extra::Strike => {
          let button = b.style_div(button, |s| s.position(POSITION_RELATIVE));

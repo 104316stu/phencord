@@ -321,9 +321,14 @@ fn save(plugin_id: &str, key: &str, value: serde_json::Value) {
    }
 }
 
-fn toggle_auto_translate() {
-   let on = !setting(TRANSLATE, AUTO_TRANSLATE, false);
+fn set_auto_translate(on: bool, how: &str) {
+   log::info!("translate: auto translate is now {on}, by the {how}");
    save(TRANSLATE, AUTO_TRANSLATE, on.into());
+}
+
+fn toggle_auto_translate(how: &str) {
+   let on = !setting(TRANSLATE, AUTO_TRANSLATE, false);
+   set_auto_translate(on, how);
    if let Some(window) = after_toggle(on, setting(TRANSLATE, ALERT_DISMISSED, false)) {
       show(window);
    }
@@ -337,7 +342,7 @@ pub(crate) fn clicked(plugin_id: &str, action_id: &str, shift: bool) -> bool {
    };
    match click {
       Click::OpenTranslate => show(Window::Translate),
-      Click::ToggleAutoTranslate => toggle_auto_translate(),
+      Click::ToggleAutoTranslate => toggle_auto_translate("click with Shift"),
       Click::OpenTimestamps => show(Window::Timestamps(Picker::default())),
       Click::ToggleSilentTyping => {
          let on = !setting(SILENT_TYPING, "isEnabled", true);
@@ -350,7 +355,7 @@ pub(crate) fn clicked(plugin_id: &str, action_id: &str, shift: bool) -> bool {
 /// Runs a control that has no value.
 pub(super) fn run(pressed: Control) {
    match pressed {
-      Control::ToggleAutoTranslate => return toggle_auto_translate(),
+      Control::ToggleAutoTranslate => return toggle_auto_translate("right click"),
       Control::DismissTranslation(message) => return translation::dismiss(message),
       Control::DismissAlert => {
          let on = !setting(TRANSLATE, ALERT_DISMISSED, false);
@@ -375,7 +380,7 @@ pub(super) fn run(pressed: Control) {
 /// Takes the new state of a switch.
 pub(super) fn switched(switch: Control, on: bool) {
    if switch == Control::AutoTranslate {
-      save(TRANSLATE, AUTO_TRANSLATE, on.into());
+      set_auto_translate(on, "switch");
       change(|_| ());
    }
 }

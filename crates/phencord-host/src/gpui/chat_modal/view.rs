@@ -68,6 +68,8 @@ const GAP: f32 = 8.0;
 /// Three formats to a row; the last rows hold the long ones.
 const STYLE_WIDTH: f32 = (INNER - 2.0 * GAP) / 3.0;
 const STYLE_HEIGHTS: [f32; 3] = [36.0, 54.0, 74.0];
+/// A space between two words of 14 px.
+const SPACE_PX: f32 = 4.0;
 const DAY_PX: f32 = 32.0;
 const WHITE: Hsla = [0.0, 0.0, 1.0, 1.0];
 
@@ -520,13 +522,48 @@ fn style(b: &Builder, picker: &Picker, index: usize, height: f32, clock: Clock) 
       s.size(gpui_frac(1.0), gpui_frac(1.0));
       s.align_items(ALIGN_CENTER);
       s.justify_content(JUSTIFY_CENTER);
-      s.padding(0.0, 6.0, 0.0, 6.0);
    });
    let color = if on { WHITE } else { b.pal.text_strong };
-   let text = owned_line(b, &picker.label(style, clock), 14.0, color)?;
-   let text = b.style_div(text, |s| {
-      s.min_width(gpui_px(0.0));
-      s.flex_shrink(1.0);
+   // Word by word, as text cannot be centered in its lines.
+   let mut text = b.style_div(b.h_row_auto(0.0, true), |s| {
+      s.width(gpui_px(STYLE_WIDTH - 12.0));
+      s.gap(SPACE_PX, 0.0);
+      s.justify_content(JUSTIFY_CENTER);
    });
+   for word in words(&picker.label(style, clock)) {
+      text = b.push_div(text, owned_line(b, &word, 14.0, color)?);
+   }
    Some(b.push_div(b.push_button(cell, button), b.push_div(label, text)))
+}
+
+/// The words of a label. A time stays in one piece with its AM or PM.
+fn words(label: &str) -> Vec<String> {
+   let mut words: Vec<String> = Vec::new();
+   for word in label.split_whitespace() {
+      match words.last_mut() {
+         Some(time) if matches!(word, "AM" | "PM") => {
+            time.push('\u{a0}');
+            time.push_str(word);
+         },
+         _ => words.push(word.to_owned()),
+      }
+   }
+   words
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn a_time_is_one_word() {
+      assert_eq!(words("December 23, 2026 at 4:37 PM"), [
+         "December",
+         "23,",
+         "2026",
+         "at",
+         "4:37\u{a0}PM"
+      ]);
+      assert_eq!(words("now"), ["now"]);
+   }
 }
