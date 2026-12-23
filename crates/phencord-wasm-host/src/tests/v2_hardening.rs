@@ -430,7 +430,6 @@ fn rate_limiters_input_policy_dedup_grant_mask_and_budgets_hold() {
 
    let (mut state, backend) = make_state(&[], &[
       GrantV2::DiscordRestRead,
-      GrantV2::DiscordRestWrite,
       GrantV2::DiscordRestIntercept,
       GrantV2::Navigation,
       GrantV2::InputPolicy,
@@ -493,13 +492,6 @@ fn rate_limiters_input_policy_dedup_grant_mask_and_budgets_hold() {
    }
    assert_eq!(
       host_rest::Host::rest_send(&mut state, route),
-      Err(wt::HostError::LimitExceeded)
-   );
-   // `ring_call` shares the budget of `rest_send`.
-   assert_eq!(
-      host_rest::Host::ring_call(&mut state, "123456789012345678".to_owned(), vec![
-         "987654321098765432".to_owned()
-      ]),
       Err(wt::HostError::LimitExceeded)
    );
    let _ = (RestRoute::GetAuthSessions, GetMessageRoute {

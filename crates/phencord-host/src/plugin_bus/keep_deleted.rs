@@ -45,6 +45,7 @@ const MAX_MESSAGE_LEN: usize = 2 * 1024 * 1024;
 const HANDLED: i64 = -2;
 
 static ORIG: AtomicUsize = AtomicUsize::new(0);
+static KEPT: AtomicUsize = AtomicUsize::new(0);
 static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(|| Mutex::new(Seen::default()));
 
 /// Ids of messages written by somebody else, oldest first.
@@ -184,6 +185,9 @@ unsafe extern "C" fn detour_delete(
       }))
       .unwrap_or(false);
    if keep {
+      if KEPT.fetch_add(1, Ordering::Relaxed) == 0 {
+         log::info!("keep_deleted: kept the first deleted message");
+      }
       // SAFETY: `sret` is the caller's result slot; success is this one write.
       unsafe { sret.write(HANDLED) };
       return sret;

@@ -58,6 +58,7 @@ struct Deleted {
 pub struct KeepDeleted {
    enabled: bool,
    deleted: HashSet<u64>,
+   shown:   bool,
    order:   VecDeque<u64>,
 }
 
@@ -132,9 +133,14 @@ impl PluginV2 for KeepDeleted {
       }
    }
 
-   fn on_ui(&mut self, _cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
+   fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
       if !self.enabled || !row_message_id(node).is_some_and(|id| self.deleted.contains(&id)) {
          return Vec::new();
+      }
+      if !self.shown {
+         self.shown = true;
+         cx.log()
+            .info("keepDeleted: marked the first deleted message on screen");
       }
       vec![UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(
          UiTextSpec {
