@@ -86,6 +86,8 @@ fn leaves_pages_dialogs_and_other_rows_alone() {
       "nitro-home",
       "shop-home",
       "dm-friends-row",
+      "active",
+      "friends-active-now-list",
       "dm-list",
       "premium-badge",
       "premium-checkout-item",

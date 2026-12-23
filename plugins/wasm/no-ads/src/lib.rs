@@ -74,7 +74,11 @@ fn hidden_ids(s: NoAdsSettings) -> impl Iterator<Item = &'static str> {
       (s.quests, &[
          "quest-bar",
          "quest-bar-container",
-         "quest-active-now-tile",
+         // Parts of a friend's Active Now card. The card itself is `active`
+         // with a number, like the cards of other friends, so it stays.
+         "quest-active-now-game",
+         "quest-active-link",
+         "quest-active-accept",
          "quest-onboarding-popover",
       ]),
       (s.quests_tab, &["dm-quests"]),
