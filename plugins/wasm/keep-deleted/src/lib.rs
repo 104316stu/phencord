@@ -1,5 +1,5 @@
-//! `KeepDeleted` (`keepDeleted`): keeps messages of other people on screen
-//! after they are deleted, and marks them. The host skips the delete; this
+//! `KeepDeleted` (`keepDeleted`): keeps messages on screen after they are
+//! deleted, and marks them. The host skips the delete; this
 //! plugin only turns that on and draws the mark. Nothing is saved to disk.
 
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
@@ -20,6 +20,7 @@ use phencord_sdk::{
    PluginManifest,
    PluginManifestV2,
    PluginV2,
+   UiBoxSpec,
    UiColor,
    UiElement,
    UiLeafElement,
@@ -33,7 +34,12 @@ use serde::Deserialize;
 
 /// Matches `phencord_host::plugin_bus::wave3_policy`.
 pub const POLICY_KEEP_DELETED: u32 = 1 << 26;
-const ROW_PREFIX: &str = "message-row-";
+/// Automation id of a message: `chat-messages-<channel>-<message>`.
+const MESSAGE_PREFIX: &str = "chat-messages-";
+/// The same on Discord 2.0.101686: `message-row-<message>`.
+const OLD_ROW_PREFIX: &str = "message-row-";
+/// Where the text of a message starts in its row.
+const TEXT_INDENT: f32 = 80.0;
 const MAX_DELETED: usize = 4_096;
 
 #[derive(Deserialize)]
@@ -44,7 +50,7 @@ struct Deleted {
 #[phencord_sdk::plugin_v2(
     id = "keepDeleted",
     name = "KeepDeleted",
-    description = "Keeps deleted messages of other people on screen and marks them. They are gone after a restart.",
+    description = "Keeps deleted messages on screen and marks them. They are gone after a restart.",
     authors = ["104316stu"],
     tags = ["Chat", "Utility"],
     default_enabled = false,
@@ -81,7 +87,12 @@ fn row_message_id(node: &UiNodeSnapshot) -> Option<u64> {
       .into_iter()
       .flatten()
       .find_map(|id| {
-         let rest = id.strip_prefix(ROW_PREFIX)?;
+         if let Some(rest) = id.strip_prefix(MESSAGE_PREFIX) {
+            let (channel, message) = rest.split_once('-')?;
+            channel.parse::<u64>().ok()?;
+            return message.parse().ok();
+         }
+         let rest = id.strip_prefix(OLD_ROW_PREFIX)?;
          rest.split(['-', '.']).next()?.parse().ok()
       })
 }
@@ -104,10 +115,10 @@ impl PluginV2 for KeepDeleted {
    }
 
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
-      cx.ui_tap()
-         .set_ui_targets(&[UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-            ROW_PREFIX.to_owned(),
-         ))])?;
+      cx.ui_tap().set_ui_targets(
+         &[MESSAGE_PREFIX, OLD_ROW_PREFIX]
+            .map(|prefix| UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(prefix.to_owned()))),
+      )?;
       cx.policy()
          .set_client_ui_policy(POLICY_KEEP_DELETED, None, None)?;
       self.enabled = true;
@@ -142,15 +153,21 @@ impl PluginV2 for KeepDeleted {
          cx.log()
             .info("keepDeleted: marked the first deleted message on screen");
       }
-      vec![UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(
-         UiTextSpec {
-            text:         "(deleted)".to_owned(),
+      let text = |text: &str| {
+         UiLeafElement::Text(UiTextSpec {
+            text:         text.to_owned(),
             color:        Some(UiColor::Rgba(0xF23F_43FF)),
             font_size_px: Some(11.0),
             bold:         true,
             tooltip:      None,
-         },
-      )))]
+         })
+      };
+      // The gap after the empty text puts the mark below the message's text.
+      vec![UiOp::PushElement(UiElement::Row(UiBoxSpec {
+         gap_px:     Some(TEXT_INDENT),
+         padding_px: None,
+         children:   vec![text(""), text("(deleted)")],
+      }))]
    }
 }
 

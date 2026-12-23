@@ -1,9 +1,8 @@
-//! Keeps messages of other people on screen after they are deleted.
+//! Keeps messages on screen after they are deleted.
 //!
 //! While `POLICY_KEEP_DELETED` is on, Discord's `MESSAGE_DELETE` handler is
-//! skipped for messages seen from somebody else. Everything else is deleted as
-//! usual: own messages, messages of an unknown author, and bulk deletes. Ids
-//! are kept in RAM only.
+//! skipped for messages seen before. Messages never seen and bulk deletes are
+//! deleted as usual. Ids are kept in RAM only.
 
 use std::{
    collections::{
@@ -48,7 +47,7 @@ static ORIG: AtomicUsize = AtomicUsize::new(0);
 static KEPT: AtomicUsize = AtomicUsize::new(0);
 static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(|| Mutex::new(Seen::default()));
 
-/// Ids of messages written by somebody else, oldest first.
+/// Ids of messages, oldest first.
 #[derive(Default)]
 struct Seen {
    ids:   HashSet<u64>,
@@ -69,18 +68,19 @@ impl Seen {
    }
 }
 
+/// The author tells a message from other objects that have an id.
 #[derive(Deserialize)]
 struct MessageHead<'a> {
    #[serde(borrow)]
-   id:     &'a str,
-   #[serde(borrow)]
-   author: AuthorHead<'a>,
+   id:      &'a str,
+   #[serde(rename = "author")]
+   _author: AuthorHead<'a>,
 }
 
 #[derive(Deserialize)]
 struct AuthorHead<'a> {
-   #[serde(borrow)]
-   id: &'a str,
+   #[serde(borrow, rename = "id")]
+   _id: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -89,21 +89,18 @@ struct DeleteHead<'a> {
    id: &'a str,
 }
 
-/// Remembers the id of a parsed message, if somebody else wrote it.
+/// Remembers the id of a parsed message.
 pub(super) fn record_message(raw: &[u8]) {
    if raw.len() <= MAX_MESSAGE_LEN {
-      if let Some(id) = foreign_message_id(raw, &crate::plugins::signed_in_accounts()) {
+      if let Some(id) = message_id(raw) {
          SEEN.lock().unwrap_or_else(PoisonError::into_inner).add(id);
       }
    }
 }
 
-fn foreign_message_id(raw: &[u8], own: &[u64]) -> Option<u64> {
+fn message_id(raw: &[u8]) -> Option<u64> {
    let msg: MessageHead<'_> = serde_json::from_slice(raw).ok()?;
-   let author: u64 = msg.author.id.parse().ok()?;
-   (!own.is_empty() && !own.contains(&author))
-      .then(|| msg.id.parse().ok())
-      .flatten()
+   msg.id.parse().ok()
 }
 
 fn should_keep(name: &[u8], payload: &[u8], seen: &Seen) -> bool {
@@ -203,8 +200,6 @@ unsafe extern "C" fn detour_delete(
 mod tests {
    use super::*;
 
-   const ME: u64 = 1;
-
    fn message(id: u64, author: u64) -> Vec<u8> {
       format!(
          r#"{{"type":0,"content":"a \"b\" \n c","author":{{"username":"x\u00e9","id":"{author}"}},"id":"{id}"}}"#
@@ -213,17 +208,10 @@ mod tests {
    }
 
    #[test]
-   fn only_messages_of_others_are_remembered() {
-      assert_eq!(foreign_message_id(&message(7, 2), &[ME]), Some(7));
-      assert_eq!(foreign_message_id(&message(7, ME), &[ME]), None);
-      assert_eq!(foreign_message_id(&message(7, ME), &[3, ME]), None);
-      assert_eq!(
-         foreign_message_id(&message(7, 2), &[]),
-         None,
-         "unknown account"
-      );
-      assert_eq!(foreign_message_id(br#"{"id":"7"}"#, &[ME]), None);
-      assert_eq!(foreign_message_id(b"[]", &[ME]), None);
+   fn only_messages_are_remembered() {
+      assert_eq!(message_id(&message(7, 2)), Some(7));
+      assert_eq!(message_id(br#"{"id":"7"}"#), None);
+      assert_eq!(message_id(b"[]"), None);
    }
 
    #[test]

@@ -57,6 +57,12 @@ fn marks_only_deleted_rows() {
          .is_empty()
    );
    assert!(h.dispatch_ui(&row("message-row-")).is_empty());
+   let mut message = row("msg");
+   message.automation_id = Some("chat-messages-2-100000000000000001".to_owned());
+   assert_eq!(h.dispatch_ui(&message).len(), 1);
+   message.automation_id = Some("chat-messages-100000000000000001-2".to_owned());
+   assert!(h.dispatch_ui(&message).is_empty(), "the channel is not it");
+   assert!(h.dispatch_ui(&row("chat-messages-section")).is_empty());
    h.disable();
    h.enable().unwrap();
    assert!(
