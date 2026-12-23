@@ -40,6 +40,7 @@ use phencord_sdk::{
    PluginManifest,
    PluginManifestV2,
    PluginV2,
+   SettingValue,
    ToastKind,
    UiActionEvent,
    UiBoxSpec,
@@ -64,9 +65,13 @@ const MAX_DRAFT_CACHE_KEY_BYTES: usize = 256;
 /// Place of the chat bar in [`translate_ui_targets`].
 const CHAT_BAR_TARGET: u16 = 0;
 const CHAT_BAR_ACTION: &str = "translate.chatbar";
+/// The button while auto translate is on, Discord's `--green-360`.
+const AUTO_ON_RGBA: u32 = 0x23A5_5AFF;
 const DISMISS_ACTION: &str = "translate.dismiss";
 const MENU_TRANSLATE_ID: &str = "translate.msg";
 const MENU_DISMISS_ID: &str = "translate.dismiss";
+/// A message cannot wait for its translation, so it is better to say so.
+const NOT_TRANSLATED: &str = "Auto Translate: this message was sent without translation";
 const RATE_LIMIT_BACKOFF_MS: u64 = 15_000;
 
 #[derive(Clone, Debug)]
@@ -205,23 +210,14 @@ impl Translate {
       ))
    }
 
+   /// Phencord opens the translate window on a click, and turns auto translate
+   /// on or off on one with Shift or the right button.
    fn build_chat_bar_button(&self, settings: &TranslateSettings) -> UiOp {
-      let service = TranslateService::from_setting(&settings.service);
       let auto_on = self.auto_translate_active(settings);
-      let tip = if settings.show_auto_translate_tooltip && auto_on {
-         format!(
-            "Translate ({} • {}->{}) • Auto-translate ON",
-            service.display_name(),
-            settings.sent_input.trim(),
-            settings.sent_output.trim()
-         )
+      let color = if auto_on {
+         UiColor::Rgba(AUTO_ON_RGBA)
       } else {
-         format!(
-            "Translate draft via {} ({}->{})",
-            service.display_name(),
-            settings.sent_input.trim(),
-            settings.sent_output.trim()
-         )
+         UiColor::SemanticToken("icon-default".to_owned())
       };
       UiOp::InsertElement(UiInsert {
          index:   0,
@@ -232,10 +228,10 @@ impl Translate {
             children:   vec![UiLeafElement::IconButton(UiIconButtonSpec {
                action_id:    CHAT_BAR_ACTION.to_owned(),
                icon_name:    "Language".to_owned(),
-               tooltip:      Some(clamp_tooltip(&tip)),
+               tooltip:      Some("Open Translate Modal".to_owned()),
                target_id:    None,
                payload_json: None,
-               color:        Some(UiColor::SemanticToken("icon-default".to_owned())),
+               color:        Some(color),
                active:       auto_on,
             })],
          }),
@@ -293,6 +289,16 @@ impl PluginV2 for Translate {
       let _ = cx.ui().clear_css();
    }
 
+   fn on_setting_changed_v2(
+      &mut self,
+      cx: &mut CxV2<'_, Self::Settings>,
+      _key: &str,
+      _value: &SettingValue,
+   ) {
+      // The button shows whether auto translate is on.
+      let _ = cx.ui().request_refresh();
+   }
+
    fn on_incoming_message_v2(
       &mut self,
       _cx: &mut CxV2<'_, Self::Settings>,
@@ -326,10 +332,15 @@ impl PluginV2 for Translate {
       let Some(msg) = parse_message_payload(payload_json) else {
          return Verdict::Pass;
       };
-      let Some(cache_key) = Self::draft_cache_key(&settings, &msg.content) else {
+      if msg.content.trim().is_empty() {
          return Verdict::Pass;
-      };
-      let Some(translated) = self.draft_cache.get(&cache_key).cloned() else {
+      }
+      let translated = Self::draft_cache_key(&settings, &msg.content)
+         .and_then(|key| self.draft_cache.get(&key).cloned());
+      let Some(translated) = translated else {
+         let _ = cx
+            .system()
+            .show_typed_toast(NOT_TRANSLATED, ToastKind::Warning);
          return Verdict::Pass;
       };
       if translated == msg.content {
