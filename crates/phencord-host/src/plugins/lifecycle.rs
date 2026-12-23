@@ -247,7 +247,7 @@ fn init_at_boot_inner(
    // Attach ONLY the native hooks required by enabled plugins (plus FakeNitro
    // if installed).
    let total_bus_caps = boot_bus_caps(active_caps(), cfg, fakenitro_installed);
-   if !total_bus_caps.is_empty() {
+   if !total_bus_caps.is_empty() || crate::wasm_bridge::may_start_plugins() {
       crate::plugin_bus::ensure_caps(total_bus_caps);
    }
    if start_wasm {
@@ -469,9 +469,12 @@ pub(super) fn restart_applies(spec: &PluginSpec) -> bool {
 }
 
 /// Returns `true` if `FakeNitro` or any `requires_restart` native plugin's
-/// enabled state differs from its boot-time state (drives the amber `Restart
-/// required!` banner in Plugins UI).
+/// enabled state differs from its boot-time state, or a WASM plugin needs a
+/// restart (drives the amber `Restart required!` banner in Plugins UI).
 pub fn needs_restart(cfg: &PhencordConfig) -> bool {
+   if crate::wasm_bridge::needs_restart(cfg) {
+      return true;
+   }
    if super::dispatch::waiting_for_ready()
       && crate::plugin_bus::attached_caps().contains(HookCaps::GATEWAY)
    {

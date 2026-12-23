@@ -55,6 +55,7 @@ use super::{
    next_config_gen,
    pre_scan_for_boot,
    precompile_update,
+   remember_gateway_event,
    tests_ui::{
       Guard,
       TempHome,
@@ -295,6 +296,26 @@ fn event_thread_runs_after_every_wake_up() {
          assert!(Instant::now() < deadline, "the event thread never ran");
          std::thread::yield_now();
       }
+   }
+   live::set(None);
+}
+
+#[test]
+fn event_thread_shortens_what_is_kept_for_later_plugins() {
+   let _g = Guard::acquire();
+   let host = WasmPluginHost::new(Arc::new(MockHostBackend::new()));
+   live::set(Some(Arc::clone(host.live())));
+   remember_gateway_event(1, Some(42), "READY", br#"{"user":{"id":"42"}}"#);
+   let long = format!(
+      r#"{{"id":"no server of ours","x":"{}"}}"#,
+      "x".repeat(2 << 20)
+   );
+   remember_gateway_event(1, None, "GUILD_UPDATE", long.as_bytes());
+   let deadline = Instant::now() + Duration::from_secs(10);
+   // The next one is news again once nothing is left of those before.
+   while !host.remember_gateway_event(1, None, "GUILD_UPDATE", long.as_bytes()) {
+      assert!(Instant::now() < deadline, "the event thread left them");
+      std::thread::sleep(Duration::from_millis(50));
    }
    live::set(None);
 }

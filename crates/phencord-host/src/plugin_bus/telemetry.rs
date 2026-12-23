@@ -327,7 +327,7 @@ const CRASH_REPORTS_ENV: &str = "DISCORD_DESKTOP_CRASH_REPORTS";
 const CRASH_REPORTS_MARKER_ENV: &str = "PHENCORD_CRASH_REPORTS_OFF";
 
 static CRASH_ENV_APPLIED: AtomicBool = AtomicBool::new(false);
-/// Last choice `NoTrack` asked for: `0` none yet, `1` allow, `2` block.
+/// The choice Discord started with: `0` none yet, `1` allow, `2` block.
 static CRASH_BLOCK_ASKED: AtomicU8 = AtomicU8::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -384,8 +384,7 @@ pub fn apply_crash_reports_at_boot(block: bool) {
    }
 }
 
-/// The crash-report choice `NoTrack` asked for last, if any.
-#[cfg(test)]
+/// Whether Discord started without crash reports, `None` in Safe Mode.
 pub fn crash_reports_block_asked() -> Option<bool> {
    match CRASH_BLOCK_ASKED.load(Ordering::Acquire) {
       0 => None,

@@ -436,20 +436,27 @@ pub(super) fn ready_account(raw: &[u8]) -> Option<u64> {
       .filter(|&id| id != 0)
 }
 
-/// Keeps the account of a `READY` while only incoming plugins need the Gateway
-/// observer. Any other event costs one name comparison here.
-fn keep_ready_account(connection: usize, event: &[u8], raw: &[u8]) {
-   if event != b"READY" || raw.len() > MAX_READY_LEN {
-      return;
+/// Keeps what Discord says about the signed-in accounts for incoming plugins
+/// and for plugins switched on later. Most events cost a few name comparisons.
+fn keep_session(connection: usize, event: &str, raw: &[u8]) {
+   let is_ready = event == "READY";
+   let short = raw.len() <= MAX_READY_LEN;
+   let mut account = None;
+   if is_ready && short {
+      let started = std::time::Instant::now();
+      account = ready_account(raw);
+      if let Some(user) = account {
+         crate::plugins::note_ready_account(connection, user);
+         log::info!(
+            "plugin_bus: signed-in account read from READY ({} KiB in {} us)",
+            raw.len() / 1024,
+            started.elapsed().as_micros()
+         );
+      }
    }
-   let started = std::time::Instant::now();
-   if let Some(user) = ready_account(raw) {
-      crate::plugins::note_ready_account(connection, user);
-      log::info!(
-         "plugin_bus: signed-in account read from READY ({} KiB in {} us)",
-         raw.len() / 1024,
-         started.elapsed().as_micros()
-      );
+   // Of a `READY` without an account only the fact that it came is kept.
+   if is_ready || short {
+      crate::wasm_bridge::remember_gateway_event(connection, account, event, raw);
    }
 }
 
@@ -513,21 +520,25 @@ pub(super) unsafe extern "C" fn detour_gateway_dispatch(
       // SAFETY: `event_ptr`/`event_len` is a valid non-null UTF-8 slice
       // borrowed from the caller.
       let ev_bytes = unsafe { std::slice::from_raw_parts(event_ptr, event_len) };
-      if !gateway_plugins {
+      let Ok(event) = std::str::from_utf8(ev_bytes) else {
+         return;
+      };
+      if ACTIVE_ACCOUNTS.load(Ordering::Relaxed) {
          // SAFETY: `payload_ptr`/`payload_len` is a valid byte slice borrowed
          // from the caller.
-         let raw = unsafe { std::slice::from_raw_parts(payload_ptr, payload_len) };
-         if ACTIVE_ACCOUNTS.load(Ordering::Relaxed) {
-            keep_ready_account(state, ev_bytes, raw);
-         }
+         keep_session(state, event, unsafe {
+            std::slice::from_raw_parts(payload_ptr, payload_len)
+         });
+      }
+      if !gateway_plugins {
          if spoilers_on {
+            // SAFETY: `payload_ptr`/`payload_len` is a valid byte slice
+            // borrowed from the caller.
+            let raw = unsafe { std::slice::from_raw_parts(payload_ptr, payload_len) };
             super::spoiler_reveal::record_gateway_message_bytes(ev_bytes, raw);
          }
          return;
       }
-      let Ok(event) = std::str::from_utf8(ev_bytes) else {
-         return;
-      };
       if !is_observed_gateway_event(event) {
          if spoilers_on && payload_len <= super::spoiler_reveal::MAX_SPOILER_EVENT_LEN {
             // SAFETY: `payload_ptr`/`payload_len` is a valid bounded byte
