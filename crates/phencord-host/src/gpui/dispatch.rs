@@ -119,7 +119,7 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
       Action::HistoryEveryone => super::page_history::show_everyone(),
       Action::HistoryTab(index) => super::page_history::show_tab(index),
       Action::HistoryProfile(id) => {
-         let _ = crate::actions::open_profile(id, None);
+         let _ = crate::actions::open_profile_card(id);
       },
       Action::HistoryPicture(url) => super::page_history::show_picture(Some(url)),
       Action::HistoryClosePicture => super::page_history::show_picture(None),

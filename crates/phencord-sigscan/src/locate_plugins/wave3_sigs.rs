@@ -159,6 +159,10 @@ pub struct Wave3HookSigs {
    /// Drop helper for the non-zero `sret` result returned by
    /// `open_user_profile_rva` (`accountPanelServerProfile`).
    pub open_user_profile_drop_rva:         Option<u64>,
+   /// Opens the small profile card at a point of a window.
+   pub open_profile_card_rva:              Option<u64>,
+   /// Returns the function that builds the card, given to the opener.
+   pub profile_card_fn_rva:                Option<u64>,
    /// Account panel builder referencing `"user-panel-account-trigger"` and
    /// `"account-target"` (`accountPanelServerProfile`).
    pub user_panel_account_trigger_rva:     Option<u64>,
@@ -205,7 +209,7 @@ pub struct Wave3HookSigs {
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 63;
+   pub const TOTAL_FIELDS: usize = 65;
    pub const TOTAL_OFFSET_FIELDS: usize = 9;
 
    /// Returns every scalar Wave 3/4 RVA field paired with its optional RVA.
@@ -293,6 +297,8 @@ impl Wave3HookSigs {
             "open_user_profile_drop_rva",
             self.open_user_profile_drop_rva,
          ),
+         ("open_profile_card_rva", self.open_profile_card_rva),
+         ("profile_card_fn_rva", self.profile_card_fn_rva),
          (
             "user_panel_account_trigger_rva",
             self.user_panel_account_trigger_rva,

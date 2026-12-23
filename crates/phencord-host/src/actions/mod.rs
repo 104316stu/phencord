@@ -22,6 +22,7 @@ mod notice;
 mod notify;
 mod ops;
 mod profile;
+mod profile_card;
 mod rest;
 mod rest_decode;
 mod store;
@@ -124,12 +125,15 @@ pub(crate) use ops::{
    set_status,
 };
 use phencord_sigscan::ActionSigs;
-#[allow(unused_imports)]
+#[cfg_attr(test, allow(unused_imports))]
 pub(crate) use profile::{
    has_open_profile_sigs,
    init as init_profile,
    open_profile,
+   open_profile_card,
 };
+#[allow(unused_imports)]
+pub(crate) use profile_card::init as init_profile_card;
 pub(crate) use rest::rest;
 pub(crate) use store::{
    StoreBackend,

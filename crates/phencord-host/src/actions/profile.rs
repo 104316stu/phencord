@@ -37,7 +37,7 @@ static OPEN_USER_PROFILE_DROP: AtomicUsize = AtomicUsize::new(0);
    test,
 ))]
 #[repr(C)]
-struct RawWeakEntity {
+pub(super) struct RawWeakEntity {
    id_lo:    u32,
    id_hi:    u32,
    weak_ptr: usize,
@@ -207,6 +207,16 @@ unsafe fn call_open_profile(
 /// are zero, sigscan RVAs/core action addresses are absent, or the target ABI
 /// is unsupported.
 pub(crate) fn open_profile(user_id: u64, guild_id: Option<u64>) -> bool {
+   open(user_id, guild_id, None)
+}
+
+/// Opens the small profile card of `user_id` at the mouse, or the profile modal
+/// where the card is not available.
+pub(crate) fn open_profile_card(user_id: u64) -> bool {
+   open(user_id, None, super::profile_card::mouse())
+}
+
+fn open(user_id: u64, guild_id: Option<u64>, card_at: Option<[f32; 2]>) -> bool {
    if user_id == 0 || guild_id == Some(0) {
       return false;
    }
@@ -215,7 +225,7 @@ pub(crate) fn open_profile(user_id: u64, guild_id: Option<u64>) -> bool {
       all(target_os = "windows", target_arch = "x86_64"),
    )))]
    {
-      let _ = (user_id, guild_id);
+      let _ = (user_id, guild_id, card_at);
       false
    }
    #[cfg(any(
@@ -296,12 +306,18 @@ pub(crate) fn open_profile(user_id: u64, guild_id: Option<u64>) -> bool {
                   release_weak_entity_ref(weak_ptr);
                   return;
                };
-               let weak = RawWeakEntity {
+               let mut weak = RawWeakEntity {
                   id_lo,
                   id_hi,
                   weak_ptr,
                   type_id,
                };
+               if let Some(at) = card_at {
+                  match super::profile_card::open(user_id, at, entry.window_ptr, app_ptr, weak) {
+                     Ok(()) => return,
+                     Err(back) => weak = back,
+                  }
+               }
                let (guild_tag, guild_val) = encode_profile_guild_args(guild_id);
                let mut sret = OutBuf::<0x40>::new();
                call_open_profile(

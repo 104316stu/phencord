@@ -22,6 +22,7 @@ mod delete_handler;
 mod message_gates;
 mod presence;
 #[cfg(test)] mod presence_tests;
+mod profile_card;
 mod taskbar_badge;
 mod telemetry;
 #[cfg(test)] mod tests;
