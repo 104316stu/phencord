@@ -350,7 +350,11 @@ fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>) {
          },
          UiOp::InsertElement(ins) => {
             if let Some(ui) = convert_ui_element(plugin_id, &ins.element) {
-               let _ = node.insert(ins.index as usize, &ui);
+               let index = ins.index as usize;
+               let _ = match crate::gpui::chat_button_extra(plugin_id, &ins.element) {
+                  Some(extra) => node.insert_chat_button(index, &ui, extra),
+                  None => node.insert(index, &ui),
+               };
             }
          },
          UiOp::AttachClick(b) => {

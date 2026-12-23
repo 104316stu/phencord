@@ -396,6 +396,22 @@ impl<'a> UiNode<'a> {
       unsafe { raw::insert_child(self.div, index, elem) }
    }
 
+   /// [`Self::insert`] for a button of the chat bar with more than `ui` can
+   /// say.
+   pub(super) fn insert_chat_button(
+      &mut self,
+      index: usize,
+      ui: &Ui,
+      extra: crate::gpui::ChatButtonExtra,
+   ) -> bool {
+      let Some(elem) = crate::gpui::build_chat_button(ui, self.plugin, extra) else {
+         return self.insert(index, ui);
+      };
+      // SAFETY: `div` is live and not laid out yet; `elem` was built for this
+      // frame.
+      unsafe { raw::insert_child(self.div, index, elem) }
+   }
+
    /// Draws a part of the personal history plugin in this element.
    pub(super) fn draw_history(&mut self, part: &str) {
       use crate::gpui::HistoryPart as Part;

@@ -9,6 +9,7 @@ mod builder_inputs;
 #[forbid(unsafe_code)] mod cache;
 mod callbacks;
 #[forbid(unsafe_code)] mod card_server_info;
+#[forbid(unsafe_code)] mod chat_modal;
 #[forbid(unsafe_code)] mod dispatch;
 #[forbid(unsafe_code)] mod dispatch_async;
 #[forbid(unsafe_code)] mod modal;
@@ -43,6 +44,26 @@ pub use cache::{
    flush_pending_config_save,
    invalidate_ui_caches,
    on_native_input_changed,
+};
+pub(crate) use chat_modal::{
+   ButtonExtra as ChatButtonExtra,
+   build as build_chat_window,
+   build_button as build_chat_button,
+   button_extra as chat_button_extra,
+   clicked as chat_button_clicked,
+   is_open as chat_window_is_open,
+};
+#[cfg(target_os = "windows")]
+pub(crate) use chat_modal::{
+   Key as ChatKey,
+   close as close_chat_window,
+   press as press_chat_key,
+   takes_keys as chat_window_takes_keys,
+};
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) use chat_modal::{
+   open_for_tests as open_chat_window_for_tests,
+   typed_for_tests as typed_in_chat_window,
 };
 pub use modal::build_modal_overlay_element;
 #[allow(unused_imports)]

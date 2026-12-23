@@ -3,6 +3,7 @@
 
 use std::{
    ffi::c_void,
+   panic::AssertUnwindSafe,
    sync::PoisonError,
 };
 
@@ -22,6 +23,10 @@ use super::{
       commit_theme_param,
       mutate_config_and_reload,
       mutate_config_save_only,
+   },
+   chat_modal::{
+      self,
+      Control,
    },
    dispatch::dispatch_action,
    dispatch_async::spawn_update_check,
@@ -56,12 +61,44 @@ pub(super) static RESTART_MD_VTBL: RcFnVtbl =
 pub(super) static ACTION_MD_VTBL: RcFnVtbl =
    RcFnVtbl::sized(action_mouse_down as *const c_void, 0, 1);
 
+pub(super) static RIGHT_MD_VTBL: RcFnVtbl =
+   RcFnVtbl::sized(right_mouse_down as *const c_void, 0, 1);
+
+/// Gives `run` the control behind `self_ptr` when it is in a window over the
+/// chat. Those are no part of the settings window, which is not drawn again.
+///
+/// # Safety
+/// `self_ptr` must be null or point to the id of an action.
+unsafe fn in_chat(self_ptr: *const u64, run: impl FnOnce(Control)) -> bool {
+   if self_ptr.is_null() {
+      return false;
+   }
+   // SAFETY: forwarded contract.
+   let id = unsafe { *self_ptr };
+   std::panic::catch_unwind(AssertUnwindSafe(|| {
+      let Some(Action::Chat(control)) = lookup_action(id) else {
+         return false;
+      };
+      run(control);
+      true
+   }))
+   .unwrap_or(true)
+}
+
 unsafe extern "C" fn switch_callback(
    self_ptr: *const u64,
    checked: u8,
    window: *mut c_void,
    app: *mut c_void,
 ) {
+   // SAFETY: `self_ptr` is the pinned action id of the switch.
+   if unsafe {
+      in_chat(self_ptr, |switch| {
+         chat_modal::switched(switch, checked != 0)
+      })
+   } {
+      return;
+   }
    if self_ptr.is_null() {
       return;
    }
@@ -249,12 +286,38 @@ unsafe extern "C" fn action_mouse_down(
    });
 }
 
+/// [`action_mouse_down`] for the right button only.
+unsafe extern "C" fn right_mouse_down(
+   self_ptr: *const u64,
+   event: *const c_void,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *mut c_void,
+   app: *mut c_void,
+) {
+   // SAFETY: Discord passes the live `MouseDownEvent`, or null.
+   if unsafe { crate::ui_tap::is_right_button(event) } {
+      // SAFETY: forwards the arguments of this call.
+      unsafe { action_mouse_down(self_ptr, event, phase, hitbox, window, app) };
+   }
+}
+
 unsafe extern "C" fn select_callback(
    self_ptr: *const u64,
    value: *const SharedString,
    window: *mut c_void,
    app: *mut c_void,
 ) {
+   let chosen = |list| {
+      // SAFETY: Discord passes the live value of the chosen option.
+      if let Some(value) = unsafe { shared_string_to_str(value) } {
+         chat_modal::selected(list, value);
+      }
+   };
+   // SAFETY: `self_ptr` is the pinned action id of the list.
+   if unsafe { in_chat(self_ptr, chosen) } {
+      return;
+   }
    if self_ptr.is_null() {
       return;
    }

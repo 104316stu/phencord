@@ -56,7 +56,10 @@ use std::sync::{
    },
 };
 
-pub(crate) use listen::decode_click_event;
+pub(crate) use listen::{
+   decode_click_event,
+   is_right_button,
+};
 #[allow(unused_imports)] pub use node::AncestorInfo;
 pub use node::UiNode;
 #[cfg(test)]

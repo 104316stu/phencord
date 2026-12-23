@@ -259,6 +259,14 @@ unsafe fn before_div_with(
          crate::native_input::ensure_ui_thread_hook();
       }
       super::refresh::saw_main_window(window as usize);
+      if crate::gpui::chat_window_is_open() {
+         if let Some(elem) = crate::gpui::build_chat_window() {
+            // Over all else, as the last child.
+            // SAFETY: `div` is live and not laid out yet; `elem` was built for
+            // this frame.
+            unsafe { super::raw::insert_child(div, usize::MAX, elem) };
+         }
+      }
    }
    let table = table();
    let has_wasm_ui = crate::wasm_v2_io::has_any_ui_hook();

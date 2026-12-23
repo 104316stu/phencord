@@ -227,7 +227,7 @@ pub(crate) fn icon_id(name: &str) -> Option<u16> {
 }
 
 impl Builder {
-   fn ui_div(&self, ui: &Ui, plugin: usize) -> Option<RawDiv> {
+   pub(super) fn ui_div(&self, ui: &Ui, plugin: usize) -> Option<RawDiv> {
       Some(match ui {
          Ui::Text {
             text,
@@ -298,7 +298,14 @@ impl Builder {
             let icon = icon_id(icon);
             let rgba = |color| hsla_to_rgba_u32(self.ui_color(color));
             let fg = color
-               .and_then(|c| Some((rgba(c)?, rgba(UiColor::Strong)?)))
+               .and_then(|c| {
+                  // A colour that tells a state stays under the mouse.
+                  let hover = match c {
+                     UiColor::Rgb(_) => c,
+                     _ => UiColor::Strong,
+                  };
+                  Some((rgba(c)?, rgba(hover)?))
+               })
                .unwrap_or(FG_ICON_MUTED);
             let mut btn = self.icon_button_styled(
                &id,
@@ -361,7 +368,7 @@ impl Builder {
 
    /// Like `push_str`, but the string belongs to Discord instead of Phencord's
    /// intern table.
-   fn push_owned_str(&self, mut parent: RawDiv, text: &str) -> Option<RawDiv> {
+   pub(super) fn push_owned_str(&self, mut parent: RawDiv, text: &str) -> Option<RawDiv> {
       let child_str = self.sym.div_child_str?;
       let ss = crate::ui_tap::owned_shared_string(text)?;
       let mut out = RawDiv::zeroed();

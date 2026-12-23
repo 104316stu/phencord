@@ -12,6 +12,7 @@ use super::{
       ACTION_MD_VTBL,
       BACKDROP_MD_VTBL,
       RESTART_MD_VTBL,
+      RIGHT_MD_VTBL,
    },
    raw_div::{
       RawAnyElement,
@@ -178,6 +179,11 @@ impl Builder {
    pub(super) fn on_mouse_down_action(&self, d: RawDiv, action: Action) -> RawDiv {
       let ptr = box_ptr_for_action(action);
       self.on_mouse_down_data(d, ptr.cast(), &ACTION_MD_VTBL)
+   }
+
+   pub(super) fn on_right_mouse_down_action(&self, d: RawDiv, action: Action) -> RawDiv {
+      let ptr = box_ptr_for_action(action);
+      self.on_mouse_down_data(d, ptr.cast(), &RIGHT_MD_VTBL)
    }
 
    pub(super) fn on_mouse_down_close(&self, d: RawDiv) -> RawDiv {

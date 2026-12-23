@@ -121,3 +121,34 @@ fn the_wheel_reaches_discord_too() {
    assert!(is_focused(FIELD), "scrolling does not end the typing");
    ui_tap::forget_main_window();
 }
+
+#[test]
+fn a_window_over_the_chat_takes_every_key_until_escape() {
+   let page = Page::open();
+   blur();
+   // Not on screen yet, so nothing may get lost.
+   crate::gpui::open_chat_window_for_tests(false);
+   assert_eq!(page.send(&[(WM_KEYDOWN, VK_K)]), [(WM_KEYDOWN, VK_K)]);
+
+   crate::gpui::open_chat_window_for_tests(true);
+   let keys = [
+      (WM_KEYDOWN, 0x35),
+      (WM_KEYDOWN, 0x61),
+      (WM_KEYDOWN, VK_K),
+      (WM_CHAR, 0x6B),
+      (WM_SYSKEYDOWN, VK_K),
+   ];
+   assert_eq!(page.send(&keys), []);
+   assert_eq!(
+      crate::gpui::typed_in_chat_window().as_deref(),
+      Some("05 01 yyyy -- -- --")
+   );
+   assert_eq!(page.send(&[(WM_SYSKEYDOWN, VK_F4)]), [(
+      WM_SYSKEYDOWN,
+      VK_F4
+   )]);
+
+   assert_eq!(page.send(&[(WM_KEYDOWN, VK_ESCAPE)]), []);
+   assert!(!crate::gpui::chat_window_is_open());
+   assert_eq!(page.send(&[(WM_KEYDOWN, VK_K)]), [(WM_KEYDOWN, VK_K)]);
+}

@@ -135,6 +135,10 @@ pub(crate) fn dispatch_ui_action(action: UiAction) -> bool {
    };
    match slot.kind {
       state::ActionKind::UiAction => {
+         let shift = (action.modifiers & MOD_SHIFT) != 0;
+         if crate::gpui::chat_button_clicked(&slot.plugin_id, &slot.action_id, shift) {
+            return false;
+         }
          if let Some(cb) = state::callbacks().on_ui_action {
             let ev = UiActionEvent {
                action_id:    slot.action_id,

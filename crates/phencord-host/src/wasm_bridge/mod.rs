@@ -194,6 +194,14 @@ pub(crate) use worker::{
    request_reset,
 };
 
+/// Seconds the local time zone is ahead of UTC at `unix_secs`, `None` when the
+/// zone is unknown.
+pub(crate) fn local_utc_offset(unix_secs: i64) -> Option<i32> {
+   v2_backend_policy::local_utc_offset_at(unix_secs)
+      .ok()
+      .flatten()
+}
+
 static BRIDGE: OnceLock<Mutex<WasmBridgeState>> = OnceLock::new();
 
 pub(super) struct WasmBridgeState {
