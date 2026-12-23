@@ -3,6 +3,7 @@
 
 mod diff;
 mod model;
+pub(crate) mod saved;
 mod view;
 
 use std::{
@@ -178,6 +179,7 @@ pub(crate) fn publish(
       model::learn_from_users(&mut avatars, serde_json::from_str(raw).unwrap_or_default());
    }
    events.append(&mut newer);
+   saved::keep(model::wanted(&avatars, &events));
    let rows = model::rows(events, &avatars, request.avatars, offset);
    log::info!("history: {panel_id} with {} rows", rows.len());
    let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);

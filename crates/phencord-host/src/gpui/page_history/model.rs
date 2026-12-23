@@ -5,9 +5,16 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::diff::{
-   Line,
-   diff,
+use super::{
+   diff::{
+      Line,
+      diff,
+   },
+   saved::{
+      self,
+      State,
+      Wanted,
+   },
 };
 
 /// Longest side of a change; Discord allows bios of 190 characters, or more for
@@ -26,6 +33,14 @@ pub(super) struct Event {
    before:        Option<String>,
    #[serde(default, rename = "a")]
    after:         Option<String>,
+   /// Why a friendship ended, once it is known.
+   #[serde(default, rename = "r")]
+   reason:        Option<String>,
+   /// It was noticed when Discord started.
+   #[serde(default, rename = "o")]
+   offline:       bool,
+   #[serde(default, rename = "x")]
+   blocked:       bool,
 }
 
 /// What is known about someone; only the picture is needed.
@@ -127,6 +142,25 @@ pub(super) fn learn_from_users(avatars: &mut Avatars, users: BTreeMap<String, Pr
    avatars.extend(users.into_iter().map(|(id, p)| (id, p.avatar)));
 }
 
+/// The pictures worth saving: first those that people have now.
+pub(super) fn wanted(avatars: &Avatars, events: &[Event]) -> Vec<Wanted> {
+   let now = avatars.iter().map(|(user, hash)| (user, hash, true));
+   let old = events
+      .iter()
+      .rev()
+      .filter(|e| e.k == "avatar")
+      .flat_map(|e| [(&e.u, &e.after, false), (&e.u, &e.before, false)]);
+   now.chain(old)
+      .filter_map(|(user, hash, now)| {
+         Some(Wanted {
+            user: user.clone(),
+            hash: hash.clone().filter(|h| !h.is_empty())?,
+            now,
+         })
+      })
+      .collect()
+}
+
 /// Newest first. `offset` gives the local time zone at a Unix time.
 pub(super) fn rows(
    mut events: Vec<Event>,
@@ -175,6 +209,7 @@ fn title(e: &Event) -> String {
       "bio" if missing(&e.after) => "Removed their bio",
       "bio" => "Changed bio",
       "friendAdded" => "New friend",
+      "youRemoved" if e.blocked => "You blocked them",
       "youRemoved" => "You removed them",
       "unfriended" => "No longer your friend",
       other => other,
@@ -187,16 +222,44 @@ fn change(e: &Event) -> Change {
    match e.k.as_str() {
       "avatar" => {
          Change::Picture([
-            picture_url(&e.u, e.before.as_deref(), 128),
-            picture_url(&e.u, e.after.as_deref(), 128),
+            picture(&e.u, e.before.as_deref()),
+            picture(&e.u, e.after.as_deref()),
          ])
       },
       "bio" => Change::Bio(diff(&before, &after)),
       "username" | "displayName" => Change::Name([before, after]),
-      "friendAdded" | "youRemoved" | "unfriended" if !after.is_empty() && after != e.n => {
-         Change::Note(format!("@{after}"))
-      },
+      "friendAdded" | "youRemoved" | "unfriended" => note(e, &after),
       _ => Change::None,
+   }
+}
+
+/// The username and what is known about a change of a friendship.
+fn note(e: &Event, username: &str) -> Change {
+   let name = (!username.is_empty() && username != e.n).then(|| format!("@{username}"));
+   let reason = (e.k == "unfriended").then(|| {
+      match e.reason.as_deref() {
+         Some("deleted") => "Deleted account",
+         Some("deletedLater") => "Account is deleted now, maybe the reason",
+         Some("manual") => "Their account still exists: one of you removed the other",
+         _ => "Reason unknown",
+      }
+      .to_owned()
+   });
+   let offline = e.offline.then(|| "noticed when Discord started".to_owned());
+   let parts: Vec<String> = [name, reason, offline].into_iter().flatten().collect();
+   if parts.is_empty() {
+      Change::None
+   } else {
+      Change::Note(parts.join(" \u{b7} "))
+   }
+}
+
+/// The saved picture, else Discord's while it may still be there.
+fn picture(user: &str, hash: Option<&str>) -> Option<String> {
+   match hash.map_or(State::Unknown, |hash| saved::state(user, hash)) {
+      State::Saved(url) => Some(url),
+      State::Gone => None,
+      State::Unknown => picture_url(user, hash, 128),
    }
 }
 
@@ -317,12 +380,15 @@ mod tests {
 
    fn event(k: &str, before: Option<&str>, after: Option<&str>) -> Event {
       Event {
-         at:     0,
-         u:      "4194304".to_owned(),
-         n:      "zed".to_owned(),
-         k:      k.to_owned(),
-         before: before.map(str::to_owned),
-         after:  after.map(str::to_owned),
+         at:      0,
+         u:       "4194304".to_owned(),
+         n:       "zed".to_owned(),
+         k:       k.to_owned(),
+         before:  before.map(str::to_owned),
+         after:   after.map(str::to_owned),
+         reason:  None,
+         offline: false,
+         blocked: false,
       }
    }
 
@@ -369,7 +435,10 @@ mod tests {
       );
       assert_eq!((all[1].id, all[1].initial.as_str()), (None, "?"));
       assert_eq!(all[1].change, Change::Picture([None, None]));
-      assert_eq!(all[2].change, Change::Note("@old".to_owned()));
+      assert_eq!(
+         all[2].change,
+         Change::Note("@old \u{b7} Reason unknown".to_owned())
+      );
       assert_eq!(all[2].avatar, None);
       assert!(all[2].bad && !all[0].bad);
    }
@@ -445,5 +514,22 @@ mod tests {
          is("No longer your friend", "All Unfriends Friends")
       );
       assert_eq!(shown("later"), is("later", "All"));
+   }
+
+   #[test]
+   fn tells_why_a_friendship_ended() {
+      let read = |json: &str| serde_json::from_str::<Event>(json).unwrap();
+      let e = read(r#"{"at":1,"u":"1","n":"Bo","k":"unfriended","a":"bo","r":"deleted","o":true}"#);
+      assert_eq!(
+         change(&e),
+         Change::Note("@bo \u{b7} Deleted account \u{b7} noticed when Discord started".to_owned())
+      );
+      let e = read(r#"{"at":1,"u":"1","n":"bo","k":"unfriended","a":"bo"}"#);
+      assert_eq!(change(&e), Change::Note("Reason unknown".to_owned()));
+      let e = read(r#"{"at":1,"u":"1","n":"bo","k":"youRemoved","a":"bo","x":true}"#);
+      assert_eq!(
+         (change(&e), title(&e).as_str()),
+         (Change::None, "You blocked them")
+      );
    }
 }
