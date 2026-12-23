@@ -15,7 +15,6 @@ use phencord_sdk::types::HostError;
 use crate::{
    limits::TokenBucket,
    security_v2::{
-      MAX_URL_BYTES,
       has_ctrl_or_bidi,
       is_public_hostname,
       parse_safe_url,
@@ -25,6 +24,9 @@ use crate::{
 pub const MAX_HTTP_HEADERS: usize = 8;
 pub const MAX_HTTP_HEADER_NAME_BYTES: usize = 64;
 pub const MAX_HTTP_HEADER_VALUE_BYTES: usize = 1_024;
+/// Longer than other addresses may be: a translator gets the whole message in
+/// it, with each letter of some languages as six.
+pub const MAX_HTTP_URL_BYTES: usize = 24 * 1024;
 pub const MAX_HTTP_REQUEST_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_HTTP_RESPONSE_BODY_BYTES: usize = 512 * 1024;
 pub const MAX_HTTP_ERROR_BODY_BYTES: usize = 16 * 1024;
@@ -343,7 +345,7 @@ fn validate_http_url_base(raw: &str) -> Result<(String, String), HostError> {
    if raw.contains('#') || raw.chars().any(char::is_whitespace) {
       return Err(HostError::InvalidArgument);
    }
-   let parsed = parse_safe_url(raw, MAX_URL_BYTES)?;
+   let parsed = parse_safe_url(raw, MAX_HTTP_URL_BYTES)?;
    if parsed.scheme != "https" || parsed.has_userinfo {
       return Err(HostError::InvalidArgument);
    }
@@ -681,7 +683,10 @@ mod tests {
          assert!(is_allowed_http_url(good, &[]), "must allow {good}");
       }
 
-      let overlong = format!("https://pronoundb.org/api/v2/{}", "a".repeat(MAX_URL_BYTES));
+      let overlong = format!(
+         "https://pronoundb.org/api/v2/{}",
+         "a".repeat(MAX_HTTP_URL_BYTES)
+      );
       assert_eq!(
          validate_http_request(&req(HttpFetchMethod::Get, &overlong), &[]),
          Err(HostError::LimitExceeded)

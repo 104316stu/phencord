@@ -286,6 +286,15 @@ pub(super) fn of(service: &str, from: bool) -> &'static [(&'static str, &'static
    if from { all } else { &all[1..] }
 }
 
+/// The name of a language that a service detected, or its code.
+pub(super) fn name(code: &str) -> &str {
+   [&GOOGLE[..], &DEEPL, &KAGI]
+      .into_iter()
+      .flatten()
+      .find(|(known, _)| known.eq_ignore_ascii_case(code))
+      .map_or(code, |(_, name)| name)
+}
+
 #[cfg(test)]
 mod tests {
    use super::*;

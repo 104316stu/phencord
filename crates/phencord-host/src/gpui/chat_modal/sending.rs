@@ -358,5 +358,10 @@ mod tests {
       let answer = job.run().unwrap();
       assert!(answer.to_lowercase().contains("hello world"), "{answer}");
       assert!(answer.contains("<@123456789012345678> <:pepe:123456789012345678>"));
+
+      let long = "привет мир, как дела? ".repeat(90);
+      let job = Job::of(&on, &json!({ "content": long })).unwrap();
+      let answer = job.run().unwrap();
+      assert!(answer.len() > 1500 && answer.is_ascii(), "{answer}");
    }
 }

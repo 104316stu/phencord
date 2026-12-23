@@ -17,6 +17,7 @@ use phencord_sdk::{
    UiAncestorInfo,
    UiColor,
    UiElement,
+   UiInsert,
    UiLeafElement,
    UiNodeSnapshot,
    UiOp,
@@ -38,9 +39,9 @@ use crate::{
    },
    parse::{
       MAX_MSG_CACHE,
-      MAX_TOOLTIP_BYTES,
-      clamp_tooltip,
+      MAX_MSG_TEXT_BYTES,
       parse_message_payload,
+      text_pieces,
    },
 };
 
@@ -202,7 +203,7 @@ fn message_menu_chip_and_cleanup() {
    let mut h = TestHarnessV2::<Translate>::new();
    h.enable().unwrap();
    assert_eq!(h.host().menu_contributors, vec![MenuKind::Message]);
-   assert_eq!(h.host().ui_targets.len(), 2);
+   assert_eq!(h.host().ui_targets.len(), 3);
 
    // The chat bar gets a single "Language" button, before Discord's own.
    let bar_ops = h.dispatch_ui(&UiNodeSnapshot {
@@ -262,15 +263,44 @@ fn message_menu_chip_and_cleanup() {
       automation_id: None,
       label:         None,
    }];
-   let chip_ops = h.dispatch_ui(&msg_node("message-accessories-after", anc.clone()));
+   let chip_ops = h.dispatch_ui(&msg_node("el", anc.clone()));
    assert_eq!(chip_ops.len(), 1);
-   assert!(matches!(&chip_ops[0], UiOp::PushElement(UiElement::Row(_))));
+   let UiOp::InsertElement(UiInsert {
+      element: UiElement::Column(column),
+      ..
+   }) = &chip_ops[0]
+   else {
+      panic!("expected a column, got {chip_ops:?}");
+   };
+   assert!(matches!(&column.children[..],
+      [UiLeafElement::Text(text), UiLeafElement::Text(from), UiLeafElement::Button(b)]
+         if text.text == "hello" && from.text == "fr" && b.target_id.as_deref() == Some(mid)));
+
+   // The bar over the message has the button too, before the last one.
+   let bar = |id: &str| {
+      UiNodeSnapshot {
+         matched_target_idx: 2,
+         child_count: 5,
+         ..msg_node("", vec![UiAncestorInfo {
+            id_name:       Some(format!("message-row-{id}")),
+            id_number:     None,
+            automation_id: None,
+            label:         None,
+         }])
+      }
+   };
+   let ops = h.dispatch_ui(&bar(mid));
+   assert!(matches!(&ops[..], [UiOp::InsertElement(ins)] if ins.index == 4));
+   assert!(h.dispatch_ui(&bar("140000000000000043")).is_empty());
+   h.dispatch_ui_action(&UiActionEvent {
+      action_id:    "translate.message".to_owned(),
+      target_id:    Some(mid.to_owned()),
+      payload_json: None,
+   });
+   assert_eq!(h.host().http_requests.len(), 2);
 
    // Missing ancestor yields no chip.
-   assert!(
-      h.dispatch_ui(&msg_node("message-accessories-after", Vec::new()))
-         .is_empty()
-   );
+   assert!(h.dispatch_ui(&msg_node("el", Vec::new())).is_empty());
 
    // Dismiss button via on_ui_action_v2 removes chip.
    h.dispatch_ui_action(&UiActionEvent {
@@ -279,18 +309,12 @@ fn message_menu_chip_and_cleanup() {
       payload_json: None,
    });
    assert!(h.plugin().cached_translation(mid).is_none());
-   assert!(
-      h.dispatch_ui(&msg_node("message-accessories-after", anc))
-         .is_empty()
-   );
+   assert!(h.dispatch_ui(&msg_node("el", anc)).is_empty());
 
    // In-flight cancel on disable & tooltip clamp.
    let mut h2 =
       TestHarnessV2::with_plugin(Translate::default(), MockHostV2::for_plugin::<Translate>());
    h2.enable().unwrap();
-   let tip = clamp_tooltip(&format!("{}x\u{202E}", "é".repeat(200)));
-   assert!(tip.len() <= MAX_TOOLTIP_BYTES);
-   assert!(!tip.contains('\u{202E}'));
 
    for i in 0..=MAX_MSG_CACHE {
       let id = format!("{}", 140_000_000_000_000_000u64 + i as u64);
@@ -311,6 +335,15 @@ fn message_menu_chip_and_cleanup() {
 }
 
 #[test]
+fn long_translations_come_in_pieces() {
+   let long = "é".repeat(1_000);
+   let pieces: Vec<_> = text_pieces(&long).collect();
+   assert!(pieces.len() > 1 && pieces.iter().all(|piece| piece.len() <= 512));
+   assert_eq!(pieces.concat(), long);
+   assert_eq!(text_pieces("").count(), 0);
+}
+
+#[test]
 fn sent_messages_are_left_to_phencord() {
    let mut h = TestHarnessV2::<Translate>::new();
    h.enable().unwrap();
@@ -322,9 +355,9 @@ fn sent_messages_are_left_to_phencord() {
 
 #[test]
 fn streaming_parsers_skip_null_elements_and_drain_after_limits() {
-   let g_long = json!({ "translation": "a".repeat(3_000), "sourceLanguage": "de" }).to_string();
+   let g_long = json!({ "translation": "a".repeat(9_000), "sourceLanguage": "de" }).to_string();
    let g_long_res = parse_translate_response(TranslateService::Google, g_long.as_bytes()).unwrap();
-   assert_eq!(g_long_res.text.len(), 2_000);
+   assert_eq!(g_long_res.text.len(), MAX_MSG_TEXT_BYTES);
    assert_eq!(g_long_res.detected_source.as_deref(), Some("de"));
 
    let d_nulls = json!({

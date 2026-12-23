@@ -10,6 +10,7 @@ use super::{
    Control,
    SILENT_TYPING,
    TRANSLATE,
+   translation,
 };
 use crate::{
    gpui::{
@@ -44,13 +45,19 @@ const BUBBLE_GAP_PX: f32 = 40.0;
 pub(crate) enum Extra {
    RightClick,
    Strike,
+   /// Not a button: the translation under the message with this id.
+   Translation(u64),
 }
 
-/// What to add to an element of a plugin, `None` for all but the buttons of the
-/// chat bar that need it.
+/// What to add to an element of a plugin, `None` for all but those that need
+/// it.
 pub(crate) fn extra(plugin_id: &str, element: &UiElement) -> Option<Extra> {
-   let UiElement::Row(row) = element else {
-      return None;
+   let row = match element {
+      UiElement::Row(row) => row,
+      UiElement::Column(column) if plugin_id == TRANSLATE => {
+         return translation::message(column).map(Extra::Translation);
+      },
+      _ => return None,
    };
    let [UiLeafElement::IconButton(button)] = &row.children[..] else {
       return None;
@@ -65,6 +72,9 @@ pub(crate) fn extra(plugin_id: &str, element: &UiElement) -> Option<Extra> {
 /// Builds `ui` of the plugin with registry index `plugin` for this frame.
 pub(crate) fn build(ui: &Ui, plugin: usize, extra: Extra) -> Option<RawAnyElement> {
    let b = Builder::new(SYMBOLS.get()?);
+   if let Extra::Translation(message) = extra {
+      return Some(b.div_into_any(translation::build(&b, ui, plugin, message)?));
+   }
    let button = b.ui_div(ui, plugin)?;
    let button = match extra {
       Extra::RightClick => {
@@ -93,6 +103,7 @@ pub(crate) fn build(ui: &Ui, plugin: usize, extra: Extra) -> Option<RawAnyElemen
             None => button,
          }
       },
+      Extra::Translation(_) => button,
    };
    Some(b.div_into_any(button))
 }

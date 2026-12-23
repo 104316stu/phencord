@@ -15,15 +15,13 @@ use api::{
    parse_translate_response,
 };
 use parse::{
-   MAX_DISPLAY_BYTES,
    MAX_MSG_CACHE,
    MAX_TRANSLATION_CACHE,
    ancestor_message_id,
-   clamp_tooltip,
    is_snowflake,
    parse_message_payload,
    sanitize_text,
-   truncate_utf8_bytes,
+   text_pieces,
 };
 use phencord_sdk::{
    BoundedCache,
@@ -62,9 +60,12 @@ pub use settings::TranslateSettings;
 const MAX_IN_FLIGHT_HTTP: usize = 2;
 /// Place of the chat bar in [`translate_ui_targets`].
 const CHAT_BAR_TARGET: u16 = 0;
+const MESSAGE_TARGET: u16 = 1;
+const MESSAGE_BAR_TARGET: u16 = 2;
 const CHAT_BAR_ACTION: &str = "translate.chatbar";
 /// The button while auto translate is on, Discord's `--green-360`.
 const AUTO_ON_RGBA: u32 = 0x23A5_5AFF;
+const TRANSLATE_ACTION: &str = "translate.message";
 const DISMISS_ACTION: &str = "translate.dismiss";
 const MENU_TRANSLATE_ID: &str = "translate.msg";
 const MENU_DISMISS_ID: &str = "translate.dismiss";
@@ -74,7 +75,6 @@ const RATE_LIMIT_BACKOFF_MS: u64 = 15_000;
 struct CachedTranslation {
    text:            String,
    detected_source: Option<String>,
-   service:         TranslateService,
 }
 
 #[derive(Clone, Debug)]
@@ -92,9 +92,16 @@ pub fn translate_ui_targets() -> Vec<UiTarget> {
          child: UiLeafTarget::Id("emoji-tooltip".to_owned()),
          depth: 1,
       }),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
-         "message-accessories-after".to_owned(),
-      )),
+      // The message that a text is in, for the translation at its end.
+      UiTarget::ParentOf(ParentTarget {
+         child: UiLeafTarget::IdOrAutomationPrefix("message-content-".to_owned()),
+         depth: 1,
+      }),
+      // The bar over a message; each of its buttons has an element of its own.
+      UiTarget::ParentOf(ParentTarget {
+         child: UiLeafTarget::IdOrAutomation("bar-text-{}-{}".to_owned()),
+         depth: 2,
+      }),
    ]
 }
 
@@ -181,6 +188,40 @@ impl Translate {
             cx.log().warn("translate request failed to queue");
          },
       }
+   }
+
+   fn translate_message(&mut self, cx: &mut CxV2<'_, TranslateSettings>, msg_id: &str) {
+      let Some(text) = self.msg_texts.get(msg_id).cloned() else {
+         return;
+      };
+      let settings = cx.settings().clone();
+      self.dispatch_fetch(
+         cx,
+         &text,
+         msg_id,
+         &settings.received_input,
+         &settings.received_output,
+      );
+   }
+
+   /// The button in the bar over a message that has text.
+   fn message_bar_button(&self, node: &UiNodeSnapshot) -> Option<UiOp> {
+      let msg_id = ancestor_message_id(&node.ancestors)?;
+      if !self.msg_texts.contains_key(&msg_id) {
+         return None;
+      }
+      Some(UiOp::InsertElement(UiInsert {
+         index:   node.child_count.saturating_sub(1),
+         element: UiElement::Leaf(UiLeafElement::IconButton(UiIconButtonSpec {
+            action_id:    TRANSLATE_ACTION.to_owned(),
+            icon_name:    "Language".to_owned(),
+            tooltip:      Some("Translate".to_owned()),
+            target_id:    Some(msg_id),
+            payload_json: None,
+            color:        Some(UiColor::SemanticToken("icon-default".to_owned())),
+            active:       false,
+         })),
+      }))
    }
 
    /// Phencord opens the translate window on a click, and turns auto translate
@@ -348,17 +389,7 @@ impl PluginV2 for Translate {
             let _ = cx.ui().request_refresh();
          },
          MENU_TRANSLATE_ID => {
-            let Some(text) = self.msg_texts.get(msg_id).cloned() else {
-               return;
-            };
-            let settings = cx.settings().clone();
-            self.dispatch_fetch(
-               cx,
-               &text,
-               msg_id,
-               &settings.received_input,
-               &settings.received_output,
-            );
+            self.translate_message(cx, msg_id);
          },
          _ => {},
       }
@@ -372,45 +403,47 @@ impl PluginV2 for Translate {
          let settings = cx.settings().clone();
          return vec![self.build_chat_bar_button(&settings)];
       }
-      let anchor = node.id_name.as_deref().or(node.automation_id.as_deref());
-      match anchor {
-         Some("message-accessories-after") => {
-            let Some(msg_id) = ancestor_message_id(&node.ancestors) else {
-               return Vec::new();
-            };
-            let Some(cached) = self.translations.get(&msg_id) else {
-               return Vec::new();
-            };
-            let src = cached.detected_source.as_deref().unwrap_or("auto");
-            let tip = clamp_tooltip(&format!(
-               "Translated from {src} using {}",
-               cached.service.display_name()
-            ));
-            let display =
-               truncate_utf8_bytes(&sanitize_text(&cached.text, false), MAX_DISPLAY_BYTES);
-            vec![UiOp::PushElement(UiElement::Row(UiBoxSpec {
-               gap_px:     Some(6.0),
-               padding_px: Some(2.0),
-               children:   vec![
-                  UiLeafElement::Text(UiTextSpec {
-                     text:         display,
-                     color:        Some(UiColor::SemanticToken("muted".to_owned())),
-                     font_size_px: Some(12.0),
-                     bold:         false,
-                     tooltip:      Some(tip),
-                  }),
-                  UiLeafElement::Button(UiButtonSpec {
-                     action_id:    DISMISS_ACTION.to_owned(),
-                     label:        "Dismiss".to_owned(),
-                     tooltip:      Some("Dismiss translation".to_owned()),
-                     target_id:    Some(msg_id),
-                     payload_json: None,
-                  }),
-               ],
-            }))]
-         },
-         _ => Vec::new(),
+      if node.matched_target_idx == MESSAGE_BAR_TARGET {
+         return self.message_bar_button(node).into_iter().collect();
       }
+      if node.matched_target_idx != MESSAGE_TARGET {
+         return Vec::new();
+      }
+      let Some(msg_id) = ancestor_message_id(&node.ancestors) else {
+         return Vec::new();
+      };
+      let Some(cached) = self.translations.get(&msg_id) else {
+         return Vec::new();
+      };
+      let text = |text: &str| {
+         UiLeafElement::Text(UiTextSpec {
+            text:         text.to_owned(),
+            color:        None,
+            font_size_px: None,
+            bold:         false,
+            tooltip:      None,
+         })
+      };
+      // Phencord lays these out: the translation, its language, and what
+      // dismisses it.
+      let translation = sanitize_text(&cached.text, true);
+      let mut children: Vec<_> = text_pieces(&translation).map(text).collect();
+      children.push(text(cached.detected_source.as_deref().unwrap_or("auto")));
+      children.push(UiLeafElement::Button(UiButtonSpec {
+         action_id:    DISMISS_ACTION.to_owned(),
+         label:        "Dismiss".to_owned(),
+         tooltip:      None,
+         target_id:    Some(msg_id),
+         payload_json: None,
+      }));
+      vec![UiOp::InsertElement(UiInsert {
+         index:   node.child_count,
+         element: UiElement::Column(UiBoxSpec {
+            gap_px: None,
+            padding_px: None,
+            children,
+         }),
+      })]
    }
 
    fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
@@ -418,6 +451,11 @@ impl PluginV2 for Translate {
          return;
       }
       match action.action_id.as_str() {
+         TRANSLATE_ACTION => {
+            if let Some(msg_id) = action.target_id.as_deref() {
+               self.translate_message(cx, msg_id);
+            }
+         },
          DISMISS_ACTION => {
             if let Some(msg_id) = action.target_id.as_deref() {
                self.translations.remove(msg_id);
@@ -452,7 +490,6 @@ impl PluginV2 for Translate {
       self.translations.insert(pending.msg_id, CachedTranslation {
          text:            parsed.text,
          detected_source: parsed.detected_source,
-         service:         pending.service,
       });
       let _ = cx.ui().request_refresh();
    }

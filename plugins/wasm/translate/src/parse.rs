@@ -15,10 +15,10 @@ use serde::de::{
 
 pub const MAX_MSG_CACHE: usize = 512;
 pub const MAX_TRANSLATION_CACHE: usize = 256;
-pub const MAX_MSG_TEXT_BYTES: usize = 2_000;
+pub const MAX_MSG_TEXT_BYTES: usize = 7_000;
 pub const MAX_DISPLAY_BYTES: usize = 512;
-pub const MAX_TOOLTIP_BYTES: usize = 256;
-pub const MAX_URL_BYTES: usize = 2_048;
+const MAX_TEXT_PIECES: usize = 14;
+pub const MAX_URL_BYTES: usize = 24 * 1024;
 
 const MESSAGE_PREFIXES: &[&str] = &[
    "message-row-",
@@ -70,10 +70,19 @@ pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
    s[..end].to_owned()
 }
 
-/// Sanitizes and clamps a tooltip strictly to `<= 256` UTF-8 bytes without
-/// ctrl/BiDi chars.
-pub fn clamp_tooltip(raw: &str) -> String {
-   truncate_utf8_bytes(sanitize_text(raw, false).trim(), MAX_TOOLTIP_BYTES)
+/// `text` in pieces that each fit into one element, at most as many as a box
+/// takes besides two others.
+pub fn text_pieces(mut text: &str) -> impl Iterator<Item = &str> {
+   std::iter::from_fn(move || {
+      let mut end = text.len().min(MAX_DISPLAY_BYTES);
+      while !text.is_char_boundary(end) {
+         end -= 1;
+      }
+      let (piece, rest) = text.split_at(end);
+      text = rest;
+      (!piece.is_empty()).then_some(piece)
+   })
+   .take(MAX_TEXT_PIECES)
 }
 
 /// Percent-encodes a query parameter value according to RFC 3986 unreserved

@@ -9,6 +9,7 @@ mod button;
 mod languages;
 mod sending;
 mod time;
+mod translation;
 mod view;
 
 use std::{
@@ -89,6 +90,8 @@ pub(crate) enum Control {
    Language(&'static str),
    DisableAutoTranslate,
    DismissAlert,
+   /// The translation under the message with this id.
+   DismissTranslation(u64),
    /// A part of the date and time.
    Part(u8),
    Calendar,
@@ -348,6 +351,7 @@ pub(crate) fn clicked(plugin_id: &str, action_id: &str, shift: bool) -> bool {
 pub(super) fn run(pressed: Control) {
    match pressed {
       Control::ToggleAutoTranslate => return toggle_auto_translate(),
+      Control::DismissTranslation(message) => return translation::dismiss(message),
       Control::DismissAlert => {
          let on = !setting(TRANSLATE, ALERT_DISMISSED, false);
          save(TRANSLATE, ALERT_DISMISSED, on.into());
