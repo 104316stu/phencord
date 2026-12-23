@@ -388,7 +388,8 @@ fn a_click_lays_out_only_the_message_when_its_views_are_known() {
    let base = 1_580_000_000_000_000_200u64;
    // What was drawn of a message, what is laid out after a click on its button,
    // and whether that is the whole window.
-   let cases: [(&[(u16, Option<u64>)], &[u64], usize); 5] = [
+   type Case = (&'static [(u16, Option<u64>)], &'static [u64], usize);
+   let cases: [Case; 5] = [
       (
          &[(4, Some(ROW)), (0, Some(BAR)), (4, Some(ROW))],
          &[BAR, ROW],
@@ -413,6 +414,6 @@ fn a_click_lays_out_only_the_message_when_its_views_are_known() {
       });
       assert!(plugin.is_hidden(msg));
       assert_eq!(host.notified, notified);
-      assert_eq!(host.inner.refresh_requests as usize, refreshes);
+      assert_eq!(host.inner.refresh_requests, refreshes);
    }
 }
