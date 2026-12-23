@@ -183,6 +183,58 @@ fn ready_follows_the_account_and_its_people() {
    );
 }
 
+/// Discord tells what people changed about themselves along with their status,
+/// or as a member of a server.
+#[test]
+fn ready_follows_what_people_change_about_themselves() {
+   let person = json!({ "id": "2", "username": "friend", "avatar": "new" });
+   let changed = json!({ "id": "2", "avatar": "new" });
+   let events = [
+      (
+         "PRESENCE_UPDATE",
+         json!({ "user": changed, "status": "idle" }),
+      ),
+      (
+         "PRESENCE_UPDATE",
+         json!({ "user": changed, "status": "idle", "guild_id": "99" }),
+      ),
+      (
+         "GUILD_MEMBER_UPDATE",
+         json!({ "user": changed, "guild_id": "10", "roles": [], "avatar": "of the server" }),
+      ),
+   ];
+   for event in events {
+      check_ready("/users", json!([person]), &[event]);
+   }
+   // Every place that describes them says the same.
+   let old = json!({ "id": "2", "username": "friend", "avatar": "old" });
+   let status = (
+      "PRESENCE_UPDATE",
+      json!({ "user": changed, "status": "idle" }),
+   );
+   check_ready("/relationships/0/user", person.clone(), &[
+      (
+         "RELATIONSHIP_ADD",
+         json!({ "id": "2", "type": 1, "user": old }),
+      ),
+      status.clone(),
+   ]);
+   check_ready("/private_channels/1/recipients", json!([person]), &[
+      (
+         "CHANNEL_CREATE",
+         json!({ "id": "71", "type": 3, "recipients": [old] }),
+      ),
+      status,
+   ]);
+   // Others in servers are no part of it, and an id alone says nothing.
+   for user in [json!({ "id": "8", "avatar": "new" }), json!({ "id": "2" })] {
+      check_ready("/users", ready()["users"].clone(), &[(
+         "PRESENCE_UPDATE",
+         json!({ "user": user, "status": "idle", "guild_id": "10" }),
+      )]);
+   }
+}
+
 #[test]
 fn ready_follows_the_servers() {
    let role = |id: &str, color: u32| json!({ "id": id, "color": color });

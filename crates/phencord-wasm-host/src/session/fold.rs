@@ -16,6 +16,7 @@ use super::{
       name_user_by_id,
       object,
       remove,
+      renew,
       take_list,
       update,
       user_id_of,
@@ -215,6 +216,7 @@ impl Account {
             }
          },
          "GUILD_MEMBER_UPDATE" => {
+            self.renew_person(data.get("user"));
             let own = user_id_of(&data) == self.ready.get("user").and_then(|me| me["id"].as_str());
             if let Some(at) = self.guild_at(&data, "guild_id").filter(|_| own) {
                name_user_by_id(&mut data);
@@ -255,6 +257,28 @@ impl Account {
          if user.contains_key("username") {
             update(list(&mut self.ready, "users"), "id", user.clone());
          }
+      }
+   }
+
+   /// Someone `READY` describes changed their name or picture.
+   fn renew_person(&mut self, user: Option<&Value>) {
+      let Some(Value::Object(user)) = user.filter(|user| user.get("id").is_some()) else {
+         return;
+      };
+      // Mostly there is only the id.
+      if user.len() == 1 {
+         return;
+      }
+      renew(self.ready.get_mut("users"), user);
+      for friend in list(&mut self.ready, "relationships") {
+         if let Some(Value::Object(known)) = friend.get_mut("user") {
+            if known.get("id") == user.get("id") {
+               known.extend(user.clone());
+            }
+         }
+      }
+      for channel in list(&mut self.ready, "private_channels") {
+         renew(channel.get_mut("recipients"), user);
       }
    }
 
@@ -324,6 +348,7 @@ impl Account {
    }
 
    fn change_presence(&mut self, mut data: Object) {
+      self.renew_person(data.get("user"));
       let of_guild = id(&data, "guild_id").is_some();
       let at = self.guild_at(&data, "guild_id");
       data.remove("guild_id");

@@ -80,6 +80,16 @@ pub(super) fn update(items: &mut Vec<Value>, key: &str, changed: Object) {
    }
 }
 
+/// Writes `person` over what `people` says about them. Adds nobody.
+pub(super) fn renew(people: Option<&mut Value>, person: &Object) {
+   let (Some(Value::Array(people)), Some(id)) = (people, id(person, "id")) else {
+      return;
+   };
+   if let Some(Value::Object(known)) = find(people, "id", id).map(|at| &mut people[at]) {
+      known.extend(person.clone());
+   }
+}
+
 /// Removes the item whose `key` is the `id_key` of `data`.
 pub(super) fn remove(items: &mut Vec<Value>, key: &str, data: &Object, id_key: &str) {
    if let Some(at) = id(data, id_key).and_then(|id| find(items, key, id)) {
