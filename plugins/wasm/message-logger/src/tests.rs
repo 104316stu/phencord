@@ -124,7 +124,10 @@ fn message_logger_tracks_edits_filters_and_lru() {
        "edited_timestamp": "2026-05-01T12:00:00.000Z"
    });
    let out = dispatch_json(&mut harness, m1_edit).expect("edit history rendered");
-   assert_eq!(out["content"], "~~hello world~~ *(edited)*\nhello rust");
+   assert_eq!(
+      out["content"],
+      "\u{2060}hello world *(edited)*\u{2060}\nhello rust"
+   );
    assert!(out.get("_phencord_message_logger").is_none());
 
    // LRU eviction check (capacity = 2): insert 102 and 103 -> 101 evicted.
@@ -203,12 +206,12 @@ fn message_logger_keeps_long_current_text_whole_and_survives_reparse() {
    let edited = dispatch_json(&mut harness, msg("902", "7", &new)).expect("edited");
    let content = edited["content"].as_str().expect("string content");
    assert!(content.ends_with(&new));
-   assert!(content.starts_with("~~o"));
+   assert!(content.starts_with("\u{2060}o"));
 
    assert!(dispatch_json(&mut harness, msg("903", "7", "first\nline")).is_none());
    let out = dispatch_json(&mut harness, msg("903", "7", "second")).expect("edited");
    let rendered = out["content"].as_str().expect("string").to_owned();
-   assert_eq!(rendered, "~~first line~~ *(edited)*\nsecond");
+   assert_eq!(rendered, "\u{2060}first\nline *(edited)*\u{2060}\nsecond");
 
    // Channel reload keeps history.
    let reload = dispatch_json(&mut harness, msg("903", "7", "second")).expect("reload");
@@ -218,6 +221,11 @@ fn message_logger_keeps_long_current_text_whole_and_survives_reparse() {
    let cached = dispatch_json(&mut harness, msg("903", "7", &rendered)).expect("cached");
    assert_eq!(cached["content"], rendered.as_str());
    assert_eq!(strip_rendered_history(&rendered), "second");
+   assert_eq!(
+      strip_rendered_history("~~old~~ *(edited)*\nsecond"),
+      "second",
+      "earlier releases"
+   );
 }
 
 #[test]

@@ -34,6 +34,11 @@ const MESSAGE_LOGGER_CAPACITY: usize = 1024;
 pub(crate) const MESSAGE_LOGGER_MAX_EDITS_PER_MSG: usize = 32;
 const MESSAGE_LOGGER_MAX_ENTRY_BYTES: usize = 4096;
 const MESSAGE_LOGGER_MAX_HISTORY_CHARS: usize = 2000;
+const MESSAGE_LOGGER_MAX_VERSION_CHARS: usize = 1000;
+/// Invisible (word joiner); tells an old version from text of the author.
+const HISTORY_MARK: char = '\u{2060}';
+const HISTORY_BLOCK_END: &str = " *(edited)*\u{2060}\n";
+/// End of an old version in earlier releases.
 const HISTORY_LINE_SUFFIX: &str = "~~ *(edited)*";
 const HISTORY_EMBED_TITLE: &str = "Edit History";
 const HISTORY_EMBED_COLOR: u64 = 0xFAA61A;
@@ -251,43 +256,53 @@ impl Plugin for MessageLogger {
    }
 }
 
-/// Old versions as single strikethrough lines, newest last, at most
-/// `MESSAGE_LOGGER_MAX_HISTORY_CHARS`. Only old versions are shortened or
+/// Old versions as they were written, each marked as edited, newest last, at
+/// most `MESSAGE_LOGGER_MAX_HISTORY_CHARS`. Only old versions are shortened or
 /// dropped, never the current text.
 fn render_history_lines(edits: &[EditHistoryEntry]) -> String {
-   let mut lines: Vec<String> = Vec::new();
+   let mut blocks: Vec<String> = Vec::new();
    let mut used = 0;
    for edit in edits.iter().rev() {
-      let one_line = escape_logger_markdown(&edit.content).replace(['\r', '\n'], " ");
-      let line = format!(
-         "~~{}{HISTORY_LINE_SUFFIX}\n",
-         truncate_chars(one_line.trim(), 300)
-      );
-      used += line.chars().count();
+      let old = truncate_chars(edit.content.trim(), MESSAGE_LOGGER_MAX_VERSION_CHARS);
+      let mut old = old.replace(HISTORY_MARK, "");
+      // A cut or open code block would swallow everything after it.
+      if old.matches("```").count() % 2 == 1 {
+         old.push_str("\n```");
+      }
+      let block = format!("{HISTORY_MARK}{old}{HISTORY_BLOCK_END}");
+      used += block.chars().count();
       if used > MESSAGE_LOGGER_MAX_HISTORY_CHARS {
          break;
       }
-      lines.push(line);
+      blocks.push(block);
    }
-   lines.reverse();
-   lines.concat()
+   blocks.reverse();
+   blocks.concat()
 }
 
-/// Removes the history lines `render_history_lines` put in front of a message
-/// text.
+/// Removes the old versions `render_history_lines` put in front of a message
+/// text, also in the form of earlier releases.
 pub fn strip_rendered_history(content: &str) -> &str {
    let mut rest = content;
-   while let Some((line, tail)) = rest.split_once('\n') {
-      if line.len() > HISTORY_LINE_SUFFIX.len() + 2
-         && line.starts_with("~~")
-         && line.ends_with(HISTORY_LINE_SUFFIX)
+   loop {
+      if let Some((_, tail)) = rest
+         .strip_prefix(HISTORY_MARK)
+         .and_then(|r| r.split_once(HISTORY_BLOCK_END))
       {
          rest = tail;
-      } else {
-         break;
+         continue;
+      }
+      match rest.split_once('\n') {
+         Some((line, tail))
+            if line.len() > HISTORY_LINE_SUFFIX.len() + 2
+               && line.starts_with("~~")
+               && line.ends_with(HISTORY_LINE_SUFFIX) =>
+         {
+            rest = tail;
+         },
+         _ => return rest,
       }
    }
-   rest
 }
 
 fn render_history_embed(edits: &[EditHistoryEntry]) -> Value {
