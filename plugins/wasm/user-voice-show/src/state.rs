@@ -14,7 +14,7 @@ pub struct UserVoiceShowSettings {
       label = "Show In User Profile Modal",
       description = "Show a user's Voice Channel indicator in their profile next to the name",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub show_in_user_profile_modal: bool,
    #[setting(
@@ -22,7 +22,7 @@ pub struct UserVoiceShowSettings {
       label = "Show In Member List",
       description = "Show a user's Voice Channel indicator in the member and DMs list",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub show_in_member_list:        bool,
    #[setting(
@@ -30,7 +30,7 @@ pub struct UserVoiceShowSettings {
       label = "Show In Messages",
       description = "Show a user's Voice Channel indicator in messages",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub show_in_messages:           bool,
 }
