@@ -135,9 +135,7 @@ pub use spoiler_reveal::{
    reveal_channel,
    reveal_message,
 };
-#[cfg(test)]
-#[allow(unused_imports)]
-pub use tests_gateway::observe_ready_for_tests;
+#[cfg(test)] pub use tests_gateway::observe_for_tests;
 #[allow(unused_imports)]
 pub(crate) use wave3_hooks::{
    Wave3InstallSummary,
@@ -241,8 +239,9 @@ pub(super) static ACTIVE_SOUND: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_VOICE_VOLUME: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_CALL_IDLE: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_GATEWAY: AtomicBool = AtomicBool::new(false);
-/// An enabled plugin reads incoming messages: the Gateway observer keeps the
-/// `READY` accounts.
+/// The Gateway observer keeps what Discord says about the signed-in accounts:
+/// an enabled plugin reads incoming messages, or WASM plugins may be switched
+/// on later.
 pub(super) static ACTIVE_ACCOUNTS: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_VOICE_JOIN: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_EXPERIMENTS: AtomicBool = AtomicBool::new(false);

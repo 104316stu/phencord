@@ -16,6 +16,7 @@ mod host_ui;
 mod live;
 mod mention_avatars_bridge;
 mod registry;
+mod restart;
 mod settings_diff;
 mod snapshot;
 mod store;
@@ -36,6 +37,7 @@ mod worker;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod tests_background;
 #[cfg(test)] mod tests_fixes;
+#[cfg(test)] mod tests_restart;
 #[cfg(test)] mod tests_store;
 #[cfg(test)] mod tests_ui;
 #[cfg(test)] mod v2_policy_tests;
@@ -77,6 +79,7 @@ pub(crate) use dispatch::{
    dispatch_outgoing_message_outcome,
    dispatch_timer,
    evaluate_open_url,
+   remember_gateway_event,
 };
 use host_impl::LoaderHostBackend;
 use phencord_common::{
@@ -113,6 +116,10 @@ pub(crate) use registry::{
    is_shadowed,
    set_active_grants_for_tests,
    shadowed_count,
+};
+pub(crate) use restart::{
+   may_start_plugins,
+   needs_restart,
 };
 #[cfg(test)]
 pub(crate) use snapshot::{
@@ -729,6 +736,7 @@ pub(crate) fn reset_for_tests() {
    }
    clear_ui_snapshot();
    registry::reset_snapshots_for_tests();
+   restart::reset_for_tests();
    host_impl::reset_theme_notify_count_for_tests();
    voice_hooks::reset_for_tests();
    v2_timers::reset_for_tests();

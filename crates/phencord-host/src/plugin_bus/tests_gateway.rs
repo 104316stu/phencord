@@ -1,8 +1,10 @@
-//! The Gateway observer for incoming plugins: it is attached for them and reads
-//! only the `READY` account, against a fake trampoline.
+//! The Gateway observer for incoming plugins and for those switched on later:
+//! it is attached for them and keeps what Discord says about the accounts,
+//! against a fake trampoline.
 
 use std::{
    cell::Cell,
+   fs,
    sync::{
       MutexGuard,
       PoisonError,
@@ -10,7 +12,10 @@ use std::{
    },
 };
 
-use phencord_common::PhencordConfig;
+use phencord_common::{
+   PhencordConfig,
+   PhencordPaths,
+};
 
 use super::{
    ACTIVE_ACCOUNTS,
@@ -73,11 +78,10 @@ impl Drop for Env {
    }
 }
 
-/// Shows the `READY` of `account` on `connection` to the Gateway observer as
-/// Discord would, with the flags `ensure_caps` raises for the plugins that are
-/// on. The caller holds the plugin test lock.
-#[allow(dead_code)]
-pub fn observe_ready_for_tests(connection: usize, account: u64) {
+/// Shows an event of `connection` to the Gateway observer as Discord would,
+/// with the flags `ensure_caps` raises for the plugins that are on. The caller
+/// holds the plugin test lock.
+pub fn observe_for_tests(connection: usize, event: &str, payload: &str) {
    let gateway_plugins = crate::plugins::has_active_cap(HookCaps::GATEWAY);
    ensure_caps(if gateway_plugins {
       HookCaps::GATEWAY
@@ -85,11 +89,7 @@ pub fn observe_ready_for_tests(connection: usize, account: u64) {
       HookCaps::NONE
    });
    ORIG_GATEWAY_DISPATCH.store(fake_dispatch as *const () as usize, Ordering::Release);
-   deliver(
-      connection,
-      "READY",
-      &format!(r#"{{"user":{{"id":"{account}"}}}}"#),
-   );
+   deliver(connection, event, payload);
    ORIG_GATEWAY_DISPATCH.store(0, Ordering::Release);
    super::set_active_caps(HookCaps::NONE);
    ACTIVE_ACCOUNTS.store(false, Ordering::Release);
@@ -139,6 +139,31 @@ fn incoming_plugins_get_the_gateway_observer_but_fakenitro_alone_does_not() {
       "no gateway plugin is on"
    );
    crate::wasm_bridge::set_active_grants_for_tests(phencord_wasm_host::GrantSet::EMPTY);
+}
+
+#[test]
+fn observer_is_attached_at_boot_once_plugins_may_be_switched_on() {
+   let _env = Env::acquire();
+   let mut cfg = PhencordConfig::default();
+   cfg.fake_nitro.enabled = false;
+   crate::plugins::init_at_boot(&cfg);
+   assert!(!ACTIVE_ACCOUNTS.load(Ordering::Acquire));
+
+   let root = std::env::temp_dir().join(format!("phencord-observer-{}", std::process::id()));
+   fs::create_dir_all(root.join("plugins")).unwrap();
+   fs::write(root.join("plugins/some.wasm"), b"").unwrap();
+   crate::wasm_bridge::pre_scan_for_boot(&PhencordPaths::from_root(root.clone()));
+   fs::remove_dir_all(&root).unwrap();
+   crate::plugins::init_at_boot(&cfg);
+   assert!(ACTIVE_ACCOUNTS.load(Ordering::Acquire));
+   assert!(
+      attach_caps_for(HookCaps::NONE, true, false).contains(HookCaps::GATEWAY),
+      "that is the hook it needs"
+   );
+   assert!(
+      !ACTIVE_GATEWAY.load(Ordering::Acquire),
+      "no plugin listens yet"
+   );
 }
 
 #[test]
