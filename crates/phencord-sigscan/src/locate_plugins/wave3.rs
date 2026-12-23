@@ -73,6 +73,7 @@ pub(crate) struct Wave3Anchors {
    wave4_emoji:            super::wave4_emoji::Wave4EmojiAnchors,
    wave4_profile_mentions: super::wave4_profile_mentions::Wave4ProfileMentionsAnchors,
    profile_card:           super::profile_card::ProfileCardAnchors,
+   dm_call_avatar:         super::dm_call_avatar::DmCallAvatarAnchors,
    wave4_actions:          super::wave4_actions::Wave4ActionsAnchors,
    wave4_chat_ops:         super::wave4_chat_ops::Wave4ChatOpsAnchors,
    wave4_mention_subfuncs: super::wave4_mention_subfuncs::Wave4MentionSubfuncAnchors,
@@ -106,6 +107,7 @@ impl Wave3Anchors {
          wave4_profile_mentions:
             super::wave4_profile_mentions::Wave4ProfileMentionsAnchors::collect(img),
          profile_card:           super::profile_card::ProfileCardAnchors::collect(img),
+         dm_call_avatar:         super::dm_call_avatar::DmCallAvatarAnchors::collect(img),
          wave4_actions:          super::wave4_actions::Wave4ActionsAnchors::collect(img),
          wave4_chat_ops:         super::wave4_chat_ops::Wave4ChatOpsAnchors::collect(img),
          wave4_mention_subfuncs: super::wave4_mention_subfuncs::Wave4MentionSubfuncAnchors::collect(
@@ -131,6 +133,7 @@ impl Wave3Anchors {
       self.wave3c.extend_targets(out);
       self.wave4.extend_targets(out);
       self.profile_card.extend_targets(out);
+      self.dm_call_avatar.extend_targets(out);
       self.wave4_muted_badge.extend_targets(out);
       self.wave4_emoji.extend_targets(out);
       self.wave4_profile_mentions.extend_targets(out);
@@ -277,6 +280,12 @@ pub(crate) fn locate_wave3_with_gpui(
       &mut sigs,
    );
    super::profile_card::populate_profile_card(img, &anchors.profile_card, all_refs, &mut sigs);
+   super::dm_call_avatar::populate_dm_call_avatar(
+      img,
+      &anchors.dm_call_avatar,
+      all_refs,
+      &mut sigs,
+   );
    super::wave4_actions::populate_wave4_actions(img, &anchors.wave4_actions, all_refs, &mut sigs);
    super::wave4_chat_ops::populate_wave4_chat_ops(
       img,

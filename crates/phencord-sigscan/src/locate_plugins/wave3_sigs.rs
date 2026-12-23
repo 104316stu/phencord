@@ -79,6 +79,10 @@ pub struct Wave3HookSigs {
    pub guild_muted_badge_rva:              Option<u64>,
    /// Guild activity badge builder (`MutedServersActivityBadge`).
    pub guild_activity_badge_rva:           Option<u64>,
+   /// Builds a person's avatar in a direct call (`hideSoundboardMute`).
+   pub dm_call_avatar_rva:                 Option<u64>,
+   /// Offset of the status icon in that person.
+   pub dm_call_avatar_icon_off:            Option<usize>,
    /// Emoji autocomplete sort+truncate helper (`favEmojiFirst` /
    /// `noServerEmojis`).
    pub emoji_sort_truncate_rva:            Option<u64>,
@@ -207,8 +211,8 @@ pub struct Wave3HookSigs {
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 64;
-   pub const TOTAL_OFFSET_FIELDS: usize = 9;
+   pub const TOTAL_FIELDS: usize = 65;
+   pub const TOTAL_OFFSET_FIELDS: usize = 10;
 
    /// Returns every scalar Wave 3/4 RVA field paired with its optional RVA.
    pub fn all_fields(&self) -> [(&'static str, Option<u64>); Self::TOTAL_FIELDS] {
@@ -244,6 +248,7 @@ impl Wave3HookSigs {
          ("pending_count_rva", self.pending_count_rva),
          ("guild_muted_badge_rva", self.guild_muted_badge_rva),
          ("guild_activity_badge_rva", self.guild_activity_badge_rva),
+         ("dm_call_avatar_rva", self.dm_call_avatar_rva),
          ("emoji_sort_truncate_rva", self.emoji_sort_truncate_rva),
          ("emoji_drop_slice_rva", self.emoji_drop_slice_rva),
          ("emoji_frecency_lookup_rva", self.emoji_frecency_lookup_rva),
@@ -346,6 +351,7 @@ impl Wave3HookSigs {
          ("gif_picker_ctx_off", self.gif_picker_ctx_off),
          ("gif_picker_view_off", self.gif_picker_view_off),
          ("gif_picker_flag_off", self.gif_picker_flag_off),
+         ("dm_call_avatar_icon_off", self.dm_call_avatar_icon_off),
       ]
    }
 

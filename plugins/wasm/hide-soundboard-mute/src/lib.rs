@@ -34,6 +34,11 @@ const DM_STATUS: &str = ", Soundboard muted by you";
 const DM_BADGE: &str = "badge";
 const DM_BADGE_RGBA: u32 = 0xDA3E_44FF;
 
+/// `POLICY_HIDE_SOUNDBOARD_MUTE` in `phencord_host::plugin_bus::wave3_policy`:
+/// avatars in a direct call get neither the badge nor the hole for it. Where
+/// that is not possible, hiding the badge is what is left.
+pub const POLICY_HIDE_SOUNDBOARD_MUTE: u32 = 1 << 27;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Settings)]
 pub struct HideSoundboardMuteSettings {
    #[setting(
@@ -88,7 +93,7 @@ fn is_dm_badge(node: &UiNodeSnapshot) -> bool {
     default_enabled = false,
     requires_restart = false,
     needs = [],
-    needs_v2 = [UiTapLayout],
+    needs_v2 = [UiTapLayout, ClientPolicy],
     hooks = [UiLayout],
 )]
 #[derive(Debug, Default)]
@@ -107,7 +112,13 @@ impl HideSoundboardMute {
             DM_AVATAR.to_owned(),
          )));
       }
+      let policy = if settings.call_tiles {
+         POLICY_HIDE_SOUNDBOARD_MUTE
+      } else {
+         0
+      };
       cx.ui_tap().set_ui_targets(&targets)?;
+      cx.policy().set_client_ui_policy(policy, None, None)?;
       Ok(())
    }
 }
@@ -138,6 +149,7 @@ impl PluginV2 for HideSoundboardMute {
    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
       self.enabled = false;
       let _ = cx.ui_tap().set_ui_targets(&[]);
+      let _ = cx.policy().set_client_ui_policy(0, None, None);
    }
 
    fn on_setting_changed_v2(

@@ -15,6 +15,7 @@ use crate::{
    CALL_TILE_ICON,
    DM_BADGE_RGBA,
    HideSoundboardMute,
+   POLICY_HIDE_SOUNDBOARD_MUTE,
    VOICE_USER_ICON,
 };
 
@@ -42,10 +43,13 @@ fn hides(h: &mut TestHarnessV2<HideSoundboardMute>, id: &str) -> bool {
 }
 
 #[test]
-fn asks_only_for_the_layout_tap() {
+fn asks_only_for_the_layout_tap_and_the_policy() {
    let manifest = HideSoundboardMute::manifest_v2();
    assert!(manifest.base.needs.is_empty());
-   assert_eq!(manifest.needs_v2, [GrantV2::UiTapLayout]);
+   assert_eq!(manifest.needs_v2, [
+      GrantV2::UiTapLayout,
+      GrantV2::ClientPolicy
+   ]);
    assert!(!manifest.base.default_enabled);
 }
 
@@ -83,6 +87,23 @@ fn disable_removes_the_targets() {
    h.disable();
    assert!(h.host().ui_targets.is_empty());
    assert!(!hides(&mut h, VOICE_USER_ICON));
+}
+
+#[test]
+fn avatars_in_direct_calls_follow_the_call_setting() {
+   const ON: Option<(u32, Option<u32>, Option<u8>)> =
+      Some((POLICY_HIDE_SOUNDBOARD_MUTE, None, None));
+   const OFF: Option<(u32, Option<u32>, Option<u8>)> = Some((0, None, None));
+   assert_eq!(POLICY_HIDE_SOUNDBOARD_MUTE, 1 << 27);
+   let mut h = TestHarnessV2::<HideSoundboardMute>::new();
+   h.enable().unwrap();
+   assert_eq!(h.host().wave3_client_policy, ON);
+   h.set_setting("callTiles", SettingValue::Bool(false));
+   assert_eq!(h.host().wave3_client_policy, OFF);
+   h.set_setting("callTiles", SettingValue::Bool(true));
+   assert_eq!(h.host().wave3_client_policy, ON);
+   h.disable();
+   assert_eq!(h.host().wave3_client_policy, OFF);
 }
 
 /// A badge on an avatar with this id and label.

@@ -15,6 +15,7 @@
 mod audio_voice;
 mod client_actions;
 pub(crate) mod composer_hooks;
+mod dm_call_avatar_hook;
 mod gif_picker_hook;
 mod image_zoom_hook;
 #[cfg(test)] mod image_zoom_hook_tests;

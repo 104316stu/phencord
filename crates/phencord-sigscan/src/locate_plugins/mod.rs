@@ -19,6 +19,7 @@ mod composer_decode;
 mod composer_hooks;
 mod composer_offsets;
 mod delete_handler;
+mod dm_call_avatar;
 mod message_gates;
 mod presence;
 #[cfg(test)] mod presence_tests;
