@@ -55,7 +55,7 @@ fn manifest_matches_native_spec() {
       assert_eq!(s.key, key);
       assert_eq!(s.label, label);
       assert_eq!(s.kind, SettingKind::Bool(true));
-      assert!(s.requires_restart);
+      assert!(!s.requires_restart);
    }
 }
 
@@ -270,4 +270,52 @@ fn ready_skips_offline_presences_and_clears_stale_entries_on_reconnect() {
    });
    assert_eq!(harness.plugin().cached_presence_count(), 1);
    assert!(harness.plugin().platforms_for_user("4").is_some());
+}
+
+#[test]
+fn people_online_at_sign_in_come_with_ready_supplemental() {
+   let mut harness = TestHarness::<PlatformIndicators>::new();
+   harness.enable().expect("enable");
+   harness.dispatch_gateway(&gw("READY", json!({ "guilds": [] })));
+   harness.dispatch_gateway(&gw(
+      "READY_SUPPLEMENTAL",
+      json!({
+          "merged_members": [[], []],
+          "merged_presences": {
+              "friends": [
+                  { "user_id": "201", "status": "idle", "client_status": { "mobile": "idle" } },
+                  { "user_id": "202", "status": "offline", "client_status": {} }
+              ],
+              "guilds": [
+                  [{ "user_id": "203", "status": "dnd", "client_status": { "web": "dnd" } }],
+                  null
+              ]
+          }
+      }),
+   ));
+   let platforms = |mobile, web| {
+      UserClientPlatforms {
+         desktop: false,
+         mobile,
+         web,
+      }
+   };
+   let plugin = harness.plugin();
+   assert_eq!(
+      plugin.platforms_for_user("201"),
+      Some(&platforms(true, false))
+   );
+   assert_eq!(plugin.platforms_for_user("202"), None);
+   assert_eq!(
+      plugin.platforms_for_user("203"),
+      Some(&platforms(false, true))
+   );
+
+   // The next sign-in begins anew.
+   harness.dispatch_gateway(&gw("READY", json!({})));
+   harness.dispatch_gateway(&gw(
+      "READY_SUPPLEMENTAL",
+      json!({ "merged_presences": null }),
+   ));
+   assert_eq!(harness.plugin().cached_presence_count(), 0);
 }
