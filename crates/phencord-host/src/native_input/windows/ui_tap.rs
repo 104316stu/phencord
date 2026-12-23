@@ -44,6 +44,7 @@ use super::{
    RemoveWindowSubclass,
    SetWindowSubclass,
    WM_NCDESTROY,
+   resize,
 };
 
 pub(super) const WM_PHENCORD_UI_TAP: u32 = 0x8000 + 0x0419; // WM_APP + 0x419
@@ -61,8 +62,13 @@ static WATCHED_HWNDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 #[link(name = "user32")]
 unsafe extern "system" {
-   fn SetTimer(hwnd: *mut c_void, id: usize, elapse_ms: u32, timer_proc: *const c_void) -> usize;
-   fn KillTimer(hwnd: *mut c_void, id: usize) -> i32;
+   pub(super) fn SetTimer(
+      hwnd: *mut c_void,
+      id: usize,
+      elapse_ms: u32,
+      timer_proc: *const c_void,
+   ) -> usize;
+   pub(super) fn KillTimer(hwnd: *mut c_void, id: usize) -> i32;
 }
 
 unsafe extern "system" fn collect_thread_hwnds(hwnd: *mut c_void, lparam: isize) -> i32 {
@@ -98,6 +104,7 @@ unsafe fn detach_hwnds(hwnds: &[usize], skip: usize) {
       unsafe {
          if IsWindow(hwnd) != 0 {
             stop_timer(hwnd);
+            resize::stop(hwnd);
             let _ = RemoveWindowSubclass(hwnd, main_window_subclass_proc, MAIN_SUBCLASS_ID);
          }
       }
@@ -145,6 +152,11 @@ unsafe extern "system" fn main_window_subclass_proc(
       on_timer(hwnd);
       return 0;
    }
+   if msg == WM_TIMER && wparam == resize::RESIZE_TIMER {
+      resize::on_timer(hwnd);
+      return 0;
+   }
+   resize::saw(hwnd, msg, wparam, lparam);
    // SAFETY: forwarding unhandled window messages to the next subclass/default
    // procedure.
    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -192,6 +204,7 @@ pub fn remember_main_window() -> bool {
             detach_hwnds(&attached, 0);
             return false;
          }
+         resize::arm(hwnd, resize::FIRST_DELAY_MS);
          attached.push(raw);
       }
       *WATCHED_HWNDS.lock().unwrap_or_else(PoisonError::into_inner) = attached;

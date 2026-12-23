@@ -4,6 +4,7 @@
 pub mod actions;
 mod clipboard;
 pub mod no_f1;
+mod resize;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod tests_ui_tap;
 pub mod ui_tap;
