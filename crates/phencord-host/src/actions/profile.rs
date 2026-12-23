@@ -29,8 +29,8 @@ static OPEN_USER_PROFILE: AtomicUsize = AtomicUsize::new(0);
 static OPEN_USER_PROFILE_DROP: AtomicUsize = AtomicUsize::new(0);
 
 /// `WeakEntity<Workspace>` prefix passed by reference to `open_user_profile`
-/// (`+0x00 id_lo`, `+0x04 id_hi`, `+0x08 weak_ptr`, `+0x10..+0x20` zeroed
-/// `TypeId` padding so the full 32-byte layout is initialized).
+/// (`+0x00 id_lo`, `+0x04 id_hi`, `+0x08 weak_ptr`, `+0x10..+0x20` the entity's
+/// `TypeId`). Discord compares the type and opens nothing when it differs.
 #[cfg(any(
    all(target_os = "macos", target_arch = "aarch64"),
    all(target_os = "windows", target_arch = "x86_64"),
@@ -41,8 +41,19 @@ struct RawWeakEntity {
    id_lo:    u32,
    id_hi:    u32,
    weak_ptr: usize,
-   pad0:     u64,
-   pad1:     u64,
+   type_id:  [u64; 2],
+}
+
+/// The `TypeId` behind the weak pointer in the buffer of `window_workspace`.
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+   test,
+))]
+fn decode_type_id(data: &[u8], tagged_option: bool) -> Option<[u64; 2]> {
+   let at = if tagged_option { 24 } else { 16 };
+   let word = |i: usize| Some(u64::from_le_bytes(data.get(i..i + 8)?.try_into().ok()?));
+   Some([word(at)?, word(at + 8)?]).filter(|id| *id != [0, 0])
 }
 
 #[cfg(any(
@@ -279,12 +290,17 @@ pub(crate) fn open_profile(user_id: u64, guild_id: Option<u64>) -> bool {
                if id_lo == 0 || weak_ptr < 0x10000 || weak_ptr == usize::MAX {
                   return;
                }
+               let Some(type_id) =
+                  decode_type_id(&weak_ws.data, a.window_workspace_takes_window_id)
+               else {
+                  release_weak_entity_ref(weak_ptr);
+                  return;
+               };
                let weak = RawWeakEntity {
                   id_lo,
                   id_hi,
                   weak_ptr,
-                  pad0: 0,
-                  pad1: 0,
+                  type_id,
                };
                let (guild_tag, guild_val) = encode_profile_guild_args(guild_id);
                let mut sret = OutBuf::<0x40>::new();
@@ -345,6 +361,17 @@ mod tests {
       assert_eq!(std::mem::offset_of!(RawWeakEntity, id_hi), 4);
       assert_eq!(std::mem::offset_of!(RawWeakEntity, weak_ptr), 8);
       assert_eq!(std::mem::size_of::<RawWeakEntity>(), 32);
+   }
+
+   #[test]
+   fn reads_the_type_behind_the_workspace() {
+      let mut data = [0u8; 0x40];
+      data[24..32].copy_from_slice(&7u64.to_le_bytes());
+      data[32..40].copy_from_slice(&9u64.to_le_bytes());
+      assert_eq!(decode_type_id(&data, true), Some([7, 9]));
+      assert_eq!(decode_type_id(&data, false), Some([0, 7]));
+      assert_eq!(decode_type_id(&[0; 0x40], true), None);
+      assert_eq!(decode_type_id(&data[..30], true), None);
    }
 
    #[test]
@@ -462,8 +489,7 @@ mod tests {
          id_lo:    7,
          id_hi:    9,
          weak_ptr: 0x1122,
-         pad0:     0,
-         pad1:     0,
+         type_id:  [7, 9],
       };
       let app_ptr = 0xCAFE_BABE_1234_5678usize;
       let user_id = 123_456_789_012_345_678u64;
