@@ -11,6 +11,7 @@ use std::collections::{
 use phencord_sdk::{
    Cx,
    CxV2,
+   ParentTarget,
    Plugin,
    PluginError,
    PluginManifest,
@@ -22,17 +23,29 @@ use phencord_sdk::{
    SettingValue,
    Settings,
    StringSpec,
+   UiActionEvent,
+   UiBoxSpec,
+   UiColor,
+   UiElement,
+   UiIconButtonSpec,
+   UiInsert,
+   UiLeafElement,
+   UiLeafTarget,
+   UiNodeSnapshot,
+   UiOp,
+   UiTarget,
    read_bool,
    read_string,
 };
 
 const MAX_TYPING_EXCLUDED_CHANNELS: usize = 256;
+const TOGGLE_ACTION: &str = "silentTyping.toggle";
 const SILENT_TYPING_ICON_CSS: &str = "/* Phencord: SilentTyping chatbar toggle icon */\n\
 .vc-silent-typing-icon { display: inline-flex; align-items: center; padding: 0 4px; }\n";
 
 /// Typed settings matching native `silentTyping`.
 ///
-/// Legacy `disabledLocations` and unused Vencord `showIcon` / `contextMenu`
+/// Legacy `disabledLocations` and the unused Vencord `contextMenu`
 /// keys are intentionally excluded from the UI schema, matching native Phencord
 /// parity, while still loaded for compat.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +76,13 @@ impl Settings for SilentTypingSettings {
                default_val: String::new(),
                placeholder: "channel_id_1, channel_id_2".to_owned(),
             }),
+            requires_restart: false,
+         },
+         SettingDef {
+            key:              "showIcon".to_owned(),
+            label:            "Show Icon".to_owned(),
+            description:      "Show a button in the chat bar that turns this on and off".to_owned(),
+            kind:             SettingKind::Bool(false),
             requires_restart: false,
          },
       ]
@@ -166,7 +186,8 @@ impl SilentTypingPolicy {
     authors = ["aerosstube"],
     tags = ["Chat", "Privacy"],
     needs = [DynamicTheme],
-    needs_v2 = [TypingPolicy],
+    needs_v2 = [TypingPolicy, UiTapLayout],
+    hooks = [UiLayout, UiAction],
 )]
 #[derive(Default)]
 pub struct SilentTypingPlugin {
@@ -216,6 +237,20 @@ impl SilentTypingPlugin {
       }
       self.legacy_disabled_locations = legacy_disabled_locations.map(str::to_owned);
       self.policy = next;
+      let targets = if show_icon {
+         // The row of buttons in the chat bar has no name of its own.
+         vec![UiTarget::ParentOf(ParentTarget {
+            child: UiLeafTarget::Id("emoji-tooltip".to_owned()),
+            depth: 1,
+         })]
+      } else {
+         Vec::new()
+      };
+      // Hiding works without the button.
+      if cx.ui_tap().set_ui_targets(&targets).is_err() {
+         cx.log().warn("[silentTyping] no button in the chat bar");
+      }
+      let _ = cx.ui().request_refresh();
       Ok(())
    }
 
@@ -264,7 +299,7 @@ impl PluginV2 for SilentTypingPlugin {
          .legacy_disabled_locations
          .clone()
          .or_else(|| self.legacy_disabled_locations.clone());
-      let show_icon = cx.settings().legacy_show_icon || self.policy.show_icon;
+      let show_icon = cx.settings().legacy_show_icon;
       let context_menu = cx.settings().legacy_context_menu || self.policy.context_menu;
       let _ = self.apply_policy_v2(cx, legacy.as_deref(), show_icon, context_menu);
    }
@@ -273,8 +308,44 @@ impl PluginV2 for SilentTypingPlugin {
       self.policy = SilentTypingPolicy::default();
       self.legacy_disabled_locations = None;
       let _ = cx.presence().set_typing_suppression(false, &[]);
+      let _ = cx.ui_tap().set_ui_targets(&[]);
       let _ = cx.ui().clear_css();
       let _ = cx.ui().clear_semantic_tokens();
+   }
+
+   fn on_ui(&mut self, _cx: &mut CxV2<'_, Self::Settings>, _node: &UiNodeSnapshot) -> Vec<UiOp> {
+      if !self.policy.active || !self.policy.show_icon {
+         return Vec::new();
+      }
+      let (icon, tooltip) = if self.policy.is_enabled {
+         ("EyeSlash", "Typing is hidden")
+      } else {
+         ("Keyboard", "Typing is shown")
+      };
+      vec![UiOp::InsertElement(UiInsert {
+         index:   0,
+         // As wide as Discord's own buttons.
+         element: UiElement::Row(UiBoxSpec {
+            gap_px:     None,
+            padding_px: Some(2.0),
+            children:   vec![UiLeafElement::IconButton(UiIconButtonSpec {
+               action_id:    TOGGLE_ACTION.to_owned(),
+               icon_name:    icon.to_owned(),
+               tooltip:      Some(tooltip.to_owned()),
+               target_id:    None,
+               payload_json: None,
+               color:        Some(UiColor::SemanticToken("icon-default".to_owned())),
+               active:       self.policy.is_enabled,
+            })],
+         }),
+      })]
+   }
+
+   fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
+      if action.action_id == TOGGLE_ACTION && self.policy.active {
+         let _ = self.toggle_v2(cx);
+         let _ = cx.ui().request_refresh();
+      }
    }
 }
 

@@ -210,12 +210,17 @@ fn manifest_matches_native_spec() {
    assert!(!m.base.requires_restart);
    assert!(m.base.dependencies.is_empty());
    assert_eq!(m.base.needs, vec![Grant::DynamicTheme]);
-   assert_eq!(m.needs_v2, vec![GrantV2::TypingPolicy]);
+   assert_eq!(m.needs_v2, vec![
+      GrantV2::TypingPolicy,
+      GrantV2::UiTapLayout
+   ]);
    assert!(m.gateway_events.is_empty());
-   assert_eq!(m.hooks, ImplementedHooks::EMPTY);
-   assert_eq!(m.base.settings.len(), 2);
+   assert!(m.hooks.contains(ImplementedHooks::UI_LAYOUT));
+   assert!(m.hooks.contains(ImplementedHooks::UI_ACTION));
+   assert_eq!(m.base.settings.len(), 3);
    assert_eq!(m.base.settings[0].key, "isEnabled");
    assert_eq!(m.base.settings[1].key, "showTypingIn");
+   assert_eq!(m.base.settings[2].key, "showIcon");
 }
 
 #[test]
@@ -290,4 +295,26 @@ fn rolls_back_suppression_when_dynamic_theme_is_denied() {
    let mut cx = CxV2::new(&mut no_typing);
    assert!(plugin.enable_v2(&mut cx).is_err());
    assert_eq!(no_typing.css, None);
+}
+
+#[test]
+fn the_icon_toggles_hiding() {
+   use phencord_sdk::{
+      UiActionEvent,
+      testing::TestHarnessV2,
+   };
+
+   let mut h = TestHarnessV2::<SilentTypingPlugin>::new();
+   h.enable().unwrap();
+   assert!(h.host().ui_targets.is_empty(), "off by default");
+   h.set_setting("showIcon", SettingValue::Bool(true));
+   assert_eq!(h.host().ui_targets.len(), 1);
+   h.dispatch_ui_action(&UiActionEvent {
+      action_id:    "silentTyping.toggle".to_owned(),
+      target_id:    None,
+      payload_json: None,
+   });
+   assert!(!h.plugin().policy().is_enabled);
+   h.set_setting("showIcon", SettingValue::Bool(false));
+   assert!(h.host().ui_targets.is_empty());
 }
