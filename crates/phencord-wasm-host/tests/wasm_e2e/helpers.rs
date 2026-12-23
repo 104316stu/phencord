@@ -171,6 +171,7 @@ pub const EXPECTED_PILOT_IDS: &[&str] = &[
    "plainFolderIcon",
    "platformIndicators",
    "previewMessage",
+   "profileHistory",
    "quickMention",
    "quickReply",
    "readAllNotificationsButton",
@@ -515,7 +516,7 @@ fn compile_all_fixtures() -> BuiltFixtures {
       );
       loaded
    } else {
-      // Remove stale top-level .wasm files so scan_dir tests see only the 144
+      // Remove stale top-level .wasm files so scan_dir tests see only the 145
       // built plugins.
       if let Ok(entries) = fs::read_dir(&out_dir) {
          for entry in entries.flatten() {
@@ -527,11 +528,11 @@ fn compile_all_fixtures() -> BuiltFixtures {
       }
 
       let built_pilots = build_all_pilots(&root, &out_dir, &pilot_target_dir, None)
-         .expect("build all 144 wasm components");
+         .expect("build all 145 wasm components");
       assert_eq!(
          built_pilots.len(),
          EXPECTED_PILOT_IDS.len(),
-         "expected exactly 144 compiled plugins"
+         "expected exactly 145 compiled plugins"
       );
 
       println!("=== Compiled WASM Component Sizes ===");

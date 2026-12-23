@@ -3079,6 +3079,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "phencord-plugin-profile-history"
+version = "0.3.4"
+dependencies = [
+ "phencord-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "phencord-plugin-quick-mention"
 version = "0.3.4"
 dependencies = [
