@@ -54,6 +54,12 @@ thread_local! {
     static LAST_LEARNED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
+/// Whether `window` is Discord's main window, or that one is not known yet.
+pub(crate) fn is_main_window(window: usize) -> bool {
+   let main = MAIN_WINDOW.load(Ordering::Acquire);
+   main == 0 || main == window
+}
+
 /// Asks for a full re-layout of Discord's main window, from any thread.
 pub fn request_refresh() {
    if MAIN_WINDOW.load(Ordering::SeqCst) == 0 {

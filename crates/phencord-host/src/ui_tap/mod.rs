@@ -80,6 +80,7 @@ pub(crate) use raw::{
    ElementId,
    IdPath,
 };
+pub(crate) use refresh::is_main_window;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use refresh::tests as refresh_tests;

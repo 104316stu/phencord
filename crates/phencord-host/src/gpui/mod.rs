@@ -14,7 +14,7 @@ mod callbacks;
 #[forbid(unsafe_code)] mod modal;
 #[forbid(unsafe_code)] mod modal_fakenitro;
 #[forbid(unsafe_code)] mod modal_history;
-mod modal_plugin;
+#[forbid(unsafe_code)] mod modal_plugin;
 #[forbid(unsafe_code)] mod modal_plugin_settings;
 #[forbid(unsafe_code)] mod modal_plugin_wasm;
 #[forbid(unsafe_code)] mod modal_theme;
