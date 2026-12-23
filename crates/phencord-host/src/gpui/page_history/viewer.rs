@@ -340,7 +340,7 @@ fn dib(image: &DecodedImage) -> Vec<u8> {
    out.extend([0; 24]);
    // The lowest line first.
    for line in image.rgba.chunks_exact(image.width as usize * 4).rev() {
-      for pixel in line.chunks_exact(4) {
+      for pixel in line.as_chunks::<4>().0 {
          let alpha = u32::from(pixel[3]);
          let on_white = |part: u8| ((u32::from(part) * alpha + 255 * (255 - alpha)) / 255) as u8;
          out.extend([
