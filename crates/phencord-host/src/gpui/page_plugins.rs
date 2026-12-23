@@ -190,7 +190,7 @@ pub(super) fn render_plugins_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
          return match modal {
             PluginModal::FakeNitro => render_fakenitro_modal_inline(b, root, cfg),
             PluginModal::PluginInfo(id) => render_plugin_info_modal_inline(b, root, cfg, &id),
-            PluginModal::ThemeInfo(_) => root,
+            PluginModal::ThemeInfo(_) | PluginModal::History => root,
          };
       }
    }

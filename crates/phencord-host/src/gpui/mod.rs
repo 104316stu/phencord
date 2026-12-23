@@ -13,7 +13,8 @@ mod callbacks;
 #[forbid(unsafe_code)] mod dispatch_async;
 #[forbid(unsafe_code)] mod modal;
 #[forbid(unsafe_code)] mod modal_fakenitro;
-#[forbid(unsafe_code)] mod modal_plugin;
+#[forbid(unsafe_code)] mod modal_history;
+mod modal_plugin;
 #[forbid(unsafe_code)] mod modal_plugin_settings;
 #[forbid(unsafe_code)] mod modal_plugin_wasm;
 #[forbid(unsafe_code)] mod modal_theme;
@@ -44,6 +45,10 @@ pub use cache::{
    on_native_input_changed,
 };
 pub use modal::build_modal_overlay_element;
+pub(crate) use modal_history::{
+   is_open as history_open,
+   publish as publish_history,
+};
 #[allow(unused_imports)]
 pub(crate) use net_backup::{
    hardened_http_agent_with_timeout,

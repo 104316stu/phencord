@@ -20,6 +20,7 @@ use crate::native_input::InputField;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Action {
    Noop,
+   HistoryMore,
    // Switches
    ToggleCustomCss,
    ToggleBackdrop,

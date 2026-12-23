@@ -8,6 +8,7 @@ use super::{
    builder::Builder,
    cache::cached_config,
    modal_fakenitro::build_fakenitro_popup_card,
+   modal_history::build_history_card,
    modal_plugin::build_plugin_info_popup_card,
    modal_theme::build_theme_info_popup_card,
    raw_div::RawAnyElement,
@@ -82,6 +83,7 @@ pub fn build_modal_overlay_element() -> Option<RawAnyElement> {
    let mut card = match modal_kind {
       PluginModal::FakeNitro => build_fakenitro_popup_card(&b, &cfg),
       PluginModal::PluginInfo(ref id) => build_plugin_info_popup_card(&b, &cfg, id),
+      PluginModal::History => build_history_card(&b),
       PluginModal::ThemeInfo(ref fname) => build_theme_info_popup_card(&b, &paths, &cfg, fname),
    };
    if progress < 0.999 {

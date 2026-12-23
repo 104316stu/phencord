@@ -78,6 +78,7 @@ pub(crate) fn clamp_utf8(s: &str, max_bytes: usize) -> String {
 /// Validates a guest-supplied Mana icon name against a static host allowlist.
 pub(crate) fn allowlisted_icon_name(name: &str) -> Option<&'static str> {
    Some(match name {
+      "Clock" => "Clock",
       "Copy" => "Copy",
       "Code" => "Code",
       "AngleBrackets" => "AngleBrackets",

@@ -112,7 +112,8 @@ pub(super) unsafe extern "C" fn overlay_detour(
    // dismiss any modal. SAFETY: `sret` is a non-null `RawVecAny` initialized by
    // `orig` above.
    let len = unsafe { (*sret).len };
-   if len == 0 {
+   let history = gpui::history_open();
+   if len == 0 && !history {
       clear_settings_state_on_overlay_close();
       let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
          crate::native_input::blur();
@@ -122,7 +123,7 @@ pub(super) unsafe extern "C" fn overlay_detour(
       }));
       return sret;
    }
-   if !OPEN.load(Ordering::Acquire) || !gpui::has_active_modal() {
+   if !history && (!OPEN.load(Ordering::Acquire) || !gpui::has_active_modal()) {
       return sret;
    }
    if let Some(deferred_into_any) = OVERLAY_DEFERRED_INTO_ANY.get().copied() {

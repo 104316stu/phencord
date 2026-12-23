@@ -143,6 +143,24 @@ impl HostBackend for LoaderHostBackend {
          .unwrap_or(Err(HostError::Unavailable))
    }
 
+   fn publish_panel_snapshot(&self, p: &str, id: &str, json: &str) -> Result<(), HostError> {
+      let opened = crate::gpui::publish_history(
+         p,
+         id,
+         json,
+         || self.store_load(p).unwrap_or_default(),
+         |secs| {
+            let offset = v2_backend_policy::local_utc_offset_at(secs);
+            offset.ok().flatten().map_or(0, i64::from)
+         },
+      );
+      match opened {
+         Some(true) => Ok(()),
+         Some(false) => Err(HostError::InvalidArgument),
+         None => v2_backend_policy::publish_panel_snapshot(p, id, json),
+      }
+   }
+
    fn store_save_async(
       &self,
       plugin_id: &str,
@@ -421,7 +439,6 @@ impl HostBackend for LoaderHostBackend {
    fwd! {
       set_url_intercept_enabled(p: &str, en: bool) -> Result<(), HostError> => v2_backend_policy::set_url_intercept_enabled;
       set_url_confirm_policy(p: &str, pol: Option<&UrlConfirmPolicy>) -> Result<(), HostError> => v2_backend_policy::set_url_confirm_policy;
-      publish_panel_snapshot(p: &str, id: &str, json: &str) -> Result<(), HostError> => v2_backend_policy::publish_panel_snapshot;
       clear_panel_snapshot(p: &str, id: &str) -> Result<(), HostError> => v2_backend_policy::clear_panel_snapshot;
       set_typing_suppression(p: &str, en: bool, ex: &[String]) -> Result<(), HostError> => v2_backend_policy::set_typing_suppression;
       set_message_alert_mute(p: &str, pol: Option<&MessageAlertPolicy>) -> Result<(), HostError> => v2_backend_policy::set_message_alert_mute;
