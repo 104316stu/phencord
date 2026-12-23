@@ -34,12 +34,13 @@ use crate::{
       MAX_ID_BYTES,
       MAX_MESSAGE_GROWTH_BYTES,
       MAX_MODIFIED_MESSAGE_BYTES,
+      MAX_READING_BYTES,
       MAX_SOUND_DECISION_VOLUME,
       MAX_VOICE_DECISION_VOLUME,
    },
 };
 
-pub const MAX_GATEWAY_LARGE_PAYLOAD_BYTES: usize = 400 * 1024;
+pub const MAX_GATEWAY_LARGE_PAYLOAD_BYTES: usize = MAX_READING_BYTES;
 const OVERSIZED_GATEWAY_WARN_INTERVAL_MS: u64 = 60_000;
 
 pub(crate) fn is_valid_sound_name(name: &str) -> bool {
