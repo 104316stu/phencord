@@ -39,6 +39,21 @@ static APP_ITEM_STRIDE: AtomicUsize = AtomicUsize::new(APP_ITEM_SIZE);
 static HOSTED_ITEM_STRIDE: AtomicUsize = AtomicUsize::new(HOSTED_ITEM_SIZE);
 static MSG_TARGET_MSG_OFF: AtomicUsize = AtomicUsize::new(DEFAULT_MSG_TARGET_MSG_OFF);
 
+/// `stride`, if it is a size of an app menu item this code can handle.
+pub(super) fn known_app_stride(stride: Option<usize>) -> Option<usize> {
+   stride.filter(|&s| s == APP_ITEM_SIZE || s == MAX_APP_ITEM_SIZE)
+}
+
+/// `stride`, if it is a size of a hosted menu item this code can handle.
+pub(super) fn known_hosted_stride(stride: Option<usize>) -> Option<usize> {
+   stride.filter(|&s| s == HOSTED_ITEM_SIZE || s == MAX_HOSTED_ITEM_SIZE)
+}
+
+/// `offset`, if it is a plausible place of the message in a menu target.
+pub(super) fn known_msg_off(offset: Option<usize>) -> Option<usize> {
+   offset.filter(|&o| (0x60..=0xA0).contains(&o) && o.is_multiple_of(8))
+}
+
 /// Publishes sigscan-derived element strides and target offsets for the live
 /// Discord binary.
 pub(super) fn set_layout_strides(
@@ -46,15 +61,9 @@ pub(super) fn set_layout_strides(
    hosted_stride: Option<usize>,
    msg_target_off: Option<usize>,
 ) {
-   let app = app_stride
-      .filter(|&s| s == APP_ITEM_SIZE || s == MAX_APP_ITEM_SIZE)
-      .unwrap_or(APP_ITEM_SIZE);
-   let hosted = hosted_stride
-      .filter(|&s| s == HOSTED_ITEM_SIZE || s == MAX_HOSTED_ITEM_SIZE)
-      .unwrap_or(HOSTED_ITEM_SIZE);
-   let msg_off = msg_target_off
-      .filter(|&o| (0x60..=0xA0).contains(&o) && o.is_multiple_of(8))
-      .unwrap_or(DEFAULT_MSG_TARGET_MSG_OFF);
+   let app = known_app_stride(app_stride).unwrap_or(APP_ITEM_SIZE);
+   let hosted = known_hosted_stride(hosted_stride).unwrap_or(HOSTED_ITEM_SIZE);
+   let msg_off = known_msg_off(msg_target_off).unwrap_or(DEFAULT_MSG_TARGET_MSG_OFF);
    APP_ITEM_STRIDE.store(app, Ordering::Release);
    HOSTED_ITEM_STRIDE.store(hosted, Ordering::Release);
    MSG_TARGET_MSG_OFF.store(msg_off, Ordering::Release);

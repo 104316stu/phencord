@@ -78,7 +78,7 @@ static REQUESTED_HOOK_MASK_FOR_TESTS: AtomicU8 = AtomicU8::new(0);
 /// Phoenix process mapped at `base_live`.
 pub(crate) unsafe fn init(base_live: usize, sigs: &MenuSigs) {
    let live = |rva: Option<u64>| rva.map_or(0, |r| base_live.wrapping_add(r as usize));
-   let resolved = MenuAddrs {
+   let mut resolved = MenuAddrs {
       convert_app_menu:         live(sigs.convert_app_menu_rva),
       msg_menu_items:           live(sigs.msg_menu_items_rva),
       guild_menu_items:         live(sigs.guild_menu_items_rva),
@@ -104,7 +104,35 @@ pub(crate) unsafe fn init(base_live: usize, sigs: &MenuSigs) {
       sigs.hosted_item_stride,
       sigs.msg_target_msg_off,
    );
+   disable_unknown_layouts(&mut resolved, sigs);
    let _ = ADDRS.set(resolved);
+}
+
+/// Leaves out the hooks that would read or write Discord's items with a size or
+/// offset this build does not know, instead of guessing one from another build.
+fn disable_unknown_layouts(addrs: &mut MenuAddrs, sigs: &MenuSigs) {
+   for (known, addr, name) in [
+      (
+         layout::known_app_stride(sigs.menu_item_stride).is_some(),
+         &mut addrs.convert_app_menu,
+         "convert_app_menu",
+      ),
+      (
+         layout::known_hosted_stride(sigs.hosted_item_stride).is_some(),
+         &mut addrs.hosted_menu_render,
+         "hosted_menu_render",
+      ),
+      (
+         layout::known_msg_off(sigs.msg_target_msg_off).is_some(),
+         &mut addrs.msg_menu_items,
+         "msg_menu_items",
+      ),
+   ] {
+      if !known && *addr != 0 {
+         log::warn!("menus: '{name}' stays off, its layout is unknown in this Discord build");
+         *addr = 0;
+      }
+   }
 }
 
 fn ensure_hook_bits(want: u8) {

@@ -597,3 +597,32 @@ fn pipeline1_and_pipeline2_support_2_0_101686_strides() {
    }
    assert_eq!(LIVE_TEST_ALLOCS.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn hooks_with_an_unknown_layout_stay_off() {
+   let all = super::MenuAddrs {
+      convert_app_menu: 1,
+      msg_menu_items: 2,
+      hosted_menu_render: 3,
+      guild_menu_items: 4,
+      ..Default::default()
+   };
+   let left = |app, hosted, msg| {
+      let mut addrs = all;
+      super::disable_unknown_layouts(&mut addrs, &super::MenuSigs {
+         menu_item_stride: app,
+         hosted_item_stride: hosted,
+         msg_target_msg_off: msg,
+         ..Default::default()
+      });
+      assert_eq!(addrs.guild_menu_items, 4);
+      (
+         addrs.convert_app_menu,
+         addrs.hosted_menu_render,
+         addrs.msg_menu_items,
+      )
+   };
+   assert_eq!(left(Some(0x210), Some(0xE8), Some(0x80)), (1, 3, 2));
+   assert_eq!(left(Some(0x230), Some(0xF0), Some(0x200)), (0, 0, 0));
+   assert_eq!(left(None, None, None), (0, 0, 0));
+}
