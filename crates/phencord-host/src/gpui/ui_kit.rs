@@ -291,10 +291,15 @@ impl Builder {
             fallback,
             tooltip,
             size,
+            color,
             action,
          } => {
             let id = ui_button_element_id(plugin, *action);
             let icon = icon_id(icon);
+            let rgba = |color| hsla_to_rgba_u32(self.ui_color(color));
+            let fg = color
+               .and_then(|c| Some((rgba(c)?, rgba(UiColor::Strong)?)))
+               .unwrap_or(FG_ICON_MUTED);
             let mut btn = self.icon_button_styled(
                &id,
                icon,
@@ -302,7 +307,7 @@ impl Builder {
                "",
                *size,
                None,
-               Some(FG_ICON_MUTED),
+               Some(fg),
                Action::Noop,
             );
             // The label of an icon-only button is its tooltip; without an icon
@@ -320,12 +325,24 @@ impl Builder {
             self.set_click(&mut btn, plugin, *action)?;
             self.push_button(self.raw_div(), btn)
          },
-         Ui::Row { gap, children } | Ui::Column { gap, children } => {
+         Ui::Row {
+            gap,
+            padding,
+            children,
+         }
+         | Ui::Column {
+            gap,
+            padding,
+            children,
+         } => {
             let column = matches!(ui, Ui::Column { .. });
             let base = self.flex(self.raw_div());
             let base = if column { self.flex_col(base) } else { base };
             let mut d = self.style_div(base, |s| {
                s.gap(*gap, *gap);
+               if *padding > 0.0 {
+                  s.padding(*padding, *padding, *padding, *padding);
+               }
                if !column {
                   s.align_items(ALIGN_CENTER);
                }
@@ -386,6 +403,9 @@ pub(crate) fn ui_color(color: UiColor) -> Hsla {
    color_from(&crate::theme_hook::live_palette(), color)
 }
 
+/// How strongly Discord draws the icons of the chat bar.
+const ICON_ALPHA: f32 = 0.84;
+
 fn color_from(pal: &LivePalette, color: UiColor) -> Hsla {
    match color {
       UiColor::Normal => pal.text_primary,
@@ -393,6 +413,10 @@ fn color_from(pal: &LivePalette, color: UiColor) -> Hsla {
       UiColor::Muted => pal.text_muted,
       UiColor::Link => pal.text_link,
       UiColor::Error => pal.text_error,
+      UiColor::Icon => {
+         let [h, s, l, a] = pal.text_primary;
+         [h, s, l, a * ICON_ALPHA]
+      },
       UiColor::Rgb(rgb) => rgba_u32_to_hsla((rgb << 8) | 0xFF),
    }
 }

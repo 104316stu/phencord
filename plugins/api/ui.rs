@@ -60,6 +60,8 @@ pub enum UiColor {
    Muted,
    Link,
    Error,
+   /// The icons of Discord's own buttons.
+   Icon,
    Rgb(u32),
 }
 
@@ -185,14 +187,24 @@ pub enum Ui {
       fallback: &'static str,
       tooltip:  String,
       size:     f32,
+      /// Discord's muted icon colour when `None`.
+      color:    Option<UiColor>,
       action:   UiAction,
    },
    /// Discord's text button.
    Button { label: String, action: UiAction },
    /// Children side by side, centred vertically.
-   Row { gap: f32, children: Vec<Ui> },
+   Row {
+      gap:      f32,
+      padding:  f32,
+      children: Vec<Ui>,
+   },
    /// Children below each other.
-   Column { gap: f32, children: Vec<Ui> },
+   Column {
+      gap:      f32,
+      padding:  f32,
+      children: Vec<Ui>,
+   },
 }
 
 #[allow(dead_code)]
@@ -215,11 +227,13 @@ impl Ui {
       }
    }
 
-   /// Sets the colour of a [`Ui::Text`] or [`Ui::Icon`], other kinds stay
-   /// unchanged.
+   /// Sets the colour of a [`Ui::Text`], [`Ui::Icon`] or [`Ui::IconButton`],
+   /// other kinds stay unchanged.
    pub fn color(mut self, value: UiColor) -> Self {
       match &mut self {
-         Self::Text { color, .. } | Self::Icon { color, .. } => *color = Some(value),
+         Self::Text { color, .. } | Self::Icon { color, .. } | Self::IconButton { color, .. } => {
+            *color = Some(value)
+         },
          _ => {},
       }
       self
@@ -249,6 +263,7 @@ impl Ui {
          fallback: "?",
          tooltip: tooltip.into(),
          size: 28.0,
+         color: None,
          action,
       }
    }
@@ -261,10 +276,27 @@ impl Ui {
    }
 
    pub fn row(gap: f32, children: Vec<Ui>) -> Self {
-      Self::Row { gap, children }
+      Self::Row {
+         gap,
+         padding: 0.0,
+         children,
+      }
    }
 
    pub fn column(gap: f32, children: Vec<Ui>) -> Self {
-      Self::Column { gap, children }
+      Self::Column {
+         gap,
+         padding: 0.0,
+         children,
+      }
+   }
+
+   /// Sets the space in pixels around the children of a [`Ui::Row`] or
+   /// [`Ui::Column`], other kinds stay unchanged.
+   pub fn padding(mut self, px: f32) -> Self {
+      if let Self::Row { padding, .. } | Self::Column { padding, .. } = &mut self {
+         *padding = px;
+      }
+      self
    }
 }

@@ -78,7 +78,9 @@ pub(crate) fn clamp_utf8(s: &str, max_bytes: usize) -> String {
 /// Validates a guest-supplied Mana icon name against a static host allowlist.
 pub(crate) fn allowlisted_icon_name(name: &str) -> Option<&'static str> {
    Some(match name {
+      "Calendar" => "Calendar",
       "Clock" => "Clock",
+      "Keyboard" => "Keyboard",
       "Copy" => "Copy",
       "Code" => "Code",
       "AngleBrackets" => "AngleBrackets",
@@ -112,6 +114,7 @@ pub(crate) fn allowlisted_icon_name(name: &str) -> Option<&'static str> {
       "PencilSparkle" => "PencilSparkle",
       "ChevronSmallDown" => "ChevronSmallDown",
       "ChevronSmallUp" => "ChevronSmallUp",
+      "ChevronSmallLeft" => "ChevronSmallLeft",
       "ChevronSmallRight" => "ChevronSmallRight",
       "PuzzlePiece" => "PuzzlePiece",
       "Wrench" => "Wrench",
@@ -129,6 +132,7 @@ pub(crate) fn convert_ui_color(color: &WitUiColor) -> HostUiColor {
             "strong" | "header-primary" | "text-strong" => HostUiColor::Strong,
             "muted" | "text-muted" | "channels-default" => HostUiColor::Muted,
             "link" | "text-link" => HostUiColor::Link,
+            "icon" | "icon-default" | "interactive-normal" => HostUiColor::Icon,
             "error" | "danger" | "status-danger" | "text-danger" => HostUiColor::Error,
             _ => HostUiColor::Normal,
          }
@@ -224,7 +228,11 @@ fn convert_leaf(plugin_id: &str, leaf: &UiLeafElement) -> Option<Ui> {
             WitMouseButton::Left,
             WitDispatchPhase::Bubble,
          );
-         Ui::icon_button(icon, b.tooltip.clone().unwrap_or_default(), action)
+         let button = Ui::icon_button(icon, b.tooltip.clone().unwrap_or_default(), action);
+         match &b.color {
+            Some(color) => button.color(convert_ui_color(color)),
+            None => button,
+         }
       },
       UiLeafElement::Button(b) => {
          let action = bind_action_slot(
@@ -241,6 +249,13 @@ fn convert_leaf(plugin_id: &str, leaf: &UiLeafElement) -> Option<Ui> {
    })
 }
 
+fn box_padding(spec: &UiBoxSpec) -> f32 {
+   spec
+      .padding_px
+      .filter(|px| px.is_finite())
+      .map_or(0.0, |px| px.clamp(0.0, 64.0))
+}
+
 fn convert_box_children(plugin_id: &str, spec: &UiBoxSpec) -> Vec<Ui> {
    spec
       .children
@@ -254,16 +269,22 @@ pub(crate) fn convert_ui_element(plugin_id: &str, el: &UiElement) -> Option<Ui> 
    match el {
       UiElement::Leaf(leaf) => convert_leaf(plugin_id, leaf),
       UiElement::Row(spec) => {
-         Some(Ui::row(
-            spec.gap_px.unwrap_or(4.0),
-            convert_box_children(plugin_id, spec),
-         ))
+         Some(
+            Ui::row(
+               spec.gap_px.unwrap_or(4.0),
+               convert_box_children(plugin_id, spec),
+            )
+            .padding(box_padding(spec)),
+         )
       },
       UiElement::Column(spec) => {
-         Some(Ui::column(
-            spec.gap_px.unwrap_or(4.0),
-            convert_box_children(plugin_id, spec),
-         ))
+         Some(
+            Ui::column(
+               spec.gap_px.unwrap_or(4.0),
+               convert_box_children(plugin_id, spec),
+            )
+            .padding(box_padding(spec)),
+         )
       },
    }
 }

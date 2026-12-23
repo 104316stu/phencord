@@ -1501,11 +1501,14 @@ fn allowlisted_icons_cover_at_and_all_wasm_plugin_icons() {
       "At",
       "AngleBrackets",
       "BellSlash",
+      "Calendar",
+      "ChevronSmallLeft",
       "Copy",
       "Crown",
       "Eye",
       "EyeSlash",
       "Folder",
+      "Keyboard",
    ] {
       assert_eq!(
          ui_bridge::allowlisted_icon_name(icon),
