@@ -4,7 +4,10 @@
 
 use phencord_sdk::{
    GatewayEvent,
+   MenuKind,
+   MenuTarget,
    UiNodeSnapshot,
+   UiOp,
    testing::TestHarnessV2,
 };
 
@@ -81,4 +84,47 @@ fn memory_is_bounded() {
    }
    assert!(h.dispatch_ui(&row("message-row-1")).is_empty());
    assert_eq!(h.dispatch_ui(&row("message-row-2")).len(), 1);
+}
+
+#[test]
+fn menus_toggle_and_clear() {
+   let mut h = TestHarnessV2::<KeepDeleted>::new();
+   h.enable().unwrap();
+   for id in [7, 8] {
+      delete(&mut h, &format!(r#"{{"id":"{id}","channel_id":"2"}}"#));
+   }
+   let target = |kind, message: Option<&str>, channel: &str| {
+      MenuTarget {
+         kind,
+         guild_id: None,
+         channel_id: Some(channel.to_owned()),
+         message_id: message.map(str::to_owned),
+         user_id: None,
+         role_id: None,
+         query_text: None,
+         url: None,
+      }
+   };
+   let message = target(MenuKind::Message, Some("7"), "2");
+   assert_eq!(h.dispatch_build_menu_items(&message).len(), 2);
+   let other = target(MenuKind::Message, Some("9"), "2");
+   assert!(h.dispatch_build_menu_items(&other).is_empty());
+
+   h.dispatch_menu_click("keepDeleted.toggle", &message);
+   assert!(h.dispatch_ui(&row("message-row-7")).is_empty());
+   h.dispatch_menu_click("keepDeleted.toggle", &message);
+   assert_eq!(h.dispatch_ui(&row("message-row-7")).len(), 1);
+   h.dispatch_menu_click("keepDeleted.clear", &message);
+   assert_eq!(h.dispatch_ui(&row("message-row-7")), [UiOp::Hide]);
+   assert_ne!(h.dispatch_ui(&row("message-row-8")), [UiOp::Hide]);
+
+   assert!(
+      h.dispatch_build_menu_items(&target(MenuKind::Channel, None, "3"))
+         .is_empty()
+   );
+   let channel = target(MenuKind::Channel, None, "2");
+   assert_eq!(h.dispatch_build_menu_items(&channel).len(), 1);
+   h.dispatch_menu_click("keepDeleted.clearChannel", &channel);
+   assert_eq!(h.dispatch_ui(&row("message-row-8")), [UiOp::Hide]);
+   assert!(h.dispatch_build_menu_items(&channel).is_empty());
 }

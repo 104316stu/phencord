@@ -34,6 +34,8 @@ const DISPLAY_NONE: u8 = 3;
 const FILL_SOLID_TAG: u32 = 0;
 /// Tag of an unset `Option<Fill>`.
 const FILL_NONE_TAG: u32 = 2;
+/// Size of `Option<Fill>`.
+const FILL_SIZE: usize = 0x48;
 
 /// Size of an `ElementId`, and the `ArcInner` counts before the ids of a
 /// `GlobalElementId` (`Arc<[ElementId]>`).
@@ -419,6 +421,33 @@ pub(super) unsafe fn read_background(
          .read_unaligned()
    };
    crate::theme_hook::hsla_to_rgb_u32(hsla)
+}
+
+/// Fills the background of an element with one colour, unless it has a gradient
+/// or picture.
+///
+/// # Safety
+/// As [`read_background`], and the element must not be laid out yet.
+pub(super) unsafe fn fill_background(
+   inter: *mut u8,
+   style_off: usize,
+   background_off: usize,
+   hsla: [f32; 4],
+) {
+   // SAFETY: per the contract; `None` and a solid fill own nothing, so they
+   // need no drop, and a zeroed `Option<Fill>` is `Some(Solid)`.
+   unsafe {
+      let style = inter.add(style_off).cast::<*mut u8>().read_unaligned();
+      if style.is_null() {
+         return;
+      }
+      let fill = style.add(background_off);
+      let tag = fill.add(4).cast::<u32>().read_unaligned();
+      if tag == FILL_SOLID_TAG || tag == FILL_NONE_TAG {
+         std::ptr::write_bytes(fill, 0, FILL_SIZE);
+         fill.add(8).cast::<[f32; 4]>().write_unaligned(hsla);
+      }
+   }
 }
 
 /// Removes the background fill of an element's base style, if it is solid.

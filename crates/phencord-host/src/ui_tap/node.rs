@@ -396,6 +396,16 @@ impl<'a> UiNode<'a> {
       unsafe { raw::insert_child(self.div, index, elem) }
    }
 
+   /// Fills the background with `rgba` (`0xRRGGBBAA`).
+   pub(super) fn fill(&mut self, rgba: u32) {
+      let Some(off) = self.syms.background_off else {
+         return;
+      };
+      let hsla = crate::theme_hook::rgba_u32_to_hsla(rgba);
+      // SAFETY: `inter` belongs to `div`, which is not laid out yet.
+      unsafe { raw::fill_background(self.inter, self.syms.style_off, off, hsla) };
+   }
+
    /// Draws a part of the personal history plugin in this element.
    pub(super) fn draw_history(&mut self, part: &str) {
       use crate::gpui::HistoryPart as Part;

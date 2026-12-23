@@ -329,6 +329,9 @@ fn build_node_snapshot(node: &UiNode<'_>, matched_target_idx: u16) -> UiNodeSnap
    }
 }
 
+/// Background of a deleted message: Discord's `red-430` at 15 %.
+const DELETED_OVERLAY: u32 = 0xF047_4726;
+
 fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>) {
    for op in ops {
       match op {
@@ -342,6 +345,12 @@ fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>) {
             if plugin_id == crate::gpui::HISTORY_PLUGIN && i.icon_name.starts_with("History:") =>
          {
             node.draw_history(&i.icon_name["History:".len()..]);
+         },
+         // The plugin interface has no operation for a background yet.
+         UiOp::PushElement(UiElement::Leaf(UiLeafElement::Icon(i)))
+            if plugin_id == "keepDeleted" && i.icon_name == "KeepDeleted:overlay" =>
+         {
+            node.fill(DELETED_OVERLAY);
          },
          UiOp::PushElement(el) => {
             if let Some(ui) = convert_ui_element(plugin_id, &el) {

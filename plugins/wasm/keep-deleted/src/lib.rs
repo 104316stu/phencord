@@ -6,29 +6,30 @@
 #![deny(unsafe_code)]
 
 use std::collections::{
-   HashSet,
+   HashMap,
    VecDeque,
 };
 
 use phencord_sdk::{
    Cx,
    CxV2,
+   DynamicMenuItem,
    GatewayEvent,
+   MenuKind,
+   MenuTarget,
    NoSettings,
    Plugin,
    PluginError,
    PluginManifest,
    PluginManifestV2,
    PluginV2,
-   UiBoxSpec,
-   UiColor,
    UiElement,
+   UiIconSpec,
    UiLeafElement,
    UiLeafTarget,
    UiNodeSnapshot,
    UiOp,
    UiTarget,
-   UiTextSpec,
 };
 use serde::Deserialize;
 
@@ -38,13 +39,31 @@ pub const POLICY_KEEP_DELETED: u32 = 1 << 26;
 const MESSAGE_PREFIX: &str = "chat-messages-";
 /// The same on Discord 2.0.101686: `message-row-<message>`.
 const OLD_ROW_PREFIX: &str = "message-row-";
-/// Where the text of a message starts in its row.
-const TEXT_INDENT: f32 = 80.0;
+/// The host paints a row red for this name.
+const OVERLAY: &str = "KeepDeleted:overlay";
+const MENU_TOGGLE: &str = "keepDeleted.toggle";
+const MENU_CLEAR: &str = "keepDeleted.clear";
+const MENU_CLEAR_CHANNEL: &str = "keepDeleted.clearChannel";
 const MAX_DELETED: usize = 4_096;
 
 #[derive(Deserialize)]
 struct Deleted {
-   id: String,
+   id:         String,
+   channel_id: Option<String>,
+}
+
+/// How a deleted message is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+   Red,
+   Plain,
+   Gone,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Message {
+   channel: u64,
+   look:    Look,
 }
 
 #[phencord_sdk::plugin_v2(
@@ -56,29 +75,50 @@ struct Deleted {
     default_enabled = false,
     requires_restart = false,
     needs = [Gateway],
-    needs_v2 = [ClientPolicy, UiTapLayout],
+    needs_v2 = [ClientPolicy, UiTapLayout, ContextMenus],
     gateway_events = ["MESSAGE_DELETE"],
-    hooks = [GatewayEvent, UiLayout],
+    hooks = [GatewayEvent, UiLayout, MenuContributor],
 )]
 #[derive(Debug, Default)]
 pub struct KeepDeleted {
    enabled: bool,
-   deleted: HashSet<u64>,
+   deleted: HashMap<u64, Message>,
    shown:   bool,
    order:   VecDeque<u64>,
 }
 
 impl KeepDeleted {
-   fn mark(&mut self, id: u64) {
-      if !self.deleted.insert(id) {
+   fn mark(&mut self, id: u64, channel: u64) {
+      let message = Message {
+         channel,
+         look: Look::Red,
+      };
+      if self.deleted.contains_key(&id) {
          return;
       }
+      self.deleted.insert(id, message);
       self.order.push_back(id);
       if self.order.len() > MAX_DELETED {
          if let Some(oldest) = self.order.pop_front() {
             self.deleted.remove(&oldest);
          }
       }
+   }
+
+   /// The deleted message a menu was opened on.
+   fn menu_message(&self, target: &MenuTarget) -> Option<u64> {
+      let id = target.message_id.as_deref()?.parse().ok()?;
+      self.deleted.contains_key(&id).then_some(id)
+   }
+
+   /// Deleted messages still shown in the channel a menu was opened on.
+   fn in_channel(&self, target: &MenuTarget) -> impl Iterator<Item = u64> + '_ {
+      let channel = target.channel_id.as_deref().and_then(|c| c.parse().ok());
+      self
+         .deleted
+         .iter()
+         .filter(move |(_, m)| Some(m.channel) == channel && m.look != Look::Gone)
+         .map(|(&id, _)| id)
    }
 }
 
@@ -119,6 +159,11 @@ impl PluginV2 for KeepDeleted {
          &[MESSAGE_PREFIX, OLD_ROW_PREFIX]
             .map(|prefix| UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(prefix.to_owned()))),
       )?;
+      cx.ui_tap().register_menu_contributor(&[
+         MenuKind::Message,
+         MenuKind::Channel,
+         MenuKind::User,
+      ])?;
       cx.policy()
          .set_client_ui_policy(POLICY_KEEP_DELETED, None, None)?;
       self.enabled = true;
@@ -129,45 +174,106 @@ impl PluginV2 for KeepDeleted {
       *self = Self::default();
       let _ = cx.policy().set_client_ui_policy(0, None, None);
       let _ = cx.ui_tap().set_ui_targets(&[]);
+      let _ = cx.ui_tap().unregister_menu_contributors();
    }
 
    fn on_gateway_event_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, event: &GatewayEvent) {
       if !self.enabled || event.name != "MESSAGE_DELETE" {
          return;
       }
-      let id = serde_json::from_str::<Deleted>(&event.payload_json)
-         .ok()
-         .and_then(|d| d.id.parse().ok());
-      if let Some(id) = id {
-         self.mark(id);
+      let Ok(deleted) = serde_json::from_str::<Deleted>(&event.payload_json) else {
+         return;
+      };
+      if let Ok(id) = deleted.id.parse() {
+         let channel = deleted.channel_id.and_then(|c| c.parse().ok());
+         self.mark(id, channel.unwrap_or_default());
          let _ = cx.ui().request_refresh();
       }
    }
 
    fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
-      if !self.enabled || !row_message_id(node).is_some_and(|id| self.deleted.contains(&id)) {
-         return Vec::new();
+      let look = row_message_id(node)
+         .filter(|_| self.enabled)
+         .and_then(|id| self.deleted.get(&id))
+         .map(|m| m.look);
+      match look {
+         None | Some(Look::Plain) => return Vec::new(),
+         Some(Look::Gone) => return vec![UiOp::Hide],
+         Some(Look::Red) => {},
       }
       if !self.shown {
          self.shown = true;
          cx.log()
             .info("keepDeleted: marked the first deleted message on screen");
       }
-      let text = |text: &str| {
-         UiLeafElement::Text(UiTextSpec {
-            text:         text.to_owned(),
-            color:        Some(UiColor::Rgba(0xF23F_43FF)),
-            font_size_px: Some(11.0),
-            bold:         true,
-            tooltip:      None,
-         })
+      vec![UiOp::PushElement(UiElement::Leaf(UiLeafElement::Icon(
+         UiIconSpec {
+            icon_name: OVERLAY.to_owned(),
+            color:     None,
+            size_px:   None,
+            tooltip:   None,
+         },
+      )))]
+   }
+
+   fn build_menu_items(
+      &mut self,
+      _cx: &mut CxV2<'_, Self::Settings>,
+      target: &MenuTarget,
+   ) -> Vec<DynamicMenuItem> {
+      let item = |id: &str, label: &str, danger| {
+         DynamicMenuItem {
+            item_id: id.to_owned(),
+            label: label.to_owned(),
+            sublabel: None,
+            danger,
+            disabled: false,
+         }
       };
-      // The gap after the empty text puts the mark below the message's text.
-      vec![UiOp::PushElement(UiElement::Row(UiBoxSpec {
-         gap_px:     Some(TEXT_INDENT),
-         padding_px: None,
-         children:   vec![text(""), text("(deleted)")],
-      }))]
+      match target.kind {
+         MenuKind::Message if self.menu_message(target).is_some() => {
+            vec![
+               item(MENU_TOGGLE, "Toggle Deleted Highlight", false),
+               item(MENU_CLEAR, "Clear Message History", true),
+            ]
+         },
+         MenuKind::Channel | MenuKind::User if self.in_channel(target).next().is_some() => {
+            vec![item(MENU_CLEAR_CHANNEL, "Clear Message Log", true)]
+         },
+         _ => Vec::new(),
+      }
+   }
+
+   fn on_menu_click(
+      &mut self,
+      cx: &mut CxV2<'_, Self::Settings>,
+      item_id: &str,
+      target: &MenuTarget,
+   ) {
+      match item_id {
+         MENU_TOGGLE | MENU_CLEAR => {
+            let Some(id) = self.menu_message(target) else {
+               return;
+            };
+            if let Some(message) = self.deleted.get_mut(&id) {
+               message.look = match (item_id, message.look) {
+                  (MENU_CLEAR, _) => Look::Gone,
+                  (_, Look::Plain) => Look::Red,
+                  _ => Look::Plain,
+               };
+            }
+         },
+         MENU_CLEAR_CHANNEL => {
+            let ids: Vec<u64> = self.in_channel(target).collect();
+            for id in ids {
+               if let Some(message) = self.deleted.get_mut(&id) {
+                  message.look = Look::Gone;
+               }
+            }
+         },
+         _ => return,
+      }
+      let _ = cx.ui().request_refresh();
    }
 }
 
