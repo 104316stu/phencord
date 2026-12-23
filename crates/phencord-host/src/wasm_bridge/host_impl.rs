@@ -155,6 +155,9 @@ impl HostBackend for LoaderHostBackend {
          },
       );
       match opened {
+         Some(true) if id == crate::gpui::HISTORY_OPEN && !crate::actions::open_history_page() => {
+            Err(HostError::Unavailable)
+         },
          Some(true) => Ok(()),
          Some(false) => Err(HostError::InvalidArgument),
          None => v2_backend_policy::publish_panel_snapshot(p, id, json),

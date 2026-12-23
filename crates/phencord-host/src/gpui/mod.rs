@@ -13,7 +13,6 @@ mod callbacks;
 #[forbid(unsafe_code)] mod dispatch_async;
 #[forbid(unsafe_code)] mod modal;
 #[forbid(unsafe_code)] mod modal_fakenitro;
-#[forbid(unsafe_code)] mod modal_history;
 #[forbid(unsafe_code)] mod modal_plugin;
 #[forbid(unsafe_code)] mod modal_plugin_settings;
 #[forbid(unsafe_code)] mod modal_plugin_wasm;
@@ -23,6 +22,7 @@ mod callbacks;
 mod os_dialogs;
 #[forbid(unsafe_code)] mod page_backup;
 #[forbid(unsafe_code)] mod page_general;
+#[forbid(unsafe_code)] mod page_history;
 #[forbid(unsafe_code)] mod page_plugins;
 #[forbid(unsafe_code)] mod page_themes;
 #[forbid(unsafe_code)] mod page_updater;
@@ -45,10 +45,6 @@ pub use cache::{
    on_native_input_changed,
 };
 pub use modal::build_modal_overlay_element;
-pub(crate) use modal_history::{
-   is_open as history_open,
-   publish as publish_history,
-};
 #[allow(unused_imports)]
 pub(crate) use net_backup::{
    hardened_http_agent_with_timeout,
@@ -56,6 +52,16 @@ pub(crate) use net_backup::{
 };
 use page_backup::render_backup_page;
 use page_general::render_general_page;
+pub(crate) use page_history::{
+   PANEL_OPEN as HISTORY_OPEN,
+   PLUGIN_ID as HISTORY_PLUGIN,
+   Part as HistoryPart,
+   build as build_history,
+   is_shown as history_is_shown,
+   publish as publish_history,
+   replaces_quests as history_replaces_quests,
+   saw_title as history_saw_title,
+};
 #[cfg(test)]
 pub(crate) use page_plugins::plugin_matches_search;
 use page_plugins::render_plugins_page;

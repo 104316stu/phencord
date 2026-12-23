@@ -396,6 +396,51 @@ impl<'a> UiNode<'a> {
       unsafe { raw::insert_child(self.div, index, elem) }
    }
 
+   /// Draws a part of the personal history plugin in this element.
+   pub(super) fn draw_history(&mut self, part: &str) {
+      use crate::gpui::HistoryPart as Part;
+      let part = match part {
+         "page" => Part::Page,
+         "content" => Part::Content,
+         "row" => Part::Row,
+         "title" => {
+            crate::gpui::history_saw_title(self.label());
+            Part::Title
+         },
+         // Discord's icon for the page; the name is drawn with ours.
+         "titleicon" => {
+            if crate::gpui::history_is_shown() {
+               let _ = self.remove(0);
+            }
+            return;
+         },
+         "quests" => {
+            // Discord marks this row for the page both share.
+            if let Some(off) = self
+               .syms
+               .background_off
+               .filter(|_| crate::gpui::history_replaces_quests())
+            {
+               // SAFETY: `inter` belongs to `div`, which is not laid out yet.
+               unsafe { raw::clear_background(self.inter, self.syms.style_off, off) };
+            }
+            return;
+         },
+         _ => return,
+      };
+      let Some(elem) = crate::gpui::build_history(part) else {
+         return;
+      };
+      if part != Part::Row {
+         // The first child of the content is its background.
+         let keep = usize::from(part == Part::Content);
+         while self.len() > keep && self.remove(keep) {}
+      }
+      // SAFETY: `div` is live and not laid out yet; `elem` was built for this
+      // frame.
+      unsafe { raw::insert_child(self.div, usize::MAX, elem) };
+   }
+
    pub fn push(&mut self, ui: &Ui) -> bool {
       self.insert(usize::MAX, ui)
    }

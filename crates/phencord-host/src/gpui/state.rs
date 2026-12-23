@@ -135,7 +135,6 @@ pub(super) enum PluginModal {
    FakeNitro,
    PluginInfo(String),
    ThemeInfo(String),
-   History,
 }
 
 #[cfg(target_os = "macos")]

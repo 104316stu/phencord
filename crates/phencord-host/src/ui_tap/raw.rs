@@ -32,6 +32,8 @@ const DISPLAY_NONE: u8 = 3;
 /// `Option<Fill>` discriminant at `StyleRefinement::background + 4`: `0 =
 /// Some(Fill::Solid)`.
 const FILL_SOLID_TAG: u32 = 0;
+/// Tag of an unset `Option<Fill>`.
+const FILL_NONE_TAG: u32 = 2;
 
 /// Size of an `ElementId`, and the `ArcInner` counts before the ids of a
 /// `GlobalElementId` (`Arc<[ElementId]>`).
@@ -417,6 +419,24 @@ pub(super) unsafe fn read_background(
          .read_unaligned()
    };
    crate::theme_hook::hsla_to_rgb_u32(hsla)
+}
+
+/// Removes the background fill of an element's base style, if it is solid.
+///
+/// # Safety
+/// As [`read_background`], and the element must not be laid out yet.
+pub(super) unsafe fn clear_background(inter: *mut u8, style_off: usize, background_off: usize) {
+   // SAFETY: per the contract; a solid fill owns nothing, so it needs no drop.
+   unsafe {
+      let style = inter.add(style_off).cast::<*mut u8>().read_unaligned();
+      if style.is_null() {
+         return;
+      }
+      let tag = style.add(background_off + 4).cast::<u32>();
+      if tag.read_unaligned() == FILL_SOLID_TAG {
+         tag.write_unaligned(FILL_NONE_TAG);
+      }
+   }
 }
 
 #[cfg(test)]

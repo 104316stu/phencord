@@ -305,24 +305,6 @@ impl Builder {
       wrap
    }
 
-   /// The `✕` of a window.
-   pub(super) fn close_button(&self, id: &str) -> RawDiv {
-      let wrap = self.style_div(self.h_row_auto(0.0, false), |s| s.flex_shrink(0.0));
-      self.push_button(
-         wrap,
-         self.icon_button_styled(
-            id,
-            self.sym.icons.as_ref().map(|i| i.close_large),
-            "✕",
-            "Close",
-            32.0,
-            None,
-            Some(FG_ICON_MUTED),
-            Action::ClosePluginModal,
-         ),
-      )
-   }
-
    /// Top-right Vencord plugin modal header icon cluster: `★` Favorite, `🌐`
    /// Website, `</>` Source, `✕` Close.
    pub(super) fn modal_header_actions(&self, plugin_id: &str, is_favorite: bool) -> RawDiv {

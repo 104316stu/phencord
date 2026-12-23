@@ -17,6 +17,8 @@ use std::{
 
 use phencord_sdk::types_v2_ui::{
    UiAncestorInfo,
+   UiElement,
+   UiLeafElement,
    UiNodeSnapshot,
    UiOp,
 };
@@ -335,6 +337,11 @@ fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>) {
          },
          UiOp::RemoveChild(idx) => {
             let _ = node.remove(idx as usize);
+         },
+         UiOp::PushElement(UiElement::Leaf(UiLeafElement::Icon(i)))
+            if plugin_id == crate::gpui::HISTORY_PLUGIN && i.icon_name.starts_with("History:") =>
+         {
+            node.draw_history(&i.icon_name["History:".len()..]);
          },
          UiOp::PushElement(el) => {
             if let Some(ui) = convert_ui_element(plugin_id, &el) {

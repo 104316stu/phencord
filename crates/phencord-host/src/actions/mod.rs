@@ -108,6 +108,7 @@ pub(crate) use jobs::{
 };
 pub(crate) use nav::{
    navigate,
+   open_history_page,
    open_url,
    validate_open_url,
 };

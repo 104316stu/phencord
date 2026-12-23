@@ -103,7 +103,12 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
       Action::OpenThemeInfo(fname) => {
          open_modal(PluginModal::ThemeInfo(fname));
       },
-      Action::HistoryMore => super::modal_history::show_more(),
+      Action::HistoryMore => super::page_history::show_more(),
+      Action::HistoryEveryone => super::page_history::show_everyone(),
+      Action::HistoryOpen => {
+         super::page_history::show_everyone();
+         let _ = crate::actions::open_history_page();
+      },
       Action::ClosePluginModal => {
          close_modal();
       },

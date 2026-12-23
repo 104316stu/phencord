@@ -21,6 +21,8 @@ use crate::native_input::InputField;
 pub(super) enum Action {
    Noop,
    HistoryMore,
+   HistoryEveryone,
+   HistoryOpen,
    // Switches
    ToggleCustomCss,
    ToggleBackdrop,

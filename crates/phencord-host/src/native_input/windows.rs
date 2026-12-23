@@ -322,11 +322,6 @@ unsafe extern "system" fn subclass_proc(
          WM_KEYDOWN => {
             let settings_open = ensure_settings_open_for_key_event();
             handle_win_key_down(wparam, lparam, !settings_open);
-            if wparam == VK_ESCAPE && crate::gpui::history_open() {
-               crate::gpui::close_modal();
-               crate::ui_tap::request_refresh();
-               return true;
-            }
             if !settings_open {
                return false;
             }
