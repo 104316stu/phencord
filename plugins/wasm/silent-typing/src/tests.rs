@@ -17,7 +17,10 @@ use phencord_sdk::{
    Settings,
    ThemeToken,
    UiBadge,
+   UiElement,
+   UiLeafElement,
    UiMenuItem,
+   UiOp,
    UiPanelItem,
 };
 
@@ -317,4 +320,23 @@ fn the_icon_toggles_hiding() {
    assert!(!h.plugin().policy().is_enabled);
    h.set_setting("showIcon", SettingValue::Bool(false));
    assert!(h.host().ui_targets.is_empty());
+}
+
+#[test]
+fn the_button_tells_what_a_click_does() {
+   let mut plugin = SilentTypingPlugin::default();
+   for (on, tip) in [
+      (true, "Disable Silent Typing"),
+      (false, "Enable Silent Typing"),
+   ] {
+      plugin.policy.is_enabled = on;
+      let UiOp::InsertElement(insert) = plugin.chat_bar_button() else {
+         panic!("no button");
+      };
+      let UiElement::Row(row) = insert.element else {
+         panic!("no row");
+      };
+      assert!(matches!(&row.children[..], [UiLeafElement::IconButton(b)]
+         if b.icon_name == "Keyboard" && b.active == on && b.tooltip.as_deref() == Some(tip)));
+   }
 }
