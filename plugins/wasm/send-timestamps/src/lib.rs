@@ -5,7 +5,6 @@
 
 mod offset;
 mod parser;
-mod picker;
 
 pub use offset::{
    ClosureOffsetProvider,
@@ -19,6 +18,7 @@ use phencord_sdk::{
    CxV2,
    HostApiV2,
    LogLevel,
+   ParentTarget,
    Plugin,
    PluginError,
    PluginManifest,
@@ -26,14 +26,17 @@ use phencord_sdk::{
    PluginV2,
    SettingValue,
    Settings,
-   UiActionEvent,
+   UiBoxSpec,
+   UiColor,
+   UiElement,
+   UiIconButtonSpec,
+   UiInsert,
+   UiLeafElement,
+   UiLeafTarget,
    UiNodeSnapshot,
    UiOp,
+   UiTarget,
    Verdict,
-};
-use picker::{
-   Outcome,
-   Picker,
 };
 use serde_json::Value;
 
@@ -60,18 +63,31 @@ pub struct SendTimestampsSettings {
     default_enabled = false,
     requires_restart = false,
     needs = [OutgoingMessage, EditMessage, Time, DynamicTheme, UiSurface],
-    needs_v2 = [LocalTimezone, UiTapLayout, ComposerWrite],
+    needs_v2 = [LocalTimezone, UiTapLayout],
     hooks = [OutgoingMessage, EditMessage, UiLayout, UiAction],
 )]
 #[derive(Debug, Default)]
-pub struct SendTimestamps {
-   picker: Picker,
-}
+pub struct SendTimestamps;
 
-fn unix_now(cx: &mut CxV2<'_, SendTimestampsSettings>) -> i64 {
-   cx.time()
-      .unix_ms()
-      .map_or(0, |ms| (ms / 1000).min(i64::MAX as u64) as i64)
+/// The button in the chat bar. Phencord opens the timestamp picker on a click.
+fn chat_bar_button() -> UiOp {
+   UiOp::InsertElement(UiInsert {
+      index:   0,
+      // As wide as Discord's own buttons.
+      element: UiElement::Row(UiBoxSpec {
+         gap_px:     None,
+         padding_px: Some(2.0),
+         children:   vec![UiLeafElement::IconButton(UiIconButtonSpec {
+            action_id:    "sendTimestamps.open".to_owned(),
+            icon_name:    "Calendar".to_owned(),
+            tooltip:      Some("Insert Timestamp".to_owned()),
+            target_id:    None,
+            payload_json: None,
+            color:        Some(UiColor::SemanticToken("icon-default".to_owned())),
+            active:       false,
+         })],
+      }),
+   })
 }
 
 impl SendTimestamps {
@@ -214,7 +230,12 @@ impl PluginV2 for SendTimestamps {
       }
       cx.ui().set_css(SEND_TIMESTAMPS_CSS)?;
       // The shortcuts work without the button.
-      if cx.ui_tap().set_ui_targets(&picker::targets()).is_err() {
+      // The row of buttons has no name of its own.
+      let row = UiTarget::ParentOf(ParentTarget {
+         child: UiLeafTarget::Id("emoji-tooltip".to_owned()),
+         depth: 1,
+      });
+      if cx.ui_tap().set_ui_targets(&[row]).is_err() {
          cx.log().warn("[sendTimestamps] no button in the chat bar");
       }
       let _ = cx.ui().request_refresh();
@@ -222,38 +243,14 @@ impl PluginV2 for SendTimestamps {
    }
 
    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
-      self.picker.close();
       let _ = cx.ui_tap().set_ui_targets(&[]);
       let _ = cx.ui().clear_css();
       let _ = cx.ui().clear_semantic_tokens();
       let _ = cx.ui().request_refresh();
    }
 
-   fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
-      let now = unix_now(cx);
-      let mut zone = ClosureOffsetProvider(|ts| cx.system().local_utc_offset_at(ts).ok().flatten());
-      self
-         .picker
-         .draw(node.matched_target_idx, node.child_count, now, &mut zone)
-   }
-
-   fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
-      let now = unix_now(cx);
-      let mut zone = ClosureOffsetProvider(|ts| cx.system().local_utc_offset_at(ts).ok().flatten());
-      let outcome = self.picker.click(
-         &action.action_id,
-         action.target_id.as_deref(),
-         now,
-         &mut zone,
-      );
-      match outcome {
-         Outcome::Nothing => return,
-         Outcome::Redraw => {},
-         Outcome::Insert(text) => {
-            let _ = cx.composer().composer_insert(&text, true);
-         },
-      }
-      let _ = cx.ui().request_refresh();
+   fn on_ui(&mut self, _cx: &mut CxV2<'_, Self::Settings>, _node: &UiNodeSnapshot) -> Vec<UiOp> {
+      vec![chat_bar_button()]
    }
 
    fn on_setting_changed_v2(
