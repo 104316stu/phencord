@@ -109,6 +109,17 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
       Action::HistoryProfile(id) => {
          let _ = crate::actions::open_profile(id, None);
       },
+      Action::HistoryPicture(url) => super::page_history::show_picture(Some(url)),
+      Action::HistoryClosePicture => super::page_history::show_picture(None),
+      Action::HistoryLink(url) => {
+         let _ = crate::actions::open_url(&url);
+      },
+      Action::HistoryCopy(text) => {
+         if crate::actions::copy_text(&text) {
+            let _ =
+               crate::actions::toast("Copied", crate::plugins::api::actions::ToastKind::Success);
+         }
+      },
       Action::HistoryOpen => {
          super::page_history::show_everyone();
          let _ = crate::actions::open_history_page();

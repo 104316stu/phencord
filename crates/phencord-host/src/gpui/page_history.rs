@@ -83,6 +83,8 @@ struct List {
    tab:   Tab,
    rows:  Vec<Row>,
    shown: usize,
+   /// Address of the picture shown large, over the list.
+   large: Option<String>,
 }
 
 static LIST: LazyLock<Mutex<List>> = LazyLock::new(|| Mutex::new(List::default()));
@@ -119,6 +121,9 @@ pub(crate) fn replaces_quests() -> bool {
 pub(crate) fn saw_title(label: Option<&str>) {
    let on = label == Some("Quests");
    if ON_PAGE.swap(on, Ordering::Relaxed) != on {
+      if !on {
+         show_picture(None);
+      }
       crate::ui_tap::request_refresh();
    }
 }
@@ -179,6 +184,7 @@ pub(crate) fn publish(
    list.rows = rows;
    if panel_id != PANEL_UPDATE {
       list.user = request.user;
+      list.large = None;
       list.tab = Tab::All;
       list.shown = PAGE;
    }
@@ -205,8 +211,13 @@ pub(super) fn show_everyone() {
    OPENED.store(true, Ordering::Relaxed);
    let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
    list.user = None;
+   list.large = None;
    list.tab = Tab::All;
    list.shown = PAGE;
+}
+
+pub(super) fn show_picture(url: Option<String>) {
+   LIST.lock().unwrap_or_else(PoisonError::into_inner).large = url;
 }
 
 /// Lists only the changes of a tab, given by its place in [`Tab::ALL`].
@@ -214,6 +225,7 @@ pub(super) fn show_tab(index: u8) {
    if let Some((tab, _)) = Tab::ALL.get(usize::from(index)) {
       let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
       list.tab = *tab;
+      list.large = None;
       list.shown = PAGE;
    }
 }

@@ -14,10 +14,7 @@ use super::{
 use crate::{
    gpui::{
       actions::Action,
-      builder::{
-         Builder,
-         UI_IMG_ELEMENT_ID,
-      },
+      builder::Builder,
       raw_div::RawDiv,
       style::{
          ALIGN_CENTER,
@@ -37,8 +34,14 @@ use crate::{
 
 /// Whether pictures are loaded at all; without, their place shows a letter.
 const PICTURES: bool = true;
+/// Discord loads a picture at the size that the element of this id had first,
+/// so each size has its own.
+const AVATAR_ID: &str = "pc-history-avatar";
+const PICTURE_ID: &str = "pc-history-picture";
 const AVATAR_PX: f32 = 40.0;
 const PICTURE_PX: f32 = 80.0;
+const LARGE_ID: &str = "pc-history-large";
+const LARGE_PX: f32 = 400.0;
 
 const RED: Hsla = [0.995, 0.688, 0.535, 1.0];
 const GREEN: Hsla = [0.404, 0.65, 0.392, 1.0];
@@ -133,7 +136,70 @@ pub(super) fn page(b: &Builder, with_tabs: bool) -> RawDiv {
       );
       body = b.push_div(body, b.push_button(wrap, more));
    }
-   b.push_stateful_div(page, body)
+   let page = b.push_stateful_div(page, body);
+   match &list.large {
+      Some(url) => b.push_div(page, large(b, url)),
+      None => page,
+   }
+}
+
+/// A picture over the whole list, until the next click.
+fn large(b: &Builder, url: &str) -> RawDiv {
+   let button = |text: &str, action: Action| {
+      let button = b.text_line(text, 14.0, Some(500.0), [0.0, 0.0, 1.0, 1.0]);
+      let button = b.style_div(button, |s| {
+         s.padding(8.0, 14.0, 8.0, 14.0);
+         s.corner_radii(8.0, 8.0, 8.0, 8.0);
+         s.bg([0.0, 0.0, 1.0, 0.14]);
+         s.cursor(CURSOR_POINTER);
+      });
+      b.on_mouse_down_action(button, action)
+   };
+   let link = full_size(url);
+   let mut buttons = b.h_row_auto(8.0, false);
+   for (text, action) in [
+      ("Open in browser", Action::HistoryLink(link.clone())),
+      ("Copy link", Action::HistoryCopy(link)),
+      ("Close", Action::HistoryClosePicture),
+   ] {
+      buttons = b.push_div(buttons, button(text, action));
+   }
+   let cover = b.style_div(b.flex_col(b.flex(b.raw_div())), |s| {
+      s.position(POSITION_ABSOLUTE);
+      s.inset(0.0, 0.0, 0.0, 0.0);
+      s.size(gpui_frac(1.0), gpui_frac(1.0));
+      s.align_items(ALIGN_CENTER);
+      s.justify_content(JUSTIFY_CENTER);
+      s.gap(0.0, 16.0);
+      s.bg([0.0, 0.0, 0.0, 0.85]);
+   });
+   let shown = picture(b, Some(&larger(url)), "expired", LARGE_PX, 12.0);
+   let cover = b.push_div(b.push_div(cover, shown), buttons);
+   b.on_mouse_down_action(b.occlude(cover), Action::HistoryClosePicture)
+}
+
+/// The address of the same picture for the large view.
+fn larger(url: &str) -> String {
+   url.replace("?size=128", "?size=1024")
+}
+
+/// The address to open elsewhere, where animated pictures may move.
+fn full_size(url: &str) -> String {
+   let url = larger(url);
+   if url.contains("/a_") {
+      url.replace(".png?", ".gif?")
+   } else {
+      url
+   }
+}
+
+/// Copies `text` on a click.
+fn copies(b: &Builder, div: RawDiv, text: String) -> RawDiv {
+   if text.is_empty() {
+      return div;
+   }
+   let div = b.style_div(div, |s| s.cursor(CURSOR_POINTER));
+   b.on_mouse_down_action(div, Action::HistoryCopy(text))
 }
 
 /// Names the one person whose changes are listed.
@@ -214,7 +280,14 @@ fn change(b: &Builder, change: &Change) -> Option<RawDiv> {
       Change::None => return None,
       Change::Note(note) => b.text_line(note, 12.0, None, b.pal.text_muted),
       Change::Picture([old, new]) => {
-         let show = |url: &Option<String>| picture(b, url.as_deref(), "expired", PICTURE_PX, 8.0);
+         let show = |url: &Option<String>| {
+            let small = picture(b, url.as_deref(), "expired", PICTURE_PX, 8.0);
+            let Some(url) = url else {
+               return small;
+            };
+            let small = b.style_div(small, |s| s.cursor(CURSOR_POINTER));
+            b.on_mouse_down_action(small, Action::HistoryPicture(url.clone()))
+         };
          sides(show(old), show(new))
       },
       Change::Name([old, new]) => {
@@ -224,7 +297,8 @@ fn change(b: &Builder, change: &Change) -> Option<RawDiv> {
             } else {
                b.text_line(name, 16.0, None, color)
             };
-            b.style_div(line, |s| s.min_width(gpui_px(0.0)))
+            let line = b.style_div(line, |s| s.min_width(gpui_px(0.0)));
+            copies(b, line, name.to_owned())
          };
          sides(show(old, b.pal.text_muted), show(new, b.pal.text_strong))
       },
@@ -250,7 +324,9 @@ fn picture(b: &Builder, url: Option<&str>, under: &str, px: f32, radius: f32) ->
       s.justify_content(JUSTIFY_CENTER);
       s.corner_radii(radius, radius, radius, radius);
       s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
-      s.bg(grey(0.2));
+      if px <= PICTURE_PX {
+         s.bg(grey(0.2));
+      }
    });
    let under = if px > AVATAR_PX {
       b.text_line(under, 10.0, None, b.pal.text_muted)
@@ -258,13 +334,23 @@ fn picture(b: &Builder, url: Option<&str>, under: &str, px: f32, radius: f32) ->
       b.text_line(under, 16.0, Some(600.0), b.pal.text_muted)
    };
    let slot = b.push_div(slot, under);
-   let image = url
-      .filter(|_| PICTURES)
-      .and_then(|url| b.new_img_div(UI_IMG_ELEMENT_ID, url, px, radius));
+   let image = url.filter(|_| PICTURES).and_then(|url| {
+      let id = if px > PICTURE_PX {
+         LARGE_ID
+      } else if px > AVATAR_PX {
+         PICTURE_ID
+      } else {
+         AVATAR_ID
+      };
+      b.new_img_div(id, url, px, radius)
+   });
    let Some(image) = image else {
       return slot;
    };
-   let image = b.style_div(image, |s| {
+   // Discord does not enlarge a picture that is smaller, so it is centered.
+   let image = b.style_div(b.flex(image), |s| {
+      s.align_items(ALIGN_CENTER);
+      s.justify_content(JUSTIFY_CENTER);
       s.position(POSITION_ABSOLUTE);
       s.inset(0.0, 0.0, 0.0, 0.0);
       s.size(gpui_px(px), gpui_px(px));
@@ -288,10 +374,15 @@ fn card(b: &Builder, label: &str, lines: &[Line], color: Hsla) -> RawDiv {
    if lines.is_empty() {
       return b.push_div(card, b.text_line("No bio", 12.0, None, b.pal.text_muted));
    }
-   for pieces in lines {
+   let mut text = String::new();
+   for (i, pieces) in lines.iter().enumerate() {
+      if i > 0 {
+         text.push('\n');
+      }
+      text.extend(pieces.iter().map(|piece| piece.text.as_str()));
       card = b.push_div(card, line(b, pieces, color));
    }
-   card
+   copies(b, card, text)
 }
 
 fn line(b: &Builder, pieces: &Line, color: Hsla) -> RawDiv {
@@ -319,4 +410,23 @@ fn line(b: &Builder, pieces: &Line, color: Hsla) -> RawDiv {
       line = b.push_div(line, text);
    }
    line
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn opens_pictures_large_and_animated_ones_moving() {
+      let url = |hash: &str, end: &str| format!("https://cdn.discordapp.com/avatars/1/{hash}{end}");
+      let small = url("b1", ".png?size=128");
+      assert_eq!(larger(&small), url("b1", ".png?size=1024"));
+      assert_eq!(full_size(&small), url("b1", ".png?size=1024"));
+      assert_eq!(
+         full_size(&url("a_b1", ".png?size=128")),
+         url("a_b1", ".gif?size=1024")
+      );
+      let default = "https://cdn.discordapp.com/embed/avatars/1.png";
+      assert_eq!(full_size(default), default);
+   }
 }

@@ -25,6 +25,10 @@ pub(super) enum Action {
    HistoryOpen,
    HistoryTab(u8),
    HistoryProfile(u64),
+   HistoryPicture(String),
+   HistoryClosePicture,
+   HistoryLink(String),
+   HistoryCopy(String),
    // Switches
    ToggleCustomCss,
    ToggleBackdrop,
