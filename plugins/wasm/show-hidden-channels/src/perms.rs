@@ -3,9 +3,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{
-   BTreeMap,
-   BTreeSet,
+use std::{
+   cell::RefCell,
+   collections::{
+      BTreeMap,
+      BTreeSet,
+   },
 };
 
 use serde::Serialize;
@@ -68,21 +71,60 @@ pub struct HiddenChannelInfo {
 
 #[derive(Debug, Default)]
 pub struct GuildPermState {
-   pub id:            String,
-   pub name:          String,
-   pub owner_id:      Option<String>,
-   pub roles:         BTreeMap<String, CachedRole>,
-   pub channels:      BTreeMap<String, CachedChannel>,
-   pub self_roles:    BTreeSet<String>,
-   pub voice_by_user: BTreeMap<String, String>,
+   pub id:              String,
+   pub name:            String,
+   pub owner_id:        Option<String>,
+   pub roles:           BTreeMap<String, CachedRole>,
+   pub channels:        BTreeMap<String, CachedChannel>,
+   pub self_roles:      BTreeSet<String>,
+   pub voice_by_user:   BTreeMap<String, String>,
+   /// Tells this state from every other one since the start.
+   pub(crate) revision: u64,
+   /// The filter and what [`Self::hidden_count`] found with it.
+   pub(crate) counted:  RefCell<Option<(String, usize)>>,
 }
 
 impl GuildPermState {
    pub fn can_view_channel(&self, channel: &CachedChannel, self_user_id: Option<&str>) -> bool {
-      if let Some(uid) = self_user_id {
-         if self.owner_id.as_deref() == Some(uid) {
-            return true;
+      self
+         .base_permissions(self_user_id)
+         .is_none_or(|base| self.channel_is_visible(base, channel, self_user_id))
+   }
+
+   /// How many hidden channels `filter` lets through, counted once per change.
+   pub(crate) fn hidden_count(&self, self_user_id: Option<&str>, filter: &str) -> usize {
+      if let Some((known, count)) = &*self.counted.borrow() {
+         if known == filter {
+            return *count;
          }
+      }
+      let count = self.base_permissions(self_user_id).map_or(0, |base| {
+         self
+            .channels
+            .values()
+            .filter(|ch| self.passes_filter(ch, filter))
+            .filter(|ch| !self.channel_is_visible(base, ch, self_user_id))
+            .count()
+      });
+      *self.counted.borrow_mut() = Some((filter.to_owned(), count));
+      count
+   }
+
+   pub(crate) fn passes_filter(&self, channel: &CachedChannel, filter: &str) -> bool {
+      // Only this filter asks who is connected.
+      let connected_users = if filter == "2" {
+         self.voice_user_count(channel)
+      } else {
+         0
+      };
+      matches_channel_filter(channel.kind, connected_users, filter)
+   }
+
+   /// What the account may do before a channel says otherwise, `None` if it
+   /// sees every channel.
+   fn base_permissions(&self, self_user_id: Option<&str>) -> Option<u128> {
+      if self_user_id.is_some() && self.owner_id.as_deref() == self_user_id {
+         return None;
       }
       let mut perms = self.roles.get(&self.id).map_or(0u128, |r| r.permissions);
       for rid in &self.self_roles {
@@ -90,10 +132,15 @@ impl GuildPermState {
             perms |= role.permissions;
          }
       }
-      if (perms & PERM_ADMINISTRATOR) != 0 {
-         return true;
-      }
+      ((perms & PERM_ADMINISTRATOR) == 0).then_some(perms)
+   }
 
+   fn channel_is_visible(
+      &self,
+      mut perms: u128,
+      channel: &CachedChannel,
+      self_user_id: Option<&str>,
+   ) -> bool {
       // @everyone overwrite applies first.
       if let Some(everyone_ow) = channel
          .overwrites
@@ -132,11 +179,14 @@ impl GuildPermState {
       (perms & PERM_VIEW_CHANNEL) != 0
    }
 
-   pub fn voice_user_count(&self, channel_id: &str) -> usize {
+   pub fn voice_user_count(&self, channel: &CachedChannel) -> usize {
+      if !matches!(channel.kind, 2 | 13) {
+         return 0;
+      }
       self
          .voice_by_user
          .values()
-         .filter(|cid| cid.as_str() == channel_id)
+         .filter(|cid| **cid == channel.id)
          .count()
    }
 
@@ -277,8 +327,9 @@ pub(crate) fn apply_voice_to_guild(state: &mut GuildPermState, vs: &VoiceStatePa
          {
             return false;
          }
-         state.voice_by_user.insert(uid.to_owned(), cid.to_owned());
-         true
+         // Also comes when somebody only mutes themselves.
+         let before = state.voice_by_user.insert(uid.to_owned(), cid.to_owned());
+         before.as_deref() != Some(cid)
       },
       None => state.voice_by_user.remove(uid).is_some(),
    }

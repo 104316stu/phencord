@@ -161,6 +161,9 @@ pub struct ShowHiddenChannels {
    store:         HiddenChannelsStore,
    active_badges: BTreeSet<String>,
    last_snapshot: Option<String>,
+   /// What the last snapshot was made of: server, filter and mode.
+   snapshot_of:   Option<(Option<u64>, String, String)>,
+   last_summary:  Option<Vec<(String, usize)>>,
 }
 
 impl ShowHiddenChannels {
@@ -186,14 +189,23 @@ impl ShowHiddenChannels {
    fn sync_surfaces(&mut self, cx: &mut CxV2<'_, ShowHiddenChannelsSettings>) {
       let filter = cx.settings().channel_filter.clone();
       let show_mode = cx.settings().show_mode.clone();
-      let snap = self.store.panel_snapshot_json(&filter, &show_mode);
-      if self.last_snapshot.as_deref() != Some(snap.as_str())
-         && cx.ui_tap().publish_panel_snapshot(PANEL_ID, &snap).is_ok()
-      {
-         self.last_snapshot = Some(snap);
+      // Something happens in some server all the time, mostly in another one.
+      let made_of = (self.store.panel_revision(), filter, show_mode);
+      if self.snapshot_of.as_ref() != Some(&made_of) {
+         let snap = self.store.panel_snapshot_json(&made_of.1, &made_of.2);
+         if self.last_snapshot.as_deref() == Some(snap.as_str())
+            || cx.ui_tap().publish_panel_snapshot(PANEL_ID, &snap).is_ok()
+         {
+            self.last_snapshot = Some(snap);
+            self.snapshot_of = Some(made_of);
+         }
       }
 
-      let summary = self.store.all_hidden_summary(&filter);
+      let summary = self.store.all_hidden_summary(&cx.settings().channel_filter);
+      if self.last_summary.as_ref() == Some(&summary) {
+         return;
+      }
+      self.last_summary = Some(summary.clone());
       let total: usize = summary.iter().map(|(_, c)| *c).sum();
       let _ = cx.ui().upsert_panel_item(&UiPanelItem {
          id:        PANEL_ITEM_ID.to_owned(),
@@ -242,6 +254,8 @@ impl PluginV2 for ShowHiddenChannels {
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
       self.enabled = true;
       self.last_snapshot = None;
+      self.snapshot_of = None;
+      self.last_summary = None;
       cx.ui_tap().set_ui_targets(&hidden_channels_ui_targets())?;
       cx.ui_tap().register_menu_contributor(&[MenuKind::Guild])?;
       self.seed_self_user_id_if_missing(cx, None);
@@ -253,6 +267,8 @@ impl PluginV2 for ShowHiddenChannels {
       self.enabled = false;
       self.store.clear();
       self.last_snapshot = None;
+      self.snapshot_of = None;
+      self.last_summary = None;
       for badge_id in std::mem::take(&mut self.active_badges) {
          let _ = cx.ui().remove_badge(&badge_id);
       }

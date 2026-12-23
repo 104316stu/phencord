@@ -666,3 +666,74 @@ fn mid_session_enable_and_guild_create_seed_self_user_id_and_roles() {
          .is_empty()
    );
 }
+
+#[test]
+fn counts_follow_every_change() {
+   let mut h = TestHarnessV2::<ShowHiddenChannels>::new();
+   h.enable().expect("enable");
+   let hidden = |id: &str, kind: u8| {
+      json!({
+          "id": id, "guild_id": GUILD_ID, "name": "secret", "type": kind,
+          "permission_overwrites": [
+              { "id": GUILD_ID, "type": 0, "allow": "0", "deny": PERM_VIEW_CHANNEL.to_string() }
+          ]
+      })
+   };
+   let count = |h: &TestHarnessV2<ShowHiddenChannels>, filter: &str| {
+      let store = h.plugin().store();
+      let counted: usize = store
+         .all_hidden_summary(filter)
+         .iter()
+         .map(|(_, n)| n)
+         .sum();
+      assert_eq!(counted, store.hidden_in_guild(GUILD_ID, filter).len());
+      counted
+   };
+   h.dispatch_gateway(&GatewayEvent {
+      current_user_id: None,
+      ..gw(
+         "GUILD_CREATE",
+         json!({
+             "id": GUILD_ID, "name": "Server", "owner_id": OWNER_ID,
+             "roles": [{ "id": GUILD_ID, "name": "@everyone", "permissions": PERM_VIEW_CHANNEL.to_string() }],
+             "channels": [hidden(CH_SECRET_TEXT, 0)]
+         }),
+      )
+   });
+   assert_eq!((count(&h, "0"), count(&h, "1")), (1, 0));
+   h.dispatch_gateway(&gw("CHANNEL_CREATE", hidden(CH_SECRET_VOICE, 2)));
+   assert_eq!((count(&h, "0"), count(&h, "1"), count(&h, "2")), (2, 1, 0));
+   let voice = |channel: Value| {
+      gw(
+         "VOICE_STATE_UPDATE",
+         json!({ "guild_id": GUILD_ID, "user_id": OTHER_USER, "channel_id": channel }),
+      )
+   };
+   h.dispatch_gateway(&voice(json!(CH_SECRET_VOICE)));
+   assert_eq!(count(&h, "2"), 1);
+   h.dispatch_gateway(&voice(Value::Null));
+   assert_eq!(count(&h, "2"), 0);
+   h.dispatch_gateway(&gw("CHANNEL_DELETE", hidden(CH_SECRET_TEXT, 0)));
+   assert_eq!(count(&h, "0"), 1);
+   let everyone =
+      json!({ "id": GUILD_ID, "name": "@everyone", "permissions": PERM_ADMINISTRATOR.to_string() });
+   h.dispatch_gateway(&gw(
+      "GUILD_ROLE_UPDATE",
+      json!({ "guild_id": GUILD_ID, "role": everyone }),
+   ));
+   assert_eq!(count(&h, "0"), 0);
+}
+
+#[test]
+fn owner_known_late_sees_everything() {
+   let mut store = crate::HiddenChannelsStore::default();
+   let guild = json!({
+       "id": GUILD_ID, "name": "Mine", "owner_id": SELF_ID, "roles": [],
+       "channels": [{ "id": CH_PUBLIC, "name": "a", "type": 0 }]
+   });
+   let guild = crate::parse_seed::parse_guild_payload(&guild.to_string(), None).expect("guild");
+   store.apply_guild_create(&guild);
+   assert_eq!(store.all_hidden_summary("0").len(), 1);
+   store.set_self_user_id(Some(SELF_ID));
+   assert!(store.all_hidden_summary("0").is_empty());
+}

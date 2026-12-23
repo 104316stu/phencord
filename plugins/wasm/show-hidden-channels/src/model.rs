@@ -38,7 +38,6 @@ use crate::{
       apply_voice_to_guild,
       insert_channel,
       insert_role,
-      matches_channel_filter,
    },
 };
 
@@ -51,6 +50,7 @@ pub struct HiddenChannelsStore {
    guilds:            BTreeMap<String, GuildPermState>,
    guild_order:       VecDeque<String>,
    selected_guild_id: Option<String>,
+   revision:          u64,
 }
 
 impl HiddenChannelsStore {
@@ -72,13 +72,31 @@ impl HiddenChannelsStore {
    }
 
    pub fn set_self_user_id(&mut self, id: Option<&str>) {
-      if let Some(valid) = id.filter(|s| is_valid_snowflake(s)) {
-         self.self_user_id = Some(valid.to_owned());
+      let Some(valid) = id.filter(|s| is_valid_snowflake(s)) else {
+         return;
+      };
+      if self.self_user_id.as_deref() == Some(valid) {
+         return;
+      }
+      self.self_user_id = Some(valid.to_owned());
+      // An owner sees everything.
+      let servers: Vec<String> = self.guilds.keys().cloned().collect();
+      for gid in servers {
+         self.guild_mut(&gid);
       }
    }
 
    pub(crate) fn self_user_id(&self) -> Option<&str> {
       self.self_user_id.as_deref()
+   }
+
+   /// A server that is about to change.
+   fn guild_mut(&mut self, gid: &str) -> Option<&mut GuildPermState> {
+      let state = self.guilds.get_mut(gid)?;
+      self.revision += 1;
+      state.revision = self.revision;
+      state.counted.take();
+      Some(state)
    }
 
    fn ensure_guild_slot(&mut self, gid: &str) -> &mut GuildPermState {
@@ -90,12 +108,16 @@ impl HiddenChannelsStore {
          }
          self.guild_order.push_back(gid.to_owned());
       }
-      self.guilds.entry(gid.to_owned()).or_insert_with(|| {
+      self.revision += 1;
+      let state = self.guilds.entry(gid.to_owned()).or_insert_with(|| {
          GuildPermState {
             id: gid.to_owned(),
             ..GuildPermState::default()
          }
-      })
+      });
+      state.revision = self.revision;
+      state.counted.take();
+      state
    }
 
    pub(crate) fn apply_ready(&mut self, ready: &ReadyPayload, host_self_id: Option<&str>) {
@@ -114,13 +136,13 @@ impl HiddenChannelsStore {
             continue;
          }
          if let (Some(self_id), Some(gid), Some(members)) = (
-            self.self_user_id.as_deref(),
+            self.self_user_id.clone(),
             g.id.as_deref().filter(|s| is_valid_snowflake(s)),
             ready.merged_members.get(idx),
          ) {
-            if let Some(state) = self.guilds.get_mut(gid) {
+            if let Some(state) = self.guild_mut(gid) {
                for m in members {
-                  if m.resolved_user_id() == Some(self_id) {
+                  if m.resolved_user_id() == Some(self_id.as_str()) {
                      state.self_roles = m.roles.iter().cloned().collect();
                   }
                }
@@ -180,7 +202,7 @@ impl HiddenChannelsStore {
       let Some(gid) = ch.guild_id.as_deref().filter(|s| is_valid_snowflake(s)) else {
          return false;
       };
-      let Some(state) = self.guilds.get_mut(gid) else {
+      let Some(state) = self.guild_mut(gid) else {
          return false;
       };
       insert_channel(&mut state.channels, ch)
@@ -193,7 +215,7 @@ impl HiddenChannelsStore {
       ) else {
          return false;
       };
-      let Some(state) = self.guilds.get_mut(gid) else {
+      let Some(state) = self.guild_mut(gid) else {
          return false;
       };
       state.voice_by_user.retain(|_, v| v != cid);
@@ -204,7 +226,7 @@ impl HiddenChannelsStore {
       if !is_valid_snowflake(guild_id) {
          return false;
       }
-      let Some(state) = self.guilds.get_mut(guild_id) else {
+      let Some(state) = self.guild_mut(guild_id) else {
          return false;
       };
       insert_role(&mut state.roles, role)
@@ -214,7 +236,7 @@ impl HiddenChannelsStore {
       if !is_valid_snowflake(guild_id) || !is_valid_snowflake(role_id) {
          return false;
       }
-      let Some(state) = self.guilds.get_mut(guild_id) else {
+      let Some(state) = self.guild_mut(guild_id) else {
          return false;
       };
       state.self_roles.remove(role_id);
@@ -231,7 +253,7 @@ impl HiddenChannelsStore {
       if self.self_user_id.as_deref() != Some(uid) {
          return false;
       }
-      let Some(state) = self.guilds.get_mut(gid) else {
+      let Some(state) = self.guild_mut(gid) else {
          return false;
       };
       state.self_roles = m.roles.iter().cloned().collect();
@@ -258,7 +280,7 @@ impl HiddenChannelsStore {
       let Some(gid) = vs.guild_id.as_deref().filter(|s| is_valid_snowflake(s)) else {
          return false;
       };
-      let Some(state) = self.guilds.get_mut(gid) else {
+      let Some(state) = self.guild_mut(gid) else {
          return false;
       };
       apply_voice_to_guild(state, vs)
@@ -275,7 +297,7 @@ impl HiddenChannelsStore {
          else {
             continue;
          };
-         if let Some(state) = self.guilds.get_mut(gid) {
+         if let Some(state) = self.guild_mut(gid) {
             changed |= apply_voice_to_guild(state, vs);
          }
       }
@@ -291,10 +313,10 @@ impl HiddenChannelsStore {
          if g.can_view_channel(ch, self.self_user_id.as_deref()) {
             continue;
          }
-         let connected_users = g.voice_user_count(&ch.id);
-         if !matches_channel_filter(ch.kind, connected_users, filter) {
+         if !g.passes_filter(ch, filter) {
             continue;
          }
+         let connected_users = g.voice_user_count(ch);
          let (allowed_roles, allowed_users) = g.allowed_entities(ch);
          out.push(HiddenChannelInfo {
             id: ch.id.clone(),
@@ -318,10 +340,10 @@ impl HiddenChannelsStore {
          if g.can_view_channel(ch, self.self_user_id.as_deref()) {
             return None;
          }
-         let connected_users = g.voice_user_count(&ch.id);
-         if !matches_channel_filter(ch.kind, connected_users, filter) {
+         if !g.passes_filter(ch, filter) {
             return None;
          }
+         let connected_users = g.voice_user_count(ch);
          let (allowed_roles, allowed_users) = g.allowed_entities(ch);
          return Some(HiddenChannelInfo {
             id: ch.id.clone(),
@@ -342,7 +364,7 @@ impl HiddenChannelsStore {
          .guilds
          .values()
          .filter_map(|g| {
-            let count = self.hidden_in_guild(&g.id, filter).len();
+            let count = g.hidden_count(self.self_user_id.as_deref(), filter);
             (count > 0).then(|| (g.id.clone(), count))
          })
          .collect()
@@ -373,6 +395,20 @@ impl HiddenChannelsStore {
       truncate_utf8(&out, MAX_REPORT_BYTES).to_owned()
    }
 
+   /// The server the panel shows.
+   fn panel_guild(&self) -> Option<&GuildPermState> {
+      self
+         .selected_guild_id
+         .as_ref()
+         .and_then(|id| self.guilds.get(id))
+         .or_else(|| self.guilds.values().next())
+   }
+
+   /// Differs once [`Self::panel_snapshot_json`] may.
+   pub(crate) fn panel_revision(&self) -> Option<u64> {
+      self.panel_guild().map(|g| g.revision)
+   }
+
    pub fn panel_snapshot_json(&self, filter: &str, show_mode: &str) -> String {
       #[derive(Serialize)]
       struct Snapshot<'a> {
@@ -384,11 +420,7 @@ impl HiddenChannelsStore {
          selected_guild_id: Option<&'a str>,
          channels:          &'a [HiddenChannelInfo],
       }
-      let active_gid = self
-         .selected_guild_id
-         .as_deref()
-         .filter(|id| self.guilds.contains_key(*id))
-         .or_else(|| self.guilds.keys().next().map(String::as_str));
+      let active_gid = self.panel_guild().map(|g| g.id.as_str());
       let channels = active_gid
          .map(|gid| self.hidden_in_guild(gid, filter))
          .unwrap_or_default();

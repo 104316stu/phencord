@@ -34,10 +34,10 @@ use crate::helpers::{
 };
 
 const CONNECTION: usize = 7;
-const ME: u64 = 100_000_000_000_000_001;
+pub const ME: u64 = 100_000_000_000_000_001;
 
 /// Tells `host` what the Gateway observer hears.
-fn hear(host: &WasmPluginHost, event: &str, payload: &Value) {
+pub fn hear(host: &WasmPluginHost, event: &str, payload: &Value) {
    let payload_json = payload.to_string();
    let user = (event == "READY").then_some(ME);
    host.remember_gateway_event(CONNECTION, user, event, payload_json.as_bytes());
@@ -49,7 +49,7 @@ fn hear(host: &WasmPluginHost, event: &str, payload: &Value) {
 }
 
 /// All plugins that hear the gateway, not switched on.
-fn gateway_plugins() -> (WasmPluginHost, Arc<MockHostBackend>, BTreeSet<String>) {
+pub fn gateway_plugins() -> (WasmPluginHost, Arc<MockHostBackend>, BTreeSet<String>) {
    let backend = Arc::new(MockHostBackend::new());
    let mut host = WasmPluginHost::new(Arc::clone(&backend) as Arc<_>);
    host
@@ -64,7 +64,7 @@ fn gateway_plugins() -> (WasmPluginHost, Arc<MockHostBackend>, BTreeSet<String>)
    (host, backend, ids)
 }
 
-fn switch_on(host: &mut WasmPluginHost, ids: &BTreeSet<String>) {
+pub fn switch_on(host: &mut WasmPluginHost, ids: &BTreeSet<String>) {
    host.choose(ids);
    host.start_chosen(4, || true);
    host.run_waiting_events(4);
