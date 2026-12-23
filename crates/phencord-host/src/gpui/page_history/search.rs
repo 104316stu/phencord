@@ -1,10 +1,8 @@
 //! The search box in the header.
 
-use std::sync::PoisonError;
-
 use super::{
-   LIST,
    icon,
+   searched,
 };
 use crate::{
    gpui::{
@@ -44,11 +42,7 @@ fn end_of(query: &str) -> &str {
 }
 
 pub(super) fn field(b: &Builder) -> RawDiv {
-   let query = LIST
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .query
-      .clone();
+   let query = searched();
    let focused = native_input::is_focused(FIELD);
    let text = if query.is_empty() && !focused {
       b.text_line("Search a name or ID", 14.0, None, b.pal.text_muted)
