@@ -5,6 +5,7 @@
 
 use std::collections::{
    BTreeSet,
+   HashMap,
    HashSet,
    VecDeque,
 };
@@ -41,7 +42,11 @@ pub const ACTION_TOGGLE_HIDE: &str = "toggle_hide_media";
 
 pub const TARGET_HOVER_BAR: u16 = 0;
 pub const TARGET_STICKER: u16 = 7;
+pub const TARGET_EMBED: u16 = 4;
 pub const TARGET_MOSAIC: u16 = 8;
+
+/// An embed with a frame of its own; GIFs and players have other ids.
+const EMBED_ARTICLE: &str = "embed-article-";
 
 const MESSAGE_PREFIXES: &[&str] = &[
    "message-row-",
@@ -69,9 +74,9 @@ pub fn hide_attachments_targets() -> Vec<UiTarget> {
          depth: 2,
       }),
       UiTarget::Leaf(UiLeafTarget::Id("{}-tile".to_owned())),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         "embed-article-".to_owned(),
-      )),
+      // `embed-article-`, `embed-frame-`, `embed-player-`, `embed-components-`
+      // and the plain `embed-<message>-<n>`.
+      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix("embed-".to_owned())),
       UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix("chat-row-".to_owned())),
       UiTarget::Leaf(UiLeafTarget::IdOrAutomation(
          "voice-message-{}-{}-{}".to_owned(),
@@ -81,6 +86,7 @@ pub fn hide_attachments_targets() -> Vec<UiTarget> {
       UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
          "MessageMediaMosaic.module__visualMediaItemContainer".to_owned(),
       )),
+      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix("gifv-".to_owned())),
    ]
 }
 
@@ -229,6 +235,9 @@ pub struct HideAttachments {
    hidden_ids:       BTreeSet<u64>,
    with_media:       HashSet<u64>,
    with_media_order: VecDeque<u64>,
+   /// The element of a hidden message that says so, by its id.
+   notices:          HashMap<u64, String>,
+   kinds:            BTreeSet<String>,
 }
 
 impl HideAttachments {
@@ -244,6 +253,7 @@ impl HideAttachments {
       if !self.hidden_ids.remove(&msg) {
          insert_bounded(&mut self.hidden_ids, msg);
       }
+      self.notices.remove(&msg);
       serialize_store(&self.hidden_ids)
    }
 
@@ -268,6 +278,39 @@ impl HideAttachments {
       }
    }
 
+   /// Logs each kind of element that was hidden once, without its numbers.
+   fn log_kind(&mut self, cx: &mut CxV2<'_, NoSettings>, node: &UiNodeSnapshot) {
+      let name = node.id_name.as_deref().or(node.automation_id.as_deref());
+      let kind: String = name
+         .unwrap_or("unnamed")
+         .chars()
+         .filter(|c| !c.is_ascii_digit())
+         .take(48)
+         .collect();
+      if self.kinds.len() < 32 && !self.kinds.contains(&kind) {
+         cx.log().info(&format!("hiding {kind}"));
+         self.kinds.insert(kind);
+      }
+   }
+
+   /// Whether `node` is the one element of the message to say "Media Hidden".
+   fn says_hidden(&mut self, msg: u64, node: &UiNodeSnapshot) -> bool {
+      let name = match node.matched_target_idx {
+         TARGET_MOSAIC => "mosaic",
+         TARGET_EMBED => {
+            match node.id_name.as_deref() {
+               Some(id) if id.starts_with(EMBED_ARTICLE) => id,
+               _ => return false,
+            }
+         },
+         _ => return false,
+      };
+      if self.notices.len() > MAX_HIDDEN {
+         self.notices.clear();
+      }
+      self.notices.entry(msg).or_insert_with(|| name.to_owned()) == name
+   }
+
    pub fn apply_enable(&mut self, cx: &mut CxV2<'_, NoSettings>) -> Result<(), PluginError> {
       self.enabled = true;
       self.hydrate_from_store(|k| cx.store().get(k).ok().flatten());
@@ -281,6 +324,7 @@ impl HideAttachments {
       self.hydrated = false;
       self.with_media.clear();
       self.with_media_order.clear();
+      self.notices.clear();
       let _ = cx.ui_tap().set_ui_targets(&[]);
    }
 }
@@ -328,7 +372,7 @@ impl PluginV2 for HideAttachments {
       self.apply_disable(cx);
    }
 
-   fn on_ui(&mut self, _cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
+   fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
       if !self.enabled {
          return Vec::new();
       }
@@ -354,7 +398,8 @@ impl PluginV2 for HideAttachments {
       }
       self.note_media(msg);
       if self.is_hidden(msg) {
-         if node.matched_target_idx == TARGET_MOSAIC && node.child_count == 1 {
+         self.log_kind(cx, node);
+         if node.child_count == 1 && self.says_hidden(msg, node) {
             return vec![
                UiOp::RemoveChild(0),
                UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(UiTextSpec {

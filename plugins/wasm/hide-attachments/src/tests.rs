@@ -33,6 +33,7 @@ use crate::{
    MAX_HIDDEN,
    STORE_KEY,
    TARGET_HOVER_BAR,
+   TARGET_MOSAIC,
    TARGET_STICKER,
    bar_button,
    hide_attachments_targets,
@@ -188,7 +189,7 @@ fn manifest_targets_and_store_roundtrip() {
    );
 
    let targets = hide_attachments_targets();
-   assert_eq!(targets.len(), 9);
+   assert_eq!(targets.len(), 10);
    assert!(targets.contains(&UiTarget::ParentOf(ParentTarget {
       child: UiLeafTarget::Id("mh-upper".to_owned()),
       depth: 2,
@@ -233,7 +234,7 @@ fn toggles_persists_hides_media_and_gates_stickers_and_text() {
       .insert(STORE_KEY.to_owned(), format!(r#"["{msg}"]"#));
    let mut plugin = HideAttachments::default();
    plugin.apply_enable(&mut CxV2::new(&mut host)).unwrap();
-   assert_eq!(host.ui_targets.len(), 9);
+   assert_eq!(host.ui_targets.len(), 10);
    assert!(plugin.is_hidden(msg));
 
    // Media node under hidden `message-row-<id>` emits UiOp::Hide.
@@ -280,10 +281,33 @@ fn toggles_persists_hides_media_and_gates_stickers_and_text() {
          label:         None,
       }],
    };
-   assert_eq!(
-      plugin.on_ui(&mut CxV2::new(&mut host), &fallback_node),
-      vec![UiOp::Hide]
-   );
+   // The first embed says so, on every frame; the others are only hidden.
+   for _ in 0..2 {
+      let ops = plugin.on_ui(&mut CxV2::new(&mut host), &fallback_node);
+      assert!(matches!(ops.as_slice(), [
+         UiOp::RemoveChild(0),
+         UiOp::PushElement(_)
+      ]));
+   }
+   for (target, id) in [
+      (4, format!("embed-article-{msg}-1")),
+      (4, format!("embed-frame-{msg}-0")),
+      (4, format!("embed-{msg}-0")),
+      (TARGET_MOSAIC, "el".to_owned()),
+      (9, format!("gifv-{msg}")),
+   ] {
+      let node = UiNodeSnapshot {
+         matched_target_idx: target,
+         id_name: Some(id),
+         ..UiNodeSnapshot {
+            ancestors: media_node.ancestors.clone(),
+            ..fallback_node.clone()
+         }
+      };
+      assert_eq!(plugin.on_ui(&mut CxV2::new(&mut host), &node), vec![
+         UiOp::Hide
+      ]);
+   }
    let chat_row_fallback = UiNodeSnapshot {
       matched_target_idx: 5,
       id_name: None,
