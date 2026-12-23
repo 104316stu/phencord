@@ -579,11 +579,7 @@ pub(crate) fn bootstrap_entry() {
             ph_sigs.wave3.open_user_profile_rva,
             ph_sigs.wave3.open_user_profile_drop_rva,
          );
-         actions::init_profile_card(
-            base_live,
-            ph_sigs.wave3.open_profile_card_rva,
-            ph_sigs.wave3.profile_card_fn_rva,
-         );
+         actions::init_profile_card(base_live, ph_sigs.wave3.profile_card_fn_rva);
          actions::init_wave4(base_live, &ph_sigs.wave3);
       }
       crate::open_in_app::init(base_live, ph_sigs);

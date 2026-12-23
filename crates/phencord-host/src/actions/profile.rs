@@ -213,15 +213,7 @@ pub(crate) fn open_profile(user_id: u64, guild_id: Option<u64>) -> bool {
 /// Opens the small profile card of `user_id` at the mouse, or the profile modal
 /// where the card is not available.
 pub(crate) fn open_profile_card(user_id: u64) -> bool {
-   // Opening the card crashed Discord 2.0.101989 about a second later.
-   // TODO: find out why before turning this on.
-   const CARD_WORKS: bool = false;
-   let at = if CARD_WORKS {
-      super::profile_card::mouse()
-   } else {
-      None
-   };
-   open(user_id, None, at)
+   open(user_id, None, super::profile_card::mouse())
 }
 
 fn open(user_id: u64, guild_id: Option<u64>, card_at: Option<[f32; 2]>) -> bool {
@@ -314,17 +306,17 @@ fn open(user_id: u64, guild_id: Option<u64>, card_at: Option<[f32; 2]>) -> bool 
                   release_weak_entity_ref(weak_ptr);
                   return;
                };
-               let mut weak = RawWeakEntity {
+               let weak = RawWeakEntity {
                   id_lo,
                   id_hi,
                   weak_ptr,
                   type_id,
                };
-               if let Some(at) = card_at {
-                  match super::profile_card::open(user_id, at, entry.window_ptr, app_ptr, weak) {
-                     Ok(()) => return,
-                     Err(back) => weak = back,
-                  }
+               if card_at.is_some_and(|at| {
+                  super::profile_card::open(user_id, at, entry.window_ptr, app_ptr, &weak)
+               }) {
+                  release_weak_entity_ref(weak_ptr);
+                  return;
                }
                let (guild_tag, guild_val) = encode_profile_guild_args(guild_id);
                let mut sret = OutBuf::<0x40>::new();

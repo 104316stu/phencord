@@ -2,7 +2,7 @@
 //!
 //! The action `profile::OpenAuthorPopout` leads to it: the function that names
 //! the action holds its `TypeId`, the function that registers the handler loads
-//! that `TypeId` and the handler's closure, and the handler calls the opener.
+//! that `TypeId`, the handler's closure and the function that opens the card.
 
 #![forbid(unsafe_code)]
 
@@ -33,7 +33,7 @@ const ACTION: &[u8] = b"profile::OpenAuthorPopoutprofile::OpenAuthorPopout canno
 const NAME_TO_TYPE: usize = 0x30;
 /// The closure of the handler.
 const HANDLER_SIZE: u64 = 0x38;
-/// What the opener defers: its arguments (`0x90`) and the window (`0x28`).
+/// What the handler defers: its arguments (`0x90`) and the window (`0x28`).
 const DEFERRED_SIZE: u64 = 0xB8;
 
 pub(crate) struct ProfileCardAnchors {
@@ -83,12 +83,12 @@ fn calls(img: &BinaryImage<'_>, va: u64) -> Vec<u64> {
       .collect()
 }
 
-/// The opener, and the getter of the function it is given.
+/// The getter of the function that opens the card.
 fn locate(
    img: &BinaryImage<'_>,
    anchors: &ProfileCardAnchors,
    all_refs: &[CodeRef],
-) -> Option<(u64, u64)> {
+) -> Option<u64> {
    let type_id = only(
       all_refs
          .iter()
@@ -111,13 +111,14 @@ fn locate(
    let (register, closure) = only(registers)?;
    let getter = *calls(img, register).first()?;
    let handler = img.read_ptr(closure + 0x20)?;
-   let opener = only(
+   // The handler defers the arguments; another size means another layout.
+   only(
       calls(img, handler)
          .into_iter()
          .filter(|va| find_closure_vtable(img, *va, DEFERRED_SIZE..=DEFERRED_SIZE).is_some())
          .collect(),
    )?;
-   Some((opener, getter))
+   Some(getter)
 }
 
 pub(crate) fn populate_profile_card(
@@ -126,10 +127,7 @@ pub(crate) fn populate_profile_card(
    all_refs: &[CodeRef],
    out: &mut Wave3HookSigs,
 ) {
-   if let Some((opener, getter)) = locate(img, anchors, all_refs) {
-      out.open_profile_card_rva = Some(img.va_to_rva(opener));
-      out.profile_card_fn_rva = Some(img.va_to_rva(getter));
-   }
+   out.profile_card_fn_rva = locate(img, anchors, all_refs).map(|va| img.va_to_rva(va));
 }
 
 #[cfg(test)]

@@ -7,10 +7,9 @@ use std::sync::atomic::{
 
 use super::profile::RawWeakEntity;
 
-static OPEN: AtomicUsize = AtomicUsize::new(0);
-static CARD_FN: AtomicUsize = AtomicUsize::new(0);
+static GET_OPENER: AtomicUsize = AtomicUsize::new(0);
 
-/// What the opener takes. It copies the arguments and owns the workspace.
+/// What the opener takes and copies.
 #[repr(C)]
 struct Args {
    /// Server, channel and message it is opened from, each an `Option<u64>`.
@@ -22,34 +21,20 @@ struct Args {
    /// An `Option` of the box to open it beside.
    beside_tag: u32,
    beside:     [f32; 4],
-   /// The function that builds the card.
-   card_fn:    usize,
-   workspace:  RawWeakEntity,
 }
 
 /// # Safety
-/// Both addresses must come from a verified scan of the process image mapped
-/// at `base`.
-pub(crate) unsafe fn init(base: usize, open: Option<u64>, card_fn: Option<u64>) {
-   let live = |rva: Option<u64>| {
-      rva.filter(|rva| *rva != 0)
-         .and_then(|rva| base.checked_add(usize::try_from(rva).ok()?))
-         .unwrap_or(0)
-   };
-   OPEN.store(live(open), Ordering::Release);
-   CARD_FN.store(live(card_fn), Ordering::Release);
+/// The address must come from a verified scan of the process image mapped at
+/// `base`.
+pub(crate) unsafe fn init(base: usize, get_opener: Option<u64>) {
+   let live = get_opener
+      .filter(|rva| *rva != 0)
+      .and_then(|rva| base.checked_add(usize::try_from(rva).ok()?));
+   GET_OPENER.store(live.unwrap_or(0), Ordering::Release);
 }
 
-fn functions() -> Option<(usize, usize)> {
-   let found = (
-      OPEN.load(Ordering::Acquire),
-      CARD_FN.load(Ordering::Acquire),
-   );
-   (found.0 != 0 && found.1 != 0).then_some(found)
-}
-
-/// Opens the card of `user` at `at`, in logical pixels of the window. Takes the
-/// workspace only when it returns `Ok`.
+/// Opens the card of `user` at `at`, in logical pixels of the window. Returns
+/// whether it could.
 ///
 /// # Safety
 /// On Discord's UI thread, inside an app update, with its live `window`, `app`
@@ -59,33 +44,34 @@ pub(super) unsafe fn open(
    at: [f32; 2],
    window: usize,
    app: usize,
-   workspace: RawWeakEntity,
-) -> Result<(), RawWeakEntity> {
-   let Some((open, card_fn)) = functions() else {
-      return Err(workspace);
-   };
-   // SAFETY: `card_fn` returns a pointer to a function that lives as long as
-   // Discord, or null; `open` moves the arguments out of `args`.
-   unsafe {
-      let card_fn: unsafe extern "C" fn(usize) -> usize = std::mem::transmute(card_fn);
-      let card_fn = card_fn(app);
-      if card_fn == 0 {
-         return Err(workspace);
-      }
-      let mut args = std::mem::ManuallyDrop::new(Args {
-         from: [[0; 2]; 3],
-         sources: [8, 0],
-         user,
-         at,
-         beside_tag: 0,
-         beside: [0.0; 4],
-         card_fn,
-         workspace,
-      });
-      let open: unsafe extern "C" fn(usize, usize, *mut Args) = std::mem::transmute(open);
-      open(window, app, &raw mut *args);
+   workspace: &RawWeakEntity,
+) -> bool {
+   let get_opener = GET_OPENER.load(Ordering::Acquire);
+   if get_opener == 0 {
+      return false;
    }
-   Ok(())
+   let args = Args {
+      from: [[0; 2]; 3],
+      sources: [8, 0],
+      user,
+      at,
+      beside_tag: 0,
+      beside: [0.0; 4],
+   };
+   // SAFETY: `get_opener` returns a function that lives as long as Discord, or
+   // null. That one copies `args`. Its first argument is an entity of which it
+   // only reads the first field, a weak reference to the workspace.
+   unsafe {
+      let get_opener: unsafe extern "C" fn(usize) -> usize = std::mem::transmute(get_opener);
+      let opener = get_opener(app);
+      if opener == 0 {
+         return false;
+      }
+      let open: unsafe extern "C" fn(*const RawWeakEntity, *const Args, usize, *const usize) =
+         std::mem::transmute(opener);
+      open(workspace, &raw const args, window, &raw const app);
+   }
+   true
 }
 
 /// Where the mouse is in Discord's window, in logical pixels.
@@ -99,7 +85,6 @@ pub(super) fn mouse() -> Option<[f32; 2]> {
       fn ScreenToClient(hwnd: *mut c_void, point: *mut [i32; 2]) -> i32;
       fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
    }
-   functions()?;
    let hwnd = crate::native_input::attached_hwnd();
    let mut point = [0; 2];
    // SAFETY: `point` outlives the calls; a stale window only makes them fail.
@@ -135,8 +120,6 @@ mod tests {
       assert_eq!(offset_of!(Args, user), 0x40);
       assert_eq!(offset_of!(Args, at), 0x48);
       assert_eq!(offset_of!(Args, beside_tag), 0x50);
-      assert_eq!(offset_of!(Args, card_fn), 0x68);
-      assert_eq!(offset_of!(Args, workspace), 0x70);
-      assert_eq!(size_of::<Args>(), 0x90);
+      assert_eq!(size_of::<Args>(), 0x68);
    }
 }
