@@ -5,6 +5,7 @@
 use phencord_sdk::{
    GrantV2,
    SettingValue,
+   UiAncestorInfo,
    UiNodeSnapshot,
    UiOp,
    testing::TestHarnessV2,
@@ -12,6 +13,7 @@ use phencord_sdk::{
 
 use crate::{
    CALL_TILE_ICON,
+   DM_BADGE_RGBA,
    HideSoundboardMute,
    VOICE_USER_ICON,
 };
@@ -77,8 +79,54 @@ fn each_place_has_its_own_toggle() {
 fn disable_removes_the_targets() {
    let mut h = TestHarnessV2::<HideSoundboardMute>::new();
    h.enable().unwrap();
-   assert_eq!(h.host().ui_targets.len(), 2);
+   assert_eq!(h.host().ui_targets.len(), 3);
    h.disable();
    assert!(h.host().ui_targets.is_empty());
    assert!(!hides(&mut h, VOICE_USER_ICON));
+}
+
+/// A badge on an avatar with this id and label.
+fn badge(avatar: &str, label: Option<&str>) -> UiNodeSnapshot {
+   let mut badge = node(Some("badge"), None);
+   badge.ancestors = vec![UiAncestorInfo {
+      id_name:       Some("el".to_owned()),
+      id_number:     None,
+      automation_id: Some(avatar.to_owned()),
+      label:         label.map(str::to_owned),
+   }];
+   badge
+}
+
+#[test]
+fn hides_the_badge_in_direct_calls_only_for_the_soundboard() {
+   const AVATAR: &str = "dm-call-avatar-100000000000000001";
+   let mut h = TestHarnessV2::<HideSoundboardMute>::new();
+   h.enable().unwrap();
+   let muted = badge(AVATAR, Some("Ann, Soundboard muted by you"));
+   assert_eq!(h.dispatch_ui(&muted), [UiOp::Hide]);
+
+   let mut by_fill = muted.clone();
+   by_fill.id_name = Some("el".to_owned());
+   assert!(h.dispatch_ui(&by_fill).is_empty(), "some other part");
+   by_fill.background_rgba = Some(DM_BADGE_RGBA);
+   assert_eq!(h.dispatch_ui(&by_fill), [UiOp::Hide]);
+
+   for label in [
+      Some("Ann, Muted"),
+      Some("Ann, Deafened"),
+      Some("Ann, Muted by you"),
+      Some("Ann"),
+      None,
+   ] {
+      let other = badge(AVATAR, label);
+      assert!(h.dispatch_ui(&other).is_empty(), "{label:?}");
+   }
+   let ring = badge(
+      "dm-call-avatar-ring-1",
+      Some("Ann, Soundboard muted by you"),
+   );
+   assert!(h.dispatch_ui(&ring).is_empty(), "not the avatar");
+
+   h.set_setting("callTiles", SettingValue::Bool(false));
+   assert!(h.dispatch_ui(&muted).is_empty(), "off");
 }

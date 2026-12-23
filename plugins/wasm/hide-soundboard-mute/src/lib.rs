@@ -25,6 +25,15 @@ const VOICE_USER_ICON: &str = "vu-soundboard-mute";
 /// Icon on the tile of a person in a call.
 const CALL_TILE_ICON: &str = "call-tile-soundboard-muted";
 
+/// Avatar of a person in a direct call, followed by the user id.
+const DM_AVATAR: &str = "dm-call-avatar-";
+/// Discord shares one badge between mute, deafen and soundboard mute. Only the
+/// label of the avatar, `<name>, <status>`, tells which it is.
+const DM_STATUS: &str = ", Soundboard muted by you";
+/// Id and fill of that badge; the fill also finds it under a generic id.
+const DM_BADGE: &str = "badge";
+const DM_BADGE_RGBA: u32 = 0xDA3E_44FF;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Settings)]
 pub struct HideSoundboardMuteSettings {
    #[setting(
@@ -37,7 +46,7 @@ pub struct HideSoundboardMuteSettings {
    #[setting(
       key = "callTiles",
       label = "Call Tiles",
-      description = "Hide the icon on people's tiles in a call",
+      description = "Hide the icon on people's tiles and avatars in a call",
       default = true
    )]
    pub call_tiles: bool,
@@ -52,6 +61,22 @@ fn hidden_ids(settings: HideSoundboardMuteSettings) -> impl Iterator<Item = &'st
    ]
    .into_iter()
    .filter_map(|(on, id)| on.then_some(id))
+}
+
+/// Whether `node` is the badge of an avatar whose soundboard is muted.
+fn is_dm_badge(node: &UiNodeSnapshot) -> bool {
+   let is_avatar = |id: &Option<String>| {
+      id.as_deref()
+         .and_then(|id| id.strip_prefix(DM_AVATAR))
+         .is_some_and(|user| !user.is_empty() && user.bytes().all(|b| b.is_ascii_digit()))
+   };
+   (node.id_name.as_deref() == Some(DM_BADGE) || node.background_rgba == Some(DM_BADGE_RGBA))
+      && node
+         .ancestors
+         .iter()
+         .find(|a| is_avatar(&a.id_name) || is_avatar(&a.automation_id))
+         .and_then(|a| a.label.as_deref())
+         .is_some_and(|label| label.ends_with(DM_STATUS))
 }
 
 #[phencord_sdk::plugin_v2(
@@ -73,9 +98,15 @@ pub struct HideSoundboardMute {
 
 impl HideSoundboardMute {
    fn sync(cx: &mut CxV2<'_, HideSoundboardMuteSettings>) -> Result<(), PluginError> {
-      let targets: Vec<UiTarget> = hidden_ids(*cx.settings())
+      let settings = *cx.settings();
+      let mut targets: Vec<UiTarget> = hidden_ids(settings)
          .map(|id| UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(id.to_owned())))
          .collect();
+      if settings.call_tiles {
+         targets.push(UiTarget::Within(UiLeafTarget::IdOrAutomationPrefix(
+            DM_AVATAR.to_owned(),
+         )));
+      }
       cx.ui_tap().set_ui_targets(&targets)?;
       Ok(())
    }
@@ -128,7 +159,7 @@ impl PluginV2 for HideSoundboardMute {
          .into_iter()
          .flatten()
          .any(|id| hidden_ids(*cx.settings()).any(|prefix| id.starts_with(prefix)));
-      if is_hidden {
+      if is_hidden || (cx.settings().call_tiles && is_dm_badge(node)) {
          vec![UiOp::Hide]
       } else {
          Vec::new()
