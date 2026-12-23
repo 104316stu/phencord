@@ -252,6 +252,35 @@ pub(super) fn element_key(id: Option<(&str, Option<u64>)>, parent: Option<(u64, 
    }
 }
 
+/// Id of the name of a button in the bar over a message.
+pub(super) const BAR_TEXT: &str = "bar-text-{}-{}";
+/// Id of the element around the column a message is drawn in.
+const MESSAGE: &str = "chat-visit-{}";
+/// A button holds an icon and its texts, the bar has more in it.
+const MAX_BUTTON_CHILDREN: u32 = 3;
+
+/// Key of the bar over a message, from the key, child count and id of the
+/// `Div`s around the name of one of its buttons, nearest first.
+///
+/// Discord draws the bar with more or fewer elements around it and its buttons,
+/// so it is not a fixed number of levels up. The column of the message is not
+/// the bar: what is put in there stays without the mouse over it.
+pub(super) fn message_bar<'n>(
+   around: impl Iterator<Item = (u64, u32, Option<&'n str>)>,
+) -> Option<u64> {
+   let mut around = around.peekable();
+   while let Some((key, children, _)) = around.next() {
+      let &(.., outer) = around.peek()?;
+      if outer == Some(MESSAGE) {
+         return None;
+      }
+      if children > MAX_BUTTON_CHILDREN {
+         return Some(key);
+      }
+   }
+   None
+}
+
 /// Depths in a `Div`'s id path of the components between it and the nearest
 /// `Div` with an id around it, whose path is `outer` ids long; none without
 /// such a `Div`.

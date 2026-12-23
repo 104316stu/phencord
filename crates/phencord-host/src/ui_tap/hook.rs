@@ -325,6 +325,17 @@ unsafe fn before_div_with(
       for (slot, f) in up.iter_mut().zip(s.iter().rev()) {
          *slot = Some(f.key);
       }
+      if id.is_some_and(|i| i.name == frames::BAR_TEXT) {
+         let around = s.iter().rev().map(|f| {
+            // SAFETY: the `Div` of every frame is live while its layout runs.
+            let (id, ..) = unsafe { names_of(f.inter, syms) };
+            (f.key, f.meta.child_count, id.map(|i| i.name))
+         });
+         let bar = frames::message_bar(around);
+         static FIRST: std::sync::Once = std::sync::Once::new();
+         FIRST.call_once(|| log::info!("ui_tap: message bar found: {}", bar.is_some()));
+         up = [bar; MAX_PARENT_LEVELS];
+      }
       let parent_key = s.last().map(|p| p.key);
       let parent_scopes = s.last().map(|p| p.meta.scopes);
       let parent_within = s.last().map(|p| p.meta.within);

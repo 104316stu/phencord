@@ -468,3 +468,25 @@ fn frames_build_text_context_for_member_rows_and_nested_divs() {
       s.pop();
    }
 }
+
+#[test]
+fn the_message_bar_is_found_however_it_is_wrapped() {
+   use super::frames::message_bar;
+
+   let (el, visit) = (Some("el"), Some("chat-visit-{}"));
+   let direct = [(1, 8, el), (2, 9, el), (3, 2, visit)];
+   assert_eq!(message_bar(direct.into_iter()), Some(1));
+   let wrapped = [
+      (0, 3, el),
+      (1, 8, el),
+      (9, 1, el),
+      (2, 9, el),
+      (3, 2, visit),
+   ];
+   assert_eq!(message_bar(wrapped.into_iter()), Some(1));
+   // Never the column of the message, which stays without the mouse.
+   let small = [(1, 3, el), (2, 9, el), (3, 2, visit)];
+   assert_eq!(message_bar(small.into_iter()), None);
+   assert_eq!(message_bar([(2, 9, el)].into_iter()), None);
+   assert_eq!(message_bar(std::iter::empty()), None);
+}
