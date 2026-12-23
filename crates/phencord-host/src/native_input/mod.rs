@@ -85,9 +85,10 @@ pub(super) fn is_no_middle_click_paste_active() -> bool {
       || crate::wasm_bridge::is_no_middle_click_paste_active()
 }
 
-/// Keeps keys from Discord exactly while the history's search box is focused
+/// Keeps keys from Discord exactly while the history's search box is focused,
+/// or a window of a plugin is open over the chat
 /// (macOS takes every key before Discord anyway).
-fn sync_typing() {
+pub(crate) fn sync_typing() {
    #[cfg(target_os = "windows")]
    windows::typing::sync();
 }

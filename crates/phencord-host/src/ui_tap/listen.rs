@@ -163,6 +163,15 @@ unsafe fn decode_mouse_event(event: *const u8) -> (u8, u8, u8) {
    }
 }
 
+/// Whether the right button caused a GPUI `MouseDownEvent`.
+///
+/// # Safety
+/// `event` must be null or point to a readable `0x18`-byte GPUI mouse event.
+pub(crate) unsafe fn is_right_button(event: *const c_void) -> bool {
+   // SAFETY: per the contract.
+   !event.is_null() && unsafe { decode_mouse_event(event.cast()) }.2 == MouseButton::Right as u8
+}
+
 /// Decodes `(clicks, modifiers, optional_mouse_button)` from a GPUI
 /// `ClickEvent` (`0x30` B).
 ///

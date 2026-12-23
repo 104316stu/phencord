@@ -254,6 +254,32 @@ impl SilentTypingPlugin {
       Ok(())
    }
 
+   fn chat_bar_button(&self) -> UiOp {
+      let tooltip = if self.policy.is_enabled {
+         "Disable Silent Typing"
+      } else {
+         "Enable Silent Typing"
+      };
+      UiOp::InsertElement(UiInsert {
+         index:   0,
+         // As wide as Discord's own buttons.
+         element: UiElement::Row(UiBoxSpec {
+            gap_px:     None,
+            padding_px: Some(2.0),
+            children:   vec![UiLeafElement::IconButton(UiIconButtonSpec {
+               action_id:    TOGGLE_ACTION.to_owned(),
+               icon_name:    "Keyboard".to_owned(),
+               tooltip:      Some(tooltip.to_owned()),
+               target_id:    None,
+               payload_json: None,
+               color:        Some(UiColor::SemanticToken("icon-default".to_owned())),
+               // Phencord strikes the icon out while this is on.
+               active:       self.policy.is_enabled,
+            })],
+         }),
+      })
+   }
+
    pub fn toggle_v2(&mut self, cx: &mut CxV2<'_, SilentTypingSettings>) -> bool {
       self.policy.is_enabled = !self.policy.is_enabled;
       let excluded = self.policy.host_excluded_snowflakes();
@@ -317,30 +343,11 @@ impl PluginV2 for SilentTypingPlugin {
       if !self.policy.active || !self.policy.show_icon {
          return Vec::new();
       }
-      let (icon, tooltip) = if self.policy.is_enabled {
-         ("EyeSlash", "Typing is hidden")
-      } else {
-         ("Keyboard", "Typing is shown")
-      };
-      vec![UiOp::InsertElement(UiInsert {
-         index:   0,
-         // As wide as Discord's own buttons.
-         element: UiElement::Row(UiBoxSpec {
-            gap_px:     None,
-            padding_px: Some(2.0),
-            children:   vec![UiLeafElement::IconButton(UiIconButtonSpec {
-               action_id:    TOGGLE_ACTION.to_owned(),
-               icon_name:    icon.to_owned(),
-               tooltip:      Some(tooltip.to_owned()),
-               target_id:    None,
-               payload_json: None,
-               color:        Some(UiColor::SemanticToken("icon-default".to_owned())),
-               active:       self.policy.is_enabled,
-            })],
-         }),
-      })]
+      vec![self.chat_bar_button()]
    }
 
+   /// Phencord itself takes the click where it can, to keep the choice in the
+   /// settings.
    fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
       if action.action_id == TOGGLE_ACTION && self.policy.active {
          let _ = self.toggle_v2(cx);

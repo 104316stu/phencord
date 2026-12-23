@@ -15,6 +15,7 @@ use phencord_sdk::{
    SettingValue,
    UiActionEvent,
    UiAncestorInfo,
+   UiColor,
    UiElement,
    UiLeafElement,
    UiNodeSnapshot,
@@ -353,6 +354,7 @@ fn auto_translate_outgoing_substitutes_cache_and_never_uploads_on_miss() {
    });
    assert_eq!(h.dispatch_outgoing(&outgoing.to_string()), Verdict::Pass);
    assert!(h.host().http_requests.is_empty());
+   assert_eq!(h.host().typed_toasts.len(), 1, "says so");
 
    // Populate draft cache via the explicit composer Translate button.
    h.dispatch_ui_action(&UiActionEvent {
@@ -590,4 +592,29 @@ fn streaming_parsers_stay_aligned_on_wrong_types() {
       parse_message_payload(r#"{"content":{"a":1},"id":"140000000000000042"}"#).unwrap();
    assert_eq!(msg_weird2.id.as_deref(), Some("140000000000000042"));
    assert_eq!(msg_weird2.content, "");
+}
+
+#[test]
+fn chat_bar_button_is_green_while_auto_translate_is_on() {
+   let plugin = Translate::default();
+   let mut settings = default_settings();
+   let mut colors = Vec::new();
+   for on in [false, true] {
+      settings.auto_translate = on;
+      let UiOp::InsertElement(insert) = plugin.build_chat_bar_button(&settings) else {
+         panic!("no button");
+      };
+      let UiElement::Row(row) = insert.element else {
+         panic!("no row");
+      };
+      let [UiLeafElement::IconButton(button)] = &row.children[..] else {
+         panic!("no icon button");
+      };
+      assert_eq!(button.tooltip.as_deref(), Some("Open Translate Modal"));
+      colors.push(button.color.clone());
+   }
+   assert_eq!(colors, [
+      Some(UiColor::SemanticToken("icon-default".to_owned())),
+      Some(UiColor::Rgba(0x23A5_5AFF)),
+   ]);
 }

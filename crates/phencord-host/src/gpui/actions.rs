@@ -14,12 +14,17 @@ use std::{
    },
 };
 
-use super::raw_div::RcInner;
+use super::{
+   chat_modal::Control,
+   raw_div::RcInner,
+};
 use crate::native_input::InputField;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Action {
    Noop,
+   /// In a window of a plugin over the chat.
+   Chat(Control),
    HistoryMore,
    HistoryEveryone,
    HistoryOpen,

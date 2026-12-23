@@ -1,9 +1,10 @@
-//! Keeps keys from Discord while the search box of the history is focused.
+//! Keeps keys from Discord while the search box of the history is focused, or a
+//! window of a plugin is open over the chat.
 //!
 //! GPUI runs key bindings right after `GetMessageW`, before `DispatchMessageW`,
 //! so what the window subclass takes has already run Discord's shortcuts. Like
 //! [`super::no_f1`], this takes the keys inside `GetMessageW` itself. The hook
-//! exists only while the box is focused.
+//! exists only for that time.
 
 use std::{
    ffi::c_void,
@@ -35,14 +36,23 @@ use super::{
       WM_NULL,
    },
    win_keys::{
+      VK_BACK,
+      VK_DELETE,
+      VK_ESCAPE,
       VK_F4,
       VK_MENU,
    },
 };
-use crate::native_input::{
-   InputField,
-   blur,
-   is_focused,
+use crate::{
+   gpui::{
+      self,
+      ChatKey,
+   },
+   native_input::{
+      InputField,
+      blur,
+      is_focused,
+   },
 };
 
 const PM_REMOVE: usize = 0x0001;
@@ -54,15 +64,17 @@ const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_RBUTTONDOWN: u32 = 0x0204;
 const WM_XBUTTONDOWN: u32 = 0x020B;
 const WM_POINTERDOWN: u32 = 0x0246;
+const VK_TAB: usize = 0x09;
 const VK_SPACE: usize = 0x20;
 
 /// `HHOOK` of the installed hook, `0` when there is none.
 static HOOK: Mutex<usize> = Mutex::new(0);
 
-/// Installs or removes the hook to match whether the box is focused. Only the
-/// UI thread can install it, which is where the box gets the focus.
+/// Installs or removes the hook to match whether it is needed. Only the UI
+/// thread can install it, which is where the box is focused and the window
+/// opened.
 pub fn sync() {
-   let wanted = is_focused(InputField::HistorySearch);
+   let wanted = is_focused(InputField::HistorySearch) || gpui::chat_window_is_open();
    let mut hook = HOOK.lock().unwrap_or_else(PoisonError::into_inner);
    if wanted == (*hook != 0) {
       return;
@@ -92,12 +104,48 @@ pub fn sync() {
    *hook = installed as usize;
 }
 
+/// [`takes`] for the window over the chat: nothing may be typed under it.
+fn chat_window_takes(msg: &Msg) -> bool {
+   match msg.message {
+      WM_KEYDOWN if msg.wparam == VK_ESCAPE => gpui::close_chat_window(),
+      WM_KEYDOWN => {
+         if let Some(key) = chat_key(msg.wparam) {
+            gpui::press_chat_key(key);
+         }
+      },
+      WM_SYSKEYDOWN => return !matches!(msg.wparam, VK_F4 | VK_SPACE | VK_MENU),
+      WM_CHAR | WM_DEADCHAR | WM_SYSCHAR | WM_SYSDEADCHAR => {},
+      _ => return false,
+   }
+   true
+}
+
+fn chat_key(vk: usize) -> Option<ChatKey> {
+   Some(match vk {
+      // The digits, also those of the number pad.
+      0x30..=0x39 => ChatKey::Digit((vk - 0x30) as u8),
+      0x60..=0x69 => ChatKey::Digit((vk - 0x60) as u8),
+      0x41 => ChatKey::Half(false),
+      0x50 => ChatKey::Half(true),
+      0x25 => ChatKey::Left,
+      0x26 => ChatKey::Up,
+      0x27 | VK_TAB => ChatKey::Right,
+      0x28 => ChatKey::Down,
+      VK_BACK | VK_DELETE => ChatKey::Clear,
+      _ => return None,
+   })
+}
+
 /// Whether Discord must not see `msg`. A click only ends the typing: one on the
 /// box starts it again.
 unsafe fn takes(msg: &Msg) -> bool {
-   if !is_focused(InputField::HistorySearch)
-      || msg.hwnd as usize != ATTACHED_HWND.load(Ordering::Acquire)
-   {
+   if msg.hwnd as usize != ATTACHED_HWND.load(Ordering::Acquire) {
+      return false;
+   }
+   if gpui::chat_window_takes_keys() {
+      return chat_window_takes(msg);
+   }
+   if !is_focused(InputField::HistorySearch) {
       return false;
    }
    match msg.message {

@@ -73,6 +73,10 @@ pub(super) fn ensure_safe_plugins_dir(paths: &PhencordPaths) -> Result<std::path
 }
 
 pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_void) {
+   if let Action::Chat(control) = action {
+      super::chat_modal::run(control);
+      return;
+   }
    let Ok(paths) = PhencordPaths::resolve() else {
       return;
    };

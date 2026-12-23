@@ -259,6 +259,15 @@ unsafe fn before_div_with(
          crate::native_input::ensure_ui_thread_hook();
       }
       super::refresh::saw_main_window(window as usize);
+      if crate::gpui::chat_window_is_open() {
+         // Over all else, as the last child. Without it, the keys stay with
+         // Discord.
+         // SAFETY: `div` is live and not laid out yet; the window was built for
+         // this frame.
+         let drawn = crate::gpui::build_chat_window()
+            .is_some_and(|elem| unsafe { super::raw::insert_child(div, usize::MAX, elem) });
+         crate::gpui::chat_window_drawn(drawn);
+      }
    }
    let table = table();
    let has_wasm_ui = crate::wasm_v2_io::has_any_ui_hook();
