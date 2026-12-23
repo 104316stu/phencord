@@ -37,6 +37,8 @@ use serde::Deserialize;
 
 pub const MAX_HIDDEN: usize = 2048;
 pub const MAX_WITH_MEDIA: usize = 4096;
+/// Views remembered per message; the bar, its row and a few embeds fit.
+const MAX_VIEWS: usize = 8;
 pub const STORE_KEY: &str = "hidden_ids";
 pub const ACTION_TOGGLE_HIDE: &str = "toggle_hide_media";
 
@@ -230,6 +232,7 @@ pub fn bar_button(msg: u64, hidden: bool, has_media: bool) -> Option<UiElement> 
 )]
 #[derive(Debug, Default)]
 pub struct HideAttachments {
+   views:            HashMap<u64, MessageViews>,
    enabled:          bool,
    hydrated:         bool,
    hidden_ids:       BTreeSet<u64>,
@@ -238,6 +241,17 @@ pub struct HideAttachments {
    /// The element of a hidden message that says so, by its id.
    notices:          HashMap<u64, String>,
    kinds:            BTreeSet<String>,
+}
+
+/// The views that draw a message, for laying out only these after a click.
+#[derive(Debug, Default)]
+struct MessageViews {
+   /// The newest last.
+   ids:     Vec<u64>,
+   /// Some media of the message is among them.
+   media:   bool,
+   /// Some media of the message is in no known view.
+   unknown: bool,
 }
 
 impl HideAttachments {
@@ -275,6 +289,43 @@ impl HideAttachments {
                self.with_media.remove(&old);
             }
          }
+      }
+   }
+
+   fn note_view(&mut self, msg: u64, view: Option<u64>, media: bool) {
+      if self.views.len() >= MAX_WITH_MEDIA && !self.views.contains_key(&msg) {
+         self.views.clear();
+      }
+      let views = self.views.entry(msg).or_default();
+      let Some(view) = view else {
+         views.unknown |= media;
+         return;
+      };
+      views.media |= media;
+      if views.ids.last() != Some(&view) {
+         views.ids.retain(|&id| id != view);
+         if views.ids.len() >= MAX_VIEWS {
+            views.ids.remove(0);
+         }
+         views.ids.push(view);
+      }
+   }
+
+   /// Lays out what draws `msg`: only its own views, which is much quicker than
+   /// the whole window, or that when they are not all known.
+   fn redraw(&self, cx: &mut CxV2<'_, NoSettings>, msg: u64) {
+      let views = self
+         .views
+         .get(&msg)
+         .filter(|views| views.media && !views.unknown);
+      let done = views.is_some_and(|views| {
+         views
+            .ids
+            .iter()
+            .all(|&id| cx.ui_tap().notify_view(id).is_ok())
+      });
+      if !done {
+         let _ = cx.with_v1(|cx| cx.ui().request_refresh());
       }
    }
 
@@ -325,6 +376,7 @@ impl HideAttachments {
       self.with_media.clear();
       self.with_media_order.clear();
       self.notices.clear();
+      self.views.clear();
       let _ = cx.ui_tap().set_ui_targets(&[]);
    }
 }
@@ -338,24 +390,6 @@ impl Plugin for HideAttachments {
 
    fn enable(&mut self, _cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
       Ok(())
-   }
-
-   fn on_ui_action(&mut self, cx: &mut Cx<'_, Self::Settings>, action: &UiActionEvent) {
-      if !self.enabled || action.action_id != ACTION_TOGGLE_HIDE {
-         return;
-      }
-      let Some(msg) = action
-         .target_id
-         .as_deref()
-         .and_then(|s| s.parse::<u64>().ok())
-         .filter(|&n| n != 0)
-      else {
-         return;
-      };
-      self.hydrate_from_store(|k| cx.store().get(k).ok().flatten());
-      let serialized = self.toggle_id(msg);
-      let _ = cx.store().set(STORE_KEY, &serialized);
-      let _ = cx.ui().request_refresh();
    }
 }
 
@@ -372,6 +406,24 @@ impl PluginV2 for HideAttachments {
       self.apply_disable(cx);
    }
 
+   fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
+      if !self.enabled || action.action_id != ACTION_TOGGLE_HIDE {
+         return;
+      }
+      let Some(msg) = action
+         .target_id
+         .as_deref()
+         .and_then(|s| s.parse::<u64>().ok())
+         .filter(|&n| n != 0)
+      else {
+         return;
+      };
+      self.hydrate_from_store(|k| cx.store().get(k).ok().flatten());
+      let serialized = self.toggle_id(msg);
+      self.redraw(cx, msg);
+      let _ = cx.store().set(STORE_KEY, &serialized);
+   }
+
    fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
       if !self.enabled {
          return Vec::new();
@@ -380,6 +432,7 @@ impl PluginV2 for HideAttachments {
          return Vec::new();
       };
       if node.matched_target_idx == TARGET_HOVER_BAR {
+         self.note_view(msg, node.view_id, false);
          return bar_button(msg, self.is_hidden(msg), self.has_media(msg))
             .map(|element| {
                vec![UiOp::InsertElement(UiInsert {
@@ -397,6 +450,7 @@ impl PluginV2 for HideAttachments {
          return Vec::new();
       }
       self.note_media(msg);
+      self.note_view(msg, node.view_id, true);
       if self.is_hidden(msg) {
          self.log_kind(cx, node);
          if node.child_count == 1 && self.says_hidden(msg, node) {
