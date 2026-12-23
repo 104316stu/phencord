@@ -773,7 +773,7 @@ fn pe_x64_falls_back_to_message_text_without_trailing_space() {
 #[test]
 fn mention_subfunc_defaults_and_field_count_match() {
    let d = Wave3HookSigs::default();
-   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 63);
+   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 69);
    assert_eq!(d.all_fields().len(), Wave3HookSigs::TOTAL_FIELDS);
    assert_eq!(d.mention_bounds_overlay_rva, None);
    assert_eq!(d.mention_div_children_rva, None);

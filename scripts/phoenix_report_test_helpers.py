@@ -17,7 +17,7 @@ def fill(fields: tuple[str, ...], start: int = 100) -> dict[str, int]:
     return {name: start + idx for idx, name in enumerate(fields)}
 
 
-def make_report(cpr: Any, fmt: str = "macho", arch: str = "arm64", schema: int = 51) -> dict[str, Any]:
+def make_report(cpr: Any, fmt: str = "macho", arch: str = "arm64", schema: int = 52) -> dict[str, Any]:
     gpui: dict[str, Any] = fill(cpr.GPUI_REQUIRED_INTS, 1000)
     gpui["style"] = {"bytes": 648, "display": 631, "flex_direction": 632, "align_self": 634}
     ui_tap = fill(cpr.UI_TAP_FIELDS, 2000)
@@ -65,7 +65,8 @@ def make_report(cpr: Any, fmt: str = "macho", arch: str = "arm64", schema: int =
         + cpr.PH_WAVE4D_REQUIRED_FIELDS
         + cpr.PH_WAVE4E_REQUIRED_FIELDS
         + cpr.PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS
-        + cpr.PH_SCHEMA_V50_REQUIRED_FIELDS,
+        + cpr.PH_SCHEMA_V50_REQUIRED_FIELDS
+        + cpr.PH_CHANNEL_LIST_V52_REQUIRED_FIELDS,
         5900,
     )
     w3["blocked_row_builder_rvas"] = [5950, 5951]

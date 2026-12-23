@@ -202,10 +202,29 @@ pub struct Wave3HookSigs {
    /// closure vtable (`size == 8, align == 8`, `mentionAvatars` direct capture
    /// read).
    pub role_mention_vtable_rva:            Option<u64>,
+   /// Hands out the channel list of a server, from its cache while nothing has
+   /// changed: `(state, guild_id, &key, now_ms, ..4) -> [usize; 3]`
+   /// (`showHiddenChannels`).
+   pub channel_list_memo_rva:              Option<u64>,
+   /// Builds the rows of that list: `(sret; state, guild_id, selected_tag,
+   /// selected_id, now_ms, bool)` (`showHiddenChannels`).
+   pub channel_list_rows_rva:              Option<u64>,
+   /// Permissions of the signed-in account in one channel, not cached:
+   /// `(&context, &Channel) -> u64` (`showHiddenChannels`).
+   pub channel_access_rva:                 Option<u64>,
+   /// Brings one channel list on screen up to date: `(&mut view, &client,
+   /// force)` (`showHiddenChannels`).
+   pub channel_list_update_rva:            Option<u64>,
+   /// Tells the client that the pictures of some games changed, which makes it
+   /// look at all its lists: `(&client, ids, len)` (`showHiddenChannels`).
+   pub announce_games_rva:                 Option<u64>,
+   /// Whether the view of a server has to leave the channel it has open:
+   /// `(&view, guild_id, &cx) -> bool` (`showHiddenChannels`).
+   pub leaves_channel_rva:                 Option<u64>,
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 63;
+   pub const TOTAL_FIELDS: usize = 69;
    pub const TOTAL_OFFSET_FIELDS: usize = 9;
 
    /// Returns every scalar Wave 3/4 RVA field paired with its optional RVA.
@@ -322,6 +341,12 @@ impl Wave3HookSigs {
          ("bind_user_mention_rva", self.bind_user_mention_rva),
          ("user_mention_vtable_rva", self.user_mention_vtable_rva),
          ("role_mention_vtable_rva", self.role_mention_vtable_rva),
+         ("channel_list_memo_rva", self.channel_list_memo_rva),
+         ("channel_list_rows_rva", self.channel_list_rows_rva),
+         ("channel_access_rva", self.channel_access_rva),
+         ("channel_list_update_rva", self.channel_list_update_rva),
+         ("announce_games_rva", self.announce_games_rva),
+         ("leaves_channel_rva", self.leaves_channel_rva),
       ]
    }
 

@@ -970,7 +970,7 @@ fn forum_defaults_skip_inserted_game_invites_helper_across_targets() {
 #[test]
 fn wave4_field_count_matches_default_array() {
    let d = Wave3HookSigs::default();
-   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 63);
+   assert_eq!(Wave3HookSigs::TOTAL_FIELDS, 69);
    assert_eq!(d.all_fields().len(), Wave3HookSigs::TOTAL_FIELDS);
    assert_eq!(d.forum_default_layout_rva, None);
    assert_eq!(d.forum_default_tag_setting_rva, None);

@@ -13,6 +13,10 @@
 //! - Telemetry upload futures (`NoTrack`)
 
 mod audio_voice;
+mod channel_list;
+mod channel_list_refresh;
+#[cfg(test)] mod channel_list_tests;
+mod channel_page;
 mod client_actions;
 #[cfg(test)] mod client_actions_tests;
 mod composer_decode;
@@ -61,6 +65,12 @@ use std::collections::{
    HashSet,
 };
 
+pub use channel_list::{
+   CHANNEL_FLAGS_OFF,
+   CHANNEL_GUILD_OFF,
+   CHANNEL_ID_OFF,
+   CHANNEL_KIND_OFF,
+};
 pub(crate) use client_actions::ClientActionAnchors;
 pub use client_actions::ClientActionSigs;
 pub(crate) use composer_hooks::ComposerHookAnchors;

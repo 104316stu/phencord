@@ -25,6 +25,8 @@ from phoenix_report_fields import (
     GPUI_REQUIRED_INTS,
     MENU_FIELDS,
     MIN_SCHEMA_VERSION,
+    PH_CHANNEL_LIST_V52_NOT_ON_WIN_ARM64_FIELDS,
+    PH_CHANNEL_LIST_V52_REQUIRED_FIELDS,
     PH_CLIENT_FIELDS,
     PH_COMPOSER_FIELDS,
     PH_COMPOSER_SITES,
@@ -57,6 +59,7 @@ from phoenix_report_fields import (
     SCHEMA_V48,
     SCHEMA_V49,
     SCHEMA_V50,
+    SCHEMA_V52,
     SECTIONS,
     SETTINGS_REQUIRED_INTS,
     THEME_P2_FONT_FIELDS,
@@ -249,6 +252,7 @@ def validate_wave3(
 ) -> None:
     is_elf = expect["format"] == "elf"
     is_osx_arm64 = expect["format"] == "macho" and expect["arch"] == "arm64"
+    is_win_arm64 = expect["format"] == "pe" and expect["arch"] == "arm64"
     w3 = ph.get("wave3")
     if w3 is None:
         if schema_int >= SCHEMA_V43:
@@ -285,6 +289,12 @@ def validate_wave3(
             if is_osx_arm64 or n not in PH_SCHEMA_V50_MACOS_ARM64_ONLY_FIELDS
         )
         require_fields(w3, req_50, "plugin_hooks.wave3", errors)
+    if schema_int >= SCHEMA_V52 and not is_elf:
+        req_52 = tuple(
+            n for n in PH_CHANNEL_LIST_V52_REQUIRED_FIELDS
+            if not is_win_arm64 or n not in PH_CHANNEL_LIST_V52_NOT_ON_WIN_ARM64_FIELDS
+        )
+        require_fields(w3, req_52, "plugin_hooks.wave3", errors)
     for name in (
         PH_WAVE3_REQUIRED_FIELDS
         + PH_WAVE3_OPTIONAL_FIELDS
@@ -295,6 +305,7 @@ def validate_wave3(
         + PH_WAVE4E_REQUIRED_FIELDS
         + PH_IMAGE_ZOOM_V49_REQUIRED_FIELDS
         + PH_SCHEMA_V50_REQUIRED_FIELDS
+        + PH_CHANNEL_LIST_V52_REQUIRED_FIELDS
     ):
         val = w3.get(name)
         if val is not None and not field_ok(name, val):
