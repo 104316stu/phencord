@@ -1,8 +1,8 @@
 //! Minimal typed gateway payload structs for `PlatformIndicators`.
 //!
-//! Unknown fields in large Discord payloads (`READY`, `PRESENCE_UPDATE`) are
-//! skipped during streaming deserialization without building a
-//! `serde_json::Value` DOM.
+//! Unknown fields in large Discord payloads (`READY_SUPPLEMENTAL`,
+//! `PRESENCE_UPDATE`) are skipped during streaming deserialization without
+//! building a `serde_json::Value` DOM.
 
 use phencord_sdk::deserialize_opt_id;
 use serde::Deserialize;
@@ -27,6 +27,9 @@ pub(crate) struct ClientStatusPayload {
 pub(crate) struct PresencePayload {
    #[serde(default)]
    pub user:          Option<PresenceUserPayload>,
+   /// In place of `user` in `READY_SUPPLEMENTAL`.
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   pub user_id:       Option<String>,
    #[serde(default)]
    pub client_status: Option<ClientStatusPayload>,
 }
@@ -35,4 +38,19 @@ pub(crate) struct PresencePayload {
 pub(crate) struct ReadyPayload {
    #[serde(default)]
    pub presences: Option<Vec<PresencePayload>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ReadySupplementalPayload {
+   #[serde(default)]
+   pub merged_presences: Option<MergedPresencesPayload>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct MergedPresencesPayload {
+   #[serde(default)]
+   pub friends: Option<Vec<PresencePayload>>,
+   /// One list per server.
+   #[serde(default)]
+   pub guilds:  Option<Vec<Option<Vec<PresencePayload>>>>,
 }
