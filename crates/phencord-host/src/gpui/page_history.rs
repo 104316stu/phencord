@@ -13,6 +13,7 @@ mod view;
 use std::{
    collections::BTreeMap,
    sync::{
+      Arc,
       LazyLock,
       Mutex,
       PoisonError,
@@ -90,18 +91,20 @@ struct Request {
    quests:  bool,
 }
 
-#[derive(Default)]
+/// Cheap to clone, so that a frame is drawn from a copy: other threads never
+/// wait for Discord, nor does Discord run with the list locked.
+#[derive(Clone, Default)]
 struct List {
    /// Whose changes are shown; everyone's when `None`.
    user:   Option<String>,
    tab:    Tab,
    /// What is searched for, as it was typed.
    query:  String,
-   rows:   Vec<Row>,
+   rows:   Arc<Vec<Row>>,
    /// Of each row, in the same order.
-   info:   Vec<Info>,
+   info:   Arc<Vec<Info>>,
    /// Places in `rows` of what `user`, `tab` and `query` leave.
-   listed: Vec<usize>,
+   listed: Arc<Vec<usize>>,
    shown:  usize,
    scroll: Scroll,
    bios:   Bios,
@@ -110,6 +113,11 @@ struct List {
 }
 
 static LIST: LazyLock<Mutex<List>> = LazyLock::new(|| Mutex::new(List::default()));
+
+/// The list as it is now.
+fn current() -> List {
+   LIST.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
 
 /// Whether Quests is still reachable by its own row.
 static KEEP_QUESTS: AtomicBool = AtomicBool::new(false);
@@ -216,6 +224,10 @@ pub(crate) fn publish(
    }
    list.set_rows(rows, info);
    drop(list);
+   // Discord draws an open page again only when asked to.
+   if is_shown() {
+      crate::ui_tap::request_refresh();
+   }
    Some(true)
 }
 

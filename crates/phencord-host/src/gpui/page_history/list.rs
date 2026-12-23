@@ -10,6 +10,7 @@ use std::{
       Hash,
       Hasher,
    },
+   sync::Arc,
 };
 
 use super::{
@@ -54,17 +55,19 @@ pub(super) struct BioInfo {
    pub(super) key:  u64,
    /// Whether it is likely higher than a collapsed card.
    pub(super) long: bool,
+   /// Both sides, as they are copied.
+   pub(super) text: [String; 2],
 }
 
 /// How the bios are shown that were clicked on, by [`BioInfo::key`].
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Bios {
    pub(super) open:      HashSet<u64>,
-   pub(super) formatted: HashMap<u64, [Vec<TextLine>; 2]>,
+   pub(super) formatted: HashMap<u64, Arc<[Vec<TextLine>; 2]>>,
 }
 
 /// Where the list is scrolled to, as far as the wheel tells.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Scroll {
    px:              f32,
    /// Discord keeps the place by the ID of the list: another one starts at the
@@ -78,7 +81,7 @@ impl Scroll {
       self.px = 0.0;
    }
 
-   fn to_top(&mut self) {
+   fn back_to_top(&mut self) {
       if self.px > 0.0 {
          self.view = self.view.wrapping_add(1);
          self.px = 0.0;
@@ -87,7 +90,7 @@ impl Scroll {
 }
 
 /// The text of one side of a bio.
-pub(super) fn bio_text(lines: &[Line]) -> String {
+fn bio_text(lines: &[Line]) -> String {
    let mut text = String::new();
    for (i, pieces) in lines.iter().enumerate() {
       if i > 0 {
@@ -133,6 +136,7 @@ impl Info {
             bio = Some(BioInfo {
                key:  hasher.finish(),
                long: sides.iter().any(|side| height(side) > BIO_LINES),
+               text: sides,
             });
          },
          _ => {},
@@ -146,8 +150,8 @@ impl Info {
 
 impl List {
    pub(super) fn set_rows(&mut self, rows: Vec<Row>, info: Vec<Info>) {
-      self.rows = rows;
-      self.info = info;
+      self.rows = Arc::new(rows);
+      self.info = Arc::new(info);
       self.filter();
    }
 
@@ -174,16 +178,16 @@ impl List {
    fn changed_filter(&mut self) {
       self.large = None;
       self.shown = PAGE;
-      self.scroll.to_top();
+      self.scroll.back_to_top();
       self.filter();
    }
 
    fn filter(&mut self) {
       let query = self.query.trim().to_lowercase();
-      self.listed = self
+      let listed = self
          .rows
          .iter()
-         .zip(&self.info)
+         .zip(self.info.iter())
          .enumerate()
          .filter(|(_, (row, info))| {
             row.is_in(self.tab)
@@ -192,6 +196,7 @@ impl List {
          })
          .map(|(i, _)| i)
          .collect();
+      self.listed = Arc::new(listed);
    }
 
    /// The first `count` rows of what is listed.
@@ -228,13 +233,10 @@ impl List {
       if self.bios.formatted.remove(&key).is_some() {
          return;
       }
-      let of_key = |info: &Info| info.bio.as_ref().is_some_and(|bio| bio.key == key);
-      let row = self.info.iter().position(of_key);
-      if let Some(Change::Bio(sides)) = row.and_then(|i| self.rows.get(i)).map(|row| &row.change) {
-         let sides = sides
-            .each_ref()
-            .map(|side| markdown::lines(&bio_text(side)));
-         self.bios.formatted.insert(key, sides);
+      let mut bios = self.info.iter().filter_map(|info| info.bio.as_ref());
+      if let Some(bio) = bios.find(|bio| bio.key == key) {
+         let sides = bio.text.each_ref().map(|side| markdown::lines(side));
+         self.bios.formatted.insert(key, Arc::new(sides));
       }
    }
 }
@@ -257,6 +259,12 @@ mod tests {
       list.start(None);
       list.set_rows(rows, info);
       list
+   }
+
+   /// Gives `list` the rows of `from`.
+   fn put(list: &mut List, from: List) {
+      let rows = Arc::into_inner(from.rows).unwrap();
+      list.set_rows(rows, Arc::into_inner(from.info).unwrap());
    }
 
    const HASH: &str = "0123456789abcdef0123456789abcdef";
@@ -304,8 +312,7 @@ mod tests {
       list.shown = 500;
       list.search("ann");
       assert_eq!(list.shown, 500, "nothing changed");
-      let more = mixed();
-      list.set_rows(more.rows, more.info);
+      put(&mut list, mixed());
       assert_eq!((names(&list).as_str(), list.shown), ("Ann", 500));
       list.start(Some("22".to_owned()));
       assert_eq!((names(&list).as_str(), list.query.as_str()), ("Bob", ""));
@@ -356,7 +363,7 @@ mod tests {
       old.toggle_bio_format(first);
       assert!(old.bios.formatted[&first][1][0].spans[0].bold);
       let new = list(&format!("[{},{}]", bio(1, "**x**"), bio(2, "y")));
-      old.set_rows(new.rows, new.info);
+      put(&mut old, new);
       assert_eq!(key(&old, 1), first);
       assert_ne!(key(&old, 0), first);
       assert!(old.bios.open.contains(&first));

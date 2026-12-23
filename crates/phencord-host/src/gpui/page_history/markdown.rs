@@ -1,29 +1,35 @@
-//! Bios as their owner sees them, as far as text can be drawn here: there is no
-//! italic, underlined or struck out text, so only the signs for it go away.
+//! Bios as their owner sees them, as far as text can be drawn here: no place in
+//! Discord's text styles is known for italic, so only the signs for it go away.
 
 use super::diff::{
    MAX_PIECES,
    is_right_to_left,
 };
+use crate::actions::validate_open_url;
 
 const TEXT_PX: f32 = 14.0;
 const HEADING_PX: f32 = 16.0;
 const SMALL_PX: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Look {
-   bold: bool,
-   link: bool,
-   code: bool,
+struct Look<'a> {
+   bold:      bool,
+   underline: bool,
+   strike:    bool,
+   code:      bool,
+   link:      Option<&'a str>,
 }
 
 /// Text that is drawn, and wrapped, in one go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Span {
-   pub(super) text: String,
-   pub(super) bold: bool,
-   pub(super) link: bool,
-   pub(super) code: bool,
+   pub(super) text:      String,
+   pub(super) bold:      bool,
+   pub(super) underline: bool,
+   pub(super) strike:    bool,
+   pub(super) code:      bool,
+   /// Address to open, always `https`.
+   pub(super) link:      Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,7 +112,7 @@ fn text_line(line: &str) -> TextLine {
 }
 
 /// Adds `text` to the last span if it looks the same.
-fn push(out: &mut Vec<(String, Look)>, text: &str, look: Look) {
+fn push<'a>(out: &mut Vec<(String, Look<'a>)>, text: &str, look: Look<'a>) {
    match out.last_mut() {
       Some((last, l)) if *l == look => last.push_str(text),
       _ if text.is_empty() => {},
@@ -116,9 +122,9 @@ fn push(out: &mut Vec<(String, Look)>, text: &str, look: Look) {
 
 /// What starts at the beginning of a text: its content, how that looks, whether
 /// it can hold more signs, and its whole length.
-type Found<'a> = (&'a str, Look, bool, usize);
+type Found<'a> = (&'a str, Look<'a>, bool, usize);
 
-fn inline(text: &str, look: Look, out: &mut Vec<(String, Look)>) {
+fn inline<'a>(text: &'a str, look: Look<'a>, out: &mut Vec<(String, Look<'a>)>) {
    let mut at = 0;
    let mut before = None;
    while let Some(c) = text[at..].chars().next() {
@@ -149,41 +155,40 @@ fn inline(text: &str, look: Look, out: &mut Vec<(String, Look)>) {
    }
 }
 
-fn special(rest: &str, before: Option<char>, look: Look) -> Option<Found<'_>> {
+fn special<'a>(rest: &'a str, before: Option<char>, look: Look<'a>) -> Option<Found<'a>> {
    let code = Look { code: true, ..look };
-   let link = Look { link: true, ..look };
+   let to = |address: &'a str| {
+      Look {
+         link: look.link.or(Some(address).filter(|a| validate_open_url(a))),
+         ..look
+      }
+   };
    for sign in ["```", "``", "`"] {
       if let Some(inner) = between(rest, sign, sign) {
          return Some((inner, code, false, inner.len() + 2 * sign.len()));
       }
    }
-   if rest.starts_with('[') {
-      let (title, target) = rest[1..].split_once("](")?;
+   if let Some(inside) = rest.strip_prefix('[') {
+      let (title, target) = inside.split_once("](")?;
       let (target, _) = target.split_once(')')?;
+      let address = target.trim_start_matches('<').trim_end_matches('>');
+      // Like Discord: no title may pass for another address.
       let is_link =
-         !title.is_empty() && !title.contains('[') && is_address(target.trim_start_matches('<'));
-      return is_link.then_some((title, link, true, title.len() + target.len() + 4));
+         !title.is_empty() && !title.contains('[') && !title.contains("://") && is_address(address);
+      return is_link.then(|| (title, to(address), true, title.len() + target.len() + 4));
    }
    if let Some(address) = between(rest, "<", ">").filter(|inner| is_address(inner)) {
-      return Some((address, link, false, address.len() + 2));
+      return Some((address, to(address), false, address.len() + 2));
    }
    let in_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
    if is_address(rest) && !in_word(before) {
       let end = rest
-         .find(|c: char| c.is_whitespace() || c == '<')
+         .find(|c: char| c.is_whitespace() || matches!(c, '<' | ']'))
          .unwrap_or(rest.len());
       let address = rest[..end].trim_end_matches(['.', ',', ':', ';', '!', '?', ')', '*', '_']);
-      return Some((address, link, false, address.len()));
+      return Some((address, to(address), false, address.len()));
    }
-   for (sign, bold) in [
-      ("***", true),
-      ("**", true),
-      ("__", false),
-      ("~~", false),
-      ("||", false),
-      ("*", false),
-      ("_", false),
-   ] {
+   for sign in ["***", "**", "__", "~~", "||", "*", "_"] {
       let Some(inner) = between(rest, sign, sign) else {
          continue;
       };
@@ -194,7 +199,9 @@ fn special(rest: &str, before: Option<char>, look: Look) -> Option<Found<'_>> {
          continue;
       }
       let look = Look {
-         bold: look.bold || bold,
+         bold: look.bold || sign.starts_with("**"),
+         underline: look.underline || sign == "__",
+         strike: look.strike || sign == "~~",
          ..look
       };
       return Some((inner, look, true, len));
@@ -220,26 +227,36 @@ fn is_address(text: &str) -> bool {
 }
 
 /// Splits a line of mixed looks into words, as only whole pieces wrap.
-fn finish(spans: Vec<(String, Look)>, px: f32) -> TextLine {
-   let span = |text: &str, look: Look| {
+fn finish(spans: Vec<(String, Look<'_>)>, px: f32) -> TextLine {
+   let span = |text: &str, look: Look<'_>| {
       Span {
-         text: text.to_owned(),
-         bold: look.bold,
-         link: look.link,
-         code: look.code,
+         text:      text.to_owned(),
+         bold:      look.bold,
+         underline: look.underline,
+         strike:    look.strike,
+         code:      look.code,
+         link:      look.link.map(str::to_owned),
       }
    };
    let whole = || {
       let text: String = spans.iter().map(|(text, _)| text.as_str()).collect();
       let look = match spans.as_slice() {
-         [(_, look)] => *look,
+         [(_, look)] => {
+            Look {
+               underline: false,
+               strike: false,
+               ..*look
+            }
+         },
          _ => Look::default(),
       };
       vec![span(text.trim_end(), look)]
    };
    let blank = spans.iter().all(|(text, _)| text.trim().is_empty());
    // Pieces are laid out from left to right.
-   let one = spans.len() == 1
+   // The lines for underlined and struck out text only fit single words.
+   let plain = spans.len() == 1 && !spans.iter().any(|(_, l)| l.underline || l.strike);
+   let one = plain
       || spans
          .iter()
          .any(|(text, _)| text.chars().any(is_right_to_left));
@@ -270,17 +287,24 @@ fn finish(spans: Vec<(String, Look)>, px: f32) -> TextLine {
 mod tests {
    use super::*;
 
-   /// Spans with `b`, `l` and `c` for how they look, `|` between them.
+   /// Spans with `b`, `u`, `s`, `l` and `c` for how they look, `|`
+   /// between them.
    fn show(text: &str) -> String {
       let spans: Vec<String> = lines(text)[0]
          .spans
          .iter()
          .map(|s| {
-            let look: String = [(s.bold, 'b'), (s.link, 'l'), (s.code, 'c')]
-               .iter()
-               .filter(|(on, _)| *on)
-               .map(|(_, c)| *c)
-               .collect();
+            let look: String = [
+               (s.bold, 'b'),
+               (s.underline, 'u'),
+               (s.strike, 's'),
+               (s.link.is_some(), 'l'),
+               (s.code, 'c'),
+            ]
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, c)| *c)
+            .collect();
             if look.is_empty() {
                s.text.clone()
             } else {
@@ -307,7 +331,8 @@ mod tests {
 
    #[test]
    fn takes_other_signs_away_only_in_pairs() {
-      assert_eq!(show("*a* _b_ __c__ ~~d~~ ||e||"), "a b c d e");
+      assert_eq!(show("*a* _b_ ||c||"), "a b c");
+      assert_eq!(show("__a b__ ~~c~~"), "u(a )|u(b)| |s(c)");
       for plain in [
          "2 * 3 * 4",
          "a_b_c",
@@ -320,6 +345,23 @@ mod tests {
          assert_eq!(show(plain), plain);
       }
       assert_eq!(show(r"\*a\* \é"), r"*a* \é");
+   }
+
+   #[test]
+   fn links_open_only_safe_addresses() {
+      let link = |text: &str| lines(text)[0].spans[0].link.clone();
+      let site = Some("https://a.b/c".to_owned());
+      for text in ["https://a.b/c", "<https://a.b/c>", "[x](<https://a.b/c>)"] {
+         assert_eq!(link(text), site, "{text}");
+      }
+      for text in ["http://a.b", "[x](http://a.b)", "[x](file:///c:/a)"] {
+         assert_eq!(link(text), None, "{text}");
+      }
+      assert_eq!(
+         show("[https://b.c](https://a.b/c)"),
+         "[|l(https://b.c)|](|l(https://a.b/c)|)"
+      );
+      assert_eq!(lines("**[x y](https://a.b/c)** z")[0].spans[1].link, site);
    }
 
    #[test]

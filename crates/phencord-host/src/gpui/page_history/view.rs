@@ -1,11 +1,9 @@
 //! Draws the history the way the Vencord plugin did.
 
-use std::sync::PoisonError;
-
 use super::{
-   LIST,
    List,
    bio,
+   current,
    icon,
    list::Info,
    model::{
@@ -87,10 +85,10 @@ pub(super) fn tools(b: &Builder, row: RawDiv) -> RawDiv {
 
 /// Buttons that choose which kinds of changes are listed.
 fn tabs(b: &Builder) -> RawDiv {
-   let current = LIST.lock().unwrap_or_else(PoisonError::into_inner).tab;
+   let chosen = current().tab;
    let mut row = b.style_div(b.h_row_auto(8.0, false), |s| s.flex_shrink(0.0));
    for (tab, label) in Tab::ALL {
-      let active = tab == current;
+      let active = tab == chosen;
       let color = if active {
          b.pal.text_strong
       } else {
@@ -118,7 +116,7 @@ fn tabs(b: &Builder) -> RawDiv {
 /// of ours.
 pub(super) fn page(b: &Builder, with_tabs: bool) -> RawDiv {
    let tabs = with_tabs.then(|| tools(b, b.h_row(8.0, false, false)));
-   let list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
+   let list = current();
    let page = b.style_div(b.flex_col(b.flex(b.raw_div())), |s| {
       s.size(gpui_frac(1.0), gpui_frac(1.0));
       s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
@@ -191,9 +189,8 @@ pub(super) fn page(b: &Builder, with_tabs: bool) -> RawDiv {
 
 /// Puts the picture that is shown large, if any, over all of `div`.
 pub(super) fn with_picture(b: &Builder, div: RawDiv) -> RawDiv {
-   let list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
-   match &list.large {
-      Some(url) => b.push_div(div, large(b, url)),
+   match current().large {
+      Some(url) => b.push_div(div, large(b, &url)),
       None => div,
    }
 }

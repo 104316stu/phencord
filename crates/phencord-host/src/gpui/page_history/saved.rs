@@ -173,7 +173,8 @@ fn worker(queue: &mpsc::Receiver<Vec<Wanted>>) {
          };
          let file = dir.join(&name);
          let known = size(&file);
-         if (!w.now && total > ROOM) || known.is_some_and(|n| n > 0) || !tried.insert(name) {
+         if (!w.now && total > ROOM) || known.is_some_and(|n| n > 0) || !tried.insert(name.clone())
+         {
             continue;
          }
          // Discord did not have it at an earlier start; its cache may by now.
@@ -203,7 +204,15 @@ fn worker(queue: &mpsc::Receiver<Vec<Wanted>>) {
                   new += u32::from(!bytes.is_empty());
                }
             },
-            Err(error) => log::debug!("history: a picture was not saved: {error}"),
+            Err(Failure::Later(error)) => {
+               // The next list brings it again, and the ones after it.
+               log::debug!("history: pictures are saved later: {error}");
+               let _ = tried.remove(&name);
+               break;
+            },
+            Err(Failure::Never(error)) => {
+               log::debug!("history: a picture was not saved: {error}");
+            },
          }
          if total > LIMIT {
             total = make_room(&dir, LIMIT);
@@ -216,8 +225,26 @@ fn worker(queue: &mpsc::Receiver<Vec<Wanted>>) {
    }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+   /// No picture could be loaded now.
+   Later(String),
+   Never(String),
+}
+
+/// What an answer other than a picture means: some are about how busy Discord
+/// is, and not about the picture.
+fn failure(code: u16) -> Failure {
+   let text = format!("HTTP {code}");
+   if code == 429 || code >= 500 {
+      Failure::Later(text)
+   } else {
+      Failure::Never(text)
+   }
+}
+
 /// A picture, or nothing when Discord does not have it any more.
-fn download(agent: &ureq::Agent, w: &Wanted) -> Result<Vec<u8>, String> {
+fn download(agent: &ureq::Agent, w: &Wanted) -> Result<Vec<u8>, Failure> {
    let url = format!(
       "https://cdn.discordapp.com/avatars/{}/{}.webp?size=512",
       w.user, w.hash
@@ -225,17 +252,19 @@ fn download(agent: &ureq::Agent, w: &Wanted) -> Result<Vec<u8>, String> {
    let answer = match agent.get(&url).call() {
       Ok(answer) => answer,
       Err(ureq::Error::Status(404 | 410, _)) => return Ok(Vec::new()),
-      Err(ureq::Error::Status(code, _)) => return Err(format!("HTTP {code}")),
-      Err(ureq::Error::Transport(_)) => return Err("no connection".to_owned()),
+      Err(ureq::Error::Status(code, _)) => return Err(failure(code)),
+      Err(ureq::Error::Transport(_)) => {
+         return Err(Failure::Later("no connection".to_owned()));
+      },
    };
    let mut bytes = Vec::new();
    answer
       .into_reader()
       .take(MAX_PICTURE + 1)
       .read_to_end(&mut bytes)
-      .map_err(|e| e.to_string())?;
+      .map_err(|e| Failure::Later(e.to_string()))?;
    if bytes.len() as u64 > MAX_PICTURE || !bytes.starts_with(b"RIFF") {
-      return Err("not a picture".to_owned());
+      return Err(Failure::Never("not a picture".to_owned()));
    }
    Ok(bytes)
 }
@@ -472,6 +501,13 @@ mod tests {
       assert_eq!(cached(&dir.0, &w), Some(b"RIFF80".to_vec()));
       assert_eq!(body(b"LDHTTP1\n\xff\xff\0\0{}RIFF"), None, "cut off");
       assert_eq!(body(b"LDHTTP1\n\x02\0\0\0{}<html>"), None);
+   }
+
+   #[test]
+   fn tries_again_only_what_can_still_work() {
+      let later = |code| matches!(failure(code), Failure::Later(_));
+      assert!(later(429) && later(503));
+      assert!(!later(403) && !later(400));
    }
 
    #[test]

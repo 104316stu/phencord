@@ -5,9 +5,11 @@ use super::{
    list::{
       BioInfo,
       Bios,
-      bio_text,
    },
-   markdown::TextLine,
+   markdown::{
+      Span,
+      TextLine,
+   },
    view::{
       GREEN,
       NO_LIMIT,
@@ -25,6 +27,7 @@ use crate::{
          CURSOR_POINTER,
          FLEX_WRAP,
          OVERFLOW_HIDDEN,
+         POSITION_ABSOLUTE,
          gpui_frac,
          gpui_px,
       },
@@ -46,12 +49,24 @@ pub(super) fn change(b: &Builder, sides: &[Vec<Line>; 2], info: &BioInfo, bios: 
       s.gap(12.0, 0.0);
    });
    for (i, (label, color)) in [("Before", RED), ("After", GREEN)].into_iter().enumerate() {
+      // A click reaches all that is under it: with a link in it, the card
+      // itself must not copy, but what is beside the link.
+      let mut beside = "";
       let text = match formatted {
-         Some(sides) => sides[i].iter().map(|l| text_line(b, l)).collect(),
+         Some(sides) => {
+            let spans = sides[i].iter().flat_map(|line| &line.spans);
+            if spans.into_iter().any(|span| span.link.is_some()) {
+               beside = &info.text[i];
+            }
+            sides[i].iter().map(|l| text_line(b, l, beside)).collect()
+         },
          None => sides[i].iter().map(|l| changed_line(b, l, color)).collect(),
       };
-      let card = card(b, label, text, color, info.long && !open);
-      cards = b.push_div(cards, copies(b, card, bio_text(&sides[i])));
+      let mut card = card(b, label, text, color, info.long && !open);
+      if beside.is_empty() && !sides[i].is_empty() {
+         card = copies(b, card, info.text[i].clone());
+      }
+      cards = b.push_div(cards, card);
    }
    let mut buttons = b.style_div(b.h_row(12.0, false, false), |s| {
       s.margin(6.0, 0.0, 0.0, 0.0);
@@ -154,7 +169,43 @@ fn changed_line(b: &Builder, pieces: &Line, color: Hsla) -> RawDiv {
    line
 }
 
-fn text_line(b: &Builder, text: &TextLine) -> RawDiv {
+/// A line below or through a word, as nothing else can draw one here.
+fn rule(b: &Builder, top: f32, color: Hsla) -> RawDiv {
+   b.style_div(b.raw_div(), |s| {
+      s.position(POSITION_ABSOLUTE);
+      s.inset(top, 0.0, 0.0, 0.0);
+      s.size(gpui_frac(1.0), gpui_px(1.0));
+      s.bg(color);
+   })
+}
+
+/// Text that opens its link on a click, or copies `copied`.
+fn span(b: &Builder, span: &Span, px: f32, color: Hsla, copied: &str) -> RawDiv {
+   let weight = span.bold.then_some(700.0);
+   let mut piece = b.text_line(&span.text, px, weight, color);
+   piece = b.style_div(piece, |s| {
+      s.min_width(gpui_px(0.0));
+      if span.code {
+         s.bg(grey(0.25));
+      }
+   });
+   let height = (px * 1.4).round();
+   if span.underline {
+      piece = b.push_div(piece, rule(b, height - 2.0, color));
+   }
+   if span.strike {
+      piece = b.push_div(piece, rule(b, (height * 0.55).round(), color));
+   }
+   match &span.link {
+      Some(link) => {
+         let piece = b.style_div(piece, |s| s.cursor(CURSOR_POINTER));
+         b.on_mouse_down_action(piece, Action::HistoryLink(link.clone()))
+      },
+      None => copies(b, piece, copied.to_owned()),
+   }
+}
+
+fn text_line(b: &Builder, text: &TextLine, copied: &str) -> RawDiv {
    let mut line = line(b);
    if text.quote {
       line = b.style_div(line, |s| {
@@ -163,23 +214,15 @@ fn text_line(b: &Builder, text: &TextLine) -> RawDiv {
          s.border_color(grey(0.4));
       });
    }
-   for span in &text.spans {
-      let color = if span.link {
+   for part in &text.spans {
+      let color = if part.link.is_some() {
          b.pal.text_link
       } else if text.muted {
          b.pal.text_muted
       } else {
          b.pal.text_primary
       };
-      let weight = span.bold.then_some(700.0);
-      let piece = b.text_line(&span.text, text.px, weight, color);
-      let piece = b.style_div(piece, |s| {
-         s.min_width(gpui_px(0.0));
-         if span.code {
-            s.bg(grey(0.25));
-         }
-      });
-      line = b.push_div(line, piece);
+      line = b.push_div(line, span(b, part, text.px, color, copied));
    }
    line
 }
