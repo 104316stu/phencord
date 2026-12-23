@@ -744,7 +744,6 @@ pub(crate) fn reset_for_tests() {
    }
    clear_ui_snapshot();
    registry::reset_snapshots_for_tests();
-   restart::reset_for_tests();
    host_impl::reset_theme_notify_count_for_tests();
    voice_hooks::reset_for_tests();
    v2_timers::reset_for_tests();
