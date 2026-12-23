@@ -51,7 +51,7 @@ struct PendingAction {
     authors = ["aerosstube"],
     tags = ["Servers"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [Notifications, Time],
     needs_v2 = [ContextMenus, DiscordRestWrite],
     hooks = [MenuContributor, AsyncCallbacks],

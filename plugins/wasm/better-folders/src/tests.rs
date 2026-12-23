@@ -29,7 +29,7 @@ fn manifest_exposes_only_close_others_and_client_policy_grant() {
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Organisation", "Servers", "Appearance"]);
    assert!(!m.base.default_enabled);
-   assert!(m.base.requires_restart);
+   assert!(!m.base.requires_restart);
    assert!(m.base.needs.is_empty());
    assert_eq!(m.needs_v2, vec![GrantV2::ClientPolicy]);
    assert_eq!(POLICY_BETTER_FOLDERS_CLOSE_OTHERS, 1 << 10);

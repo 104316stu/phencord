@@ -69,7 +69,7 @@ pub struct ImplicitRelationshipsSettings {
       label = "Sort By Affinity",
       description = "Whether to sort implicit relationships by their affinity to you.",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub sort_by_affinity: bool,
 }

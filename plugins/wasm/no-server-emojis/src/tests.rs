@@ -32,7 +32,7 @@ fn manifest_matches_catalog_metadata_and_settings() {
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Emotes", "Servers"]);
    assert!(!m.base.default_enabled);
-   assert!(m.base.requires_restart);
+   assert!(!m.base.requires_restart);
    assert!(m.base.dependencies.is_empty());
    assert!(m.base.needs.is_empty());
    assert_eq!(m.needs_v2, vec![GrantV2::ClientPolicy]);

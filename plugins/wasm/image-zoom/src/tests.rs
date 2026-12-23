@@ -29,7 +29,7 @@ use super::{
 fn manifest_is_least_privilege_and_exposes_only_effective_settings() {
    let m = ImageZoom::manifest_v2();
    assert_eq!(m.base.id, "imageZoom");
-   assert!(m.base.requires_restart);
+   assert!(!m.base.requires_restart);
    assert!(m.base.needs.is_empty());
    assert_eq!(m.needs_v2, vec![
       GrantV2::ClientPolicy,

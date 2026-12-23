@@ -34,7 +34,7 @@ fn manifest_matches_catalog_metadata() {
       "Voice"
    ]);
    assert!(!m.base.default_enabled);
-   assert!(m.base.requires_restart);
+   assert!(!m.base.requires_restart);
    assert!(m.base.dependencies.is_empty());
    assert!(m.base.needs.is_empty());
    assert!(m.base.settings.is_empty());

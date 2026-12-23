@@ -86,7 +86,7 @@ pub struct ShowHiddenThingsSettings {
       label = "Show Timeouts",
       description = "Show member timeout icons in chat.",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub show_timeouts:       bool,
    #[setting(
@@ -94,7 +94,7 @@ pub struct ShowHiddenThingsSettings {
       label = "Show Invites Paused",
       description = "Show the invites paused tooltip in the server list.",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub show_invites_paused: bool,
    #[setting(
@@ -102,7 +102,7 @@ pub struct ShowHiddenThingsSettings {
       label = "Show Mod View",
       description = "Show the member mod view context menu item in all servers.",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub show_mod_view:       bool,
 }
@@ -137,7 +137,7 @@ pub fn hidden_things_ui_targets() -> Vec<UiTarget> {
     authors = ["aerosstube"],
     tags = ["Servers", "Utility"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [Gateway, UiSurface, Notifications, Time],
     needs_v2 = [
         DiscordRestIntercept,

@@ -53,7 +53,7 @@ pub enum AttachTrigger {
     authors = ["aerosstube"],
     tags = ["Utility", "Shortcuts"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     deps = [],
     needs = [],
     needs_v2 = [UiTapLayout, UiTapMouse],

@@ -168,7 +168,7 @@ fn parse_channel_id(id: Option<&str>) -> Option<u64> {
     authors = ["aerosstube"],
     tags = ["Appearance", "Customisation"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [Gateway],
     needs_v2 = [UiTapText],
     gateway_events = ["READY", "GUILD_CREATE", "CHANNEL_CREATE", "CHANNEL_DELETE"],

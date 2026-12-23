@@ -56,7 +56,7 @@ pub struct RoleColorEverywhereSettings {
       label = "Chat Mentions",
       description = "Show role colors in chat mentions (including in the message box)",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub chat_mentions:       bool,
    #[setting(
@@ -64,7 +64,7 @@ pub struct RoleColorEverywhereSettings {
       label = "Member List",
       description = "Show role colors in member list role headers",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub member_list:         bool,
    #[setting(
@@ -72,7 +72,7 @@ pub struct RoleColorEverywhereSettings {
       label = "Voice Users",
       description = "Show role colors in the voice chat user list",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub voice_users:         bool,
    #[setting(
@@ -80,7 +80,7 @@ pub struct RoleColorEverywhereSettings {
       label = "Reactors List",
       description = "Show role colors in the reactors list",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub reactors_list:       bool,
    #[setting(
@@ -88,7 +88,7 @@ pub struct RoleColorEverywhereSettings {
       label = "Poll Results",
       description = "Show role colors in the poll results",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub poll_results:        bool,
    #[setting(
@@ -96,7 +96,7 @@ pub struct RoleColorEverywhereSettings {
       label = "Color Chat Messages",
       description = "Color chat messages based on the author's role color",
       default = false,
-      requires_restart = true
+      requires_restart = false
    )]
    pub color_chat_messages: bool,
    #[setting(
@@ -147,7 +147,7 @@ fn rgba(rgb: u32) -> UiColor {
     authors = ["aerosstube"],
     tags = ["Roles", "Appearance"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [Gateway, DynamicTheme],
     needs_v2 = [UiTapLayout, UiTapText],
     gateway_events = [

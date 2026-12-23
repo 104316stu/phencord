@@ -70,7 +70,7 @@ fn manifest_matches_catalog() {
    let keys: Vec<&str> = m.base.settings.iter().map(|s| s.key.as_str()).collect();
    assert_eq!(keys, vec!["nitroFirst", "voiceBackground"]);
    assert!(!m.base.settings[0].requires_restart);
-   assert!(m.base.settings[1].requires_restart);
+   assert!(!m.base.settings[1].requires_restart);
    match &m.base.settings[0].kind {
       SettingKind::Select(spec) => {
          assert_eq!(spec.default_val, "true");

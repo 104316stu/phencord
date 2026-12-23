@@ -99,7 +99,7 @@ pub fn build_top_route(guild_id: Option<&str>, channel_id: &str) -> Option<NavRo
     authors = ["aerosstube"],
     tags = ["Chat", "Utility"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [Gateway, Notifications, UiSurface],
     needs_v2 = [UiTapLayout, Navigation, DiscordStoreRead],
     gateway_events = [

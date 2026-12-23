@@ -86,7 +86,7 @@ pub struct SortFriendRequestsSettings {
       label = "Show Dates",
       description = "Show dates on friend requests",
       default = false,
-      requires_restart = true
+      requires_restart = false
    )]
    pub show_dates: bool,
 }
@@ -100,7 +100,7 @@ pub struct SortFriendRequestsSettings {
     authors = ["aerosstube"],
     tags = ["Friends", "Organisation"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [Gateway],
     needs_v2 = [ClientPolicy, DiscordStoreRead, UiTapLayout],
     gateway_events = [

@@ -71,7 +71,7 @@ fn manifest_matches_catalog_exactly() {
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Roles", "Appearance", "Servers"]);
    assert!(!m.base.default_enabled);
-   assert!(m.base.requires_restart);
+   assert!(!m.base.requires_restart);
    assert!(m.base.settings.is_empty());
    assert_eq!(m.base.needs, vec![Grant::Gateway, Grant::UiSurface]);
    assert_eq!(m.needs_v2, vec![GrantV2::UiTapLayout]);

@@ -63,7 +63,7 @@ fn manifest_and_settings_match_catalog() {
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Notifications", "Appearance"]);
    assert!(!m.base.default_enabled);
-   assert!(m.base.requires_restart);
+   assert!(!m.base.requires_restart);
    assert_eq!(m.base.needs, vec![Grant::DynamicTheme]);
    assert_eq!(m.needs_v2, vec![GrantV2::UiTapLayout]);
    assert_eq!(m.hooks, ImplementedHooks::UI_LAYOUT);

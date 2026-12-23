@@ -65,7 +65,7 @@ pub struct DearrowSettings {
       label = "Hide Button",
       description = "Hides the Dearrow button from YouTube embeds",
       default = false,
-      requires_restart = true
+      requires_restart = false
    )]
    pub hide_button:        bool,
    #[setting(
@@ -78,7 +78,7 @@ pub struct DearrowSettings {
             ("Titles", "1"),
             ("Thumbnails", "2"),
         ],
-        requires_restart = true
+        requires_restart = false
     )]
    pub replace_elements:   String,
    #[setting(

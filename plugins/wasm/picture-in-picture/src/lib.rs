@@ -26,7 +26,7 @@ pub const POLICY_PICTURE_IN_PICTURE: u32 = 1 << 2;
     authors = ["aerosstube"],
     tags = ["Media", "Utility"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [],
     needs_v2 = [ClientPolicy],
 )]

@@ -59,7 +59,7 @@ fn manifest_matches_native_spec() {
    assert_eq!(manifest.authors, vec!["aerosstube"]);
    assert_eq!(manifest.tags, vec!["Privacy", "Appearance"]);
    assert!(!manifest.default_enabled);
-   assert!(manifest.requires_restart);
+   assert!(!manifest.requires_restart);
    assert_eq!(manifest.needs, vec![Grant::Gateway, Grant::IncomingMessage]);
    assert_eq!(manifest.settings.len(), 1);
    assert_eq!(manifest.settings[0].key, "ignoredChannels");

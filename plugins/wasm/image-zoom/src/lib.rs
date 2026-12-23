@@ -135,7 +135,7 @@ impl ImageZoomState {
     authors = ["aerosstube"],
     tags = ["Media", "Utility"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [],
     needs_v2 = [ClientPolicy, SettingsPanelSnapshot],
     hooks = [],

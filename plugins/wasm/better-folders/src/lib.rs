@@ -50,7 +50,7 @@ pub fn policy_bits(settings: &BetterFoldersSettings) -> u32 {
     authors = ["aerosstube"],
     tags = ["Organisation", "Servers", "Appearance"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [],
     needs_v2 = [ClientPolicy],
 )]

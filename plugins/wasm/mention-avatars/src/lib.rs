@@ -98,7 +98,7 @@ enum PendingRead {
     authors = ["aerosstube"],
     tags = ["Appearance", "Customisation"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [Gateway],
     needs_v2 = [SettingsPanelSnapshot, DiscordStoreRead],
     gateway_events = [
