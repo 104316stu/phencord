@@ -42,9 +42,8 @@ const PICTURE_ID: &str = "pc-history-picture";
 const AVATAR_PX: f32 = 40.0;
 const PICTURE_PX: f32 = 80.0;
 const LARGE_ID: &str = "pc-history-large";
-/// The builder draws no picture larger; a larger box would leave a gap around
-/// it.
-const LARGE_PX: f32 = 256.0;
+/// At most what `clamp_img_metrics` lets through.
+const LARGE_PX: f32 = 400.0;
 
 /// From the edge of the content to everything in it.
 pub(super) const GUTTER: f32 = 16.0;

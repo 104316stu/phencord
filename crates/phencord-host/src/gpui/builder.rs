@@ -45,12 +45,12 @@ pub(super) struct Builder {
 /// `SharedString::Static`, so it must never reference a transient buffer).
 pub(super) const UI_IMG_ELEMENT_ID: &str = "phencord-ui-img";
 
-/// Clamps image dimensions into `4.0..=256.0` (non-finite -> `16.0`) and corner
+/// Clamps image dimensions into `4.0..=512.0` (non-finite -> `16.0`) and corner
 /// radius into `0.0..=size * 0.5` (non-finite -> `0.0`).
 #[inline]
 pub(super) fn clamp_img_metrics(size_px: f32, radius_px: f32) -> (f32, f32) {
    let size = if size_px.is_finite() {
-      size_px.clamp(4.0, 256.0)
+      size_px.clamp(4.0, 512.0)
    } else {
       16.0
    };
