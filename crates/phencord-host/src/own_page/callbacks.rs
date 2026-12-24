@@ -20,6 +20,7 @@ use super::{
    ORIG_TITLE,
    PAGE,
    PATH,
+   Page,
    REGISTERED,
    TITLE,
    TYPE_ID,
@@ -56,32 +57,47 @@ fn owned(text: &str) -> Text {
 }
 
 /// Adds our page after the first one of Discord's.
-pub(super) unsafe extern "C-unwind" fn register(app: usize, kind: *const PageKind) {
+///
+/// `registry` is what Discord fills once at its start, before it has an app: it
+/// becomes part of the app later, and is no `App` itself.
+pub(super) unsafe extern "C-unwind" fn register(registry: usize, kind: *const PageKind) {
    type Register = unsafe extern "C-unwind" fn(usize, *const PageKind);
-   type ByName = unsafe extern "C-unwind" fn(*const u8, usize, usize) -> *const PageKind;
    // SAFETY: published before the function was patched; Discord's arguments,
    // and then a page that lives for ever.
    unsafe {
       let register: Register = std::mem::transmute(ORIG_REGISTER.load(Ordering::Acquire));
-      register(app, kind);
+      register(registry, kind);
       let Some(page) = PAGE.get() else {
          return;
       };
-      if REGISTERED.swap(true, Ordering::AcqRel) {
-         return;
+      if !REGISTERED.swap(true, Ordering::AcqRel) {
+         register(registry, page.kind);
+         log::info!("history page: registered, looks it up once there is a title bar");
       }
-      register(app, page.kind);
-      let Some(by_name) = page.by_name else {
-         log::info!("history page: registered (not looked up)");
-         return;
-      };
-      let found = std::mem::transmute::<usize, ByName>(by_name)(NAME.as_ptr(), NAME.len(), app);
-      if std::ptr::eq(found, page.kind) {
-         log::info!("history page: registered, Discord finds it by its name");
-      } else {
-         REGISTERED.store(false, Ordering::Release);
-         log::warn!("history page: absent, Discord does not find it by its name");
-      }
+   }
+}
+
+/// Asks once whether Discord knows the page, and gives it up otherwise.
+///
+/// # Safety
+/// `app` must be Discord's live `App`, on its UI thread.
+unsafe fn look_up(page: &Page, app: usize) {
+   type ByName = unsafe extern "C-unwind" fn(*const u8, usize, usize) -> *const PageKind;
+   static ASKED: AtomicBool = AtomicBool::new(false);
+   let Some(by_name) = page.by_name else {
+      return;
+   };
+   if ASKED.swap(true, Ordering::Relaxed) {
+      return;
+   }
+   // SAFETY: per the contract; the scan found this function by its arguments.
+   let found =
+      unsafe { std::mem::transmute::<usize, ByName>(by_name)(NAME.as_ptr(), NAME.len(), app) };
+   if std::ptr::eq(found, page.kind) {
+      log::info!("history page: Discord finds it by its name");
+   } else {
+      REGISTERED.store(false, Ordering::Release);
+      log::warn!("history page: absent, Discord does not find it by its name");
    }
 }
 
@@ -226,6 +242,8 @@ pub(super) unsafe extern "C-unwind" fn title_info(
    let Some(page) = PAGE.get().filter(|_| REGISTERED.load(Ordering::Acquire)) else {
       return ret;
    };
+   // SAFETY: Discord has just read its open page with this app.
+   unsafe { look_up(page, app) };
    // SAFETY: Discord just asked the same for these two.
    if !unsafe { is_open(page, workspace, app) } {
       // Another window may show another page at the same time.

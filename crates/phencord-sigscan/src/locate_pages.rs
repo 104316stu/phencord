@@ -64,7 +64,8 @@ const CHAT_PAGE: &[u8] = b"message_requests";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PageSigs {
-   /// `register(&mut App, &'static PageKind)`.
+   /// `register(&mut Registry, &'static PageKind)`: of what Discord fills at
+   /// its start, not of the `App` it becomes a part of.
    pub register_rva:      Option<u64>,
    /// `by_name(name, len, &App) -> Option<&'static PageKind>`; only to check.
    pub by_name_rva:       Option<u64>,
