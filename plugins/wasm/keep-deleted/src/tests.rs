@@ -6,6 +6,8 @@ use phencord_sdk::{
    GatewayEvent,
    MenuKind,
    MenuTarget,
+   UiElement,
+   UiLeafElement,
    UiNodeSnapshot,
    UiOp,
    testing::TestHarnessV2,
@@ -67,11 +69,15 @@ fn marks_only_deleted_rows() {
    assert!(h.dispatch_ui(&message).is_empty(), "the channel is not it");
    assert!(h.dispatch_ui(&row("chat-messages-section")).is_empty());
    h.disable();
-   h.enable().unwrap();
    assert!(
       h.dispatch_ui(&row("message-row-100000000000000001"))
-         .is_empty(),
-      "off forgets everything"
+         .is_empty()
+   );
+   h.enable().unwrap();
+   assert_eq!(
+      h.dispatch_ui(&row("message-row-100000000000000001")).len(),
+      1,
+      "known again from the disk"
    );
 }
 
@@ -127,4 +133,243 @@ fn menus_toggle_and_clear() {
    h.dispatch_menu_click("keepDeleted.clearChannel", &channel);
    assert_eq!(h.dispatch_ui(&row("message-row-8")), [UiOp::Hide]);
    assert!(h.dispatch_build_menu_items(&channel).is_empty());
+}
+
+const CHANNEL: u64 = 900;
+/// Sent on 24 December 2026.
+const BASE: u64 = (1_798_120_800_000 - 1_420_070_400_000) << 22;
+
+fn say(h: &mut TestHarnessV2<KeepDeleted>, n: u64, content: &str) {
+   let m = format!(
+      r#"{{"id":"{}","channel_id":"{CHANNEL}","author":{{"id":"7","username":"u{n}","global_name":null}},"content":"{content}"}}"#,
+      BASE + n
+   );
+   h.dispatch_incoming(&m);
+}
+
+fn remove(h: &mut TestHarnessV2<KeepDeleted>, n: u64) {
+   // The host's own event has no channel.
+   delete(h, &format!(r#"{{"id":"{}"}}"#, BASE + n));
+}
+
+/// Draws a message; returns the texts below it and whether it is marked.
+fn draw(h: &mut TestHarnessV2<KeepDeleted>, n: u64) -> (Vec<String>, bool) {
+   let mut node = row("msg");
+   node.automation_id = Some(format!("chat-messages-{CHANNEL}-{}", BASE + n));
+   let (mut texts, mut red) = (Vec::new(), false);
+   for op in h.dispatch_ui(&node) {
+      match op {
+         UiOp::PushElement(UiElement::Leaf(UiLeafElement::Icon(_))) => red = true,
+         UiOp::PushElement(UiElement::Row(b) | UiElement::Column(b)) => {
+            texts.extend(b.children.into_iter().map(|c| {
+               match c {
+                  UiLeafElement::Text(t) => t.text,
+                  other => panic!("{other:?}"),
+               }
+            }));
+         },
+         UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(t))) => texts.push(t.text),
+         UiOp::Hide => texts.push("hidden".to_owned()),
+         other => panic!("{other:?}"),
+      }
+   }
+   (texts, red)
+}
+
+fn started() -> TestHarnessV2<KeepDeleted> {
+   let mut h = TestHarnessV2::<KeepDeleted>::new();
+   h.host_mut().v1.unix_ms = 1_798_120_860_000;
+   h.enable().unwrap();
+   h
+}
+
+/// The same storage in a Discord that starts anew.
+fn restart(h: &mut TestHarnessV2<KeepDeleted>, later_secs: u64) -> TestHarnessV2<KeepDeleted> {
+   let mut next = TestHarnessV2::<KeepDeleted>::new();
+   next.host_mut().v1.store = std::mem::take(&mut h.host_mut().v1.store);
+   next.host_mut().v1.unix_ms = h.host().v1.unix_ms + later_secs * 1_000;
+   next.enable().unwrap();
+   next
+}
+
+fn none() -> (Vec<String>, bool) {
+   (Vec::new(), false)
+}
+
+#[test]
+fn deleted_messages_stand_where_they_were_after_a_restart() {
+   let mut h = started();
+   for n in 1..=5 {
+      say(&mut h, n, &format!("text {n}\\nsecond\\\\line"));
+   }
+   remove(&mut h, 2);
+   remove(&mut h, 3);
+   assert_eq!(draw(&mut h, 2), (Vec::new(), true), "Discord still has it");
+   assert_eq!(draw(&mut h, 1), none());
+
+   let mut h = restart(&mut h, 60);
+   for n in [1, 4, 5] {
+      say(&mut h, n, "there");
+   }
+   let (texts, red) = draw(&mut h, 1);
+   assert!(!red);
+   assert_eq!(texts, [
+      "u2",
+      "Today at 14:00",
+      "text 2",
+      "second\\line",
+      "u3",
+      "Today at 14:00",
+      "text 3",
+      "second\\line"
+   ]);
+   assert_eq!((draw(&mut h, 4), draw(&mut h, 5)), (none(), none()));
+
+   // Discord had one in its own cache after all.
+   say(&mut h, 3, "text 3");
+   assert_eq!(draw(&mut h, 3), (Vec::new(), true));
+   assert_eq!(draw(&mut h, 1).0[0], "u2");
+   assert_eq!(draw(&mut h, 1).0.len(), 4);
+   // The same element, found by its other name.
+   let mut node = row(&format!("message-row-{}", BASE + 1));
+   node.automation_id = Some(format!("chat-messages-{CHANNEL}-{}", BASE + 1));
+   assert_eq!(h.dispatch_ui(&node).len(), 2);
+   node.matched_target_idx = 1;
+   assert!(h.dispatch_ui(&node).is_empty(), "not drawn twice");
+
+   let mut h = restart(&mut h, 25 * 3_600);
+   say(&mut h, 1, "there");
+   assert_eq!(draw(&mut h, 1), none(), "24 hours are over");
+   assert!(h.host().v1.store.is_empty());
+}
+
+#[test]
+fn a_message_the_new_list_came_without_is_drawn_instead() {
+   let mut h = started();
+   for n in 1..=4 {
+      say(&mut h, n, "x");
+   }
+   remove(&mut h, 2);
+   remove(&mut h, 3);
+   for _ in 0..10 {
+      for n in 1..=4 {
+         assert_eq!(draw(&mut h, n).0.len(), 0, "all are there");
+      }
+      for n in (1..=4).rev() {
+         assert_eq!(draw(&mut h, n).0.len(), 0, "in any order");
+      }
+      // Scrolled: only a part is on screen.
+      draw(&mut h, 1);
+      draw(&mut h, 1);
+      assert_eq!(draw(&mut h, 1), none());
+      for n in 1..=4 {
+         draw(&mut h, n);
+      }
+   }
+   for _ in 0..3 {
+      draw(&mut h, 1);
+      draw(&mut h, 4);
+   }
+   assert_eq!(draw(&mut h, 1).0.len(), 6);
+   // The last message has none after it that could tell.
+   remove(&mut h, 4);
+   draw(&mut h, 4);
+   for _ in 0..8 {
+      draw(&mut h, 1);
+   }
+   assert_eq!(draw(&mut h, 1).0.len(), 9);
+}
+
+#[test]
+fn cleared_messages_stay_away_after_a_restart() {
+   let mut h = started();
+   for n in 1..=4 {
+      say(&mut h, n, "secret");
+   }
+   remove(&mut h, 2);
+   remove(&mut h, 3);
+   let mut h = restart(&mut h, 1);
+   say(&mut h, 1, "there");
+   let target = MenuTarget {
+      kind:       MenuKind::Message,
+      guild_id:   None,
+      channel_id: Some(CHANNEL.to_string()),
+      message_id: Some((BASE + 1).to_string()),
+      user_id:    None,
+      role_id:    None,
+      query_text: None,
+      url:        None,
+   };
+   let items = h.dispatch_build_menu_items(&target);
+   assert_eq!(items.len(), 1);
+   h.dispatch_menu_click(&items[0].item_id, &target);
+   assert_eq!(draw(&mut h, 1), none());
+   assert!(h.dispatch_build_menu_items(&target).is_empty());
+   assert!(
+      h.host().v1.store.values().all(|v| !v.contains("secret")),
+      "the text is off the disk"
+   );
+   let mut h = restart(&mut h, 1);
+   say(&mut h, 2, "secret");
+   assert_eq!(draw(&mut h, 2).0, ["hidden"], "Discord still had it");
+}
+
+#[test]
+fn a_large_log_is_read_bit_by_bit_and_never_logged() {
+   let mut h = started();
+   for n in 1..=1_500 {
+      say(&mut h, n, &format!("private {}", "x".repeat(300)));
+      remove(&mut h, n);
+   }
+   assert!(!h.plugin().unsaved);
+   let bytes: usize = h.host().v1.store.values().map(String::len).sum();
+   assert!(bytes < 460 * 1_024, "{bytes}");
+   let mut h = restart(&mut h, 60);
+   assert!(!h.plugin().log.is_ready());
+   let timer = *h.host().active_timers.keys().next().expect("goes on");
+   for _ in 0..70 {
+      h.dispatch_timer(timer, 0);
+   }
+   assert!(h.plugin().log.is_ready() && h.host().active_timers.is_empty());
+   say(&mut h, 0, "there");
+   let (texts, _) = draw(&mut h, 0);
+   assert_eq!(texts[0], "94 more deleted messages");
+   assert!(texts.iter().any(|t| t == "u1500"));
+   // Clearing many takes more than one call, also on disk.
+   let target = MenuTarget {
+      kind:       MenuKind::Channel,
+      guild_id:   None,
+      channel_id: Some(CHANNEL.to_string()),
+      message_id: None,
+      user_id:    None,
+      role_id:    None,
+      query_text: None,
+      url:        None,
+   };
+   h.dispatch_menu_click("keepDeleted.clearChannel", &target);
+   assert_eq!(draw(&mut h, 0), none(), "at once");
+   let timer = *h.host().active_timers.keys().next().expect("goes on");
+   for _ in 0..100 {
+      h.dispatch_timer(timer, 0);
+   }
+   assert!(h.host().active_timers.is_empty());
+   assert!(h.host().v1.store.values().all(|v| !v.contains("private")));
+   assert!(h.host().v1.logs.iter().all(|(_, l)| !l.contains("private")));
+}
+
+#[test]
+fn what_a_message_says_is_read_as_discord_shows_it() {
+   let read = |json: &str| crate::known::read(json).and_then(|(_, text)| text);
+   let text = read(
+      r#"{"id":"1","channel_id":"2","author":{"id":"7","username":"u","global_name":"U"},"member":{"nick":"N"},
+      "mentions":[{"id":"8","username":"x","global_name":"X"}],"attachments":[{"filename":"a.png"}],"sticker_items":[{"name":"s"}],
+      "content":"a < b <@8> <@!9> <a:wave:10> <:no> <#5> <"}"#,
+   )
+   .expect("a text");
+   assert_eq!(text.name, "N");
+   assert_eq!(text.content, "a < b @X <@!9> :wave: <:no> <#5> <");
+   assert_eq!(text.extra, "[a.png]\n[Sticker: s]");
+   assert!(read(r#"{"id":"1","channel_id":"2","author":{"id":"7"},"content":null}"#).is_none());
+   let hidden = r#"{"id":"1","channel_id":"2","author":{"id":"7"},"content":"x","flags":64}"#;
+   assert!(crate::known::read(hidden).is_none(), "ephemeral");
 }
