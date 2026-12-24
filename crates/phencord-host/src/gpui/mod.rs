@@ -22,6 +22,7 @@ mod callbacks;
 #[forbid(unsafe_code)] mod modal_theme;
 #[forbid(unsafe_code)] pub(crate) mod mutual_groups;
 #[forbid(unsafe_code)] mod net_backup;
+pub(crate) mod notices;
 pub(crate) mod old_edits;
 #[cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
 mod os_dialogs;

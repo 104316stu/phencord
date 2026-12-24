@@ -259,7 +259,7 @@ fn plugin_switched_on_later_shows_the_same_and_reports_no_old_news() {
    assert!(
       done(&early)
          .iter()
-         .any(|did| did.contains("Removed From Server")),
+         .any(|did| did.contains("You were removed from the server")),
       "the changes are news to plugins"
    );
 

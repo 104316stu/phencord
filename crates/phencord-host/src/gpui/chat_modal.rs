@@ -52,6 +52,7 @@ use super::{
       cached_config,
       mutate_config_save_only,
    },
+   notices,
    popups,
    spotify_player,
    symbols::supports_floating_modal,
@@ -105,6 +106,8 @@ pub(crate) enum Control {
    Player(spotify_player::Control),
    /// Goes to the group with this id.
    OpenGroup(u64),
+   /// The notice with this number at the top of the window.
+   DismissNotice(u64),
    /// The button in the settings of the plugin.
    OpenTranslate,
    /// A part of the date and time.
@@ -390,6 +393,7 @@ pub(super) fn run(pressed: Control) {
          let _ = crate::actions::navigate(&format!("/channels/@me/{id}"), |_, _| true);
          return;
       },
+      Control::DismissNotice(number) => return notices::dismiss(number),
       Control::OpenTranslate => return show(Window::Translate),
       Control::DismissAlert => {
          let on = !setting(TRANSLATE, ALERT_DISMISSED, false);

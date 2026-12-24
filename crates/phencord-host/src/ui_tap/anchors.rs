@@ -56,6 +56,8 @@ pub(crate) const CHANNEL_LIST: &str = "channel-list-box";
 pub(crate) const DM_LIST: &str = "dm-list-box";
 /// The column of the member list. Not yet seen on screen.
 pub(crate) const MEMBER_LIST: &str = "member-list-aside";
+/// All of the window below its title bar. Not yet seen on screen.
+pub(crate) const APP_BODY: &str = "app-body";
 /// What a profile has below the picture and the name, without the id of the
 /// person. Not yet seen on screen.
 pub(crate) const PROFILE_BODY: &str = "profile-body";

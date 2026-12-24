@@ -28,6 +28,7 @@ use crate::{
          MAX_GROUPS,
          Shared,
       },
+      notices,
       old_edits,
       open_stream_preview,
       popups::{
@@ -147,16 +148,19 @@ enum About {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PopupPayload {
-   title: String,
-   body:  String,
-   about: About,
-   id:    String,
+   title:  String,
+   body:   String,
+   about:  About,
+   id:     String,
    /// Stands for the picture when there is none.
-   name:  Option<String>,
+   name:   Option<String>,
    /// The hash of the avatar or icon.
-   icon:  Option<String>,
+   icon:   Option<String>,
    /// The channel for direct messages with that person.
-   dm:    Option<String>,
+   dm:     Option<String>,
+   /// Also tells it at the top of the window until that is closed.
+   #[serde(default)]
+   notice: bool,
 }
 
 impl PopupPayload {
@@ -420,8 +424,13 @@ fn show_popup(payload: &str) -> Result<(), HostError> {
    let payload: PopupPayload =
       serde_json::from_str(payload).map_err(|_| HostError::InvalidArgument)?;
    let is_own_doing = payload.id.parse().is_ok_and(leaving::was_left);
+   let has_notice = payload.notice;
    let popup = payload.into_popup()?;
    if !is_own_doing {
+      if has_notice {
+         notices::show(popup.body.clone());
+         mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
+      }
       popups::show(popup);
    }
    Ok(())

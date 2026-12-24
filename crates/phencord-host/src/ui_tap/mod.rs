@@ -527,6 +527,7 @@ fn apply_wanted_locked(theme_changed: bool) {
       || crate::gpui::spotify_player::is_on()
       || crate::gpui::voice_hover::is_on()
       || crate::gpui::mutual_groups::is_on()
+      || crate::gpui::notices::is_any()
       // Needs to know which server is open.
       || crate::plugin_bus::server_hints::shows_crowns();
    let wanted_theme = WANTED_THEME.load(Ordering::Acquire) && !element_rules_poisoned();

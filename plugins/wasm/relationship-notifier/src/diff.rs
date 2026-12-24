@@ -21,9 +21,16 @@ pub(crate) const MAX_RELATIONSHIP_NAME_CHARS: usize = 128;
 const MAX_ICON_BYTES: usize = 64;
 pub(crate) const MAX_SEPARATE_NOTIFICATIONS: usize = 5;
 
-/// All 5 configurable toggles for `RelationshipNotifier`.
+/// All 6 configurable toggles for `RelationshipNotifier`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Settings)]
 pub struct RelationshipNotifierSettings {
+   #[setting(
+      key = "notices",
+      label = "Notices",
+      description = "Also show a notice at the top of your screen when removed (use this if you don't want to miss any notifications).",
+      default = false
+   )]
+   pub notices:                bool,
    #[setting(
       key = "offlineRemovals",
       label = "Offline Removals",
@@ -64,6 +71,7 @@ pub struct RelationshipNotifierSettings {
 impl Default for RelationshipNotifierSettings {
    fn default() -> Self {
       Self {
+         notices:                false,
          offline_removals:       true,
          friends:                true,
          friend_request_cancels: true,

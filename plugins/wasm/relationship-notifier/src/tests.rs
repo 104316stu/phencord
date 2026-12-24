@@ -32,12 +32,13 @@ fn gw_event(name: &str, payload: Value) -> GatewayEvent {
    }
 }
 
-/// Title and text of the last popup.
+/// What the last popup is about, and its text.
 pub(crate) fn popup(host: &MockHost) -> (String, String) {
    let item = host.panel_items.get(POPUP_ITEM_ID).expect("no popup");
    let popup: Value = serde_json::from_str(&item.title).unwrap();
    let text = |key: &str| popup[key].as_str().unwrap().to_owned();
-   (text("title"), text("body"))
+   assert_eq!(text("title"), POPUP_TITLE);
+   (text("about"), text("body"))
 }
 
 #[test]
@@ -61,6 +62,7 @@ fn manifest_matches_native_spec_and_settings() {
    ]);
    let keys: Vec<&str> = manifest.settings.iter().map(|s| s.key.as_str()).collect();
    assert_eq!(keys, vec![
+      "notices",
       "offlineRemovals",
       "friends",
       "friendRequestCancels",
@@ -157,7 +159,7 @@ fn relationship_notifier_diffs_snapshots_and_honors_all_settings() {
       assert_eq!(synced.len(), 2);
       plugin.disable(&mut cx);
    }
-   assert_eq!(popup(&host).0, "Removed From Group");
+   assert_eq!(popup(&host).0, "group");
    assert!(host.toasts.is_empty());
 }
 
@@ -233,7 +235,7 @@ fn relationship_notifier_gateway_incremental_requires_baseline_and_filters_befor
 
    harness.dispatch_gateway(&gw_event("RELATIONSHIP_REMOVE", json!({ "id": "u1" })));
    let alice = (
-      "Friend Removed".to_owned(),
+      "user".to_owned(),
       "Alice removed you as a friend.".to_owned(),
    );
    assert_eq!(popup(harness.host()), alice);
@@ -245,7 +247,7 @@ fn relationship_notifier_gateway_incremental_requires_baseline_and_filters_befor
    ));
    assert_eq!(popup(harness.host()), alice);
    harness.dispatch_gateway(&gw_event("GUILD_DELETE", json!({ "id": "g1" })));
-   assert_eq!(popup(harness.host()).0, "Removed From Server");
+   assert_eq!(popup(harness.host()).0, "guild");
    assert!(harness.host().toasts.is_empty());
 
    harness.disable();
@@ -362,4 +364,21 @@ fn live_setting_changes_toggle_notifications_immediately() {
    harness.dispatch_gateway(&gw_event("READY", json!({ "relationships": [] })));
    assert!(harness.host().panel_items.is_empty());
    harness.disable();
+}
+
+#[test]
+fn a_notice_is_shown_only_when_it_is_wanted() {
+   for wanted in [false, true] {
+      let mut harness = TestHarness::<RelationshipNotifier>::new();
+      harness.host_mut().set_bool("notices", wanted);
+      harness.enable().expect("enable");
+      harness.dispatch_gateway(&gw_event(
+         "READY",
+         json!({ "guilds": [{ "id": "g1", "properties": { "name": "Rust" } }] }),
+      ));
+      harness.dispatch_gateway(&gw_event("GUILD_DELETE", json!({ "id": "g1" })));
+      let item = &harness.host().panel_items[POPUP_ITEM_ID];
+      let popup: Value = serde_json::from_str(&item.title).unwrap();
+      assert_eq!(popup["notice"], json!(wanted));
+   }
 }
