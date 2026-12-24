@@ -119,6 +119,8 @@ pub(super) struct GpuiSymbols {
    pub(super) button_icon_size_off:      Option<usize>,
    /// `Option` of the side the tooltip is on, `0xff` for no tooltip.
    pub(super) button_tooltip_off:        Option<usize>,
+   /// What the tooltip says instead of the label.
+   pub(super) button_tip_text_off:       Option<usize>,
    pub(super) button_label_off:          Option<usize>,
    pub(super) button_min_width_off:      Option<usize>,
    pub(super) button_bg_off:             Option<usize>,
@@ -328,6 +330,7 @@ pub unsafe fn init(base_live: usize, sigs: &GpuiSigs, icons: Option<&SettingsIco
          button_icon_only_off: sigs.button_icon_only_off,
          button_icon_size_off: sigs.button_icon_size_off,
          button_tooltip_off: sigs.button_tooltip_off,
+         button_tip_text_off: sigs.button_tip_text_off,
          button_label_off: sigs.button_label_off,
          button_min_width_off: sigs.button_min_width_off,
          button_bg_off: sigs.button_bg_off,

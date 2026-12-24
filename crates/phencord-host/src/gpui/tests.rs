@@ -916,6 +916,7 @@ fn push_img_url_does_not_intern_url_or_id_and_clamps_style() {
       button_icon_only_off:      None,
       button_icon_size_off:      None,
       button_tooltip_off:        None,
+      button_tip_text_off:       None,
       button_label_off:          None,
       button_min_width_off:      None,
       button_bg_off:             None,

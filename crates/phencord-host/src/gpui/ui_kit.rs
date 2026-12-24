@@ -448,6 +448,11 @@ impl Builder {
       let Some(off) = self.sym.button_label_off else {
          return;
       };
+      self.set_owned_text(btn, off, label);
+   }
+
+   /// Puts `label` at `off`, one of the texts of a button that are still empty.
+   pub(super) fn set_owned_text(&self, btn: &mut RawButton, off: usize, label: &str) {
       if let Some(ss) = crate::ui_tap::owned_shared_string(label) {
          // The replaced label is an inline or static string, nothing to free.
          btn.put::<SharedString>(off, ss);
