@@ -1,8 +1,10 @@
-//! Submenus of plugin rows (`app_api::menu::MenuItem::Submenu`).
+//! Submenus of plugin rows.
 //!
-//! Discord asks for the rows of a submenu each time it needs them, through an
-//! `Rc<dyn Fn(&mut App) -> Vec<MenuItem>>`. The rows then belong to Discord,
-//! which drops them with its own code: every call makes new ones.
+//! Discord asks for the rows of a submenu each time it needs them: through an
+//! `Rc<dyn Fn(&mut App) -> Vec<MenuItem>>` in Pipeline 1, and through an
+//! `Rc<dyn Fn(&mut Window, &mut App) -> Menu>` in Pipeline 2. The rows then
+//! belong to Discord, which drops them with its own code: every call makes new
+//! ones.
 
 use std::{
    collections::BTreeMap,
@@ -18,6 +20,10 @@ use std::{
 };
 
 use super::{
+   hosted::{
+      self,
+      RawMenu,
+   },
    layout::{
       self,
       BuiltAppMenuItem,
@@ -97,7 +103,7 @@ pub(super) struct RawVec {
 }
 
 impl RawVec {
-   const EMPTY: Self = Self {
+   pub(super) const EMPTY: Self = Self {
       cap: 0,
       ptr: std::ptr::without_provenance_mut(8),
       len: 0,
@@ -153,6 +159,52 @@ unsafe extern "C" fn submenu_rows(data: *const u8, _app: *mut u8) -> RawVec {
       into_raw_vec(built)
    }))
    .unwrap_or(RawVec::EMPTY)
+}
+
+#[repr(C)]
+pub(super) struct HostedSubmenuFnVtable {
+   drop_fn:         unsafe extern "C" fn(*mut u8),
+   size:            usize,
+   align:           usize,
+   call_once:       unsafe extern "C" fn(*const u8, *mut u8, *mut u8) -> RawMenu,
+   call_mut:        unsafe extern "C" fn(*const u8, *mut u8, *mut u8) -> RawMenu,
+   pub(super) call: unsafe extern "C" fn(*const u8, *mut u8, *mut u8) -> RawMenu,
+}
+
+pub(super) static HOSTED_SUBMENU_VT: HostedSubmenuFnVtable = HostedSubmenuFnVtable {
+   drop_fn:   submenu_drop,
+   size:      std::mem::size_of::<MenuActionPayload>(),
+   align:     std::mem::align_of::<MenuActionPayload>(),
+   call_once: hosted_submenu,
+   call_mut:  hosted_submenu,
+   call:      hosted_submenu,
+};
+
+/// The id of every submenu. Nothing takes a menu of this id for one of its own.
+const HOSTED_SUBMENU_ID: &str = "phencord-submenu";
+
+unsafe extern "C" fn hosted_submenu(data: *const u8, _window: *mut u8, _app: *mut u8) -> RawMenu {
+   let rows = if data.is_null() {
+      RawVec::EMPTY
+   } else {
+      // SAFETY: Discord calls `Fn(&mut Window, &mut App) -> Menu` with the live
+      // `MenuActionPayload` of the `Rc`.
+      let payload = unsafe { data.cast::<MenuActionPayload>().read() };
+      panic::catch_unwind(AssertUnwindSafe(|| {
+         let mut built = Vec::new();
+         for row in expand(payload.slot_id) {
+            match hosted::build_hosted_item(&row) {
+               Some(item) => built.push(item),
+               None => {
+                  registry::release_slot(row.slot_id);
+               },
+            }
+         }
+         hosted::into_raw_items(built)
+      }))
+      .unwrap_or(RawVec::EMPTY)
+   };
+   RawMenu::new(HOSTED_SUBMENU_ID, rows)
 }
 
 /// Moves the rows into a `Vec` on Discord's heap that Discord drops.

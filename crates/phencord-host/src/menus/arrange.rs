@@ -44,6 +44,7 @@ fn row_below(rows: &[RowInfo], place: &MenuPlace) -> usize {
    let found = match place {
       MenuPlace::End => return rows.len(),
       MenuPlace::BeforeLastGroup => None,
+      MenuPlace::Before(anchors) => find(rows, anchors),
       MenuPlace::After(anchors) => find(rows, anchors).map(|at| at + 1),
       MenuPlace::GroupEnd(anchors) => {
          find(rows, anchors).map(|at| {

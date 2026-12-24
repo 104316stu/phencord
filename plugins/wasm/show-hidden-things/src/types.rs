@@ -34,36 +34,6 @@ impl MemberMeta {
          .timeout_until_ms
          .is_some_and(|until| until > now_unix_ms)
    }
-
-   pub fn format_mod_summary(&self, now_unix_ms: u64) -> String {
-      let name = self.display_name.as_deref().unwrap_or(&self.user_id);
-      let mut parts = vec![format!("User: {name} ({})", self.user_id)];
-      if let Some(created) = self.created_at_ms {
-         parts.push(format!("Created ms: {created}"));
-      }
-      if let Some(ref joined) = self.joined_at {
-         parts.push(format!("Joined: {joined}"));
-      }
-      if self.is_timed_out(now_unix_ms) {
-         if let Some(ref until) = self.timeout_until {
-            parts.push(format!("Timeout until: {until}"));
-         }
-      }
-      if let Some(flags) = self.member_flags {
-         if flags != 0 {
-            parts.push(format!("Member flags: 0x{flags:x}"));
-         }
-      }
-      if let Some(pflags) = self.public_flags {
-         if pflags != 0 {
-            parts.push(format!("Public flags: 0x{pflags:x}"));
-         }
-      }
-      if let Some(ref prem) = self.premium_since {
-         parts.push(format!("Boosting since: {prem}"));
-      }
-      parts.join(" | ")
-   }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

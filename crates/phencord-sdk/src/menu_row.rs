@@ -18,6 +18,8 @@ pub enum MenuRowPlace {
    /// Below all other rows.
    #[default]
    End,
+   /// Directly above the anchor.
+   Before(Vec<String>),
    /// Directly below the anchor.
    After(Vec<String>),
    /// At the end of the group the anchor is in.
@@ -63,6 +65,7 @@ impl MenuRowStyle {
       };
       match &self.place {
          MenuRowPlace::End => {},
+         MenuRowPlace::Before(a) => field('b', &[&anchors(a)]),
          MenuRowPlace::After(a) => field('a', &[&anchors(a)]),
          MenuRowPlace::GroupEnd(a) => field('g', &[&anchors(a)]),
          MenuRowPlace::BeforeLastGroup => field('l', &[]),
@@ -87,6 +90,7 @@ impl MenuRowStyle {
          let parts = || value.split(PART).map(str::to_owned).collect::<Vec<_>>();
          match key {
             Some('i') => style.icon = Some(value.to_owned()),
+            Some('b') => style.place = MenuRowPlace::Before(parts()),
             Some('a') => style.place = MenuRowPlace::After(parts()),
             Some('g') => style.place = MenuRowPlace::GroupEnd(parts()),
             Some('l') => style.place = MenuRowPlace::BeforeLastGroup,
@@ -150,6 +154,13 @@ impl MenuRow {
       self
    }
 
+   /// Puts the row directly above the first of these rows the menu has.
+   #[must_use]
+   pub fn before(mut self, anchors: &[&str]) -> Self {
+      self.style.place = MenuRowPlace::Before(owned(anchors));
+      self
+   }
+
    /// Puts the row directly below the first of these rows the menu has.
    #[must_use]
    pub fn after(mut self, anchors: &[&str]) -> Self {
@@ -210,6 +221,7 @@ mod tests {
             .icon("Copy")
             .after(&["copy-text", "=Copy Text"]),
          MenuRow::new("a", "A").group_end(&["privacy"]),
+         MenuRow::new("a", "A").before(&["close-dm"]),
          MenuRow::new("a", "A").before_last_group(),
          MenuRow::new("a", "A")
             .after(&["open-native-link"])

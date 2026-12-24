@@ -28,17 +28,12 @@ use parse::{
    MemberPayload,
    ReadyPayload,
    UserProfileResponse,
-   is_valid_snowflake,
    truncate_utf8,
 };
 use phencord_sdk::{
    Cx,
    CxV2,
-   DynamicMenuItem,
    GatewayEvent,
-   MenuKind,
-   MenuRow,
-   MenuTarget,
    Plugin,
    PluginError,
    PluginManifest,
@@ -70,7 +65,6 @@ pub const PANEL_ID: &str = "showHiddenThings";
 /// Matches `POLICY_SHOW_HIDDEN_MOD_VIEW` in
 /// `phencord-host::plugin_bus::wave3_policy`.
 const POLICY_SHOW_HIDDEN_MOD_VIEW: u32 = 1 << 12;
-const MENU_MOD_VIEW: &str = "phencord-show-mod-view";
 const PANEL_ITEM_ID: &str = "show-hidden-things-summary";
 const ACTION_SUMMARY: &str = "show-hidden-things-toast";
 const MAX_SURFACE_BADGES: usize = 16;
@@ -143,12 +137,11 @@ pub fn hidden_things_ui_targets() -> Vec<UiTarget> {
     needs_v2 = [
         DiscordRestIntercept,
         UiTapLayout,
-        ContextMenus,
         SettingsPanelSnapshot,
         ClientPolicy,
     ],
     gateway_events = ["READY", "GUILD_CREATE", "GUILD_UPDATE", "GUILD_MEMBER_UPDATE", "CHANNEL_UPDATE"],
-    hooks = [GatewayEvent, UiLayout, MenuContributor, AsyncCallbacks, UiAction],
+    hooks = [GatewayEvent, UiLayout, AsyncCallbacks, UiAction],
 )]
 #[derive(Debug, Default)]
 pub struct ShowHiddenThings {
@@ -163,14 +156,13 @@ impl ShowHiddenThings {
       &self.store
    }
 
-   fn sync_menus(&mut self, cx: &mut CxV2<'_, ShowHiddenThingsSettings>) {
+   /// Discord then shows its own "Open in Mod View" in every server.
+   fn sync_mod_view(&mut self, cx: &mut CxV2<'_, ShowHiddenThingsSettings>) {
       if cx.settings().show_mod_view {
-         let _ = cx.ui_tap().register_menu_contributor(&[MenuKind::User]);
          let _ = cx
             .policy()
             .set_client_ui_policy(POLICY_SHOW_HIDDEN_MOD_VIEW, None, None);
       } else {
-         let _ = cx.ui_tap().unregister_menu_contributors();
          let _ = cx.policy().set_client_ui_policy(0, None, None);
       }
    }
@@ -306,7 +298,7 @@ impl PluginV2 for ShowHiddenThings {
       cx.rest()
          .subscribe_rest_responses(&[RestInterceptClass::UserProfile])?;
       cx.ui_tap().set_ui_targets(&hidden_things_ui_targets())?;
-      self.sync_menus(cx);
+      self.sync_mod_view(cx);
       self.sync_surfaces(cx);
       Ok(())
    }
@@ -320,7 +312,6 @@ impl PluginV2 for ShowHiddenThings {
       }
       let _ = cx.ui().remove_panel_item(PANEL_ITEM_ID);
       let _ = cx.rest().subscribe_rest_responses(&[]);
-      let _ = cx.ui_tap().unregister_menu_contributors();
       let _ = cx.policy().set_client_ui_policy(0, None, None);
       let _ = cx.ui_tap().set_ui_targets(&[]);
       let _ = cx.ui_tap().clear_panel_snapshot(PANEL_ID);
@@ -336,7 +327,7 @@ impl PluginV2 for ShowHiddenThings {
          return;
       }
       if key == "showModView" {
-         self.sync_menus(cx);
+         self.sync_mod_view(cx);
       }
       self.sync_surfaces(cx);
    }
@@ -461,51 +452,6 @@ impl PluginV2 for ShowHiddenThings {
       }
 
       Vec::new()
-   }
-
-   fn build_menu_items(
-      &mut self,
-      cx: &mut CxV2<'_, Self::Settings>,
-      target: &MenuTarget,
-   ) -> Vec<DynamicMenuItem> {
-      if !self.enabled
-         || !cx.settings().show_mod_view
-         || target.kind != MenuKind::User
-         || !target.user_id.as_deref().is_some_and(is_valid_snowflake)
-      {
-         return Vec::new();
-      }
-      vec![
-         MenuRow::new(MENU_MOD_VIEW, "Mod View")
-            .icon("Moderation")
-            .before_last_group()
-            .build(),
-      ]
-   }
-
-   fn on_menu_click(
-      &mut self,
-      cx: &mut CxV2<'_, Self::Settings>,
-      item_id: &str,
-      target: &MenuTarget,
-   ) {
-      if !self.enabled || !cx.settings().show_mod_view || item_id != MENU_MOD_VIEW {
-         return;
-      }
-      let Some(uid) = target.user_id.as_deref().filter(|s| is_valid_snowflake(s)) else {
-         return;
-      };
-      let now_ms = cx.time().unix_ms().unwrap_or(0);
-      let summary = match self.store.member_for_ui(target.guild_id.as_deref(), uid) {
-         Some(m) => m.format_mod_summary(now_ms),
-         None => {
-            format!(
-               "User: {uid} | Created ms: {}",
-               parse::snowflake_created_at_ms(uid).unwrap_or(0)
-            )
-         },
-      };
-      let _ = cx.system().show_typed_toast(&summary, ToastKind::Info);
    }
 
    fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {

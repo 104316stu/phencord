@@ -43,6 +43,7 @@ const MAX_HEIGHT: f32 = 760.0;
 const LIST_WIDTH: f32 = 200.0;
 const CIRCLE_PX: f32 = 12.0;
 const PICTURE_PX: f32 = 20.0;
+const CROWN_PX: f32 = 18.0;
 /// Roles without a colour, as in Discord.
 const NO_COLOR: u32 = 0x99_AAB5;
 const ALLOWED: u32 = 0x3B_A55C;
@@ -148,17 +149,25 @@ fn line(b: &Builder, entry: &Entry, index: usize, chosen: bool) -> Option<RawDiv
       });
       row = b.push_div(row, circle);
    }
-   // One line: what does not fit is cut off.
-   let name = b.style_div(b.raw_div(), |s| {
-      s.min_width(gpui_px(0.0));
-      s.size(gpui_px(0.0), gpui_px(21.0));
-      s.flex_grow(1.0);
-      s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
-   });
-   let name = b.push_div(name, owned_line(b, &entry.name, 16.0, b.pal.text_primary)?);
-   row = b.push_div(row, name);
+   let text = owned_line(b, &entry.name, 16.0, b.pal.text_primary)?;
    if entry.kind == Kind::Owner {
-      row = b.push_div(row, icon(b, "Crown", 18.0, UiColor::Rgb(CROWN))?);
+      // The crown is right behind the text. An icon fills what it is in.
+      let crown = b.style_div(b.flex(b.raw_div()), |s| {
+         s.size(gpui_px(CROWN_PX), gpui_px(CROWN_PX));
+         s.flex_shrink(0.0);
+      });
+      let crown = b.push_div(crown, icon(b, "Crown", CROWN_PX, UiColor::Rgb(CROWN))?);
+      let name = b.push_div(b.push_div(b.h_row_auto(3.0, false), text), crown);
+      row = b.push_div(row, name);
+   } else {
+      // One line: what does not fit is cut off.
+      let name = b.style_div(b.raw_div(), |s| {
+         s.min_width(gpui_px(0.0));
+         s.size(gpui_px(0.0), gpui_px(21.0));
+         s.flex_grow(1.0);
+         s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
+      });
+      row = b.push_div(row, b.push_div(name, text));
    }
    let choose = Action::Chat(Control::Entry(u16::try_from(index).ok()?));
    Some(b.on_click_action(row, choose))
