@@ -5,7 +5,11 @@ mod split;
 
 use std::marker::PhantomData;
 
-pub(super) use old_edits::dim_old_edits;
+pub(super) use old_edits::{
+   dim_old_edits,
+   enter_message,
+   message_of,
+};
 
 use super::{
    TapSyms,

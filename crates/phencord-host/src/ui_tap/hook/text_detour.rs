@@ -60,7 +60,8 @@ pub(in crate::ui_tap) unsafe extern "C-unwind" fn text_model_detour(
          match find_runs(model, &args) {
             Some(found) => {
                if for_edits {
-                  text::dim_old_edits(found);
+                  let id_stack_off = SYMS.get().and_then(|syms| syms.window_id_stack_off);
+                  text::dim_old_edits(found, window, id_stack_off);
                }
                if for_scopes {
                   after_text(found);

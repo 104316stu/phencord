@@ -27,7 +27,7 @@ use std::{
 use phencord_sigscan::{
    MAX_EDIT_ROWS,
    MESSAGE_ID_OFF,
-   NOTE_COLOR_OFF,
+   NOTE_BOX_OFF,
    NOTE_STYLE_SIZE,
    NOTE_TEXT_LEN_OFF,
    NOTE_TEXT_PTR_OFF,
@@ -85,10 +85,9 @@ type NoteFn =
 const REUSE_DETOURS: [ReuseFn; MAX_EDIT_ROWS] = [detour_reuse::<0>, detour_reuse::<1>];
 /// Longer texts are left alone; Discord takes 4000 characters.
 const MAX_TEXT_BYTES: usize = 64 * 1_024;
-/// What `edit_note_rva` is told about a time: this, then its tooltip and text.
-const NOTE_TIME: u32 = 3;
-/// `NOTE_COLOR_OFF` for text without a colour or box of its own.
-const NO_COLOR: u32 = u32::MAX;
+/// What `edit_note_rva` is told about a time: this, whether it is relative, the
+/// time and its tooltip.
+const NOTE_TIME: u32 = 10;
 const MAX_DATE_BYTES: usize = 256;
 
 /// Attaches the detours once there are old versions.
@@ -326,6 +325,35 @@ unsafe extern "C-unwind" fn detour_parse(
    unsafe { orig(out, cache, key, text, flag) }
 }
 
+/// Logs once, without any of the text, that a time came with no mark before it.
+/// That is fine for a time somebody wrote, else Discord changed the mark.
+///
+/// # Safety
+/// `all` must be the live first argument of `edit_note_rva`.
+unsafe fn note_other_time(all: *const u8) {
+   static ONCE: Once = Once::new();
+   if ONCE.is_completed() || READING.with_borrow(Option::is_none) {
+      return;
+   }
+   // SAFETY: as in `ends_with_mark`.
+   let text = unsafe {
+      let ptr = all.add(NOTE_TEXT_PTR_OFF).cast::<*const u8>().read();
+      let len = all.add(NOTE_TEXT_LEN_OFF).cast::<usize>().read();
+      std::str::from_utf8(std::slice::from_raw_parts(ptr, len))
+   };
+   if let Ok(text) = text {
+      // The mark would be 3, 2 and 3 bytes, from the end.
+      let widths: Vec<usize> = text.chars().rev().take(3).map(char::len_utf8).collect();
+      ONCE.call_once(|| {
+         log::info!(
+            "old edits: a time without a mark, after {} bytes that end with characters of \
+             {widths:?} bytes",
+            text.len()
+         );
+      });
+   }
+}
+
 /// Whether the text that `edit_note_rva` adds to ends with the mark of an old
 /// version of the message being read.
 ///
@@ -345,12 +373,13 @@ unsafe fn ends_with_mark(all: *const u8) -> bool {
 }
 
 /// Learns how Discord writes times from what it wrote for an old version.
+/// Returns whether that is the time of one.
 ///
 /// # Safety
 /// `text` must be null or have `len` live bytes.
-unsafe fn learn_date(text: *const u8, len: usize) {
+unsafe fn learn_date(text: *const u8, len: usize) -> bool {
    if text.is_null() || len > MAX_DATE_BYTES {
-      return;
+      return false;
    }
    let versions = READING.with_borrow(|reading| {
       reading
@@ -359,8 +388,9 @@ unsafe fn learn_date(text: *const u8, len: usize) {
    });
    // SAFETY: per the contract.
    let text = std::str::from_utf8(unsafe { std::slice::from_raw_parts(text, len) });
-   if let (Some(versions), Ok(text)) = (versions, text) {
-      old_edits::learn_date(&versions, text);
+   match (versions, text) {
+      (Some(versions), Ok(text)) => old_edits::learn_date(&versions, text),
+      _ => false,
    }
 }
 
@@ -380,22 +410,27 @@ unsafe extern "C-unwind" fn detour_note(
       let kind = unsafe { *about };
       static FIRST: Once = Once::new();
       FIRST.call_once(|| log::info!("old edits: Discord noted {kind} at the mark of a version"));
-      if kind == NOTE_TIME {
-         // SAFETY: Discord's own text is live during the call.
-         unsafe { learn_date(text, len) };
+      // SAFETY: Discord's own text is live during the call.
+      let is_time = unsafe { learn_date(text, len) };
+      if is_time || kind == NOTE_TIME {
          let mut plain = [0_u64; NOTE_STYLE_SIZE / 8];
          let bytes = plain.as_mut_ptr().cast::<u8>();
          // SAFETY: a style has this size and nothing in it that is dropped, as
          // Discord copies it from piece to piece. Discord copies the text too.
          return unsafe {
             std::ptr::copy_nonoverlapping(style, bytes, NOTE_STYLE_SIZE);
-            bytes.add(NOTE_COLOR_OFF).cast::<u32>().write(NO_COLOR);
+            bytes.add(NOTE_BOX_OFF).write(0);
             orig(all, NOTE.as_ptr(), NOTE.len(), bytes, about)
          };
       }
    }
-   // SAFETY: Discord's own arguments.
-   unsafe { orig(all, text, len, style, about) }
+   // SAFETY: Discord's own arguments; `about` begins with what it is.
+   unsafe {
+      if is_known && *about == NOTE_TIME && !ends_with_mark(all) {
+         note_other_time(all);
+      }
+      orig(all, text, len, style, about)
+   }
 }
 
 unsafe extern "C-unwind" fn detour_reuse<const AT: usize>(

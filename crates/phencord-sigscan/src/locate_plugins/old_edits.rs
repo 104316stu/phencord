@@ -38,8 +38,8 @@ pub const PARSE_ID_OFF: usize = 0x60;
 /// In the text `edit_note_rva` adds to, a `String`: its address and length.
 pub const NOTE_TEXT_PTR_OFF: usize = 8;
 pub const NOTE_TEXT_LEN_OFF: usize = 0x10;
-/// The colour in the style of a piece of text, -1 for the usual one.
-pub const NOTE_COLOR_OFF: usize = 0x28;
+/// In the style of a piece of text: 1 for a time, which gets a box.
+pub const NOTE_BOX_OFF: usize = 0x4B;
 pub const NOTE_STYLE_SIZE: usize = 0x60;
 
 /// Both rows and those that find them again compare the id of the message of
