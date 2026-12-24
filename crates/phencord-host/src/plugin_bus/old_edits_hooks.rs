@@ -45,8 +45,8 @@ use super::{
 };
 use crate::gpui::old_edits::{
    self,
-   EDITED,
    MARK,
+   NOTE,
    Versions,
 };
 
@@ -89,6 +89,7 @@ const MAX_TEXT_BYTES: usize = 64 * 1_024;
 const NOTE_TIME: u32 = 3;
 /// `NOTE_COLOR_OFF` for text without a colour or box of its own.
 const NO_COLOR: u32 = u32::MAX;
+const MAX_DATE_BYTES: usize = 256;
 
 /// Attaches the detours once there are old versions.
 ///
@@ -213,6 +214,7 @@ unsafe fn reading<R>(message: *const u8, read: impl FnOnce() -> R) -> (R, Option
    (result, done, id)
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe extern "C-unwind" fn detour_prepare(
    out: usize,
    message: *const u8,
@@ -255,7 +257,13 @@ unsafe extern "C-unwind" fn detour_lower(
    // SAFETY: Published before the function was patched.
    let orig: LowerFn = unsafe { std::mem::transmute(ORIG_LOWER.load(Ordering::Acquire)) };
    // SAFETY: Discord's own arguments; `message` is live during the call.
-   unsafe { reading(message, || orig(row, message, a2, a3)).0 }
+   let (result, done, id) = unsafe { reading(message, || orig(row, message, a2, a3)) };
+   // Some rows only get their text here. If not this one, `detour_prepare`
+   // told already.
+   if let Some(done) = done {
+      old_edits::was_read(id, Some(&done.versions));
+   }
+   result
 }
 
 /// The text with the old versions of the message being read, if it is that of
@@ -336,6 +344,26 @@ unsafe fn ends_with_mark(all: *const u8) -> bool {
    }
 }
 
+/// Learns how Discord writes times from what it wrote for an old version.
+///
+/// # Safety
+/// `text` must be null or have `len` live bytes.
+unsafe fn learn_date(text: *const u8, len: usize) {
+   if text.is_null() || len > MAX_DATE_BYTES {
+      return;
+   }
+   let versions = READING.with_borrow(|reading| {
+      reading
+         .as_ref()
+         .map(|reading| Arc::clone(&reading.versions))
+   });
+   // SAFETY: per the contract.
+   let text = std::str::from_utf8(unsafe { std::slice::from_raw_parts(text, len) });
+   if let (Some(versions), Ok(text)) = (versions, text) {
+      old_edits::learn_date(&versions, text);
+   }
+}
+
 unsafe extern "C-unwind" fn detour_note(
    all: *const u8,
    text: *const u8,
@@ -353,6 +381,8 @@ unsafe extern "C-unwind" fn detour_note(
       static FIRST: Once = Once::new();
       FIRST.call_once(|| log::info!("old edits: Discord noted {kind} at the mark of a version"));
       if kind == NOTE_TIME {
+         // SAFETY: Discord's own text is live during the call.
+         unsafe { learn_date(text, len) };
          let mut plain = [0_u64; NOTE_STYLE_SIZE / 8];
          let bytes = plain.as_mut_ptr().cast::<u8>();
          // SAFETY: a style has this size and nothing in it that is dropped, as
@@ -360,7 +390,7 @@ unsafe extern "C-unwind" fn detour_note(
          return unsafe {
             std::ptr::copy_nonoverlapping(style, bytes, NOTE_STYLE_SIZE);
             bytes.add(NOTE_COLOR_OFF).cast::<u32>().write(NO_COLOR);
-            orig(all, EDITED.as_ptr(), EDITED.len(), bytes, about)
+            orig(all, NOTE.as_ptr(), NOTE.len(), bytes, about)
          };
       }
    }
@@ -438,7 +468,7 @@ mod tests {
       let content = [shared.as_ptr() as usize, 3];
       let by_arc = [0, content.as_ptr() as usize];
       let by_address = [content[0] + 0x10, 3];
-      let wanted = format!("before {MARK}<t:5:F>\nnow");
+      let wanted = format!("before{MARK}<t:5:F>\nnow");
 
       // SAFETY: all of them are laid out as Discord does it.
       unsafe {

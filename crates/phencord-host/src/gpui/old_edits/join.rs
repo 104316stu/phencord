@@ -3,26 +3,29 @@
 
 use super::Versions;
 
-/// Invisible, right before the "(edited)" of an old version. Tells it from what
-/// people write.
-pub(crate) const MARK: &str = "\u{2060}\u{200b}\u{2060}";
+/// The gap between an old version and its [`NOTE`], of spaces that nobody types
+/// in this order. Discord takes characters without a width out of a text, which
+/// is why these have one.
+pub(crate) const MARK: &str = "\u{200a}\u{a0}\u{200a}";
+/// What stands behind an old version. The space tells it from Discord's own
+/// "(edited)" where it is drawn apart.
+pub(crate) const NOTE: &str = "\u{200a}(edited)";
 
 /// The old versions, each on lines of its own and with its mark, then `now`.
 pub(crate) fn join(versions: &Versions, now: &str) -> String {
    let mut all = String::with_capacity(now.len() + 64);
    for (index, old) in versions.old.iter().enumerate() {
       all.push_str(&closed(&old.replace(MARK, "")));
-      all.push(' ');
       all.push_str(MARK);
       // Discord shows the full date over a time; `old_edits_hooks` gives it
       // another text.
       match versions.replaced_at(index) {
          Some(unix) => all.push_str(&format!("<t:{unix}:F>")),
-         None => all.push_str("*(edited)*"),
+         None => all.push_str(NOTE),
       }
       all.push('\n');
    }
-   all.push_str(now);
+   all.push_str(&now.replace(MARK, ""));
    all
 }
 
@@ -130,11 +133,12 @@ mod tests {
       let both = versions(&["a", "b\nc"], &[Some(1), Some(2), None]);
       assert_eq!(
          join(&both, "now"),
-         format!("a {MARK}<t:2:F>\nb\nc {MARK}*(edited)*\nnow")
+         format!("a{MARK}<t:2:F>\nb\nc{MARK}{NOTE}\nnow")
       );
       assert_eq!(join(&versions(&[], &[]), "now"), "now");
       let sly = versions(&[&format!("x{MARK}y")], &[None, Some(5)]);
-      assert_eq!(join(&sly, ""), format!("xy {MARK}<t:5:F>\n"));
+      assert_eq!(join(&sly, ""), format!("xy{MARK}<t:5:F>\n"));
+      assert_eq!(join(&sly, MARK), join(&sly, ""));
    }
 
    #[test]
@@ -149,7 +153,7 @@ mod tests {
          ("one ` tick", "one \\` tick"),
          ("`** in code` **out**", "`** in code` **out**"),
          ("``a ` b``", "``a ` b``"),
-         ("\\** and \\", "\\** and \\"),
+         ("\\** and \\", "\\*\\* and \\"),
          ("```rs\nlet a = 1;", "```rs\nlet a = 1;\n```\n"),
          ("```\n>>> **\n```", "```\n>>> **\n```\n"),
          (">>> a\nb", "> a\n> b"),

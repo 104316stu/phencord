@@ -7,6 +7,7 @@ use super::{
       Bios,
    },
    markdown::{
+      self,
       Span,
       TextLine,
    },
@@ -39,6 +40,18 @@ use crate::{
 const BOTH_PX: f32 = 1100.0;
 /// Highest text of a collapsed bio; the cut line shows that there is more.
 const COLLAPSED_PX: f32 = 132.0;
+
+/// The lines of `text` with their markdown, `scale` times as large as in a bio.
+/// A click opens a link, or copies the whole text.
+pub(in crate::gpui) fn written(b: &Builder, text: &str, scale: f32) -> Vec<RawDiv> {
+   markdown::lines(text)
+      .into_iter()
+      .map(|mut line| {
+         line.px = (line.px * scale).round();
+         text_line(b, &line, text)
+      })
+      .collect()
+}
 
 /// Both sides, with buttons that change how they are shown.
 pub(super) fn change(b: &Builder, sides: &[Vec<Line>; 2], info: &BioInfo, bios: &Bios) -> RawDiv {

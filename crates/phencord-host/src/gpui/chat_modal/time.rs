@@ -60,8 +60,34 @@ fn days_in_month(year: i64, month: u32) -> u32 {
    (days_from_civil(y, m, 1) - days_from_civil(year, month, 1)) as u32
 }
 
+/// A time on the clock of the local zone, in its parts.
+pub(super) struct Parts {
+   pub(super) year:         i64,
+   pub(super) month:        &'static str,
+   pub(super) month_number: u32,
+   pub(super) day:          u32,
+   pub(super) weekday:      &'static str,
+   pub(super) hour:         i64,
+   pub(super) minute:       i64,
+}
+
+pub(super) fn parts(wall: i64) -> Parts {
+   let days = wall.div_euclid(DAY);
+   let (year, month_number, day) = civil_from_days(days);
+   Parts {
+      year,
+      month: MONTHS[month_number as usize - 1],
+      month_number,
+      day,
+      // 1970-01-01 was a Thursday.
+      weekday: WEEKDAYS[(days + 4).rem_euclid(7) as usize],
+      hour: wall.rem_euclid(DAY) / HOUR,
+      minute: wall.rem_euclid(HOUR) / 60,
+   }
+}
+
 /// The hour on a clock with twelve, and its half of the day.
-fn twelve(wall: i64) -> (i64, &'static str) {
+pub(super) fn twelve(wall: i64) -> (i64, &'static str) {
    let hour = wall.rem_euclid(DAY) / HOUR;
    ((hour + 11) % 12 + 1, if hour < 12 { "AM" } else { "PM" })
 }
@@ -69,15 +95,21 @@ fn twelve(wall: i64) -> (i64, &'static str) {
 /// `wall`, in seconds on the clock of the local zone, as Discord writes it in a
 /// `style` that does not depend on the current time.
 pub(super) fn shown(wall: i64, style: char) -> String {
-   let days = wall.div_euclid(DAY);
-   let (year, month, day) = civil_from_days(days);
+   let Parts {
+      year,
+      month,
+      month_number,
+      day,
+      weekday,
+      minute,
+      ..
+   } = parts(wall);
    let (hour, half) = twelve(wall);
-   let minute = wall.rem_euclid(HOUR) / 60;
    let second = wall.rem_euclid(60);
    let short = format!("{hour}:{minute:02} {half}");
    let long = format!("{hour}:{minute:02}:{second:02} {half}");
-   let numbers = format!("{month}/{day}/{year}");
-   let date = format!("{} {day}, {year}", MONTHS[month as usize - 1]);
+   let numbers = format!("{month_number}/{day}/{year}");
+   let date = format!("{month} {day}, {year}");
    match style {
       't' => short,
       'T' => long,
@@ -85,11 +117,7 @@ pub(super) fn shown(wall: i64, style: char) -> String {
       's' => format!("{numbers}, {short}"),
       'S' => format!("{numbers}, {long}"),
       'D' => date,
-      'F' => {
-         // 1970-01-01 was a Thursday.
-         let weekday = WEEKDAYS[(days + 4).rem_euclid(7) as usize];
-         format!("{weekday}, {date} at {short}")
-      },
+      'F' => format!("{weekday}, {date} at {short}"),
       _ => format!("{date} at {short}"),
    }
 }
