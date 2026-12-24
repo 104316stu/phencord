@@ -254,8 +254,8 @@ pub(super) fn render_general_page(b: &Builder, mut root: RawDiv, cfg: &PhencordC
    }
 
    // 6. Optional native Spotify Controls player (shown only when
-   //    `spotifyControls` is active, and on Windows above the account instead)
-   if cfg!(not(windows)) && crate::plugins::is_active("spotifyControls") {
+   //    `spotifyControls` is active)
+   if crate::plugins::is_active("spotifyControls") {
       crate::spotify::refresh_async_if_stale();
       root = b.push_div(root, b.divider());
       let mut sp_sec = b.v_stack(8.0);
