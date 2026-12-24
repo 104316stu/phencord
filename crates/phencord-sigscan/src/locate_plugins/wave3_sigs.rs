@@ -227,11 +227,21 @@ pub struct Wave3HookSigs {
    /// Whether the view of a server has to leave the channel it has open:
    /// `(&view, guild_id, &cx) -> bool` (`showHiddenChannels`).
    pub leaves_channel_rva:                 Option<u64>,
+   /// The ids of the list of direct messages in its order: `(&workspace, &app)
+   /// -> &[u64]`, in two registers (`pinDms`).
+   pub dm_list_ids_rva:                    Option<u64>,
+   /// Collects the rows for the menu of a direct message: `(sret; &client,
+   /// &(user_id, channel_id, ..), bool)` (`pinDms`).
+   pub dm_menu_rows_rva:                   Option<u64>,
+   /// First byte of the row for Discord's own "Pin" among them (`pinDms`).
+   pub dm_menu_pin_tag:                    Option<usize>,
+   /// Builds the menu of a group: `(sret; channel_id, &app)` (`pinDms`).
+   pub group_dm_menu_rva:                  Option<u64>,
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 71;
-   pub const TOTAL_OFFSET_FIELDS: usize = 10;
+   pub const TOTAL_FIELDS: usize = 74;
+   pub const TOTAL_OFFSET_FIELDS: usize = 11;
 
    /// Returns every scalar Wave 3/4 RVA field paired with its optional RVA.
    pub fn all_fields(&self) -> [(&'static str, Option<u64>); Self::TOTAL_FIELDS] {
@@ -355,6 +365,9 @@ impl Wave3HookSigs {
          ("channel_list_update_rva", self.channel_list_update_rva),
          ("announce_games_rva", self.announce_games_rva),
          ("leaves_channel_rva", self.leaves_channel_rva),
+         ("dm_list_ids_rva", self.dm_list_ids_rva),
+         ("dm_menu_rows_rva", self.dm_menu_rows_rva),
+         ("group_dm_menu_rva", self.group_dm_menu_rva),
       ]
    }
 
@@ -377,6 +390,7 @@ impl Wave3HookSigs {
          ("gif_picker_view_off", self.gif_picker_view_off),
          ("gif_picker_flag_off", self.gif_picker_flag_off),
          ("dm_call_avatar_icon_off", self.dm_call_avatar_icon_off),
+         ("dm_menu_pin_tag", self.dm_menu_pin_tag),
       ]
    }
 

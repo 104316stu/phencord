@@ -9,6 +9,7 @@
 #![allow(dead_code)]
 
 mod alloc;
+#[forbid(unsafe_code)] mod dm;
 mod extras;
 mod layout;
 mod pipeline1;
@@ -28,6 +29,12 @@ use std::sync::{
    },
 };
 
+#[cfg(test)]
+pub(crate) use dm::lock_for_tests as lock_dm_menus_for_tests;
+pub(crate) use dm::{
+   record_dm_menu,
+   shows_dm_entries,
+};
 use phencord_sigscan::MenuSigs;
 
 #[cfg(test)] use crate::plugins::api::menus::MenuItemSpec;

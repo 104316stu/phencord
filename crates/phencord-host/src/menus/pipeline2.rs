@@ -174,6 +174,9 @@ pub(super) fn classify_hosted_menu(
    menu_id: &str,
    existing_ids: &HashSet<String>,
 ) -> Option<MenuTarget> {
+   if let Some(target) = super::dm::classify(menu_id) {
+      return Some(target);
+   }
    if let Some((is_member, uid_str)) = menu_id
       .strip_prefix("member-menu-")
       .map(|s| (true, s))
@@ -291,10 +294,13 @@ pub(super) unsafe fn inject_into_hosted_menu(menu: *mut u8) -> usize {
       (menu_id.to_owned(), existing_ids, existing_labels)
    };
 
-   let Some(target) = classify_hosted_menu(&menu_id, &existing_ids) else {
+   let target = classify_hosted_menu(&menu_id, &existing_ids);
+   super::dm::log_kind(&menu_id, &existing_ids, target.as_ref());
+   let Some(target) = target else {
       return 0;
    };
    let prepared = registry::collect_prepared_items(&target, &existing_ids, &existing_labels);
+   super::dm::entries_added(prepared.iter().map(|item| item.id.as_str()));
    let mut injected = 0usize;
    for item in &prepared {
       // SAFETY: `menu` is a valid mutable `Menu` backed by Discord's allocator.

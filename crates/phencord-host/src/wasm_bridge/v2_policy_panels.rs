@@ -1,5 +1,5 @@
 //! Safe host synchronization for declarative panel snapshots that drive live
-//! plugin detours (`shikiCodeblocks.desktop`, `imageZoom`).
+//! plugin detours (`shikiCodeblocks.desktop`, `imageZoom`, `pinDms`).
 //!
 //! Calls into `crate::plugin_bus` happen strictly after `STORE` locks are
 //! released, and each snapshot is accepted only from its owning `plugin_id`.
@@ -12,7 +12,17 @@ use phencord_themes::highlight::{
 };
 use serde::Deserialize;
 
-use crate::plugin_bus;
+use crate::{
+   plugin_bus::{
+      self,
+      PIN_DMS_PANEL_ID,
+      PIN_DMS_PLUGIN_ID,
+   },
+   wasm_v2_io::deferred::{
+      IO_DIRTY_BUS_RESYNC,
+      mark_io_dirty,
+   },
+};
 
 pub(super) const SHIKI_PLUGIN_ID: &str = "shikiCodeblocks.desktop";
 pub(super) const SHIKI_PANEL_ID: &str = "shikiCodeblocks";
@@ -196,6 +206,9 @@ pub(super) fn sync_panel_published(plugin_id: &str, panel_id: &str, snapshot_jso
    match (plugin_id, panel_id) {
       (SHIKI_PLUGIN_ID, SHIKI_PANEL_ID) => apply_shiki_snapshot(snapshot_json),
       (IMAGE_ZOOM_PLUGIN_ID, IMAGE_ZOOM_PANEL_ID) => apply_image_zoom_snapshot(snapshot_json),
+      (PIN_DMS_PLUGIN_ID, PIN_DMS_PANEL_ID) if plugin_bus::set_dm_pins(snapshot_json) => {
+         mark_io_dirty(IO_DIRTY_BUS_RESYNC);
+      },
       _ => {},
    }
 }
@@ -204,6 +217,7 @@ pub(super) fn sync_panel_cleared(plugin_id: &str, panel_id: &str) {
    match (plugin_id, panel_id) {
       (SHIKI_PLUGIN_ID, SHIKI_PANEL_ID) => plugin_bus::clear_shiki_theme(),
       (IMAGE_ZOOM_PLUGIN_ID, IMAGE_ZOOM_PANEL_ID) => reset_image_zoom_defaults(),
+      (PIN_DMS_PLUGIN_ID, PIN_DMS_PANEL_ID) => plugin_bus::clear_dm_pins(),
       _ => {},
    }
 }
@@ -212,6 +226,7 @@ pub(super) fn sync_plugin_revoked(plugin_id: &str) {
    match plugin_id {
       SHIKI_PLUGIN_ID => plugin_bus::clear_shiki_theme(),
       IMAGE_ZOOM_PLUGIN_ID => reset_image_zoom_defaults(),
+      PIN_DMS_PLUGIN_ID => plugin_bus::clear_dm_pins(),
       _ => {},
    }
 }

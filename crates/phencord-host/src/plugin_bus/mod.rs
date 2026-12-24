@@ -17,6 +17,13 @@ mod audio_voice;
 mod client_actions;
 pub(crate) mod composer_hooks;
 mod dm_call_avatar_hook;
+#[forbid(unsafe_code)] mod dm_pins;
+#[cfg_attr(
+   not(all(target_os = "windows", target_arch = "x86_64")),
+   allow(dead_code)
+)]
+mod dm_pins_hooks;
+#[cfg(test)] mod dm_pins_tests;
 mod gif_picker_hook;
 #[forbid(unsafe_code)] mod hidden_channels;
 mod hidden_channels_hooks;
@@ -95,6 +102,12 @@ pub(crate) fn sync_mac_notifications() {
       || crate::wasm_bridge::voice_hooks::notification_volume_state().is_some();
    mac_notifications::sync_active(want_os_notif_sound);
 }
+pub(crate) use dm_pins::{
+   PIN_DMS_PANEL_ID,
+   PIN_DMS_PLUGIN_ID,
+   clear_dm_pins,
+   set_dm_pins,
+};
 pub(crate) use hidden_channels::page_access;
 pub(crate) use hidden_channels_hooks::outside_listing;
 #[allow(unused_imports)]

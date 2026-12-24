@@ -124,6 +124,7 @@ pub(super) unsafe fn sync_wave4_hooks(
       super::wave4_emoji_hooks::sync_wave4_emoji_hooks(
          base_live, sigs, attach_all, outcome, summary,
       );
+      super::dm_pins_hooks::sync_dm_pin_hooks(base_live, sigs, attach_all, outcome, summary);
       super::hidden_channels_hooks::sync_hidden_channel_hooks(
          base_live, sigs, attach_all, outcome, summary,
       );
