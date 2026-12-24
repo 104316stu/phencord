@@ -376,10 +376,6 @@ struct Done {
 
 /// Runs what a plugin wants done to `node`.
 fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>, done: &mut Done) {
-   // The text for hidden media stands alone, not in the frame of the media.
-   if plugin_id == "hideAttachments" && matches!(ops.first(), Some(UiOp::RemoveChild(_))) {
-      let _ = node.clear_style();
-   }
    for op in ops {
       match op {
          UiOp::Hide => {

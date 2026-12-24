@@ -35,7 +35,7 @@ pub(crate) struct GuildProperties {
    pub name: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub(crate) struct GuildPayload {
    #[serde(default, deserialize_with = "deserialize_opt_id")]
    pub id:                         Option<String>,

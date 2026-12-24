@@ -323,6 +323,7 @@ fn toggles_persists_hides_media_and_gates_stickers_and_text() {
       id_name: Some("el".to_owned()),
       id_number: Some(7),
       child_count: 2,
+      ancestors: media_node.ancestors.clone(),
       ..fallback_node.clone()
    };
    for _ in 0..2 {

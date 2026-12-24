@@ -188,3 +188,38 @@ fn null_lists_are_empty() {
    }
    assert_eq!(plugin.guild_count(), 0);
 }
+
+#[test]
+fn knows_servers_that_discord_has_in_its_cache() {
+   let mut host = MockHostV2::for_plugin::<MemberCount>();
+   let mut plugin = MemberCount::default();
+   plugin.enable_v2(&mut CxV2::new(&mut host)).unwrap();
+   let mut send = |plugin: &mut MemberCount, name: &str, payload: Value| {
+      plugin.on_gateway_event_v2(&mut CxV2::new(&mut host), &gw(name, payload));
+      told(&host)
+   };
+   // Nothing about the server in `READY`, only its member list.
+   send(&mut plugin, "READY", json!({ "guilds": [] }));
+   let list = json!({
+      "guild_id": "1", "id": "everyone", "online_count": 3, "member_count": 9,
+   });
+   let told = send(&mut plugin, "GUILD_MEMBER_LIST_UPDATE", list);
+   assert_eq!(told["guilds"], json!([["1", 3, 9, 0]]));
+
+   // The next start knows how many there are, and the list of a channel tells
+   // who is online.
+   let mut plugin = MemberCount::default();
+   plugin.enable_v2(&mut CxV2::new(&mut host)).unwrap();
+   let mut send = |plugin: &mut MemberCount, name: &str, payload: Value| {
+      plugin.on_gateway_event_v2(&mut CxV2::new(&mut host), &gw(name, payload));
+      self::told(&host)
+   };
+   let told = send(&mut plugin, "READY", json!({ "guilds": [] }));
+   assert_eq!(told["guilds"], json!([["1", null, 9, 0]]));
+   let list = json!({
+      "guild_id": "1", "id": "77", "member_count": 4,
+      "groups": [{ "id": "online", "count": 2 }, { "id": "offline", "count": 2 }],
+   });
+   let told = send(&mut plugin, "GUILD_MEMBER_LIST_UPDATE", list);
+   assert_eq!(told["guilds"], json!([["1", 2, 9, 0]]));
+}

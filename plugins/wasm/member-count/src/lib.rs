@@ -40,6 +40,7 @@ pub const PANEL_ID: &str = "memberCount:numbers";
 /// Servers in one panel item, whose text may have 2 KiB.
 const MAX_GUILDS_PER_ITEM: usize = 24;
 const MAX_GUILDS: usize = 512;
+const STORE_KEY: &str = "totals";
 const MAX_VOICE_USERS_PER_GUILD: usize = 512;
 const MAX_TOTAL_VOICE_USERS: usize = 8192;
 
@@ -87,7 +88,7 @@ pub struct GuildMemberCountEntry {
     tags = ["Servers", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, UiSurface],
+    needs = [Gateway, LocalStore, UiSurface],
     needs_v2 = [],
     gateway_events = [
         "READY",
@@ -107,6 +108,9 @@ pub struct MemberCount {
    total_voice_users: usize,
    /// Servers with other numbers than Phencord knows.
    changed:           BTreeSet<String>,
+   /// How many members servers had when Discord last said so. `READY` leaves
+   /// out servers Discord has in its cache.
+   saved:             BTreeMap<String, u64>,
    /// Phencord has to forget the servers it knows.
    is_new_session:    bool,
 }
@@ -120,8 +124,46 @@ impl MemberCount {
       self.total_voice_users
    }
 
+   /// Reads the totals of the last time.
+   fn load(&mut self, cx: &mut CxV2<'_, MemberCountSettings>) {
+      let raw = cx.store().get(STORE_KEY).ok().flatten();
+      self.saved = raw
+         .and_then(|raw| serde_json::from_str(&raw).ok())
+         .unwrap_or_default();
+   }
+
+   /// Keeps the totals that changed noticeably. Those of big servers change all
+   /// the time.
+   fn save(&mut self, cx: &mut CxV2<'_, MemberCountSettings>) {
+      let mut is_new = false;
+      for id in &self.changed {
+         let total = self.guilds.get(id).map_or(0, |guild| guild.total);
+         let before = self.saved.get(id).copied().unwrap_or(0);
+         if total > 0 && total.abs_diff(before) > before / 100 {
+            is_new = true;
+            self.saved.insert(id.clone(), total);
+         }
+      }
+      while self.saved.len() > MAX_GUILDS {
+         self.saved.pop_first();
+      }
+      if is_new {
+         if let Ok(raw) = serde_json::to_string(&self.saved) {
+            let _ = cx.store().set(STORE_KEY, &raw);
+         }
+      }
+   }
+
+   /// Shows the servers of the last time until Discord says more.
+   fn remember(&mut self) {
+      for id in self.saved.keys().cloned().collect::<Vec<_>>() {
+         self.know_guild(&id);
+      }
+   }
+
    /// Tells Phencord the settings and what changed.
    fn publish(&mut self, cx: &mut CxV2<'_, MemberCountSettings>) {
+      self.save(cx);
       let settings = *cx.settings();
       let mut changed = std::mem::take(&mut self.changed).into_iter().peekable();
       loop {
@@ -218,7 +260,20 @@ impl MemberCount {
       });
    }
 
+   /// Makes an entry for a server `READY` said nothing about: Discord has it
+   /// from its cache then.
+   fn know_guild(&mut self, id: &str) {
+      if !self.guilds.contains_key(id) {
+         self.insert_guild(GuildPayload {
+            id: Some(id.to_owned()),
+            member_count: self.saved.get(id).copied(),
+            ..GuildPayload::default()
+         });
+      }
+   }
+
    fn remove_guild(&mut self, id: &str) {
+      self.saved.remove(id);
       if let Some(removed) = self.guilds.remove(id) {
          self.total_voice_users = self
             .total_voice_users
@@ -271,6 +326,7 @@ impl MemberCount {
             for g in data.guilds {
                self.insert_guild(g);
             }
+            self.remember();
             true
          },
          "GUILD_CREATE" => {
@@ -327,11 +383,11 @@ impl MemberCount {
                return false;
             };
             let online = update.online();
-            let Some((id, entry)) = update
-               .guild_id
-               .and_then(|id| Some((self.guilds.get_mut(&id)?, id)))
-               .map(|(entry, id)| (id, entry))
-            else {
+            let Some(id) = update.guild_id.as_deref() else {
+               return false;
+            };
+            self.know_guild(id);
+            let Some(entry) = self.guilds.get_mut(id) else {
                return false;
             };
             let before = (entry.online, entry.total);
@@ -342,7 +398,7 @@ impl MemberCount {
             if (entry.online, entry.total) == before {
                return false;
             }
-            self.changed.insert(id);
+            self.changed.insert(id.to_owned());
             true
          },
          _ => false,
@@ -375,6 +431,8 @@ impl PluginV2 for MemberCount {
    }
 
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
+      self.load(cx);
+      self.remember();
       self.publish(cx);
       Ok(())
    }
