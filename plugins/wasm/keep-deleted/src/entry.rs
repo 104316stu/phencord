@@ -103,7 +103,7 @@ pub fn has_text(line: &str) -> bool {
 pub fn can_come_back(line: &str) -> bool {
    let mut fields = line.split('\t').skip(1);
    let look = fields.next().unwrap_or_default();
-   let user = || fields.nth(2).is_some_and(|user| user != "0");
+   let mut user = || fields.nth(2).is_some_and(|user| user != "0");
    look.ends_with(WITH_JSON) || (look.ends_with(WITH_USER) && user())
 }
 

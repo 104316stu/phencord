@@ -32,20 +32,13 @@ use disk::{
 use entry::{
    Look,
    Message,
-   can_come_back,
-   has_text,
    head_of,
    line_of,
    line_with,
-   text_of,
    trace_of,
 };
 use kept::Place;
 use known::Known;
-use missing::{
-   Missing,
-   Sent,
-};
 use phencord_sdk::{
    Cx,
    CxV2,
