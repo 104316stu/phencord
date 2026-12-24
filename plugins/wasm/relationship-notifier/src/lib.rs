@@ -5,6 +5,7 @@
 
 mod diff;
 mod gateway;
+mod held;
 mod names;
 mod store;
 mod store_codec;
@@ -32,6 +33,10 @@ use gateway::{
    ReadyPayload,
    RelationshipPayload,
    RelationshipRemovePayload,
+};
+use held::{
+   Gone,
+   Held,
 };
 use names::{
    Reader,
@@ -103,6 +108,7 @@ pub struct RelationshipNotifier {
    /// Came without a name just now.
    to_read:          Vec<StoreQuery>,
    reader:           Reader,
+   held:             Held,
 }
 
 impl RelationshipNotifier {
@@ -230,7 +236,11 @@ impl RelationshipNotifier {
          let mut store = cx.store();
          persist_snapshots(&mut store, &self.snapshots, account, &mut self.store_book);
       }
-      self.emit_removals(cx, account, &events);
+      if offline {
+         self.held.add(account, &events);
+      } else {
+         self.emit_removals(cx, account, &events);
+      }
       events
    }
 
@@ -255,6 +265,9 @@ impl RelationshipNotifier {
       let queries = unnamed(&current);
       current.keep_names_of(&prev);
       let changed = prev != current;
+      if current.has(&id) {
+         self.held.forget(&account, &id);
+      }
       if changed {
          snapshot.remove(&id);
          current.enforce_caps();
@@ -280,6 +293,31 @@ impl RelationshipNotifier {
       };
       let mut store = cx.store();
       persist_snapshots(&mut store, &self.snapshots, &account, &mut self.store_book);
+   }
+
+   /// Tells of all in `gone`, but for the servers that `is_still_here` finds:
+   /// those are taken back into what is known.
+   fn release(
+      &mut self,
+      cx: &mut CxV2<'_, RelationshipNotifierSettings>,
+      gone: Vec<Gone>,
+      is_still_here: impl Fn(&str) -> bool,
+   ) {
+      for Gone { account, event } in gone {
+         if event.kind == RelationshipRemovalKind::ServerRemoved && is_still_here(&event.id) {
+            if let Some(snapshot) = self.snapshots.get_mut(&account) {
+               let name = event.name.unwrap_or_else(|| event.id.clone());
+               snapshot.guilds.insert(event.id.clone(), name);
+               if let Some(icon) = event.icon {
+                  snapshot.icons.insert(event.id, icon);
+               }
+               self.store_book.dirty_accounts.insert(account);
+            }
+         } else {
+            cx.with_v1(|v1| self.emit_removals(v1, &account, &[event]));
+         }
+      }
+      self.save(cx);
    }
 }
 
@@ -308,6 +346,7 @@ impl Plugin for RelationshipNotifier {
       self.manually_removed.clear();
       self.dms.clear();
       self.to_read.clear();
+      self.held = Held::default();
    }
 
    fn on_gateway_event(&mut self, cx: &mut Cx<'_, Self::Settings>, event: &GatewayEvent) {
@@ -463,6 +502,7 @@ impl PluginV2 for RelationshipNotifier {
 
    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
       self.reader.stop(cx);
+      self.held.stop(cx);
       cx.with_v1(|v1| self.disable(v1));
    }
 
@@ -470,10 +510,18 @@ impl PluginV2 for RelationshipNotifier {
       cx.with_v1(|v1| self.on_gateway_event(v1, event));
       let queries = std::mem::take(&mut self.to_read);
       self.reader.plan(cx, queries);
+      if !self.held.wait(cx) {
+         let gone = self.held.take();
+         self.release(cx, gone, |_| false);
+      }
    }
 
    fn on_timer(&mut self, cx: &mut CxV2<'_, Self::Settings>, timer_id: u64, _now_ms: u64) {
       self.reader.on_timer(cx, timer_id);
+      if self.held.is_due(cx, timer_id) {
+         let gone = self.held.take();
+         self.release(cx, gone, |_| false);
+      }
    }
 
    fn on_store_response(
@@ -482,6 +530,19 @@ impl PluginV2 for RelationshipNotifier {
       req_id: u64,
       res: Result<&[StoreSnapshotEntry], HostError>,
    ) {
+      if let Some(servers) = self.held.answered(req_id) {
+         let entries = res.unwrap_or_default();
+         let gone = self.held.take();
+         self.release(cx, gone, |id| {
+            servers.iter().enumerate().any(|(index, server)| {
+               server == id
+                  && entries
+                     .iter()
+                     .any(|entry| usize::from(entry.query_index) == index && entry.found)
+            })
+         });
+         return;
+      }
       let mut changed = BTreeSet::new();
       let is_last = self
          .reader
@@ -494,5 +555,6 @@ impl PluginV2 for RelationshipNotifier {
 }
 
 #[cfg(test)] mod tests;
+#[cfg(test)] mod tests_held;
 #[cfg(test)] mod tests_names;
 #[cfg(test)] mod tests_store;

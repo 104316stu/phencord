@@ -106,14 +106,13 @@ fn tabs(b: &Builder) -> RawDiv {
             s.bg(b.pal.item_bg_active);
          }
       });
-      let button = if active {
-         button
-      } else {
-         b.hover(button, |s| {
+      let id = format!("pc-history-tab-{}", tab as u8);
+      let button = b.hover(button, &id, |s| {
+         if !active {
             s.bg(b.pal.item_bg_hover);
             s.text_color(b.pal.item_text_hover);
-         })
-      };
+         }
+      });
       row = b.push_div(
          row,
          b.on_click_action(button, Action::HistoryTab(tab as u8)),

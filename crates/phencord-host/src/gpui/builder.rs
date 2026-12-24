@@ -107,8 +107,10 @@ impl Builder {
       d
    }
 
-   /// How `d` looks while the mouse is over it.
-   pub(super) fn hover(&self, mut d: RawDiv, f: impl FnOnce(&mut StyleMut<'_>)) -> RawDiv {
+   /// How `d` looks while the mouse is over it. Discord draws anew for the
+   /// mouse only what has an id: the same in each frame, once per parent.
+   pub(super) fn hover(&self, d: RawDiv, id: &str, f: impl FnOnce(&mut StyleMut<'_>)) -> RawDiv {
+      let mut d = self.with_id(d, id);
       if let (Some(inter_fn), Some(st)) = (self.sym.div_interactivity, self.sym.style) {
          // SAFETY: `d` is a live `Div` of this frame.
          let inter = unsafe { inter_fn(&raw mut d) };

@@ -160,7 +160,7 @@ fn over_page(b: &Builder) -> RawDiv {
 }
 
 fn cover(b: &Builder, large: &Large) -> RawDiv {
-   let button = |text: &str, action: Action| {
+   let button = |id: &str, text: &str, action: Action| {
       let button = b.text_line(text, 14.0, Some(500.0), [0.0, 0.0, 1.0, 1.0]);
       let button = b.style_div(button, |s| {
          // 32 high with the line of 20, as Discord's small buttons.
@@ -171,18 +171,22 @@ fn cover(b: &Builder, large: &Large) -> RawDiv {
          s.bg([0.0, 0.0, 1.0, 0.14]);
          s.cursor(CURSOR_POINTER);
       });
-      let button = b.hover(button, |s| s.bg([0.0, 0.0, 1.0, 0.22]));
+      let button = b.hover(button, id, |s| s.bg([0.0, 0.0, 1.0, 0.22]));
       // Without it the cover would take the click too, and close.
       b.on_click_action(b.occlude(button), action)
    };
    let link = full_size(&large.url);
    let mut buttons = b.h_row_auto(8.0, false);
-   for (text, action) in [
-      ("Open in browser", Action::HistoryLink(link.clone())),
-      ("Copy link", Action::HistoryCopy(link)),
-      ("Close", Action::HistoryClosePicture),
+   for (id, text, action) in [
+      (
+         "pc-picture-open",
+         "Open in browser",
+         Action::HistoryLink(link.clone()),
+      ),
+      ("pc-picture-copy", "Copy link", Action::HistoryCopy(link)),
+      ("pc-picture-close", "Close", Action::HistoryClosePicture),
    ] {
-      buttons = b.push_div(buttons, button(text, action));
+      buttons = b.push_div(buttons, button(id, text, action));
    }
    let shown = view::picture(b, Some(&larger(&large.url)), "expired", large.side, 12.0);
    let shown = b.style_div(b.occlude(shown), |s| s.cursor(CURSOR_POINTER));
@@ -208,11 +212,23 @@ fn menu(b: &Builder, url: &str, [left, top]: [f32; 2]) -> RawDiv {
       s.bg(b.pal.modal_bg);
       s.border_color(b.pal.modal_border);
    });
-   for (text, action) in [
-      ("Copy Image", Action::HistoryCopyImage(url.to_owned())),
-      ("Save Image", Action::HistorySaveImage(url.to_owned())),
-      ("Copy Link", Action::HistoryCopy(link.clone())),
-      ("Open Link", Action::HistoryLink(link)),
+   for (id, text, action) in [
+      (
+         "pc-menu-copy-image",
+         "Copy Image",
+         Action::HistoryCopyImage(url.to_owned()),
+      ),
+      (
+         "pc-menu-save-image",
+         "Save Image",
+         Action::HistorySaveImage(url.to_owned()),
+      ),
+      (
+         "pc-menu-copy-link",
+         "Copy Link",
+         Action::HistoryCopy(link.clone()),
+      ),
+      ("pc-menu-open-link", "Open Link", Action::HistoryLink(link)),
    ] {
       let item = b.style_div(b.h_row(0.0, false, false), |s| {
          s.size(gpui_frac(1.0), gpui_px(ITEM_PX));
@@ -222,7 +238,7 @@ fn menu(b: &Builder, url: &str, [left, top]: [f32; 2]) -> RawDiv {
          s.corner_radii(4.0, 4.0, 4.0, 4.0);
          s.cursor(CURSOR_POINTER);
       });
-      let item = b.hover(item, |s| s.bg(b.pal.item_bg_hover));
+      let item = b.hover(item, id, |s| s.bg(b.pal.item_bg_hover));
       let item = b.push_div(
          item,
          b.text_line(text, 14.0, Some(500.0), b.pal.item_text_active),

@@ -110,7 +110,7 @@ impl RelationshipSnapshot {
       })
    }
 
-   fn has(&self, id: &str) -> bool {
+   pub(crate) fn has(&self, id: &str) -> bool {
       [
          &self.friends,
          &self.incoming_requests,
