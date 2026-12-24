@@ -37,7 +37,7 @@ use crate::{
 
 /// Increment whenever `ScanReport` fields or located values change so stale
 /// disk caches auto-refresh.
-pub const SCAN_SCHEMA_VERSION: u32 = 62;
+pub const SCAN_SCHEMA_VERSION: u32 = 63;
 
 pub(super) const ACCESS_EXPERIMENTS: &[&str] = &[
    "2026-11-phoenix-app-access",

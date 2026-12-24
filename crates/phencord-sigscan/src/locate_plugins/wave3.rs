@@ -311,6 +311,7 @@ pub(crate) fn locate_wave3_with_gpui(
    super::channel_list::populate_channel_list(img, &anchors.channel_list, all_refs, &mut sigs);
    super::dm_pins::populate_dm_pins(img, &anchors.dm_pins, all_refs, &mut sigs);
    super::server_hints::populate_server_hints(img, &anchors.server_hints, all_refs, &mut sigs);
+   super::old_edits::populate_old_edits(img, &mut sigs);
    sigs
 }
 
