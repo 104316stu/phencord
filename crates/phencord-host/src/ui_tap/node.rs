@@ -393,6 +393,13 @@ impl<'a> UiNode<'a> {
       self.ancestors.any(target)
    }
 
+   /// The id of a component around it that begins with `prefix`. Components
+   /// without a `Div` of their own are not in [`Self::ancestor_infos`].
+   pub(super) fn component_id(&self, prefix: &str) -> Option<&str> {
+      let mut ids = self.ancestors.ids();
+      ids.find_map(|id| Some(id.name).filter(|name| name.starts_with(prefix)))
+   }
+
    /// Number of children, including those Discord wraps in components.
    pub fn len(&self) -> usize {
       // SAFETY: `div` is live while the node exists.
@@ -468,8 +475,27 @@ impl<'a> UiNode<'a> {
       unsafe { raw::remove_child(self.div, index) }
    }
 
-   /// Hides the element (`display: none`); it keeps its place in the tree.
+   /// Takes the frame, colours and spacing Discord gave the element.
+   pub(super) fn clear_style(&mut self) -> bool {
+      let at = self.inter as usize - self.div as usize + self.syms.style_off;
+      // SAFETY: `div` is live and not laid out yet, `inter` is in it. The
+      // element with the old style belongs to the frame, which drops it.
+      unsafe {
+         let Some(old) = crate::gpui::live_div::take_style(self.div, at) else {
+            return false;
+         };
+         let len = raw::children_len(self.div);
+         raw::insert_child(self.div, usize::MAX, old) && raw::remove_child(self.div, len)
+      }
+   }
+
+   /// Hides the element; it keeps its place in the tree.
    pub fn hide(&mut self) -> bool {
+      let _ = self.clear_style();
+      // SAFETY: `div` is live and not laid out yet.
+      if unsafe { crate::gpui::live_div::hide(self.div) } {
+         return true;
+      }
       let Some(display_off) = self.syms.display_off else {
          return false;
       };

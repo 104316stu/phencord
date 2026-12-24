@@ -317,6 +317,22 @@ fn toggles_persists_hides_media_and_gates_stickers_and_text() {
          UiOp::Hide
       ]);
    }
+   // The box around a video says so too, however much is in it.
+   plugin.notices.clear();
+   let video = UiNodeSnapshot {
+      id_name: Some("el".to_owned()),
+      id_number: Some(7),
+      child_count: 2,
+      ..fallback_node.clone()
+   };
+   for _ in 0..2 {
+      let ops = plugin.on_ui(&mut CxV2::new(&mut host), &video);
+      assert!(matches!(ops.as_slice(), [
+         UiOp::RemoveChild(1),
+         UiOp::RemoveChild(0),
+         UiOp::PushElement(_)
+      ]));
+   }
    let chat_row_fallback = UiNodeSnapshot {
       matched_target_idx: 5,
       id_name: None,

@@ -13,7 +13,6 @@
 
 use std::{
    cell::RefCell,
-   ffi::c_void,
    sync::{
       Arc,
       Once,

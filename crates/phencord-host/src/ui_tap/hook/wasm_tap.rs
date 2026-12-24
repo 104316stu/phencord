@@ -294,8 +294,11 @@ pub(super) fn eval_wasm_div(
    (wasm_scopes, wasm_within, out_hits, wtable.within_overflow)
 }
 
+/// The component around the text of a message, its id follows.
+const MESSAGE_TEXT: &str = "message-content-";
+
 fn build_node_snapshot(node: &UiNode<'_>, matched_target_idx: u16) -> UiNodeSnapshot {
-   let ancestors = node
+   let mut ancestors: Vec<UiAncestorInfo> = node
       .ancestor_infos()
       .take(MAX_UI_ANCESTORS)
       .map(|a| {
@@ -309,6 +312,18 @@ fn build_node_snapshot(node: &UiNode<'_>, matched_target_idx: u16) -> UiNodeSnap
          }
       })
       .collect();
+   // Tells what is in the text of a message, such as a time, from its media.
+   if let Some(text) = node.component_id(MESSAGE_TEXT) {
+      if ancestors.len() == MAX_UI_ANCESTORS {
+         ancestors.pop();
+      }
+      ancestors.push(UiAncestorInfo {
+         id_name:       Some(clamp_utf8(text, MAX_SNAPSHOT_STR_BYTES)),
+         id_number:     None,
+         automation_id: None,
+         label:         None,
+      });
+   }
    UiNodeSnapshot {
       node_handle: 0,
       matched_target_idx,
@@ -337,6 +352,10 @@ const DELETED_OVERLAY: u32 = 0xF047_4726;
 /// at the start of it: the next one goes behind, so that the buttons in the
 /// chat bar are in the order of Vencord, by the names of the plugins.
 fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>, at_start: &mut usize) {
+   // The text for hidden media stands alone, not in the frame of the media.
+   if plugin_id == "hideAttachments" && matches!(ops.first(), Some(UiOp::RemoveChild(_))) {
+      let _ = node.clear_style();
+   }
    for op in ops {
       match op {
          UiOp::Hide => {
