@@ -75,7 +75,7 @@ fn manifest_uses_minimal_grants_and_no_fake_settings() {
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Utility", "Shortcuts"]);
    assert!(!m.base.default_enabled);
-   assert!(m.base.requires_restart);
+   assert!(!m.base.requires_restart);
    assert!(m.base.dependencies.is_empty());
    assert!(m.base.settings.is_empty());
    assert!(m.base.needs.is_empty());

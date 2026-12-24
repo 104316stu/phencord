@@ -71,7 +71,7 @@ pub struct UsrbgSettings {
       label = "Voice Background",
       description = "Use USRBG banners as voice chat backgrounds",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub voice_background: bool,
 }

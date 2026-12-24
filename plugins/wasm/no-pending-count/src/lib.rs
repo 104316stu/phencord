@@ -26,7 +26,7 @@ pub struct NoPendingCountSettings {
       label = "Hide Friend Requests Count",
       description = "Hide incoming friend requests count",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub hide_friend_requests_count:  bool,
    #[setting(
@@ -34,7 +34,7 @@ pub struct NoPendingCountSettings {
       label = "Hide Message Requests Count",
       description = "Hide message requests count",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub hide_message_requests_count: bool,
    #[setting(
@@ -42,7 +42,7 @@ pub struct NoPendingCountSettings {
       label = "Hide Premium Offers Count",
       description = "Hide nitro offers count",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub hide_premium_offers_count:   bool,
 }
@@ -193,7 +193,7 @@ fn is_hideable_badge(node: &UiNodeSnapshot, settings: NoPendingCountSettings) ->
     authors = ["aerosstube"],
     tags = ["Notifications", "Appearance"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [DynamicTheme],
     needs_v2 = [UiTapLayout],
     hooks = [UiLayout],

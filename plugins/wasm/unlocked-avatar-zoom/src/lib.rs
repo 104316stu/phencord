@@ -75,7 +75,7 @@ pub fn zoom_multiplier_to_x100(zoom: f64) -> u32 {
     authors = ["aerosstube"],
     tags = ["Media", "Utility"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [],
     needs_v2 = [ClientPolicy],
 )]

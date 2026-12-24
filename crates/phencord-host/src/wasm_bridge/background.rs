@@ -38,6 +38,7 @@ use super::{
       StartPublisher,
    },
    registry::has_active_grant_v2,
+   restart,
    sync_config,
    v2_backend_policy,
    worker::log_panic,
@@ -68,6 +69,7 @@ pub(crate) fn choose_for_boot(cfg: &PhencordConfig) -> bool {
    let Some(lock) = bridge_get() else {
       return false;
    };
+   restart::note_boot(cfg);
    let chosen = {
       let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
       st.swap_config(cfg);

@@ -53,7 +53,7 @@ pub struct BlurNsfwSettings {
     authors = ["aerosstube"],
     tags = ["Privacy", "Appearance"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [Gateway, IncomingMessage],
 )]
 #[derive(Debug)]

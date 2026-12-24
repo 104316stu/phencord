@@ -71,7 +71,7 @@ fn manifest_declares_v2_grants_scopes_and_non_restart_settings() {
    assert_eq!(m.base.id, "ircColors");
    assert_eq!(m.base.name, "IrcColors");
    assert_eq!(m.base.tags, vec!["Appearance", "Customisation"]);
-   assert!(m.base.requires_restart);
+   assert!(!m.base.requires_restart);
    assert!(!m.base.default_enabled);
    assert_eq!(m.base.needs, vec![Grant::Gateway]);
    assert_eq!(m.needs_v2, vec![GrantV2::UiTapText]);

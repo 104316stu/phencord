@@ -56,7 +56,7 @@ pub struct NoBlockedMessagesSettings {
       label = "Ignore Messages",
       description = "Completely ignores incoming messages from blocked and ignored (if enabled) users",
       default = false,
-      requires_restart = true
+      requires_restart = false
    )]
    pub ignore_messages:        bool,
    #[setting(

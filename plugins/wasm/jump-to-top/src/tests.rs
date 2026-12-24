@@ -88,7 +88,7 @@ fn manifest_matches_catalog() {
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Chat", "Utility"]);
    assert!(!m.base.default_enabled);
-   assert!(m.base.requires_restart);
+   assert!(!m.base.requires_restart);
    assert!(m.base.settings.is_empty());
    assert_eq!(m.base.needs, vec![
       Grant::Gateway,

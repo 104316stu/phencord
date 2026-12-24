@@ -53,7 +53,7 @@ pub struct MemberCountSettings {
       label = "Tool Tip",
       description = "Show member count on the server tooltip",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub tool_tip:       bool,
    #[setting(
@@ -61,7 +61,7 @@ pub struct MemberCountSettings {
       label = "Member List",
       description = "Show member count in the member list",
       default = true,
-      requires_restart = true
+      requires_restart = false
    )]
    pub member_list:    bool,
    #[setting(

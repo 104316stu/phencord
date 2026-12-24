@@ -64,8 +64,8 @@ fn manifest_matches_catalog() {
       "replaceElements",
       "dearrowByDefault"
    ]);
-   assert!(m.base.settings[0].requires_restart);
-   assert!(m.base.settings[1].requires_restart);
+   assert!(!m.base.settings[0].requires_restart);
+   assert!(!m.base.settings[1].requires_restart);
    assert!(!m.base.settings[2].requires_restart);
    match &m.base.settings[1].kind {
       SettingKind::Select(spec) => {
