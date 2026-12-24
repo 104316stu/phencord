@@ -22,6 +22,8 @@ use super::{
    TRANSLATE,
    Window,
    languages,
+   permissions,
+   permissions_view,
 };
 use crate::{
    gpui::{
@@ -117,6 +119,9 @@ pub(crate) fn build() -> Option<RawAnyElement> {
       Window::Translate => translate(&b, &config),
       Window::AutoTranslateOn => auto_translate_on(&b, &config),
       Window::Timestamps(picker) => timestamps(&b, &picker, Clock::live())?,
+      Window::Permissions { chosen } => {
+         permissions_view::window(&b, &*permissions::shown()?, usize::from(chosen))?
+      },
    };
    let all = b.style_div(cover(b.flex(b.raw_div())), |s| {
       s.align_items(ALIGN_CENTER);
@@ -127,7 +132,7 @@ pub(crate) fn build() -> Option<RawAnyElement> {
 }
 
 /// The box of a window, with its title and the button that closes it.
-fn card(b: &Builder, title: &str) -> RawDiv {
+pub(super) fn card(b: &Builder, title: &str) -> RawDiv {
    let card = b.style_div(b.flex_col(b.flex(b.raw_div())), |s| {
       s.position(POSITION_RELATIVE);
       s.width(gpui_px(WIDTH));
@@ -333,7 +338,7 @@ fn timestamps(b: &Builder, picker: &Picker, clock: Clock) -> Option<RawDiv> {
 
 /// A line of text that changes too often to be kept, unlike those of
 /// `Builder::text_line`.
-fn owned_line(b: &Builder, text: &str, px: f32, color: Hsla) -> Option<RawDiv> {
+pub(super) fn owned_line(b: &Builder, text: &str, px: f32, color: Hsla) -> Option<RawDiv> {
    let line = b.style_div(b.raw_div(), |s| {
       s.font_size(px);
       s.line_height((px * 1.3).round());

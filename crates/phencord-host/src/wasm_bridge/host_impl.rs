@@ -144,6 +144,13 @@ impl HostBackend for LoaderHostBackend {
    }
 
    fn publish_panel_snapshot(&self, p: &str, id: &str, json: &str) -> Result<(), HostError> {
+      if let Some(valid) = crate::gpui::publish_permissions(p, id, json) {
+         return if valid {
+            Ok(())
+         } else {
+            Err(HostError::InvalidArgument)
+         };
+      }
       let opened = crate::gpui::publish_history(
          p,
          id,
