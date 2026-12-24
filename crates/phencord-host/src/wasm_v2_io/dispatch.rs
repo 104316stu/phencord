@@ -5,6 +5,8 @@
 // Glue entrypoints consumed by `wasm_bridge` after Stage 0C-1 merges.
 #![cfg_attr(not(test), allow(dead_code))]
 
+use std::sync::Once;
+
 use phencord_sdk::{
    MenuRowPlace,
    MenuRowStyle,
@@ -80,7 +82,15 @@ pub(crate) fn dispatch_on_ui(
    };
    let allow_mouse = state::plugin_allows_ui_mouse(plugin_id);
    let ops = cb(plugin_id, snap);
-   validate_and_bound_ui_ops(ops, allow_mouse, frame_ops_used).unwrap_or_default()
+   validate_and_bound_ui_ops(ops, allow_mouse, frame_ops_used).unwrap_or_else(|err| {
+      static FIRST: Once = Once::new();
+      FIRST.call_once(|| {
+         log::warn!(
+            "wasm_v2_io: left out what `{plugin_id}` draws, {frame_ops_used} operations in this frame: {err:?}"
+         );
+      });
+      Vec::new()
+   })
 }
 
 /// Invokes the registered `on_ui_text` callback and validates/bounds returned

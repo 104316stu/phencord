@@ -26,7 +26,9 @@ pub const MAX_UI_TEXT_SCOPES: usize = 16;
 pub const MAX_UI_PARENT_DEPTH: u8 = 4;
 pub const MAX_UI_ANCESTORS: usize = 16;
 pub const MAX_UI_OPS_PER_NODE: usize = 16;
-pub const MAX_UI_OPS_PER_FRAME: usize = 128;
+/// A frame that draws the whole window has all messages, members and channels
+/// on screen in it, with a few operations each.
+pub const MAX_UI_OPS_PER_FRAME: usize = 4096;
 pub const MAX_UI_BOX_CHILDREN: usize = 16;
 pub const MAX_UI_TEXT_OPS: usize = 64;
 pub const MAX_UI_TEXT_BYTES: usize = 4 * 1024;
@@ -363,7 +365,7 @@ pub fn validate_local_overlay_request(req: &LocalOverlayRequest) -> Result<(), H
    Ok(())
 }
 
-/// Validates and bounds `on-ui` mutation ops (`<= 16/node`, `<= 128/frame`,
+/// Validates and bounds `on-ui` mutation ops (`<= 16/node`, `<= 4096/frame`,
 /// mouse grant gated).
 pub fn validate_and_bound_ui_ops(
    ops: Vec<UiOp>,
