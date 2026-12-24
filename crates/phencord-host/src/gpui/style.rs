@@ -468,37 +468,29 @@ impl<'a> StyleMut<'a> {
       }
    }
 
-   #[inline]
-   fn write_edge_lengths(&mut self, off: usize, edges: &EdgeLengths) {
-      if let Some(v) = edges.top {
-         self.write_u64(off, encode_length(v));
-      }
-      if let Some(v) = edges.right {
-         self.write_u64(off + 8, encode_length(v));
-      }
-      if let Some(v) = edges.bottom {
-         self.write_u64(off + 16, encode_length(v));
-      }
-      if let Some(v) = edges.left {
-         self.write_u64(off + 24, encode_length(v));
+   /// Writes the lengths that are given of four after each other.
+   fn write_lengths(&mut self, off: usize, lengths: [Option<LengthVal>; 4]) {
+      for (at, length) in lengths.into_iter().enumerate() {
+         if let Some(length) = length {
+            self.write_u64(off + at * size_of::<u64>(), encode_length(length));
+         }
       }
    }
 
    #[inline]
+   fn write_edge_lengths(&mut self, off: usize, edges: &EdgeLengths) {
+      self.write_lengths(off, [edges.top, edges.right, edges.bottom, edges.left]);
+   }
+
+   #[inline]
    fn write_corner_radii(&mut self, radii: &CornerRadii) {
-      let off = self.st.corner_radii;
-      if let Some(v) = radii.top_left {
-         self.write_u64(off, encode_length(v));
-      }
-      if let Some(v) = radii.top_right {
-         self.write_u64(off + 8, encode_length(v));
-      }
-      if let Some(v) = radii.bottom_right {
-         self.write_u64(off + 16, encode_length(v));
-      }
-      if let Some(v) = radii.bottom_left {
-         self.write_u64(off + 24, encode_length(v));
-      }
+      let lengths = [
+         radii.top_left,
+         radii.top_right,
+         radii.bottom_right,
+         radii.bottom_left,
+      ];
+      self.write_lengths(self.st.corner_radii, lengths);
    }
 
    /// Reads the alpha of an existing solid background fill (`Option<Fill>` tag
