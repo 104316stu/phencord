@@ -477,11 +477,11 @@ impl<'a> UiNode<'a> {
 
    /// Takes the frame, colours and spacing Discord gave the element.
    pub(super) fn clear_style(&mut self) -> bool {
-      let at = self.inter as usize - self.div as usize + self.syms.style_off;
-      // SAFETY: `div` is live and not laid out yet, `inter` is in it. The
+      let (inter_of, style_off) = (self.syms.div_interactivity, self.syms.style_off);
+      // SAFETY: `div` is live and not laid out yet, the offset verified. The
       // element with the old style belongs to the frame, which drops it.
       unsafe {
-         let Some(old) = crate::gpui::live_div::take_style(self.div, at) else {
+         let Some(old) = crate::gpui::live_div::take_style(self.div, inter_of, style_off) else {
             return false;
          };
          let len = raw::children_len(self.div);

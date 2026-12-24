@@ -6,7 +6,6 @@ use super::{
       Builder,
       style_live_div,
    },
-   raw_div::RawDiv,
    style::{
       OVERFLOW_HIDDEN,
       POSITION_ABSOLUTE,
@@ -44,19 +43,25 @@ pub(crate) unsafe fn hide(div: *mut u8) -> bool {
 /// into the frame and can be removed again, so that Discord frees it.
 ///
 /// # Safety
-/// `div` must be a live `Div` that is not laid out yet, `style_at` the offset
-/// of the box with its base style.
-pub(crate) unsafe fn take_style(div: *mut u8, style_at: usize) -> Option<RawAnyElement> {
-   if style_at + size_of::<usize>() > size_of::<RawDiv>() {
-      return None;
-   }
+/// `div` must be a live `Div` that is not laid out yet, `inter_of` what gives
+/// the `Interactivity` of a `Div`, and `style_off` the offset of the box with
+/// the base style in that.
+pub(crate) unsafe fn take_style(
+   div: *mut u8,
+   inter_of: unsafe extern "C" fn(*mut u8) -> *mut u8,
+   style_off: usize,
+) -> Option<RawAnyElement> {
    let b = Builder::new(SYMBOLS.get()?);
    let mut new = b.raw_div();
    // SAFETY: per the contract; both are whole `Div`s, so that each of them has
-   // a box of its own at `style_at`.
+   // a box of its own at `style_off`.
    unsafe {
-      let theirs = div.add(style_at).cast::<*mut u8>();
-      let ours = (&raw mut new).cast::<u8>().add(style_at).cast::<*mut u8>();
+      let (theirs, ours) = (inter_of(div), inter_of((&raw mut new).cast()));
+      if theirs.is_null() || ours.is_null() {
+         return None;
+      }
+      let theirs = theirs.add(style_off).cast::<*mut u8>();
+      let ours = ours.add(style_off).cast::<*mut u8>();
       let (old, plain) = (theirs.read_unaligned(), ours.read_unaligned());
       if old.is_null() || plain.is_null() {
          return None;
