@@ -46,6 +46,14 @@ pub(crate) fn any() -> bool {
    ANY.load(Ordering::Relaxed)
 }
 
+/// Whether the message is marked as deleted.
+pub(crate) fn is_marked(message: u64) -> bool {
+   any() && {
+      let marked = MARKED.lock().unwrap_or_else(PoisonError::into_inner);
+      marked.as_ref().is_some_and(|ids| ids.contains(&message))
+   }
+}
+
 /// Whether a picture with these corners is round: people and servers are.
 fn is_round([_, _, width, height]: [f32; 4], corners: [f32; 4]) -> bool {
    let half = width.min(height) / 2.0;
@@ -62,8 +70,7 @@ fn is_deleted<'a>(path: impl Iterator<Item = (&'a str, Option<u64>)>) -> bool {
    let mut inside = false;
    for (name, number) in path {
       if name == ROW {
-         let marked = MARKED.lock().unwrap_or_else(PoisonError::into_inner);
-         inside = number.is_some_and(|id| marked.as_ref().is_some_and(|ids| ids.contains(&id)));
+         inside = number.is_some_and(is_marked);
       } else if inside && name.to_ascii_lowercase().contains("avatar") {
          return false;
       }
@@ -128,6 +135,7 @@ mod tests {
       assert!(!mark(7, false) && !any());
       assert!(mark(7, true), "the first one");
       assert!(!mark(8, true) && any());
+      assert!(is_marked(7) && !is_marked(9));
       assert!(gray(7, "picture", 8.0, None));
       assert!(gray(7, "picture", 8.0, Some([99.0, 210.0])));
       assert!(!gray(9, "picture", 8.0, None), "not deleted");

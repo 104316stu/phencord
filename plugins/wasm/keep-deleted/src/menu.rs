@@ -85,7 +85,6 @@ impl KeepDeleted {
          },
          MenuKind::Channel | MenuKind::User if self.in_channel(target).next().is_some() => {
             let row = MenuRow::new(MENU_CLEAR_CHANNEL, "Clear Message Log")
-               .icon("PaperClock")
                .danger()
                .group_end(&["mark-channel-read", "mark-channel-unread", "=Mark As Read"]);
             vec![row.build()]

@@ -7,7 +7,6 @@ use crate::{
    KeepDeleted,
    entry::{
       Look,
-      can_come_back,
       has_text,
       text_of,
    },
@@ -68,10 +67,7 @@ impl KeepDeleted {
                .get(id)
                .is_some_and(|m| m.missing && m.look != Look::Gone)
          })
-         .filter(move |&id| {
-            let line = self.log.get(id).filter(|line| has_text(line));
-            line.is_some_and(|line| !is_restored || !can_come_back(line))
-         })
+         .filter(move |&id| !is_restored && self.log.get(id).is_some_and(has_text))
    }
 
    /// Discord drew `place`. A deleted message it should have drawn next to it,

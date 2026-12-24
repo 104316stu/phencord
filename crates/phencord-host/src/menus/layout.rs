@@ -272,10 +272,11 @@ unsafe fn write_item_meta(
    id: SharedString,
 ) {
    // `2.0.101686+` (`0x220`-byte `MenuItem`): tail shifted by +0x10/+0x11.
-   let (icons, danger, last) = if app_item_stride() >= MAX_APP_ITEM_SIZE {
-      (0x1D8, 0x1E9, 0x1EF)
+   // There the tone is 2 for the red rows, such as "Delete Message".
+   let (icons, (danger, red), last) = if app_item_stride() >= MAX_APP_ITEM_SIZE {
+      (0x1D8, (0x1EE, 2), 0x1EF)
    } else {
-      (0x1C8, 0x1D8, 0x1DE)
+      (0x1C8, (0x1D8, 1), 0x1DE)
    };
    // SAFETY: the caller upholds the contract above.
    unsafe {
@@ -294,7 +295,7 @@ unsafe fn write_item_meta(
       if let Some(icon) = item.icon.and_then(crate::gpui::icon_id) {
          meta.add(icons).cast::<u16>().write(icon);
       }
-      *meta.add(danger) = u8::from(item.danger);
+      *meta.add(danger) = if item.danger { red } else { 0 };
       *meta.add(last) = 0xFF;
    }
 }

@@ -113,6 +113,8 @@ impl Author {
 #[serde(default)]
 struct Saved {
    author:             Option<Author>,
+   /// The name of the author in the server.
+   nick:               Option<String>,
    content:            String,
    #[serde(rename = "type")]
    kind:               u64,
@@ -178,6 +180,8 @@ enum Format {
    Json,
    /// `name, files, user, picture, text`, with escapes.
    Fields,
+   /// `name, files, text`: the first version did not save who it was.
+   Named,
 }
 
 /// A line of the log: a deleted message that may be shown.
@@ -242,6 +246,7 @@ fn read_line(line: &str, channel: u64, oldest: u64) -> Option<(u64, Option<Line>
    let format = match head.get(1..) {
       Some("*") => Some(Format::Json),
       Some("+") => Some(Format::Fields),
+      Some("") if !rest.is_empty() => Some(Format::Named),
       _ => None,
    };
    let line = look.zip(format).filter(|_| logged >= oldest);
@@ -283,9 +288,19 @@ impl Line {
       if self.format == Format::Json {
          return serde_json::from_str(&self.rest).ok();
       }
-      let mut fields = self.rest.splitn(5, '\t').map(unescape);
-      let (name, files, user) = (fields.next()?, fields.next()?, fields.next()?);
-      let (avatar, mut content) = (fields.next()?, fields.next()?);
+      let has_user = self.format == Format::Fields;
+      let count = if has_user { 5 } else { 3 };
+      let mut fields = self.rest.splitn(count, '\t').map(unescape);
+      let (name, files) = (fields.next()?, fields.next()?);
+      let (user, avatar) = if has_user {
+         (fields.next()?, fields.next()?)
+      } else {
+         (String::new(), String::new())
+      };
+      let mut content = fields.next()?;
+      if name.is_empty() {
+         return None;
+      }
       if !files.is_empty() {
          if !content.is_empty() {
             content.push('\n');
@@ -294,7 +309,7 @@ impl Line {
       }
       Some(Saved {
          author: Some(Author {
-            id: Some(user),
+            id: Some(user).filter(|user| !matches!(&**user, "" | "0")),
             username: name.clone(),
             global_name: Some(name),
             avatar: Some(avatar).filter(|avatar| !avatar.is_empty()),
@@ -305,15 +320,31 @@ impl Line {
       })
    }
 
+   /// Whether it says who wrote the message only by name.
+   fn has_only_name(&self) -> bool {
+      self.format == Format::Named
+         || (self.format == Format::Fields && self.rest.split('\t').nth(2) == Some("0"))
+   }
+
    /// The message as JSON. `authors` are those of the page: what was saved may
    /// be an old name or picture, and Discord would take it over.
    fn to_message(
       &self,
       channel: u64,
       authors: &HashMap<Cow<'_, str>, &RawValue>,
+      names: &Names,
    ) -> Option<Box<RawValue>> {
       let mut saved = self.saved()?;
       let mut author = saved.author.take()?;
+      if author.id.is_none() && self.has_only_name() {
+         match names.0.get(&author.username) {
+            Some(Some((id, avatar))) => {
+               author.id = Some(id.clone());
+               author.avatar.clone_from(avatar);
+            },
+            _ => author.id = Some(stand_in(&author.username).to_string()),
+         }
+      }
       author.complete();
       saved.mentions.iter_mut().for_each(Author::complete);
       let user = author.id.as_deref()?;
@@ -374,6 +405,56 @@ struct UserHead<'a> {
    id: Cow<'a, str>,
 }
 
+/// The id and picture behind each name, None if several people have it.
+#[derive(Default)]
+struct Names(HashMap<String, Option<(String, Option<String>)>>);
+
+impl Names {
+   fn add(&mut self, author: Author, nick: Option<String>) {
+      let Some(id) = author.id else {
+         return;
+      };
+      for name in [Some(author.username), author.global_name, nick] {
+         let Some(name) = name.filter(|name| !name.is_empty()) else {
+            continue;
+         };
+         let known = self
+            .0
+            .entry(name)
+            .or_insert_with(|| Some((id.clone(), author.avatar.clone())));
+         if known.as_ref().is_some_and(|(other, _)| *other != id) {
+            *known = None;
+         }
+      }
+   }
+
+   /// The people in the page and those who wrote `lines`.
+   fn of(page: &[&RawValue], lines: &[Line]) -> Self {
+      let mut names = Self::default();
+      for author in page {
+         if let Ok(author) = serde_json::from_str(author.get()) {
+            names.add(author, None);
+         }
+      }
+      for saved in lines.iter().filter_map(Line::saved) {
+         // A webhook has any name.
+         if let Some(author) = saved.author.filter(|_| saved.webhook_id.is_none()) {
+            names.add(author, saved.nick);
+         }
+      }
+      names
+   }
+}
+
+/// The id of somebody of whom only the name is known: always the same, and far
+/// below that of any account.
+fn stand_in(name: &str) -> u64 {
+   let hash = name.bytes().fold(0xCBF2_9CE4_8422_2325_u64, |hash, byte| {
+      (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
+   });
+   (hash >> 24) | 1
+}
+
 /// A page with the deleted messages in it.
 #[derive(Debug, Default)]
 pub(super) struct Merged {
@@ -403,11 +484,16 @@ pub(super) fn merge(body: &str, page: Page, lines: &[Line]) -> Option<Merged> {
       let user: UserHead<'_> = serde_json::from_str(head.author.get()).ok()?;
       authors.entry(user.id).or_insert(head.author);
    }
+   let names = if lines.iter().any(Line::has_only_name) {
+      Names::of(&authors.values().copied().collect::<Vec<_>>(), lines)
+   } else {
+      Names::default()
+   };
    let added: Vec<(u64, Box<RawValue>)> = lines
       .iter()
       .filter(|line| page.has_room_for(line.id, &ids))
       .filter(|line| ids.binary_search_by(|id| line.id.cmp(id)).is_err())
-      .filter_map(|line| Some((line.id, line.to_message(page.channel, &authors)?)))
+      .filter_map(|line| Some((line.id, line.to_message(page.channel, &authors, &names)?)))
       .take(page.room(ids.len()))
       .collect();
    if added.is_empty() {

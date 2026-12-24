@@ -1522,6 +1522,7 @@ fn allowlisted_icons_cover_at_and_all_wasm_plugin_icons() {
       "EyeSlash",
       "Folder",
       "Keyboard",
+      "PaperClock",
    ] {
       assert_eq!(
          ui_bridge::allowlisted_icon_name(icon),

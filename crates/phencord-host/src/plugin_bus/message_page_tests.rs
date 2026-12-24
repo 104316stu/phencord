@@ -148,6 +148,44 @@ fn authors_look_as_they_do_now() {
 }
 
 #[test]
+fn who_is_only_known_by_name_is_looked_for() {
+   let line = |id: u64, look: &str, rest: &str| format!("{id}\t50\t{CHANNEL}\t{look}\t{rest}");
+   let json = |id: &str, name: &str, nick: &str| {
+      let author = serde_json::json!({ "id": id, "username": name, "avatar": "pic" });
+      serde_json::json!({ "author": author, "nick": nick, "content": "x" }).to_string()
+   };
+   let block = [
+      "0".to_owned(),
+      line(10, "R", "now\t\tin the page"),
+      line(11, "R", "Nick\t[a.png]\tin the log"),
+      line(12, "R", "two\t\tsomebody"),
+      line(13, "R+", "gone\t\t0\t\tsomebody"),
+      line(14, "R", "gone\t\tthe same"),
+      line(15, "R", "\t\tnobody"),
+      line(20, "R*", &json("8", "u", "Nick")),
+      line(21, "R*", &json("9", "two", "")),
+      line(22, "R*", &json("8", "two", "")),
+   ]
+   .join("\n");
+   let entries = BTreeMap::from([("log.0".to_owned(), block)]);
+   let lines = lines_of(&entries, CHANNEL, 0);
+   let all = merge(&body(&[30]), page(Part::Latest, 50), &lines).unwrap();
+   let all: Vec<Value> = serde_json::from_str(&all.body).unwrap();
+   let author = |id: u64| {
+      let message = all.iter().find(|m| m["id"] == id.to_string())?;
+      Some(message["author"].clone())
+   };
+   assert_eq!(author(10), author(30), "as in the page");
+   let nick = author(11).unwrap();
+   assert_eq!((&nick["id"], &nick["avatar"]), (&"8".into(), &"pic".into()));
+   assert_eq!(author(12).unwrap()["id"], stand_in("two").to_string());
+   assert_eq!(author(13), author(14));
+   assert_eq!(author(14).unwrap()["id"], stand_in("gone").to_string());
+   assert!(author(15).is_none());
+   assert!((1..1 << 40).contains(&stand_in("")));
+}
+
+#[test]
 fn text_of_others_stays_text() {
    let evil = r#""}],"x\u0000":[{"id":"1"#;
    let mut lines = lost(&[25]);
@@ -201,9 +239,12 @@ fn the_log_is_read_as_the_plugin_writes_it() {
 
    let old = "1\n10\t50\t900\tR\tn\tf\ttext\n11\t50\t900\tP+\tn\\tm\ta.png\t8\thash\ta\\nb\\\\\n12\t9\t900\tR*\t{}\n13\t50\t901\tR*\t{}\nx";
    let lines = lines_of(&entries(&["0", old]), CHANNEL, 10);
-   assert_eq!(lines.len(), 1, "not without a user, not when too old");
+   assert_eq!(lines.len(), 2, "not when too old");
    let all = merge("[]", page(Part::Latest, 50), &lines).unwrap();
    let all: Vec<Value> = serde_json::from_str(&all.body).unwrap();
+   assert_eq!(all[1]["content"], "text\nf");
+   assert_eq!(all[1]["author"]["global_name"], "n");
+   assert_eq!(all[1]["author"]["id"], stand_in("n").to_string());
    assert_eq!(all[0]["content"], "a\nb\\\na.png");
    assert_eq!(all[0]["author"]["username"], "n\tm");
    assert_eq!(all[0]["author"]["avatar"], "hash");

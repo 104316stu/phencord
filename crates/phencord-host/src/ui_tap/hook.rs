@@ -18,6 +18,7 @@ use std::{
    time::Instant,
 };
 
+mod deleted_bar;
 mod frames;
 mod own;
 mod reply;
@@ -363,6 +364,8 @@ unsafe fn before_div_with(
          static FIRST: std::sync::Once = std::sync::Once::new();
          FIRST.call_once(|| log::info!("ui_tap: message bar found: {}", bar.is_some()));
          up = [bar; MAX_PARENT_LEVELS];
+         // SAFETY: the `Div` of every frame is live while its layout runs.
+         unsafe { deleted_bar::hide(s, bar, syms) };
       }
       let parent_key = s.last().map(|p| p.key);
       let parent_scopes = s.last().map(|p| p.meta.scopes);
