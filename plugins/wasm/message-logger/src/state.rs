@@ -93,28 +93,29 @@ pub struct MessageLoggerSettings {
    pub max_entries:     f64,
 }
 
-pub(crate) fn escape_logger_markdown(s: &str) -> String {
-   s.replace("```", "\\`\\`\\`")
-      .replace("||", "\\|\\|")
-      .replace("~~", "\\~\\~")
-}
-
 pub(crate) const MAX_TOTAL_HISTORY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ID_BYTES: usize = 64;
 /// Old versions of one message that are saved.
 const MAX_SAVED_EDITS_BYTES: usize = 16 * 1024;
 /// Start of the lines of other people's messages and of own ones.
-const LINE_OTHER: &str = "1";
-const LINE_OWN: &str = "2";
+const LINE_OTHER: &str = "3";
+const LINE_OWN: &str = "4";
+/// The same in earlier releases, which did not save the times.
+const LINE_OTHER_TIMELESS: &str = "1";
+const LINE_OWN_TIMELESS: &str = "2";
+/// In place of a time that is not known.
+const UNKNOWN_TIME: &str = "?";
 
 /// Whether a line of the log is about an own message.
 pub(crate) fn is_own_line(line: &str) -> bool {
-   line.split('\t').next() == Some(LINE_OWN)
+   matches!(line.split('\t').next(), Some(LINE_OWN | LINE_OWN_TIMELESS))
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct EditHistoryEntry {
    pub(crate) content: String,
+   /// The edit that wrote this, as in [`LoggedMessage::edited_at`].
+   pub(crate) since:   String,
 }
 
 #[derive(Clone, Debug)]
@@ -132,7 +133,7 @@ impl LoggedMessage {
    pub(crate) fn byte_size(&self) -> usize {
       self.edits.iter().fold(
          self.id.len().saturating_add(self.latest_content.len()),
-         |acc, e| acc.saturating_add(e.content.len()),
+         |acc, e| acc.saturating_add(e.content.len() + e.since.len()),
       )
    }
 
@@ -153,6 +154,7 @@ impl LoggedMessage {
       push_field(&mut line, &self.edited_at);
       push_field(&mut line, &self.latest_content);
       for edit in &self.edits[self.edits.len() - kept..] {
+         push_field(&mut line, &edit.since);
          push_field(&mut line, &edit.content);
       }
       line
@@ -160,23 +162,33 @@ impl LoggedMessage {
 
    pub(crate) fn from_line(id: String, line: &str) -> Option<Self> {
       let mut fields = line.split('\t');
-      let own = match fields.next()? {
-         LINE_OWN => true,
-         LINE_OTHER => false,
+      let (own, has_times) = match fields.next()? {
+         LINE_OWN => (true, true),
+         LINE_OTHER => (false, true),
+         LINE_OWN_TIMELESS => (true, false),
+         LINE_OTHER_TIMELESS => (false, false),
          _ => return None,
       };
+      let edited_at = field_text(fields.next()?);
+      let latest_content = field_text(fields.next()?);
+      let mut edits = Vec::new();
+      while let Some(field) = fields.next() {
+         let (since, content) = if has_times {
+            (field_text(field), fields.next()?)
+         } else {
+            (UNKNOWN_TIME.to_owned(), field)
+         };
+         edits.push(EditHistoryEntry {
+            content: field_text(content),
+            since,
+         });
+      }
       Some(Self {
          id,
          own,
-         edited_at: field_text(fields.next()?),
-         latest_content: field_text(fields.next()?),
-         edits: fields
-            .map(|f| {
-               EditHistoryEntry {
-                  content: field_text(f),
-               }
-            })
-            .collect(),
+         edited_at,
+         latest_content,
+         edits,
       })
    }
 }
@@ -242,17 +254,21 @@ impl MessageLoggerState {
       self.touch(&id);
    }
 
+   /// Takes what a known message says now. Returns whether it has old versions.
    pub(crate) fn record_content_update(
       &mut self,
       id: &str,
       incoming_content: String,
+      edited_at: String,
       log_edits: bool,
       max_edits_per_msg: usize,
-   ) -> Vec<EditHistoryEntry> {
+   ) -> bool {
       let Some(existing) = self.entries.get_mut(id) else {
-         return Vec::new();
+         return false;
       };
       let old_bytes = existing.byte_size();
+      let since = existing.edited_at.clone();
+      existing.edited_at = edited_at.max(since.clone());
       if existing.latest_content != incoming_content {
          let prev_content = std::mem::replace(&mut existing.latest_content, incoming_content);
          if log_edits
@@ -268,17 +284,18 @@ impl MessageLoggerState {
             }
             existing.edits.push(EditHistoryEntry {
                content: prev_content,
+               since,
             });
          }
       }
       let new_bytes = existing.byte_size();
-      let edits = existing.edits.clone();
+      let has_edits = !existing.edits.is_empty();
       self.total_bytes = self
          .total_bytes
          .saturating_sub(old_bytes)
          .saturating_add(new_bytes);
       self.touch(id);
-      edits
+      has_edits
    }
 }
 
@@ -290,6 +307,32 @@ pub(crate) fn edited_second(msg: &Value) -> String {
       .and_then(|t| t.get(..19))
       .unwrap_or_default()
       .to_owned()
+}
+
+/// Unix time of what [`edited_second`] returned: 0 if it is not known, `None`
+/// if there was no edit.
+pub(crate) fn unix_seconds(second: &str) -> Option<i64> {
+   if second.is_empty() {
+      return None;
+   }
+   let part = |range: std::ops::Range<usize>| second.get(range)?.parse::<i64>().ok();
+   let parse = || {
+      let (year, month, day) = (part(0..4)?, part(5..7)?, part(8..10)?);
+      let time = part(11..13)? * 3_600 + part(14..16)? * 60 + part(17..19)?;
+      // Years that begin in March, so that a leap day is the last one.
+      let (year, month) = if month > 2 {
+         (year, month - 3)
+      } else {
+         (year - 1, month + 9)
+      };
+      let days = year * 365 + year.div_euclid(4) - year.div_euclid(100)
+         + year.div_euclid(400)
+         + (month * 153 + 2) / 5
+         + day
+         - 719_469;
+      Some(days * 86_400 + time)
+   };
+   Some(parse().filter(|&unix| unix > 0).unwrap_or(0))
 }
 
 pub(crate) fn json_str_id(val: &Value) -> Option<String> {
