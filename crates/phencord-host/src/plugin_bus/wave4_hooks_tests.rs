@@ -171,7 +171,7 @@ fn sync_wave4_hooks_is_lazy_when_disabled_and_skips_none_when_forced() {
    }
    assert_eq!(forced_summary, Wave3InstallSummary {
       installed: 0,
-      skipped:   11,
+      skipped:   14,
       failed:    0,
    });
 
