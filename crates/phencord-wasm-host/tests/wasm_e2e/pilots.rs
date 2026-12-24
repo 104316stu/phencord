@@ -186,7 +186,7 @@ fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
          default_val: 2.0,
          min:         1.0,
          max:         5.0,
-         step:        1.0,
+         step:        0.5,
          unit:        "x".to_owned(),
       })
    );
