@@ -14,7 +14,7 @@ use std::{
 
 use phencord_wasm_host::HostBackend;
 
-use super::host_impl_core::LoaderHostBackend;
+use super::host_impl::LoaderHostBackend;
 
 static BACKEND: RwLock<Option<Arc<LoaderHostBackend>>> = RwLock::new(None);
 
@@ -33,12 +33,7 @@ pub(crate) fn with_entries<R>(
    plugin: &str,
    f: impl FnOnce(&BTreeMap<String, String>) -> R,
 ) -> Option<R> {
-   let backend = backend()?;
-   let cache = backend
-      .store_cache
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner);
-   cache.get(plugin)?.as_ref().ok().map(f)
+   backend()?.with_entries(plugin, f)
 }
 
 /// Whom the user does not want logged, from the settings of a plugin.
