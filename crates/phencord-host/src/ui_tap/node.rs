@@ -428,6 +428,13 @@ impl<'a> UiNode<'a> {
       unsafe { raw::fill_background(self.inter, self.syms.style_off, off, hsla) };
    }
 
+   /// Appends `elem`, which must have been built for this frame.
+   pub(super) fn push_element(&mut self, elem: crate::gpui::RawAnyElement) -> bool {
+      // SAFETY: `div` is live and not laid out yet while this node exists;
+      // `elem` was built for this frame.
+      unsafe { raw::insert_child(self.div, usize::MAX, elem) }
+   }
+
    /// [`Self::insert`] for a button of the chat bar with more than `ui` can
    /// say.
    pub(super) fn insert_chat_button(

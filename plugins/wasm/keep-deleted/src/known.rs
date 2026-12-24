@@ -25,6 +25,9 @@ const FLAG_EPHEMERAL: u64 = 1 << 6;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Text {
    pub name:    String,
+   /// The author and the hash of their picture; 0 and empty if not known.
+   pub user:    u64,
+   pub avatar:  String,
    pub content: String,
    /// Files and stickers, one per line.
    pub extra:   String,
@@ -32,7 +35,7 @@ pub struct Text {
 
 impl Text {
    fn bytes(&self) -> usize {
-      self.name.len() + self.content.len() + self.extra.len()
+      self.name.len() + self.avatar.len() + self.content.len() + self.extra.len()
    }
 }
 
@@ -110,6 +113,8 @@ struct User<'a> {
    username:    Option<Cow<'a, str>>,
    #[serde(default, borrow)]
    global_name: Option<Cow<'a, str>>,
+   #[serde(default, borrow)]
+   avatar:      Option<Cow<'a, str>>,
 }
 
 impl User<'_> {
@@ -166,6 +171,12 @@ pub fn read(json: &str) -> Option<(Place, Option<Text>)> {
    }
    let text = Text {
       name:    nick.unwrap_or(author.name()).to_owned(),
+      user:    author
+         .id
+         .as_deref()
+         .and_then(|id| id.parse().ok())
+         .unwrap_or(0),
+      avatar:  cut(author.avatar.as_deref().unwrap_or_default(), 64).to_owned(),
       content: plain(cut(content, MAX_CONTENT_BYTES), mentions),
       extra:   cut(&extra.join("\n"), 1_024).to_owned(),
    };
