@@ -429,17 +429,7 @@ impl<'a> UiNode<'a> {
          "page" => Part::Page,
          "content" => Part::Content,
          "row" => Part::Row,
-         "title" => {
-            crate::gpui::history_saw_title(self.label());
-            Part::Title
-         },
-         // Discord's icon for the page; the name is drawn with ours.
-         "titleicon" => {
-            if crate::gpui::history_is_shown() {
-               let _ = self.remove(0);
-            }
-            return;
-         },
+         "titleicon" => Part::TitleIcon,
          "quests" => {
             // Discord marks this row for the page both share.
             if let Some(off) = self
@@ -457,6 +447,12 @@ impl<'a> UiNode<'a> {
       let Some(elem) = crate::gpui::build_history(part) else {
          return;
       };
+      if part == Part::TitleIcon {
+         let _ = self.remove(0);
+         // SAFETY: as below.
+         unsafe { raw::insert_child(self.div, 0, elem) };
+         return;
+      }
       if part != Part::Row {
          // The first child of the content is its background.
          let keep = usize::from(part == Part::Content);

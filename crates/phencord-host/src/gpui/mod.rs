@@ -85,9 +85,9 @@ pub(crate) use page_history::{
    is_shown as history_is_shown,
    publish as publish_history,
    replaces_quests as history_replaces_quests,
-   saw_title as history_saw_title,
    scrolled as history_scrolled,
    search as search_history,
+   title as history_title,
 };
 #[cfg(test)]
 pub(crate) use page_plugins::plugin_matches_search;

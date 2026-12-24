@@ -34,7 +34,7 @@ impl Page {
       let env = TestEnv::acquire();
       blur();
       let app = AppWindow::open();
-      crate::gpui::history_saw_title(Some("Quests"));
+      assert_eq!(crate::gpui::history_title("Quests"), Some("History"));
       crate::gpui::search_history("");
       focus(FIELD, "");
       Self { app, _env: env }
@@ -51,7 +51,7 @@ impl Page {
 
 impl Drop for Page {
    fn drop(&mut self) {
-      crate::gpui::history_saw_title(None);
+      let _ = crate::gpui::history_title("");
       crate::gpui::search_history("");
       blur();
    }
@@ -106,7 +106,10 @@ fn clicks_and_leaving_give_the_keys_back() {
    assert!(!is_focused(FIELD));
 
    focus(FIELD, "a");
-   crate::gpui::history_saw_title(Some("Friends"));
+   // Discord names the page anew in every frame.
+   assert_eq!(crate::gpui::history_title("Quests"), Some("History"));
+   assert!(is_focused(FIELD));
+   assert_eq!(crate::gpui::history_title("Friends"), None);
    assert!(!is_focused(FIELD));
    assert_eq!(page.send(&[(WM_KEYDOWN, VK_K)]), [(WM_KEYDOWN, VK_K)]);
 }

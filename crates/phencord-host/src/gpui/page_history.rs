@@ -144,7 +144,8 @@ pub(crate) enum Part {
    Page,
    /// The whole content, with a header.
    Content,
-   Title,
+   /// The icon in front of the name of the page.
+   TitleIcon,
    Row,
 }
 
@@ -158,10 +159,15 @@ pub(crate) fn replaces_quests() -> bool {
    !KEEP_QUESTS.load(Ordering::Relaxed) || OPENED.load(Ordering::Relaxed)
 }
 
-/// Follows the title bar, to know when the page is left.
-pub(crate) fn saw_title(label: Option<&str>) {
-   let on = label == Some("Quests");
+/// Follows the name of the page in the title bar, which tells when the page is
+/// left. Returns the name to show instead.
+///
+/// `text` is what is drawn: the element around it has the same as its label,
+/// but only while a program for accessibility is connected to Discord.
+pub(crate) fn title(text: &str) -> Option<&'static str> {
+   let on = text == "Quests";
    if ON_PAGE.swap(on, Ordering::Relaxed) != on {
+      log::info!("history: page {}", if on { "opened" } else { "left" });
       if !on {
          stop_typing();
          let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
@@ -170,6 +176,7 @@ pub(crate) fn saw_title(label: Option<&str>) {
       }
       crate::ui_tap::request_refresh();
    }
+   is_shown().then_some("History")
 }
 
 /// Takes a panel of the plugin. Returns `None` for any other panel, else
@@ -378,16 +385,7 @@ pub(crate) fn build(part: Part) -> Option<RawAnyElement> {
          );
          viewer::with_picture(&b, all)
       },
-      Part::Title => {
-         let bar = b.push_div(
-            b.h_row_auto(8.0, false),
-            clock(&b, 18.0, b.pal.text_primary),
-         );
-         b.push_div(
-            bar,
-            b.text_line("History", 14.0, Some(500.0), b.pal.text_primary),
-         )
-      },
+      Part::TitleIcon => clock(&b, 18.0, b.pal.text_primary),
    };
    Some(b.div_into_any(div))
 }
