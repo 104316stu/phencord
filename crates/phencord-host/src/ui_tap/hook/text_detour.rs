@@ -77,6 +77,9 @@ pub(in crate::ui_tap) unsafe extern "C-unwind" fn text_model_detour(
 /// Whether [`after_text`] has something to do for the text being laid out. Most
 /// texts concern nobody.
 fn is_wanted() -> bool {
+   if crate::gpui::old_edits::is_any() {
+      return true;
+   }
    let by_frame = STACK.with_borrow(|s| {
       s.last().is_some_and(|f| {
          f.meta.scopes != 0 || f.meta.wasm_scopes != 0 || f.meta.theme_text_color.is_some()

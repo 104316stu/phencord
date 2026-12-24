@@ -255,6 +255,14 @@ fn second_line(px: f32) -> f32 {
    (px * 7.0 / 6.0).round()
 }
 
+/// Of a button of Discord.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(super) enum TooltipSide {
+   Top    = 0,
+   Bottom = 1,
+}
+
 impl Builder {
    pub(super) fn ui_div(&self, ui: &Ui, plugin: usize) -> Option<RawDiv> {
       Some(match ui {
@@ -348,13 +356,15 @@ impl Builder {
                   Some((rgba(c)?, rgba(hover)?))
                })
                .unwrap_or_else(fg_icon);
+            // The box Discord's own icon buttons have under the mouse.
+            let bg = hsla_to_rgba_u32(self.pal.item_bg_active).map(|lit| [0, lit, lit]);
             let mut btn = self.icon_button_styled(
                &id,
                icon,
                fallback,
                "",
                *size,
-               None,
+               bg,
                Some(fg),
                Action::Noop,
             );
@@ -362,6 +372,9 @@ impl Builder {
             // it is the fallback text shown in place of the icon.
             if icon.is_some() && self.sym.button_icon_only_off.is_some() {
                self.set_owned_label(&mut btn, tooltip);
+               if !tooltip.is_empty() {
+                  self.set_tooltip_side(&mut btn, TooltipSide::Top);
+               }
             }
             self.set_click(&mut btn, plugin, *action)?;
             self.push_button(self.raw_div(), btn)
@@ -438,6 +451,13 @@ impl Builder {
       if let Some(ss) = crate::ui_tap::owned_shared_string(label) {
          // The replaced label is an inline or static string, nothing to free.
          btn.put::<SharedString>(off, ss);
+      }
+   }
+
+   /// Lets Discord show the label of an icon-only button as its tooltip.
+   pub(super) fn set_tooltip_side(&self, btn: &mut RawButton, side: TooltipSide) {
+      if let Some(off) = self.sym.button_tooltip_off {
+         btn.put(off, side as u8);
       }
    }
 
