@@ -1,13 +1,11 @@
 //! A deleted message, and how it is written to the log.
 
 use crate::{
-   disk::{
-      field_text,
-      push_field,
-   },
-   known::{
+   disk::field_text,
+   kept::{
       Text,
       cut,
+      text,
    },
 };
 
@@ -28,7 +26,7 @@ impl Look {
       }
    }
 
-   fn from_letter(letter: &str) -> Option<Self> {
+   pub fn from_letter(letter: &str) -> Option<Self> {
       [Self::Red, Self::Plain, Self::Gone]
          .into_iter()
          .find(|look| look.letter() == letter)
@@ -47,28 +45,51 @@ pub struct Message {
    pub after:   u8,
 }
 
-/// Follows the look in lines that say who the author is.
+/// Follow the look: the rest of the line is the JSON of [`crate::kept`], or the
+/// fields of the second version, which has the user and their picture.
+const WITH_JSON: char = '*';
 const WITH_USER: char = '+';
 
-/// A line of the log: channel, look, author, files, user, picture, text. Lines
-/// of the first version have neither user nor picture.
-pub fn line_of(message: Message, text: &Text) -> String {
-   let mut line = message.channel.to_string();
-   push_field(&mut line, message.look.letter());
+/// A line of the log: channel, look and what the message says. The JSON has no
+/// control characters, so it needs no escapes. Lines of the first version have
+/// name, files and text; the second has user and picture before the text.
+pub fn line_of(message: Message, json: &str) -> String {
+   let mut line = format!("{}\t{}", message.channel, message.look.letter());
    if message.look != Look::Gone {
-      line.push(WITH_USER);
-      let user = text.user.to_string();
-      for field in [&text.name, &text.extra, &user, &text.avatar, &text.content] {
-         push_field(&mut line, field);
-      }
+      line.push(WITH_JSON);
+      line.push('\t');
+      line.push_str(json);
    }
    line
+}
+
+/// A line of any version with another look.
+pub fn line_with(message: Message, old: &str) -> String {
+   let mut fields = old.splitn(3, '\t').skip(1);
+   let version = fields
+      .next()
+      .and_then(|look| look.chars().nth(1))
+      .map_or_else(String::new, String::from);
+   let mut line = format!("{}\t{}", message.channel, message.look.letter());
+   if message.look != Look::Gone {
+      line.push_str(&version);
+      line.push('\t');
+      line.push_str(fields.next().unwrap_or_default());
+   }
+   line
+}
+
+/// What stays of a line that is too old: that the message was deleted. Discord
+/// may still have it in its cache.
+pub fn trace_of(line: &str) -> Option<String> {
+   let (channel, _) = head_of(line)?;
+   Some(format!("{channel}\t{}", Look::Gone.letter()))
 }
 
 pub fn head_of(line: &str) -> Option<(u64, Look)> {
    let mut fields = line.split('\t');
    let channel = fields.next()?.parse().ok()?;
-   let look = fields.next()?.trim_end_matches(WITH_USER);
+   let look = fields.next()?.trim_end_matches([WITH_JSON, WITH_USER]);
    Some((channel, Look::from_letter(look)?))
 }
 
@@ -77,11 +98,25 @@ pub fn has_text(line: &str) -> bool {
    line.split('\t').nth(2).is_some_and(|name| !name.is_empty())
 }
 
+/// Whether the host can give the message back to Discord: not without knowing
+/// who wrote it.
+pub fn can_come_back(line: &str) -> bool {
+   let mut fields = line.split('\t').skip(1);
+   let look = fields.next().unwrap_or_default();
+   let user = || fields.nth(2).is_some_and(|user| user != "0");
+   look.ends_with(WITH_JSON) || (look.ends_with(WITH_USER) && user())
+}
+
 /// What the message says; of its text at most about `bytes`.
 pub fn text_of(line: &str, bytes: usize) -> Option<Text> {
    let mut fields = line.splitn(3, '\t').skip(1);
-   let with_user = fields.next()?.ends_with(WITH_USER);
-   let mut fields = fields.next()?.splitn(if with_user { 5 } else { 3 }, '\t');
+   let look = fields.next()?;
+   let rest = fields.next()?;
+   if look.ends_with(WITH_JSON) {
+      return text(rest, bytes);
+   }
+   let with_user = look.ends_with(WITH_USER);
+   let mut fields = rest.splitn(if with_user { 5 } else { 3 }, '\t');
    let mut text = Text {
       name: field_text(fields.next()?),
       extra: field_text(fields.next()?),
