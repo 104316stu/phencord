@@ -6,12 +6,13 @@ use phencord_sdk::{
    MenuKind,
    MenuTarget,
    NavRoute,
-   UiAncestorInfo,
-   UiElement,
-   UiLeafElement,
-   UiNodeSnapshot,
-   UiOp,
+   RestInterceptClass,
+   RestInterceptEvent,
    testing::TestHarnessV2,
+};
+use serde_json::{
+   Value,
+   json,
 };
 
 use super::*;
@@ -24,41 +25,19 @@ fn gw(name: &str, payload_json: &str, current_user_id: Option<&str>) -> GatewayE
    }
 }
 
-fn profile_body_node(ancestor_id: &str) -> UiNodeSnapshot {
-   UiNodeSnapshot {
-      node_handle:        0,
-      matched_target_idx: 0,
-      id_name:            Some("profile-body".to_owned()),
-      id_number:          None,
-      automation_id:      None,
-      label:              None,
-      child_count:        1,
-      background_rgba:    None,
-      view_id:            None,
-      nearest_id:         None,
-      ancestors:          vec![UiAncestorInfo {
-         id_name:       Some(ancestor_id.to_owned()),
-         id_number:     None,
-         automation_id: None,
-         label:         None,
-      }],
+fn profile(id: &str, bot: bool, status_code: u16) -> RestInterceptEvent {
+   RestInterceptEvent {
+      class: RestInterceptClass::UserProfile,
+      status_code,
+      channel_id: None,
+      guild_id: None,
+      body_json: json!({ "user": { "id": id, "bot": bot }, "mutual_guilds": [] }).to_string(),
    }
 }
 
-fn raw_node(id_name: &str) -> UiNodeSnapshot {
-   UiNodeSnapshot {
-      node_handle:        0,
-      matched_target_idx: 0,
-      id_name:            Some(id_name.to_owned()),
-      id_number:          None,
-      automation_id:      None,
-      label:              None,
-      child_count:        1,
-      background_rgba:    None,
-      view_id:            None,
-      nearest_id:         None,
-      ancestors:          Vec::new(),
-   }
+/// What Phencord was told last.
+fn told(h: &TestHarnessV2<MutualGroupDMs>) -> Value {
+   serde_json::from_str(&h.host().v1.panel_items[PANEL_ID].title).unwrap()
 }
 
 fn user_menu(uid: &str) -> MenuTarget {
@@ -89,7 +68,8 @@ fn manifest_matches_catalog_exactly() {
    assert_eq!(m.needs_v2, vec![
       GrantV2::UiTapLayout,
       GrantV2::ContextMenus,
-      GrantV2::Navigation
+      GrantV2::Navigation,
+      GrantV2::DiscordRestIntercept,
    ]);
    assert_eq!(m.gateway_events, vec![
       "READY",
@@ -98,7 +78,7 @@ fn manifest_matches_catalog_exactly() {
       "CHANNEL_DELETE"
    ]);
    assert!(m.hooks.contains(ImplementedHooks::GATEWAY_EVENT));
-   assert!(m.hooks.contains(ImplementedHooks::UI_LAYOUT));
+   assert!(m.hooks.contains(ImplementedHooks::ASYNC_CALLBACKS));
    assert!(m.hooks.contains(ImplementedHooks::MENU_CONTRIBUTOR));
 }
 
@@ -117,7 +97,7 @@ fn tracks_group_dms_renders_profile_list_and_navigates_via_menu() {
          r#"{{
                 "user":{{"id":"{self_id}"}},
                 "private_channels":[
-                    {{"id":"500000000000000001","type":3,"name":"Weekend Trip","recipients":[
+                    {{"id":"500000000000000001","type":3,"name":"Weekend Trip","icon":"abc","recipients":[
                         {{"id":"{alice}","username":"alice"}},
                         {{"id":"{bob}","global_name":"Bobby"}}
                     ]}},
@@ -142,64 +122,22 @@ fn tracks_group_dms_renders_profile_list_and_navigates_via_menu() {
    assert_eq!(alice_mutuals[0].name, "Weekend Trip");
    assert_eq!(alice_mutuals[1].name, "alice");
 
-   // Only `profile-body` is registered (no nested `popout-frame` /
-   // `user-profile-` duplicates).
-   assert_eq!(h.host().ui_targets, vec![UiTarget::Leaf(
-      UiLeafTarget::IdOrAutomation("profile-body".to_owned())
-   )]);
-   assert!(
-      h.dispatch_ui(&raw_node(&format!("popout-frame-{alice}")))
-         .is_empty()
+   // Phencord is told when Discord gets a profile, not before.
+   assert_eq!(told(&h)["person"], json!(null));
+   h.dispatch_rest_intercept(&profile(alice, false, 404));
+   assert_eq!(told(&h)["person"], json!(null));
+   h.dispatch_rest_intercept(&profile(alice, false, 200));
+   assert_eq!(
+      told(&h),
+      json!({ "person": alice, "count": 2, "groups": [
+         { "id": "500000000000000001", "name": "Weekend Trip", "icon": "abc", "members": 3 },
+         { "id": "500000000000000002", "name": "alice", "icon": null, "members": 3 },
+      ] })
    );
-   assert!(
-      h.dispatch_ui(&raw_node(&format!("user-profile-{alice}")))
-         .is_empty()
-   );
-
-   // Profile body renders header + rows with allowlisted UserCircle icon and
-   // publishes badge once.
-   let ops = h.dispatch_ui(&profile_body_node(&format!("user-profile-{alice}")));
-   assert_eq!(ops.len(), 1);
-   match &ops[0] {
-      UiOp::PushElement(UiElement::Column(spec)) => {
-         assert_eq!(spec.children.len(), 5);
-         assert!(matches!(
-             &spec.children[0],
-             UiLeafElement::Text(t) if t.text == "2 Mutual Group DMs"
-         ));
-         assert!(matches!(
-             &spec.children[1],
-             UiLeafElement::Icon(i) if i.icon_name == "UserCircle"
-         ));
-      },
-      other => panic!("expected mutual column, got {other:?}"),
+   for (id, bot) in [(self_id, false), (alice, true)] {
+      h.dispatch_rest_intercept(&profile(id, bot, 200));
+      assert_eq!(told(&h), json!({ "person": id, "count": 0, "groups": [] }));
    }
-   let alice_badge_id = format!("{BADGE_PREFIX}{alice}");
-   assert!(h.host().v1.badges.contains_key(&alice_badge_id));
-
-   // Unchanged on_ui frame short-circuits upsert_badge (remove mock host copy
-   // and confirm not re-upserted).
-   h.host_mut().v1.badges.remove(&alice_badge_id);
-   assert_eq!(
-      h.dispatch_ui(&profile_body_node(&format!("user-profile-{alice}")))
-         .len(),
-      1
-   );
-   assert!(!h.host().v1.badges.contains_key(&alice_badge_id));
-
-   // Small non-snowflake id_number never short-circuits ancestor user ID
-   // lookup.
-   let mut indexed = profile_body_node(&format!("popout-frame-{alice}"));
-   indexed.id_number = Some(7);
-   assert_eq!(extract_profile_user_id(&indexed).as_deref(), Some(alice));
-   assert_eq!(
-      extract_profile_user_id(&{
-         let mut bare = raw_node("profile-body");
-         bare.id_number = Some(7);
-         bare
-      }),
-      None
-   );
 
    // Context menu lists mutual Group DMs and navigates safely on click.
    let items = h.dispatch_build_menu_items(&user_menu(alice));
@@ -243,9 +181,8 @@ fn tracks_group_dms_renders_profile_list_and_navigates_via_menu() {
    h.disable();
    assert_eq!(h.plugin().group_dm_count(), 0);
    assert_eq!(h.plugin().cached_user_count(), 0);
-   assert!(h.host().v1.badges.is_empty());
+   assert!(h.host().v1.panel_items.is_empty());
    assert!(h.host().menu_contributors.is_empty());
-   assert!(h.host().ui_targets.is_empty());
 }
 
 #[test]
@@ -266,18 +203,13 @@ fn caps_visible_rows_and_evicts_past_channel_cap() {
    }
    assert_eq!(h.plugin().group_dm_count(), MAX_CHANNELS);
 
-   let ops = h.dispatch_ui(&profile_body_node(&format!("popout-frame-{target_uid}")));
-   match &ops[0] {
-      UiOp::PushElement(UiElement::Column(spec)) => {
-         // Header + 5*(icon + text) + "+N more" = 12 children (<=
-         // MAX_UI_BOX_CHILDREN = 16).
-         assert_eq!(spec.children.len(), 12);
-         assert!(matches!(
-             spec.children.last(),
-             Some(UiLeafElement::Text(t)) if t.text.starts_with('+')
-         ));
-      },
-      other => panic!("expected capped column, got {other:?}"),
-   }
+   h.dispatch_rest_intercept(&profile(target_uid, false, 200));
+   assert_eq!(told(&h)["count"], json!(MAX_CHANNELS));
+   assert_eq!(
+      told(&h)["groups"].as_array().unwrap().len(),
+      MAX_VISIBLE_ROWS
+   );
+   // A panel item may not have more.
+   assert!(h.host().v1.panel_items[PANEL_ID].title.len() < 2_048);
    assert_eq!(h.dispatch_build_menu_items(&user_menu(target_uid)).len(), 4);
 }

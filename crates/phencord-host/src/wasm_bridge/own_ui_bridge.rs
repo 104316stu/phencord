@@ -1,7 +1,7 @@
 //! Panel items that Phencord draws in Discord's main window itself: the time
 //! of `callTimer` in the voice panel, the popups of `relationshipNotifier`, the
-//! former texts of `messageLogger`, the numbers of `memberCount`, and the
-//! player of `spotifyControls`.
+//! former texts of `messageLogger`, the numbers of `memberCount`, the
+//! player of `spotifyControls`, and the groups of `mutualGroupDMs`.
 //! They need no change of the frozen WIT.
 
 #![forbid(unsafe_code)]
@@ -18,6 +18,12 @@ use crate::{
       member_count::{
          self,
          Counts,
+      },
+      mutual_groups::{
+         self,
+         Group,
+         MAX_GROUPS,
+         Shared,
       },
       old_edits,
       popups::{
@@ -53,6 +59,8 @@ const MEMBERS_PLUGIN_ID: &str = "memberCount";
 const MEMBERS_PANEL_ID: &str = "memberCount:numbers";
 const SPOTIFY_PLUGIN_ID: &str = "spotifyControls";
 const SPOTIFY_PANEL_ID: &str = "spotifyControls:player";
+const GROUPS_PLUGIN_ID: &str = "mutualGroupDMs";
+const GROUPS_PANEL_ID: &str = "mutualGroupDMs:profile";
 const MAX_OLD_EDITS: usize = 20;
 const MAX_HASH_BYTES: usize = 64;
 
@@ -88,6 +96,28 @@ struct SpotifyPlayer {
    hover_controls:                 bool,
    use_spotify_uris:               bool,
    previous_button_restarts_track: bool,
+}
+
+/// What `mutualGroupDMs` puts into the title of its panel item, without a
+/// person when it was just switched on.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MutualGroups {
+   person: Option<String>,
+   #[serde(default)]
+   count:  usize,
+   #[serde(default)]
+   groups: Vec<MutualGroup>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MutualGroup {
+   id:      String,
+   name:    String,
+   /// The hash of the picture.
+   icon:    Option<String>,
+   members: u64,
 }
 
 /// What `messageLogger` puts into the title of its panel item.
@@ -131,23 +161,8 @@ impl PopupPayload {
          .ok()
          .filter(|&id| id != 0)
          .ok_or(HostError::InvalidArgument)?;
-      let hash = self.icon.filter(|hash| {
-         (1..=MAX_HASH_BYTES).contains(&hash.len())
-            && hash.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-      });
-      let folder = match self.about {
-         About::User => "avatars",
-         About::Guild => "icons",
-         About::Group => "channel-icons",
-      };
-      let url =
-         hash.map(|hash| format!("https://cdn.discordapp.com/{folder}/{id}/{hash}.png?size=128"));
-      let initials = self.name.as_deref().map(initials).unwrap_or_default();
-      let picture = (url.is_some() || !initials.is_empty()).then_some(Picture {
-         url,
-         initials,
-         is_round: !matches!(self.about, About::Guild),
-      });
+      let picture = picture(self.about, id, self.icon, self.name.as_deref());
+      let picture = (picture.url.is_some() || !picture.initials.is_empty()).then_some(picture);
       Ok(Popup {
          title: self.title,
          body: self.body,
@@ -159,6 +174,24 @@ impl PopupPayload {
             }
          }),
       })
+   }
+}
+
+fn picture(about: About, id: u64, hash: Option<String>, name: Option<&str>) -> Picture {
+   let hash = hash.filter(|hash| {
+      (1..=MAX_HASH_BYTES).contains(&hash.len())
+         && hash.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+   });
+   let folder = match about {
+      About::User => "avatars",
+      About::Guild => "icons",
+      About::Group => "channel-icons",
+   };
+   Picture {
+      url:      hash
+         .map(|hash| format!("https://cdn.discordapp.com/{folder}/{id}/{hash}.png?size=128")),
+      initials: name.map(initials).unwrap_or_default(),
+      is_round: !matches!(about, About::Guild),
    }
 }
 
@@ -186,6 +219,7 @@ pub(super) fn handle_upsert_panel_item(
       (LOGGER_PLUGIN_ID, OLD_EDITS_PANEL_ID) => Some(show_old_edits(&item.title)),
       (MEMBERS_PLUGIN_ID, MEMBERS_PANEL_ID) => Some(show_members(&item.title)),
       (SPOTIFY_PLUGIN_ID, SPOTIFY_PANEL_ID) => Some(show_player(&item.title)),
+      (GROUPS_PLUGIN_ID, GROUPS_PANEL_ID) => Some(show_groups(&item.title)),
       (_, id) if is_drawn(id) => Some(Err(HostError::PermissionDenied)),
       _ => None,
    }
@@ -203,6 +237,7 @@ pub(super) fn handle_remove_panel_item(plugin_id: &str, id: &str) -> bool {
       (LOGGER_PLUGIN_ID, OLD_EDITS_PANEL_ID) => forget_old_edits(),
       (MEMBERS_PLUGIN_ID, MEMBERS_PANEL_ID) => hide_members(),
       (SPOTIFY_PLUGIN_ID, SPOTIFY_PANEL_ID) => hide_player(),
+      (GROUPS_PLUGIN_ID, GROUPS_PANEL_ID) => hide_groups(),
       _ => {},
    }
    is_drawn(id)
@@ -218,6 +253,7 @@ fn is_drawn(id: &str) -> bool {
          | OLD_EDITS_PANEL_ID
          | MEMBERS_PANEL_ID
          | SPOTIFY_PANEL_ID
+         | GROUPS_PANEL_ID
    )
 }
 
@@ -231,6 +267,7 @@ pub(super) fn revoke_plugin(plugin_id: &str) {
       LOGGER_PLUGIN_ID => forget_old_edits(),
       MEMBERS_PLUGIN_ID => hide_members(),
       SPOTIFY_PLUGIN_ID => hide_player(),
+      GROUPS_PLUGIN_ID => hide_groups(),
       _ => {},
    }
 }
@@ -285,6 +322,49 @@ fn show_members(payload: &str) -> Result<(), HostError> {
 fn hide_members() {
    member_count::clear();
    if member_count::show(false, true) {
+      mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
+   }
+}
+
+fn show_groups(payload: &str) -> Result<(), HostError> {
+   let told: MutualGroups =
+      serde_json::from_str(payload).map_err(|_| HostError::InvalidArgument)?;
+   let parse = |raw: &str| {
+      raw.parse::<u64>()
+         .ok()
+         .filter(|&id| id != 0)
+         .ok_or(HostError::InvalidArgument)
+   };
+   let groups = told
+      .groups
+      .into_iter()
+      .take(MAX_GROUPS)
+      .map(|group| {
+         let id = parse(&group.id)?;
+         Ok(Group {
+            id,
+            members: group.members,
+            picture: picture(About::Group, id, group.icon, Some(&group.name)),
+            name: group.name,
+         })
+      })
+      .collect::<Result<Vec<_>, HostError>>()?;
+   let person = told.person.as_deref().map(parse).transpose()?;
+   if mutual_groups::turn_on() {
+      mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
+   }
+   if let Some(person) = person {
+      mutual_groups::tell(Shared {
+         person,
+         count: told.count.max(groups.len()),
+         groups,
+      });
+   }
+   Ok(())
+}
+
+fn hide_groups() {
+   if mutual_groups::turn_off() {
       mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
    }
 }
@@ -439,10 +519,12 @@ mod tests {
       let members = json!({ "list": true, "voice": true, "guilds": [["x", 1, 2, 3]] });
       let people = json!({ "human": true, "reset": false, "people": [["-", 1]] });
       let player = json!({ "hoverControls": true });
+      let groups = json!({ "person": "x" });
       for (plugin, id, title) in [
          (MEMBERS_PLUGIN_ID, MEMBERS_PANEL_ID, members),
          (CALL_TIMER_PLUGIN_ID, CALL_PEOPLE_PANEL_ID, people),
          (SPOTIFY_PLUGIN_ID, SPOTIFY_PANEL_ID, player),
+         (GROUPS_PLUGIN_ID, GROUPS_PANEL_ID, groups),
       ] {
          let item = item(id, title);
          assert_eq!(

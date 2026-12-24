@@ -83,7 +83,7 @@ fn card(b: &Builder, number: u64, popup: &Popup) -> RawDiv {
    let card = b.on_click_action(b.occlude(card), press(Control::Open(number)));
    let card = b.on_right_mouse_down_action(card, press(Control::Dismiss(number)));
    let card = match &popup.picture {
-      Some(picture) => b.push_div(card, draw(b, picture)),
+      Some(picture) => b.push_div(card, b.picture(IMAGE_ID, picture, PICTURE_PX, 16.0)),
       None => card,
    };
 
@@ -138,35 +138,40 @@ fn buttons(b: &Builder, number: u64, person: Person) -> Option<RawDiv> {
    Some(b.style_div(row, |s| s.margin(ABOVE_BUTTONS, 0.0, 0.0, 0.0)))
 }
 
-fn draw(b: &Builder, picture: &Picture) -> RawDiv {
-   let radius = if picture.is_round {
-      PICTURE_PX / 2.0
-   } else {
-      12.0
-   };
-   let slot = b.style_div(b.flex(b.raw_div()), |s| {
-      s.position(POSITION_RELATIVE);
-      s.size(gpui_px(PICTURE_PX), gpui_px(PICTURE_PX));
-      s.flex_shrink(0.0);
-      s.align_items(ALIGN_CENTER);
-      s.justify_content(JUSTIFY_CENTER);
-      s.corner_radii(radius, radius, radius, radius);
-      s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
-      s.bg(b.pal.card_bg_subtle);
-   });
-   let initials = b.text_line(&picture.initials, 16.0, Some(600.0), b.pal.text_muted);
-   let slot = b.push_div(slot, initials);
-   let image = picture
-      .url
-      .as_deref()
-      .and_then(|url| b.new_img_div(IMAGE_ID, url, PICTURE_PX, radius));
-   let Some(image) = image else {
-      return slot;
-   };
-   let image = b.style_div(image, |s| {
-      s.position(POSITION_ABSOLUTE);
-      s.inset(0.0, 0.0, 0.0, 0.0);
-      s.size(gpui_px(PICTURE_PX), gpui_px(PICTURE_PX));
-   });
-   b.push_div(slot, image)
+impl Builder {
+   /// `picture` in `px`, whose image has the id `id`.
+   pub(in crate::gpui) fn picture(
+      &self,
+      id: &'static str,
+      picture: &Picture,
+      px: f32,
+      text_px: f32,
+   ) -> RawDiv {
+      let radius = if picture.is_round { px / 2.0 } else { 12.0 };
+      let slot = self.style_div(self.flex(self.raw_div()), |s| {
+         s.position(POSITION_RELATIVE);
+         s.size(gpui_px(px), gpui_px(px));
+         s.flex_shrink(0.0);
+         s.align_items(ALIGN_CENTER);
+         s.justify_content(JUSTIFY_CENTER);
+         s.corner_radii(radius, radius, radius, radius);
+         s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
+         s.bg(self.pal.card_bg_subtle);
+      });
+      let initials = self.text_line(&picture.initials, text_px, Some(600.0), self.pal.text_muted);
+      let slot = self.push_div(slot, initials);
+      let image = picture
+         .url
+         .as_deref()
+         .and_then(|url| self.new_img_div(id, url, px, radius));
+      let Some(image) = image else {
+         return slot;
+      };
+      let image = self.style_div(image, |s| {
+         s.position(POSITION_ABSOLUTE);
+         s.inset(0.0, 0.0, 0.0, 0.0);
+         s.size(gpui_px(px), gpui_px(px));
+      });
+      self.push_div(slot, image)
+   }
 }

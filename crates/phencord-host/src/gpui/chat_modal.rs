@@ -101,6 +101,8 @@ pub(crate) enum Control {
    Popup(popups::Control),
    /// Not in a window either: the Spotify player.
    Player(spotify_player::Control),
+   /// Goes to the group with this id.
+   OpenGroup(u64),
    /// A part of the date and time.
    Part(u8),
    Calendar,
@@ -378,6 +380,10 @@ pub(super) fn run(pressed: Control) {
       Control::DismissTranslation(message) => return translation::dismiss(message),
       Control::Popup(control) => return popups::run(control),
       Control::Player(control) => return spotify_player::run(control),
+      Control::OpenGroup(id) => {
+         let _ = crate::actions::navigate(&format!("/channels/@me/{id}"), |_, _| true);
+         return;
+      },
       Control::DismissAlert => {
          let on = !setting(TRANSLATE, ALERT_DISMISSED, false);
          save(TRANSLATE, ALERT_DISMISSED, on.into());
