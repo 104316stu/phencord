@@ -8,6 +8,8 @@ use phencord_sdk::{
    GrantV2,
    ImplementedHooks,
    MenuKind,
+   MenuRowPlace,
+   MenuRowStyle,
    MenuTarget,
    RestInterceptClass,
    RestInterceptEvent,
@@ -32,7 +34,7 @@ use crate::{
 
 fn msg_target(message_id: &str) -> MenuTarget {
    MenuTarget {
-      kind:       MenuKind::Message,
+      kind:       MenuKind::ChatImage,
       guild_id:   Some("100000000000000001".to_owned()),
       channel_id: Some("200000000000000002".to_owned()),
       message_id: Some(message_id.to_owned()),
@@ -133,7 +135,7 @@ fn url_validation_rejects_non_https_and_control_chars() {
 }
 
 #[test]
-fn percent_encoding_and_all_six_engines() {
+fn percent_encoding_and_all_engines() {
    let img = "https://cdn.discordapp.com/attachments/1/2/cat & dog.png?ex=ab&is=cd#frag";
    assert!(validate_https_url(img, MAX_IMAGE_URL_BYTES).is_none());
    let encoded = percent_encode_component("a-b_c.d~e/f?g=1&h=2");
@@ -142,7 +144,7 @@ fn percent_encoding_and_all_six_engines() {
    let valid_img = "https://cdn.discordapp.com/attachments/1/2/cat%20dog.png?ex=ab&is=cd";
    let expected_enc = "https%3A%2F%2Fcdn.discordapp.com%2Fattachments%2F1%2F2%2Fcat%2520dog.png%3Fex%3Dab%26is%3Dcd";
    assert_eq!(
-      build_search_url(SearchEngine::GoogleLens, valid_img).as_deref(),
+      build_search_url(SearchEngine::Google, valid_img).as_deref(),
       Some(format!("https://lens.google.com/uploadbyurl?url={expected_enc}").as_str())
    );
    assert_eq!(
@@ -151,7 +153,7 @@ fn percent_encoding_and_all_six_engines() {
    );
    assert_eq!(
       build_search_url(SearchEngine::TinEye, valid_img).as_deref(),
-      Some(format!("https://tineye.com/search?url={expected_enc}").as_str())
+      Some(format!("https://www.tineye.com/search?url={expected_enc}").as_str())
    );
    assert_eq!(
       build_search_url(SearchEngine::Yandex, valid_img).as_deref(),
@@ -169,6 +171,10 @@ fn percent_encoding_and_all_six_engines() {
          )
          .as_str()
       )
+   );
+   assert_eq!(
+      build_search_url(SearchEngine::ImgOps, valid_img).as_deref(),
+      Some(format!("https://imgops.com/start?url={expected_enc}").as_str())
    );
    assert!(build_search_url(SearchEngine::TinEye, "http://example.com/a.png").is_none());
 }
@@ -203,8 +209,8 @@ fn gateway_rest_menu_and_click_flow() {
    let mut h = TestHarnessV2::<ReverseImageSearch>::new();
    h.enable().unwrap();
    assert_eq!(h.host().menu_contributors, vec![
-      MenuKind::Message,
-      MenuKind::ChatImage
+      MenuKind::ChatImage,
+      MenuKind::MediaViewer
    ]);
    assert!(!h.host().url_intercept);
    assert_eq!(h.host().rest_intercept_subs, vec![
@@ -233,11 +239,22 @@ fn gateway_rest_menu_and_click_flow() {
       "https://media.discordapp.net/2/embed.webp".to_owned(),
    ]);
 
+   // Without the address of the clicked image it is the first of the message.
    let items = h.dispatch_build_menu_items(&msg_target(mid));
-   assert_eq!(items.len(), 6);
-   assert_eq!(items[0].item_id, SearchEngine::GoogleLens.item_id());
-   assert_eq!(items[0].label, "Search on Google Lens (1 of 2)");
-   assert!(items[0].sublabel.is_none());
+   let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+   assert_eq!(labels, [
+      "Google", "Yandex", "SauceNAO", "IQDB", "Bing", "TinEye", "ImgOps", "All"
+   ]);
+   for item in &items {
+      let style = MenuRowStyle::decode(item.sublabel.as_deref());
+      let parent = style.parent.expect("a row of the submenu");
+      assert_eq!(
+         (parent.id.as_str(), parent.label.as_str()),
+         ("search-image", "Search Image")
+      );
+      assert_eq!(parent.icon.as_deref(), Some("MagnifyingGlass"));
+      assert!(matches!(style.place, MenuRowPlace::After(rows) if rows[0] == "open-native-link"));
+   }
 
    h.dispatch_menu_click(SearchEngine::SauceNao.item_id(), &msg_target(mid));
    assert_eq!(
@@ -249,28 +266,31 @@ fn gateway_rest_menu_and_click_flow() {
       .as_deref()
    );
    assert!(h.host().clipboard_writes.is_empty());
-   assert_eq!(
-      h.host().typed_toasts.last(),
-      Some(&("Opened SauceNAO search".to_owned(), ToastKind::Success))
-   );
+   assert!(h.host().typed_toasts.is_empty());
 
-   // ChatImage uses target.url directly and rejects unsafe URLs; MediaViewer is
-   // unregistered and ignored.
+   // The clicked image counts, in the chat and in the large viewer.
    let direct_url = "https://media.discordapp.net/attachments/1/2/direct.png";
-   let chat_img = image_target(MenuKind::ChatImage, Some(direct_url));
-   let chat_items = h.dispatch_build_menu_items(&chat_img);
-   assert_eq!(chat_items.len(), 6);
-   assert_eq!(chat_items[0].label, "Search on Google Lens");
-   h.dispatch_menu_click(SearchEngine::TinEye.item_id(), &chat_img);
-   assert_eq!(
-      h.host().open_urls.last().map(String::as_str),
-      build_search_url(SearchEngine::TinEye, direct_url).as_deref()
+   for kind in [MenuKind::ChatImage, MenuKind::MediaViewer] {
+      let mut target = image_target(kind, Some(direct_url));
+      target.message_id = Some(mid.to_owned());
+      assert_eq!(h.dispatch_build_menu_items(&target).len(), 8);
+      let before = h.host().open_urls.len();
+      h.dispatch_menu_click("search-image-all", &target);
+      let expected: Vec<String> = SearchEngine::ALL
+         .iter()
+         .filter_map(|&engine| build_search_url(engine, direct_url))
+         .collect();
+      assert_eq!(expected.len(), 7);
+      assert_eq!(h.host().open_urls[before..], expected);
+   }
+   // Not every message with an image: only the menu of the image itself.
+   let mut text = msg_target(mid);
+   text.kind = MenuKind::Message;
+   assert!(h.dispatch_build_menu_items(&text).is_empty());
+   assert!(
+      h.dispatch_build_menu_items(&image_target(MenuKind::MediaViewer, None))
+         .is_empty()
    );
-   let viewer_target = image_target(MenuKind::MediaViewer, Some(direct_url));
-   assert!(h.dispatch_build_menu_items(&viewer_target).is_empty());
-   let open_count = h.host().open_urls.len();
-   h.dispatch_menu_click(SearchEngine::TinEye.item_id(), &viewer_target);
-   assert_eq!(h.host().open_urls.len(), open_count);
    let bad_img = image_target(MenuKind::ChatImage, Some("http://insecure.example/x.png"));
    assert!(h.dispatch_build_menu_items(&bad_img).is_empty());
    // Unsafe target.url must not fall back to cached message image.
@@ -315,9 +335,7 @@ fn gateway_rest_menu_and_click_flow() {
       h.plugin().cached_image_urls(rest_mid),
       Some(&["https://example.com/art.png".to_owned()][..])
    );
-   let single_items = h.dispatch_build_menu_items(&msg_target(rest_mid));
-   assert_eq!(single_items[0].label, "Search on Google Lens");
-   assert!(single_items[0].sublabel.is_none());
+   assert_eq!(h.dispatch_build_menu_items(&msg_target(rest_mid)).len(), 8);
 
    h.dispatch_gateway(&gw_event(
       "MESSAGE_DELETE",
@@ -453,16 +471,16 @@ fn open_url_error_falls_back_to_clipboard_and_toast() {
 
    let url = "https://cdn.discordapp.com/1/fallback.png";
    let target = image_target(MenuKind::ChatImage, Some(url));
-   h.dispatch_menu_click(SearchEngine::GoogleLens.item_id(), &target);
+   h.dispatch_menu_click(SearchEngine::Google.item_id(), &target);
    assert!(h.host().open_urls.is_empty());
    assert_eq!(
       h.host().clipboard_writes.last().map(String::as_str),
-      build_search_url(SearchEngine::GoogleLens, url).as_deref()
+      build_search_url(SearchEngine::Google, url).as_deref()
    );
    assert_eq!(
       h.host().typed_toasts.last(),
       Some(&(
-         "Copied Google Lens search URL to clipboard".to_owned(),
+         "Copied the search link to the clipboard".to_owned(),
          ToastKind::Success
       ))
    );

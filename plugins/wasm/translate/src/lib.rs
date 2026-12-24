@@ -31,6 +31,7 @@ use phencord_sdk::{
    HostError,
    HttpResponseEvent,
    MenuKind,
+   MenuRow,
    MenuTarget,
    ParentTarget,
    Plugin,
@@ -350,25 +351,14 @@ impl PluginV2 for Translate {
       let Some(msg_id) = target.message_id.as_deref().filter(|id| is_snowflake(id)) else {
          return Vec::new();
       };
-      if self.translations.contains_key(msg_id) {
-         return vec![DynamicMenuItem {
-            item_id:  MENU_DISMISS_ID.to_owned(),
-            label:    "Dismiss Translation".to_owned(),
-            sublabel: None,
-            danger:   false,
-            disabled: false,
-         }];
-      }
-      if self.msg_texts.contains_key(msg_id) {
-         return vec![DynamicMenuItem {
-            item_id:  MENU_TRANSLATE_ID.to_owned(),
-            label:    "Translate".to_owned(),
-            sublabel: None,
-            danger:   false,
-            disabled: false,
-         }];
-      }
-      Vec::new()
+      let row = if self.translations.contains_key(msg_id) {
+         MenuRow::new(MENU_DISMISS_ID, "Dismiss Translation")
+      } else if self.msg_texts.contains_key(msg_id) {
+         MenuRow::new(MENU_TRANSLATE_ID, "Translate")
+      } else {
+         return Vec::new();
+      };
+      vec![row.icon("Language").after(&["copy-text"]).build()]
    }
 
    fn on_menu_click(

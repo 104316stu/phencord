@@ -203,12 +203,15 @@ pub(super) fn alloc_action_rc(slot_id: u64) -> Option<*mut u8> {
 }
 
 /// Drops one local strong reference to an `RcBox<MenuActionPayload>` created by
-/// [`alloc_action_rc`].
+/// [`alloc_action_rc`], with `drop_payload` for the last one.
 ///
 /// # Safety
 /// `rc_ptr` must be a live `RcBox<MenuActionPayload>` from [`alloc_action_rc`]
 /// used on the UI thread.
-pub(super) unsafe fn release_local_action_rc(rc_ptr: *mut u8) {
+pub(super) unsafe fn release_local_rc(
+   rc_ptr: *mut u8,
+   drop_payload: unsafe extern "C" fn(*mut u8),
+) {
    if rc_ptr.is_null() {
       return;
    }
@@ -221,7 +224,7 @@ pub(super) unsafe fn release_local_action_rc(rc_ptr: *mut u8) {
       if strong != 0 {
          return;
       }
-      menu_action_drop(rc_ptr.add(RC_HEADER_SIZE));
+      drop_payload(rc_ptr.add(RC_HEADER_SIZE));
       let weak_ptr = rc_ptr.add(8).cast::<usize>();
       let weak = (*weak_ptr).saturating_sub(1);
       *weak_ptr = weak;
@@ -229,6 +232,15 @@ pub(super) unsafe fn release_local_action_rc(rc_ptr: *mut u8) {
          discord_dealloc(rc_ptr, RC_PAYLOAD_SIZE, RC_PAYLOAD_ALIGN);
       }
    }
+}
+
+/// [`release_local_rc`] for the `Rc` of a click.
+///
+/// # Safety
+/// The same as for [`release_local_rc`].
+pub(super) unsafe fn release_local_action_rc(rc_ptr: *mut u8) {
+   // SAFETY: the caller upholds the contract.
+   unsafe { release_local_rc(rc_ptr, menu_action_drop) };
 }
 
 pub(super) unsafe extern "C" fn menu_action_drop(data: *mut u8) {

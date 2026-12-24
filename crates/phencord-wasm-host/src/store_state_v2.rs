@@ -86,7 +86,7 @@ impl Default for V2RateLimiters {
          set_status:       TokenBucket::new(2, 10_000),
          copy_text:        TokenBucket::new(10, 2_000),
          navigate:         TokenBucket::new(4, 1_000),
-         open_url:         TokenBucket::new(4, 4_000),
+         open_url:         TokenBucket::new(8, 4_000),
          rpc_update:       TokenBucket::new(4, 2_000),
          media_command:    TokenBucket::new(8, 2_000),
          http_fetch:       new_http_rate_limiter(),

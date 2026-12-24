@@ -6,6 +6,8 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use phencord_sdk::{
+   MenuRowPlace,
+   MenuRowStyle,
    types::UiActionEvent,
    types_v2_rest::{
       PickerSendEvent,
@@ -41,6 +43,7 @@ use crate::plugins::api::{
    UiAction,
    menus::{
       MenuItemSpec,
+      MenuPlace,
       MenuTarget as HostMenuTarget,
    },
 };
@@ -213,6 +216,7 @@ pub(crate) fn collect_menu_items(host_target: &HostMenuTarget) -> Vec<MenuItemSp
    let mut out = Vec::new();
    for pid in plugin_ids {
       let items: Vec<DynamicMenuItem> = build_cb(&pid, &wit_target);
+      let first = out.len();
       for item in items.into_iter().take(MAX_DYNAMIC_MENU_ITEMS_PER_PLUGIN) {
          if !is_valid_dynamic_menu_item(&item) || item.disabled {
             continue;
@@ -234,10 +238,44 @@ pub(crate) fn collect_menu_items(host_target: &HostMenuTarget) -> Vec<MenuItemSp
          if item.danger {
             spec = spec.danger();
          }
-         out.push(spec);
+         let style = MenuRowStyle::decode(item.sublabel.as_deref());
+         add_menu_row(&mut out, first, spec, style);
       }
    }
    out
+}
+
+/// Adds a row to `rows`, or to the submenu it belongs in. The rows from `first`
+/// on are of the same plugin.
+fn add_menu_row(
+   rows: &mut Vec<MenuItemSpec>,
+   first: usize,
+   mut row: MenuItemSpec,
+   style: MenuRowStyle,
+) {
+   let icon = |name: Option<String>| name.as_deref().and_then(crate::gpui::icon_name);
+   row.icon = icon(style.icon);
+   let place = match style.place {
+      MenuRowPlace::End => MenuPlace::End,
+      MenuRowPlace::After(anchors) => MenuPlace::After(anchors),
+      MenuRowPlace::GroupEnd(anchors) => MenuPlace::GroupEnd(anchors),
+      MenuRowPlace::BeforeLastGroup => MenuPlace::BeforeLastGroup,
+   };
+   let Some(parent) = style.parent else {
+      rows.push(row.at(place));
+      return;
+   };
+   let known = rows[first..]
+      .iter_mut()
+      .find(|r| !r.children.is_empty() && r.id == parent.id);
+   if let Some(submenu) = known {
+      submenu.children.push(row);
+      return;
+   }
+   let mut submenu =
+      MenuItemSpec::new(parent.id, parent.label, icon(parent.icon), |_| {}).at(place);
+   submenu.children.push(row);
+   rows.push(submenu);
 }
 
 /// Evaluates picker send interception across registered WASM plugins.
@@ -301,4 +339,52 @@ pub(crate) fn rewrite_upload_filename(original: &str) -> Option<String> {
       }
    }
    push_policy.and_then(|p| ui_bridge::apply_upload_filename_policy(&p, original))
+}
+
+#[cfg(test)]
+mod tests {
+   use phencord_sdk::MenuRow;
+
+   use super::*;
+
+   fn add(rows: &mut Vec<MenuItemSpec>, first: usize, row: MenuRow) {
+      let item = row.build();
+      let style = MenuRowStyle::decode(item.sublabel.as_deref());
+      let spec = MenuItemSpec::new(item.item_id, item.label, None, |_| {});
+      add_menu_row(rows, first, spec, style);
+   }
+
+   #[test]
+   fn rows_of_one_submenu_share_a_parent_within_their_plugin() {
+      let engine = |id: &str| {
+         MenuRow::new(id, id)
+            .after(&["copy-native-link"])
+            .in_submenu("search", "Search", None)
+      };
+      let mut rows = Vec::new();
+      add(&mut rows, 0, engine("a"));
+      add(
+         &mut rows,
+         0,
+         MenuRow::new("alone", "Alone").group_end(&["privacy"]),
+      );
+      add(&mut rows, 0, engine("b"));
+      // The next plugin starts at 2 and has a submenu of its own.
+      add(&mut rows, 2, engine("c"));
+      let shape: Vec<(&str, usize)> = rows
+         .iter()
+         .map(|row| (row.id.as_str(), row.children.len()))
+         .collect();
+      assert_eq!(shape, [("search", 2), ("alone", 0), ("search", 1)]);
+      assert_eq!(rows[0].label, "Search");
+      assert_eq!(
+         rows[0].place,
+         MenuPlace::After(vec!["copy-native-link".to_owned()])
+      );
+      assert_eq!(rows[0].children[1].id, "b");
+      assert_eq!(
+         rows[1].place,
+         MenuPlace::GroupEnd(vec!["privacy".to_owned()])
+      );
+   }
 }

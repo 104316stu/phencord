@@ -9,14 +9,18 @@
 #![allow(dead_code)]
 
 mod alloc;
+#[forbid(unsafe_code)] mod arrange;
 mod extras;
+mod image_url;
 mod layout;
 mod pipeline1;
 mod pipeline2;
 #[forbid(unsafe_code)] mod registry;
+mod submenu;
 mod targets;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod tests_extra;
+#[cfg(test)] mod tests_rows;
 
 use std::sync::{
    Mutex,
@@ -302,6 +306,7 @@ pub(crate) fn requested_hook_mask_for_tests() -> u8 {
 #[cfg(test)]
 pub(crate) fn reset_for_tests() {
    registry::reset_for_tests();
+   submenu::reset_for_tests();
    targets::reset_targets_for_tests();
    layout::reset_layout_strides_for_tests();
    REQUESTED_HOOK_MASK_FOR_TESTS.store(0, Ordering::Release);
