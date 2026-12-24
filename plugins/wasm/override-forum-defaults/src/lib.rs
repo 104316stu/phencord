@@ -91,7 +91,7 @@ pub fn policy_bits(settings: &OverrideForumDefaultsSettings) -> u32 {
     authors = ["aerosstube"],
     tags = ["Servers", "Organisation", "Customisation"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [],
     needs_v2 = [ClientPolicy],
     hooks = [],

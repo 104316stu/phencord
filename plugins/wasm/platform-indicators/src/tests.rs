@@ -25,6 +25,13 @@ fn gw(name: &str, payload: Value) -> GatewayEvent {
    }
 }
 
+fn told_to(account: &str, name: &str, payload: Value) -> GatewayEvent {
+   GatewayEvent {
+      current_user_id: Some(account.to_owned()),
+      ..gw(name, payload)
+   }
+}
+
 #[test]
 fn manifest_matches_native_spec() {
    let manifest = PlatformIndicators::manifest();
@@ -318,4 +325,161 @@ fn people_online_at_sign_in_come_with_ready_supplemental() {
       json!({ "merged_presences": null }),
    ));
    assert_eq!(harness.plugin().cached_presence_count(), 0);
+}
+
+#[test]
+fn sign_in_of_another_account_forgets_nobody() {
+   let mut harness = TestHarness::<PlatformIndicators>::new();
+   harness.enable().expect("enable");
+   let online = |user: &str| {
+      json!({ "merged_presences": { "guilds": [], "friends": [
+         { "user_id": user, "client_status": { "mobile": "online" } }
+      ] } })
+   };
+   for (account, friend) in [("1", "11"), ("2", "22")] {
+      harness.dispatch_gateway(&told_to(account, "READY", json!({})));
+      harness.dispatch_gateway(&told_to(account, "READY_SUPPLEMENTAL", online(friend)));
+   }
+   assert!(harness.plugin().platforms_for_user("11").is_some());
+   assert!(harness.plugin().platforms_for_user("22").is_some());
+
+   // The first one connects anew, its friend is offline by now.
+   harness.dispatch_gateway(&told_to("1", "READY", json!({})));
+   assert!(harness.plugin().platforms_for_user("11").is_none());
+   assert!(harness.plugin().platforms_for_user("22").is_some());
+}
+
+#[test]
+fn newest_word_about_somebody_counts_for_all_accounts() {
+   let mut harness = TestHarness::<PlatformIndicators>::new();
+   harness.enable().expect("enable");
+   let phone = json!({ "merged_presences": { "friends": [
+      { "user_id": "9", "client_status": { "mobile": "online" } }
+   ] } });
+   for account in ["1", "2"] {
+      harness.dispatch_gateway(&told_to(account, "READY", json!({})));
+      harness.dispatch_gateway(&told_to(account, "READY_SUPPLEMENTAL", phone.clone()));
+   }
+   // Discord tells only the second account, whose friend this is.
+   let now = |status: Value| {
+      let presence = json!({ "user": { "id": "9" }, "client_status": status });
+      told_to("2", "PRESENCE_UPDATE", presence)
+   };
+   harness.dispatch_gateway(&now(json!({ "desktop": "online" })));
+   let platforms = harness.plugin().platforms_for_user("9").expect("online");
+   assert!(platforms.desktop && !platforms.mobile);
+   harness.dispatch_gateway(&now(json!({})));
+   assert_eq!(harness.plugin().platforms_for_user("9"), None);
+}
+
+#[test]
+fn friends_are_forgotten_last() {
+   let mut harness = TestHarness::<PlatformIndicators>::new();
+   harness.enable().expect("enable");
+   let presence =
+      |n: usize| json!({ "user_id": n.to_string(), "client_status": { "mobile": "online" } });
+   // The second friend is also in a server of the user.
+   let servers: Value = (2..MAX_CACHE_ENTRIES + 100).map(presence).collect();
+   harness.dispatch_gateway(&gw(
+      "READY_SUPPLEMENTAL",
+      json!({ "merged_presences": { "friends": [presence(1), presence(2)], "guilds": [servers] } }),
+   ));
+   for n in 0..100 {
+      harness.dispatch_gateway(&gw("PRESENCE_UPDATE", presence(100_000 + n)));
+   }
+   let plugin = harness.plugin();
+   assert_eq!(plugin.cached_presence_count(), MAX_CACHE_ENTRIES);
+   for friend in ["1", "2"] {
+      assert!(plugin.platforms_for_user(friend).is_some(), "{friend}");
+   }
+   assert_eq!(plugin.platforms_for_user("3"), None);
+}
+
+/// What `account` hears at sign-in when user 9 is a friend of it.
+fn signs_in_as_friend(account: &str, online: Value) -> [GatewayEvent; 2] {
+   let friends = json!({ "relationships": [{ "id": "9", "type": 1 }] });
+   let online = json!({ "merged_presences": { "friends": online } });
+   [
+      told_to(account, "READY", friends),
+      told_to(account, "READY_SUPPLEMENTAL", online),
+   ]
+}
+
+/// The same when user 9 was on the phone in a server of `account` once.
+fn signs_in_with_old_word(account: &str) -> [GatewayEvent; 2] {
+   let phone = json!({ "user_id": "9", "client_status": { "mobile": "online" } });
+   let online = json!({ "merged_presences": { "guilds": [[phone]] } });
+   [
+      told_to(account, "READY", json!({})),
+      told_to(account, "READY_SUPPLEMENTAL", online),
+   ]
+}
+
+#[test]
+fn account_of_a_friend_knows_them_best() {
+   for (friend, other) in [("1", "2"), ("2", "1")] {
+      let mut harness = TestHarness::<PlatformIndicators>::new();
+      harness.enable().expect("enable");
+      for event in signs_in_with_old_word(other) {
+         harness.dispatch_gateway(&event);
+      }
+      let platforms = harness.plugin().platforms_for_user("9").expect("online");
+      assert!(platforms.mobile, "nobody knows better yet");
+
+      for event in signs_in_as_friend(friend, json!([])) {
+         harness.dispatch_gateway(&event);
+      }
+      assert_eq!(harness.plugin().platforms_for_user("9"), None, "{friend}");
+
+      let desktop = json!([{ "user_id": "9", "client_status": { "desktop": "online" } }]);
+      for event in signs_in_as_friend(friend, desktop) {
+         harness.dispatch_gateway(&event);
+      }
+      let platforms = harness.plugin().platforms_for_user("9").expect("online");
+      assert!(platforms.desktop && !platforms.mobile, "{friend}");
+   }
+}
+
+#[test]
+fn servers_do_not_bring_a_friend_back() {
+   let mut harness = TestHarness::<PlatformIndicators>::new();
+   harness.enable().expect("enable");
+   let phone = |user: &str| json!({ "user_id": user, "client_status": { "mobile": "online" } });
+   harness.dispatch_gateway(&gw(
+      "READY",
+      json!({ "relationships": [{ "id": "9", "type": 1 }, { "id": "8", "type": 2 }] }),
+   ));
+   harness.dispatch_gateway(&gw(
+      "READY_SUPPLEMENTAL",
+      json!({ "merged_presences": { "friends": [], "guilds": [[phone("9"), phone("8")]] } }),
+   ));
+   assert_eq!(harness.plugin().platforms_for_user("9"), None);
+   assert!(
+      harness.plugin().platforms_for_user("8").is_some(),
+      "no friend"
+   );
+}
+
+#[test]
+fn friend_comes_online_for_an_account_that_does_not_hear_of_it() {
+   let mut harness = TestHarness::<PlatformIndicators>::new();
+   harness.enable().expect("enable");
+   for event in signs_in_as_friend("1", json!([])) {
+      harness.dispatch_gateway(&event);
+   }
+   harness.dispatch_gateway(&told_to("2", "READY", json!({})));
+   harness.dispatch_gateway(&told_to(
+      "2",
+      "PRESENCE_UPDATE",
+      json!({ "user": { "id": "9" }, "client_status": { "web": "online" } }),
+   ));
+   assert!(harness.plugin().platforms_for_user("9").is_some());
+
+   // Nobody is a friend any more once the plugin starts anew.
+   harness.disable();
+   harness.enable().expect("enable");
+   for event in signs_in_with_old_word("2") {
+      harness.dispatch_gateway(&event);
+   }
+   assert!(harness.plugin().platforms_for_user("9").is_some());
 }

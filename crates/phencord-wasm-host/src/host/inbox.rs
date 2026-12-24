@@ -29,6 +29,7 @@ use phencord_sdk::{
 use crate::{
    engine::EpochWatchdog,
    instance::ActiveInstance,
+   session::LongEvent,
 };
 
 /// What Discord sends on its own is dropped above these limits. Only a plugin
@@ -114,9 +115,14 @@ impl Answer {
 
 pub(super) enum Message {
    Event(Arc<GatewayEvent>),
+   /// An event that is taken apart before the plugin reads it.
+   Long(Arc<LongEvent>),
    /// What Discord said before the plugin started, see
    /// [`Session::events`](crate::session::Session::events).
    Session(Arc<GatewayEvent>),
+   /// One of the servers of a long account. Hook calls do not wait until the
+   /// plugin has read them all, only for the one their message is from.
+   Server(Arc<GatewayEvent>),
    /// An answer Discord got to a request of its own.
    Rest(Arc<RestInterceptEvent>),
    Answer(Answer),
@@ -125,7 +131,10 @@ pub(super) enum Message {
 impl Message {
    fn bytes(&self) -> usize {
       match self {
-         Self::Event(event) | Self::Session(event) => event.payload_json.len(),
+         Self::Event(event) | Self::Session(event) | Self::Server(event) => {
+            event.payload_json.len()
+         },
+         Self::Long(event) => event.whole().payload_json.len(),
          Self::Rest(event) => event.body_json.len(),
          Self::Answer(answer) => answer.bytes(),
       }
@@ -175,15 +184,44 @@ impl Inbox {
       Some(message)
    }
 
-   /// Whether the plugin learns about the account from what waits for it.
-   pub(super) fn brings_ready(&self) -> bool {
+   /// Whether the plugin learns about the account of `user` from what waits for
+   /// it.
+   pub(super) fn brings_ready(&self, user: Option<&str>) -> bool {
       self.messages.iter().any(|message| {
-         match message {
-            Message::Session(_) => true,
-            Message::Event(event) => event.name == "READY",
-            _ => false,
-         }
+         let event = match message {
+            Message::Event(event) | Message::Session(event) => event,
+            Message::Long(event) => event.whole(),
+            _ => return false,
+         };
+         event.name == "READY" && event.current_user_id.as_deref() == user
       })
+   }
+
+   /// The servers the plugin reads next. Those of another account come after
+   /// its `READY`, which makes plugins forget what they knew.
+   pub(super) fn servers(&self) -> Vec<Arc<GatewayEvent>> {
+      let servers = self.messages.iter().map_while(|message| {
+         match message {
+            Message::Server(server) => Some(Arc::clone(server)),
+            _ => None,
+         }
+      });
+      servers.collect()
+   }
+
+   /// Takes one of [`Self::servers`] out of turn.
+   pub(super) fn take_server(&mut self, server: &Arc<GatewayEvent>) -> Option<Message> {
+      let at = self.messages.iter().position(
+         |message| matches!(message, Message::Server(waiting) if Arc::ptr_eq(waiting, server)),
+      )?;
+      let message = self.messages.remove(at)?;
+      self.bytes -= message.bytes();
+      Some(message)
+   }
+
+   /// Whether a hook call goes ahead of what waits.
+   pub(super) fn lets_calls_ahead(&self) -> bool {
+      matches!(self.messages.front(), Some(Message::Server(_)))
    }
 
    pub(super) fn waiting(&self) -> Option<Waiting> {
@@ -208,6 +246,44 @@ impl Inbox {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn server_is_taken_out_of_turn_once() {
+      let server = |text: &str| {
+         Arc::new(GatewayEvent {
+            name:            "GUILD_CREATE".to_owned(),
+            payload_json:    text.repeat(LONG_BYTES),
+            current_user_id: None,
+         })
+      };
+      let (first, second) = (server("a"), server("b"));
+      let mut inbox = Inbox::default();
+      for server in [&first, &second] {
+         assert!(inbox.push(Message::Server(Arc::clone(server))));
+      }
+      assert!(inbox.take_server(&second).is_some());
+      assert!(inbox.take_server(&second).is_none());
+      assert_eq!(inbox.servers(), [first]);
+      assert!(inbox.pop().is_some());
+      assert_eq!((inbox.waiting(), inbox.bytes), (None, 0));
+   }
+
+   #[test]
+   fn server_of_another_account_waits_for_its_ready() {
+      let event = |name: &str, user: &str| {
+         Arc::new(GatewayEvent {
+            name:            name.to_owned(),
+            payload_json:    String::new(),
+            current_user_id: Some(user.to_owned()),
+         })
+      };
+      let first = event("GUILD_CREATE", "1");
+      let mut inbox = Inbox::default();
+      inbox.push(Message::Server(Arc::clone(&first)));
+      inbox.push(Message::Session(event("READY", "2")));
+      inbox.push(Message::Server(event("GUILD_CREATE", "2")));
+      assert_eq!(inbox.servers(), [first]);
+   }
 
    #[test]
    fn full_inbox_takes_answers_only() {

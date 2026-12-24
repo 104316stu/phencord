@@ -184,7 +184,7 @@ fn owner_badge_element(tooltip: String) -> UiElement {
     authors = ["aerosstube"],
     tags = ["Roles", "Appearance", "Servers"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [Gateway, UiSurface],
     needs_v2 = [UiTapLayout],
     gateway_events = [

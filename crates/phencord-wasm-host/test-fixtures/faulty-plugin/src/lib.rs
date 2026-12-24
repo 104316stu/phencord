@@ -4,7 +4,8 @@
 #![deny(unsafe_code)]
 
 use phencord_sdk::{
-    Cx, GatewayEvent, HostError, Plugin, PluginError, PluginManifest, Settings, Verdict,
+    Cx, GatewayEvent, HostError, Plugin, PluginError, PluginManifest, SettingValue, Settings,
+    Verdict,
 };
 
 const CSS_OK_MARKER: &str = "/* faulty */";
@@ -15,7 +16,7 @@ const STACK_FRAME_BYTES: usize = 1024;
 pub struct FaultySettings {
     #[setting(
         label = "Mode",
-        description = "Adversarial mode triggered during enable or gateway events",
+        description = "Adversarial mode triggered during enable, gateway events or its own change",
         default = "ok"
     )]
     pub mode: String,
@@ -49,6 +50,17 @@ impl Plugin for FaultyPlugin {
                 let _ = cx.ui().set_css(CSS_OK_MARKER);
                 Ok(())
             }
+        }
+    }
+
+    fn on_setting_changed(
+        &mut self,
+        _cx: &mut Cx<'_, Self::Settings>,
+        _key: &str,
+        value: &SettingValue,
+    ) {
+        if *value == SettingValue::String("panic_change".to_owned()) {
+            panic!("boom in a changed setting");
         }
     }
 

@@ -28,7 +28,7 @@ cpr = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(cpr)
 
 
-def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 51) -> dict[str, Any]:
+def make_report(fmt: str = "macho", arch: str = "arm64", schema: int = 52) -> dict[str, Any]:
     return _make_report(cpr, fmt, arch, schema)
 
 
@@ -381,6 +381,29 @@ class CheckPhoenixReportTests(unittest.TestCase):
             + cpr.PH_SCHEMA_V50_REQUIRED_FIELDS,
         )
         self.assertEqual(self._validate(elf_v50, "linux-x64", cpr.default_expect("linux-x64")), [])
+
+    def test_schema_v52_requires_the_channel_list_and_keeps_v51_compatible(self) -> None:
+        fields = cpr.PH_CHANNEL_LIST_V52_REQUIRED_FIELDS
+        not_found = cpr.PH_CHANNEL_LIST_V52_NOT_ON_WIN_ARM64_FIELDS
+        v51_ok = make_report(schema=51)
+        for field in fields:
+            del v51_ok["plugin_hooks"]["Ok"]["wave3"][field]
+        self.assertEqual(self._validate(v51_ok), [])
+
+        for target, fmt, arch in (("osx-arm64", "macho", "arm64"), ("osx-x64", "macho", "x64"),
+                                  ("win-x64", "pe", "x64"), ("win-arm64", "pe", "arm64"),
+                                  ("linux-x64", "elf", "x64")):
+            self.assertEqual(self._validate(make_report(fmt, arch), target), [])
+            for field in fields:
+                bad = make_report(fmt, arch)
+                bad["plugin_hooks"]["Ok"]["wave3"][field] = None
+                may_miss = target == "win-arm64" and field in not_found
+                self.assertEqual(self._validate(bad, target) == [], may_miss, f"{target} {field}=None")
+                bad["plugin_hooks"]["Ok"]["wave3"][field] = 0
+                self.assertTrue(self._validate(bad, target), f"{target} {field}=0")
+            bad = make_report(fmt, arch)
+            bad["fake_nitro"]["Ok"]["channel_perms_rva"] = None
+            self.assertTrue(self._validate(bad, target), f"{target} channel_perms_rva=None")
 
     def test_macos_arm64_only_wave4e_and_v50_fields_are_target_gated(self) -> None:
         mac_only = sorted(

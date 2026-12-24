@@ -19,15 +19,20 @@ permissions:
 jobs:
   check:
     name: check
-    runs-on: ubuntu-latest
+    # LINUX_RUNNER and WINDOWS_RUNNER are set while the owner's PC takes the builds. Pull requests of other people always
+    # go to GitHub, and so do pushes to main: they keep the caches there warm, and a release does not wait for them.
+    runs-on: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login == 'aerosstube') && vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Check source file size limits (500 code / 2000 test lines)
         run: ./scripts/check-file-lines.sh
       - name: Install WebKitGTK dev libraries
+        if: runner.environment == 'github-hosted'
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: clippy
           targets: wasm32-unknown-unknown
       - name: Verify all integration test targets are covered in CI
@@ -155,7 +160,8 @@ jobs:
               f"{len(ws_cmds)} workspace test command(s) and wasm_e2e in all 3 workflows."
           )
           PY
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           prefix-key: v1-rust
           shared-key: ci-linux
@@ -192,7 +198,7 @@ jobs:
           toolchain: stable
           components: clippy
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:
           prefix-key: v1-rust
@@ -227,7 +233,7 @@ jobs:
         with:
           toolchain: stable
           targets: x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:
           prefix-key: v1-rust
@@ -236,14 +242,17 @@ jobs:
         run: cargo check --target x86_64-apple-darwin --workspace
 
   test-windows:
-    runs-on: windows-latest
+    runs-on: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login == 'aerosstube') && vars.WINDOWS_RUNNER || 'windows-latest' }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: clippy
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           prefix-key: v1-rust
           shared-key: ci-windows
@@ -524,20 +533,22 @@ jobs:
 
   wasm-components:
     name: wasm-components
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login == 'aerosstube') && vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Skip when WIT interface is not present yet
         if: hashFiles('wit/phencord-plugin.wit') == ''
         run: |
           echo "Skipping wasm-components: wit/phencord-plugin.wit not present yet." | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         if: hashFiles('wit/phencord-plugin.wit') != ''
         with:
+          toolchain: stable
           components: clippy
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        if: hashFiles('wit/phencord-plugin.wit') != ''
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted' && hashFiles('wit/phencord-plugin.wit') != ''
         with:
           prefix-key: v1-rust
           shared-key: ci-wasm-components
@@ -549,7 +560,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf target/wasm-plugins
-          cargo run --release -p phencord-wasm-build -- --out target/wasm-plugins --target-dir target
+          cargo run --release -p phencord-wasm-build -- --out target/wasm-plugins --target-dir "${CARGO_TARGET_DIR:-target}"
           test -n "$(find target/wasm-plugins -maxdepth 1 -type f -name '*.wasm' -print -quit)"
           test -f target/wasm-plugins/plugins-manifest.json
           python3 -B - <<'PY'
@@ -622,7 +633,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || github.event.pull_request.user.login == 'aerosstube') && vars.MAC_RUNNER || matrix.os }}
+    runs-on: >-
+      ${{ matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || github.event.pull_request.user.login == 'aerosstube') && vars.MAC_RUNNER
+      || matrix.os == 'windows-latest' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login == 'aerosstube') && vars.WINDOWS_RUNNER
+      || matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -636,7 +650,7 @@ jobs:
         with:
           toolchain: stable
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted' && hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
         with:
           prefix-key: v1-rust

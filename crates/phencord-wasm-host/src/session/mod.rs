@@ -29,6 +29,7 @@ use phencord_sdk::types::GatewayEvent;
 
 pub use self::parts::MAX_GATEWAY_LARGE_PAYLOAD_BYTES;
 pub(crate) use self::parts::{
+   LongEvent,
    MAX_PART_BYTES,
    parts,
 };
@@ -85,7 +86,8 @@ const CHANGES: &[&str] = &[
 pub(crate) struct Session {
    connections:  Mutex<Vec<Connection>>,
    /// Held while changes are worked in, which takes longer than Discord may
-   /// wait for `connections`.
+   /// wait for `connections`. Its holder takes nothing else but that, and
+   /// nobody takes it under a lock of a plugin.
    folding:      Mutex<()>,
    heard_ready:  AtomicBool,
    heard_change: AtomicBool,
@@ -113,7 +115,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Session {
    /// Keeps what a plugin started later has to know. `connection` tells the
    /// gateway connections apart, `user` is the account of a `READY`. Returns
-   /// whether [`Self::fold_long`] has something to do from now on.
+   /// whether [`Self::fold_long`] has something to do.
    pub(crate) fn remember(
       &self,
       connection: usize,
@@ -134,13 +136,12 @@ impl Session {
       let Some(known) = connections.iter_mut().find(|c| c.id == connection) else {
          return false;
       };
-      let was_long = known.is_long();
       known.changes_len += payload.len();
       known.changes.push(Arc::new(Change {
          event,
          payload: payload.into(),
       }));
-      known.is_long() && !was_long
+      known.is_long()
    }
 
    fn begin(&self, connection: usize, user: Option<u64>, ready: &[u8]) {
@@ -171,7 +172,7 @@ impl Session {
    }
 
    /// The events that describe every signed-in account as of now, for a plugin
-   /// that has not seen any.
+   /// that has not seen any. They may be too long to be read at once.
    pub(crate) fn events(&self) -> Vec<GatewayEvent> {
       let _one = lock(&self.folding);
       let ids: Vec<usize> = lock(&self.connections).iter().map(|c| c.id).collect();
@@ -184,26 +185,23 @@ impl Session {
                current_user_id: Some(user.to_string()),
             }
          };
-         events.extend(parts(event("READY", &state.ready)));
+         events.push(event("READY", &state.ready));
          if let Some(supplemental) = &state.supplemental {
-            events.extend(parts(event("READY_SUPPLEMENTAL", supplemental)));
+            events.push(event("READY_SUPPLEMENTAL", supplemental));
          }
       }
       events
    }
 
-   /// Works the changes in where many came together, also those that come
-   /// meanwhile: nobody is told about them.
+   /// Works the changes in where many came together.
    pub(crate) fn fold_long(&self) {
       let _one = lock(&self.folding);
-      loop {
-         let long = lock(&self.connections)
-            .iter()
-            .find(|c| c.is_long())
-            .map(|c| c.id);
-         let Some(id) = long else {
-            return;
-         };
+      let long: Vec<usize> = lock(&self.connections)
+         .iter()
+         .filter(|c| c.is_long())
+         .map(|c| c.id)
+         .collect();
+      for id in long {
          self.fold(id);
       }
    }

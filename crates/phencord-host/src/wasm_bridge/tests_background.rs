@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
+   collections::BTreeSet,
    fs,
    sync::{
       Arc,
@@ -67,6 +68,8 @@ use super::{
 };
 use crate::{
    plugin_bus::{
+      is_observed_gateway_event,
+      observe_for_tests,
       presence_publish_requests,
       telemetry,
    },
@@ -312,8 +315,8 @@ fn event_thread_shortens_what_is_kept_for_later_plugins() {
    );
    remember_gateway_event(1, None, "GUILD_UPDATE", long.as_bytes());
    let deadline = Instant::now() + Duration::from_secs(10);
-   // The next one is news again once nothing is left of those before.
-   while !host.remember_gateway_event(1, None, "GUILD_UPDATE", long.as_bytes()) {
+   // Every change says so while there is much to work in.
+   while host.remember_gateway_event(1, None, "GUILD_UPDATE", b"{}") {
       assert!(Instant::now() < deadline, "the event thread left them");
       std::thread::sleep(Duration::from_millis(50));
    }
@@ -716,4 +719,133 @@ fn wake_up_during_a_run_leads_to_another_one() {
       std::thread::yield_now();
    }
    live::set(None);
+}
+
+fn panel(id: &str) -> String {
+   super::get_panel_snapshot(id, id).expect("a panel")
+}
+
+#[test]
+fn first_gateway_plugin_hears_what_comes_while_it_is_chosen() {
+   let wasm = build_plugin("plugins/wasm/member-count", "phencord-plugin-member-count");
+   let _g = Guard::acquire();
+   let home = TempHome::new("first-gateway");
+   let paths = home.paths();
+   fs::write(paths.plugins_dir.join("memberCount.wasm"), wasm).unwrap();
+   pre_scan_for_boot(&paths);
+   choose_for_boot(&PhencordConfig::default());
+   let guild = |id: &str, name: &str| json!({ "id": id, "name": name, "member_count": 5 });
+   let ready = json!({
+      "user": { "id": "42" }, "guilds": [guild("1", "Gone"), guild("2", "Here")]
+   });
+   observe_for_tests(0x10, "READY", &ready.to_string());
+
+   // The first step of switching it on. Its grants do not count for Discord's
+   // hooks yet, so nobody would hand it the event.
+   super::bridge_get()
+      .unwrap()
+      .lock()
+      .unwrap()
+      .host
+      .as_mut()
+      .unwrap()
+      .choose(&BTreeSet::from(["memberCount".to_owned()]));
+   observe_for_tests(0x10, "GUILD_DELETE", r#"{"id":"1"}"#);
+   apply_on_worker(&enabled("memberCount"));
+   let panel = panel("memberCount");
+   assert!(panel.contains("Here") && !panel.contains("Gone"), "{panel}");
+}
+
+#[test]
+fn servers_that_are_not_open_are_heard_only_for_the_plugin_that_shows_voice() {
+   let _g = Guard::acquire();
+   let home = TempHome::new("passive");
+   let paths = home.paths();
+   add_plugins_without_code(&paths, &["memberCount", "userVoiceShow"]);
+   pre_scan_for_boot(&paths);
+   for (id, heard) in [("memberCount", false), ("userVoiceShow", true)] {
+      assert!(choose_for_boot(&enabled(id)));
+      assert_eq!(
+         is_observed_gateway_event("PASSIVE_UPDATE_V2"),
+         heard,
+         "{id}"
+      );
+   }
+}
+
+#[test]
+fn plugin_that_failed_in_a_hook_call_hears_about_the_account_by_itself() {
+   let wasm = build_plugin(
+      "crates/phencord-wasm-host/test-fixtures/faulty-plugin",
+      "faulty-plugin",
+   );
+   let _g = Guard::acquire();
+   let backend = Arc::new(MockHostBackend::new());
+   let mut host = WasmPluginHost::new(Arc::clone(&backend) as Arc<_>);
+   host.register_wasm_bytes(wasm).unwrap();
+   live::set(Some(Arc::clone(host.live())));
+   remember_gateway_event(1, Some(42), "READY", br#"{"user":{"id":"42"}}"#);
+   host.enable_plugin("faultyPlugin").unwrap();
+   host.run_waiting_events(1);
+   let heard = || backend.snapshot().event_accounts.len();
+   assert_eq!(heard(), 1);
+
+   // More than its budget is for.
+   let too_long = "x".repeat(24 * 1024 * 1024);
+   live::with_plugins((), |plugins| {
+      plugins.dispatch_edit_message(&too_long);
+   });
+   let deadline = Instant::now() + Duration::from_secs(20);
+   while heard() < 2 {
+      assert!(Instant::now() < deadline, "it draws without the account");
+      std::thread::yield_now();
+   }
+   live::set(None);
+}
+
+#[test]
+fn plugin_that_failed_on_a_changed_setting_hears_about_the_account_by_itself() {
+   const ID: &str = "faultyPlugin";
+   let wasm = build_plugin(
+      "crates/phencord-wasm-host/test-fixtures/faulty-plugin",
+      "faulty-plugin",
+   );
+   let _g = Guard::acquire();
+   let home = TempHome::new("changed-setting");
+   let paths = home.paths();
+   fs::write(paths.plugins_dir.join("faultyPlugin.wasm"), wasm).unwrap();
+   pre_scan_for_boot(&paths);
+   let mut cfg = enabled(ID);
+   super::sync_config(&cfg);
+   remember_gateway_event(1, Some(42), "READY", br#"{"user":{"id":"42"}}"#);
+   assert_eq!(health_of(ID), PluginHealth::Active);
+
+   cfg.set_plugin_setting(ID, "mode", json!("panic_change"));
+   super::sync_config(&cfg);
+   let deadline = Instant::now() + Duration::from_secs(20);
+   while health_of(ID) != PluginHealth::Active {
+      assert!(Instant::now() < deadline, "nobody told it");
+      std::thread::yield_now();
+   }
+}
+
+#[test]
+fn servers_that_are_not_open_are_heard_while_the_plugin_restarts() {
+   const ID: &str = "userVoiceShow";
+   let wasm = build_plugin(
+      "plugins/wasm/user-voice-show",
+      "phencord-plugin-user-voice-show",
+   );
+   let _g = Guard::acquire();
+   let home = TempHome::new("restarts");
+   let paths = home.paths();
+   fs::write(paths.plugins_dir.join("userVoiceShow.wasm"), wasm).unwrap();
+   pre_scan_for_boot(&paths);
+   super::sync_config(&enabled(ID));
+   assert_eq!(health_of(ID), PluginHealth::Active);
+   // More than it has memory for.
+   let server = json!({ "id": "1", "channels": vec![json!({}); 300_000] });
+   super::dispatch_gateway_event("GUILD_CREATE", &server);
+   assert_eq!(health_of(ID), PluginHealth::NeedsRestart);
+   assert!(is_observed_gateway_event("PASSIVE_UPDATE_V2"));
 }

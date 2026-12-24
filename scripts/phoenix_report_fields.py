@@ -15,6 +15,7 @@ SCHEMA_V48 = 48
 SCHEMA_V49 = 49
 SCHEMA_V50 = 50
 SCHEMA_V51 = 51
+SCHEMA_V52 = 52
 
 SECTIONS = (
     "access_gate", "mana_theme", "gateway", "settings", "gpui",
@@ -232,6 +233,20 @@ PH_SCHEMA_V50_REQUIRED_FIELDS = (
 )
 PH_SCHEMA_V50_MACOS_ARM64_ONLY_FIELDS = frozenset({
     "chat_pane_view_typeid_rva",
+})
+PH_CHANNEL_LIST_V52_REQUIRED_FIELDS = (
+    "channel_list_memo_rva",
+    "channel_list_rows_rva",
+    "channel_access_rva",
+    "channel_list_update_rva",
+    "announce_games_rva",
+    "leaves_channel_rva",
+)
+# Discord Phoenix for Windows ARM64 has both (0x808b650 and 0xb318248 on
+# 2.0.102043), the scanner does not find them there yet.
+PH_CHANNEL_LIST_V52_NOT_ON_WIN_ARM64_FIELDS = frozenset({
+    "channel_list_update_rva",
+    "announce_games_rva",
 })
 
 DEFAULT_EXPECT_BY_OS = {"osx": ("macho", False), "win": ("pe", True), "linux": ("elf", False)}

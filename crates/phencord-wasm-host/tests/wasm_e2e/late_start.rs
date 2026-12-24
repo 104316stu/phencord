@@ -13,6 +13,8 @@ use phencord_sdk::{
    types::{
       GatewayEvent,
       Grant,
+      SettingValue,
+      Verdict,
    },
    types_v2_ui::UiNodeSnapshot,
 };
@@ -31,6 +33,7 @@ use serde_json::{
 use crate::helpers::{
    fixtures,
    host_with_faulty,
+   host_with_pilot,
 };
 
 const CONNECTION: usize = 7;
@@ -297,6 +300,145 @@ fn plugin_switched_on_later_shows_the_same_and_reports_no_old_news() {
    }
 }
 
+/// The account in more servers than plugins can read at once, each with a
+/// long list of channels.
+fn huge_account(servers: usize) -> Vec<(&'static str, Value)> {
+   let mut account = account();
+   account.truncate(2);
+   let topic = "What people write about here. ".repeat(40);
+   let guild = account[0].1["guilds"][0].clone();
+   let more = (0..servers as u64).map(|n| {
+      let mut guild = guild.clone();
+      let id = |k: u64| (600_000_000_000_000_000 + n * 1_000 + k).to_string();
+      guild["id"] = id(0).into();
+      guild["properties"]["id"] = id(0).into();
+      guild["channels"] = (1..20)
+         .map(|k| json!({ "id": id(k), "type": 0, "name": "general", "topic": topic }))
+         .collect();
+      guild
+   });
+   let guilds = account[0].1["guilds"].as_array_mut().unwrap();
+   guilds.extend(more);
+   account
+}
+
+#[test]
+fn late_plugin_gets_the_same_parts_of_a_huge_account() {
+   const ID: &str = "faultyPlugin";
+   let mut long = huge_account(40);
+   let mut too_long = huge_account(2);
+   too_long[0].1["auth_session_id_hash"] = "x".repeat(4 * 1024 * 1024).into();
+   assert!(long[0].1.to_string().len() > MAX_GATEWAY_LARGE_PAYLOAD_BYTES);
+   long.truncate(2);
+   for (account, parts) in [(long, 1 + 42 + 1), (too_long, 1)] {
+      let (mut early, early_backend) = host_with_faulty();
+      early.enable_plugin(ID).expect("enable");
+      let (mut late, late_backend) = host_with_faulty();
+      for (event, payload) in &account {
+         hear(&early, event, payload);
+         hear(&late, event, payload);
+      }
+      assert_eq!(heard(&early_backend).len(), parts);
+      late.enable_plugin(ID).expect("enable");
+      late.run_waiting_events(1);
+      assert_eq!(heard(&late_backend).len(), parts);
+   }
+}
+
+#[test]
+fn hook_call_does_not_wait_until_a_huge_account_is_read() {
+   const ID: &str = "faultyPlugin";
+   for late in [false, true] {
+      let (mut host, backend) = host_with_faulty();
+      if !late {
+         host.enable_plugin(ID).expect("enable");
+      }
+      let account = huge_account(40);
+      for (event, payload) in &account {
+         let payload_json = payload.to_string();
+         host.remember_gateway_event(CONNECTION, Some(ME), event, payload_json.as_bytes());
+         host.queue_gateway_event(GatewayEvent {
+            name: (*event).to_owned(),
+            payload_json,
+            current_user_id: Some(ME.to_string()),
+         });
+      }
+      if late {
+         host.enable_plugin(ID).expect("enable");
+      }
+      // It takes what describes the account, and leaves the servers.
+      host.dispatch_edit_message("hi");
+      let described = heard(&backend).len();
+      assert!((1..=2).contains(&described), "{described} events, {late}");
+      host.dispatch_edit_message("hi");
+      assert_eq!(heard(&backend).len(), described, "{late}");
+      host.run_waiting_events(1);
+      assert_eq!(heard(&backend).len(), 1 + 42 + 1, "{late}");
+   }
+}
+
+#[test]
+fn message_hook_knows_the_server_of_its_message() {
+   const ID: &str = "blurNsfw";
+   let (mut host, backend) = host_with_pilot(ID);
+   backend.set_current_user_id(Some(&ME.to_string()));
+   host.enable_plugin(ID).expect("enable");
+   let mut account = huge_account(40);
+   let channel = &mut account[0].1["guilds"][30]["channels"][7];
+   channel["nsfw"] = true.into();
+   let channel = channel["id"].clone();
+   for (event, payload) in &account {
+      host.queue_gateway_event(GatewayEvent {
+         name:            (*event).to_owned(),
+         payload_json:    payload.to_string(),
+         current_user_id: Some(ME.to_string()),
+      });
+   }
+   let message = |channel: &Value| {
+      json!({
+         "id": "1", "channel_id": channel, "content": "", "author": { "id": "2" },
+         "attachments": [{ "id": "3", "filename": "cat.png", "content_type": "image/png" }]
+      })
+      .to_string()
+   };
+   let verdict = host.dispatch_incoming_message(&message(&channel));
+   let Verdict::Modified(hidden) = verdict else {
+      panic!("the picture is shown: {verdict:?}");
+   };
+   assert!(hidden.contains("SPOILER_cat.png"), "{hidden}");
+   assert_eq!(heard(&backend).len(), 2, "the account and that server");
+   // A conversation is in none of them.
+   assert_eq!(
+      host.dispatch_incoming_message(&message(&json!("5"))),
+      Verdict::Pass
+   );
+   assert_eq!(heard(&backend).len(), 2);
+}
+
+#[test]
+fn plugin_that_failed_in_a_hook_call_is_told_by_another_thread() {
+   const ID: &str = "faultyPlugin";
+   let (mut host, backend) = host_with_faulty();
+   host.enable_plugin(ID).expect("enable");
+   for (event, payload) in account().iter().take(2) {
+      hear(&host, event, payload);
+   }
+   assert!(!host.live().take_wake_up());
+   // More than its budget is for.
+   let too_long = "x".repeat(24 * 1024 * 1024);
+   host.dispatch_edit_message(&too_long);
+   assert_eq!(host.plugin_health(ID), PluginHealth::NeedsRestart);
+   assert!(host.live().take_wake_up(), "somebody has to tell it");
+   assert!(!host.live().take_wake_up(), "once");
+   assert_eq!(heard(&backend).len(), 2, "not in the hook call");
+   // The next call does not wait for that either.
+   host.dispatch_edit_message("hi");
+   assert_eq!(host.plugin_health(ID), PluginHealth::Active);
+   assert_eq!(heard(&backend).len(), 2);
+   host.run_waiting_events(1);
+   assert_eq!(heard(&backend).len(), 4);
+}
+
 #[test]
 fn long_account_shows_the_same_as_a_short_one() {
    let mut short = account();
@@ -444,6 +586,23 @@ fn plugin_that_fails_on_ready_goes_on_without_it() {
       assert!(host.is_active(ID), "{late}");
       assert_eq!(heard(&backend), [Some(ME.to_string()), None, None, None]);
    }
+}
+
+#[test]
+fn plugin_that_fails_on_a_server_is_not_told_about_it_again() {
+   const ID: &str = "faultyPlugin";
+   let (mut host, backend) = host_with_faulty();
+   host.enable_plugin(ID).expect("enable");
+   let account = account();
+   hear(&host, account[0].0, &account[0].1);
+   backend.set_string(ID, "mode", "panic_trap");
+   let mode = SettingValue::String("panic_trap".to_owned());
+   host.dispatch_setting_changed(ID, "mode", &mode);
+   hear(&host, "GUILD_CREATE", &account[2].1);
+   assert_eq!(host.plugin_health(ID), PluginHealth::NeedsRestart);
+   tell(&host, "ok");
+   assert!(host.is_active(ID));
+   assert_eq!(heard(&backend).len(), 3);
 }
 
 #[test]

@@ -269,7 +269,11 @@ impl RoleCache {
          }
       }
       for r in roles {
-         self.ingest_role(gid, r);
+         self.put_role(gid, r);
+      }
+      if !roles.is_empty() {
+         // Once for all of them, it goes over every role of the server.
+         self.rebuild_role_name_index(gid);
       }
       for m in members {
          self.ingest_member(gid, None, m);
@@ -277,6 +281,11 @@ impl RoleCache {
    }
 
    pub(crate) fn ingest_role(&mut self, gid: u64, role: &RolePayload) {
+      self.put_role(gid, role);
+      self.rebuild_role_name_index(gid);
+   }
+
+   fn put_role(&mut self, gid: u64, role: &RolePayload) {
       let Some(rid) = parse_u64_id(role.id.as_deref()) else {
          return;
       };
@@ -302,7 +311,6 @@ impl RoleCache {
             MAX_ROLES_PER_GUILD,
          );
       }
-      self.rebuild_role_name_index(gid);
    }
 
    pub(crate) fn remove_role(&mut self, gid: u64, rid: u64) {

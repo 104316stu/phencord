@@ -78,7 +78,7 @@ pub fn policy_bits(settings: &NoServerEmojisSettings) -> u32 {
     authors = ["aerosstube"],
     tags = ["Emotes", "Servers"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [],
     needs_v2 = [ClientPolicy],
     hooks = [],

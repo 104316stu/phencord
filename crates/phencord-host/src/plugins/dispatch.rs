@@ -194,6 +194,12 @@ pub fn note_ready_account(connection: usize, user: u64) {
       .clear();
 }
 
+/// The account whose connection keeps its `State` at this address, once its
+/// `READY` was seen.
+pub fn account_of_state(state: usize) -> Option<u64> {
+   Some(connection_account(state, None)).filter(|&user| user != 0)
+}
+
 /// Accounts signed in on this client: the `READY` user of every gateway
 /// connection and the account of the first `READY`. Empty until a `READY` was
 /// seen.

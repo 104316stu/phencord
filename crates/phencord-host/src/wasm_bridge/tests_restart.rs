@@ -12,6 +12,8 @@ use phencord_common::{
 use phencord_sdk::types::{
    Grant,
    PluginManifest,
+   SettingDef,
+   SettingKind,
 };
 use phencord_wasm_host::MANIFEST_SECTION_NAME;
 use serde_json::json;
@@ -124,17 +126,78 @@ fn ready_nobody_can_read_asks_for_nothing() {
 }
 
 #[test]
-fn plugin_that_only_says_so_asks_for_no_restart() {
+fn plugin_or_setting_that_says_so_asks_for_a_restart() {
    let _g = Guard::acquire();
    let home = TempHome::new("marked");
    let paths = home.paths();
+   let setting = |key: &str, requires_restart: bool| {
+      SettingDef {
+         key: key.to_owned(),
+         label: key.to_owned(),
+         description: String::new(),
+         kind: SettingKind::Bool(false),
+         requires_restart,
+      }
+   };
    add_plugin(&paths, &PluginManifest {
       requires_restart: true,
       ..manifest("callTimer")
    });
+   add_plugin(&paths, &PluginManifest {
+      settings: vec![setting("live", false), setting("early", true)],
+      ..manifest("memberCount")
+   });
+   // Phoenix has nothing for this one to work on.
+   add_plugin(&paths, &PluginManifest {
+      requires_restart: true,
+      ..manifest("consoleJanitor")
+   });
    pre_scan_for_boot(&paths);
-   choose_for_boot(&config(&[("callTimer", true)]));
-   assert!(!needs_restart(&config(&[("callTimer", false)])));
+
+   let boot = config(&[("callTimer", true), ("memberCount", true)]);
+   choose_for_boot(&boot);
+   assert!(!needs_restart(&boot));
+   let with = |change: &dyn Fn(&mut PhencordConfig)| {
+      let mut cfg = boot.clone();
+      change(&mut cfg);
+      needs_restart(&cfg)
+   };
+   let switch = |id: &'static str, on: bool| {
+      move |cfg: &mut PhencordConfig| {
+         cfg.plugins.insert(id.to_owned(), on);
+      }
+   };
+   assert!(with(&switch("callTimer", false)));
+   assert!(!with(&switch("memberCount", false)));
+   assert!(!with(&switch("consoleJanitor", true)));
+   let set = |key: &'static str, value: bool| {
+      move |cfg: &mut PhencordConfig| cfg.set_plugin_setting("memberCount", key, json!(value))
+   };
+   assert!(with(&set("early", true)));
+   assert!(!with(&set("early", false)), "the default, as at the start");
+   assert!(!with(&set("live", true)));
+   assert!(!with(&|cfg| {
+      set("early", true)(cfg);
+      switch("memberCount", false)(cfg);
+   }));
+
+   let mut off = config(&[]);
+   choose_for_boot(&off);
+   set("early", true)(&mut off);
+   assert!(!needs_restart(&off), "the plugin is off");
+
+   let mut stored = boot.clone();
+   set("early", false)(&mut stored);
+   choose_for_boot(&stored);
+   assert!(
+      !needs_restart(&boot),
+      "`Reset to Defaults` changed no value"
+   );
+
+   let mut damaged = boot.clone();
+   damaged.set_plugin_setting("memberCount", "early", json!("true"));
+   choose_for_boot(&damaged);
+   assert!(!needs_restart(&boot), "the plugin saw the default");
 }
 
 #[test]
@@ -151,6 +214,9 @@ fn other_choice_about_crash_reports_asks_for_a_restart() {
    assert!(!needs_restart(&blocked));
    assert!(needs_restart(&sent));
    assert!(needs_restart(&off));
+   let mut safe = blocked.clone();
+   safe.safe_mode = true;
+   assert!(!needs_restart(&safe), "Safe Mode changes no plugin");
    telemetry::apply_crash_reports_at_boot(false);
    assert!(needs_restart(&blocked));
    assert!(!needs_restart(&sent));

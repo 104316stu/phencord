@@ -376,21 +376,27 @@ unsafe extern "C" fn detour_emoji_ctx_builder(
    sret
 }
 
-unsafe extern "C" fn detour_channel_perms(store: *const u8, channel_id: u64) -> u64 {
+/// Discord catches its own panics while it builds a channel list, so they have
+/// to pass through here.
+pub(super) unsafe extern "C-unwind" fn detour_channel_perms(
+   store: *const u8,
+   channel_id: u64,
+) -> u64 {
    let tramp = ORIG_CHANNEL_PERMS.load(Ordering::Acquire);
    if tramp == 0 {
       return 0;
    }
    // SAFETY: `tramp` was published by `InlineHook::attach_into` with matching
    // `channel_perms` ABI.
-   let orig: unsafe extern "C" fn(*const u8, u64) -> u64 = unsafe { std::mem::transmute(tramp) };
+   let orig: unsafe extern "C-unwind" fn(*const u8, u64) -> u64 =
+      unsafe { std::mem::transmute(tramp) };
    // SAFETY: Forwarding original `store` and `channel_id` arguments to the
    // relocated trampoline.
-   let perms = unsafe { orig(store, channel_id) };
+   let perms = crate::plugin_bus::outside_listing(|| unsafe { orig(store, channel_id) });
    if IN_CHAT_EMOJI_CTX.with(Cell::get) {
       CURRENT_CHAT_HAS_EMBED_PERM.store((perms & PERM_EMBED_LINKS) != 0, Ordering::Relaxed);
    }
-   perms
+   crate::plugin_bus::page_access(perms)
 }
 
 unsafe extern "C" fn detour_emoji_disabled_reason(

@@ -9,7 +9,10 @@ use std::sync::{
 };
 
 use phencord_sdk::{
-   types::Grant,
+   types::{
+      GatewayEvent,
+      Grant,
+   },
    types_v2::{
       ABI_VERSION_V2,
       GrantV2,
@@ -75,6 +78,7 @@ use crate::{
       BUDGET_GATEWAY_READY,
       BUDGET_V2_ASYNC,
       BUDGET_V2_REST,
+      gateway_event_budget,
       validate_open_url,
       validate_url_confirm_policy,
       validate_url_verdict,
@@ -415,6 +419,19 @@ fn rate_limiters_input_policy_dedup_grant_mask_and_budgets_hold() {
    assert_eq!(BUDGET_V2_REST.fuel, 2_000_000);
    assert_eq!(BUDGET_V2_ASYNC.fuel, 1_000_000);
    assert_eq!(BUDGET_GATEWAY_READY.fuel, 20_000_000);
+   for event in [
+      "READY",
+      "READY_SUPPLEMENTAL",
+      "GUILD_CREATE",
+      "GUILD_DELETE",
+   ] {
+      let budget = gateway_event_budget(&GatewayEvent {
+         name:            event.to_owned(),
+         payload_json:    String::new(),
+         current_user_id: None,
+      });
+      assert_eq!(budget.fuel, BUDGET_GATEWAY_READY.fuel, "{event}");
+   }
 
    // MAJOR-5: gateway_events requires Grant::Gateway.
    let mut base = sample_manifest("gwCheck");

@@ -46,13 +46,14 @@ if ($CargoToml -match '(?ms)\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') 
     throw "Failed to read workspace version from Cargo.toml"
 }
 
+$TargetRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root "target" }
 if (-not $Target) {
     $Arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "aarch64" } else { "x86_64" }
-    $TargetDir = Join-Path $Root "target\release"
+    $TargetDir = Join-Path $TargetRoot "release"
     $TargetArgs = @()
 } else {
     $Arch = if ($Target -like "aarch64*") { "aarch64" } else { "x86_64" }
-    $TargetDir = Join-Path $Root "target\$Target\release"
+    $TargetDir = Join-Path $TargetRoot "$Target\release"
     $TargetArgs = @("--target", $Target)
 }
 

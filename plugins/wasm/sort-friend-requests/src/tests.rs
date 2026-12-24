@@ -69,7 +69,7 @@ fn manifest_matches_catalog_and_grants() {
    assert_eq!(m.base.authors, vec!["aerosstube"]);
    assert_eq!(m.base.tags, vec!["Friends", "Organisation"]);
    assert!(!m.base.default_enabled);
-   assert!(m.base.requires_restart);
+   assert!(!m.base.requires_restart);
    assert_eq!(m.base.needs, vec![Grant::Gateway]);
    assert_eq!(m.needs_v2, vec![
       GrantV2::ClientPolicy,
@@ -94,7 +94,7 @@ fn manifest_matches_catalog_and_grants() {
    assert_eq!(s.key, "showDates");
    assert_eq!(s.label, "Show Dates");
    assert_eq!(s.description, "Show dates on friend requests");
-   assert!(s.requires_restart);
+   assert!(!s.requires_restart);
    assert_eq!(s.kind, SettingKind::Bool(false));
 }
 

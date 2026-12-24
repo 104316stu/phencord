@@ -49,11 +49,11 @@ pub struct BlurNsfwSettings {
 #[phencord_sdk::plugin(
     id = "blurNsfw",
     name = "BlurNSFW",
-    description = "Hide attachments in NSFW channels behind a spoiler until clicked",
+    description = "Hide attachments in NSFW channels behind a spoiler until clicked. Applies to messages loaded from now on",
     authors = ["aerosstube"],
     tags = ["Privacy", "Appearance"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     needs = [Gateway, IncomingMessage],
 )]
 #[derive(Debug)]

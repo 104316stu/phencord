@@ -92,7 +92,7 @@ fn manifest_matches_catalog_exactly() {
       "Whether to sort implicit relationships by their affinity to you."
    );
    assert_eq!(s.kind, SettingKind::Bool(true));
-   assert!(s.requires_restart);
+   assert!(!s.requires_restart);
    assert!(m.base.needs.contains(&Grant::Gateway));
    assert!(m.base.needs.contains(&Grant::OutgoingMessage));
    assert!(m.base.needs.contains(&Grant::UiSurface));

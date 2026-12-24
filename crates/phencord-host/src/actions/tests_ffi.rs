@@ -22,11 +22,14 @@ use super::{
    addrs,
    app,
    jobs,
+   lists,
    notice,
+   store::SHARED_CLIENT_SLOT_OFF,
    tests::{
       ACTIONS_TEST_LOCK,
       EnvGuard,
       backoff_post_count,
+      full_fake_addrs,
       last_backoff_delay,
       post_count,
       recorded_calls,
@@ -573,4 +576,61 @@ fn confirm_cleans_up_slot_when_update_wrapper_does_not_run() {
    assert_eq!(notice::pending_confirm_slots(), 1);
    std::thread::spawn(jobs::on_ui_thread).join().unwrap();
    assert_eq!(notice::pending_confirm_slots(), 0);
+}
+
+/// `Shared` of the first account, 0 while nobody is signed in.
+static FIRST_ACCOUNT: AtomicUsize = AtomicUsize::new(0);
+/// Clients told about games, with the number of games.
+static ANNOUNCED: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+extern "C" fn fake_accounts(app: usize) -> usize {
+   app
+}
+
+extern "C" fn fake_first_account(_accounts: usize) -> usize {
+   FIRST_ACCOUNT.load(Ordering::SeqCst)
+}
+
+unsafe extern "C-unwind" fn fake_announce_games(client: *const usize, ids: *const u64, len: usize) {
+   assert!(!ids.is_null() && ids.is_aligned());
+   // SAFETY: The test passes the slot of its own `Shared`.
+   let client = unsafe { *client };
+   ANNOUNCED.lock().unwrap().push((client, len));
+}
+
+#[test]
+fn lists_are_refreshed_through_the_client_of_the_account() {
+   let _lock = ACTIONS_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let _env = EnvGuard::full();
+   let announce = fake_announce_games as *const () as usize;
+   // SAFETY: The recording wrapper of the tests does not call the address.
+   unsafe { super::refresh_lists(announce) };
+   jobs::on_ui_thread();
+   assert_eq!(recorded_calls(), [(
+      "refresh_lists".to_owned(),
+      String::new()
+   )]);
+
+   let addrs = addrs::ResolvedActions {
+      try_global_accounts: Some(fake_accounts as *const () as usize),
+      first_account: Some(fake_first_account as *const () as usize),
+      ..full_fake_addrs()
+   };
+   // SAFETY: The fakes above have the ABI of the functions they stand for.
+   let refresh = || unsafe { lists::announce_no_games(0x20_0000, &addrs, announce) };
+   refresh();
+   assert!(ANNOUNCED.lock().unwrap().is_empty(), "nobody is signed in");
+
+   let mut shared = [0usize; 8];
+   FIRST_ACCOUNT.store(shared.as_ptr() as usize, Ordering::SeqCst);
+   refresh();
+   assert!(ANNOUNCED.lock().unwrap().is_empty(), "the client is gone");
+
+   shared[SHARED_CLIENT_SLOT_OFF / 8] = 0xC11E_0000;
+   FIRST_ACCOUNT.store(shared.as_ptr() as usize, Ordering::SeqCst);
+   refresh();
+   FIRST_ACCOUNT.store(0, Ordering::SeqCst);
+   assert_eq!(*ANNOUNCED.lock().unwrap(), [(0xC11E_0000, 0)]);
 }

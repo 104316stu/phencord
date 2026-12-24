@@ -84,6 +84,7 @@ pub(crate) use dispatch::{
    remember_gateway_event,
 };
 use host_impl::LoaderHostBackend;
+pub(crate) use live::takes_events;
 use phencord_common::{
    PhencordConfig,
    PhencordPaths,
@@ -693,6 +694,10 @@ pub(super) fn sync_config_inner(
       (d, sh, ov, a, r, e, hs, hd, snap_changed, dt_changed)
    };
 
+   // One that failed on a changed setting has to hear about the account again.
+   if live::get().is_some_and(|plugins| plugins.take_wake_up()) {
+      background::wake_event_thread();
+   }
    v2_backend_policy::flush_deferred_policy_side_effects();
    health::set_subsystem("wasm_plugins", health_state, health_detail);
    log::info!(
@@ -746,6 +751,7 @@ pub(crate) fn reset_for_tests() {
    }
    clear_ui_snapshot();
    registry::reset_snapshots_for_tests();
+   restart::reset_for_tests();
    host_impl::reset_theme_notify_count_for_tests();
    voice_hooks::reset_for_tests();
    v2_timers::reset_for_tests();

@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 use std::{
+   collections::BTreeSet,
+   mem,
    path::PathBuf,
    sync::{
       Arc,
@@ -14,6 +16,7 @@ use std::{
       atomic::{
          AtomicBool,
          AtomicU64,
+         AtomicUsize,
          Ordering,
       },
    },
@@ -21,6 +24,7 @@ use std::{
    time::Duration,
 };
 
+use memchr::memmem::Finder;
 use phencord_sdk::{
    types::{
       GatewayEvent,
@@ -35,6 +39,7 @@ use phencord_sdk::{
       UiTextOp,
    },
 };
+use serde::Deserialize;
 use wasmtime::{
    Engine,
    component::Component,
@@ -86,6 +91,7 @@ pub(super) struct PluginSlot {
    instance:                      Mutex<Option<ActiveInstance>>,
    /// The holder of `instance` is busy for longer than a frame may wait.
    long_call:                     AtomicBool,
+   waiting_calls:                 AtomicUsize,
    pub(super) drawn_ui:           Mutex<Drawn<UiOp>>,
    pub(super) drawn_text:         Mutex<Drawn<UiTextOp>>,
 }
@@ -101,6 +107,9 @@ pub(super) struct SlotStatus {
    pub(super) enabling:    bool,
    /// The plugin reads a description of the account.
    pub(super) reads_ready: bool,
+   /// The plugin starts, and hears about the signed-in accounts before anything
+   /// else that waits for it.
+   wants_accounts:         bool,
    inbox:                  Inbox,
 }
 
@@ -112,13 +121,20 @@ struct PluginCode {
 }
 
 /// Lets frames go on without the plugin until it is dropped.
-pub(super) struct LongCall<'a>(&'a PluginSlot);
+pub(super) struct LongCall<'a> {
+   slot:   &'a PluginSlot,
+   /// A hook call may come in the middle of another one.
+   before: bool,
+}
 
 impl Drop for LongCall<'_> {
    fn drop(&mut self) {
-      self.0.long_call.store(false, Ordering::SeqCst);
+      self.slot.long_call.store(self.before, Ordering::SeqCst);
    }
 }
+
+/// The running instance of a plugin, if any, for one call at a time.
+pub(super) type InstanceGuard<'a> = MutexGuard<'a, Option<ActiveInstance>>;
 
 impl SlotStatus {
    /// Whether a hook call may reach the plugin: it runs, or it restarts for the
@@ -174,6 +190,7 @@ impl PluginSlot {
             starting: false,
             enabling: false,
             reads_ready: false,
+            wants_accounts: false,
             inbox: Inbox::default(),
          }),
          code: Mutex::new(PluginCode {
@@ -182,6 +199,7 @@ impl PluginSlot {
          }),
          instance: Mutex::new(None),
          long_call: AtomicBool::new(false),
+         waiting_calls: AtomicUsize::new(0),
          drawn_ui: Mutex::default(),
          drawn_text: Mutex::default(),
       }
@@ -221,8 +239,30 @@ impl PluginSlot {
    }
 
    pub(super) fn begin_long_call(&self) -> LongCall<'_> {
-      self.long_call.store(true, Ordering::SeqCst);
-      LongCall(self)
+      LongCall {
+         slot:   self,
+         before: self.long_call.swap(true, Ordering::SeqCst),
+      }
+   }
+
+   /// Same as [`Self::instance`] for a hook call, see [`Self::let_calls_go`].
+   pub(super) fn instance_for_call(&self) -> InstanceGuard<'_> {
+      self.waiting_calls.fetch_add(1, Ordering::SeqCst);
+      let instance = self.instance();
+      self.waiting_calls.fetch_sub(1, Ordering::SeqCst);
+      instance
+   }
+
+   /// Lets the hook calls that wait for `instance` go first.
+   pub(super) fn let_calls_go<'a>(&'a self, instance: InstanceGuard<'a>) -> InstanceGuard<'a> {
+      if self.waiting_calls.load(Ordering::SeqCst) == 0 {
+         return instance;
+      }
+      drop(instance);
+      while self.waiting_calls.load(Ordering::SeqCst) > 0 {
+         thread::sleep(FRAME_CHECK_INTERVAL);
+      }
+      self.instance()
    }
 
    pub(super) fn implements_hook(&self, hook: ImplementedHooks) -> bool {
@@ -311,6 +351,7 @@ impl PluginSlot {
          });
       }
       status.starting = true;
+      status.wants_accounts = self.reads_session();
       Ok(true)
    }
 
@@ -333,7 +374,7 @@ impl PluginSlot {
       let wanted = match message {
          // Only the instance that asked can use it.
          Message::Answer(_) => status.running || status.enabling,
-         Message::Event(_) | Message::Session(_) | Message::Rest(_) => status.holds_grants(),
+         _ => status.holds_grants(),
       };
       if !wanted {
          return false;
@@ -348,16 +389,39 @@ impl PluginSlot {
       kept
    }
 
-   /// Has the plugin read what Discord said before it started, before anything
-   /// else that waits for it.
+   /// Has the plugin hear about the signed-in accounts before anything else
+   /// that waits for it.
+   pub(super) fn want_accounts(&self) {
+      self.status().wants_accounts = self.reads_session();
+   }
+
+   /// Whether [`Self::catch_up`] has to come first.
+   pub(super) fn wants_accounts(&self) -> bool {
+      let status = self.status();
+      status.wants_accounts && status.holds_grants()
+   }
+
+   /// Tells the plugin what Discord said about the accounts before it started,
+   /// unless that waits for it already.
    pub(super) fn catch_up(&self, session: &[Arc<GatewayEvent>]) {
       let mut status = self.status();
-      if !status.holds_grants() || status.inbox.brings_ready() {
+      if !mem::take(&mut status.wants_accounts) || !status.holds_grants() {
          return;
       }
+      let known: BTreeSet<Option<&str>> = session
+         .iter()
+         .map(|event| event.current_user_id.as_deref())
+         .filter(|user| status.inbox.brings_ready(*user))
+         .collect();
       for event in session.iter().rev() {
-         if self.subscribes_to_gateway_event(&event.name) {
-            status.inbox.push_front(Message::Session(Arc::clone(event)));
+         if !known.contains(&event.current_user_id.as_deref())
+            && self.subscribes_to_gateway_event(&event.name)
+         {
+            let event = Arc::clone(event);
+            status.inbox.push_front(match event.name.as_str() {
+               "GUILD_CREATE" => Message::Server(event),
+               _ => Message::Session(event),
+            });
          }
       }
    }
@@ -366,13 +430,68 @@ impl PluginSlot {
       self.status().inbox.pop()
    }
 
+   /// Puts the parts of a message in its place.
+   pub(super) fn put_back(&self, whole: &str, parts: &[Arc<GatewayEvent>]) {
+      let mut status = self.status();
+      if !status.holds_grants() {
+         return;
+      }
+      for part in parts.iter().rev() {
+         if self.subscribes_to_gateway_event(&part.name) {
+            let event = Arc::clone(part);
+            status.inbox.push_front(if part.name == whole {
+               Message::Event(event)
+            } else {
+               Message::Server(event)
+            });
+         }
+      }
+   }
+
    /// What waits for the plugin, if it can take it now.
    pub(super) fn waiting(&self) -> Option<Waiting> {
       let status = self.status();
-      status
-         .takes_calls()
-         .then(|| status.inbox.waiting())
-         .flatten()
+      if !status.takes_calls() {
+         None
+      } else if status.wants_accounts {
+         Some(Waiting::Long)
+      } else {
+         status.inbox.waiting()
+      }
+   }
+
+   /// Same as [`Self::waiting`] for a hook call, which goes ahead of the
+   /// accounts and of their servers.
+   pub(super) fn waiting_for_call(&self) -> Option<Waiting> {
+      let status = self.status();
+      let ahead = status.wants_accounts || status.inbox.lets_calls_ahead();
+      if status.takes_calls() && !ahead {
+         status.inbox.waiting()
+      } else {
+         None
+      }
+   }
+
+   /// Takes the server `message` is from out of the inbox, if it waits there.
+   pub(super) fn take_server_of(&self, message: &str) -> Option<(LongCall<'_>, Message)> {
+      #[derive(Deserialize)]
+      struct Written {
+         channel_id: String,
+      }
+      let servers = self.status().inbox.servers();
+      if servers.is_empty() {
+         return None;
+      }
+      let written: Written = serde_json::from_str(message).ok()?;
+      // The way `parts` lists its channels and threads.
+      let channel = format!(r#""id":"{}""#, written.channel_id);
+      let channel = Finder::new(&channel);
+      let server = servers
+         .iter()
+         .find(|server| channel.find(server.payload_json.as_bytes()).is_some())?;
+      // First, see `Self::instance_for_frame`.
+      let long_call = self.begin_long_call();
+      Some((long_call, self.status().inbox.take_server(server)?))
    }
 
    /// Reads, checks and compiles the plugin unless that is done already. Slow;
@@ -431,7 +550,10 @@ mod tests {
    use std::{
       sync::mpsc::channel,
       thread,
-      time::Duration,
+      time::{
+         Duration,
+         Instant,
+      },
    };
 
    use phencord_sdk::types::{
@@ -466,6 +588,45 @@ mod tests {
       );
       slot.status().running = true;
       slot
+   }
+
+   #[test]
+   fn hook_call_has_its_turn_between_long_messages() {
+      let slot = slot();
+      let instance = slot.instance();
+      thread::scope(|scope| {
+         let (tx, called) = channel();
+         let slot = &slot;
+         scope.spawn(move || {
+            let _instance = slot.instance_for_call();
+            tx.send(())
+         });
+         let deadline = Instant::now() + Duration::from_secs(20);
+         while slot.waiting_calls.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "the call never came");
+            thread::yield_now();
+         }
+         let _instance = slot.let_calls_go(instance);
+         assert_eq!(called.try_recv(), Ok(()), "the call still waits");
+      });
+   }
+
+   #[test]
+   fn server_is_taken_out_of_turn_in_a_long_call() {
+      let slot = slot();
+      let server = GatewayEvent {
+         name:            "GUILD_CREATE".to_owned(),
+         payload_json:    r#"{"channels":[{"id":"7"}]}"#.to_owned(),
+         current_user_id: None,
+      };
+      assert!(slot.push(Message::Server(Arc::new(server))));
+      assert!(slot.take_server_of(r#"{"channel_id":"8"}"#).is_none());
+      assert!(!slot.long_call.load(Ordering::SeqCst));
+      let taken = slot.take_server_of(r#"{"channel_id":"7"}"#);
+      assert!(taken.is_some());
+      assert!(slot.long_call.load(Ordering::SeqCst), "a frame would wait");
+      drop(taken);
+      assert!(!slot.long_call.load(Ordering::SeqCst));
    }
 
    #[test]

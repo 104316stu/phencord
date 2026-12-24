@@ -268,10 +268,13 @@ fn ready_follows_the_servers() {
       ("CHANNEL_UPDATE", channel("22", "new name")),
       ("CHANNEL_DELETE", channel("23", "gone")),
    ]);
-   check_ready("/guilds/1/threads", json!([channel("24", "thread")]), &[
-      ("THREAD_CREATE", channel("24", "thread")),
-      ("THREAD_CREATE", channel("25", "gone")),
+   let thread = |id: &str, archived: bool| json!({ "id": id, "guild_id": "20", "thread_metadata": { "archived": archived } });
+   check_ready("/guilds/1/threads", json!([thread("24", false)]), &[
+      ("THREAD_CREATE", thread("24", false)),
+      ("THREAD_CREATE", thread("25", false)),
       ("THREAD_DELETE", channel("25", "gone")),
+      ("THREAD_CREATE", thread("26", false)),
+      ("THREAD_UPDATE", thread("26", true)),
    ]);
    check_ready("/guilds/0/emojis", json!([{ "id": "17" }]), &[(
       "GUILD_EMOJIS_UPDATE",
@@ -300,6 +303,47 @@ fn ready_follows_the_servers() {
       json!([{ "guild_id": "20", "user_id": "1", "roles": ["21", "26"] }]),
       &[("GUILD_MEMBER_UPDATE", own), ("GUILD_MEMBER_UPDATE", other)],
    );
+}
+
+#[test]
+fn changes_are_told_once_wherever_discord_told_about_it_first() {
+   let session = Session::default();
+   let mut ready = ready();
+   let stored = |id: &str| json!({ "id": id, "name": "before" });
+   ready["guilds"][1]["partial_updates"] =
+      json!({ "channels": [stored("22"), stored("23"), stored("24")] });
+   remember(&session, "READY", &ready);
+   let mut supplemental = supplemental();
+   let lazy = |id: &str| json!({ "id": id, "type": 3, "recipient_ids": ["2"] });
+   supplemental["lazy_private_channels"] = json!([lazy("71"), lazy("72"), lazy("73"), lazy("74")]);
+   remember(&session, "READY_SUPPLEMENTAL", &supplemental);
+   let changed = json!({ "id": "22", "guild_id": "20", "name": "after" });
+   let renamed = json!({ "id": "71", "type": 3, "name": "after" });
+   for (event, payload) in [
+      ("CHANNEL_UPDATE", &changed),
+      ("CHANNEL_DELETE", &json!({ "id": "23", "guild_id": "20" })),
+      ("CHANNEL_UPDATE", &renamed),
+      ("CHANNEL_DELETE", &json!({ "id": "72", "type": 3 })),
+      (
+         "CHANNEL_RECIPIENT_ADD",
+         &json!({ "channel_id": "73", "user": { "id": "5" } }),
+      ),
+   ] {
+      remember(&session, event, payload);
+   }
+
+   let [ready, supplemental] = [0, 1].map(|at| json(&session.events()[at]));
+   let server = &ready["guilds"][1];
+   assert_eq!(server["channels"], json!([changed]));
+   assert_eq!(
+      server["partial_updates"],
+      json!({ "channels": [stored("24")] })
+   );
+   assert_eq!(supplemental["lazy_private_channels"], json!([lazy("74")]));
+   assert_eq!(ready["private_channels"].as_array().unwrap()[1..], [
+      json!({ "id": "71", "type": 3, "name": "after", "recipient_ids": ["2"] }),
+      json!({ "id": "73", "type": 3, "recipient_ids": ["2", "5"] }),
+   ]);
 }
 
 #[test]
@@ -595,11 +639,10 @@ fn many_changes_are_worked_in_and_lost_ones_are_none() {
       "user": { "id": "2" }, "status": "online", "activities": [{ "name": "x".repeat(10_000) }]
    })
    .to_string();
-   let mut due = 0;
-   for _ in 0..=LONG_CHANGES / presence.len() + 5 {
-      due += u32::from(session.remember(HERE, None, "PRESENCE_UPDATE", presence.as_bytes()));
-   }
-   assert_eq!(due, 1, "asked for once");
+   let due = (0..=LONG_CHANGES / presence.len() + 5)
+      .filter(|_| session.remember(HERE, None, "PRESENCE_UPDATE", presence.as_bytes()))
+      .count();
+   assert!((1..=6).contains(&due), "asked for {due} times");
    let changes = || lock(&session.connections)[0].changes.len();
    assert!(changes() > 100);
    session.fold_long();
@@ -619,39 +662,22 @@ fn many_changes_are_worked_in_and_lost_ones_are_none() {
    );
 }
 
+/// Some come while others are worked in. They would pile up if only the first
+/// one asked for it.
 #[test]
-fn changes_that_come_while_others_are_worked_in_do_not_pile_up() {
+fn every_change_above_the_limit_asks_to_be_worked_in() {
    let session = Session::default();
    remember(&session, "READY", &ready());
-   let change = format!(
+   let long = format!(
       r#"{{"id":"no server of ours","x":"{}"}}"#,
-      "x".repeat(LONG_CHANGES / 4)
+      "x".repeat(LONG_CHANGES)
    );
-   // How often somebody is asked to work them in.
-   let come = |changes: usize| {
-      (0..changes)
-         .filter(|_| session.remember(HERE, None, "GUILD_UPDATE", change.as_bytes()))
-         .count()
-   };
-   // Whoever works them in shares them meanwhile.
-   let taken = || {
-      lock(&session.connections)[0]
-         .changes
-         .first()
-         .is_none_or(|change| Arc::strong_count(change) > 1)
-   };
-   // Enough to be busy with while the next ones come.
-   assert_eq!(come(50), 1);
-   thread::scope(|scope| {
-      scope.spawn(|| session.fold_long());
-      while !taken() {
-         thread::yield_now();
-      }
-      if come(10) > 0 {
-         session.fold_long();
-      }
-   });
-   assert!(!lock(&session.connections)[0].is_long());
+   assert!(!session.remember(HERE, None, "GUILD_UPDATE", b"{}"));
+   for change in [long.as_str(), "{}", "{}"] {
+      assert!(session.remember(HERE, None, "GUILD_UPDATE", change.as_bytes()));
+   }
+   session.fold_long();
+   assert!(!session.remember(HERE, None, "GUILD_UPDATE", b"{}"));
 }
 
 #[test]
@@ -771,34 +797,89 @@ fn long_ready_comes_in_the_parts_discord_uses() {
       assert_eq!(short[key], long[key], "{key}");
    }
    assert_eq!(short.get("guild_experiments"), None);
-   let [mut first, mut third] = [big_guild(1, 200), big_guild(3, 200)];
-   first["members"] = json!([{
-      "user_id": "1", "roles": ["11"],
-      "user": { "id": "1", "username": "me", "global_name": "Me" }
-   }]);
-   third["members"] = json!([]);
-   assert_eq!([json(&parts[1]), json(&parts[2])], [first, third]);
+   // `READY` tells apart from its servers what the account is there, and names
+   // no membership in the third one.
+   let with_members = |id, members| {
+      let mut guild = big_guild(id, 200);
+      guild["members"] = members;
+      guild
+   };
+   assert_eq!([json(&parts[1]), json(&parts[2])], [
+      with_members(
+         1,
+         json!([{
+            "user": { "id": "1", "username": "me", "global_name": "Me" }, "roles": ["11"]
+         }])
+      ),
+      with_members(3, json!([]))
+   ]);
 }
 
 #[test]
-fn channels_of_a_server_too_long_for_plugins_come_without_their_topics() {
-   let told = |channels: usize| {
-      let whole = big_guild(1, channels);
-      let [part] = <[_; 1]>::try_from(parts(event("GUILD_CREATE", &whole)))
-         .unwrap_or_else(|parts| panic!("{} parts", parts.len()));
-      assert!(part.payload_json.len() <= MAX_PART_BYTES);
-      (json(&part), whole)
+fn long_event_is_taken_apart_once_for_all_plugins() {
+   let mut long = ready();
+   long["session_id"] = json!("x".repeat(MAX_GATEWAY_LARGE_PAYLOAD_BYTES));
+   let Ok(long) = LongEvent::new(event("READY", &long)) else {
+      panic!("long enough");
    };
-   let (guild, whole) = told(500);
-   assert!(whole.to_string().len() > MAX_GATEWAY_LARGE_PAYLOAD_BYTES);
-   assert_eq!(guild, whole, "plugins can read all of it");
+   let mut times = 0;
+   for _ in 0..2 {
+      let parts = long.parts(|whole| {
+         times += 1;
+         parts(whole).into_iter().map(Arc::new).collect()
+      });
+      assert_eq!(parts.len(), 3);
+   }
+   assert_eq!(times, 1);
+}
 
-   let count = MAX_PART_BYTES / 1_000;
-   let (guild, _) = told(count);
-   assert_eq!(guild["channels"].as_array().map(Vec::len), Some(count));
+#[test]
+fn parts_of_ready_say_as_much_as_ready() {
+   let mut long = ready();
+   long["guild_experiments"] = json!("x".repeat(MAX_GATEWAY_LARGE_PAYLOAD_BYTES));
+   let session = Session::default();
+   for part in parts(event("READY", &long)) {
+      remember(&session, &part.name, &json(&part));
+   }
+   let told = json(&session.events()[0]);
+   assert_eq!(told["merged_members"], ready()["merged_members"]);
+   assert_eq!(told["relationships"], ready()["relationships"]);
+}
+
+#[test]
+fn people_of_a_huge_ready_come_without_their_looks() {
+   let mut long = ready();
+   long["users"] = json!([{
+      "id": "2", "username": "friend", "global_name": null, "avatar": "a", "discriminator": "0",
+      "bot": false, "banner": "x".repeat(MAX_PART_BYTES)
+   }]);
+   let parts = parts(event("READY", &long));
+   assert!(parts[0].payload_json.len() < MAX_PART_BYTES);
+   assert_eq!(
+      json(&parts[0])["users"],
+      json!([{
+         "id": "2", "username": "friend", "global_name": null, "avatar": "a",
+         "discriminator": "0", "bot": false
+      }])
+   );
+}
+
+#[test]
+fn channels_of_a_huge_server_keep_who_may_see_them_and_lose_their_topics() {
+   let staff_only = json!([{ "id": "1", "type": 0, "allow": "0", "deny": "1024" }]);
+   let mut huge = big_guild(1, 500);
+   huge["channels"][3]["permission_overwrites"] = staff_only.clone();
+   let [part] = <[_; 1]>::try_from(parts(event("GUILD_CREATE", &huge)))
+      .unwrap_or_else(|parts| panic!("{} parts", parts.len()));
+   assert!(part.payload_json.len() < MAX_GATEWAY_LARGE_PAYLOAD_BYTES);
+   let guild = json(&part);
+   assert_eq!(guild["channels"].as_array().map(Vec::len), Some(500));
    assert_eq!(
       guild["channels"][3],
-      json!({ "id": "10003", "type": 0, "name": "channel 3", "nsfw": true })
+      json!({
+         "id": "10003", "type": 0, "name": "channel 3", "nsfw": true,
+         "permission_overwrites": staff_only
+      })
    );
    assert_eq!(guild["roles"], json!([{ "id": "1" }]));
 }

@@ -86,11 +86,13 @@ pub(crate) struct ReadySupplementalPayload {
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct GuildCreatePayload {
    #[serde(default)]
-   pub channels:     Option<Vec<ChannelPayload>>,
+   pub channels:        Option<Vec<ChannelPayload>>,
    #[serde(default)]
-   pub members:      Option<Vec<MemberPayload>>,
+   pub members:         Option<Vec<MemberPayload>>,
    #[serde(default)]
-   pub voice_states: Option<Vec<VoiceStatePayload>>,
+   pub voice_states:    Option<Vec<VoiceStatePayload>>,
+   #[serde(default)]
+   pub partial_updates: Option<PartialUpdatesPayload>,
 }
 
 #[derive(Debug, Default, Deserialize)]

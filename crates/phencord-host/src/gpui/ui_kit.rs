@@ -227,9 +227,9 @@ pub(crate) fn icon_id(name: &str) -> Option<u16> {
 }
 
 /// How high Discord's own second lines are, such as the status under a name:
-/// 16 px for a text of 12 px. Otherwise a text is as high as those around it.
+/// 14 px for a text of 12 px. Otherwise a text is as high as those around it.
 fn second_line(px: f32) -> f32 {
-   (px * 4.0 / 3.0).round()
+   (px * 7.0 / 6.0).round()
 }
 
 impl Builder {

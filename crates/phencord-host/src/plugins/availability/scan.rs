@@ -80,6 +80,9 @@ pub struct ScanAvailability {
    pub jump_gate:                    bool,
    pub forum_post_to_value:          bool,
    pub upload_slot_rename:           bool,
+   pub channel_list:                 bool,
+   pub channel_list_refresh:         bool,
+   pub channel_page:                 bool,
 }
 
 impl ScanAvailability {
@@ -186,6 +189,22 @@ impl ScanAvailability {
          out.upload_slot_rename = ph
             .message_gates
             .has_upload_slot_rename_with_alloc(out.ui_tap_div);
+         let channel_perms = report
+            .fake_nitro
+            .as_ref()
+            .ok()
+            .and_then(|f| f.channel_perms_rva);
+         out.channel_list = [
+            ph.wave3.channel_list_memo_rva,
+            ph.wave3.channel_list_rows_rva,
+            ph.wave3.channel_access_rva,
+            channel_perms,
+         ]
+         .iter()
+         .all(Option::is_some);
+         out.channel_list_refresh =
+            ph.wave3.channel_list_update_rva.is_some() && ph.wave3.announce_games_rva.is_some();
+         out.channel_page = ph.wave3.leaves_channel_rva.is_some();
       }
       if let Ok(act) = &report.actions {
          out.actions_view_raw = crate::actions::has_view_raw_sigs(act);
@@ -301,6 +320,9 @@ impl ScanAvailability {
          jump_gate:                    true,
          forum_post_to_value:          true,
          upload_slot_rename:           true,
+         channel_list:                 true,
+         channel_list_refresh:         true,
+         channel_page:                 true,
       }
    }
 

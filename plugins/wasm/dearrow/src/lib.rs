@@ -65,20 +65,20 @@ pub struct DearrowSettings {
       label = "Hide Button",
       description = "Hides the Dearrow button from YouTube embeds",
       default = false,
-      requires_restart = true
+      requires_restart = false
    )]
    pub hide_button:        bool,
    #[setting(
         key = "replaceElements",
         label = "Replace Elements",
-        description = "Choose which elements of the embed will be replaced",
+        description = "Choose which elements of the embed will be replaced. Applies to messages loaded from now on.",
         default = "0",
         options = [
             ("Everything (Titles & Thumbnails)", "0"),
             ("Titles", "1"),
             ("Thumbnails", "2"),
         ],
-        requires_restart = true
+        requires_restart = false
     )]
    pub replace_elements:   String,
    #[setting(

@@ -1,6 +1,11 @@
 //! Tests for bootstrap scan publication, FakeNitro install/bus-cap gating,
 //! availability caching, and visible plugin search.
 
+use std::sync::atomic::{
+   AtomicBool,
+   Ordering,
+};
+
 use super::{
    api::HookCaps,
    availability::{
@@ -376,4 +381,79 @@ fn wasm_availability_ids_resolve_through_cached_support() {
          "{id}"
       );
    }
+}
+
+#[test]
+fn hidden_channels_need_the_list_hooks_and_tell_what_else_is_missing() {
+   let _env = TestEnvGuard::acquire();
+   const ID: &str = "showHiddenChannels";
+   const EMPTY_ONES: &str = "also shows the empty ones";
+   const LATE: &str = "up to a minute";
+   const PAGE: &str = "closes by itself";
+   let told = |scan: ScanAvailability| {
+      set_runtime_scan_for_tests(Some(scan));
+      assert_eq!(plugin_support(ID), PluginSupport::Native);
+      let notice = plugin_partial_notice(ID).map_or_else(String::new, |(_, body)| body.to_string());
+      [EMPTY_ONES, LATE, PAGE].map(|part| notice.contains(part))
+   };
+   let all = ScanAvailability::all_present();
+   for (platform, reads_store) in [
+      (TargetPlatform::MACOS_ARM64, true),
+      (TargetPlatform::WINDOWS_X64, true),
+      (TargetPlatform::WINDOWS_ARM64, false),
+      (TargetPlatform::LINUX_X64, false),
+   ] {
+      set_platform_for_tests(Some(platform));
+      assert_eq!(
+         told(all),
+         [!reads_store, !reads_store, false],
+         "{platform:?}"
+      );
+      let scan = ScanAvailability {
+         channel_list: false,
+         ..all
+      };
+      set_runtime_scan_for_tests(Some(scan));
+      assert!(plugin_support(ID).is_unavailable_on_platform());
+   }
+
+   set_platform_for_tests(Some(TargetPlatform::MACOS_ARM64));
+   let no_refresh = ScanAvailability {
+      channel_list_refresh: false,
+      ..all
+   };
+   assert_eq!(told(no_refresh), [false, true, false]);
+   let no_page = ScanAvailability {
+      channel_page: false,
+      ..all
+   };
+   assert_eq!(told(no_page), [false, false, true]);
+}
+
+#[test]
+fn support_follows_the_scan_while_others_ask_for_it() {
+   let _env = TestEnvGuard::acquire();
+   const ID: &str = "showHiddenChannels";
+   set_platform_for_tests(Some(TargetPlatform::MACOS_ARM64));
+   let done = AtomicBool::new(false);
+   let wrong = std::thread::scope(|scope| {
+      for _ in 0..4 {
+         scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+               let _ = plugin_support(ID);
+            }
+         });
+      }
+      let wrong = (0..500).find(|round| {
+         let channel_list = round % 2 == 0;
+         set_runtime_scan_for_tests(Some(ScanAvailability {
+            channel_list,
+            ..ScanAvailability::all_present()
+         }));
+         plugin_support(ID).is_working() != channel_list
+      });
+      done.store(true, Ordering::Relaxed);
+      wrong
+   });
+   assert_eq!(wrong, None);
 }

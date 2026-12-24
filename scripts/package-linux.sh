@@ -35,18 +35,19 @@ if [ -z "$VERSION" ]; then
   exit 1
 fi
 
+TARGET_ROOT="${CARGO_TARGET_DIR:-$ROOT/target}"
 if [ -n "$TARGET" ]; then
   case "$TARGET" in
     aarch64*) ARCH="aarch64" ;;
     *) ARCH="x86_64" ;;
   esac
-  TARGET_DIR="$ROOT/target/$TARGET/release"
+  TARGET_DIR="$TARGET_ROOT/$TARGET/release"
 else
   case "$(uname -m)" in
     aarch64|arm64) ARCH="aarch64" ;;
     *) ARCH="x86_64" ;;
   esac
-  TARGET_DIR="$ROOT/target/release"
+  TARGET_DIR="$TARGET_ROOT/release"
 fi
 
 mkdir -p "$DIST"

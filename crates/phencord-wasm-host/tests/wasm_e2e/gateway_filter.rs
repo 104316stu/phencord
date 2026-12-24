@@ -12,6 +12,7 @@ use phencord_sdk::{
    types::{
       GatewayEvent,
       Grant,
+      SettingValue,
       Verdict,
    },
    types_v2_rest::{
@@ -369,6 +370,93 @@ fn ready_of_an_account_with_many_friends_reaches_plugins_and_stops_none() {
 }
 
 #[test]
+fn servers_with_many_roles_stop_no_plugin() {
+   let (host, listeners) = host_with_all_that_hold(Grant::Gateway);
+   for n in 1..=3 {
+      let mut server = guild(n, 60);
+      // As many as Discord allows.
+      server["roles"] = many(250, |i| role(n * 10_000 + i)).into();
+      host.dispatch_gateway_event(&GatewayEvent {
+         name:            "GUILD_CREATE".to_owned(),
+         payload_json:    server.to_string(),
+         current_user_id: Some(snowflake(ME)),
+      });
+   }
+   let stopped = stopped(&host, &listeners);
+   assert!(stopped.is_empty(), "stops {stopped:?}");
+}
+
+#[test]
+fn long_ready_keeps_the_own_avatar() {
+   const ID: &str = "mentionAvatars";
+   let (mut host, backend) = host_with_pilot(ID);
+   host.enable_plugin(ID).expect("enable");
+   let me = snowflake(ME);
+   let ready = json!({
+      "user": { "id": me, "username": "me", "avatar": "self_hash", "discriminator": "0" },
+      "guilds": [{ "id": snowflake(9), "channels": many(1_200, channel) }],
+      "merged_members": [[{ "user_id": me, "roles": [] }]]
+   })
+   .to_string();
+   assert!(ready.len() > MAX_GATEWAY_LARGE_PAYLOAD_BYTES);
+   host.dispatch_gateway_event(&GatewayEvent {
+      name:            "READY".to_owned(),
+      payload_json:    ready,
+      current_user_id: Some(me.clone()),
+   });
+   let cache = &backend.snapshot().v2.panel_snapshots[ID]["mentionAvatars:cache"];
+   let cache: Value = serde_json::from_str(cache).expect("JSON");
+   let own = format!("https://cdn.discordapp.com/avatars/{me}/self_hash.png?size=32");
+   assert_eq!(cache["users"][&me], json!(own));
+}
+
+/// Ids that differ as early as those of real people, or comparing them takes
+/// longer.
+fn far_apart(n: usize) -> String {
+   let n = (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) % 1_400_000_000_000_000_000;
+   (100_000_000_000_000_000 + n).to_string()
+}
+
+#[test]
+fn many_people_come_and_go_while_one_surface_is_on() {
+   const ID: &str = "userVoiceShow";
+   const PEOPLE: usize = 1_024;
+   let (mut host, backend) = host_with_pilot(ID);
+   for key in ["showInUserProfileModal", "showInMemberList"] {
+      backend.set_bool(ID, key, false);
+   }
+   host.enable_plugin(ID).expect("enable");
+   let server = |n: usize| far_apart(10_000 + n);
+   let room = |n: usize| json!({ "id": far_apart(20_000 + n), "type": 2, "name": "General Voice" });
+   let guilds = many(20, |n| {
+      let state = |k: usize| json!({ "user_id": far_apart(k + 1), "channel_id": room(n)["id"] });
+      let states: Value = (n..PEOPLE).step_by(20).map(state).collect();
+      json!({ "id": server(n), "channels": [room(n)], "voice_states": states })
+   });
+   let person = far_apart(5_000);
+   for (name, payload) in [
+      ("READY", json!({ "guilds": guilds })),
+      (
+         "VOICE_STATE_UPDATE",
+         json!({ "guild_id": server(1), "user_id": person, "channel_id": room(1)["id"] }),
+      ),
+      (
+         "PASSIVE_UPDATE_V2",
+         json!({ "guild_id": server(1), "removed_voice_states": [person] }),
+      ),
+      ("CHANNEL_UPDATE", room(2)),
+      ("GUILD_DELETE", json!({ "id": server(3) })),
+   ] {
+      host.dispatch_gateway_event(&GatewayEvent {
+         name:            name.to_owned(),
+         payload_json:    payload.to_string(),
+         current_user_id: Some(snowflake(ME)),
+      });
+      assert_eq!(host.plugin_health(ID), PluginHealth::Active, "{name}");
+   }
+}
+
+#[test]
 fn ready_of_a_huge_account_reaches_every_plugin_in_parts() {
    let (host, listeners) = host_with_all_that_hold(Grant::Gateway);
    let person = |n: usize| member(n + 100)["user"].clone();
@@ -409,6 +497,99 @@ fn ready_of_a_huge_account_reaches_every_plugin_in_parts() {
    host_hears("GUILD_DELETE", json!({ "id": snowflake(10) }));
    let stopped = self::stopped(&host, &listeners);
    assert!(stopped.is_empty(), "short events stop {stopped:?}");
+}
+
+/// Everybody in the voice channels of 20 servers, with the records of them
+/// Discord sends along.
+fn in_voice(people: usize) -> GatewayEvent {
+   const SERVERS: usize = 20;
+   let of_servers = |item: &dyn Fn(usize) -> Value| {
+      many(SERVERS, |server| {
+         (server..people).step_by(SERVERS).map(item).collect()
+      })
+   };
+   let person = |n: usize| snowflake(n * 1_234_567 + 1_000);
+   let states = of_servers(&|n| {
+      json!({
+         "user_id": person(n), "channel_id": snowflake(n % SERVERS), "self_mute": true,
+         "session_id": "0123456789abcdef0123456789abcdef", "self_deaf": false, "self_video": false,
+         "mute": false, "deaf": false, "suppress": false, "request_to_speak_timestamp": null
+      })
+   });
+   let members = of_servers(&|n| {
+      json!({
+         "user_id": person(n), "roles": [snowflake(1), snowflake(2)], "nick": null, "avatar": null,
+         "joined_at": "2023-04-05T06:07:08.901000+00:00", "premium_since": null, "pending": false,
+         "mute": false, "deaf": false, "flags": 0, "communication_disabled_until": null
+      })
+   });
+   let guilds: Value = (0..)
+      .zip(states)
+      .map(|(n, states)| json!({ "id": snowflake(n), "voice_states": states }))
+      .collect();
+   GatewayEvent {
+      name:            "READY_SUPPLEMENTAL".to_owned(),
+      payload_json:    json!({
+         "guilds": guilds, "merged_members": members,
+         "merged_presences": { "friends": [], "guilds": many(SERVERS, |_| json!([])) }
+      })
+      .to_string(),
+      current_user_id: Some(snowflake(ME)),
+   }
+}
+
+#[test]
+fn everybody_in_voice_stops_no_plugin() {
+   let (host, listeners) = host_with_all_that_hold(Grant::Gateway);
+   for people in [100, 1_500] {
+      host.dispatch_gateway_event(&in_voice(people));
+      let stopped = stopped(&host, &listeners);
+      assert!(stopped.is_empty(), "{people} people stop {stopped:?}");
+   }
+}
+
+#[test]
+fn setting_may_change_with_many_people_in_voice() {
+   const ID: &str = "userVoiceShow";
+   let (mut host, backend) = host_with_pilot(ID);
+   host.enable_plugin(ID).expect("enable");
+   host.dispatch_gateway_event(&in_voice(1_500));
+   for key in ["showInMemberList", "showInMessages"] {
+      for on in [false, true] {
+         backend.set_bool(ID, key, on);
+         host.dispatch_setting_changed(ID, key, &SettingValue::Bool(on));
+         assert_eq!(host.plugin_health(ID), PluginHealth::Active, "{key} {on}");
+      }
+   }
+}
+
+#[test]
+fn servers_of_a_ready_that_is_too_long_are_not_new() {
+   const ID: &str = "newGuildSettings";
+   let ready = |user: usize, servers: &[usize], more: &str| {
+      GatewayEvent {
+         name:            "READY".to_owned(),
+         payload_json:    json!({
+            "user": { "id": snowflake(user) }, "auth_session_id_hash": more,
+            "guilds": many(servers.len(), |n| json!({ "id": snowflake(servers[n]) }))
+         })
+         .to_string(),
+         current_user_id: Some(snowflake(user)),
+      }
+   };
+   let (mut host, backend) = host_with_pilot(ID);
+   host.enable_plugin(ID).expect("enable");
+   host.dispatch_gateway_event(&ready(1, &[10], ""));
+   host.dispatch_gateway_event(&ready(2, &[20, 30], &"x".repeat(1024 * 1024)));
+   assert!(backend.snapshot().v2.rest_requests.is_empty());
+
+   // The account of a `READY` it could read joins one.
+   host.dispatch_gateway_event(&GatewayEvent {
+      name:            "GUILD_CREATE".to_owned(),
+      payload_json:    json!({ "id": snowflake(40) }).to_string(),
+      current_user_id: Some(snowflake(1)),
+   });
+   assert_eq!(backend.snapshot().v2.rest_requests.len(), 1);
 }
 
 #[test]

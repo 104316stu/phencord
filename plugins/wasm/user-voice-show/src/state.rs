@@ -28,7 +28,7 @@ pub struct UserVoiceShowSettings {
    #[setting(
       key = "showInMessages",
       label = "Show In Messages",
-      description = "Show a user's Voice Channel indicator in messages",
+      description = "Show a user's Voice Channel indicator in messages. Applies to messages loaded from now on.",
       default = true,
       requires_restart = false
    )]
@@ -54,9 +54,13 @@ impl UserVoiceShowSettings {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VoiceChannelPresence {
+   /// The account that was told.
+   pub account:      Option<String>,
    pub guild_id:     Option<String>,
    pub channel_id:   String,
    pub channel_name: String,
+   /// The place in the order in which people came.
+   pub(crate) since: u64,
 }
 
 pub(crate) fn surface_specs(
@@ -79,31 +83,6 @@ pub(crate) fn surface_specs(
          "uvs:message:",
       ),
    ]
-}
-
-pub(crate) fn active_surface_count(settings: UserVoiceShowSettings) -> usize {
-   usize::from(settings.show_in_user_profile_modal)
-      + usize::from(settings.show_in_member_list)
-      + usize::from(settings.show_in_messages)
-}
-
-pub(crate) fn badge_surface_enabled(badge_id: &str, settings: UserVoiceShowSettings) -> bool {
-   if badge_id.starts_with("uvs:profile:") {
-      settings.show_in_user_profile_modal
-   } else if badge_id.starts_with("uvs:member:") {
-      settings.show_in_member_list
-   } else if badge_id.starts_with("uvs:message:") {
-      settings.show_in_messages
-   } else {
-      false
-   }
-}
-
-pub(crate) fn badge_user_id(badge_id: &str) -> Option<&str> {
-   badge_id
-      .strip_prefix("uvs:profile:")
-      .or_else(|| badge_id.strip_prefix("uvs:member:"))
-      .or_else(|| badge_id.strip_prefix("uvs:message:"))
 }
 
 pub(crate) fn build_css(settings: UserVoiceShowSettings) -> String {

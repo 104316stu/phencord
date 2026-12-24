@@ -54,12 +54,12 @@ fn manifest_matches_native_spec() {
    assert_eq!(manifest.name, "BlurNSFW");
    assert_eq!(
       manifest.description,
-      "Hide attachments in NSFW channels behind a spoiler until clicked"
+      "Hide attachments in NSFW channels behind a spoiler until clicked. Applies to messages loaded from now on"
    );
    assert_eq!(manifest.authors, vec!["aerosstube"]);
    assert_eq!(manifest.tags, vec!["Privacy", "Appearance"]);
    assert!(!manifest.default_enabled);
-   assert!(manifest.requires_restart);
+   assert!(!manifest.requires_restart);
    assert_eq!(manifest.needs, vec![Grant::Gateway, Grant::IncomingMessage]);
    assert_eq!(manifest.settings.len(), 1);
    assert_eq!(manifest.settings[0].key, "ignoredChannels");

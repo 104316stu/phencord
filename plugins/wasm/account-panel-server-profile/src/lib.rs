@@ -84,7 +84,7 @@ use types::{
     authors = ["aerosstube"],
     tags = ["Appearance", "Servers"],
     default_enabled = false,
-    requires_restart = true,
+    requires_restart = false,
     deps = [],
     needs = [Notifications, Gateway],
     needs_v2 = [

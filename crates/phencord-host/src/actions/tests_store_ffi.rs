@@ -27,7 +27,10 @@ use std::{
 };
 
 use super::{
-   app,
+   app::{
+      self,
+      ResolvedActions,
+   },
    files,
    rest::{
       MAX_RESPONSE_BODY_BYTES,
@@ -38,7 +41,12 @@ use super::{
       register_rest_slot_for_tests,
       rest_slot_count_for_tests,
    },
-   store::StoreReadGuard,
+   store::{
+      SHARED_CLIENT_SLOT_OFF,
+      StoreReadGuard,
+      execute_read_under_guard,
+      occupied_voice_channels,
+   },
    store_addrs::{
       ResolvedStoreActions,
       set_store_addrs_for_tests,
@@ -50,9 +58,15 @@ use super::{
    },
    tests_store::StoreActionsTestGuard,
 };
-use crate::plugins::api::actions::{
-   RestError,
-   RestResponse,
+use crate::plugins::{
+   api::{
+      THEME_TEST_LOCK,
+      actions::{
+         RestError,
+         RestResponse,
+      },
+   },
+   note_ready_account,
 };
 
 #[repr(C)]
@@ -437,6 +451,140 @@ fn store_read_string_and_raw_table_helpers_enforce_bounds_and_min_ptr() {
       store_read::scan_raw_table(zero_items.as_ptr() as usize, 16, |_| visited += 1);
    }
    assert_eq!(visited, 0);
+}
+
+/// A `RawTable` of up to seven buckets, which end where the control bytes
+/// begin.
+struct FakeTable {
+   memory:  Vec<u64>,
+   buckets: usize,
+}
+
+impl FakeTable {
+   const SLOTS: usize = 8;
+
+   fn new(buckets: &[Vec<u64>]) -> Self {
+      assert!(buckets.len() < Self::SLOTS);
+      let stride = buckets[0].len();
+      let mut memory = vec![0; stride * (Self::SLOTS - buckets.len())];
+      memory.extend(buckets.iter().rev().flatten());
+      // The high bit marks a free slot.
+      memory.push(u64::MAX << (8 * buckets.len()));
+      Self {
+         memory,
+         buckets: buckets.len(),
+      }
+   }
+
+   fn header(&self) -> [u64; 4] {
+      let control = &raw const *self.memory.last().unwrap();
+      [
+         control as u64,
+         Self::SLOTS as u64 - 1,
+         0,
+         self.buckets as u64,
+      ]
+   }
+}
+
+/// `size` bytes with `words` at their offsets.
+fn record(size: usize, words: &[(usize, u64)]) -> Vec<u64> {
+   let mut record = vec![0; size / 8];
+   for &(at, word) in words {
+      record[at / 8] = word;
+   }
+   record
+}
+
+#[test]
+fn voice_channels_with_people_in_them_are_named_once() {
+   const ME: u64 = 42;
+   const GUILDS_AT: usize = 0x40;
+   const ME_AT: usize = 0x80;
+   let _accounts = THEME_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   crate::plugins::reset_for_tests();
+   let _g = StoreActionsTestGuard::new();
+   let in_voice = |user: u64, channel: u64| record(0x70, &[(0, user), (0x20, channel)]);
+   let server = |id: u64, voice: &FakeTable| {
+      let mut server = record(0x3C0, &[(0, id)]);
+      server[0x318 / 8..][..4].copy_from_slice(&voice.header());
+      server
+   };
+   let here = FakeTable::new(&[
+      in_voice(1, 30),
+      in_voice(2, 10),
+      in_voice(3, 30),
+      in_voice(4, 0),
+   ]);
+   let elsewhere = FakeTable::new(&[in_voice(5, 50)]);
+   let servers = FakeTable::new(&[server(701, &elsewhere), server(700, &here)]);
+   let mut state = record(0x200, &[(ME_AT + 0x28, ME)]);
+   state[GUILDS_AT / 8..][..4].copy_from_slice(&servers.header());
+   let read = |guild: u64| {
+      // SAFETY: `state` has the two fields the addresses below name.
+      unsafe { occupied_voice_channels(state.as_ptr() as usize, guild) }
+   };
+
+   assert_eq!(read(700), None, "nobody knows where to look");
+   let addrs = ResolvedStoreActions {
+      current_user_off: Some(ME_AT),
+      ..ResolvedStoreActions::default()
+   };
+   set_store_addrs_for_tests(Some(addrs));
+   assert_eq!(read(700), None, "nor where the servers are");
+   set_store_addrs_for_tests(Some(ResolvedStoreActions {
+      guilds_off: Some(GUILDS_AT),
+      ..addrs
+   }));
+   // The first list may belong to an account whose `READY` was not the first.
+   note_ready_account(1, ME + 1);
+   assert_eq!(read(700).is_none(), cfg!(target_os = "macos"));
+   note_ready_account(state.as_ptr() as usize, ME);
+   assert_eq!(read(700), Some(vec![10, 30]));
+   assert_eq!(read(701), Some(vec![50]));
+   assert_eq!(read(702), Some(Vec::new()));
+   // SAFETY: No `State` at all is not read.
+   assert_eq!(unsafe { occupied_voice_channels(0, 700) }, None);
+   crate::plugins::reset_for_tests();
+}
+
+#[test]
+fn store_is_compared_with_the_account_of_its_own_connection() {
+   const ME: u64 = 42;
+   const STORE_AT: usize = 0x08;
+   const STATE_AT: usize = 0x20;
+   const ME_AT: usize = 0x40;
+   extern "C" fn same(ptr: usize) -> usize {
+      ptr
+   }
+   let _accounts = THEME_TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   crate::plugins::reset_for_tests();
+   let _g = StoreActionsTestGuard::new();
+   let store = record(0x200, &[(STATE_AT + ME_AT + 0x28, ME)]);
+   let client = record(0x40, &[(STORE_AT, store.as_ptr() as u64)]);
+   let shared = record(0x40, &[(SHARED_CLIENT_SLOT_OFF, client.as_ptr() as u64)]);
+   let core = ResolvedActions {
+      try_global_accounts: Some(same as *const () as usize),
+      first_account: Some(same as *const () as usize),
+      ..full_fake_addrs()
+   };
+   let addrs = ResolvedStoreActions {
+      client_store_off: Some(STORE_AT),
+      read_lock: Some(fake_read_lock as *const () as usize),
+      read_unlock: Some(fake_read_unlock as *const () as usize),
+      current_user_off: Some(ME_AT),
+      ..ResolvedStoreActions::default()
+   };
+   // Discord lists this account first, and another one connected first.
+   note_ready_account(1, ME + 1);
+   note_ready_account(store.as_ptr() as usize + STATE_AT, ME);
+   let read = execute_read_under_guard(|_| (), shared.as_ptr() as usize, &core, &addrs);
+   assert_eq!(read, Some(()));
+   crate::plugins::reset_for_tests();
 }
 
 // ============================================================================

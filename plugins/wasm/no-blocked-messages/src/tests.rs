@@ -121,7 +121,7 @@ fn manifest_matches_catalog_parity() {
       "Completely ignores incoming messages from blocked and ignored (if enabled) users"
    );
    assert_eq!(ignore.kind, SettingKind::Bool(false));
-   assert!(ignore.requires_restart);
+   assert!(!ignore.requires_restart);
 
    let apply = &m.base.settings[1];
    assert_eq!(apply.key, "applyToIgnoredUsers");

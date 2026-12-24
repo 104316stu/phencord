@@ -249,6 +249,20 @@ fn ignores_own_other_devices_and_speaks_for_dm_and_partial_channels() {
       Some("Partial Voice")
    );
 
+   // A server of a long `READY` comes by itself.
+   harness.dispatch_gateway(&gw_event(
+      "GUILD_CREATE",
+      json!({
+          "id": "2",
+          "partial_updates": { "channels": [{ "id": "772", "name": "Renamed Voice" }] }
+      }),
+      None,
+   ));
+   assert_eq!(
+      harness.plugin().lookup_channel_name("772"),
+      Some("Renamed Voice")
+   );
+
    harness.dispatch_gateway(&gw_event(
       "READY_SUPPLEMENTAL",
       json!({

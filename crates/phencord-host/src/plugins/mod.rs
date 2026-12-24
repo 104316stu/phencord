@@ -77,6 +77,7 @@ pub(crate) use availability::{
 pub(crate) use dispatch::dispatch_outgoing_message_outcome;
 #[allow(unused_imports)]
 pub use dispatch::{
+   account_of_state,
    dispatch_edit_message,
    dispatch_gateway_event,
    dispatch_gateway_event_from,

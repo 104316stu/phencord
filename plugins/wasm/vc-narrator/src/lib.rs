@@ -333,7 +333,8 @@ impl Plugin for VcNarrator {
                return;
             };
             let self_id = Self::resolve_current_user_id(cx, event);
-            for ch in guild.channels.into_iter().flatten() {
+            let changed = guild.partial_updates.and_then(|partial| partial.channels);
+            for ch in guild.channels.into_iter().chain(changed).flatten() {
                self.record_channel(ch);
             }
             for member in guild.members.into_iter().flatten() {

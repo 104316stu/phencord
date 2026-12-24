@@ -44,6 +44,11 @@ pub(super) fn get() -> Option<Arc<LivePlugins>> {
    LIVE.read().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
+/// Whether the plugin `id` runs, starts, or restarts after a trap.
+pub(crate) fn takes_events(id: &str) -> bool {
+   get().is_some_and(|plugins| plugins.takes_events(id))
+}
+
 pub(super) fn set_published(revision: u64) {
    PUBLISHED_REVISION.store(revision, Ordering::Release);
 }
@@ -55,6 +60,9 @@ pub(super) fn with_plugins<R>(default: R, f: impl FnOnce(&LivePlugins) -> R) -> 
       return default;
    };
    let out = f(&plugins);
+   if plugins.take_wake_up() {
+      wake_event_thread();
+   }
    if STARTING.load(Ordering::Acquire) {
       return out;
    }
