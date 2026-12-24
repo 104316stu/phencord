@@ -12,6 +12,7 @@ mod callbacks;
 #[forbid(unsafe_code)] mod chat_modal;
 #[forbid(unsafe_code)] mod dispatch;
 #[forbid(unsafe_code)] mod dispatch_async;
+pub(crate) mod live_div;
 #[forbid(unsafe_code)] pub(crate) mod lost_message;
 #[forbid(unsafe_code)] pub(crate) mod member_count;
 #[forbid(unsafe_code)] mod modal;
@@ -22,7 +23,6 @@ mod callbacks;
 #[forbid(unsafe_code)] mod modal_theme;
 #[forbid(unsafe_code)] pub(crate) mod mutual_groups;
 #[forbid(unsafe_code)] mod net_backup;
-pub(crate) mod live_div;
 pub(crate) mod notices;
 pub(crate) mod old_edits;
 #[cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]

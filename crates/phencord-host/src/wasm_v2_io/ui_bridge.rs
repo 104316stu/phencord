@@ -80,6 +80,7 @@ pub(crate) fn allowlisted_icon_name(name: &str) -> Option<&'static str> {
    Some(match name {
       "Calendar" => "Calendar",
       "Clock" => "Clock",
+      "PaperClock" => "PaperClock",
       "Keyboard" => "Keyboard",
       "Copy" => "Copy",
       "Code" => "Code",

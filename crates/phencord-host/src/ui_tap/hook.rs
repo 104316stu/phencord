@@ -245,6 +245,30 @@ unsafe fn add_old_edits(div: *mut u8, window: *mut c_void, syms: &'static TapSym
    }
 }
 
+/// Keeps the buttons of Discord over a deleted message from being seen in the
+/// frame in which they are found. From the next one on, `keepDeleted` takes
+/// them out.
+///
+/// # Safety
+/// The `Div`s of `frames` must be live.
+unsafe fn hide_native_bar(frames: &[Frame], bar: Option<u64>, syms: &TapSyms) {
+   if !crate::theme_paint::gray::any() || !crate::plugin_bus::keeps_deleted() {
+      return;
+   }
+   let Some(at) = frames.iter().rposition(|f| Some(f.key) == bar) else {
+      return;
+   };
+   let message = frames[..at].iter().rev().find_map(|f| {
+      // SAFETY: per the contract.
+      let (id, ..) = unsafe { names_of(f.inter, syms) };
+      id.filter(|id| id.name == "msg").and_then(|id| id.number)
+   });
+   if message.is_some_and(crate::theme_paint::gray::is_marked) {
+      // SAFETY: per the contract; the offset was verified by sigscan.
+      unsafe { crate::gpui::live_div::make_unseen(frames[at].inter, syms.style_off) };
+   }
+}
+
 /// Core of [`before_div`], taking `syms` explicitly so tests can replay real
 /// `Div` byte buffers.
 unsafe fn before_div_with(
@@ -363,6 +387,8 @@ unsafe fn before_div_with(
          static FIRST: std::sync::Once = std::sync::Once::new();
          FIRST.call_once(|| log::info!("ui_tap: message bar found: {}", bar.is_some()));
          up = [bar; MAX_PARENT_LEVELS];
+         // SAFETY: the `Div` of every frame is live while its layout runs.
+         unsafe { hide_native_bar(s, bar, syms) };
       }
       let parent_key = s.last().map(|p| p.key);
       let parent_scopes = s.last().map(|p| p.meta.scopes);

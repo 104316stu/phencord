@@ -9,6 +9,7 @@ use super::{
    style::{
       OVERFLOW_HIDDEN,
       POSITION_ABSOLUTE,
+      StyleMut,
       gpui_frac,
       gpui_px,
    },
@@ -35,6 +36,25 @@ pub(crate) unsafe fn hide(div: *mut u8) -> bool {
          s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
          s.opacity(0.0);
       })
+   }
+}
+
+/// Makes a `Div` that is being laid out unseen in this frame, with all that is
+/// in it: the opacity is only read when it is painted.
+///
+/// # Safety
+/// `inter` must be the `Interactivity` of a live `Div`, and `style_off` the
+/// offset of the box with the base style in it.
+pub(crate) unsafe fn make_unseen(inter: *mut u8, style_off: usize) {
+   let Some(offsets) = SYMBOLS.get().and_then(|symbols| symbols.style) else {
+      return;
+   };
+   // SAFETY: per the contract, the box holds the style those offsets are for.
+   unsafe {
+      let style = inter.add(style_off).cast::<*mut u8>().read_unaligned();
+      if !style.is_null() {
+         StyleMut::new(style, offsets).opacity(0.0);
+      }
    }
 }
 
