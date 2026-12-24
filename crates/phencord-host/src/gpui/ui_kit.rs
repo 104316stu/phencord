@@ -358,16 +358,8 @@ impl Builder {
                .unwrap_or_else(fg_icon);
             // The box Discord's own icon buttons have under the mouse.
             let bg = hsla_to_rgba_u32(self.pal.item_bg_active).map(|lit| [0, lit, lit]);
-            let mut btn = self.icon_button_styled(
-               &id,
-               icon,
-               fallback,
-               "",
-               *size,
-               bg,
-               Some(fg),
-               Action::Noop,
-            );
+            let mut btn =
+               self.icon_button_styled(&id, icon, fallback, "", *size, bg, Some(fg), Action::Noop);
             // The label of an icon-only button is its tooltip; without an icon
             // it is the fallback text shown in place of the icon.
             if icon.is_some() && self.sym.button_icon_only_off.is_some() {

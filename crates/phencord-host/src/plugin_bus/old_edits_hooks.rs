@@ -326,6 +326,35 @@ unsafe extern "C-unwind" fn detour_parse(
    unsafe { orig(out, cache, key, text, flag) }
 }
 
+/// Logs once, without any of the text, that a time came with no mark before it.
+/// That is fine for a time somebody wrote, else Discord changed the mark.
+///
+/// # Safety
+/// `all` must be the live first argument of `edit_note_rva`.
+unsafe fn note_other_time(all: *const u8) {
+   static ONCE: Once = Once::new();
+   if ONCE.is_completed() || READING.with_borrow(Option::is_none) {
+      return;
+   }
+   // SAFETY: as in `ends_with_mark`.
+   let text = unsafe {
+      let ptr = all.add(NOTE_TEXT_PTR_OFF).cast::<*const u8>().read();
+      let len = all.add(NOTE_TEXT_LEN_OFF).cast::<usize>().read();
+      std::str::from_utf8(std::slice::from_raw_parts(ptr, len))
+   };
+   if let Ok(text) = text {
+      // The mark would be 3, 2 and 3 bytes, from the end.
+      let widths: Vec<usize> = text.chars().rev().take(3).map(char::len_utf8).collect();
+      ONCE.call_once(|| {
+         log::info!(
+            "old edits: a time without a mark, after {} bytes that end with characters of \
+             {widths:?} bytes",
+            text.len()
+         );
+      });
+   }
+}
+
 /// Whether the text that `edit_note_rva` adds to ends with the mark of an old
 /// version of the message being read.
 ///
@@ -394,8 +423,13 @@ unsafe extern "C-unwind" fn detour_note(
          };
       }
    }
-   // SAFETY: Discord's own arguments.
-   unsafe { orig(all, text, len, style, about) }
+   // SAFETY: Discord's own arguments; `about` begins with what it is.
+   unsafe {
+      if is_known && *about == NOTE_TIME && !ends_with_mark(all) {
+         note_other_time(all);
+      }
+      orig(all, text, len, style, about)
+   }
 }
 
 unsafe extern "C-unwind" fn detour_reuse<const AT: usize>(
