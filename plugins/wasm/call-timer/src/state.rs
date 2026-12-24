@@ -1,5 +1,4 @@
-//! Settings schema, duration formatting, CSS generation, and gateway payload
-//! for `CallTimer`.
+//! Settings schema, duration formatting, and gateway payloads for `CallTimer`.
 
 use phencord_sdk::{
    SelectChoice,
@@ -11,7 +10,10 @@ use phencord_sdk::{
    deserialize_opt_id,
    read_bool,
 };
-use serde::Deserialize;
+use serde::{
+   Deserialize,
+   Deserializer,
+};
 use serde_json::Value;
 
 #[derive(Debug, Default, Deserialize)]
@@ -39,6 +41,26 @@ impl VoiceStateUpdatePayload {
    }
 }
 
+fn vec_or_null<'de, D: Deserializer<'de>>(
+   deserializer: D,
+) -> Result<Vec<VoiceStateUpdatePayload>, D::Error> {
+   Ok(Option::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// Who is in voice channels: in `GUILD_CREATE`, in each server that
+/// `READY_SUPPLEMENTAL` lists, and in `VOICE_STATE_UPDATE_BATCH`.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct VoiceStates {
+   #[serde(default, deserialize_with = "vec_or_null")]
+   pub voice_states: Vec<VoiceStateUpdatePayload>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct Supplemental {
+   #[serde(default)]
+   pub guilds: Option<Vec<VoiceStates>>,
+}
+
 /// Vencord `CallTimer` display formats.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CallTimerFormat {
@@ -53,13 +75,6 @@ impl CallTimerFormat {
          Self::Human
       } else {
          Self::Stopwatch
-      }
-   }
-
-   pub const fn as_str(self) -> &'static str {
-      match self {
-         Self::Stopwatch => "stopwatch",
-         Self::Human => "human",
       }
    }
 }
@@ -167,29 +182,4 @@ pub fn format_call_duration(elapsed_ms: u64, format: CallTimerFormat) -> String 
          parts.join(" ")
       },
    }
-}
-
-pub(crate) fn build_css(settings: CallTimerSettings) -> String {
-   let sample = format_call_duration(0, settings.format);
-   let hover_display = if settings.show_in_hover_card {
-      "inline-flex"
-   } else {
-      "none !important"
-   };
-   format!(
-      ":root {{\n\
-           --phencord-call-timer-format: \"{fmt}\";\n\
-           --phencord-call-timer-zero: \"{sample}\";\n\
-           --phencord-call-timer-track-self: {track_self};\n\
-         }}\n\
-         .vc-call-timer {{\n\
-           font-variant-numeric: tabular-nums;\n\
-           white-space: nowrap;\n\
-         }}\n\
-         .vc-call-timer-hover {{\n\
-           display: {hover_display};\n\
-         }}\n",
-      fmt = settings.format.as_str(),
-      track_self = u8::from(settings.track_self),
-   )
 }

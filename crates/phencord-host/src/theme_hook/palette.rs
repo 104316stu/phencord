@@ -59,6 +59,9 @@ pub struct LivePalette {
    pub lightbox:         Hsla,
    pub icon:             Hsla,
    pub icon_hover:       Hsla,
+   /// Of the dots for people who are online, and offline.
+   pub online:           Hsla,
+   pub offline:          Hsla,
 }
 
 impl Default for LivePalette {
@@ -93,11 +96,13 @@ impl Default for LivePalette {
          lightbox:         [0.0, 0.0, 0.0, 0.92],
          icon:             [0.63, 0.05, 0.78, 1.0],
          icon_hover:       [0.0, 0.0, 1.0, 1.0],
+         online:           [0.393, 0.44, 0.43, 1.0],
+         offline:          [0.645, 0.04, 0.63, 1.0],
       }
    }
 }
 
-const PAL_SLOTS: usize = 27;
+const PAL_SLOTS: usize = 29;
 const PAL_TEXT_PRIMARY: usize = 0;
 const PAL_TEXT_STRONG: usize = 1;
 const PAL_TEXT_MUTED: usize = 2;
@@ -125,6 +130,8 @@ const PAL_ITEM_BG_ACTIVE: usize = 23;
 const PAL_LIGHTBOX: usize = 24;
 const PAL_ICON: usize = 25;
 const PAL_ICON_HOVER: usize = 26;
+const PAL_ONLINE: usize = 27;
+const PAL_OFFLINE: usize = 28;
 
 const PAL_CANDIDATES: [&[&str]; PAL_SLOTS] = [
    &["text-default", "text-strong"],
@@ -182,6 +189,8 @@ const PAL_CANDIDATES: [&[&str]; PAL_SLOTS] = [
    &["background-scrim-lightbox"],
    &["interactive-icon-default"],
    &["interactive-icon-hover"],
+   &["status-online", "icon-status-online"],
+   &["icon-status-offline", "text-status-offline"],
 ];
 
 static PALETTE_OFFSETS: OnceLock<[Option<usize>; PAL_SLOTS]> = OnceLock::new();
@@ -490,6 +499,8 @@ pub fn live_palette() -> LivePalette {
       lightbox: slot_hsla(PAL_LIGHTBOX, def.lightbox),
       icon: slot_hsla(PAL_ICON, def.icon),
       icon_hover: slot_hsla(PAL_ICON_HOVER, def.icon_hover),
+      online: slot_hsla(PAL_ONLINE, def.online),
+      offline: slot_hsla(PAL_OFFLINE, def.offline),
    }
 }
 

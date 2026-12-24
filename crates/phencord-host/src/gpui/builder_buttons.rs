@@ -32,6 +32,8 @@ use super::{
       JUSTIFY_CENTER,
       JUSTIFY_END,
       OVERFLOW_HIDDEN,
+      POSITION_ABSOLUTE,
+      POSITION_RELATIVE,
       fg_icon,
       gpui_px,
    },
@@ -185,6 +187,61 @@ impl Builder {
          }
       }
       btn
+   }
+
+   /// About how wide `text` is.
+   pub(super) fn text_width(text: &str, px: f32) -> f32 {
+      let ems: f32 = text
+         .chars()
+         .map(|c| {
+            match c {
+               ',' | '.' | ':' | ' ' | '\'' | 'i' | 'l' | 'j' | '(' | ')' => 0.28,
+               'A'..='Z' | 'm' | 'w' => 0.72,
+               _ => 0.56,
+            }
+         })
+         .sum();
+      ems * px
+   }
+
+   /// Shows `text` in Discord's own bubble while the mouse is over `d`, which
+   /// is about `width` wide and `height` high. Only buttons have one, so one
+   /// that cannot be seen lies over `d`.
+   pub(super) fn with_tooltip(
+      &self,
+      d: RawDiv,
+      id: &str,
+      text: &str,
+      width: f32,
+      height: f32,
+   ) -> RawDiv {
+      if self.sym.button_icon_only_off.is_none() || self.sym.button_label_off.is_none() {
+         return d;
+      }
+      let Some(icon) = super::ui_kit::icon_id("CircleInformation") else {
+         return d;
+      };
+      let mut cover = self.icon_button_styled(
+         id,
+         Some(icon),
+         "",
+         "",
+         height,
+         None,
+         Some((0, 0)),
+         Action::Noop,
+      );
+      if let Some(off) = self.sym.button_min_width_off {
+         cover.put(off, 1u32);
+         cover.put(off + 4, width);
+      }
+      self.set_owned_label(&mut cover, text);
+      let place = self.style_div(self.raw_div(), |s| {
+         s.position(POSITION_ABSOLUTE);
+         s.inset(0.0, 0.0, 0.0, 0.0);
+      });
+      let d = self.style_div(d, |s| s.position(POSITION_RELATIVE));
+      self.push_div(d, self.push_button(place, cover))
    }
 
    pub(super) fn with_custom_icon_size(&self, mut btn: RawButton, px: f32) -> RawButton {

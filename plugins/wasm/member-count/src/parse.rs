@@ -99,6 +99,33 @@ pub(crate) struct GuildMemberListUpdatePayload {
    pub online_count: Option<u64>,
    #[serde(default)]
    pub member_count: Option<u64>,
+   #[serde(default, deserialize_with = "deserialize_vec_or_null")]
+   pub groups:       Vec<MemberGroup>,
+}
+
+/// A heading of the member list: a role, `online` or `offline`.
+#[derive(Deserialize)]
+pub(crate) struct MemberGroup {
+   #[serde(default)]
+   id:    Option<String>,
+   #[serde(default)]
+   count: u64,
+}
+
+impl GuildMemberListUpdatePayload {
+   /// Who is online in the list, which only has those who see the channel.
+   pub(crate) fn online(&self) -> Option<u64> {
+      if self.groups.is_empty() {
+         return self.online_count;
+      }
+      let online = self
+         .groups
+         .iter()
+         .filter(|group| group.id.as_deref() != Some("offline"))
+         .map(|group| group.count)
+         .sum();
+      Some(online)
+   }
 }
 
 #[derive(Deserialize)]

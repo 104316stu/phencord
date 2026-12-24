@@ -8,6 +8,7 @@ use std::{
    sync::{
       Arc,
       Mutex,
+      PoisonError,
       mpsc::channel,
    },
    time::{
@@ -721,14 +722,15 @@ fn wake_up_during_a_run_leads_to_another_one() {
    live::set(None);
 }
 
-fn panel(id: &str) -> String {
-   super::get_panel_snapshot(id, id).expect("a panel")
-}
-
 #[test]
 fn first_gateway_plugin_hears_what_comes_while_it_is_chosen() {
+   use crate::gpui::member_count;
+
    let wasm = build_plugin("plugins/wasm/member-count", "phencord-plugin-member-count");
    let _g = Guard::acquire();
+   let _lock = member_count::TEST_LOCK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
    let home = TempHome::new("first-gateway");
    let paths = home.paths();
    fs::write(paths.plugins_dir.join("memberCount.wasm"), wasm).unwrap();
@@ -752,8 +754,11 @@ fn first_gateway_plugin_hears_what_comes_while_it_is_chosen() {
       .choose(&BTreeSet::from(["memberCount".to_owned()]));
    observe_for_tests(0x10, "GUILD_DELETE", r#"{"id":"1"}"#);
    apply_on_worker(&enabled("memberCount"));
-   let panel = panel("memberCount");
-   assert!(panel.contains("Here") && !panel.contains("Gone"), "{panel}");
+   assert_eq!(member_count::counts_of(1), None, "gone");
+   assert_eq!(
+      member_count::counts_of(2).map(|counts| counts.total),
+      Some(5)
+   );
 }
 
 #[test]

@@ -1,4 +1,8 @@
 //! WASM port of `CallTimer` (`callTimer`).
+//!
+//! Phencord draws both times: the one of the call below the channel in the
+//! voice panel, and the one of somebody else in the card that Discord shows for
+//! a person in a voice channel. The plugin tells who joined when.
 
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
@@ -17,25 +21,26 @@ use phencord_sdk::{
    PluginError,
    PluginManifest,
    SettingValue,
-   UiBadge,
    UiPanelItem,
-   UiSurfaceKind,
 };
+use serde_json::json;
 pub use state::{
    CallTimerFormat,
    CallTimerSettings,
    format_call_duration,
 };
 use state::{
+   Supplemental,
    VoiceStateUpdatePayload,
-   build_css,
+   VoiceStates,
 };
 
 pub const PANEL_ITEM_ID: &str = "call-timer:active";
-pub const BADGE_PREFIX: &str = "call-timer:user:";
-const MAX_VOICE_STATE_ENTRIES: usize = 1024;
-const MAX_HOST_BADGES: usize = 256;
-const MAX_TICK_BADGE_UPSERTS: usize = 64;
+/// Who joined when, for the card of a person.
+pub const PEOPLE_ITEM_ID: &str = "call-timer:people";
+const MAX_PEOPLE: usize = 4_096;
+/// People in one panel item, whose text may have 2 KiB.
+const MAX_PEOPLE_PER_ITEM: usize = 40;
 
 #[phencord_sdk::plugin(
     id = "callTimer",
@@ -45,49 +50,79 @@ const MAX_TICK_BADGE_UPSERTS: usize = 64;
     tags = ["Voice", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, Time, DynamicTheme, UiSurface],
+    needs = [Gateway, Time, UiSurface],
 )]
 #[derive(Debug, Default)]
 pub struct CallTimer {
    enabled:              bool,
    active_call_start_ms: Option<u64>,
    active_channel_id:    Option<String>,
-   active_is_self:       bool,
-   user_join_times:      BTreeMap<String, u64>,
-   user_join_order:      VecDeque<String>,
-   emitted_badges:       VecDeque<String>,
-   last_badge_texts:     BTreeMap<String, String>,
    last_panel_text:      Option<String>,
-   tick_cursor:          usize,
+   people:               People,
+}
+
+/// Where a person is.
+#[derive(Debug)]
+struct Person {
+   channel:   String,
+   /// Unix time in milliseconds, `None` if it is not known.
+   joined_ms: Option<u64>,
+}
+
+/// Everybody in the voice channels of the account.
+#[derive(Debug, Default)]
+struct People {
+   known:  BTreeMap<String, Person>,
+   order:  VecDeque<String>,
+   /// What Phencord does not know yet, `None` for somebody who left.
+   untold: Vec<(String, Option<u64>)>,
+}
+
+impl People {
+   fn tell(&mut self, id: String, joined_ms: Option<u64>) {
+      self.untold.retain(|(known, _)| *known != id);
+      self.untold.push((id, joined_ms));
+   }
+
+   fn leave(&mut self, id: &str) {
+      if self.known.remove(id).is_some() {
+         self.order.retain(|known| known != id);
+         self.tell(id.to_owned(), None);
+      }
+   }
+
+   /// `id` is in `channel`. Muting and streaming say so again.
+   fn join(&mut self, id: String, channel: String, joined_ms: Option<u64>) {
+      if let Some(known) = self.known.get_mut(&id) {
+         if known.channel == channel && (known.joined_ms.is_some() || joined_ms.is_none()) {
+            return;
+         }
+         *known = Person { channel, joined_ms };
+      } else {
+         if self.known.len() >= MAX_PEOPLE {
+            if let Some(oldest) = self.order.pop_front() {
+               self.leave(&oldest);
+            }
+         }
+         self.order.push_back(id.clone());
+         self.known.insert(id.clone(), Person { channel, joined_ms });
+      }
+      self.tell(id, joined_ms);
+   }
+
+   /// Tells everybody again.
+   fn tell_all(&mut self) {
+      self.untold = self
+         .known
+         .iter()
+         .filter_map(|(id, person)| Some((id.clone(), Some(person.joined_ms?))))
+         .collect();
+   }
 }
 
 impl CallTimer {
    pub fn active_channel_id(&self) -> Option<&str> {
       self.active_channel_id.as_deref()
-   }
-
-   pub fn format_active_at(&self, now_ms: u64, format: CallTimerFormat) -> Option<String> {
-      let start_ms = self.active_call_start_ms?;
-      Some(format_call_duration(
-         now_ms.saturating_sub(start_ms),
-         format,
-      ))
-   }
-
-   pub fn format_user_hover_at(
-      &self,
-      user_id: &str,
-      now_ms: u64,
-      settings: CallTimerSettings,
-   ) -> Option<String> {
-      if !self.enabled || !settings.show_in_hover_card {
-         return None;
-      }
-      let join_ms = *self.user_join_times.get(user_id)?;
-      Some(format_call_duration(
-         now_ms.saturating_sub(join_ms),
-         settings.format,
-      ))
    }
 
    fn resolve_current_user_id(
@@ -144,162 +179,98 @@ impl CallTimer {
       }
    }
 
-   fn remove_badge_if_emitted(&mut self, cx: &mut Cx<'_, CallTimerSettings>, badge_id: &str) {
-      self.last_badge_texts.remove(badge_id);
-      if let Some(pos) = self.emitted_badges.iter().position(|id| id == badge_id) {
-         self.emitted_badges.remove(pos);
-         let _ = cx.ui().remove_badge(badge_id);
-      }
-   }
-
-   fn clear_all_badges(&mut self, cx: &mut Cx<'_, CallTimerSettings>) {
-      self.last_badge_texts.clear();
-      while let Some(badge_id) = self.emitted_badges.pop_front() {
-         let _ = cx.ui().remove_badge(&badge_id);
-      }
-   }
-
-   fn clear_peer_state(&mut self, cx: &mut Cx<'_, CallTimerSettings>) {
-      self.user_join_times.clear();
-      self.user_join_order.clear();
-      self.tick_cursor = 0;
-      self.clear_all_badges(cx);
-   }
-
-   /// Upserts a peer's hover badge only when its formatted text changed.
-   /// Returns `true` if a host `upsert_badge` call was emitted.
-   fn sync_user_badge(
-      &mut self,
-      cx: &mut Cx<'_, CallTimerSettings>,
-      user_id: &str,
-      join_ms: u64,
-      now_ms: u64,
-   ) -> bool {
+   /// Tells Phencord what changed about the people, `anew` from the start.
+   fn sync_people(&mut self, cx: &mut Cx<'_, CallTimerSettings>, anew: bool) {
       let settings = *cx.settings();
-      let badge_id = format!("{BADGE_PREFIX}{user_id}");
       if !settings.show_in_hover_card {
-         self.remove_badge_if_emitted(cx, &badge_id);
-         return false;
-      }
-      let text = format_call_duration(now_ms.saturating_sub(join_ms), settings.format);
-      let already_emitted = self.emitted_badges.iter().any(|id| id == &badge_id);
-      if already_emitted
-         && self
-            .last_badge_texts
-            .get(&badge_id)
-            .is_some_and(|prev| prev == &text)
-      {
-         return false;
-      }
-      if !already_emitted {
-         while self.emitted_badges.len() >= MAX_HOST_BADGES {
-            let Some(oldest) = self.emitted_badges.pop_front() else {
-               break;
-            };
-            self.last_badge_texts.remove(&oldest);
-            let _ = cx.ui().remove_badge(&oldest);
-         }
-         self.emitted_badges.push_back(badge_id.clone());
-      }
-      self.last_badge_texts.insert(badge_id.clone(), text.clone());
-      let badge = UiBadge {
-         id: badge_id,
-         target_id: user_id.to_owned(),
-         surface: UiSurfaceKind::UserProfile,
-         text,
-         tooltip: Some("Time in voice channel".to_owned()),
-         color_hex: None,
-      };
-      let _ = cx.ui().upsert_badge(&badge);
-      true
-   }
-
-   fn record_user_join(
-      &mut self,
-      cx: &mut Cx<'_, CallTimerSettings>,
-      user_id: String,
-      join_ms: u64,
-      now_ms: u64,
-   ) {
-      // Preserve original join time on mute, deafen, or stream-toggle updates.
-      if self.user_join_times.contains_key(&user_id) {
+         self.people.untold.clear();
          return;
       }
-      while self.user_join_times.len() >= MAX_VOICE_STATE_ENTRIES {
-         let Some(oldest) = self.user_join_order.pop_front() else {
-            break;
+      if anew {
+         self.people.tell_all();
+      } else if self.people.untold.is_empty() {
+         return;
+      }
+      let untold = std::mem::take(&mut self.people.untold);
+      let mut anew = anew;
+      let mut parts = untold.chunks(MAX_PEOPLE_PER_ITEM);
+      loop {
+         let part = parts.next().unwrap_or_default();
+         let item = UiPanelItem {
+            id:        PEOPLE_ITEM_ID.to_owned(),
+            title:     json!({
+               "human": settings.format == CallTimerFormat::Human,
+               "reset": anew,
+               "people": part,
+            })
+            .to_string(),
+            subtitle:  None,
+            action_id: None,
          };
-         self.user_join_times.remove(&oldest);
-         self.remove_badge_if_emitted(cx, &format!("{BADGE_PREFIX}{oldest}"));
-      }
-      self.user_join_order.push_back(user_id.clone());
-      self.user_join_times.insert(user_id.clone(), join_ms);
-      self.sync_user_badge(cx, &user_id, join_ms, now_ms);
-   }
-
-   fn record_user_leave(&mut self, cx: &mut Cx<'_, CallTimerSettings>, user_id: &str) {
-      if self.user_join_times.remove(user_id).is_some() {
-         if let Some(pos) = self.user_join_order.iter().position(|id| id == user_id) {
-            self.user_join_order.remove(pos);
+         if cx.ui().upsert_panel_item(&item).is_err() {
+            cx.log()
+               .warn("[callTimer] the times of others were not taken");
+            return;
          }
-         self.remove_badge_if_emitted(cx, &format!("{BADGE_PREFIX}{user_id}"));
+         anew = false;
+         if parts.len() == 0 {
+            return;
+         }
       }
    }
 
-   fn refresh_all_badges(&mut self, cx: &mut Cx<'_, CallTimerSettings>, now_ms: u64) {
-      let settings = *cx.settings();
-      if !settings.show_in_hover_card {
-         self.clear_all_badges(cx);
-         return;
-      }
-      let entries: Vec<(String, u64)> = self
-         .user_join_times
-         .iter()
-         .take(MAX_HOST_BADGES)
-         .map(|(uid, &join_ms)| (uid.clone(), join_ms))
-         .collect();
-      for (uid, join_ms) in entries {
-         self.sync_user_badge(cx, &uid, join_ms, now_ms);
+   fn leave_call(&mut self) {
+      self.active_call_start_ms = None;
+      self.active_channel_id = None;
+   }
+
+   /// Everybody who was in a voice channel before.
+   fn meet(&mut self, states: Vec<VoiceStateUpdatePayload>) {
+      for state in states {
+         let joined_ms = state.connected_ms();
+         if let (Some(user), Some(channel)) = (state.user_id, state.channel_id) {
+            self.people.join(user, channel, joined_ms);
+         }
       }
    }
 
-   fn refresh_emitted_badges_bounded(
+   fn on_voice_state(
       &mut self,
       cx: &mut Cx<'_, CallTimerSettings>,
-      now_ms: u64,
-      max_upserts: usize,
+      data: VoiceStateUpdatePayload,
+      is_self: bool,
    ) {
-      if !cx.settings().show_in_hover_card {
-         self.clear_all_badges(cx);
-         return;
-      }
-      let len = self.emitted_badges.len();
-      if len == 0 {
-         self.tick_cursor = 0;
-         return;
-      }
-      let start = self.tick_cursor % len;
-      let candidates: Vec<(String, u64)> = (0..len)
-         .filter_map(|offset| {
-            let badge_id = self.emitted_badges.get((start + offset) % len)?;
-            let uid = badge_id.strip_prefix(BADGE_PREFIX)?;
-            let &join_ms = self.user_join_times.get(uid)?;
-            Some((uid.to_owned(), join_ms))
-         })
-         .collect();
-
-      let mut upserts = 0usize;
-      let mut visited = 0usize;
-      for (uid, join_ms) in candidates {
-         visited += 1;
-         if self.sync_user_badge(cx, &uid, join_ms, now_ms) {
-            upserts += 1;
-            if upserts >= max_upserts {
-               break;
-            }
+      let now_ms = cx.time().now_ms().unwrap_or(0);
+      if is_self {
+         match data.channel_id.as_deref() {
+            Some(channel) if self.active_channel_id.as_deref() != Some(channel) => {
+               if cx.settings().track_self {
+                  self.active_call_start_ms = Some(Self::joined_ms(cx, &data, now_ms));
+                  self.active_channel_id = Some(channel.to_owned());
+               }
+            },
+            Some(_) => {},
+            None => self.leave_call(),
          }
+         self.sync_panel_item(cx, now_ms);
       }
-      self.tick_cursor = (start + visited) % len;
+      let Some(user) = data.user_id.clone() else {
+         return;
+      };
+      let Some(channel) = data.channel_id.clone() else {
+         self.people.leave(&user);
+         return;
+      };
+      // Who comes in now joined now, unless Discord says otherwise.
+      let is_new = self
+         .people
+         .known
+         .get(&user)
+         .is_none_or(|person| person.channel != channel);
+      let joined_ms = data
+         .connected_ms()
+         .or_else(|| cx.time().unix_ms().ok().filter(|_| is_new));
+      self.people.join(user, channel, joined_ms);
    }
 }
 
@@ -312,21 +283,14 @@ impl Plugin for CallTimer {
 
    fn enable(&mut self, cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
       self.enabled = true;
-      let settings = *cx.settings();
-      cx.ui().set_css(&build_css(settings))?;
+      self.sync_people(cx, true);
       Ok(())
    }
 
    fn disable(&mut self, cx: &mut Cx<'_, Self::Settings>) {
-      self.enabled = false;
-      self.active_call_start_ms = None;
-      self.active_channel_id = None;
-      self.active_is_self = false;
-      self.last_panel_text = None;
-      self.clear_peer_state(cx);
+      *self = Self::default();
       let _ = cx.ui().remove_panel_item(PANEL_ITEM_ID);
-      let _ = cx.ui().clear_css();
-      let _ = cx.ui().clear_semantic_tokens();
+      let _ = cx.ui().remove_panel_item(PEOPLE_ITEM_ID);
    }
 
    fn on_setting_changed(
@@ -338,75 +302,70 @@ impl Plugin for CallTimer {
       if !self.enabled {
          return;
       }
-      let settings = *cx.settings();
-      if self.active_is_self && !settings.track_self {
-         self.active_call_start_ms = None;
-         self.active_channel_id = None;
-         self.active_is_self = false;
-         self.clear_peer_state(cx);
+      if !cx.settings().track_self {
+         self.leave_call();
       }
-      let _ = cx.ui().set_css(&build_css(settings));
       let now_ms = cx.time().now_ms().unwrap_or(0);
       self.sync_panel_item(cx, now_ms);
-      self.refresh_all_badges(cx, now_ms);
+      if cx.settings().show_in_hover_card {
+         self.sync_people(cx, true);
+      } else {
+         let _ = cx.ui().remove_panel_item(PEOPLE_ITEM_ID);
+      }
    }
 
    fn on_gateway_event(&mut self, cx: &mut Cx<'_, Self::Settings>, event: &GatewayEvent) {
-      if !self.enabled || event.name != "VOICE_STATE_UPDATE" {
-         return;
-      }
-      let Ok(data) = serde_json::from_str::<VoiceStateUpdatePayload>(&event.payload_json) else {
-         return;
-      };
-      let Some(user_id) = data.user_id.clone() else {
-         return;
-      };
-      let self_id = Self::resolve_current_user_id(cx, event);
-      let is_self = self_id.as_deref() == Some(user_id.as_str());
-      let now_ms = cx.time().now_ms().unwrap_or(0);
-
-      if is_self {
-         match data.channel_id.as_deref() {
-            Some(ch) => {
-               if self.active_channel_id.as_deref() != Some(ch) {
-                  self.clear_peer_state(cx);
-                  if cx.settings().track_self {
-                     self.active_call_start_ms = Some(Self::joined_ms(cx, &data, now_ms));
-                     self.active_channel_id = Some(ch.to_owned());
-                     self.active_is_self = true;
-                     self.sync_panel_item(cx, now_ms);
-                  }
-               }
-            },
-            None => {
-               self.clear_peer_state(cx);
-               self.active_channel_id = None;
-               self.active_is_self = false;
-               self.active_call_start_ms = None;
-               self.sync_panel_item(cx, now_ms);
-            },
-         }
-      } else if let Some(ch) = data.channel_id.as_deref() {
-         if self.active_channel_id.as_deref() == Some(ch) {
-            let join_ms = Self::joined_ms(cx, &data, now_ms);
-            self.record_user_join(cx, user_id, join_ms, now_ms);
-         } else {
-            self.record_user_leave(cx, &user_id);
-         }
-      } else {
-         self.record_user_leave(cx, &user_id);
-      }
-   }
-
-   fn on_tick(&mut self, cx: &mut Cx<'_, Self::Settings>, now_ms: u64) {
       if !self.enabled {
          return;
       }
-      if self.active_call_start_ms.is_some() {
-         self.sync_panel_item(cx, now_ms);
+      let payload = event.payload_json.as_str();
+      match event.name.as_str() {
+         "VOICE_STATE_UPDATE" => {
+            let Ok(data) = serde_json::from_str::<VoiceStateUpdatePayload>(payload) else {
+               return;
+            };
+            let me = Self::resolve_current_user_id(cx, event);
+            let is_self = data.user_id.is_some() && me == data.user_id;
+            self.on_voice_state(cx, data, is_self);
+         },
+         "VOICE_STATE_UPDATE_BATCH" => {
+            let Ok(batch) = serde_json::from_str::<VoiceStates>(payload) else {
+               return;
+            };
+            let me = Self::resolve_current_user_id(cx, event);
+            for data in batch.voice_states {
+               let is_self = data.user_id.is_some() && me == data.user_id;
+               self.on_voice_state(cx, data, is_self);
+            }
+         },
+         // Another connection; the servers with their people follow.
+         "READY" => {
+            self.people = People::default();
+            self.sync_people(cx, true);
+            return;
+         },
+         "GUILD_CREATE" => {
+            let Ok(guild) = serde_json::from_str::<VoiceStates>(payload) else {
+               return;
+            };
+            self.meet(guild.voice_states);
+         },
+         "READY_SUPPLEMENTAL" => {
+            let Ok(ready) = serde_json::from_str::<Supplemental>(payload) else {
+               return;
+            };
+            for guild in ready.guilds.unwrap_or_default() {
+               self.meet(guild.voice_states);
+            }
+         },
+         _ => return,
       }
-      if cx.settings().show_in_hover_card && !self.emitted_badges.is_empty() {
-         self.refresh_emitted_badges_bounded(cx, now_ms, MAX_TICK_BADGE_UPSERTS);
+      self.sync_people(cx, false);
+   }
+
+   fn on_tick(&mut self, cx: &mut Cx<'_, Self::Settings>, now_ms: u64) {
+      if self.enabled && self.active_call_start_ms.is_some() {
+         self.sync_panel_item(cx, now_ms);
       }
    }
 }

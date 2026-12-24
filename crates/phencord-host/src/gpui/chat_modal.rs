@@ -51,6 +51,7 @@ use super::{
       mutate_config_save_only,
    },
    popups,
+   spotify_player,
    symbols::supports_floating_modal,
 };
 use crate::plugins::api::actions::ToastKind;
@@ -98,6 +99,8 @@ pub(crate) enum Control {
    DismissTranslation(u64),
    /// Not in a window: a popup in the corner.
    Popup(popups::Control),
+   /// Not in a window either: the Spotify player.
+   Player(spotify_player::Control),
    /// A part of the date and time.
    Part(u8),
    Calendar,
@@ -374,6 +377,7 @@ pub(super) fn run(pressed: Control) {
       Control::ToggleAutoTranslate => return toggle_auto_translate("right click"),
       Control::DismissTranslation(message) => return translation::dismiss(message),
       Control::Popup(control) => return popups::run(control),
+      Control::Player(control) => return spotify_player::run(control),
       Control::DismissAlert => {
          let on = !setting(TRANSLATE, ALERT_DISMISSED, false);
          save(TRANSLATE, ALERT_DISMISSED, on.into());
