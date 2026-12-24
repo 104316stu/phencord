@@ -38,7 +38,10 @@ use super::{
       register_rest_slot_for_tests,
       rest_slot_count_for_tests,
    },
-   store::StoreReadGuard,
+   store::{
+      StoreReadGuard,
+      occupied_voice_channels,
+   },
    store_addrs::{
       ResolvedStoreActions,
       set_store_addrs_for_tests,
@@ -50,9 +53,12 @@ use super::{
    },
    tests_store::StoreActionsTestGuard,
 };
-use crate::plugins::api::actions::{
-   RestError,
-   RestResponse,
+use crate::plugins::api::{
+   actions::{
+      RestError,
+      RestResponse,
+   },
+   with_dispatch_user_id,
 };
 
 #[repr(C)]
@@ -437,6 +443,94 @@ fn store_read_string_and_raw_table_helpers_enforce_bounds_and_min_ptr() {
       store_read::scan_raw_table(zero_items.as_ptr() as usize, 16, |_| visited += 1);
    }
    assert_eq!(visited, 0);
+}
+
+/// A `RawTable` of up to seven buckets, which end where the control bytes
+/// begin.
+struct FakeTable {
+   memory:  Vec<u64>,
+   buckets: usize,
+}
+
+impl FakeTable {
+   const SLOTS: usize = 8;
+
+   fn new(buckets: &[Vec<u64>]) -> Self {
+      assert!(buckets.len() < Self::SLOTS);
+      let stride = buckets[0].len();
+      let mut memory = vec![0; stride * (Self::SLOTS - buckets.len())];
+      memory.extend(buckets.iter().rev().flatten());
+      // The high bit marks a free slot.
+      memory.push(u64::MAX << (8 * buckets.len()));
+      Self {
+         memory,
+         buckets: buckets.len(),
+      }
+   }
+
+   fn header(&self) -> [u64; 4] {
+      let control = &raw const *self.memory.last().unwrap();
+      [
+         control as u64,
+         Self::SLOTS as u64 - 1,
+         0,
+         self.buckets as u64,
+      ]
+   }
+}
+
+/// `size` bytes with `words` at their offsets.
+fn record(size: usize, words: &[(usize, u64)]) -> Vec<u64> {
+   let mut record = vec![0; size / 8];
+   for &(at, word) in words {
+      record[at / 8] = word;
+   }
+   record
+}
+
+#[test]
+fn voice_channels_with_people_in_them_are_named_once() {
+   const ME: u64 = 42;
+   const GUILDS_AT: usize = 0x40;
+   const ME_AT: usize = 0x80;
+   let _g = StoreActionsTestGuard::new();
+   let in_voice = |user: u64, channel: u64| record(0x70, &[(0, user), (0x20, channel)]);
+   let server = |id: u64, voice: &FakeTable| {
+      let mut server = record(0x3C0, &[(0, id)]);
+      server[0x318 / 8..][..4].copy_from_slice(&voice.header());
+      server
+   };
+   let here = FakeTable::new(&[
+      in_voice(1, 30),
+      in_voice(2, 10),
+      in_voice(3, 30),
+      in_voice(4, 0),
+   ]);
+   let elsewhere = FakeTable::new(&[in_voice(5, 50)]);
+   let servers = FakeTable::new(&[server(701, &elsewhere), server(700, &here)]);
+   let mut state = record(0x200, &[(ME_AT + 0x28, ME)]);
+   state[GUILDS_AT / 8..][..4].copy_from_slice(&servers.header());
+   let read = |guild: u64| {
+      with_dispatch_user_id(ME, || {
+         // SAFETY: `state` has the two fields the addresses below name.
+         unsafe { occupied_voice_channels(state.as_ptr() as usize, guild) }
+      })
+   };
+
+   assert_eq!(read(700), None, "nobody knows where to look");
+   let addrs = ResolvedStoreActions {
+      current_user_off: Some(ME_AT),
+      ..ResolvedStoreActions::default()
+   };
+   set_store_addrs_for_tests(Some(addrs));
+   assert_eq!(read(700), None, "nor where the servers are");
+   set_store_addrs_for_tests(Some(ResolvedStoreActions {
+      guilds_off: Some(GUILDS_AT),
+      ..addrs
+   }));
+   assert_eq!(read(700), Some(vec![10, 30]));
+   assert_eq!(read(701), Some(vec![50]));
+   assert_eq!(read(702), Some(Vec::new()));
 }
 
 // ============================================================================

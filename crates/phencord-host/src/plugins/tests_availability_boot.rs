@@ -377,3 +377,26 @@ fn wasm_availability_ids_resolve_through_cached_support() {
       );
    }
 }
+
+#[test]
+fn hidden_channels_need_the_list_hooks_and_the_store_only_for_one_filter() {
+   let _env = TestEnvGuard::acquire();
+   const ID: &str = "showHiddenChannels";
+   for (platform, partial) in [
+      (TargetPlatform::MACOS_ARM64, false),
+      (TargetPlatform::WINDOWS_X64, false),
+      (TargetPlatform::WINDOWS_ARM64, true),
+      (TargetPlatform::LINUX_X64, true),
+   ] {
+      set_platform_for_tests(Some(platform));
+      let mut scan = ScanAvailability::all_present();
+      set_runtime_scan_for_tests(Some(scan));
+      assert_eq!(plugin_support(ID), PluginSupport::Native, "{platform:?}");
+      let notice = plugin_partial_notice(ID);
+      assert_eq!(notice.is_some(), partial, "{platform:?}");
+
+      scan.channel_list = false;
+      set_runtime_scan_for_tests(Some(scan));
+      assert!(plugin_support(ID).is_unavailable_on_platform());
+   }
+}

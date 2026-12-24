@@ -56,6 +56,10 @@ pub use locate_gpui::{
 };
 pub use locate_menus::MenuSigs;
 pub use locate_plugins::{
+   CHANNEL_FLAGS_OFF,
+   CHANNEL_GUILD_OFF,
+   CHANNEL_ID_OFF,
+   CHANNEL_KIND_OFF,
    ClientActionSigs,
    CodePatch,
    ComposerHookSigs,

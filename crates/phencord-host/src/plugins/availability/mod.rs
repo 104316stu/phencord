@@ -265,6 +265,7 @@ const WASM_AVAILABILITY_IDS: &[&str] = &[
    "readAllNotificationsButton",
    "betterRoleContext",
    "permissionsViewer",
+   "showHiddenChannels",
 ];
 
 fn wasm_availability_spec(id: &'static str) -> PluginSpec {
