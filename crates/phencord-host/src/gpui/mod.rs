@@ -34,6 +34,7 @@ mod os_dialogs;
 #[forbid(unsafe_code)] pub(crate) mod popups;
 mod press;
 mod raw_div;
+#[forbid(unsafe_code)] pub(crate) mod spotify_player;
 #[forbid(unsafe_code)] mod state;
 mod style;
 mod symbols;
@@ -107,6 +108,7 @@ use page_plugins::render_plugins_page;
 use page_themes::render_themes_page;
 use page_updater::render_updater_page;
 use phencord_common::PhencordPaths;
+pub(crate) use pictures::keep_cover;
 #[allow(unused_imports)]
 pub(crate) use raw_div::SharedString;
 pub(crate) use raw_div::shared_string_to_str;

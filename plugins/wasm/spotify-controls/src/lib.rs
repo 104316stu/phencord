@@ -1,226 +1,134 @@
-//! WASM Component v0.2 port of `SpotifyControls` (`spotifyControls`).
+//! `SpotifyControls` (`spotifyControls`): a player above the account.
 //!
-//! Uses WIT v0.2 `host-system::{get-media-snapshot, request-media-refresh}`,
-//! `host-ui` panel items, `host-ui-tap::publish-panel-snapshot`, and
-//! `guest-timers`.
+//! Phencord itself asks Windows what Spotify plays and draws the player, since
+//! a plugin can neither place it there nor draw a cover. The plugin switches it
+//! on and hands over the settings.
 
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
-mod state;
-
 use phencord_sdk::{
    Cx,
-   CxV2,
-   MediaCommand,
-   NoSettings,
    Plugin,
    PluginError,
    PluginManifest,
-   PluginManifestV2,
-   PluginV2,
-   UiActionEvent,
+   SettingValue,
+   Settings,
+   UiPanelItem,
 };
-pub use state::{
-   ACTION_NEXT,
-   ACTION_PLAY_PAUSE,
-   ACTION_PREV,
-   ACTION_REFRESH,
-   PANEL_ID,
-   PANEL_NEXT_ITEM_ID,
-   PANEL_PLAY_PAUSE_ITEM_ID,
-   PANEL_PREV_ITEM_ID,
-   PANEL_STATUS_ITEM_ID,
-   POLL_INTERVAL_MS,
-   SpotifyTrackState,
-   build_panel_snapshot_json,
-   format_spotify_link,
-   format_status_line,
-   keep_paused_track,
-   media_snapshot_to_track,
-};
-use state::{
-   control_panel_items,
-   status_panel_item,
-};
+use serde_json::json;
 
-#[phencord_sdk::plugin_v2(
+/// Phencord draws the player for this panel item.
+pub const PANEL_ID: &str = "spotifyControls:player";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Settings)]
+pub struct SpotifyControlsSettings {
+   #[setting(
+      key = "hoverControls",
+      label = "Hover Controls",
+      description = "Show controls on hover",
+      default = false
+   )]
+   pub hover_controls:                 bool,
+   #[setting(
+      key = "useSpotifyUris",
+      label = "Use Spotify Uris",
+      description = "Open Spotify URIs instead of Spotify URLs. Will only work if you have Spotify installed and might not work on all platforms",
+      default = false
+   )]
+   pub use_spotify_uris:               bool,
+   #[setting(
+      key = "previousButtonRestartsTrack",
+      label = "Previous Button Restarts Track",
+      description = "Restart currently playing track when pressing the previous button if playtime is >3s",
+      default = true
+   )]
+   pub previous_button_restarts_track: bool,
+}
+
+#[phencord_sdk::plugin(
     id = "spotifyControls",
     name = "SpotifyControls",
-    description = "Shows the track playing in the Spotify app with Previous, Play / Pause and Next buttons in Settings > Phencord",
+    description = "Adds a Spotify player above the account panel",
     authors = ["aerosstube"],
     tags = ["Media", "Activity"],
     default_enabled = false,
     requires_restart = false,
     needs = [UiSurface],
-    needs_v2 = [MediaControl, SettingsPanelSnapshot, Timers],
-    hooks = [UiAction, TimerCallback],
 )]
 #[derive(Debug, Default)]
-pub struct SpotifyControls {
-   enabled:            bool,
-   timer_id:           Option<u64>,
-   track:              Option<SpotifyTrackState>,
-   last_panel_json:    Option<String>,
-   last_action:        Option<String>,
-   controls_published: bool,
-}
+pub struct SpotifyControls;
 
 impl SpotifyControls {
-   pub fn track_state(&self) -> Option<&SpotifyTrackState> {
-      self.track.as_ref()
-   }
-
-   pub fn last_action(&self) -> Option<&str> {
-      self.last_action.as_deref()
-   }
-
-   fn publish_panel_items(&mut self, cx: &mut Cx<'_, NoSettings>) {
-      if !self.controls_published {
-         for item in control_panel_items() {
-            let _ = cx.ui().upsert_panel_item(&item);
-         }
-         self.controls_published = true;
-      }
-      let _ = cx
-         .ui()
-         .upsert_panel_item(&status_panel_item(self.track.as_ref()));
-   }
-
-   fn publish_panel_items_v2(&mut self, cx: &mut CxV2<'_, NoSettings>) {
-      if !self.controls_published {
-         for item in control_panel_items() {
-            let _ = cx.ui().upsert_panel_item(&item);
-         }
-         self.controls_published = true;
-      }
-      let _ = cx
-         .ui()
-         .upsert_panel_item(&status_panel_item(self.track.as_ref()));
-   }
-
-   /// Arms the 3s polling timer, refreshes the OS media snapshot, and updates
-   /// UI surfaces on change.
-   pub fn sync_v2(&mut self, cx: &mut CxV2<'_, NoSettings>) {
-      if self.timer_id.is_none() {
-         if let Ok(id) = cx.system().set_timer(POLL_INTERVAL_MS, true) {
-            self.timer_id = Some(id);
-         }
-      }
-
-      let _ = cx.system().request_media_refresh();
-
-      let incoming = cx
-         .system()
-         .get_media_snapshot()
-         .ok()
-         .flatten()
-         .map(media_snapshot_to_track);
-      let next = keep_paused_track(incoming, self.track.as_ref());
-      let track_changed = next != self.track;
-      self.track = next;
-
-      let snapshot_json = build_panel_snapshot_json(self.track.as_ref());
-      let json_changed = self.last_panel_json.as_deref() != Some(snapshot_json.as_str());
-      if track_changed || json_changed {
-         self.publish_panel_items_v2(cx);
-         if cx
-            .ui_tap()
-            .publish_panel_snapshot(PANEL_ID, &snapshot_json)
-            .is_ok()
-         {
-            self.last_panel_json = Some(snapshot_json);
-         }
-      }
+   fn show(cx: &mut Cx<'_, SpotifyControlsSettings>) -> Result<(), PluginError> {
+      let settings = *cx.settings();
+      cx.ui().upsert_panel_item(&UiPanelItem {
+         id:        PANEL_ID.to_owned(),
+         title:     json!({
+            "hoverControls": settings.hover_controls,
+            "useSpotifyUris": settings.use_spotify_uris,
+            "previousButtonRestartsTrack": settings.previous_button_restarts_track,
+         })
+         .to_string(),
+         subtitle:  None,
+         action_id: None,
+      })?;
+      Ok(())
    }
 }
 
 impl Plugin for SpotifyControls {
-   type Settings = NoSettings;
+   type Settings = SpotifyControlsSettings;
 
    fn manifest() -> PluginManifest {
       SpotifyControls::manifest()
    }
 
    fn enable(&mut self, cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
-      self.enabled = true;
-      self.publish_panel_items(cx);
-      Ok(())
+      Self::show(cx)
    }
 
    fn disable(&mut self, cx: &mut Cx<'_, Self::Settings>) {
-      self.enabled = false;
-      self.timer_id = None;
-      self.track = None;
-      self.last_panel_json = None;
-      self.last_action = None;
-      self.controls_published = false;
-      for id in [
-         PANEL_STATUS_ITEM_ID,
-         PANEL_PREV_ITEM_ID,
-         PANEL_PLAY_PAUSE_ITEM_ID,
-         PANEL_NEXT_ITEM_ID,
-      ] {
-         let _ = cx.ui().remove_panel_item(id);
-      }
+      let _ = cx.ui().remove_panel_item(PANEL_ID);
    }
 
-   fn on_ui_action(&mut self, _cx: &mut Cx<'_, Self::Settings>, action: &UiActionEvent) {
-      if !self.enabled {
-         return;
-      }
-      match action.action_id.as_str() {
-         ACTION_PREV | ACTION_PLAY_PAUSE | ACTION_NEXT | ACTION_REFRESH => {
-            self.last_action = Some(action.action_id.clone());
-         },
-         _ => {},
+   fn on_setting_changed(
+      &mut self,
+      cx: &mut Cx<'_, Self::Settings>,
+      _key: &str,
+      _value: &SettingValue,
+   ) {
+      if Self::show(cx).is_err() {
+         cx.log()
+            .warn("[spotifyControls] the settings were not taken");
       }
    }
 }
 
-impl PluginV2 for SpotifyControls {
-   fn manifest_v2() -> PluginManifestV2 {
-      SpotifyControls::manifest_v2()
-   }
+#[cfg(test)]
+mod tests {
+   use phencord_sdk::{
+      SettingValue,
+      testing::TestHarness,
+   };
 
-   fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
-      cx.with_v1(|v1| self.enable(v1))?;
-      self.sync_v2(cx);
-      Ok(())
-   }
+   use super::{
+      PANEL_ID,
+      SpotifyControls,
+   };
 
-   fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
-      if let Some(id) = self.timer_id.take() {
-         let _ = cx.system().cancel_timer(id);
-      }
-      let _ = cx.ui_tap().clear_panel_snapshot(PANEL_ID);
-      cx.with_v1(|v1| self.disable(v1));
-   }
-
-   fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
-      if !self.enabled {
-         return;
-      }
-      let cmd = match action.action_id.as_str() {
-         ACTION_PREV => Some(MediaCommand::Previous),
-         ACTION_PLAY_PAUSE => Some(MediaCommand::PlayPause),
-         ACTION_NEXT => Some(MediaCommand::Next),
-         ACTION_REFRESH => None,
-         _ => return,
+   #[test]
+   fn hands_the_settings_over_while_it_is_on() {
+      let mut harness = TestHarness::<SpotifyControls>::new();
+      harness.enable().unwrap();
+      let told = |harness: &TestHarness<SpotifyControls>| {
+         harness.host().panel_items[PANEL_ID].title.clone()
       };
-      self.last_action = Some(action.action_id.clone());
-      if let Some(cmd) = cmd {
-         let _ = cx.system().send_media_command(cmd);
-      }
-      self.sync_v2(cx);
-   }
-
-   fn on_timer(&mut self, cx: &mut CxV2<'_, Self::Settings>, _timer_id: u64, _now_ms: u64) {
-      if !self.enabled {
-         return;
-      }
-      self.sync_v2(cx);
+      assert!(told(&harness).contains(r#""previousButtonRestartsTrack":true"#));
+      assert!(told(&harness).contains(r#""hoverControls":false"#));
+      harness.set_setting("hoverControls", SettingValue::Bool(true));
+      assert!(told(&harness).contains(r#""hoverControls":true"#));
+      harness.disable();
+      assert!(harness.host().panel_items.is_empty());
    }
 }
-
-#[cfg(test)] mod tests;

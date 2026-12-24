@@ -2276,6 +2276,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "ureq",
+ "windows",
  "windows-sys 0.61.2",
  "winreg",
 ]
@@ -3285,7 +3286,6 @@ name = "phencord-plugin-spotify-controls"
 version = "0.3.5"
 dependencies = [
  "phencord-sdk",
- "serde",
  "serde_json",
 ]
 

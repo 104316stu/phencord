@@ -264,11 +264,12 @@ impl Builder {
 
    /// Validates URL/symbols and constructs the native `RawImg` handle strictly
    /// before allocating a `RawDiv` so failure never leaks Discord-heap state.
+   /// Without a size it is as wide as what it is in.
    fn prepare_img(
       &self,
       id: &'static str,
       url: &str,
-      size_px: f32,
+      size_px: Option<f32>,
       radius_px: f32,
    ) -> Option<(
       unsafe extern "C" fn(*mut RawDiv, *mut RawDiv, *mut RawImg) -> *mut RawDiv,
@@ -285,7 +286,7 @@ impl Builder {
       ) else {
          return None;
       };
-      let (size, radius) = clamp_img_metrics(size_px, radius_px);
+      let (size, radius) = clamp_img_metrics(size_px.unwrap_or(1024.0), radius_px);
       let handle = unsafe { from_url(url.as_ptr(), url.len()) };
       if handle.is_null() {
          return None;
@@ -295,7 +296,10 @@ impl Builder {
          into_elem(&raw mut raw_img, handle, id.as_ptr(), id.len());
          // `StyleRefinement` is embedded inline at offset 0 of `gpui::Img`.
          let mut style = StyleMut::new(raw_img.as_mut_ptr(), st);
-         style.size(gpui_px(size), gpui_px(size));
+         match size_px {
+            Some(_) => style.size(gpui_px(size), gpui_px(size)),
+            None => style.width(gpui_frac(1.0)),
+         }
          style.corner_radii(radius, radius, radius, radius);
          style.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
       }
@@ -310,6 +314,27 @@ impl Builder {
       id: &'static str,
       url: &str,
       size_px: f32,
+      radius_px: f32,
+   ) -> Option<RawDiv> {
+      self.img_div(id, url, Some(size_px), radius_px)
+   }
+
+   /// [`Self::new_img_div`] for an image as wide as what it is in.
+   pub(super) fn new_wide_img_div(
+      &self,
+      id: &'static str,
+      url: &str,
+      radius_px: f32,
+   ) -> Option<RawDiv> {
+      let image = self.img_div(id, url, None, radius_px)?;
+      Some(self.style_div(image, |s| s.width(gpui_frac(1.0))))
+   }
+
+   fn img_div(
+      &self,
+      id: &'static str,
+      url: &str,
+      size_px: Option<f32>,
       radius_px: f32,
    ) -> Option<RawDiv> {
       let (child_img, mut raw_img) = self.prepare_img(id, url, size_px, radius_px)?;
@@ -330,7 +355,7 @@ impl Builder {
       size_px: f32,
       radius_px: f32,
    ) -> Option<RawDiv> {
-      let (child_img, mut raw_img) = self.prepare_img(id, url, size_px, radius_px)?;
+      let (child_img, mut raw_img) = self.prepare_img(id, url, Some(size_px), radius_px)?;
       let mut out = RawDiv::zeroed();
       unsafe { child_img(&raw mut out, &raw mut parent, &raw mut raw_img) };
       Some(out)

@@ -78,6 +78,15 @@ pub(super) unsafe fn add(
             unsafe { insert_child(div, usize::MAX, elem) };
          }
       },
+      anchors::USER_PANELS => {
+         // SAFETY: as above.
+         unsafe { found(1, id.name, div) };
+         if let Some(elem) = gpui::spotify_player::build(view()) {
+            // The row of the account is the last one, below a call.
+            // SAFETY: as above.
+            unsafe { insert_child(div, children_len(div).saturating_sub(1), elem) };
+         }
+      },
       anchors::CHANNEL_LIST => gpui::member_count::opened(id.number),
       anchors::DM_LIST => gpui::member_count::opened(None),
       anchors::MEMBER_LIST => {

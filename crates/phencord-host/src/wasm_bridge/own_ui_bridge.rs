@@ -1,6 +1,7 @@
 //! Panel items that Phencord draws in Discord's main window itself: the time
 //! of `callTimer` in the voice panel, the popups of `relationshipNotifier`, the
-//! former texts of `messageLogger`, and the numbers of `memberCount`.
+//! former texts of `messageLogger`, the numbers of `memberCount`, and the
+//! player of `spotifyControls`.
 //! They need no change of the frozen WIT.
 
 #![forbid(unsafe_code)]
@@ -25,6 +26,7 @@ use crate::{
          Picture,
          Popup,
       },
+      spotify_player,
       voice_timer::{
          self,
          Change,
@@ -47,6 +49,8 @@ const LOGGER_PLUGIN_ID: &str = "messageLogger";
 const OLD_EDITS_PANEL_ID: &str = "messageLogger:edits";
 const MEMBERS_PLUGIN_ID: &str = "memberCount";
 const MEMBERS_PANEL_ID: &str = "memberCount:numbers";
+const SPOTIFY_PLUGIN_ID: &str = "spotifyControls";
+const SPOTIFY_PANEL_ID: &str = "spotifyControls:player";
 const MAX_OLD_EDITS: usize = 20;
 const MAX_HASH_BYTES: usize = 64;
 
@@ -63,6 +67,15 @@ struct Members {
    /// The server, who is online, all, who is in voice channels.
    #[serde(default)]
    guilds: Vec<(String, Option<u64>, u64, u64)>,
+}
+
+/// What `spotifyControls` puts into the title of its panel item.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SpotifyPlayer {
+   hover_controls:                 bool,
+   use_spotify_uris:               bool,
+   previous_button_restarts_track: bool,
 }
 
 /// What `messageLogger` puts into the title of its panel item.
@@ -159,6 +172,7 @@ pub(super) fn handle_upsert_panel_item(
       (NOTIFIER_PLUGIN_ID, POPUP_PANEL_ID) => Some(show_popup(&item.title)),
       (LOGGER_PLUGIN_ID, OLD_EDITS_PANEL_ID) => Some(show_old_edits(&item.title)),
       (MEMBERS_PLUGIN_ID, MEMBERS_PANEL_ID) => Some(show_members(&item.title)),
+      (SPOTIFY_PLUGIN_ID, SPOTIFY_PANEL_ID) => Some(show_player(&item.title)),
       (_, id) if is_drawn(id) => Some(Err(HostError::PermissionDenied)),
       _ => None,
    }
@@ -174,6 +188,7 @@ pub(super) fn handle_remove_panel_item(plugin_id: &str, id: &str) -> bool {
       },
       (LOGGER_PLUGIN_ID, OLD_EDITS_PANEL_ID) => forget_old_edits(),
       (MEMBERS_PLUGIN_ID, MEMBERS_PANEL_ID) => hide_members(),
+      (SPOTIFY_PLUGIN_ID, SPOTIFY_PANEL_ID) => hide_player(),
       _ => {},
    }
    is_drawn(id)
@@ -187,6 +202,7 @@ fn is_drawn(id: &str) -> bool {
          | POPUP_PANEL_ID
          | OLD_EDITS_PANEL_ID
          | MEMBERS_PANEL_ID
+         | SPOTIFY_PANEL_ID
    )
 }
 
@@ -196,6 +212,7 @@ pub(super) fn revoke_plugin(plugin_id: &str) {
       NOTIFIER_PLUGIN_ID => leaving::watch(false),
       LOGGER_PLUGIN_ID => forget_old_edits(),
       MEMBERS_PLUGIN_ID => hide_members(),
+      SPOTIFY_PLUGIN_ID => hide_player(),
       _ => {},
    }
 }
@@ -226,6 +243,26 @@ fn show_members(payload: &str) -> Result<(), HostError> {
 fn hide_members() {
    member_count::clear();
    if member_count::show(false, true) {
+      mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
+   }
+}
+
+fn show_player(payload: &str) -> Result<(), HostError> {
+   let player: SpotifyPlayer =
+      serde_json::from_str(payload).map_err(|_| HostError::InvalidArgument)?;
+   let settings = spotify_player::Settings {
+      hover_controls:    player.hover_controls,
+      use_uris:          player.use_spotify_uris,
+      previous_restarts: player.previous_button_restarts_track,
+   };
+   if spotify_player::turn_on(settings) {
+      mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
+   }
+   Ok(())
+}
+
+fn hide_player() {
+   if spotify_player::turn_off() {
       mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
    }
 }
@@ -358,8 +395,10 @@ mod tests {
          }
       };
       let members = json!({ "list": true, "voice": true, "guilds": [["x", 1, 2, 3]] });
+      let player = json!({ "hoverControls": true });
       for (plugin, id, title) in [
          (MEMBERS_PLUGIN_ID, MEMBERS_PANEL_ID, members),
+         (SPOTIFY_PLUGIN_ID, SPOTIFY_PANEL_ID, player),
       ] {
          let item = item(id, title);
          assert_eq!(
