@@ -1,6 +1,6 @@
 # Phencord — Agent & Developer Guide
 
-Phencord is a cross-platform (`macOS arm64 + x86_64`, `Windows x86_64 + arm64`, `Linux x86_64 + arm64`) native Rust mod loader for **Discord Phoenix** (currently shipped on the `Discord Development` channel). It injects a thin native library (`libphencord.dylib` / `phencord.dll` / `libphencord.so`) into the GPUI-based Discord binary, delegates runtime logic to `phencord-host`, renders native Vencord-style Settings tabs directly inside Discord's GPUI tree, runs **143 working built-in plugins** (native `FakeNitro` plus **142** sandboxed WebAssembly Component plugins via Wasmtime/Pulley64), applies `.theme.css` themes onto `ManaTheme`, and renders a zero-idle native wallpaper backdrop (Metal on macOS, Win32 on Windows).
+Phencord is a cross-platform (`macOS arm64 + x86_64`, `Windows x86_64 + arm64`, `Linux x86_64 + arm64`) native Rust mod loader for **Discord Phoenix** (currently shipped on the `Discord Development` channel). It injects a thin native library (`libphencord.dylib` / `phencord.dll` / `libphencord.so`) into the GPUI-based Discord binary, delegates runtime logic to `phencord-host`, renders native Vencord-style Settings tabs directly inside Discord's GPUI tree, runs **145 working built-in plugins** (native `FakeNitro`, `FixSpotifyEmbeds`, and `BetterYouTubeEmbeds` plus **142** sandboxed WebAssembly Component plugins via Wasmtime/Pulley64), applies `.theme.css` themes onto `ManaTheme`, and renders a zero-idle native wallpaper backdrop (Metal on macOS, Win32 on Windows).
 
 > `CLAUDE.md` and `GEMINI.md` are symlinks to this file. Keep all repository-wide instructions here so every AI agent reads the exact same source of truth.
 
@@ -27,7 +27,8 @@ phencord-loader (thin injected cdylib: libphencord.dylib / phencord.dll / libphe
         ├── phencord-updater
         ├── phencord-wasm-host  (Wasmtime Pulley64 Component Model host, grant checks, limits, circuit breaker)
         ├── plugins/fakenitro/  (native FakeNitro plugin compiled into phencord-host)
-        └── plugins/catalog/    (18 non-Native declarative catalog entries + 1 hidden marker)
+        ├── plugins/embeds/     (native FixSpotifyEmbeds and BetterYouTubeEmbeds, compiled into phencord-host)
+        └── plugins/catalog/    (16 non-Native declarative catalog entries + 1 hidden marker)
 
 WASM plugin toolchain & SDK:
   phencord-wasm-build  (builds plugins/wasm/* into WebAssembly Components + plugins-manifest.json)
@@ -49,8 +50,8 @@ WASM plugin toolchain & SDK:
    - `gpui/` builds native GPUI `RawDiv` / `Builder` / `Action` trees matching Vencord's 1-to-1 layout (`Phencord`, `Plugins`, `Themes`, `Updater`, `Backup & Restore`, plus modal plugin settings popups for native and WASM plugins rendered over the dimmed Settings overlay).
    - `native_input/` captures OS keyboard input (macOS `NSEvent` monitor / Win32 hooks) strictly while an input field inside Phencord Settings is focused, enforces UTF-8 length caps, and blurs automatically when Settings closes or tabs switch.
 3. **Lazy Plugin System (`plugins/{api,fakenitro,catalog,wasm}/` + `crates/phencord-host/src/{plugin_bus,plugins,wasm_bridge,wasm_v2_io}/` + `phencord-wasm-host`):**
-   - **143 working built-in plugins**: native `FakeNitro` plus **142** sandboxed WebAssembly Component plugins under `plugins/wasm/*` executed via Wasmtime/Pulley64 in `phencord-wasm-host` (supports `@0.1.0`, frozen `@0.2.0`, and `@0.3.0` WIT ABIs). Users can also drop in custom WASM plugins.
-   - `plugins/catalog/` holds the **18** non-Native declarative catalog entries (`14` `UnsupportedOnPhoenix`, `4` `BuiltIntoDiscord`, `0` `NotYetWorking`) plus `1` hidden `noMiddleClickPaste` marker; zero stubs are instantiated at runtime.
+   - **145 working built-in plugins**: native `FakeNitro`, `FixSpotifyEmbeds`, and `BetterYouTubeEmbeds` plus **142** sandboxed WebAssembly Component plugins under `plugins/wasm/*` executed via Wasmtime/Pulley64 in `phencord-wasm-host` (supports `@0.1.0`, frozen `@0.2.0`, and `@0.3.0` WIT ABIs). Users can also drop in custom WASM plugins.
+   - `plugins/catalog/` holds the **16** non-Native declarative catalog entries (`12` `UnsupportedOnPhoenix`, `4` `BuiltIntoDiscord`, `0` `NotYetWorking`) plus `1` hidden `noMiddleClickPaste` marker; zero stubs are instantiated at runtime.
    - `plugin_bus/` and `wasm_bridge/` dispatch events only to **enabled** plugins. Disabled plugins attach zero hooks and perform zero background work.
    - A plugin switched on later needs no restart: the Gateway observer is attached even while all plugins are off, and `phencord-wasm-host/src/session/` keeps the `READY` and `READY_SUPPLEMENTAL` of every signed-in account. (Not without plugin files, not in Safe Mode, and not on Linux, where the scanner does not find the observer.) A plugin that starts gets both brought up to date (`Session::events()`), before anything else in its inbox. The changes themselves are never sent again, because plugins answer some of them with a notice or a request. Longer than 400 KB, `READY` reaches plugins as Discord itself splits it, with a `GUILD_CREATE` per server (`session/parts.rs`). A hook call does not wait until its plugin has read all of these, only for the server its message is from.
    - Discord keeps its finished lists (channels, members, friends) in a worker and looks at them again only after a change in the client or once a minute. A hook that changes what such a list is built from has to make the worker build it anew, see `plugin_bus/hidden_channels_hooks.rs` and `actions/lists.rs`.
@@ -97,8 +98,9 @@ WASM plugin toolchain & SDK:
 |---|---|
 | `wit/` | WIT contracts: `phencord-plugin.wit` (`@0.1.0`), `wit/v2/` (frozen `@0.2.0`), `wit/v3/` (`@0.3.0`) |
 | `plugins/wasm/*` | **142** built-in sandboxed WebAssembly Component plugin crates |
+| `plugins/embeds/` | Native `FixSpotifyEmbeds` and `BetterYouTubeEmbeds` (`mod.rs`, `script.rs`, `embed.js` for the page Discord plays embeds in, `tests.rs`). The hook is `plugin_bus/embed_script_hook.rs` |
 | `plugins/fakenitro/` | Native `FakeNitro` implementation (`mod.rs`, `hooks.rs`, `incoming.rs`, `outgoing.rs`, `state.rs`, `verdict.rs`, `tests*.rs`) |
-| `plugins/catalog/` | **18** non-Native declarative catalog entries (`14` `UnsupportedOnPhoenix`, `4` `BuiltIntoDiscord`, `0` `NotYetWorking`) plus `1` hidden `noMiddleClickPaste` marker |
+| `plugins/catalog/` | **16** non-Native declarative catalog entries (`12` `UnsupportedOnPhoenix`, `4` `BuiltIntoDiscord`, `0` `NotYetWorking`) plus `1` hidden `noMiddleClickPaste` marker |
 | `plugins/api.rs` + `plugins/api/` | `NativePlugin` trait, `PluginSpec`, `PluginContext`, typed settings schema, per-plugin JSON store |
 | `themes/` | Built-in starter `.theme.css` theme (`phencord-glass.theme.css`) |
 | `assets/` | App icons (`phencord.svg` vector source, `Phencord.icns`, `phencord.ico`, `phencord.png`, `phencord-128.png`) and Retina DMG background (`dmg-background.png`) |

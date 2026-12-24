@@ -299,6 +299,7 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
             leaves_channel_rva: Some(0x930),
             ..Wave3HookSigs::default()
          },
+         document_script_rva: Some(0x940),
          ..PluginHookSigs::default()
       }),
       actions:        Ok(sample_action_sigs_full()),
@@ -1009,6 +1010,11 @@ fn from_report_checks_every_field_and_multi_field_conjunction() {
          "channel page",
          |r| r.plugin_hooks.as_mut().unwrap().wave3.leaves_channel_rva = None,
          |s| !s.channel_page && s.channel_list,
+      ),
+      (
+         "document_script",
+         |r| r.plugin_hooks.as_mut().unwrap().document_script_rva = None,
+         |s| !s.embed_player,
       ),
       (
          "message_gates jump_gate",

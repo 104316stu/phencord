@@ -19,7 +19,7 @@ fn inventory_has_20_host_entries_and_valid_schema() {
    assert_eq!(
       all.len(),
       20,
-      "expected 20 host entries (1 FakeNitro + 18 user catalog + 1 hidden noMiddleClickPaste), got {}",
+      "expected 20 host entries (1 FakeNitro + 2 embed plugins + 16 user catalog + 1 hidden noMiddleClickPaste), got {}",
       all.len()
    );
    assert_eq!(native.len(), 19);
@@ -308,8 +308,7 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
       assert_eq!(plugin_support(id).card_badge(), Some("Built into Discord"));
    }
    // Reclassified Wave 3 findings: Discord already saves voice messages and
-   // renders onboarding with zero click delay; cross-origin WebView embeds are
-   // unsupported on Phoenix.
+   // renders onboarding with zero click delay.
    assert_eq!(
       plugin_support("voiceDownload"),
       PluginSupport::BuiltIntoDiscord
@@ -317,14 +316,6 @@ fn plugin_support_lists_are_valid_disjoint_and_accurate() {
    assert_eq!(
       plugin_support("noOnboardingDelay"),
       PluginSupport::BuiltIntoDiscord
-   );
-   assert_eq!(
-      plugin_support("betterYoutubeEmbeds.desktop"),
-      PluginSupport::UnsupportedOnPhoenix
-   );
-   assert_eq!(
-      plugin_support("fixSpotifyEmbeds.desktop"),
-      PluginSupport::UnsupportedOnPhoenix
    );
 
    // Spot-check the sole host-resident native plugin after core/api cleanup.
