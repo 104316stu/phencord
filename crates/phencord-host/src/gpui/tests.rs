@@ -899,6 +899,7 @@ fn push_img_url_does_not_intern_url_or_id_and_clamps_style() {
       div_push_any:              None,
       interactivity_occlude_off: None,
       mouse_down_vec_off:        None,
+      mouse_up_vec_off:          None,
       raw_vec_grow:              None,
       hitbox_is_hovered:         None,
       text_block:                mock_text,

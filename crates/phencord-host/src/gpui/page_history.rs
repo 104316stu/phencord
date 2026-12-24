@@ -439,7 +439,7 @@ fn row(b: &Builder, selected: bool) -> RawDiv {
       s.width(gpui_frac(1.0));
       s.padding(2.0, 0.0, 0.0, 8.0);
    });
-   b.push_div(slot, b.on_mouse_down_action(row, Action::HistoryOpen))
+   b.push_div(slot, b.on_click_action(row, Action::HistoryOpen))
 }
 
 #[cfg(test)]

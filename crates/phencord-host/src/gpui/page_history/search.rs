@@ -103,7 +103,7 @@ pub(super) fn field(b: &Builder) -> RawDiv {
       .unwrap_or_else(|| b.text_line("×", 16.0, None, b.pal.text_muted));
    b.push_div(
       field,
-      b.on_mouse_down_action(b.push_div(clear, cross), Action::HistoryClearSearch),
+      b.on_click_action(b.push_div(clear, cross), Action::HistoryClearSearch),
    )
 }
 

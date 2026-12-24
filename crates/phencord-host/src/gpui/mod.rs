@@ -27,6 +27,7 @@ mod os_dialogs;
 #[forbid(unsafe_code)] mod page_plugins;
 #[forbid(unsafe_code)] mod page_themes;
 #[forbid(unsafe_code)] mod page_updater;
+mod press;
 mod raw_div;
 #[forbid(unsafe_code)] mod state;
 mod style;

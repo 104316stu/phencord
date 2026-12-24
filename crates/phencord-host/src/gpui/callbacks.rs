@@ -258,7 +258,7 @@ unsafe extern "C" fn restart_mouse_down(
    });
 }
 
-unsafe extern "C" fn action_mouse_down(
+pub(super) unsafe extern "C" fn action_mouse_down(
    self_ptr: *const u64,
    _event: *const c_void,
    phase: u8,

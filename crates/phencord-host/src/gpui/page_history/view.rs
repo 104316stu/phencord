@@ -106,7 +106,7 @@ fn tabs(b: &Builder) -> RawDiv {
       });
       row = b.push_div(
          row,
-         b.on_mouse_down_action(button, Action::HistoryTab(tab as u8)),
+         b.on_click_action(button, Action::HistoryTab(tab as u8)),
       );
    }
    row
@@ -193,7 +193,7 @@ pub(super) fn copies(b: &Builder, div: RawDiv, text: String) -> RawDiv {
       return div;
    }
    let div = b.style_div(div, |s| s.cursor(CURSOR_POINTER));
-   b.on_mouse_down_action(div, Action::HistoryCopy(text))
+   b.on_click_action(div, Action::HistoryCopy(text))
 }
 
 /// Names the one person whose changes are listed.
@@ -267,7 +267,7 @@ fn opens_profile(b: &Builder, div: RawDiv, id: Option<u64>) -> RawDiv {
       return div;
    };
    let div = b.style_div(div, |s| s.cursor(CURSOR_POINTER));
-   b.on_mouse_down_action(div, Action::HistoryProfile(id))
+   b.on_click_action(div, Action::HistoryProfile(id))
 }
 
 fn change(b: &Builder, change: &Change) -> Option<RawDiv> {
@@ -296,7 +296,7 @@ fn change(b: &Builder, change: &Change) -> Option<RawDiv> {
                return small;
             };
             let small = b.style_div(small, |s| s.cursor(CURSOR_POINTER));
-            b.on_mouse_down_action(small, Action::HistoryPicture(url.clone()))
+            b.on_click_action(small, Action::HistoryPicture(url.clone()))
          };
          sides(show(old), show(new))
       },

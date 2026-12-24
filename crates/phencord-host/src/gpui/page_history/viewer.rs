@@ -172,7 +172,7 @@ fn cover(b: &Builder, large: &Large) -> RawDiv {
          s.cursor(CURSOR_POINTER);
       });
       // Without it the cover would take the click too, and close.
-      b.on_left_mouse_down_action(b.occlude(button), action)
+      b.on_click_action(b.occlude(button), action)
    };
    let link = full_size(&large.url);
    let mut buttons = b.h_row_auto(8.0, false);
@@ -185,14 +185,14 @@ fn cover(b: &Builder, large: &Large) -> RawDiv {
    }
    let shown = view::picture(b, Some(&larger(&large.url)), "expired", large.side, 12.0);
    let shown = b.style_div(b.occlude(shown), |s| s.cursor(CURSOR_POINTER));
-   let shown = b.on_left_mouse_down_action(shown, Action::HistoryZoomPicture);
+   let shown = b.on_click_action(shown, Action::HistoryZoomPicture);
    let shown = b.on_right_mouse_down_action(shown, Action::HistoryPictureMenu);
    let cover = b.style_div(over_page(b), |s| {
       s.gap(0.0, 16.0);
       s.bg([0.0, 0.0, 0.0, 0.88]);
    });
    let cover = b.push_div(b.push_div(cover, shown), buttons);
-   b.on_left_mouse_down_action(b.occlude(cover), Action::HistoryClosePicture)
+   b.on_click_action(b.occlude(cover), Action::HistoryClosePicture)
 }
 
 fn menu(b: &Builder, url: &str, [left, top]: [f32; 2]) -> RawDiv {
@@ -224,7 +224,7 @@ fn menu(b: &Builder, url: &str, [left, top]: [f32; 2]) -> RawDiv {
          item,
          b.text_line(text, 14.0, Some(500.0), b.pal.text_primary),
       );
-      menu = b.push_div(menu, b.on_left_mouse_down_action(b.occlude(item), action));
+      menu = b.push_div(menu, b.on_click_action(b.occlude(item), action));
    }
    // Without a size, in the middle of the page.
    let anchor = b.style_div(b.raw_div(), |s| {

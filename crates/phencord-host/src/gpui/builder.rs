@@ -15,6 +15,10 @@ use super::{
       RESTART_MD_VTBL,
       RIGHT_MD_VTBL,
    },
+   press::{
+      PRESS_VTBL,
+      RELEASE_VTBL,
+   },
    raw_div::{
       RawAnyElement,
       RawButton,
@@ -139,17 +143,21 @@ impl Builder {
       d
    }
 
-   fn on_mouse_down_data(
+   fn on_mouse_down_data(&self, d: RawDiv, data: *const c_void, vtbl: &'static RcFnVtbl) -> RawDiv {
+      self.listen(d, self.sym.mouse_down_vec_off, data, vtbl)
+   }
+
+   /// Adds a listener to the ones at `vec_off`.
+   fn listen(
       &self,
       mut d: RawDiv,
+      vec_off: Option<usize>,
       data: *const c_void,
       vtbl: &'static RcFnVtbl,
    ) -> RawDiv {
-      if let (Some(inter_fn), Some(vec_off), Some(grow_fn)) = (
-         self.sym.div_interactivity,
-         self.sym.mouse_down_vec_off,
-         self.sym.raw_vec_grow,
-      ) {
+      if let (Some(inter_fn), Some(vec_off), Some(grow_fn)) =
+         (self.sym.div_interactivity, vec_off, self.sym.raw_vec_grow)
+      {
          let inter = unsafe { inter_fn(&raw mut d) };
          if !inter.is_null() {
             unsafe {
@@ -180,6 +188,16 @@ impl Builder {
    pub(super) fn on_mouse_down_action(&self, d: RawDiv, action: Action) -> RawDiv {
       let ptr = box_ptr_for_action(action);
       self.on_mouse_down_data(d, ptr.cast(), &ACTION_MD_VTBL)
+   }
+
+   /// Runs `action` when the button is pressed on `d` and let go there.
+   pub(super) fn on_click_action(&self, d: RawDiv, action: Action) -> RawDiv {
+      if self.sym.mouse_up_vec_off.is_none() {
+         return self.on_left_mouse_down_action(d, action);
+      }
+      let ptr = box_ptr_for_action(action).cast();
+      let d = self.on_mouse_down_data(d, ptr, &PRESS_VTBL);
+      self.listen(d, self.sym.mouse_up_vec_off, ptr, &RELEASE_VTBL)
    }
 
    pub(super) fn on_left_mouse_down_action(&self, d: RawDiv, action: Action) -> RawDiv {

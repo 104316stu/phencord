@@ -98,7 +98,7 @@ fn button(b: &Builder, label: &str, action: Action) -> RawDiv {
       s.flex_shrink(0.0);
       s.cursor(CURSOR_POINTER);
    });
-   b.on_mouse_down_action(button, action)
+   b.on_click_action(button, action)
 }
 
 /// One side, with an edge in `color`.
@@ -199,7 +199,7 @@ fn span(b: &Builder, span: &Span, px: f32, color: Hsla, copied: &str) -> RawDiv 
    match &span.link {
       Some(link) => {
          let piece = b.style_div(piece, |s| s.cursor(CURSOR_POINTER));
-         b.on_mouse_down_action(piece, Action::HistoryLink(link.clone()))
+         b.on_click_action(piece, Action::HistoryLink(link.clone()))
       },
       None => copies(b, piece, copied.to_owned()),
    }
