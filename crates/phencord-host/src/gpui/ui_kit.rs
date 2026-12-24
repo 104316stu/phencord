@@ -25,8 +25,8 @@ use super::{
       ALIGN_CENTER,
       BtnSize,
       BtnVariant,
-      FG_ICON_MUTED,
       JUSTIFY_CENTER,
+      fg_icon,
       gpui_frac,
    },
    symbols::SYMBOLS,
@@ -312,7 +312,7 @@ impl Builder {
                   };
                   Some((rgba(c)?, rgba(hover)?))
                })
-               .unwrap_or(FG_ICON_MUTED);
+               .unwrap_or_else(fg_icon);
             let mut btn = self.icon_button_styled(
                &id,
                icon,

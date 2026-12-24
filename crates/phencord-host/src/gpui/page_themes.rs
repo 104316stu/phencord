@@ -28,8 +28,8 @@ use super::{
       BtnVariant,
       CARD_ICON_PX,
       CURSOR_POINTER,
-      FG_ICON_MUTED,
       TAB_ACTIVE_LINE,
+      fg_icon,
       gpui_px,
    },
 };
@@ -231,7 +231,7 @@ pub(super) fn render_themes_page(
                         "Theme info",
                         24.0,
                         None,
-                        Some(FG_ICON_MUTED),
+                        Some(fg_icon()),
                         Action::OpenThemeInfo(fname.to_owned()),
                      ),
                      CARD_ICON_PX,

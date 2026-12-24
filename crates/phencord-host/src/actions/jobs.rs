@@ -56,6 +56,7 @@ pub(super) const BUSY_BACKOFF_DELAY: Duration = Duration::from_millis(16);
 /// Frames a non-empty scheduled queue may wait before the `record_app_ptr`
 /// watchdog re-posts.
 pub(super) const WATCHDOG_STALL_FRAMES: u32 = 4;
+const WATCHDOG_STALL_TIME: Duration = Duration::from_millis(100);
 /// Rate-limit thresholds for queue-full warning summaries.
 const QUEUE_FULL_LOG_STEP: u64 = 100;
 const QUEUE_FULL_LOG_INTERVAL: Duration = Duration::from_secs(1);
@@ -119,6 +120,7 @@ static PENDING_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SCHEDULED: AtomicBool = AtomicBool::new(false);
 static BACKOFF_ARMED: AtomicBool = AtomicBool::new(false);
 static WAITING_FOR_APP: AtomicBool = AtomicBool::new(false);
+static STALLED_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 static WAITING_FOR_POST: AtomicBool = AtomicBool::new(false);
 static RETRY_SCHEDULE: AtomicBool = AtomicBool::new(false);
 static STALLED_FRAMES: AtomicU32 = AtomicU32::new(0);
@@ -309,7 +311,7 @@ fn schedule_backoff() {
 /// queued at startup and runs the per-frame lost-wakeup watchdog on the UI
 /// thread.
 pub(super) fn on_frame_tick() {
-   if WAITING_FOR_APP.swap(false, Ordering::AcqRel) {
+   if WAITING_FOR_APP.load(Ordering::Acquire) && WAITING_FOR_APP.swap(false, Ordering::AcqRel) {
       schedule_drain();
    }
    super::active_channel::maybe_refresh_on_frame();
@@ -329,7 +331,10 @@ pub(super) fn on_frame_tick() {
    }
    if SCHEDULED.load(Ordering::Acquire) {
       let stalled = STALLED_FRAMES.fetch_add(1, Ordering::AcqRel) + 1;
-      if stalled >= WATCHDOG_STALL_FRAMES {
+      if stalled == 1 {
+         *STALLED_SINCE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+      }
+      if stalled >= WATCHDOG_STALL_FRAMES && has_stalled_long() {
          STALLED_FRAMES.store(0, Ordering::Release);
          SCHEDULED.store(false, Ordering::SeqCst);
          schedule_drain();
@@ -338,6 +343,13 @@ pub(super) fn on_frame_tick() {
       STALLED_FRAMES.store(0, Ordering::Relaxed);
       schedule_drain();
    }
+}
+
+/// A message cannot arrive before the frame being drawn is done, and there are
+/// many ticks in a frame.
+fn has_stalled_long() -> bool {
+   let since = *STALLED_SINCE.lock().unwrap_or_else(PoisonError::into_inner);
+   cfg!(test) || since.is_none_or(|since| since.elapsed() >= WATCHDOG_STALL_TIME)
 }
 
 /// Called on Windows when a host window attaches or is destroyed; clears any

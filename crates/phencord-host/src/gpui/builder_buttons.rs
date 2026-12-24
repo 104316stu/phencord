@@ -27,12 +27,12 @@ use super::{
       CURSOR_POINTER,
       FG_FAV_ACTIVE,
       FG_FAV_INACTIVE,
-      FG_ICON_MUTED,
       FG_MODAL_PILL,
       ICON_SIZE_CUSTOM_TAG,
       JUSTIFY_CENTER,
       JUSTIFY_END,
       OVERFLOW_HIDDEN,
+      fg_icon,
       gpui_px,
    },
 };
@@ -205,16 +205,7 @@ impl Builder {
       fallback: &str,
       action: Action,
    ) -> RawButton {
-      self.icon_button_styled(
-         id,
-         icon,
-         fallback,
-         "",
-         24.0,
-         None,
-         Some(FG_ICON_MUTED),
-         action,
-      )
+      self.icon_button_styled(id, icon, fallback, "", 24.0, None, Some(fg_icon()), action)
    }
 
    /// Bare non-interactive icon glyph (leaves `on_click` unset so clicks pass
@@ -367,7 +358,7 @@ impl Builder {
             "Close",
             32.0,
             None,
-            Some(FG_ICON_MUTED),
+            Some(fg_icon()),
             Action::ClosePluginModal,
          ),
       );

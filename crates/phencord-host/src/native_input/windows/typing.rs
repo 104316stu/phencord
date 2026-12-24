@@ -1,5 +1,5 @@
-//! Keeps keys from Discord while the search box of the history is focused, or a
-//! window of a plugin is open over the chat.
+//! Keeps keys from Discord while the search box of the history is focused, a
+//! picture of it is shown large, or a window of a plugin is open over the chat.
 //!
 //! GPUI runs key bindings right after `GetMessageW`, before `DispatchMessageW`,
 //! so what the window subclass takes has already run Discord's shortcuts. Like
@@ -82,7 +82,9 @@ pub(in crate::native_input) fn on_window_thread() -> bool {
 /// thread can install it, which is where the box is focused and the window
 /// opened.
 pub fn sync() {
-   let wanted = is_focused(InputField::HistorySearch) || gpui::chat_window_is_open();
+   let wanted = is_focused(InputField::HistorySearch)
+      || gpui::chat_window_is_open()
+      || gpui::is_history_picture_open();
    let mut hook = HOOK.lock().unwrap_or_else(PoisonError::into_inner);
    if wanted == (*hook != 0) {
       return;
@@ -152,6 +154,11 @@ unsafe fn takes(msg: &Msg) -> bool {
    }
    if gpui::chat_window_takes_keys() {
       return chat_window_takes(msg);
+   }
+   if msg.message == WM_KEYDOWN && msg.wparam == VK_ESCAPE && gpui::is_history_picture_open() {
+      gpui::close_history_picture();
+      crate::ui_tap::request_refresh();
+      return true;
    }
    if !is_focused(InputField::HistorySearch) {
       return false;

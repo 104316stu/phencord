@@ -70,10 +70,19 @@ pub(super) const CURSOR_POINTER: u8 = 5;
 pub(super) const FG_FAV_INACTIVE: (u32, u32) = (0xDCDDDEFF, 0xFEE75CFF);
 pub(super) const FG_FAV_ACTIVE: (u32, u32) = (0xF0B232FF, 0xFEE75CFF);
 pub(super) const FG_MODAL_PILL: (u32, u32) = (0xE3E5E8FF, 0xFFFFFFFF);
-pub(super) const FG_ICON_MUTED: (u32, u32) = (0x949BA4FF, 0xFFFFFFFF);
 pub(super) const BG_PILL_NEUTRAL: [u32; 3] = [0x09090BFF, 0x1E1F24FF, 0x2B2D34FF];
 pub(super) const BG_PILL_FAV: [u32; 3] = [0x09090BFF, 0x242014FF, 0x332B16FF];
 pub(super) const BG_QUICK_ACTION: [u32; 3] = [0x1A1B1EFF, 0x24262BFF, 0x2D2F36FF];
+
+/// Of an icon to click, and with the mouse over it.
+pub(super) fn fg_icon() -> (u32, u32) {
+   let pal = crate::theme_hook::live_palette();
+   let packed = |color, or| crate::theme_hook::hsla_to_rgba_u32(color).unwrap_or(or);
+   (
+      packed(pal.icon, 0xC5C6_CAFF),
+      packed(pal.icon_hover, 0xFFFF_FFFF),
+   )
+}
 
 #[inline]
 pub(crate) const fn gpui_px(px: f32) -> u64 {

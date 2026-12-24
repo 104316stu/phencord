@@ -196,7 +196,12 @@ pub(crate) unsafe fn init_wave4(base_live: usize, sigs: &phencord_sigscan::Wave3
    }
 }
 
-/// Records the live `&App` pointer from `theme_hook::active_theme_detour`.
+#[cfg(test)]
 pub(crate) fn record_app_ptr(app_ptr: *const c_void) {
    app::record_app_ptr(app_ptr);
+}
+
+/// Records the live `&App` pointer from `theme_hook::active_theme_detour`.
+pub(crate) fn record_app_ptr_often(app_ptr: *const c_void) {
+   app::record_app_ptr_often(app_ptr);
 }

@@ -124,12 +124,18 @@ pub(crate) fn promote_verified_grants(store: &mut Store<PluginStoreState>, grant
    data.revoke_on_drop = true;
 }
 
+/// How much longer than its budget says a call may take on the clock.
+const WAIT_FACTOR: u64 = 10;
+
 pub(crate) fn arm_call(
    store: &mut Store<PluginStoreState>,
    budget: CallBudget,
 ) -> wasmtime::Result<()> {
    store.set_fuel(budget.fuel)?;
-   store.set_epoch_deadline(budget.epoch_ticks);
+   // The fuel already ends a call that does too much. The clock also runs while
+   // a busy PC lets the thread wait, which is not the fault of the plugin. And
+   // the epoch may move on right after the call starts.
+   store.set_epoch_deadline(budget.epoch_ticks * WAIT_FACTOR + 1);
    Ok(())
 }
 

@@ -113,9 +113,9 @@ struct List {
    large:  Option<viewer::Large>,
 }
 
+pub(crate) use viewer::close_picture;
 pub(super) use viewer::{
    close_menu,
-   close_picture,
    copy_image,
    open_menu,
    save_image,
@@ -149,6 +149,16 @@ pub(crate) enum Part {
    Row,
 }
 
+/// Whether a picture is shown large.
+pub(crate) fn is_picture_open() -> bool {
+   is_shown()
+      && LIST
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .large
+         .is_some()
+}
+
 /// Whether the history is on screen.
 pub(crate) fn is_shown() -> bool {
    replaces_quests() && ON_PAGE.load(Ordering::Relaxed)
@@ -173,6 +183,8 @@ pub(crate) fn title(text: &str) -> Option<&'static str> {
          let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
          list.large = None;
          list.scroll.forget();
+         drop(list);
+         native_input::sync_typing();
       }
       crate::ui_tap::request_refresh();
    }
@@ -371,7 +383,7 @@ pub(crate) fn build(part: Part) -> Option<RawAnyElement> {
             s.border_widths(0.0, 0.0, 1.0, 0.0);
             s.border_color(b.pal.divider);
          });
-         let bar = b.push_div(bar, clock(&b, 24.0, b.pal.text_strong));
+         let bar = b.push_div(bar, clock(&b, 20.0, b.pal.text_strong));
          let bar = b.push_div(
             bar,
             b.text_line("History", 16.0, Some(600.0), b.pal.text_strong),

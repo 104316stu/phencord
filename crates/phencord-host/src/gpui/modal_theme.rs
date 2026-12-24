@@ -21,9 +21,9 @@ use super::{
    style::{
       BtnSize,
       BtnVariant,
-      FG_ICON_MUTED,
       OVERFLOW_HIDDEN,
       POSITION_RELATIVE,
+      fg_icon,
       gpui_frac,
       gpui_px,
    },
@@ -109,7 +109,7 @@ pub(super) fn build_theme_info_popup_card(
          "Close",
          32.0,
          None,
-         Some(FG_ICON_MUTED),
+         Some(fg_icon()),
          Action::ClosePluginModal,
       ),
    );

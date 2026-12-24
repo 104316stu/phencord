@@ -22,6 +22,7 @@ use crate::{
       voice_timer::{
          self,
          Change,
+         Redraw,
       },
    },
    rest_intercept::leaving,
@@ -163,7 +164,12 @@ fn show_time(text: Option<&str>) {
    match voice_timer::set(text) {
       Change::None => {},
       Change::Text => {
-         if voice_timer::wants_frame() {
+         let is_done = match voice_timer::redraw() {
+            Redraw::None => true,
+            Redraw::View(view) => crate::actions::notify_view(view),
+            Redraw::Window => false,
+         };
+         if !is_done {
             crate::ui_tap::request_refresh();
          }
       },

@@ -148,7 +148,7 @@ impl Builder {
          s.border_color(if open {
             FOCUS_RING_BLUE
          } else {
-            self.pal.card_border
+            self.pal.input_border
          });
          s.cursor(CURSOR_POINTER);
       });
@@ -243,7 +243,7 @@ impl Builder {
          s.border_color(if focused {
             FOCUS_RING_BLUE
          } else {
-            self.pal.card_border
+            self.pal.input_border
          });
          s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
          s.cursor(CURSOR_IBEAM);
@@ -262,7 +262,7 @@ impl Builder {
             self.text_line(&format!("{value}|"), 14.0, None, self.pal.text_strong)
          }
       } else if value.is_empty() {
-         self.text_line(placeholder, 14.0, None, self.pal.text_muted)
+         self.text_line(placeholder, 14.0, None, self.pal.input_hint)
       } else {
          self.text_line(value, 14.0, None, self.pal.text_primary)
       };
@@ -357,7 +357,7 @@ impl Builder {
          s.border_color(if focused {
             FOCUS_RING_BLUE
          } else {
-            self.pal.card_border
+            self.pal.input_border
          });
          s.cursor(CURSOR_IBEAM);
       });
@@ -365,7 +365,7 @@ impl Builder {
       if value.is_empty() && !focused {
          box_div = self.push_div(
             box_div,
-            self.text_line(placeholder, 14.0, None, self.pal.text_muted),
+            self.text_line(placeholder, 14.0, None, self.pal.input_hint),
          );
       } else {
          let lines: Vec<&str> = value.split('\n').collect();

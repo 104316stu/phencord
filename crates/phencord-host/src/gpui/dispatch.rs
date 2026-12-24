@@ -133,8 +133,14 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
       Action::HistoryProfile(id) => {
          let _ = crate::actions::open_profile_card(id);
       },
-      Action::HistoryPicture(url) => super::page_history::show_picture(url),
-      Action::HistoryClosePicture => super::page_history::close_picture(),
+      Action::HistoryPicture(url) => {
+         super::page_history::show_picture(url);
+         native_input::sync_typing();
+      },
+      Action::HistoryClosePicture => {
+         super::page_history::close_picture();
+         native_input::sync_typing();
+      },
       Action::HistoryZoomPicture => super::page_history::zoom_picture(),
       Action::HistoryCopyImage(url) => {
          super::page_history::close_menu();

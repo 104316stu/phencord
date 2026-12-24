@@ -106,6 +106,7 @@ pub(crate) use text_fixture::{
    with_test_ui_text,
    with_test_ui_text_runs,
 };
+pub(crate) use theme_rules::own_hover_style;
 
 type DivInteractivityFn = unsafe extern "C" fn(*mut u8) -> *mut u8;
 

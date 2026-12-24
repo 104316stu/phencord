@@ -107,6 +107,25 @@ impl Builder {
       d
    }
 
+   /// How `d` looks while the mouse is over it.
+   pub(super) fn hover(&self, mut d: RawDiv, f: impl FnOnce(&mut StyleMut<'_>)) -> RawDiv {
+      if let (Some(inter_fn), Some(st)) = (self.sym.div_interactivity, self.sym.style) {
+         // SAFETY: `d` is a live `Div` of this frame.
+         let inter = unsafe { inter_fn(&raw mut d) };
+         if !inter.is_null() {
+            // SAFETY: `inter` is its live `Interactivity`.
+            if let Some((ptr, limit)) = unsafe { crate::ui_tap::own_hover_style(inter) } {
+               // SAFETY: `ptr` is the `StyleRefinement` that `d` owns, of
+               // `limit` bytes.
+               let mut style = unsafe { StyleMut::new(ptr, st) };
+               style.set_style_limit(limit);
+               f(&mut style);
+            }
+         }
+      }
+      d
+   }
+
    pub(super) fn push_div(&self, mut parent: RawDiv, mut child: RawDiv) -> RawDiv {
       let mut out = RawDiv::zeroed();
       unsafe { (self.sym.div_child_div)(&raw mut out, &raw mut parent, &raw mut child) };

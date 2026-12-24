@@ -92,6 +92,11 @@ pub(crate) use page_history::{
    search as search_history,
    title as history_title,
 };
+#[cfg_attr(not(target_os = "windows"), allow(unused_imports))]
+pub(crate) use page_history::{
+   close_picture as close_history_picture,
+   is_picture_open as is_history_picture_open,
+};
 #[cfg(test)]
 pub(crate) use page_plugins::plugin_matches_search;
 use page_plugins::render_plugins_page;

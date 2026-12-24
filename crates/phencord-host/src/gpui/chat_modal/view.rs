@@ -39,13 +39,13 @@ use crate::{
          BtnVariant,
          CURSOR_IBEAM,
          CURSOR_POINTER,
-         FG_ICON_MUTED,
          FOCUS_RING_BLUE,
          JUSTIFY_CENTER,
          JUSTIFY_END,
          POSITION_ABSOLUTE,
          POSITION_RELATIVE,
          SELECT_HIGHLIGHT_BG,
+         fg_icon,
          gpui_frac,
          gpui_px,
       },
@@ -154,7 +154,7 @@ fn card(b: &Builder, title: &str) -> RawDiv {
       "Close",
       32.0,
       None,
-      Some(FG_ICON_MUTED),
+      Some(fg_icon()),
       Action::Chat(Control::Close),
    );
    b.push_div(b.occlude(card), b.push_button(top, close))
@@ -248,7 +248,7 @@ fn auto_translate_on(b: &Builder, config: &PhencordConfig) -> RawDiv {
       s.bg(if checked {
          FOCUS_RING_BLUE
       } else {
-         b.pal.input_bg
+         b.pal.input_border
       });
    });
    let mark = Ui::icon("CheckmarkSmall", 16.0).color(UiColor::Rgb(0xFF_FFFF));
@@ -383,7 +383,7 @@ fn input(b: &Builder, picker: &Picker) -> Option<RawDiv> {
       s.border_color(if focused.is_some() {
          FOCUS_RING_BLUE
       } else {
-         b.pal.input_bg
+         b.pal.input_border
       });
       s.bg(b.pal.input_bg);
    });
@@ -401,7 +401,7 @@ fn icon_button(b: &Builder, id: &str, icon: &str, control: Control) -> RawButton
       "",
       28.0,
       None,
-      Some(FG_ICON_MUTED),
+      Some(fg_icon()),
       Action::Chat(control),
    )
 }

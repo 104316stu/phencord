@@ -43,8 +43,11 @@ pub(in crate::ui_tap) unsafe extern "C-unwind" fn text_model_detour(
    // SAFETY: `ORIG_TEXT_MODEL` holds the trampoline, published before the hook
    // went live.
    let orig: TextModelFn = unsafe { std::mem::transmute(ORIG_TEXT_MODEL.load(Ordering::Acquire)) };
-   let wanted =
-      ACTIVE.load(Ordering::Relaxed) && !model.is_null() && !text.is_null() && !runs.is_null();
+   let wanted = ACTIVE.load(Ordering::Relaxed)
+      && !model.is_null()
+      && !text.is_null()
+      && !runs.is_null()
+      && is_wanted();
    // SAFETY: the arguments of the call below.
    let args = wanted.then(|| unsafe { BuilderArgs::read(text, runs.cast()) });
    // SAFETY: unchanged call of the original.
@@ -60,6 +63,19 @@ pub(in crate::ui_tap) unsafe extern "C-unwind" fn text_model_detour(
       }));
    }
    ret
+}
+
+/// Whether [`after_text`] has something to do for the text being laid out. Most
+/// texts concern nobody.
+fn is_wanted() -> bool {
+   let by_frame = STACK.with_borrow(|s| {
+      s.last().is_some_and(|f| {
+         f.meta.scopes != 0 || f.meta.wasm_scopes != 0 || f.meta.theme_text_color.is_some()
+      })
+   });
+   by_frame
+      || (crate::wasm_v2_io::has_ui_text_scopes()
+         && wasm_tap::wasm_table().is_some_and(|t| t.scopes_overflow))
 }
 
 fn warn_unknown_model() {

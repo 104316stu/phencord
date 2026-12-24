@@ -45,7 +45,7 @@ pub(super) fn field(b: &Builder) -> RawDiv {
    let query = searched();
    let focused = native_input::is_focused(FIELD);
    let text = if query.is_empty() && !focused {
-      b.text_line("Search a name or ID", 14.0, None, b.pal.text_muted)
+      b.text_line("Search a name or ID", 14.0, None, b.pal.input_hint)
    } else if focused && native_input::is_select_all(FIELD) {
       let all = b.text_line(end_of(&query), 14.0, None, b.pal.text_strong);
       b.style_div(all, |s| {
@@ -53,9 +53,18 @@ pub(super) fn field(b: &Builder) -> RawDiv {
          s.bg(SELECT_HIGHLIGHT_BG);
       })
    } else {
-      let cursor = if focused { "|" } else { "" };
-      let text = format!("{}{cursor}", end_of(&query));
-      b.text_line(&text, 14.0, None, b.pal.text_strong)
+      let text = b.text_line(end_of(&query), 14.0, None, b.pal.text_strong);
+      let line = b.push_div(b.h_row_auto(1.0, false), text);
+      if focused {
+         let cursor = b.style_div(b.raw_div(), |s| {
+            s.size(gpui_px(1.0), gpui_px(18.0));
+            s.flex_shrink(0.0);
+            s.bg(b.pal.text_strong);
+         });
+         b.push_div(line, cursor)
+      } else {
+         line
+      }
    };
    let text = b.style_div(text, |s| s.flex_shrink(0.0));
    // Beside the button and not around it, as a click reaches all that is under
@@ -81,13 +90,13 @@ pub(super) fn field(b: &Builder) -> RawDiv {
       s.border_color(if focused {
          FOCUS_RING_BLUE
       } else {
-         b.pal.card_border
+         b.pal.input_border
       });
       s.bg(b.pal.input_bg);
    });
    let field = b.push_div(field, typing);
    if query.is_empty() {
-      return match icon(b, "MagnifyingGlass", 16.0, b.pal.text_muted) {
+      return match icon(b, "MagnifyingGlass", 16.0, b.pal.icon) {
          Some(icon) => b.push_div(field, icon),
          None => field,
       };
@@ -97,9 +106,11 @@ pub(super) fn field(b: &Builder) -> RawDiv {
       s.flex_shrink(0.0);
       s.align_items(ALIGN_CENTER);
       s.justify_content(JUSTIFY_CENTER);
+      s.corner_radii(4.0, 4.0, 4.0, 4.0);
       s.cursor(CURSOR_POINTER);
    });
-   let cross = icon(b, "XSmall", 16.0, b.pal.text_muted)
+   let clear = b.hover(clear, |s| s.bg(b.pal.item_bg_hover));
+   let cross = icon(b, "XSmall", 16.0, b.pal.icon)
       .unwrap_or_else(|| b.text_line("×", 16.0, None, b.pal.text_muted));
    b.push_div(
       field,

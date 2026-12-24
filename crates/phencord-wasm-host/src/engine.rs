@@ -10,7 +10,9 @@ use std::{
       Condvar,
       Mutex,
       atomic::{
+         AtomicBool,
          AtomicU64,
+         AtomicUsize,
          Ordering,
       },
    },
@@ -42,6 +44,8 @@ use crate::limits::MAX_DISCOVERED_PLUGINS;
 /// Wall-clock interval between epoch increments while at least one WASM call is
 /// in flight.
 pub const EPOCH_TICK_INTERVAL: Duration = Duration::from_millis(10);
+/// How long the watchdog stays awake after the last call.
+const EPOCH_LINGER: Duration = Duration::from_millis(50);
 
 /// Compiled plugins above this size are dropped, the longest unused first.
 const COMPILE_CACHE_SOFT_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
@@ -128,13 +132,15 @@ pub(crate) fn build_engine(cache: Option<Cache>) -> Result<Engine> {
 
 #[derive(Default)]
 struct WatchdogState {
-   in_flight: usize,
-   stop:      bool,
+   stop: bool,
 }
 
 struct WatchdogShared {
    engine:     Engine,
    state:      Mutex<WatchdogState>,
+   in_flight:  AtomicUsize,
+   /// The thread waits to be woken for the next call.
+   is_parked:  AtomicBool,
    cv:         Condvar,
    tick_count: AtomicU64,
 }
@@ -142,8 +148,9 @@ struct WatchdogShared {
 /// Lazily spawned watchdog thread that ticks the engine epoch only while calls
 /// are active.
 ///
-/// Parks unconditionally on a `Condvar` whenever `in_flight == 0` (zero idle
-/// wakeups/sec).
+/// Parks on a `Condvar` once no call was active for [`EPOCH_LINGER`] (zero idle
+/// wakeups/sec). Calls that follow each other closely, as in a frame, do not
+/// wake it each time.
 pub struct EpochWatchdog {
    shared: Arc<WatchdogShared>,
    thread: Option<JoinHandle<()>>,
@@ -155,6 +162,8 @@ impl EpochWatchdog {
       let shared = Arc::new(WatchdogShared {
          engine,
          state: Mutex::new(WatchdogState::default()),
+         in_flight: AtomicUsize::new(0),
+         is_parked: AtomicBool::new(false),
          cv: Condvar::new(),
          tick_count: AtomicU64::new(0),
       });
@@ -170,12 +179,13 @@ impl EpochWatchdog {
 
    /// Marks one guest call as in-flight and wakes the watchdog if it was idle.
    pub fn enter(&self) -> InFlightGuard<'_> {
-      let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-      guard.in_flight = guard.in_flight.saturating_add(1);
-      if guard.in_flight == 1 {
+      self.shared.in_flight.fetch_add(1, Ordering::SeqCst);
+      if self.shared.is_parked.load(Ordering::SeqCst) {
+         // The thread holds the lock from before it looks at `in_flight` for
+         // the last time until it waits, so this cannot come too early.
+         let _guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
          self.shared.cv.notify_one();
       }
-      drop(guard);
       InFlightGuard {
          shared: &self.shared,
       }
@@ -183,12 +193,7 @@ impl EpochWatchdog {
 
    /// Returns the current number of active in-flight guest calls.
    pub fn in_flight(&self) -> usize {
-      self
-         .shared
-         .state
-         .lock()
-         .unwrap_or_else(|e| e.into_inner())
-         .in_flight
+      self.shared.in_flight.load(Ordering::SeqCst)
    }
 
    /// Returns the total number of epoch increments performed by this watchdog.
@@ -218,11 +223,7 @@ pub struct InFlightGuard<'a> {
 
 impl Drop for InFlightGuard<'_> {
    fn drop(&mut self) {
-      let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-      guard.in_flight = guard.in_flight.saturating_sub(1);
-      if guard.in_flight == 0 {
-         self.shared.cv.notify_one();
-      }
+      self.shared.in_flight.fetch_sub(1, Ordering::SeqCst);
    }
 }
 
@@ -230,21 +231,28 @@ fn watchdog_loop(shared: Arc<WatchdogShared>) {
    let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
    loop {
       // Park indefinitely while idle so zero timer wakeups occur.
-      while guard.in_flight == 0 && !guard.stop {
+      shared.is_parked.store(true, Ordering::SeqCst);
+      while shared.in_flight.load(Ordering::SeqCst) == 0 && !guard.stop {
          guard = shared.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
       }
-      if guard.stop {
-         return;
-      }
+      shared.is_parked.store(false, Ordering::SeqCst);
 
-      let mut next_tick = Instant::now() + EPOCH_TICK_INTERVAL;
-      while guard.in_flight > 0 && !guard.stop {
+      let mut last_call = Instant::now();
+      let mut next_tick = last_call + EPOCH_TICK_INTERVAL;
+      loop {
+         if guard.stop {
+            return;
+         }
          let now = Instant::now();
          if now >= next_tick {
-            shared.engine.increment_epoch();
-            shared.tick_count.fetch_add(1, Ordering::Relaxed);
+            if shared.in_flight.load(Ordering::SeqCst) > 0 {
+               shared.engine.increment_epoch();
+               shared.tick_count.fetch_add(1, Ordering::Relaxed);
+               last_call = now;
+            } else if now.saturating_duration_since(last_call) >= EPOCH_LINGER {
+               break;
+            }
             next_tick = now + EPOCH_TICK_INTERVAL;
-            continue;
          }
          let wait_for = next_tick.saturating_duration_since(now);
          let (next_guard, _) = shared

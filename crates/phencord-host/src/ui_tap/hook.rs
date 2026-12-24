@@ -134,7 +134,7 @@ thread_local! {
 fn table() -> Option<Arc<Table>> {
    let generation = GENERATION.load(Ordering::Acquire);
    LOCAL.with_borrow_mut(|l| {
-      if l.generation != generation || l.table.is_none() {
+      if l.generation != generation {
          let table = TABLE
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -256,7 +256,7 @@ unsafe fn before_div_with(
    let path = unsafe { global_id(closure) };
    if let Some(id) = id {
       // SAFETY: `div` is live and not laid out yet, in the live `window`.
-      unsafe { own::add(id.name, div, window) };
+      unsafe { own::add(id.name, path, div, window) };
    }
    let table = table();
    let has_wasm_ui = crate::wasm_v2_io::has_any_ui_hook();

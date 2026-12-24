@@ -446,17 +446,36 @@ unsafe fn apply_hover_style(
    hover: &ElementStyle,
 ) -> bool {
    let limit = alloc_size.min(style_offs.bytes);
-   if !style_spans_fit(style_offs, limit) {
+   // SAFETY: forwarded contract.
+   let Some(hover_ptr) = (unsafe { hover_style_box(inter, hover_off, alloc_size, style_offs) })
+   else {
       return false;
+   };
+   // SAFETY: `hover_ptr` is a live `StyleRefinement` owned by `inter` of at
+   // least `limit` bytes.
+   unsafe { apply_style_to_ptr(hover_ptr, style_offs, limit, font_family_off, hover) };
+   true
+}
+
+/// `Interactivity::hover_style`, made first where there is none.
+///
+/// # Safety
+/// As for [`apply_hover_style`].
+unsafe fn hover_style_box(
+   inter: *mut u8,
+   hover_off: usize,
+   alloc_size: usize,
+   style_offs: &StyleOffsets,
+) -> Option<*mut u8> {
+   if !style_spans_fit(style_offs, alloc_size.min(style_offs.bytes)) {
+      return None;
    }
    // SAFETY: `inter + hover_off` is `Option<Box<StyleRefinement>>` (nullable
    // pointer with alignment 8).
    let slot = unsafe { inter.add(hover_off).cast::<*mut u8>() };
    let mut hover_ptr = unsafe { slot.read_unaligned() };
    if hover_ptr.is_null() {
-      let Some(new_ptr) = alloc_default_style_box(alloc_size) else {
-         return false;
-      };
+      let new_ptr = alloc_default_style_box(alloc_size)?;
       // SAFETY: `new_ptr` was allocated with Discord's allocator using layout
       // `(alloc_size, 8)` and initialized with `StyleRefinement::default()`
       // bytes (zero nested heap allocations), so Discord's `Drop` frees it
@@ -464,10 +483,21 @@ unsafe fn apply_hover_style(
       unsafe { slot.write_unaligned(new_ptr) };
       hover_ptr = new_ptr;
    }
-   // SAFETY: `hover_ptr` is a live `StyleRefinement` owned by `inter` of at
-   // least `limit` bytes.
-   unsafe { apply_style_to_ptr(hover_ptr, style_offs, limit, font_family_off, hover) };
-   true
+   Some(hover_ptr)
+}
+
+/// The style an element of Phencord has while the mouse is over it, for it to
+/// fill in; `None` where this Discord is not known well enough.
+///
+/// # Safety
+/// `inter` must be the live `Interactivity` of a `Div` not yet laid out.
+pub(crate) unsafe fn own_hover_style(inter: *mut u8) -> Option<(*mut u8, usize)> {
+   let syms = super::SYMS.get()?;
+   let (hover_off, alloc_size) = (syms.hover_style_off?, syms.style_alloc_size?);
+   let style_offs = syms.style_offsets.as_ref()?;
+   // SAFETY: the offsets are verified for this Discord binary.
+   let style = unsafe { hover_style_box(inter, hover_off, alloc_size, style_offs) }?;
+   Some((style, alloc_size.min(style_offs.bytes)))
 }
 
 fn alloc_default_style_box(alloc_size: usize) -> Option<*mut u8> {

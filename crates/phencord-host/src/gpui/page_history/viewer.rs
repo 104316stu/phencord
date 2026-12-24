@@ -72,7 +72,7 @@ pub(in crate::gpui) fn show_picture(url: String) {
 }
 
 /// A click next to the picture: closes the menu first, if one is open.
-pub(in crate::gpui) fn close_picture() {
+pub(crate) fn close_picture() {
    let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
    match &mut list.large {
       Some(large) if large.menu.is_some() => large.menu = None,
@@ -171,6 +171,7 @@ fn cover(b: &Builder, large: &Large) -> RawDiv {
          s.bg([0.0, 0.0, 1.0, 0.14]);
          s.cursor(CURSOR_POINTER);
       });
+      let button = b.hover(button, |s| s.bg([0.0, 0.0, 1.0, 0.22]));
       // Without it the cover would take the click too, and close.
       b.on_click_action(b.occlude(button), action)
    };
@@ -189,7 +190,7 @@ fn cover(b: &Builder, large: &Large) -> RawDiv {
    let shown = b.on_right_mouse_down_action(shown, Action::HistoryPictureMenu);
    let cover = b.style_div(over_page(b), |s| {
       s.gap(0.0, 16.0);
-      s.bg([0.0, 0.0, 0.0, 0.88]);
+      s.bg(b.pal.lightbox);
    });
    let cover = b.push_div(b.push_div(cover, shown), buttons);
    b.on_click_action(b.occlude(cover), Action::HistoryClosePicture)
@@ -218,11 +219,13 @@ fn menu(b: &Builder, url: &str, [left, top]: [f32; 2]) -> RawDiv {
          s.flex_shrink(1.0);
          s.align_items(ALIGN_CENTER);
          s.padding(0.0, 8.0, 0.0, 8.0);
+         s.corner_radii(4.0, 4.0, 4.0, 4.0);
          s.cursor(CURSOR_POINTER);
       });
+      let item = b.hover(item, |s| s.bg(b.pal.item_bg_hover));
       let item = b.push_div(
          item,
-         b.text_line(text, 14.0, Some(500.0), b.pal.text_primary),
+         b.text_line(text, 14.0, Some(500.0), b.pal.item_text_active),
       );
       menu = b.push_div(menu, b.on_click_action(b.occlude(item), action));
    }

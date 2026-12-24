@@ -20,6 +20,8 @@ use super::symbols::supports_floating_modal;
 /// As in Vencord.
 const SHOWN_FOR: Duration = Duration::from_secs(5);
 const STEP: Duration = Duration::from_millis(250);
+/// How long a popup waits for Discord's window to be drawn.
+const WINDOW_WAIT: Duration = Duration::from_secs(30);
 /// More at once are dropped, the ones that waited longest first.
 const MAX_WAITING: usize = 32;
 const MAX_CHARS: usize = 300;
@@ -131,9 +133,8 @@ fn with_queue<R>(run: impl FnOnce(&mut Queue) -> R) -> R {
 /// Shows `popup` in Discord's window, or in one of its own when Discord cannot
 /// draw it.
 pub(crate) fn show(popup: Popup) {
-   if !supports_floating_modal() || !crate::ui_tap::draws_main_window() {
-      #[cfg(not(test))]
-      phencord_backdrop::toast::show_update_toast(&popup.title, &popup.body);
+   if !supports_floating_modal() {
+      show_outside(&popup);
       return;
    }
    let has_to_count = with_queue(|queue| {
@@ -152,9 +153,36 @@ pub(crate) fn show(popup: Popup) {
    crate::ui_tap::request_refresh();
 }
 
+/// Shows `popup` in a window of its own.
+fn show_outside(popup: &Popup) {
+   #[cfg(not(test))]
+   phencord_backdrop::toast::show_update_toast(&popup.title, &popup.body);
+   #[cfg(test)]
+   let _ = popup;
+}
+
 fn count_down() {
+   // What happened while Discord was closed is known before it draws its
+   // window.
+   let mut without_window = Duration::ZERO;
    loop {
       std::thread::sleep(STEP);
+      if crate::ui_tap::draws_main_window() {
+         without_window = Duration::ZERO;
+      } else {
+         without_window += STEP;
+         if without_window >= WINDOW_WAIT {
+            let waiting = with_queue(|queue| {
+               queue.is_counting = false;
+               std::mem::take(&mut queue.popups)
+            });
+            for shown in &waiting {
+               show_outside(&shown.popup);
+            }
+            return;
+         }
+         continue;
+      }
       let passes = crate::native_input::is_reading(view::CORNER);
       let (went_away, is_empty) = with_queue(|queue| {
          let went_away = passes && queue.pass(STEP);

@@ -232,6 +232,16 @@ unsafe fn intercept_theme(orig_theme: *const u8) -> *const u8 {
    if orig_theme.is_null() {
       return orig_theme;
    }
+   // One accessor of Discord calls the other: this is the changed theme
+   // already. SAFETY: entries are leaked, so a published one stays valid.
+   let last = unsafe { FAST_ENTRY.load(Ordering::Acquire).as_ref() };
+   if last.is_some_and(|e| {
+      e.theme_ptr == orig_theme
+         && e.orig_theme != orig_theme as usize
+         && e.gen == WANT_GEN.load(Ordering::Acquire)
+   }) {
+      return orig_theme;
+   }
 
    let Some(orig_sem) = (unsafe { resolve_semantic_ptr(orig_theme) }) else {
       return orig_theme;
@@ -346,7 +356,7 @@ unsafe fn intercept_theme(orig_theme: *const u8) -> *const u8 {
 }
 
 unsafe extern "C" fn active_theme_detour(app: *const c_void) -> *const u8 {
-   crate::actions::record_app_ptr(app);
+   crate::actions::record_app_ptr_often(app);
    #[cfg(target_os = "windows")]
    if crate::native_input::needs_ui_attach() {
       crate::native_input::ensure_ui_thread_hook();

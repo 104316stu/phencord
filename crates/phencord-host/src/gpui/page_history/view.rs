@@ -58,6 +58,8 @@ pub(super) const GUTTER: f32 = 16.0;
 /// the rest of the gutter.
 const LIST_PAD: f32 = 8.0;
 const ROW_EDGE: f32 = 3.0;
+/// Between the tabs, as on Discord's own page of friends.
+const TAB_GAP: f32 = 16.0;
 const INSET: f32 = GUTTER - LIST_PAD;
 /// Stands for no limit, as widths and heights are limited together.
 pub(super) const NO_LIMIT: f32 = 100_000.0;
@@ -86,13 +88,13 @@ pub(super) fn tools(b: &Builder, row: RawDiv) -> RawDiv {
 /// Buttons that choose which kinds of changes are listed.
 fn tabs(b: &Builder) -> RawDiv {
    let chosen = current().tab;
-   let mut row = b.style_div(b.h_row_auto(8.0, false), |s| s.flex_shrink(0.0));
+   let mut row = b.style_div(b.h_row_auto(TAB_GAP, false), |s| s.flex_shrink(0.0));
    for (tab, label) in Tab::ALL {
       let active = tab == chosen;
       let color = if active {
-         b.pal.text_strong
+         b.pal.item_text_active
       } else {
-         b.pal.text_muted
+         b.pal.item_text
       };
       let button = b.style_div(b.text_line(label, 16.0, Some(500.0), color), |s| {
          s.flex_shrink(0.0);
@@ -101,9 +103,17 @@ fn tabs(b: &Builder) -> RawDiv {
          s.corner_radii(8.0, 8.0, 8.0, 8.0);
          s.cursor(CURSOR_POINTER);
          if active {
-            s.bg(grey(0.25));
+            s.bg(b.pal.item_bg_active);
          }
       });
+      let button = if active {
+         button
+      } else {
+         b.hover(button, |s| {
+            s.bg(b.pal.item_bg_hover);
+            s.text_color(b.pal.item_text_hover);
+         })
+      };
       row = b.push_div(
          row,
          b.on_click_action(button, Action::HistoryTab(tab as u8)),
@@ -160,10 +170,10 @@ pub(super) fn page(b: &Builder, with_tabs: bool) -> RawDiv {
    for (row, info) in list.listed(list.shown) {
       if row.day != day {
          day = &row.day;
-         let head = b.text_line(day, 12.0, Some(600.0), b.pal.text_muted);
+         let head = b.text_line(day, 14.0, Some(500.0), b.pal.text_strong);
          let head = b.style_div(head, |s| {
             s.flex_shrink(0.0);
-            s.line_height(16.0);
+            s.line_height(18.0);
             s.margin(24.0, INSET, 8.0, INSET);
          });
          body = b.push_div(body, head);

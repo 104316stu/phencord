@@ -27,24 +27,38 @@ pub type Hsla = [f32; 4];
 /// (Onyx, Dark, Ash, Light, Nitro Client Themes, or custom `.theme.css`).
 #[derive(Clone, Copy, Debug)]
 pub struct LivePalette {
-   pub text_primary:    Hsla,
-   pub text_strong:     Hsla,
-   pub text_muted:      Hsla,
-   pub text_link:       Hsla,
-   pub text_error:      Hsla,
-   pub card_bg:         Hsla,
-   pub card_bg_subtle:  Hsla,
-   pub input_bg:        Hsla,
-   pub modal_bg:        Hsla,
-   pub modal_footer_bg: Hsla,
-   pub scrim_bg:        Hsla,
-   pub card_border:     Hsla,
-   pub modal_border:    Hsla,
-   pub divider:         Hsla,
-   pub warn_bg:         Hsla,
-   pub warn_border:     Hsla,
+   pub text_primary:     Hsla,
+   pub text_strong:      Hsla,
+   pub text_muted:       Hsla,
+   pub text_link:        Hsla,
+   pub text_error:       Hsla,
+   pub card_bg:          Hsla,
+   pub card_bg_subtle:   Hsla,
+   pub input_bg:         Hsla,
+   pub modal_bg:         Hsla,
+   pub modal_footer_bg:  Hsla,
+   pub scrim_bg:         Hsla,
+   pub card_border:      Hsla,
+   pub modal_border:     Hsla,
+   pub divider:          Hsla,
+   pub warn_bg:          Hsla,
+   pub warn_border:      Hsla,
    /// Of a voice call that is connected.
-   pub text_voice:      Hsla,
+   pub text_voice:       Hsla,
+   /// Of a text field.
+   pub input_border:     Hsla,
+   /// What an empty text field says.
+   pub input_hint:       Hsla,
+   /// Of tabs, rows and menu items to choose from.
+   pub item_text:        Hsla,
+   pub item_text_hover:  Hsla,
+   pub item_text_active: Hsla,
+   pub item_bg_hover:    Hsla,
+   pub item_bg_active:   Hsla,
+   /// Behind a picture shown large.
+   pub lightbox:         Hsla,
+   pub icon:             Hsla,
+   pub icon_hover:       Hsla,
 }
 
 impl Default for LivePalette {
@@ -52,28 +66,38 @@ impl Default for LivePalette {
       // Neutral dark Onyx fallback used only before the first `active_theme`
       // observation.
       Self {
-         text_primary:    [0.0, 0.0, 0.94, 1.0],
-         text_strong:     [0.0, 0.0, 0.98, 1.0],
-         text_muted:      [0.0, 0.0, 0.65, 1.0],
-         text_link:       [0.585, 0.88, 0.64, 1.0],
-         text_error:      [0.0, 0.82, 0.66, 1.0],
-         card_bg:         [0.0, 0.0, 0.07, 1.0],
-         card_bg_subtle:  [0.0, 0.0, 0.04, 1.0],
-         input_bg:        [0.0, 0.0, 0.03, 1.0],
-         modal_bg:        [0.0, 0.0, 0.08, 1.0],
-         modal_footer_bg: [0.0, 0.0, 0.05, 1.0],
-         scrim_bg:        [0.0, 0.0, 0.0, 0.72],
-         card_border:     [0.0, 0.0, 1.0, 0.10],
-         modal_border:    [0.0, 0.0, 1.0, 0.14],
-         divider:         [0.0, 0.0, 1.0, 0.09],
-         warn_bg:         [0.105, 0.85, 0.50, 0.08],
-         warn_border:     [0.105, 0.82, 0.48, 0.52],
-         text_voice:      [0.382, 0.42, 0.61, 1.0],
+         text_primary:     [0.0, 0.0, 0.94, 1.0],
+         text_strong:      [0.0, 0.0, 0.98, 1.0],
+         text_muted:       [0.0, 0.0, 0.65, 1.0],
+         text_link:        [0.585, 0.88, 0.64, 1.0],
+         text_error:       [0.0, 0.82, 0.66, 1.0],
+         card_bg:          [0.0, 0.0, 0.07, 1.0],
+         card_bg_subtle:   [0.0, 0.0, 0.04, 1.0],
+         input_bg:         [0.0, 0.0, 0.03, 1.0],
+         modal_bg:         [0.0, 0.0, 0.08, 1.0],
+         modal_footer_bg:  [0.0, 0.0, 0.05, 1.0],
+         scrim_bg:         [0.0, 0.0, 0.0, 0.72],
+         card_border:      [0.0, 0.0, 1.0, 0.10],
+         modal_border:     [0.0, 0.0, 1.0, 0.14],
+         divider:          [0.0, 0.0, 1.0, 0.09],
+         warn_bg:          [0.105, 0.85, 0.50, 0.08],
+         warn_border:      [0.105, 0.82, 0.48, 0.52],
+         text_voice:       [0.382, 0.42, 0.61, 1.0],
+         input_border:     [0.0, 0.0, 1.0, 0.10],
+         input_hint:       [0.0, 0.0, 0.65, 1.0],
+         item_text:        [0.0, 0.0, 0.78, 1.0],
+         item_text_hover:  [0.0, 0.0, 1.0, 1.0],
+         item_text_active: [0.0, 0.0, 1.0, 1.0],
+         item_bg_hover:    [0.0, 0.0, 0.5, 0.12],
+         item_bg_active:   [0.0, 0.0, 0.5, 0.2],
+         lightbox:         [0.0, 0.0, 0.0, 0.92],
+         icon:             [0.63, 0.05, 0.78, 1.0],
+         icon_hover:       [0.0, 0.0, 1.0, 1.0],
       }
    }
 }
 
-const PAL_SLOTS: usize = 17;
+const PAL_SLOTS: usize = 27;
 const PAL_TEXT_PRIMARY: usize = 0;
 const PAL_TEXT_STRONG: usize = 1;
 const PAL_TEXT_MUTED: usize = 2;
@@ -91,6 +115,16 @@ const PAL_DIVIDER: usize = 13;
 const PAL_WARN_BG: usize = 14;
 const PAL_WARN_BORDER: usize = 15;
 const PAL_TEXT_VOICE: usize = 16;
+const PAL_INPUT_BORDER: usize = 17;
+const PAL_INPUT_HINT: usize = 18;
+const PAL_ITEM_TEXT: usize = 19;
+const PAL_ITEM_TEXT_HOVER: usize = 20;
+const PAL_ITEM_TEXT_ACTIVE: usize = 21;
+const PAL_ITEM_BG_HOVER: usize = 22;
+const PAL_ITEM_BG_ACTIVE: usize = 23;
+const PAL_LIGHTBOX: usize = 24;
+const PAL_ICON: usize = 25;
+const PAL_ICON_HOVER: usize = 26;
 
 const PAL_CANDIDATES: [&[&str]; PAL_SLOTS] = [
    &["text-default", "text-strong"],
@@ -110,6 +144,7 @@ const PAL_CANDIDATES: [&[&str]; PAL_SLOTS] = [
       "background-tertiary",
    ],
    &[
+      "input-background-default",
       "input-background",
       "background-base-lowest",
       "background-base-lower",
@@ -137,6 +172,16 @@ const PAL_CANDIDATES: [&[&str]; PAL_SLOTS] = [
    ],
    &["inlinenotice-border-warning", "border-feedback-warning"],
    &["text-voice-connected", "text-feedback-positive"],
+   &["input-border-default", "border-subtle"],
+   &["input-placeholder-text-default", "text-muted"],
+   &["interactive-text-default", "text-muted"],
+   &["interactive-text-hover", "text-strong"],
+   &["interactive-text-active", "text-strong"],
+   &["interactive-background-hover", "background-mod-subtle"],
+   &["interactive-background-selected", "background-mod-strong"],
+   &["background-scrim-lightbox"],
+   &["interactive-icon-default"],
+   &["interactive-icon-hover"],
 ];
 
 static PALETTE_OFFSETS: OnceLock<[Option<usize>; PAL_SLOTS]> = OnceLock::new();
@@ -435,6 +480,16 @@ pub fn live_palette() -> LivePalette {
       warn_bg,
       warn_border,
       text_voice: slot_hsla(PAL_TEXT_VOICE, def.text_voice),
+      input_border: slot_hsla(PAL_INPUT_BORDER, def.input_border),
+      input_hint: slot_hsla(PAL_INPUT_HINT, def.input_hint),
+      item_text: slot_hsla(PAL_ITEM_TEXT, def.item_text),
+      item_text_hover: slot_hsla(PAL_ITEM_TEXT_HOVER, def.item_text_hover),
+      item_text_active: slot_hsla(PAL_ITEM_TEXT_ACTIVE, def.item_text_active),
+      item_bg_hover: slot_hsla(PAL_ITEM_BG_HOVER, def.item_bg_hover),
+      item_bg_active: slot_hsla(PAL_ITEM_BG_ACTIVE, def.item_bg_active),
+      lightbox: slot_hsla(PAL_LIGHTBOX, def.lightbox),
+      icon: slot_hsla(PAL_ICON, def.icon),
+      icon_hover: slot_hsla(PAL_ICON_HOVER, def.icon_hover),
    }
 }
 

@@ -149,6 +149,13 @@ pub(super) fn on_ui_thread() {
       REFRESH_WANTED.store(true, Ordering::Release);
       return;
    }
+   if !host::visible() {
+      // Laid out when it shows again.
+      REFRESH_RETRIES.store(0, Ordering::Release);
+      LEARNED_IN_FLIGHT.store(false, Ordering::Release);
+      REFRESH_WANTED.store(true, Ordering::Release);
+      return;
+   }
    if relayout(window) {
       REFRESH_RETRIES.store(0, Ordering::Release);
       LEARNED_IN_FLIGHT.store(false, Ordering::Release);
@@ -513,6 +520,18 @@ mod host {
          crate::native_input::remember_ui_tap_window()
       }
       #[cfg(not(any(all(target_os = "macos", not(test)), target_os = "windows")))]
+      {
+         true
+      }
+   }
+
+   /// Whether there is something to see of the main window.
+   pub(super) fn visible() -> bool {
+      #[cfg(all(target_os = "windows", not(test)))]
+      {
+         crate::native_input::is_ui_tap_window_visible()
+      }
+      #[cfg(not(all(target_os = "windows", not(test))))]
       {
          true
       }

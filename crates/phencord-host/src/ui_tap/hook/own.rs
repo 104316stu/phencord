@@ -5,15 +5,20 @@ use std::ffi::c_void;
 
 use super::super::{
    anchors,
-   raw::insert_child,
+   raw::{
+      IdPath,
+      insert_child,
+   },
 };
 use crate::gpui;
 
-/// Adds to the `Div` with the id `name`, which is about to be laid out.
+/// Adds to the `Div` with the id `name` at `path`, which is about to be laid
+/// out.
 ///
 /// # Safety
-/// `div` must be that live `Div`, and `window` the one it is laid out in.
-pub(super) unsafe fn add(name: &str, div: *mut u8, window: *mut c_void) {
+/// `div` must be that live `Div`, `path` its live id path, and `window` the one
+/// it is laid out in.
+pub(super) unsafe fn add(name: &str, path: Option<IdPath>, div: *mut u8, window: *mut c_void) {
    match name {
       "workspace" => {
          #[cfg(target_os = "windows")]
@@ -37,8 +42,10 @@ pub(super) unsafe fn add(name: &str, div: *mut u8, window: *mut c_void) {
             }
          }
       },
-      anchors::RTC_STATUS_BLOCK => {
-         if let Some(elem) = gpui::voice_timer::build() {
+      anchors::RTC_CHANNEL => {
+         // SAFETY: `path` is live.
+         let view = path.and_then(|p| unsafe { p.nearest_view_id() });
+         if let Some(elem) = gpui::voice_timer::build(view) {
             // SAFETY: as above.
             unsafe { insert_child(div, usize::MAX, elem) };
          }

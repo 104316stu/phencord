@@ -89,8 +89,22 @@ pub(super) unsafe fn init(base_live: usize, sigs: &ActionSigs) {
    addrs::store_from_sigs(base_live, sigs);
 }
 
-/// Records the live `&App` pointer and UI thread id on every frame in
-/// `active_theme_detour`.
+/// [`record_app_ptr`] for `active_theme_detour`, which Discord calls thousands
+/// of times in a frame: most calls only look whether the pointer changed.
+pub(crate) fn record_app_ptr_often(app: *const c_void) {
+   const EVERY: u32 = 64;
+   thread_local! {
+      static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+   }
+   let calls = CALLS.get();
+   CALLS.set(calls.wrapping_add(1));
+   if calls.is_multiple_of(EVERY) || APP_PTR.load(Ordering::Relaxed) != app as usize {
+      record_app_ptr(app);
+   }
+}
+
+/// Records the live `&App` pointer and UI thread id, and looks after waiting
+/// jobs.
 pub(crate) fn record_app_ptr(app: *const c_void) {
    let raw = app as usize;
    if raw < 0x10000 {
