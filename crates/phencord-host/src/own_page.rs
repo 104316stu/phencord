@@ -113,7 +113,12 @@ impl Memory for Live<'_> {
 /// # Safety
 /// `sigs` must be the scan of `image`, the running Discord, before its `main`.
 pub(crate) unsafe fn install(image: &BinaryImage<'static>, sigs: &PageSigs) {
-   let mode = Mode::parse(std::env::var("PHENCORD_HISTORY_PAGE").ok().as_deref());
+   // Off until it is known to work.
+   let Ok(mode) = std::env::var("PHENCORD_HISTORY_PAGE") else {
+      log::info!("history page: absent, not switched on");
+      return;
+   };
+   let mode = Mode::parse(Some(&mode));
    let missing = sigs.missing();
    if !missing.is_empty() {
       log::warn!(
