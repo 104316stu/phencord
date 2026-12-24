@@ -12,6 +12,8 @@ use std::sync::atomic::{
 };
 
 #[cfg(test)]
+pub(super) use super::alloc::release_local_action_rc;
+#[cfg(test)]
 pub(super) use super::hosted::HostedActionFnVtable;
 pub(super) use super::{
    alloc::{
