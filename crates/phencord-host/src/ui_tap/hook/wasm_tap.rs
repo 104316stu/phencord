@@ -342,9 +342,11 @@ fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>) {
             let _ = node.remove(idx as usize);
          },
          UiOp::PushElement(UiElement::Leaf(UiLeafElement::Icon(i)))
-            if plugin_id == crate::gpui::HISTORY_PLUGIN && i.icon_name.starts_with("History:") =>
+            if plugin_id == crate::gpui::HISTORY_PLUGIN && i.icon_name == "History:row" =>
          {
-            node.draw_history(&i.icon_name["History:".len()..]);
+            if let Some(row) = crate::gpui::build_history_row() {
+               node.push_own(row);
+            }
          },
          // The plugin interface has no operation for a background yet.
          UiOp::PushElement(UiElement::Leaf(UiLeafElement::Icon(i)))

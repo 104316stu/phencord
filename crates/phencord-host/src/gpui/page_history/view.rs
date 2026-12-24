@@ -121,10 +121,8 @@ fn tabs(b: &Builder) -> RawDiv {
    row
 }
 
-/// The list. `with_tabs` puts the buttons on top, for a page without a header
-/// of ours.
-pub(super) fn page(b: &Builder, with_tabs: bool) -> RawDiv {
-   let tabs = with_tabs.then(|| tools(b, b.h_row(8.0, false, false)));
+/// The list.
+pub(super) fn page(b: &Builder) -> RawDiv {
    let list = current();
    let page = b.style_div(b.flex_col(b.flex(b.raw_div())), |s| {
       s.size(gpui_frac(1.0), gpui_frac(1.0));
@@ -141,13 +139,6 @@ pub(super) fn page(b: &Builder, with_tabs: bool) -> RawDiv {
          s.padding(0.0, LIST_PAD, 24.0, LIST_PAD);
       },
    );
-   if let Some(tabs) = tabs {
-      let tabs = b.style_div(tabs, |s| {
-         s.flex_shrink(0.0);
-         s.padding(16.0, INSET, 0.0, INSET);
-      });
-      body = b.push_div(body, tabs);
-   }
    if list.user.is_some() {
       body = b.push_div(body, whose(b, &list));
    }

@@ -12,11 +12,14 @@ use super::{
       IdPath,
    },
 };
-use crate::plugins::api::{
-   Ui,
-   UiAction,
-   UiMouseAction,
-   UiTarget,
+use crate::{
+   gpui::SharedString,
+   plugins::api::{
+      Ui,
+      UiAction,
+      UiMouseAction,
+      UiTarget,
+   },
 };
 
 /// The accessibility label is the `Option<SharedString>` right after the
@@ -44,6 +47,25 @@ pub(super) unsafe fn names_of<'a>(
          None => (None, None),
       };
       (id, automation, label)
+   }
+}
+
+/// Names an element of Phencord's own for programs that read the screen.
+///
+/// # Safety
+/// `inter` must be the live `Interactivity` of a `Div` not yet laid out.
+pub(crate) unsafe fn own_label(inter: *mut u8, label: &'static str) {
+   let Some(off) = super::SYMS.get().and_then(|syms| syms.automation_id_off) else {
+      return;
+   };
+   // SAFETY: per the contract; the offset comes from the scan of this build. A
+   // static text in place of none leaves nothing to free.
+   unsafe {
+      let at = inter.add(off + LABEL_AFTER_AUTOMATION);
+      if raw::shared_str(at).is_none() {
+         at.cast::<SharedString>()
+            .write_unaligned(SharedString::from_static(label));
+      }
    }
 }
 
@@ -422,42 +444,8 @@ impl<'a> UiNode<'a> {
       unsafe { raw::insert_child(self.div, index, elem) }
    }
 
-   /// Draws a part of the personal history plugin in this element.
-   pub(super) fn draw_history(&mut self, part: &str) {
-      use crate::gpui::HistoryPart as Part;
-      let part = match part {
-         "page" => Part::Page,
-         "content" => Part::Content,
-         "row" => Part::Row,
-         "titleicon" => Part::TitleIcon,
-         "quests" => {
-            // Discord marks this row for the page both share.
-            if let Some(off) = self
-               .syms
-               .background_off
-               .filter(|_| crate::gpui::history_replaces_quests())
-            {
-               // SAFETY: `inter` belongs to `div`, which is not laid out yet.
-               unsafe { raw::clear_background(self.inter, self.syms.style_off, off) };
-            }
-            return;
-         },
-         _ => return,
-      };
-      let Some(elem) = crate::gpui::build_history(part) else {
-         return;
-      };
-      if part == Part::TitleIcon {
-         let _ = self.remove(0);
-         // SAFETY: as below.
-         unsafe { raw::insert_child(self.div, 0, elem) };
-         return;
-      }
-      if part != Part::Row {
-         // The first child of the content is its background.
-         let keep = usize::from(part == Part::Content);
-         while self.len() > keep && self.remove(keep) {}
-      }
+   /// Adds an element of Phencord's own at the end.
+   pub(super) fn push_own(&mut self, elem: crate::gpui::RawAnyElement) {
       // SAFETY: `div` is live and not laid out yet; `elem` was built for this
       // frame.
       unsafe { raw::insert_child(self.div, usize::MAX, elem) };

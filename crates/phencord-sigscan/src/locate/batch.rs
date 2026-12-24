@@ -23,6 +23,7 @@ use crate::{
    locate_fakenitro,
    locate_gpui,
    locate_menus,
+   locate_pages,
    locate_plugins,
    locate_settings,
 };
@@ -248,6 +249,9 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
 
    let menu_anchors = locate_menus::MenuAnchors::collect(img);
    menu_anchors.extend_targets(&mut all_targets);
+
+   let page_anchors = locate_pages::PageAnchors::collect(img);
+   page_anchors.extend_targets(&mut all_targets);
 
    let refs = find_code_refs(img, &all_targets);
 
@@ -498,6 +502,7 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
       }),
       actions,
       menus,
+      pages: page_anchors.locate(img, &refs),
    }
 }
 

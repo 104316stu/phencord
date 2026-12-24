@@ -266,13 +266,6 @@ unsafe fn call_wasm_ui_text_hits(
       let Some(plugin_id) = wtable.plugin_id(hit.plugin_idx) else {
          continue;
       };
-      // The plugin only names the title bar; the list is drawn here.
-      if plugin_id == crate::gpui::HISTORY_PLUGIN {
-         if let Some(title) = crate::gpui::history_title(text.text()) {
-            let _ = text.set_text(title);
-         }
-         continue;
-      }
       let snap = UiTextSnapshot {
          matched_scope_idx: hit.target_idx,
          text: clamped_text.clone(),

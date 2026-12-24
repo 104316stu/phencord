@@ -162,7 +162,7 @@ impl HostBackend for LoaderHostBackend {
          },
       );
       match opened {
-         Some(true) if id == crate::gpui::HISTORY_OPEN && !crate::actions::open_history_page() => {
+         Some(true) if id == crate::gpui::HISTORY_OPEN && !crate::own_page::open() => {
             Err(HostError::Unavailable)
          },
          Some(true) => Ok(()),

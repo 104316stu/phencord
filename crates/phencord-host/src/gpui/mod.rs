@@ -85,14 +85,13 @@ pub(crate) use page_history::searched as searched_history;
 pub(crate) use page_history::{
    PANEL_OPEN as HISTORY_OPEN,
    PLUGIN_ID as HISTORY_PLUGIN,
-   Part as HistoryPart,
-   build as build_history,
+   build_page as build_history_page,
+   build_row as build_history_row,
    is_shown as history_is_shown,
+   page_open as history_page_open,
    publish as publish_history,
-   replaces_quests as history_replaces_quests,
    scrolled as history_scrolled,
    search as search_history,
-   title as history_title,
 };
 #[cfg_attr(not(target_os = "windows"), allow(unused_imports))]
 pub(crate) use page_history::{
@@ -200,6 +199,25 @@ pub fn render_phencord_page(sret: *mut RawAnyElement) -> bool {
 
    b.write_any(root, sret);
    true
+}
+
+/// Whether elements can be built at all.
+#[cfg_attr(
+   not(all(target_os = "windows", target_arch = "x86_64")),
+   allow(dead_code)
+)]
+pub(crate) fn can_draw() -> bool {
+   SYMBOLS.get().is_some()
+}
+
+/// An element with nothing in it. Only once [`can_draw`] said yes.
+#[cfg_attr(
+   not(all(target_os = "windows", target_arch = "x86_64")),
+   allow(dead_code)
+)]
+pub(crate) fn empty_element() -> RawAnyElement {
+   let b = Builder::new(SYMBOLS.get().expect("asked before"));
+   b.div_into_any(b.raw_div())
 }
 
 /// Returns `true` when GPUI symbols required to build and prepend a native

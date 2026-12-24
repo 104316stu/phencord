@@ -13,6 +13,7 @@ pub mod image;
 #[forbid(unsafe_code)] pub mod locate_fakenitro;
 #[forbid(unsafe_code)] pub mod locate_gpui;
 #[forbid(unsafe_code)] pub mod locate_menus;
+#[forbid(unsafe_code)] pub mod locate_pages;
 #[forbid(unsafe_code)] pub mod locate_plugins;
 #[forbid(unsafe_code)] pub mod locate_settings;
 pub mod macho;
@@ -55,6 +56,7 @@ pub use locate_gpui::{
    UiTapSigs,
 };
 pub use locate_menus::MenuSigs;
+pub use locate_pages::PageSigs;
 pub use locate_plugins::{
    CHANNEL_FLAGS_OFF,
    CHANNEL_GUILD_OFF,
