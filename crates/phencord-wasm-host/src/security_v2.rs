@@ -21,10 +21,7 @@ use phencord_sdk::{
    types_v2_rest::StoreSnapshotEntry,
 };
 
-use crate::limits::{
-   BUDGET_EVENT,
-   CallBudget,
-};
+use crate::limits::CallBudget;
 
 /// Budget for `guest-urls::evaluate-open-url`, menus, mouse, and composer
 /// callbacks.
@@ -60,13 +57,11 @@ pub const BUDGET_UI_FRAME: CallBudget = CallBudget {
    epoch_ticks: 2,
 };
 
-/// Budget for `event`: every plugin that takes it parses all of its payload.
+/// Budget for `event`: every plugin that takes it parses all of its payload,
+/// and may then work through or save all it knows of the account, also because
+/// of a short one.
 pub fn gateway_event_budget(event: &GatewayEvent) -> CallBudget {
-   let base = match event.name.as_str() {
-      "READY" | "GUILD_CREATE" => BUDGET_GATEWAY_READY,
-      _ => BUDGET_EVENT,
-   };
-   base.reading(event.payload_json.len())
+   BUDGET_GATEWAY_READY.reading(event.payload_json.len())
 }
 
 /// Budget for `guest-async::on-store-response`: the plugin parses every
@@ -77,7 +72,7 @@ pub fn store_response_budget(res: Result<&[StoreSnapshotEntry], HostError>) -> C
       .filter_map(|entry| entry.snapshot_json.as_deref())
       .map(str::len)
       .sum();
-   BUDGET_V2_ASYNC.reading(bytes)
+   BUDGET_GATEWAY_READY.reading(bytes)
 }
 
 pub const MAX_URL_BYTES: usize = 2_048;

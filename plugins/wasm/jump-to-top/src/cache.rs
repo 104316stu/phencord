@@ -175,16 +175,11 @@ impl ChannelGuildCache {
    }
 
    pub(crate) fn remove_guild(&mut self, guild_id: &str) {
-      let mut removed = Vec::new();
-      self.map.retain(|cid, gid| {
-         let drop = gid.as_deref() == Some(guild_id);
-         if drop {
-            removed.push(cid.clone());
-         }
-         !drop
-      });
-      if !removed.is_empty() {
-         self.order.retain(|existing| !removed.contains(existing));
+      let before = self.map.len();
+      self.map.retain(|_, gid| gid.as_deref() != Some(guild_id));
+      if self.map.len() < before {
+         let map = &self.map;
+         self.order.retain(|cid| map.contains_key(cid));
       }
    }
 

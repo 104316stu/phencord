@@ -624,7 +624,6 @@ fn budgets_grow_with_what_the_plugin_reads() {
 
    use crate::{
       limits::{
-         BUDGET_EVENT,
          CallBudget,
          MAX_READING_BYTES,
       },
@@ -647,8 +646,11 @@ fn budgets_grow_with_what_the_plugin_reads() {
          current_user_id: None,
       })
    };
-   assert_eq!(event("MESSAGE_CREATE", 0), BUDGET_EVENT);
-   assert_eq!(event("MESSAGE_CREATE", 8192), grown(BUDGET_EVENT, 8192));
+   assert_eq!(event("MESSAGE_CREATE", 0), BUDGET_GATEWAY_READY);
+   assert_eq!(
+      event("MESSAGE_CREATE", 8192),
+      grown(BUDGET_GATEWAY_READY, 8192)
+   );
    assert_eq!(event("READY", 8192), grown(BUDGET_GATEWAY_READY, 8192));
    // A payload of any size does not buy a plugin more than that.
    assert_eq!(
@@ -670,10 +672,10 @@ fn budgets_grow_with_what_the_plugin_reads() {
    ];
    assert_eq!(
       store_response_budget(Ok(&answer)),
-      grown(BUDGET_V2_ASYNC, 8192)
+      grown(BUDGET_GATEWAY_READY, 8192)
    );
    assert_eq!(
       store_response_budget(Err(HostError::Unavailable)),
-      BUDGET_V2_ASYNC
+      BUDGET_GATEWAY_READY
    );
 }

@@ -8,7 +8,7 @@ use std::collections::{
    VecDeque,
 };
 
-use serde::Serialize;
+use serde_json::json;
 
 pub use crate::perms::{
    CachedChannel,
@@ -41,7 +41,8 @@ use crate::{
    },
 };
 
-const MAX_PANEL_JSON_BYTES: usize = 32 * 1024;
+const MAX_PANEL_JSON_BYTES: usize = 8 * 1024;
+const MAX_PANEL_CHANNELS: usize = 64;
 const MAX_REPORT_BYTES: usize = 2_048;
 
 #[derive(Debug, Default)]
@@ -305,31 +306,33 @@ impl HiddenChannelsStore {
    }
 
    pub fn hidden_in_guild(&self, guild_id: &str, filter: &str) -> Vec<HiddenChannelInfo> {
-      let Some(g) = self.guilds.get(guild_id) else {
-         return Vec::new();
-      };
-      let mut out = Vec::new();
-      for ch in g.channels.values() {
-         if g.can_view_channel(ch, self.self_user_id.as_deref()) {
-            continue;
-         }
-         if !g.passes_filter(ch, filter) {
-            continue;
-         }
-         let connected_users = g.voice_user_count(ch);
-         let (allowed_roles, allowed_users) = g.allowed_entities(ch);
-         out.push(HiddenChannelInfo {
-            id: ch.id.clone(),
-            guild_id: g.id.clone(),
-            name: ch.name.clone(),
-            topic: ch.topic.clone(),
-            channel_type: channel_type_label(ch.kind),
-            connected_users,
-            allowed_roles,
-            allowed_users,
-         });
-      }
-      out
+      self
+         .guilds
+         .get(guild_id)
+         .map(|g| self.hidden_of(g, filter).collect())
+         .unwrap_or_default()
+   }
+
+   /// Looks at each channel only once it is asked for.
+   fn hidden_of<'a>(
+      &'a self,
+      g: &'a GuildPermState,
+      filter: &'a str,
+   ) -> impl Iterator<Item = HiddenChannelInfo> + 'a {
+      g.hidden_channels(self.self_user_id.as_deref(), filter)
+         .map(|ch| {
+            let (allowed_roles, allowed_users) = g.allowed_entities(ch);
+            HiddenChannelInfo {
+               id: ch.id.clone(),
+               guild_id: g.id.clone(),
+               name: ch.name.clone(),
+               topic: ch.topic.clone(),
+               channel_type: channel_type_label(ch.kind),
+               connected_users: g.voice_user_count(ch),
+               allowed_roles,
+               allowed_users,
+            }
+         })
    }
 
    pub fn find_hidden_channel(&self, channel_id: &str, filter: &str) -> Option<HiddenChannelInfo> {
@@ -359,6 +362,13 @@ impl HiddenChannelsStore {
       None
    }
 
+   pub fn hidden_count(&self, guild_id: &str, filter: &str) -> usize {
+      self
+         .guilds
+         .get(guild_id)
+         .map_or(0, |g| g.hidden_count(self.self_user_id.as_deref(), filter))
+   }
+
    pub fn all_hidden_summary(&self, filter: &str) -> Vec<(String, usize)> {
       self
          .guilds
@@ -371,22 +381,21 @@ impl HiddenChannelsStore {
    }
 
    pub fn format_guild_report(&self, guild_id: &str, filter: &str) -> String {
-      let list = self.hidden_in_guild(guild_id, filter);
-      if list.is_empty() {
+      let count = self.hidden_count(guild_id, filter);
+      let Some(g) = self.guilds.get(guild_id).filter(|_| count > 0) else {
          return "No hidden channels found in this server.".to_owned();
-      }
-      let gname = self
-         .guilds
-         .get(guild_id)
-         .map_or("Server", |g| g.name.as_str());
-      let mut out = format!("Hidden channels in {gname} ({}):", list.len());
-      for ch in list {
-         let voice_info = if ch.connected_users > 0 {
-            format!(", {} in voice", ch.connected_users)
-         } else {
-            String::new()
+      };
+      let mut out = format!("Hidden channels in {} ({count}):", g.name);
+      for ch in g.hidden_channels(self.self_user_id.as_deref(), filter) {
+         let voice_info = match g.voice_user_count(ch) {
+            0 => String::new(),
+            connected => format!(", {connected} in voice"),
          };
-         let line = format!("\n- #{} [{}]{voice_info}", ch.name, ch.channel_type);
+         let line = format!(
+            "\n- #{} [{}]{voice_info}",
+            ch.name,
+            channel_type_label(ch.kind)
+         );
          if out.len().saturating_add(line.len()) > MAX_REPORT_BYTES {
             break;
          }
@@ -409,35 +418,35 @@ impl HiddenChannelsStore {
       self.panel_guild().map(|g| g.revision)
    }
 
+   /// Lists as many channels as fit into [`MAX_PANEL_JSON_BYTES`]. A small
+   /// event may lead to this, and the time for one is short.
    pub fn panel_snapshot_json(&self, filter: &str, show_mode: &str) -> String {
-      #[derive(Serialize)]
-      struct Snapshot<'a> {
-         #[serde(rename = "channelFilter")]
-         channel_filter:    &'a str,
-         #[serde(rename = "showMode")]
-         show_mode:         &'a str,
-         #[serde(rename = "selectedGuildId")]
-         selected_guild_id: Option<&'a str>,
-         channels:          &'a [HiddenChannelInfo],
-      }
-      let active_gid = self.panel_guild().map(|g| g.id.as_str());
-      let channels = active_gid
-         .map(|gid| self.hidden_in_guild(gid, filter))
-         .unwrap_or_default();
-      let mut limit = channels.len().min(64);
-      loop {
-         let snap = Snapshot {
-            channel_filter: filter,
-            show_mode,
-            selected_guild_id: active_gid,
-            channels: &channels[..limit],
+      let guild = self.panel_guild();
+      let head = json!({
+         "channelFilter": filter,
+         "showMode": show_mode,
+         "selectedGuildId": guild.map(|g| g.id.as_str()),
+      });
+      let mut out = head.to_string();
+      out.pop();
+      out.push_str(",\"channels\":[");
+      let channels = guild
+         .into_iter()
+         .flat_map(|g| self.hidden_of(g, filter))
+         .take(MAX_PANEL_CHANNELS);
+      for (index, channel) in channels.enumerate() {
+         let Ok(channel) = serde_json::to_string(&channel) else {
+            continue;
          };
-         if let Ok(json) = serde_json::to_string(&snap) {
-            if json.len() <= MAX_PANEL_JSON_BYTES || limit == 0 {
-               return json;
-            }
+         if out.len() + channel.len() + 3 > MAX_PANEL_JSON_BYTES {
+            break;
          }
-         limit /= 2;
+         if index > 0 {
+            out.push(',');
+         }
+         out.push_str(&channel);
       }
+      out.push_str("]}");
+      out
    }
 }

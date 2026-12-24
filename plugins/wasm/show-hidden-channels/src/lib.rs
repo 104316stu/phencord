@@ -459,7 +459,7 @@ impl PluginV2 for ShowHiddenChannels {
       self.sync_surfaces(cx);
       let filter = cx.settings().channel_filter.clone();
       let report = self.store.format_guild_report(gid, &filter);
-      if !self.store.hidden_in_guild(gid, &filter).is_empty() {
+      if self.store.hidden_count(gid, &filter) > 0 {
          let _ = cx.system().copy_text(&report);
       }
       let _ = cx.system().show_typed_toast(&report, ToastKind::Info);

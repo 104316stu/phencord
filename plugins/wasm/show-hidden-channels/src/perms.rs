@@ -98,16 +98,24 @@ impl GuildPermState {
             return *count;
          }
       }
-      let count = self.base_permissions(self_user_id).map_or(0, |base| {
+      let count = self.hidden_channels(self_user_id, filter).count();
+      *self.counted.borrow_mut() = Some((filter.to_owned(), count));
+      count
+   }
+
+   pub(crate) fn hidden_channels<'a>(
+      &'a self,
+      self_user_id: Option<&'a str>,
+      filter: &'a str,
+   ) -> impl Iterator<Item = &'a CachedChannel> + 'a {
+      let base = self.base_permissions(self_user_id);
+      base.into_iter().flat_map(move |base| {
          self
             .channels
             .values()
-            .filter(|ch| self.passes_filter(ch, filter))
-            .filter(|ch| !self.channel_is_visible(base, ch, self_user_id))
-            .count()
-      });
-      *self.counted.borrow_mut() = Some((filter.to_owned(), count));
-      count
+            .filter(move |ch| self.passes_filter(ch, filter))
+            .filter(move |ch| !self.channel_is_visible(base, ch, self_user_id))
+      })
    }
 
    pub(crate) fn passes_filter(&self, channel: &CachedChannel, filter: &str) -> bool {

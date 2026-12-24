@@ -393,6 +393,22 @@ fn ready_of_a_huge_account_reaches_every_plugin_in_parts() {
    host.dispatch_gateway_event(&event);
    let stopped = stopped(&host, &listeners);
    assert!(stopped.is_empty(), "{size} bytes stop {stopped:?}");
+
+   // Little is said, but it concerns a list with all of them.
+   let host_hears = |name: &str, payload: serde_json::Value| {
+      host.dispatch_gateway_event(&GatewayEvent {
+         name:            name.to_owned(),
+         payload_json:    payload.to_string(),
+         current_user_id: Some(snowflake(ME)),
+      });
+   };
+   host_hears(
+      "RELATIONSHIP_REMOVE",
+      json!({ "id": snowflake(100), "type": 1 }),
+   );
+   host_hears("GUILD_DELETE", json!({ "id": snowflake(10) }));
+   let stopped = self::stopped(&host, &listeners);
+   assert!(stopped.is_empty(), "short events stop {stopped:?}");
 }
 
 #[test]

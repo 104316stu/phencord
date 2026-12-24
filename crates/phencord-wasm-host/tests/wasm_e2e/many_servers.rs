@@ -25,7 +25,8 @@ fn server(n: u64) -> u64 {
    200_000_000_000_000_000 + n * 1_000
 }
 
-/// Every third channel is hidden, every tenth one is a voice channel.
+/// Every third channel is hidden, every tenth one is a voice channel. The first
+/// server says more about its channels.
 fn guild(n: u64) -> Value {
    let id = server(n);
    let roles: Vec<Value> = (0..ROLES)
@@ -39,14 +40,20 @@ fn guild(n: u64) -> Value {
    let channels: Vec<Value> = (0..CHANNELS)
       .map(|c| {
          let hidden = if c.is_multiple_of(3) { "1024" } else { "0" };
+         let (allowed, topic) = if n == 0 {
+            (32, "What this channel is for. ".repeat(20))
+         } else {
+            (2, "What this channel is for".to_owned())
+         };
+         let mut overwrites =
+            vec![json!({ "id": id.to_string(), "type": 0, "allow": "0", "deny": hidden })];
+         overwrites.extend((1..=allowed).map(
+            |r| json!({ "id": (id + r).to_string(), "type": 0, "allow": "1024", "deny": "0" }),
+         ));
          json!({
             "id": (id + 100 + c).to_string(), "type": if c.is_multiple_of(10) { 2 } else { 0 },
-            "name": format!("channel-{c}"), "position": c, "topic": "What this channel is for",
-            "permission_overwrites": [
-               { "id": id.to_string(), "type": 0, "allow": "0", "deny": hidden },
-               { "id": (id + 1).to_string(), "type": 0, "allow": "1024", "deny": "0" },
-               { "id": (id + 2).to_string(), "type": 0, "allow": "1024", "deny": "0" }
-            ]
+            "name": format!("channel-{c}"), "position": c, "topic": topic,
+            "permission_overwrites": overwrites
          })
       })
       .collect();
