@@ -292,7 +292,7 @@ unsafe fn before_div_with(
    let path = unsafe { global_id(closure) };
    if let Some(id) = id {
       // SAFETY: `div` is live and not laid out yet, in the live `window`.
-      unsafe { own::add(id.name, path, div, window) };
+      unsafe { own::add(id, path, div, window) };
    } else if crate::gpui::old_edits::is_any() {
       // SAFETY: as above.
       unsafe { add_old_edits(div, window, syms) };

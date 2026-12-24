@@ -2258,6 +2258,7 @@ version = "0.3.5"
 dependencies = [
  "anyhow",
  "getrandom 0.2.17",
+ "image",
  "libc",
  "log",
  "notify",

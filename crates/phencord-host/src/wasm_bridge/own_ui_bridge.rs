@@ -1,6 +1,6 @@
 //! Panel items that Phencord draws in Discord's main window itself: the time
-//! of `callTimer` in the voice panel, the popups of `relationshipNotifier`, and
-//! the former texts of `messageLogger`.
+//! of `callTimer` in the voice panel, the popups of `relationshipNotifier`, the
+//! former texts of `messageLogger`, and the numbers of `memberCount`.
 //! They need no change of the frozen WIT.
 
 #![forbid(unsafe_code)]
@@ -14,6 +14,10 @@ use serde::Deserialize;
 use super::v2_timers;
 use crate::{
    gpui::{
+      member_count::{
+         self,
+         Counts,
+      },
       old_edits,
       popups::{
          self,
@@ -24,7 +28,6 @@ use crate::{
       voice_timer::{
          self,
          Change,
-         Redraw,
       },
    },
    rest_intercept::leaving,
@@ -42,8 +45,25 @@ const NOTIFIER_PLUGIN_ID: &str = "relationshipNotifier";
 const POPUP_PANEL_ID: &str = "relationshipNotifier:popup";
 const LOGGER_PLUGIN_ID: &str = "messageLogger";
 const OLD_EDITS_PANEL_ID: &str = "messageLogger:edits";
+const MEMBERS_PLUGIN_ID: &str = "memberCount";
+const MEMBERS_PANEL_ID: &str = "memberCount:numbers";
 const MAX_OLD_EDITS: usize = 20;
 const MAX_HASH_BYTES: usize = 64;
+
+/// What `memberCount` puts into the title of its panel item.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Members {
+   /// Shows the row above the member list, and the voice channels in it.
+   list:   bool,
+   voice:  bool,
+   /// Forgets all servers told before.
+   #[serde(default)]
+   reset:  bool,
+   /// The server, who is online, all, who is in voice channels.
+   #[serde(default)]
+   guilds: Vec<(String, Option<u64>, u64, u64)>,
+}
 
 /// What `messageLogger` puts into the title of its panel item.
 #[derive(Debug, Deserialize)]
@@ -138,9 +158,8 @@ pub(super) fn handle_upsert_panel_item(
       },
       (NOTIFIER_PLUGIN_ID, POPUP_PANEL_ID) => Some(show_popup(&item.title)),
       (LOGGER_PLUGIN_ID, OLD_EDITS_PANEL_ID) => Some(show_old_edits(&item.title)),
-      (_, CALL_TIMER_PANEL_ID | POPUP_PANEL_ID | OLD_EDITS_PANEL_ID) => {
-         Some(Err(HostError::PermissionDenied))
-      },
+      (MEMBERS_PLUGIN_ID, MEMBERS_PANEL_ID) => Some(show_members(&item.title)),
+      (_, id) if is_drawn(id) => Some(Err(HostError::PermissionDenied)),
       _ => None,
    }
 }
@@ -154,11 +173,20 @@ pub(super) fn handle_remove_panel_item(plugin_id: &str, id: &str) -> bool {
          mark_io_dirty(IO_DIRTY_BUS_RESYNC);
       },
       (LOGGER_PLUGIN_ID, OLD_EDITS_PANEL_ID) => forget_old_edits(),
+      (MEMBERS_PLUGIN_ID, MEMBERS_PANEL_ID) => hide_members(),
       _ => {},
    }
+   is_drawn(id)
+}
+
+/// Whether Phencord draws the panel item with this id itself.
+fn is_drawn(id: &str) -> bool {
    matches!(
       id,
-      CALL_TIMER_PANEL_ID | POPUP_PANEL_ID | OLD_EDITS_PANEL_ID
+      CALL_TIMER_PANEL_ID
+         | POPUP_PANEL_ID
+         | OLD_EDITS_PANEL_ID
+         | MEMBERS_PANEL_ID
    )
 }
 
@@ -167,7 +195,38 @@ pub(super) fn revoke_plugin(plugin_id: &str) {
       CALL_TIMER_PLUGIN_ID => show_time(None),
       NOTIFIER_PLUGIN_ID => leaving::watch(false),
       LOGGER_PLUGIN_ID => forget_old_edits(),
+      MEMBERS_PLUGIN_ID => hide_members(),
       _ => {},
+   }
+}
+
+fn show_members(payload: &str) -> Result<(), HostError> {
+   let members: Members = serde_json::from_str(payload).map_err(|_| HostError::InvalidArgument)?;
+   if members.reset {
+      member_count::clear();
+   }
+   let guilds = members
+      .guilds
+      .into_iter()
+      .map(|(id, online, total, voice)| {
+         let id = id.parse::<u64>().map_err(|_| HostError::InvalidArgument)?;
+         Ok((id, Counts {
+            online,
+            total,
+            voice,
+         }))
+      });
+   member_count::set(guilds.collect::<Result<Vec<_>, HostError>>()?);
+   if member_count::show(members.list, members.voice) {
+      mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
+   }
+   Ok(())
+}
+
+fn hide_members() {
+   member_count::clear();
+   if member_count::show(false, true) {
+      mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
    }
 }
 
@@ -202,16 +261,7 @@ fn show_popup(payload: &str) -> Result<(), HostError> {
 fn show_time(text: Option<&str>) {
    match voice_timer::set(text) {
       Change::None => {},
-      Change::Text => {
-         let is_done = match voice_timer::redraw() {
-            Redraw::None => true,
-            Redraw::View(view) => crate::actions::notify_view(view),
-            Redraw::Window => false,
-         };
-         if !is_done {
-            crate::ui_tap::request_refresh();
-         }
-      },
+      Change::Text => voice_timer::PLACE.refresh(),
       Change::Presence => {
          // The plugin counts in ticks, which nothing else needs.
          v2_timers::set_ticking(text.is_some());
@@ -295,5 +345,38 @@ mod tests {
          assert!(handle_remove_panel_item("other", id));
       }
       assert!(!handle_remove_panel_item(CALL_TIMER_PLUGIN_ID, "another"));
+   }
+
+   #[test]
+   fn takes_only_what_its_plugins_send() {
+      let item = |id: &str, title: serde_json::Value| {
+         UiPanelItem {
+            id:        id.to_owned(),
+            title:     title.to_string(),
+            subtitle:  None,
+            action_id: None,
+         }
+      };
+      let members = json!({ "list": true, "voice": true, "guilds": [["x", 1, 2, 3]] });
+      for (plugin, id, title) in [
+         (MEMBERS_PLUGIN_ID, MEMBERS_PANEL_ID, members),
+      ] {
+         let item = item(id, title);
+         assert_eq!(
+            handle_upsert_panel_item(plugin, &item),
+            Some(Err(HostError::InvalidArgument)),
+            "{id}"
+         );
+         assert_eq!(
+            handle_upsert_panel_item("other", &item),
+            Some(Err(HostError::PermissionDenied)),
+            "{id}"
+         );
+      }
+      let members: Members = serde_json::from_value(json!({
+         "list": true, "voice": false, "reset": true, "guilds": [["7", null, 5, 0]],
+      }))
+      .unwrap();
+      assert_eq!(members.guilds, [("7".to_owned(), None, 5, 0)]);
    }
 }

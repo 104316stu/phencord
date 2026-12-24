@@ -3,7 +3,6 @@
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
-mod format;
 mod parse;
 
 use std::collections::{
@@ -12,10 +11,6 @@ use std::collections::{
    VecDeque,
 };
 
-pub use format::{
-   build_css,
-   format_member_count_summary,
-};
 use parse::{
    GuildDeletePayload,
    GuildMemberListUpdatePayload,
@@ -29,7 +24,6 @@ use phencord_sdk::{
    Cx,
    CxV2,
    GatewayEvent,
-   HostApiV2,
    Plugin,
    PluginError,
    PluginManifest,
@@ -37,11 +31,14 @@ use phencord_sdk::{
    PluginV2,
    SettingValue,
    Settings,
+   UiPanelItem,
 };
 use serde_json::json;
 
-pub const PANEL_ID: &str = "memberCount";
-const MAX_PANEL_ROWS: usize = 8;
+/// Phencord draws the row above the member list from this panel item.
+pub const PANEL_ID: &str = "memberCount:numbers";
+/// Servers in one panel item, whose text may have 2 KiB.
+const MAX_GUILDS_PER_ITEM: usize = 24;
 const MAX_GUILDS: usize = 512;
 const MAX_VOICE_USERS_PER_GUILD: usize = 512;
 const MAX_TOTAL_VOICE_USERS: usize = 8192;
@@ -77,7 +74,8 @@ pub struct MemberCountSettings {
 pub struct GuildMemberCountEntry {
    pub name:     String,
    pub total:    u64,
-   pub online:   u64,
+   /// `None` until Discord told.
+   pub online:   Option<u64>,
    pub in_voice: BTreeSet<String>,
 }
 
@@ -89,8 +87,8 @@ pub struct GuildMemberCountEntry {
     tags = ["Servers", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, DynamicTheme],
-    needs_v2 = [SettingsPanelSnapshot],
+    needs = [Gateway, UiSurface],
+    needs_v2 = [],
     gateway_events = [
         "READY",
         "READY_SUPPLEMENTAL",
@@ -107,7 +105,10 @@ pub struct MemberCount {
    guilds:            BTreeMap<String, GuildMemberCountEntry>,
    order:             VecDeque<String>,
    total_voice_users: usize,
-   last_panel_json:   Option<String>,
+   /// Servers with other numbers than Phencord knows.
+   changed:           BTreeSet<String>,
+   /// Phencord has to forget the servers it knows.
+   is_new_session:    bool,
 }
 
 impl MemberCount {
@@ -119,47 +120,39 @@ impl MemberCount {
       self.total_voice_users
    }
 
-   /// Returns live per-guild `(guild_name, formatted_summary)` rows observed
-   /// from Gateway events.
-   pub fn live_member_counts_snapshot(&self, show_voice: bool) -> Vec<(String, String)> {
-      self
-         .guilds
-         .values()
-         .map(|g| {
-            let summary = format_member_count_summary(
-               g.online,
-               g.total,
-               Some(g.in_voice.len() as u64),
-               show_voice,
-            );
-            (g.name.clone(), summary)
-         })
-         .collect()
-   }
-
-   /// Formats the bounded JSON snapshot pushed to
-   /// `host-ui-tap::publish-panel-snapshot`.
-   pub fn panel_snapshot_json(&self, show_voice: bool) -> String {
-      let rows: Vec<String> = self
-         .live_member_counts_snapshot(show_voice)
-         .into_iter()
-         .take(MAX_PANEL_ROWS)
-         .map(|(gname, summary)| format!("{gname}: {summary}"))
-         .collect();
-      json!({
-          "voiceActivity": show_voice,
-          "rows": rows,
-      })
-      .to_string()
-   }
-
-   fn publish_panel_if_changed(&mut self, show_voice: bool, host: &mut dyn HostApiV2) {
-      let payload = self.panel_snapshot_json(show_voice);
-      if self.last_panel_json.as_deref() == Some(payload.as_str()) {
-         return;
-      }
-      if host.publish_panel_snapshot(PANEL_ID, &payload).is_ok() {
-         self.last_panel_json = Some(payload);
+   /// Tells Phencord the settings and what changed.
+   fn publish(&mut self, cx: &mut CxV2<'_, MemberCountSettings>) {
+      let settings = *cx.settings();
+      let mut changed = std::mem::take(&mut self.changed).into_iter().peekable();
+      loop {
+         let guilds: Vec<_> = changed
+            .by_ref()
+            .filter_map(|id| {
+               let guild = self.guilds.get(&id)?;
+               Some((id, guild.online, guild.total, guild.in_voice.len()))
+            })
+            .take(MAX_GUILDS_PER_ITEM)
+            .collect();
+         let item = UiPanelItem {
+            id:        PANEL_ID.to_owned(),
+            title:     json!({
+               "list": settings.member_list,
+               "voice": settings.voice_activity,
+               "reset": self.is_new_session,
+               "guilds": guilds,
+            })
+            .to_string(),
+            subtitle:  None,
+            action_id: None,
+         };
+         if cx.ui().upsert_panel_item(&item).is_err() {
+            cx.log().warn("[memberCount] the numbers were not taken");
+            return;
+         }
+         self.is_new_session = false;
+         if changed.peek().is_none() {
+            return;
+         }
       }
    }
 
@@ -173,10 +166,12 @@ impl MemberCount {
          .or(guild.name)
          .unwrap_or_else(|| id.clone());
       let total = guild.member_count.unwrap_or(0);
-      let online = match guild.approximate_presence_count.unwrap_or(0) {
-         0 => guild.presences,
-         n => n,
-      };
+      let online = guild
+         .approximate_presence_count
+         .filter(|&n| n > 0)
+         .or((guild.presences > 0).then_some(guild.presences))
+         // A list seen before knows better than nothing.
+         .or_else(|| self.guilds.get(&id)?.online);
 
       if let Some(prev) = self.guilds.remove(&id) {
          self.total_voice_users = self.total_voice_users.saturating_sub(prev.in_voice.len());
@@ -214,6 +209,7 @@ impl MemberCount {
       }
 
       self.order.push_back(id.clone());
+      self.changed.insert(id.clone());
       self.guilds.insert(id, GuildMemberCountEntry {
          name,
          total,
@@ -241,6 +237,7 @@ impl MemberCount {
       let Some(entry) = self.guilds.get_mut(gid) else {
          return;
       };
+      let before = entry.in_voice.len();
       if vs.channel_id.is_some() {
          if entry.in_voice.contains(&uid) {
             return;
@@ -256,37 +253,10 @@ impl MemberCount {
       } else if entry.in_voice.remove(&uid) {
          self.total_voice_users = self.total_voice_users.saturating_sub(1);
       }
-   }
-   pub fn enable_with_host(
-      &mut self,
-      settings: &MemberCountSettings,
-      host: &mut dyn HostApiV2,
-   ) -> Result<(), PluginError> {
-      let css = build_css(settings);
-      host.set_css(&css)?;
-      self.last_panel_json = None;
-      self.publish_panel_if_changed(settings.voice_activity, host);
-      Ok(())
-   }
-
-   pub fn disable_with_host(&mut self, host: &mut dyn HostApiV2) {
-      self.guilds.clear();
-      self.order.clear();
-      self.total_voice_users = 0;
-      self.last_panel_json = None;
-      let _ = host.clear_panel_snapshot(PANEL_ID);
-      let _ = host.clear_css();
-      let _ = host.clear_semantic_tokens();
-   }
-
-   pub fn on_setting_changed_with_host(
-      &mut self,
-      settings: &MemberCountSettings,
-      host: &mut dyn HostApiV2,
-   ) {
-      let css = build_css(settings);
-      let _ = host.set_css(&css);
-      self.publish_panel_if_changed(settings.voice_activity, host);
+      if entry.in_voice.len() != before {
+         let gid = gid.to_owned();
+         self.changed.insert(gid);
+      }
    }
 
    fn apply_gateway_event(&mut self, event: &GatewayEvent) -> bool {
@@ -296,9 +266,8 @@ impl MemberCount {
             let Ok(data) = serde_json::from_str::<ReadyPayload>(&event.payload_json) else {
                return false;
             };
-            self.guilds.clear();
-            self.order.clear();
-            self.total_voice_users = 0;
+            self.forget();
+            self.is_new_session = true;
             for g in data.guilds {
                self.insert_guild(g);
             }
@@ -357,36 +326,34 @@ impl MemberCount {
             else {
                return false;
             };
-            if let Some(entry) = update
+            let online = update.online();
+            let Some((id, entry)) = update
                .guild_id
-               .as_deref()
-               .and_then(|id| self.guilds.get_mut(id))
-            {
-               if let Some(online) = update.online_count {
-                  entry.online = online;
-               }
-               if update.id.as_deref() == Some("everyone") {
-                  if let Some(total) = update.member_count {
-                     entry.total = total;
-                  }
-               }
-               return true;
+               .and_then(|id| Some((self.guilds.get_mut(&id)?, id)))
+               .map(|(entry, id)| (id, entry))
+            else {
+               return false;
+            };
+            let before = (entry.online, entry.total);
+            entry.online = online.or(entry.online);
+            if update.id.as_deref() == Some("everyone") {
+               entry.total = update.member_count.unwrap_or(entry.total);
             }
-            false
+            if (entry.online, entry.total) == before {
+               return false;
+            }
+            self.changed.insert(id);
+            true
          },
          _ => false,
       }
    }
 
-   pub fn on_gateway_event_with_host(
-      &mut self,
-      settings: &MemberCountSettings,
-      event: &GatewayEvent,
-      host: &mut dyn HostApiV2,
-   ) {
-      if self.apply_gateway_event(event) {
-         self.publish_panel_if_changed(settings.voice_activity, host);
-      }
+   fn forget(&mut self) {
+      self.guilds.clear();
+      self.order.clear();
+      self.changed.clear();
+      self.total_voice_users = 0;
    }
 }
 
@@ -408,29 +375,13 @@ impl PluginV2 for MemberCount {
    }
 
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
-      let settings = *cx.settings();
-      let css = build_css(&settings);
-      cx.ui().set_css(&css)?;
-      self.last_panel_json = None;
-      let payload = self.panel_snapshot_json(settings.voice_activity);
-      if cx
-         .ui_tap()
-         .publish_panel_snapshot(PANEL_ID, &payload)
-         .is_ok()
-      {
-         self.last_panel_json = Some(payload);
-      }
+      self.publish(cx);
       Ok(())
    }
 
    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
-      self.guilds.clear();
-      self.order.clear();
-      self.total_voice_users = 0;
-      self.last_panel_json = None;
-      let _ = cx.ui_tap().clear_panel_snapshot(PANEL_ID);
-      let _ = cx.ui().clear_css();
-      let _ = cx.ui().clear_semantic_tokens();
+      self.forget();
+      let _ = cx.ui().remove_panel_item(PANEL_ID);
    }
 
    fn on_setting_changed_v2(
@@ -439,31 +390,12 @@ impl PluginV2 for MemberCount {
       _key: &str,
       _value: &SettingValue,
    ) {
-      let settings = *cx.settings();
-      let css = build_css(&settings);
-      let _ = cx.ui().set_css(&css);
-      let payload = self.panel_snapshot_json(settings.voice_activity);
-      if self.last_panel_json.as_deref() != Some(payload.as_str())
-         && cx
-            .ui_tap()
-            .publish_panel_snapshot(PANEL_ID, &payload)
-            .is_ok()
-      {
-         self.last_panel_json = Some(payload);
-      }
+      self.publish(cx);
    }
 
    fn on_gateway_event_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, event: &GatewayEvent) {
-      if self.apply_gateway_event(event) {
-         let payload = self.panel_snapshot_json(cx.settings().voice_activity);
-         if self.last_panel_json.as_deref() != Some(payload.as_str())
-            && cx
-               .ui_tap()
-               .publish_panel_snapshot(PANEL_ID, &payload)
-               .is_ok()
-         {
-            self.last_panel_json = Some(payload);
-         }
+      if self.apply_gateway_event(event) && (self.is_new_session || !self.changed.is_empty()) {
+         self.publish(cx);
       }
    }
 }

@@ -1,25 +1,55 @@
 //! What Phencord itself adds to Discord's main window, without a plugin that
 //! draws it.
 
-use std::ffi::c_void;
+use std::{
+   ffi::c_void,
+   sync::atomic::{
+      AtomicU32,
+      Ordering,
+   },
+};
 
 use super::super::{
    anchors,
    raw::{
+      ElementId,
       IdPath,
+      children_len,
       insert_child,
    },
 };
 use crate::gpui;
 
-/// Adds to the `Div` with the id `name` at `path`, which is about to be laid
+/// The elements that were found, a bit each.
+static FOUND: AtomicU32 = AtomicU32::new(0);
+
+/// Tells once in the log that `name` is on screen and how many children it has.
+///
+/// # Safety
+/// `div` must be a live `Div` that is not laid out yet.
+unsafe fn found(bit: u32, name: &str, div: *mut u8) {
+   if FOUND.fetch_or(1 << bit, Ordering::Relaxed) & (1 << bit) == 0 {
+      // SAFETY: per the contract.
+      let children = unsafe { children_len(div) };
+      log::info!("ui_tap: found {name} with {children} children");
+   }
+}
+
+/// Adds to the `Div` with the id `id` at `path`, which is about to be laid
 /// out.
 ///
 /// # Safety
 /// `div` must be that live `Div`, `path` its live id path, and `window` the one
 /// it is laid out in.
-pub(super) unsafe fn add(name: &str, path: Option<IdPath>, div: *mut u8, window: *mut c_void) {
-   match name {
+pub(super) unsafe fn add(
+   id: ElementId<'_>,
+   path: Option<IdPath>,
+   div: *mut u8,
+   window: *mut c_void,
+) {
+   // SAFETY: `path` is live.
+   let view = || path.and_then(|p| unsafe { p.nearest_view_id() });
+   match id.name {
       "workspace" => {
          #[cfg(target_os = "windows")]
          if crate::native_input::needs_ui_attach() {
@@ -43,11 +73,19 @@ pub(super) unsafe fn add(name: &str, path: Option<IdPath>, div: *mut u8, window:
          }
       },
       anchors::RTC_CHANNEL => {
-         // SAFETY: `path` is live.
-         let view = path.and_then(|p| unsafe { p.nearest_view_id() });
-         if let Some(elem) = gpui::voice_timer::build(view) {
+         if let Some(elem) = gpui::voice_timer::build(view()) {
             // SAFETY: as above.
             unsafe { insert_child(div, usize::MAX, elem) };
+         }
+      },
+      anchors::CHANNEL_LIST => gpui::member_count::opened(id.number),
+      anchors::DM_LIST => gpui::member_count::opened(None),
+      anchors::MEMBER_LIST => {
+         // SAFETY: as above.
+         unsafe { found(0, id.name, div) };
+         if let Some(elem) = gpui::member_count::build(view()) {
+            // SAFETY: as above.
+            unsafe { insert_child(div, 0, elem) };
          }
       },
       _ => {},

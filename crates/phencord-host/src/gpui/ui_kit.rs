@@ -392,7 +392,7 @@ impl Builder {
 
    /// Replaces the interned label `button_new` got with a string Discord owns.
    /// Without a known label field the (empty) interned one stays.
-   fn set_owned_label(&self, btn: &mut RawButton, label: &str) {
+   pub(super) fn set_owned_label(&self, btn: &mut RawButton, label: &str) {
       let Some(off) = self.sym.button_label_off else {
          return;
       };

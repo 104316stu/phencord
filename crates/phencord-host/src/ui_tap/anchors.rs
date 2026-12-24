@@ -50,6 +50,12 @@ pub(crate) const RTC_PANEL: &str = "rtc-panel";
 /// The name of the channel in the voice panel, seen in `2.0.102170`. Lines
 /// added to it go below the name.
 pub(crate) const RTC_CHANNEL: &str = "rtc-channel";
+/// The list of channels of a server, with the id of the server as its number,
+/// and what is there instead for direct messages.
+pub(crate) const CHANNEL_LIST: &str = "channel-list-box";
+pub(crate) const DM_LIST: &str = "dm-list-box";
+/// The column of the member list. Not yet seen on screen.
+pub(crate) const MEMBER_LIST: &str = "member-list-aside";
 pub(crate) const RTC_STATUS_BLOCK: &str = "rtc-status-block";
 pub(crate) const RTC_CHANNEL_LINE: &str = "rtc-channel-line";
 pub(crate) const RTC_STATUS_BOX: &str = "rtc-status-box";
