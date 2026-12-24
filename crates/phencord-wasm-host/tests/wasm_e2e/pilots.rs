@@ -603,7 +603,8 @@ fn call_timer_e2e() {
    backend.set_current_user_id(Some("me"));
    backend.set_now_ms(10_000);
    host.enable_plugin("callTimer").expect("enable");
-   assert!(backend.snapshot().css.contains_key("callTimer"));
+   let people = &backend.snapshot().panel_items["callTimer"]["call-timer:people"];
+   assert!(people.title.contains(r#""reset":true"#));
 
    host.dispatch_gateway_event(&gw(
       "VOICE_STATE_UPDATE",
@@ -628,12 +629,11 @@ fn call_timer_e2e() {
       Some("me"),
    ));
    let snap = backend.snapshot();
-   assert!(!snap.panel_items.contains_key("callTimer"));
+   assert!(!snap.panel_items["callTimer"].contains_key("call-timer:active"));
    assert!(snap.toasts.is_empty());
 
    host.disable_plugin("callTimer");
    let after = backend.snapshot();
-   assert_eq!(after.css.get("callTimer"), None);
    assert!(!after.panel_items.contains_key("callTimer"));
 }
 

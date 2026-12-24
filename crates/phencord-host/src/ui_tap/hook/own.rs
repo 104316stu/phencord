@@ -3,9 +3,12 @@
 
 use std::{
    ffi::c_void,
-   sync::atomic::{
-      AtomicU32,
-      Ordering,
+   sync::{
+      Once,
+      atomic::{
+         AtomicU32,
+         Ordering,
+      },
    },
 };
 
@@ -33,6 +36,30 @@ unsafe fn found(bit: u32, name: &str, div: *mut u8) {
       let children = unsafe { children_len(div) };
       log::info!("ui_tap: found {name} with {children} children");
    }
+}
+
+/// Tells once in the log what the card of a person is inside of, to see which
+/// id has the person. Every digit is masked.
+///
+/// # Safety
+/// `path` must be live.
+unsafe fn log_card_path(path: Option<IdPath>) {
+   static FIRST: Once = Once::new();
+   FIRST.call_once(|| {
+      let ids: Vec<String> = path
+         .into_iter()
+         .flat_map(|path| {
+            // SAFETY: `path` is live and `i < len`.
+            (0..path.len()).filter_map(move |i| unsafe { path.get(i) })
+         })
+         .map(|id| {
+            let name = id.name.replace(|c: char| c.is_ascii_digit(), "#");
+            let digits = id.number.map_or(0, |number| number.to_string().len());
+            format!("{name}({digits})")
+         })
+         .collect();
+      log::info!("callTimer: the card is in {}", ids.join(" > "));
+   });
 }
 
 /// Adds to the `Div` with the id `id` at `path`, which is about to be laid
@@ -90,6 +117,8 @@ pub(super) unsafe fn add(
       anchors::VOICE_CARD => {
          // SAFETY: as above.
          unsafe { found(2, id.name, div) };
+         // SAFETY: as above.
+         unsafe { log_card_path(path) };
          let around = path.into_iter().flat_map(|p| {
             (0..p.len())
                .rev()
@@ -102,6 +131,11 @@ pub(super) unsafe fn add(
          }
       },
       anchors::VOICE_CARD_AVATAR => {
+         static FIRST: Once = Once::new();
+         FIRST.call_once(|| {
+            let has = id.number.is_some();
+            log::info!("callTimer: found the picture of the card, with a number: {has}");
+         });
          if let Some(number) = id.number {
             gpui::voice_hover::is_about(number);
          }
