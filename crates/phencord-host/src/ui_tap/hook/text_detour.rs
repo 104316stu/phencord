@@ -27,6 +27,7 @@ use super::{
 use crate::ui_tap::{
    raw::IdPath,
    text::{
+      self,
       BuilderArgs,
       TextContext,
       find_runs,
@@ -57,7 +58,10 @@ pub(in crate::ui_tap) unsafe extern "C-unwind" fn text_model_detour(
       // this returns.
       let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
          match find_runs(model, &args) {
-            Some(found) => after_text(found),
+            Some(found) => {
+               color_old_edits(found, window);
+               after_text(found);
+            },
             None => warn_unknown_model(),
          }
       }));
@@ -68,6 +72,9 @@ pub(in crate::ui_tap) unsafe extern "C-unwind" fn text_model_detour(
 /// Whether [`after_text`] has something to do for the text being laid out. Most
 /// texts concern nobody.
 fn is_wanted() -> bool {
+   if crate::gpui::old_edits::is_any() {
+      return true;
+   }
    let by_frame = STACK.with_borrow(|s| {
       s.last().is_some_and(|f| {
          f.meta.scopes != 0 || f.meta.wasm_scopes != 0 || f.meta.theme_text_color.is_some()
@@ -76,6 +83,21 @@ fn is_wanted() -> bool {
    by_frame
       || (crate::wasm_v2_io::has_ui_text_scopes()
          && wasm_tap::wasm_table().is_some_and(|t| t.scopes_overflow))
+}
+
+/// Colours the old versions of a message, if the text has any.
+///
+/// # Safety
+/// As for [`after_text`], for the live `window`.
+unsafe fn color_old_edits(model: *mut u8, window: *mut c_void) {
+   if crate::gpui::old_edits::is_any() {
+      let id_stack_off = SYMS.get().and_then(|syms| syms.window_id_stack_off);
+      // SAFETY: `model` is the text model the original just built.
+      unsafe {
+         text::dim_old_edits(model);
+         text::note_edited(model, window, id_stack_off);
+      }
+   }
 }
 
 fn warn_unknown_model() {
