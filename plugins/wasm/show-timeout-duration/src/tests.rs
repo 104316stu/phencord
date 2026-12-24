@@ -3,16 +3,16 @@ use phencord_sdk::{
    Grant,
    GrantV2,
    ImplementedHooks,
+   RestInterceptClass,
+   RestInterceptEvent,
    SelectChoice,
    SettingKind,
    SettingValue,
    UiAncestorInfo,
    UiElement,
    UiLeafElement,
-   UiLeafTarget,
    UiNodeSnapshot,
    UiOp,
-   UiTarget,
    testing::TestHarnessV2,
 };
 
@@ -26,41 +26,40 @@ fn gw(name: &str, payload_json: &str) -> GatewayEvent {
    }
 }
 
-fn node_with_idx(
-   matched_target_idx: u16,
-   id_name: Option<&str>,
-   id_number: Option<u64>,
-   ancestors: Vec<UiAncestorInfo>,
-) -> UiNodeSnapshot {
+const GUILD: &str = "100000000000000001";
+const USER: &str = "200000000000000001";
+const MESSAGE: &str = "300000000000000001";
+
+fn node(id_name: &str, matched_target_idx: u16, around: &str) -> UiNodeSnapshot {
    UiNodeSnapshot {
       node_handle: 0,
       matched_target_idx,
-      id_name: id_name.map(str::to_owned),
-      id_number,
+      id_name: Some(id_name.to_owned()),
+      id_number: None,
       automation_id: None,
       label: None,
       child_count: 1,
       background_rgba: None,
-      view_id: None,
+      view_id: Some(5),
       nearest_id: None,
-      ancestors,
+      ancestors: vec![UiAncestorInfo {
+         id_name:       Some(around.to_owned()),
+         id_number:     None,
+         automation_id: None,
+         label:         None,
+      }],
    }
 }
 
-fn node(
-   id_name: Option<&str>,
-   id_number: Option<u64>,
-   ancestors: Vec<UiAncestorInfo>,
-) -> UiNodeSnapshot {
-   node_with_idx(0, id_name, id_number, ancestors)
-}
-
-fn guild_ancestor(gid: u64) -> UiAncestorInfo {
-   UiAncestorInfo {
-      id_name:       Some("channel-list-box".to_owned()),
-      id_number:     Some(gid),
-      automation_id: None,
-      label:         None,
+fn messages(guild_id: Option<&str>) -> RestInterceptEvent {
+   RestInterceptEvent {
+      class:       RestInterceptClass::ChannelMessages,
+      status_code: 200,
+      channel_id:  None,
+      guild_id:    guild_id.map(str::to_owned),
+      body_json:   format!(
+         r#"[{{"id":"{MESSAGE}","author":{{"id":"{USER}","username":"alice"}}}}]"#
+      ),
    }
 }
 
@@ -83,10 +82,15 @@ fn manifest_matches_catalog_exactly() {
       Grant::Time,
       Grant::UiSurface
    ]);
-   assert_eq!(m.needs_v2, vec![GrantV2::UiTapLayout, GrantV2::Timers]);
+   assert_eq!(m.needs_v2, vec![
+      GrantV2::UiTapLayout,
+      GrantV2::Timers,
+      GrantV2::DiscordRestIntercept
+   ]);
    assert_eq!(m.gateway_events, vec![
       "GUILD_CREATE",
       "GUILD_MEMBER_UPDATE",
+      "GUILD_MEMBER_LIST_UPDATE",
       "MESSAGE_CREATE",
       "MESSAGE_UPDATE",
    ]);
@@ -164,142 +168,123 @@ fn formats_remaining_durations_cleanly() {
    assert_eq!(format_remaining_duration(0), "0s");
 }
 
+fn text(ops: &[UiOp]) -> &str {
+   match ops {
+      [UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(spec)))] => &spec.text,
+      other => panic!("expected a text, got {other:?}"),
+   }
+}
+
+fn timed_out(until: &str) -> GatewayEvent {
+   gw(
+      "GUILD_MEMBER_UPDATE",
+      &format!(
+         r#"{{"guild_id":"{GUILD}","user":{{"id":"{USER}"}},"communication_disabled_until":{until}}}"#
+      ),
+   )
+}
+
 #[test]
-fn gateway_timer_lifecycle_and_display_styles() {
+fn shows_the_time_at_the_icon_of_discord() {
    let mut h = TestHarnessV2::<ShowTimeoutDuration>::new();
    let base_ms = parse_rfc3339_utc_ms("2026-01-01T00:00:00Z").expect("valid timestamp");
    h.host_mut().v1.unix_ms = base_ms;
    h.enable().expect("enable ok");
+   assert_eq!(h.host().ui_targets, timeout_targets());
+   let icon = node(&format!("timeout-icon-{MESSAGE}"), 0, "msg");
 
-   // No timer is armed until an active timeout exists.
-   assert!(h.host().active_timers.is_empty());
+   assert!(h.dispatch_ui(&icon).is_empty(), "nobody is known");
+   h.dispatch_rest_intercept(&messages(Some(GUILD)));
+   assert_eq!(h.plugin().cached_msg_author_count(), 1);
+   assert!(h.dispatch_ui(&icon).is_empty(), "not timed out");
+   h.dispatch_gateway(&timed_out(r#""2025-12-31T23:59:59Z""#));
+   assert_eq!(h.plugin().tracked_timeout_count(), 0, "over");
    assert_eq!(h.plugin().active_timer_id(), None);
-   // Exactly one member anchor (`member-styled-name-`) plus chat
-   // `username-badges-` is registered.
-   assert_eq!(h.host().ui_targets, vec![
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         "member-styled-name-".to_owned()
-      )),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         "username-badges-".to_owned()
-      )),
-   ]);
 
-   // Already-expired timeout is ignored.
-   h.dispatch_gateway(&gw(
-        "GUILD_MEMBER_UPDATE",
-        r#"{"guild_id":"100000000000000001","user":{"id":"200000000000000001"},"communication_disabled_until":"2025-12-31T23:59:59Z"}"#,
-    ));
-   assert_eq!(h.plugin().tracked_timeout_count(), 0);
-   assert!(h.host().active_timers.is_empty());
+   h.dispatch_gateway(&timed_out(r#""2026-01-03T04:12:00Z""#));
+   assert_eq!(text(&h.dispatch_ui(&icon)), "2d 4h 12m timeout remaining");
+   // The part inside of it does not say it again.
+   let inside = node("timeout-text", 1, &format!("message-row-{MESSAGE}"));
+   assert!(h.dispatch_ui(&inside).is_empty());
 
-   // GUILD_CREATE seeds timed-out member and arms one repeating timer.
-   h.dispatch_gateway(&gw(
-        "GUILD_CREATE",
-        r#"{"id":"100000000000000001","members":[
-            {"user":{"id":"200000000000000001"},"communication_disabled_until":"2026-01-03T04:12:00Z"},
-            {"user":{"id":"200000000000000002"},"communication_disabled_until":null}
-        ]}"#,
-    ));
-   assert_eq!(h.plugin().tracked_timeout_count(), 1);
-   let timer_id = h.plugin().active_timer_id().expect("timer armed");
-   assert_eq!(h.host().active_timers.get(&timer_id), Some(&(30_000, true)));
-   assert_eq!(
-      h.plugin()
-         .remaining_for_user(Some("100000000000000001"), "200000000000000001", base_ms)
-         .as_deref(),
-      Some("2d 4h 12m")
-   );
-
-   // Inline display style emits text element only on canonical
-   // `member-styled-name-` anchor.
-   let ops = h.dispatch_ui(&node(
-      Some("member-styled-name-200000000000000001"),
-      None,
-      vec![guild_ancestor(100_000_000_000_000_001)],
-   ));
-   assert_eq!(ops.len(), 1);
-   match &ops[0] {
-      UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(spec))) => {
-         assert_eq!(spec.text, " (2d 4h 12m)");
-         assert_eq!(spec.tooltip.as_deref(), Some("Timed out for 2d 4h 12m"));
-      },
-      other => panic!("expected text element, got {other:?}"),
-   }
-
-   // Nested `member-row-`, `member-avatar-`, and `member-row-host-` must emit
-   // zero elements.
-   for other_id in [
-      "member-row-200000000000000001-0",
-      "member-avatar-200000000000000001",
-      "member-row-host-200000000000000001-0",
-   ] {
-      assert!(
-         h.dispatch_ui(&node(Some(other_id), None, vec![guild_ancestor(
-            100_000_000_000_000_001
-         )],))
-            .is_empty()
-      );
-   }
-
-   // Switching to tooltip mode emits icon with duration tooltip instead of
-   // inline text.
    h.set_setting("displayStyle", SettingValue::String("tooltip".to_owned()));
-   let ops = h.dispatch_ui(&node(
-      Some("member-styled-name-200000000000000001"),
-      None,
-      vec![guild_ancestor(100_000_000_000_000_001)],
-   ));
-   match &ops[0] {
-      UiOp::PushElement(UiElement::Leaf(UiLeafElement::Icon(spec))) => {
-         assert_eq!(spec.icon_name, "CircleInformation");
-         assert_eq!(spec.tooltip.as_deref(), Some("Timed out for 2d 4h 12m"));
+   match &h.dispatch_ui(&icon)[..] {
+      [UiOp::PushElement(UiElement::Leaf(UiLeafElement::Icon(spec)))] => {
+         assert_eq!(
+            spec.tooltip.as_deref(),
+            Some("alice has 2d 4h 12m remaining in timeout.")
+         );
       },
-      other => panic!("expected icon element, got {other:?}"),
+      other => panic!("expected an icon, got {other:?}"),
    }
-
-   // Timer ticks use wall-clock unix_ms (NOT monotonic parameter) and
-   // auto-cancel after expiry.
-   h.host_mut().v1.unix_ms = parse_rfc3339_utc_ms("2026-01-03T04:12:01Z").expect("valid");
-   h.dispatch_timer(timer_id, 42_000);
-   assert_eq!(h.plugin().tracked_timeout_count(), 0);
+   h.dispatch_gateway(&timed_out("null"));
+   assert!(h.dispatch_ui(&icon).is_empty());
    assert_eq!(h.plugin().active_timer_id(), None);
-   assert!(h.host().active_timers.is_empty());
-   assert!(h.host().cancelled_timers.contains(&timer_id));
-   assert!(h.host().v1.badges.is_empty());
 }
 
 #[test]
-fn clear_update_and_disable_clean_up_timers_and_badges() {
+fn the_text_is_used_when_there_is_no_icon_around_it() {
    let mut h = TestHarnessV2::<ShowTimeoutDuration>::new();
-   h.host_mut().v1.unix_ms = parse_rfc3339_utc_ms("2026-01-01T00:00:00Z").expect("valid");
+   h.host_mut().v1.unix_ms = parse_rfc3339_utc_ms("2026-01-01T00:00:00Z").unwrap();
    h.enable().expect("enable ok");
-
    h.dispatch_gateway(&gw(
-        "GUILD_MEMBER_UPDATE",
-        r#"{"guild_id":"100000000000000001","user":{"id":"200000000000000009"},"communication_disabled_until":"2026-01-01T01:00:00Z"}"#,
-    ));
-   assert_eq!(h.plugin().tracked_timeout_count(), 1);
-   let tid = h.plugin().active_timer_id().expect("timer armed");
-
+      "MESSAGE_CREATE",
+      &format!(r#"{{"id":"{MESSAGE}","guild_id":"{GUILD}","author":{{"id":"{USER}"}}}}"#),
+   ));
    h.dispatch_gateway(&gw(
-        "GUILD_MEMBER_UPDATE",
-        r#"{"guild_id":"100000000000000001","user":{"id":"200000000000000009"},"communication_disabled_until":null}"#,
-    ));
+      "GUILD_MEMBER_LIST_UPDATE",
+      &format!(
+         r#"{{"guild_id":"{GUILD}","ops":[{{"op":"SYNC","items":[{{"group":{{"id":"online"}}}},
+         {{"member":{{"user":{{"id":"{USER}"}},"communication_disabled_until":"2026-01-01T02:00:00Z"}}}}]}}]}}"#
+      ),
+   ));
+   let inside = node("timeout-text", 1, &format!("message-row-{MESSAGE}"));
+   assert_eq!(text(&h.dispatch_ui(&inside)), "2h timeout remaining");
+   assert!(h.dispatch_ui(&node("timeout-text", 1, "other")).is_empty());
+}
+
+#[test]
+fn counts_only_while_it_is_shown() {
+   let mut h = TestHarnessV2::<ShowTimeoutDuration>::new();
+   h.host_mut().v1.unix_ms = parse_rfc3339_utc_ms("2026-01-01T00:00:00Z").unwrap();
+   h.enable().expect("enable ok");
+   h.dispatch_rest_intercept(&messages(Some(GUILD)));
+   h.dispatch_gateway(&timed_out(r#""2026-01-01T00:01:00Z""#));
+   let timer = h.plugin().active_timer_id().expect("a timer");
+   assert_eq!(h.host().active_timers.get(&timer), Some(&(1_000, true)));
+   h.dispatch_timer(timer, 0);
+   assert!(h.host().notified_views.is_empty(), "nothing to draw");
+   h.dispatch_ui(&node(&format!("timeout-icon-{MESSAGE}"), 0, "msg"));
+   h.dispatch_timer(timer, 0);
+   h.dispatch_timer(timer, 0);
+   assert_eq!(h.host().notified_views, [5]);
+
+   h.host_mut().v1.unix_ms = parse_rfc3339_utc_ms("2026-01-01T00:01:01Z").unwrap();
+   h.dispatch_timer(timer, 0);
    assert_eq!(h.plugin().tracked_timeout_count(), 0);
-   assert_eq!(h.plugin().active_timer_id(), None);
-   assert!(h.host().cancelled_timers.contains(&tid));
-
-   h.dispatch_gateway(&gw(
-        "GUILD_MEMBER_UPDATE",
-        r#"{"guild_id":"100000000000000001","user":{"id":"200000000000000010"},"communication_disabled_until":"2026-01-01T02:00:00Z"}"#,
-    ));
-   let tid2 = h.plugin().active_timer_id().expect("timer re-armed");
+   assert!(h.host().active_timers.is_empty());
    h.disable();
-   assert_eq!(h.plugin().tracked_timeout_count(), 0);
-   assert!(h.host().cancelled_timers.contains(&tid2));
-   assert!(h.host().v1.badges.is_empty());
+   assert_eq!(h.plugin().cached_msg_author_count(), 0);
    assert!(h.host().ui_targets.is_empty());
+}
+
+#[test]
+fn authors_are_bounded_and_kept_by_a_part_of_a_message() {
+   let mut authors = state::MsgAuthorCache::default();
+   let msg = |id: u64, author: &str| -> state::MessagePayload {
+      serde_json::from_str(&format!(r#"{{"id":"{id}"{author}}}"#)).unwrap()
+   };
+   let first = 400_000_000_000_000_000_u64;
+   let author = format!(r#","author":{{"id":"{USER}"}}"#);
+   for id in first..first + MAX_MSG_AUTHORS as u64 + 10 {
+      authors.record(&msg(id, &author), Some(GUILD));
+   }
+   assert_eq!(authors.len(), MAX_MSG_AUTHORS);
+   assert_eq!(authors.lookup(first), None);
+   let last = first + MAX_MSG_AUTHORS as u64;
+   authors.record(&msg(last, ""), None);
+   authors.record(&msg(last, &author), None);
+   assert_eq!(authors.lookup(last).unwrap().guild.as_deref(), Some(GUILD));
 }
 
 #[test]
@@ -339,127 +324,6 @@ fn ignores_unknown_gateway_events_without_parsing() {
    h.enable().expect("enable ok");
    h.dispatch_gateway(&gw("PRESENCE_UPDATE", "{not-json"));
    assert_eq!(h.plugin().tracked_timeout_count(), 0);
-}
-
-#[test]
-fn username_badges_resolves_message_id_via_author_cache_and_rejects_raw_user_id() {
-   let mut h = TestHarnessV2::<ShowTimeoutDuration>::new();
-   let base_ms = parse_rfc3339_utc_ms("2026-01-01T00:00:00Z").expect("valid timestamp");
-   h.host_mut().v1.unix_ms = base_ms;
-   h.enable().expect("enable ok");
-
-   let gid = "100000000000000001";
-   let timed_out_uid = "200000000000000001";
-   let other_uid = "200000000000000002";
-   let msg_id = "300000000000000001";
-
-   h.dispatch_gateway(&gw(
-        "GUILD_MEMBER_UPDATE",
-        &format!(
-            r#"{{"guild_id":"{gid}","user":{{"id":"{timed_out_uid}"}},"communication_disabled_until":"2026-01-01T02:00:00Z"}}"#
-        ),
-    ));
-
-   // Even if `username-badges-<id>` carries a snowflake equal to a timed-out
-   // user_id, it must NOT resolve directly.
-   assert!(
-      h.dispatch_ui(&node_with_idx(
-         1,
-         Some(&format!("username-badges-{timed_out_uid}")),
-         None,
-         vec![guild_ancestor(100_000_000_000_000_001)],
-      ))
-      .is_empty()
-   );
-
-   // Hydrate `msg_id -> (timed_out_uid, gid)` via MESSAGE_CREATE; now
-   // `username-badges-<msg_id>` resolves.
-   h.dispatch_gateway(&gw(
-      "MESSAGE_CREATE",
-      &format!(r#"{{"id":"{msg_id}","guild_id":"{gid}","author":{{"id":"{timed_out_uid}"}}}}"#),
-   ));
-   assert_eq!(h.plugin().cached_msg_author_count(), 1);
-   let ops = h.dispatch_ui(&node_with_idx(
-      1,
-      Some(&format!("username-badges-{msg_id}")),
-      None,
-      Vec::new(),
-   ));
-   assert_eq!(ops.len(), 1);
-   match &ops[0] {
-      UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(spec))) => {
-         assert_eq!(spec.text, " (2h)");
-      },
-      other => panic!("expected text element, got {other:?}"),
-   }
-
-   // Mismatched target idx never emits.
-   assert!(
-      h.dispatch_ui(&node_with_idx(
-         0,
-         Some(&format!("username-badges-{msg_id}")),
-         None,
-         Vec::new(),
-      ))
-      .is_empty()
-   );
-
-   // Partial MESSAGE_UPDATE without author preserves existing mapping; update
-   // with new author replaces it.
-   h.dispatch_gateway(&gw("MESSAGE_UPDATE", &format!(r#"{{"id":"{msg_id}"}}"#)));
-   assert_eq!(
-      h.dispatch_ui(&node_with_idx(
-         1,
-         Some(&format!("username-badges-{msg_id}")),
-         None,
-         Vec::new(),
-      ))
-      .len(),
-      1
-   );
-   h.dispatch_gateway(&gw(
-      "MESSAGE_UPDATE",
-      &format!(r#"{{"id":"{msg_id}","author":{{"id":"{other_uid}"}}}}"#),
-   ));
-   assert!(
-      h.dispatch_ui(&node_with_idx(
-         1,
-         Some(&format!("username-badges-{msg_id}")),
-         None,
-         Vec::new(),
-      ))
-      .is_empty()
-   );
-
-   // Small non-snowflake id_number never short-circuits ancestor lookup.
-   assert!(
-      extract_member_user_id(&node(Some("member-styled-name"), Some(2), vec![
-         UiAncestorInfo {
-            id_name:       Some(format!("member-styled-name-{timed_out_uid}")),
-            id_number:     None,
-            automation_id: None,
-            label:         None,
-         }
-      ],))
-      .as_deref()
-         == Some(timed_out_uid)
-   );
-   assert_eq!(
-      extract_member_user_id(&node(Some("member-styled-name"), Some(2), Vec::new())),
-      None
-   );
-
-   // Bounded msg_authors cache evicts oldest entry past MAX_MSG_AUTHORS.
-   for i in 0..(MAX_MSG_AUTHORS + 10) {
-      let mid = 400_000_000_000_000_000u64 + i as u64;
-      h.dispatch_gateway(&gw(
-         "MESSAGE_CREATE",
-         &format!(r#"{{"id":"{mid}","guild_id":"{gid}","author":{{"id":"{timed_out_uid}"}}}}"#),
-      ));
-   }
-   assert_eq!(h.plugin().cached_msg_author_count(), MAX_MSG_AUTHORS);
-   h.disable();
-   assert_eq!(h.plugin().cached_msg_author_count(), 0);
 }
 
 #[test]

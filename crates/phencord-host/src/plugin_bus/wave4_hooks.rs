@@ -125,6 +125,9 @@ pub(super) unsafe fn sync_wave4_hooks(
          base_live, sigs, attach_all, outcome, summary,
       );
       super::dm_pins_hooks::sync_dm_pin_hooks(base_live, sigs, attach_all, outcome, summary);
+      super::server_hints_hooks::sync_server_hint_hooks(
+         base_live, sigs, attach_all, outcome, summary,
+      );
       super::hidden_channels_hooks::sync_hidden_channel_hooks(
          base_live, sigs, attach_all, outcome, summary,
       );

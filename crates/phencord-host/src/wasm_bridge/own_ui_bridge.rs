@@ -12,7 +12,10 @@ use phencord_sdk::types::{
 };
 use serde::Deserialize;
 
-use super::v2_timers;
+use super::{
+   server_hints_bridge,
+   v2_timers,
+};
 use crate::{
    gpui::{
       member_count::{
@@ -221,7 +224,7 @@ pub(super) fn handle_upsert_panel_item(
       (SPOTIFY_PLUGIN_ID, SPOTIFY_PANEL_ID) => Some(show_player(&item.title)),
       (GROUPS_PLUGIN_ID, GROUPS_PANEL_ID) => Some(show_groups(&item.title)),
       (_, id) if is_drawn(id) => Some(Err(HostError::PermissionDenied)),
-      _ => None,
+      _ => server_hints_bridge::handle_upsert(plugin_id, item),
    }
 }
 
@@ -240,7 +243,7 @@ pub(super) fn handle_remove_panel_item(plugin_id: &str, id: &str) -> bool {
       (GROUPS_PLUGIN_ID, GROUPS_PANEL_ID) => hide_groups(),
       _ => {},
    }
-   is_drawn(id)
+   is_drawn(id) || server_hints_bridge::handle_remove(plugin_id, id)
 }
 
 /// Whether Phencord draws the panel item with this id itself.
@@ -268,7 +271,7 @@ pub(super) fn revoke_plugin(plugin_id: &str) {
       MEMBERS_PLUGIN_ID => hide_members(),
       SPOTIFY_PLUGIN_ID => hide_player(),
       GROUPS_PLUGIN_ID => hide_groups(),
-      _ => {},
+      _ => server_hints_bridge::revoke_plugin(plugin_id),
    }
 }
 

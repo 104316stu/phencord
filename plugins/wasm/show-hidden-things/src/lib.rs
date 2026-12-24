@@ -60,11 +60,18 @@ use phencord_sdk::{
    UiTextSpec,
    Verdict,
 };
+use serde_json::json;
 
 pub const PANEL_ID: &str = "showHiddenThings";
 /// Matches `POLICY_SHOW_HIDDEN_MOD_VIEW` in
 /// `phencord-host::plugin_bus::wave3_policy`.
 const POLICY_SHOW_HIDDEN_MOD_VIEW: u32 = 1 << 12;
+/// Matches `POLICY_SHOW_HIDDEN_TIMEOUT_PERM` there.
+const POLICY_SHOW_HIDDEN_TIMEOUT_PERM: u32 = 1 << 11;
+/// Phencord reads the servers that paused their invites from this panel item.
+const PAUSED_ITEM_ID: &str = "showHiddenThings:paused";
+/// A panel item takes 2 KiB.
+const MAX_PAUSED_PER_ITEM: usize = 40;
 const PANEL_ITEM_ID: &str = "show-hidden-things-summary";
 const ACTION_SUMMARY: &str = "show-hidden-things-toast";
 const MAX_SURFACE_BADGES: usize = 16;
@@ -149,6 +156,8 @@ pub struct ShowHiddenThings {
    store:         HiddenThingsStore,
    active_badges: BTreeSet<String>,
    last_snapshot: Option<String>,
+   /// The servers Phencord was told, with the time until which they paused.
+   told_paused:   Option<Vec<(String, Option<u64>)>>,
 }
 
 impl ShowHiddenThings {
@@ -156,20 +165,70 @@ impl ShowHiddenThings {
       &self.store
    }
 
-   /// Discord then shows its own "Open in Mod View" in every server.
-   fn sync_mod_view(&mut self, cx: &mut CxV2<'_, ShowHiddenThingsSettings>) {
-      if cx.settings().show_mod_view {
-         let _ = cx
-            .policy()
-            .set_client_ui_policy(POLICY_SHOW_HIDDEN_MOD_VIEW, None, None);
-      } else {
-         let _ = cx.policy().set_client_ui_policy(0, None, None);
+   /// Discord then shows its own "Open in Mod View" in every server, and its
+   /// own icon beside whoever is timed out.
+   fn sync_policy(cx: &mut CxV2<'_, ShowHiddenThingsSettings>) {
+      let settings = *cx.settings();
+      let mut policy = 0;
+      if settings.show_mod_view {
+         policy |= POLICY_SHOW_HIDDEN_MOD_VIEW;
       }
+      if settings.show_timeouts {
+         policy |= POLICY_SHOW_HIDDEN_TIMEOUT_PERM;
+      }
+      let _ = cx.policy().set_client_ui_policy(policy, None, None);
+   }
+
+   /// Tells Phencord which servers paused their invites, so that Discord says
+   /// so in their tooltips.
+   fn sync_paused(&mut self, cx: &mut CxV2<'_, ShowHiddenThingsSettings>, now_ms: u64) {
+      if !cx.settings().show_invites_paused {
+         if self.told_paused.take().is_some() {
+            let _ = cx.ui().remove_panel_item(PAUSED_ITEM_ID);
+         }
+         return;
+      }
+      let paused: Vec<(String, Option<u64>)> = self
+         .store
+         .paused_guilds(now_ms)
+         .into_iter()
+         .map(|server| {
+            let until = server
+               .invites_disabled_until_ms
+               .filter(|_| !server.has_invites_disabled_feature);
+            (server.id.clone(), until)
+         })
+         .collect();
+      if self.told_paused.as_ref() == Some(&paused) {
+         return;
+      }
+      let mut parts = paused.chunks(MAX_PAUSED_PER_ITEM);
+      let mut reset = true;
+      loop {
+         let part = parts.next().unwrap_or_default();
+         let told = cx.ui().upsert_panel_item(&UiPanelItem {
+            id:        PAUSED_ITEM_ID.to_owned(),
+            title:     json!({ "reset": reset, "servers": part }).to_string(),
+            subtitle:  None,
+            action_id: None,
+         });
+         if told.is_err() {
+            cx.log()
+               .warn("[showHiddenThings] the paused servers were not taken");
+            return;
+         }
+         reset = false;
+         if parts.len() == 0 {
+            break;
+         }
+      }
+      self.told_paused = Some(paused);
    }
 
    fn sync_surfaces(&mut self, cx: &mut CxV2<'_, ShowHiddenThingsSettings>) {
       let settings = *cx.settings();
       let now_ms = cx.time().unix_ms().unwrap_or(0);
+      self.sync_paused(cx, now_ms);
       let snap = self.store.panel_snapshot_json(
          settings.show_timeouts,
          settings.show_invites_paused,
@@ -298,7 +357,7 @@ impl PluginV2 for ShowHiddenThings {
       cx.rest()
          .subscribe_rest_responses(&[RestInterceptClass::UserProfile])?;
       cx.ui_tap().set_ui_targets(&hidden_things_ui_targets())?;
-      self.sync_mod_view(cx);
+      Self::sync_policy(cx);
       self.sync_surfaces(cx);
       Ok(())
    }
@@ -311,6 +370,9 @@ impl PluginV2 for ShowHiddenThings {
          let _ = cx.ui().remove_badge(&badge_id);
       }
       let _ = cx.ui().remove_panel_item(PANEL_ITEM_ID);
+      if self.told_paused.take().is_some() {
+         let _ = cx.ui().remove_panel_item(PAUSED_ITEM_ID);
+      }
       let _ = cx.rest().subscribe_rest_responses(&[]);
       let _ = cx.policy().set_client_ui_policy(0, None, None);
       let _ = cx.ui_tap().set_ui_targets(&[]);
@@ -326,8 +388,8 @@ impl PluginV2 for ShowHiddenThings {
       if !self.enabled {
          return;
       }
-      if key == "showModView" {
-         self.sync_mod_view(cx);
+      if matches!(key, "showModView" | "showTimeouts") {
+         Self::sync_policy(cx);
       }
       self.sync_surfaces(cx);
    }

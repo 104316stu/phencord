@@ -1,12 +1,11 @@
-//! WASM v0.2 port of `ShowTimeoutDuration` (`showTimeoutDuration`).
+//! `ShowTimeoutDuration` (`showTimeoutDuration`): how long somebody is still
+//! timed out, beside Discord's own icon for it at their messages.
 
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
 mod state;
 mod time_parse;
-
-use std::collections::BTreeSet;
 
 use phencord_sdk::{
    Cx,
@@ -17,10 +16,11 @@ use phencord_sdk::{
    PluginManifest,
    PluginManifestV2,
    PluginV2,
+   RestInterceptClass,
+   RestInterceptEvent,
    SettingValue,
    Settings,
    UiAncestorInfo,
-   UiBadge,
    UiColor,
    UiElement,
    UiIconSpec,
@@ -28,18 +28,18 @@ use phencord_sdk::{
    UiLeafTarget,
    UiNodeSnapshot,
    UiOp,
-   UiSurfaceKind,
    UiTarget,
    UiTextSpec,
+   Verdict,
 };
 use state::{
    GuildCreatePayload,
+   MemberListPayload,
    MemberPayload,
    MessagePayload,
    MsgAuthorCache,
    TimeoutStore,
-   is_snowflake,
-   is_snowflake_u64,
+   parse_messages,
 };
 pub use state::{
    MAX_GUILDS,
@@ -52,12 +52,19 @@ pub use time_parse::{
    parse_rfc3339_utc_ms,
 };
 
-const REFRESH_TIMER_MS: u64 = 30_000;
-const MAX_SYNCED_BADGES: usize = 128;
-const BADGE_PREFIX: &str = "timeout-";
-const COLOR_TIMEOUT_AMBER: u32 = 0xF0B2_32FF;
-const MEMBER_STYLED_NAME_PREFIX: &str = "member-styled-name-";
-const USERNAME_BADGES_PREFIX: &str = "username-badges-";
+const TICK_MS: u64 = 1_000;
+/// Discord's icon with the text for screen readers, `timeout-icon-<message>`,
+/// and the part of it that has the tooltip. Neither was seen on screen yet.
+const ICON: &str = "timeout-icon-";
+const ICON_TEXT: &str = "timeout-text";
+/// What has the id of a message, in a name or beside it.
+const MESSAGE_PREFIXES: &[&str] = &[
+   ICON,
+   "message-row-",
+   "message-header-",
+   "message-content-",
+   "chat-row-",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Settings)]
 pub struct ShowTimeoutDurationSettings {
@@ -77,118 +84,57 @@ pub struct ShowTimeoutDurationSettings {
 
 fn timeout_targets() -> Vec<UiTarget> {
    vec![
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         MEMBER_STYLED_NAME_PREFIX.to_owned(),
-      )),
-      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(
-         USERNAME_BADGES_PREFIX.to_owned(),
-      )),
+      UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(ICON.to_owned())),
+      UiTarget::Leaf(UiLeafTarget::IdOrAutomation(ICON_TEXT.to_owned())),
    ]
 }
 
-fn has_prefix(node: &UiNodeSnapshot, prefix: &str) -> bool {
-   [node.id_name.as_deref(), node.automation_id.as_deref()]
-      .into_iter()
-      .flatten()
-      .any(|s| s.starts_with(prefix))
+fn message_in(name: &str) -> Option<u64> {
+   let rest = MESSAGE_PREFIXES
+      .iter()
+      .find_map(|prefix| name.strip_prefix(prefix))?;
+   let id = rest.split(['-', '.']).next()?;
+   id.parse().ok().filter(|&id| id != 0)
 }
 
-fn parse_prefixed_id(raw: &str, prefixes: &[&str]) -> Option<String> {
-   for prefix in prefixes {
-      if let Some(rest) = raw.strip_prefix(prefix) {
-         let head = rest.split(['-', '.']).next()?;
-         if is_snowflake(head) {
-            return Some(head.to_owned());
-         }
-      }
-   }
-   None
+fn message_of(node: &UiNodeSnapshot) -> Option<u64> {
+   let own = [node.id_name.as_deref(), node.automation_id.as_deref()];
+   own.into_iter().flatten().find_map(message_in).or_else(|| {
+      node.ancestors.iter().find_map(|around: &UiAncestorInfo| {
+         let names = [around.id_name.as_deref(), around.automation_id.as_deref()];
+         names
+            .into_iter()
+            .flatten()
+            .find_map(message_in)
+            .or_else(|| {
+               around
+                  .id_number
+                  .filter(|&id| id != 0 && around.id_name.as_deref() == Some("msg"))
+            })
+      })
+   })
 }
 
-fn extract_member_user_id(node: &UiNodeSnapshot) -> Option<String> {
-   let prefixes = [MEMBER_STYLED_NAME_PREFIX];
-   for candidate in [node.id_name.as_deref(), node.automation_id.as_deref()]
-      .into_iter()
-      .flatten()
-   {
-      if let Some(id) = parse_prefixed_id(candidate, &prefixes) {
-         return Some(id);
-      }
-   }
-   for anc in &node.ancestors {
-      for candidate in [anc.id_name.as_deref(), anc.automation_id.as_deref()]
-         .into_iter()
-         .flatten()
-      {
-         if let Some(id) = parse_prefixed_id(candidate, &prefixes) {
-            return Some(id);
-         }
-      }
-   }
-   node
-      .id_number
-      .filter(|&v| is_snowflake_u64(v))
-      .map(|n| n.to_string())
-}
-
-fn extract_badge_message_id(node: &UiNodeSnapshot) -> Option<String> {
-   let prefixes = [USERNAME_BADGES_PREFIX];
-   for candidate in [node.id_name.as_deref(), node.automation_id.as_deref()]
-      .into_iter()
-      .flatten()
-   {
-      if let Some(id) = parse_prefixed_id(candidate, &prefixes) {
-         return Some(id);
-      }
-   }
-   None
-}
-
-fn extract_ancestor_guild_id(ancestors: &[UiAncestorInfo]) -> Option<String> {
-   let prefixes = ["channel-list-box-", "rail-guild-", "guild-"];
-   for anc in ancestors {
-      if matches!(
-         anc.id_name.as_deref().or(anc.automation_id.as_deref()),
-         Some("channel-list-box" | "rail-guild")
-      ) {
-         if let Some(n) = anc.id_number.filter(|&v| is_snowflake_u64(v)) {
-            return Some(n.to_string());
-         }
-      }
-      for candidate in [anc.id_name.as_deref(), anc.automation_id.as_deref()]
-         .into_iter()
-         .flatten()
-      {
-         if let Some(id) = parse_prefixed_id(candidate, &prefixes) {
-            return Some(id);
-         }
-      }
-   }
-   None
-}
-
-fn badge_id(guild_id: &str, user_id: &str) -> String {
-   format!("{BADGE_PREFIX}{guild_id}-{user_id}")
-}
-
-fn build_timeout_element(duration: &str, display_style: &str) -> UiElement {
-   let tooltip = format!("Timed out for {duration}");
-   if display_style == "tooltip" {
-      UiElement::Leaf(UiLeafElement::Icon(UiIconSpec {
-         icon_name: "CircleInformation".to_owned(),
-         size_px:   Some(13.0),
-         color:     Some(UiColor::Rgba(COLOR_TIMEOUT_AMBER)),
-         tooltip:   Some(tooltip),
-      }))
+fn build_timeout_element(duration: &str, name: Option<&str>, in_tooltip: bool) -> UiElement {
+   let color = Some(UiColor::SemanticToken("status-danger".to_owned()));
+   UiElement::Leaf(if in_tooltip {
+      // Discord's own text of 2026-12.
+      let who = name.unwrap_or("This user");
+      UiLeafElement::Icon(UiIconSpec {
+         icon_name: "Clock".to_owned(),
+         size_px: Some(16.0),
+         color,
+         tooltip: Some(format!("{who} has {duration} remaining in timeout.")),
+      })
    } else {
-      UiElement::Leaf(UiLeafElement::Text(UiTextSpec {
-         text:         format!(" ({duration})"),
-         color:        Some(UiColor::Rgba(COLOR_TIMEOUT_AMBER)),
-         font_size_px: Some(11.0),
-         bold:         false,
-         tooltip:      Some(tooltip),
-      }))
-   }
+      UiLeafElement::Text(UiTextSpec {
+         text: format!("{duration} timeout remaining"),
+         color,
+         font_size_px: Some(16.0),
+         bold: false,
+         tooltip: None,
+      })
+   })
 }
 
 #[phencord_sdk::plugin_v2(
@@ -200,22 +146,27 @@ fn build_timeout_element(duration: &str, display_style: &str) -> UiElement {
     default_enabled = false,
     requires_restart = false,
     needs = [Gateway, Time, UiSurface],
-    needs_v2 = [UiTapLayout, Timers],
+    needs_v2 = [UiTapLayout, Timers, DiscordRestIntercept],
     gateway_events = [
         "GUILD_CREATE",
         "GUILD_MEMBER_UPDATE",
+        "GUILD_MEMBER_LIST_UPDATE",
         "MESSAGE_CREATE",
         "MESSAGE_UPDATE",
     ],
-    hooks = [GatewayEvent, UiLayout, TimerCallback],
+    hooks = [GatewayEvent, UiLayout, TimerCallback, AsyncCallbacks],
 )]
 #[derive(Debug, Default)]
 pub struct ShowTimeoutDuration {
-   enabled:          bool,
-   store:            TimeoutStore,
-   msg_authors:      MsgAuthorCache,
-   timer_id:         Option<u64>,
-   published_badges: BTreeSet<String>,
+   enabled:     bool,
+   store:       TimeoutStore,
+   msg_authors: MsgAuthorCache,
+   timer_id:    Option<u64>,
+   /// The views that showed a time since the last tick.
+   drawn:       Vec<Option<u64>>,
+   /// Discord draws the element around the text, which is then left alone.
+   sees_icon:   bool,
+   has_logged:  bool,
 }
 
 impl ShowTimeoutDuration {
@@ -231,20 +182,10 @@ impl ShowTimeoutDuration {
       self.timer_id
    }
 
-   pub fn remaining_for_user(
-      &self,
-      guild_id: Option<&str>,
-      user_id: &str,
-      now_ms: u64,
-   ) -> Option<String> {
-      let rem = self.store.remaining_ms(guild_id, user_id, now_ms)?;
-      Some(format_remaining_duration(rem))
-   }
-
    fn sync_timer(&mut self, cx: &mut CxV2<'_, ShowTimeoutDurationSettings>) {
       if self.enabled && !self.store.is_empty() {
          if self.timer_id.is_none() {
-            if let Ok(id) = cx.system().set_timer(REFRESH_TIMER_MS, true) {
+            if let Ok(id) = cx.system().set_timer(TICK_MS, true) {
                self.timer_id = Some(id);
             }
          }
@@ -253,49 +194,15 @@ impl ShowTimeoutDuration {
       }
    }
 
-   fn sync_badges(&mut self, cx: &mut CxV2<'_, ShowTimeoutDurationSettings>, now_ms: u64) {
-      let display_style = cx.settings().display_style.clone();
-      let mut next_badges = BTreeSet::new();
-      for rec in self
-         .store
-         .active_records(now_ms)
-         .into_iter()
-         .take(MAX_SYNCED_BADGES)
-      {
-         let Some(rem) = rec.expires_at_ms.checked_sub(now_ms).filter(|&v| v > 0) else {
-            continue;
-         };
-         let formatted = format_remaining_duration(rem);
-         let id = badge_id(&rec.guild_id, &rec.user_id);
-         let text = if display_style == "tooltip" {
-            "Timed out".to_owned()
-         } else {
-            formatted.clone()
-         };
-         let badge = UiBadge {
-            id: id.clone(),
-            target_id: rec.user_id,
-            surface: UiSurfaceKind::MemberList,
-            text,
-            tooltip: Some(format!("Timed out for {formatted}")),
-            color_hex: Some("#F0B232".to_owned()),
-         };
-         if cx.ui().upsert_badge(&badge).is_ok() {
-            next_badges.insert(id);
-         }
+   /// Lays out what showed a time, all of the window if its view is not known.
+   fn redraw(&mut self, cx: &mut CxV2<'_, ShowTimeoutDurationSettings>) {
+      let drawn = std::mem::take(&mut self.drawn);
+      let is_done = drawn
+         .iter()
+         .all(|view| view.is_some_and(|view| cx.ui_tap().notify_view(view).is_ok()));
+      if !is_done {
+         let _ = cx.ui().request_refresh();
       }
-      for stale in self.published_badges.difference(&next_badges) {
-         let _ = cx.ui().remove_badge(stale);
-      }
-      self.published_badges = next_badges;
-   }
-
-   fn clear_all_badges(&mut self, cx: &mut CxV2<'_, ShowTimeoutDurationSettings>) {
-      let ids: Vec<String> = self.published_badges.iter().cloned().collect();
-      for id in ids {
-         let _ = cx.ui().remove_badge(&id);
-      }
-      self.published_badges.clear();
    }
 }
 
@@ -318,53 +225,49 @@ impl PluginV2 for ShowTimeoutDuration {
 
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
       self.enabled = true;
+      cx.rest()
+         .subscribe_rest_responses(&[RestInterceptClass::ChannelMessages])?;
       cx.ui_tap().set_ui_targets(&timeout_targets())?;
       self.sync_timer(cx);
       Ok(())
    }
 
    fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
-      self.enabled = false;
       if let Some(id) = self.timer_id.take() {
          let _ = cx.system().cancel_timer(id);
       }
-      self.store.clear();
-      self.msg_authors.clear();
-      self.clear_all_badges(cx);
+      *self = Self::default();
+      let _ = cx.rest().subscribe_rest_responses(&[]);
       let _ = cx.ui_tap().set_ui_targets(&[]);
    }
 
    fn on_setting_changed_v2(
       &mut self,
       cx: &mut CxV2<'_, Self::Settings>,
-      key: &str,
+      _key: &str,
       _value: &SettingValue,
    ) {
-      if !self.enabled || key != "displayStyle" {
-         return;
+      if self.enabled {
+         self.redraw(cx);
       }
-      let now_ms = cx.time().unix_ms().unwrap_or(0);
-      self.store.prune_expired(now_ms);
-      self.sync_badges(cx, now_ms);
-      self.sync_timer(cx);
-      let _ = cx.ui().request_refresh();
    }
 
    fn on_gateway_event_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, event: &GatewayEvent) {
       if !self.enabled {
          return;
       }
+      let payload = event.payload_json.as_str();
       let now_ms = cx.time().unix_ms().unwrap_or(0);
       // Filter event.name strictly BEFORE deserializing any JSON payload.
       let changed = match event.name.as_str() {
          "GUILD_CREATE" => {
-            let Ok(guild) = serde_json::from_str::<GuildCreatePayload>(&event.payload_json) else {
+            let Ok(guild) = serde_json::from_str::<GuildCreatePayload>(payload) else {
                return;
             };
             self.store.apply_guild_create(&guild, now_ms)
          },
          "GUILD_MEMBER_UPDATE" => {
-            let Ok(member) = serde_json::from_str::<MemberPayload>(&event.payload_json) else {
+            let Ok(member) = serde_json::from_str::<MemberPayload>(payload) else {
                return;
             };
             let Some(gid) = member.guild_id.as_deref() else {
@@ -372,21 +275,50 @@ impl PluginV2 for ShowTimeoutDuration {
             };
             self.store.apply_member(gid, &member, now_ms)
          },
-         "MESSAGE_CREATE" | "MESSAGE_UPDATE" => {
-            let Ok(msg) = serde_json::from_str::<MessagePayload>(&event.payload_json) else {
+         "GUILD_MEMBER_LIST_UPDATE" => {
+            let Ok(list) = serde_json::from_str::<MemberListPayload>(payload) else {
                return;
             };
-            self.msg_authors.record(&msg);
+            let Some(gid) = list.guild_id.as_deref() else {
+               return;
+            };
+            let mut changed = false;
+            for member in list.members() {
+               if member.communication_disabled_until.is_some() {
+                  changed |= self.store.apply_member(gid, member, now_ms);
+               }
+            }
+            changed
+         },
+         "MESSAGE_CREATE" | "MESSAGE_UPDATE" => {
+            if let Ok(msg) = serde_json::from_str::<MessagePayload>(payload) {
+               self.msg_authors.record(&msg, None);
+            }
             return;
          },
          _ => return,
       };
       let pruned = !self.store.prune_expired(now_ms).is_empty();
       if changed || pruned {
-         self.sync_badges(cx, now_ms);
          self.sync_timer(cx);
          let _ = cx.ui().request_refresh();
       }
+   }
+
+   fn on_rest_intercept(
+      &mut self,
+      _cx: &mut CxV2<'_, Self::Settings>,
+      ev: &RestInterceptEvent,
+   ) -> Verdict {
+      if self.enabled
+         && ev.class == RestInterceptClass::ChannelMessages
+         && (200..300).contains(&ev.status_code)
+      {
+         for msg in parse_messages(&ev.body_json) {
+            self.msg_authors.record(&msg, ev.guild_id.as_deref());
+         }
+      }
+      Verdict::Pass
    }
 
    fn on_timer(&mut self, cx: &mut CxV2<'_, Self::Settings>, timer_id: u64, _monotonic_ms: u64) {
@@ -396,47 +328,49 @@ impl PluginV2 for ShowTimeoutDuration {
       // Host timers pass monotonic ms; read wall-clock UTC ms to compare
       // against RFC3339 expiries.
       let now_ms = cx.time().unix_ms().unwrap_or(0);
-      let _ = self.store.prune_expired(now_ms);
-      self.sync_badges(cx, now_ms);
-      self.sync_timer(cx);
-      let _ = cx.ui().request_refresh();
+      if !self.store.prune_expired(now_ms).is_empty() {
+         self.sync_timer(cx);
+      }
+      if !self.drawn.is_empty() {
+         self.redraw(cx);
+      }
    }
 
    fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
-      if !self.enabled || self.store.is_empty() {
+      if !self.enabled {
          return Vec::new();
       }
-      let (user_id, guild_id) =
-         if node.matched_target_idx == 0 && has_prefix(node, MEMBER_STYLED_NAME_PREFIX) {
-            let Some(uid) = extract_member_user_id(node) else {
-               return Vec::new();
-            };
-            (uid, extract_ancestor_guild_id(&node.ancestors))
-         } else if node.matched_target_idx == 1 && has_prefix(node, USERNAME_BADGES_PREFIX) {
-            let Some(msg_id) = extract_badge_message_id(node) else {
-               return Vec::new();
-            };
-            let Some((author_id, msg_guild_id)) = self.msg_authors.lookup(&msg_id) else {
-               return Vec::new();
-            };
-            let gid = msg_guild_id
-               .map(str::to_owned)
-               .or_else(|| extract_ancestor_guild_id(&node.ancestors));
-            (author_id.to_owned(), gid)
-         } else {
-            return Vec::new();
-         };
+      let is_icon = node.matched_target_idx == 0;
+      if !self.has_logged || is_icon && !self.sees_icon {
+         self.has_logged = true;
+         let what = if is_icon { ICON } else { ICON_TEXT };
+         let is_known = message_of(node).is_some_and(|id| self.msg_authors.lookup(id).is_some());
+         cx.log().info(&format!(
+            "[showTimeoutDuration] found {what} with {} children, author known: {is_known}",
+            node.child_count
+         ));
+      }
+      self.sees_icon |= is_icon;
+      if self.sees_icon != is_icon {
+         return Vec::new();
+      }
+      let Some(author) = message_of(node).and_then(|id| self.msg_authors.lookup(id)) else {
+         return Vec::new();
+      };
       let now_ms = cx.time().unix_ms().unwrap_or(0);
-      let Some(rem) = self
+      let Some(left) = self
          .store
-         .remaining_ms(guild_id.as_deref(), &user_id, now_ms)
+         .remaining_ms(author.guild.as_deref(), &author.id, now_ms)
       else {
          return Vec::new();
       };
-      let formatted = format_remaining_duration(rem);
+      if !self.drawn.contains(&node.view_id) {
+         self.drawn.push(node.view_id);
+      }
       vec![UiOp::PushElement(build_timeout_element(
-         &formatted,
-         &cx.settings().display_style,
+         &format_remaining_duration(left),
+         author.name.as_deref(),
+         cx.settings().display_style == "tooltip",
       ))]
    }
 }

@@ -237,10 +237,21 @@ pub struct Wave3HookSigs {
    pub dm_menu_pin_tag:                    Option<usize>,
    /// Builds the menu of a group: `(sret; channel_id, &app)` (`pinDms`).
    pub group_dm_menu_rva:                  Option<u64>,
+   /// Draw a member: `(sret; &row, _, _, _)`, each with the offset of the id
+   /// of the member in the row (`forceOwnerCrown`).
+   pub member_rows:                        Vec<(u64, u32)>,
+   /// Draws the tooltip of a server: `(sret; &data, _, _)`
+   /// (`showHiddenThings`).
+   pub guild_tooltip_rva:                  Option<u64>,
+   /// Until when a member is timed out: `(&store, guild_id, user_id) ->
+   /// Option<u64>`, in two registers (`showHiddenThings`).
+   pub timeout_until_rva:                  Option<u64>,
+   /// The current time for that: `() -> u64` (`showHiddenThings`).
+   pub timeout_now_rva:                    Option<u64>,
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 74;
+   pub const TOTAL_FIELDS: usize = 77;
    pub const TOTAL_OFFSET_FIELDS: usize = 11;
 
    /// Returns every scalar Wave 3/4 RVA field paired with its optional RVA.
@@ -368,6 +379,9 @@ impl Wave3HookSigs {
          ("dm_list_ids_rva", self.dm_list_ids_rva),
          ("dm_menu_rows_rva", self.dm_menu_rows_rva),
          ("group_dm_menu_rva", self.group_dm_menu_rva),
+         ("guild_tooltip_rva", self.guild_tooltip_rva),
+         ("timeout_until_rva", self.timeout_until_rva),
+         ("timeout_now_rva", self.timeout_now_rva),
       ]
    }
 
