@@ -37,6 +37,7 @@ use super::{
       fg_icon,
       gpui_px,
    },
+   ui_kit::TooltipSide,
 };
 
 impl Builder {
@@ -144,6 +145,9 @@ impl Builder {
             let mut b = self.button(id, tooltip, BtnVariant::IconOnly, size, action);
             b.put(icon_off, icon_id);
             b.put(io_off, 1u8);
+            if !tooltip.is_empty() {
+               self.set_tooltip_side(&mut b, TooltipSide::Top);
+            }
             b
          } else {
             let mut b = self.button(id, "", BtnVariant::IconOnly, size, action);
@@ -241,6 +245,7 @@ impl Builder {
          cover.put(off + 4, width);
       }
       self.set_owned_label(&mut cover, text);
+      self.set_tooltip_side(&mut cover, TooltipSide::Bottom);
       let place = self.style_div(self.flex(self.raw_div()), |s| {
          s.position(POSITION_ABSOLUTE);
          s.inset(0.0, 0.0, 0.0, 0.0);

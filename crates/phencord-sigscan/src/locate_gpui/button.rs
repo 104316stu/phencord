@@ -25,6 +25,7 @@ pub(super) struct ButtonSigs {
    pub(super) button_icon_off:      Option<usize>,
    pub(super) button_icon_only_off: Option<usize>,
    pub(super) button_icon_size_off: Option<usize>,
+   pub(super) button_tooltip_off:   Option<usize>,
    pub(super) button_label_off:     Option<usize>,
    pub(super) button_min_width_off: Option<usize>,
    pub(super) button_bg_off:        Option<usize>,
@@ -120,6 +121,7 @@ pub(super) fn locate_button_and_action_row(
    let mut scale_off = None;
    let mut ffff_reg: Option<u8> = None;
    let mut icon_off: Option<usize> = None;
+   let mut button_tooltip_off: Option<usize> = None;
    let mut zero_u32_offs: Vec<usize> = Vec::new();
    let mut button_label_off: Option<usize> = None;
    let mut neg1_reg: Option<u8> = None;
@@ -207,6 +209,15 @@ pub(super) fn locate_button_and_action_row(
                && (0x100..=0x260).contains(&offset)
             {
                button_label_off = Some((offset as usize) - 0x10);
+            }
+            // On which side the tooltip is, none without it. `0xffff` too, but
+            // well past the icon.
+            if size == 2
+               && button_tooltip_off.is_none()
+               && icon_off.is_some_and(|io| (io as i64 + 0x10..io as i64 + 0x40).contains(&offset))
+               && (imm == Some(0xFFFF) || (ffff_reg.is_some() && reg == ffff_reg))
+            {
+               button_tooltip_off = Some(offset as usize);
             }
             if idx < 40
                && icon_off.is_none()
@@ -297,6 +308,7 @@ pub(super) fn locate_button_and_action_row(
       button_icon_off: icon_off,
       button_icon_only_off,
       button_icon_size_off,
+      button_tooltip_off,
       button_label_off,
       button_min_width_off,
       button_bg_off,
