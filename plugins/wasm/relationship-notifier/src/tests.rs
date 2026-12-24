@@ -32,6 +32,14 @@ fn gw_event(name: &str, payload: Value) -> GatewayEvent {
    }
 }
 
+/// Title and text of the last popup.
+pub(crate) fn popup(host: &MockHost) -> (String, String) {
+   let item = host.panel_items.get(POPUP_ITEM_ID).expect("no popup");
+   let popup: Value = serde_json::from_str(&item.title).unwrap();
+   let text = |key: &str| popup[key].as_str().unwrap().to_owned();
+   (text("title"), text("body"))
+}
+
 #[test]
 fn manifest_matches_native_spec_and_settings() {
    let manifest = RelationshipNotifier::manifest();
@@ -48,7 +56,8 @@ fn manifest_matches_native_spec_and_settings() {
    assert_eq!(manifest.needs, vec![
       Grant::LocalStore,
       Grant::Notifications,
-      Grant::Gateway
+      Grant::Gateway,
+      Grant::UiSurface
    ]);
    let keys: Vec<&str> = manifest.settings.iter().map(|s| s.key.as_str()).collect();
    assert_eq!(keys, vec![
@@ -148,7 +157,8 @@ fn relationship_notifier_diffs_snapshots_and_honors_all_settings() {
       assert_eq!(synced.len(), 2);
       plugin.disable(&mut cx);
    }
-   assert_eq!(host.toasts.len(), 2);
+   assert_eq!(popup(&host).0, "Removed From Group");
+   assert!(host.toasts.is_empty());
 }
 
 #[test]
@@ -157,7 +167,8 @@ fn relationship_removals_are_notified_one_by_one_up_to_a_limit() {
       RelationshipRemovalEvent {
          kind:    RelationshipRemovalKind::FriendRemoved,
          id:      i.to_string(),
-         name:    format!("friend{i}"),
+         name:    Some(format!("friend{i}")),
+         icon:    None,
          offline: true,
          title:   "Friend Removed".to_owned(),
          body:    format!("friend{i} removed you as a friend."),
@@ -165,20 +176,16 @@ fn relationship_removals_are_notified_one_by_one_up_to_a_limit() {
    };
 
    let three: Vec<_> = (1..=3).map(event).collect();
-   let shown = removal_notifications(&three);
-   assert_eq!(shown.len(), 3);
-   assert_eq!(shown[2].1, "friend3 removed you as a friend.");
+   assert_eq!(removal_notifications(&three), (&three[..], None));
 
-   let seven: Vec<_> = (1..=7).map(event).collect();
-   let shown = removal_notifications(&seven);
-   assert_eq!(shown.len(), 5);
-   assert_eq!(shown[3].1, "friend4 removed you as a friend.");
+   let mut seven: Vec<_> = (1..=7).map(event).collect();
+   seven[5].name = None;
+   let (shown, summary) = removal_notifications(&seven);
+   assert_eq!(shown, &seven[..4]);
    assert_eq!(
-      shown[4],
-      (
-         "RelationshipNotifier".to_owned(),
-         "3 more removals: friend5, friend6, friend7".to_owned()
-      )
+      summary.as_deref(),
+      Some("3 more removals: friend5, friend7"),
+      "an id says nothing"
    );
 }
 
@@ -225,19 +232,21 @@ fn relationship_notifier_gateway_incremental_requires_baseline_and_filters_befor
    assert!(harness.host().toasts.is_empty());
 
    harness.dispatch_gateway(&gw_event("RELATIONSHIP_REMOVE", json!({ "id": "u1" })));
-   assert_eq!(harness.host().toasts.len(), 1);
-   assert_eq!(harness.host().toasts[0].0, "Friend Removed");
-   assert_eq!(harness.host().toasts[0].1, "Alice removed you as a friend.");
+   let alice = (
+      "Friend Removed".to_owned(),
+      "Alice removed you as a friend.".to_owned(),
+   );
+   assert_eq!(popup(harness.host()), alice);
 
    // Unavailable guild delete is ignored; real delete notifies.
    harness.dispatch_gateway(&gw_event(
       "GUILD_DELETE",
       json!({ "id": "g1", "unavailable": true }),
    ));
-   assert_eq!(harness.host().toasts.len(), 1);
+   assert_eq!(popup(harness.host()), alice);
    harness.dispatch_gateway(&gw_event("GUILD_DELETE", json!({ "id": "g1" })));
-   assert_eq!(harness.host().toasts.len(), 2);
-   assert_eq!(harness.host().toasts[1].0, "Removed From Server");
+   assert_eq!(popup(harness.host()).0, "Removed From Server");
+   assert!(harness.host().toasts.is_empty());
 
    harness.disable();
 }
@@ -295,7 +304,7 @@ fn sharded_store_persists_large_snapshots_and_detects_offline_removals_after_res
       assert!(events[0].offline);
       plugin.disable(&mut cx);
    }
-   assert_eq!(host.toasts.len(), 1);
+   assert_eq!(popup(&host).0, "Friend Removed");
 
    // Corrupt shard is dropped and cleaned up without leaving zombie keys on
    // reload.
@@ -332,7 +341,7 @@ fn live_setting_changes_toggle_notifications_immediately() {
    // Disabling `friends` live suppresses the removal toast.
    harness.set_setting("friends", phencord_sdk::SettingValue::Bool(false));
    harness.dispatch_gateway(&gw_event("RELATIONSHIP_REMOVE", json!({ "id": "u1" })));
-   assert!(harness.host().toasts.is_empty());
+   assert!(harness.host().panel_items.is_empty());
 
    // Re-adding friend and re-enabling `friends` live restores notifications.
    harness.dispatch_gateway(&gw_event(
@@ -341,7 +350,8 @@ fn live_setting_changes_toggle_notifications_immediately() {
    ));
    harness.set_setting("friends", phencord_sdk::SettingValue::Bool(true));
    harness.dispatch_gateway(&gw_event("RELATIONSHIP_REMOVE", json!({ "id": "u1" })));
-   assert_eq!(harness.host().toasts.len(), 1);
+   assert_eq!(harness.host_mut().panel_items.len(), 1);
+   harness.host_mut().panel_items.clear();
 
    // Disabling `offlineRemovals` live suppresses offline READY removals.
    harness.dispatch_gateway(&gw_event(
@@ -350,6 +360,6 @@ fn live_setting_changes_toggle_notifications_immediately() {
    ));
    harness.set_setting("offlineRemovals", phencord_sdk::SettingValue::Bool(false));
    harness.dispatch_gateway(&gw_event("READY", json!({ "relationships": [] })));
-   assert_eq!(harness.host().toasts.len(), 1);
+   assert!(harness.host().panel_items.is_empty());
    harness.disable();
 }

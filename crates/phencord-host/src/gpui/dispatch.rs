@@ -438,11 +438,12 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
          }
       },
       Action::TestNotification => {
-         phencord_backdrop::toast::show_update_toast(
-            "Phencord Notification Test",
-            "Bottom-right update notifications are active and working!",
-         );
-         set_notice("Displayed test toast notification in bottom-right corner.");
+         super::popups::show(super::popups::Popup {
+            title: "Phencord Notification Test".to_owned(),
+            body: "This is how Phencord tells you about something.".to_owned(),
+            ..super::popups::Popup::default()
+         });
+         set_notice("Displayed a test notification in the bottom right corner.");
       },
       Action::CopyDebugInfo => {
          let report = crate::diagnostics::support_debug_report(&cached_config(&paths));

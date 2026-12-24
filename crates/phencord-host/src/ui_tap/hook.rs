@@ -19,6 +19,7 @@ use std::{
 };
 
 mod frames;
+mod own;
 mod reply;
 mod slots;
 mod text_detour;
@@ -253,21 +254,9 @@ unsafe fn before_div_with(
    // SAFETY: `closure` is the layout closure of `div`; its id path lives as
    // long as the layout.
    let path = unsafe { global_id(closure) };
-   if id.is_some_and(|id| id.name == "workspace") {
-      #[cfg(target_os = "windows")]
-      if crate::native_input::needs_ui_attach() {
-         crate::native_input::ensure_ui_thread_hook();
-      }
-      super::refresh::saw_main_window(window as usize);
-      if crate::gpui::chat_window_is_open() {
-         // Over all else, as the last child. Without it, the keys stay with
-         // Discord.
-         // SAFETY: `div` is live and not laid out yet; the window was built for
-         // this frame.
-         let drawn = crate::gpui::build_chat_window()
-            .is_some_and(|elem| unsafe { super::raw::insert_child(div, usize::MAX, elem) });
-         crate::gpui::chat_window_drawn(drawn);
-      }
+   if let Some(id) = id {
+      // SAFETY: `div` is live and not laid out yet, in the live `window`.
+      unsafe { own::add(id.name, div, window) };
    }
    let table = table();
    let has_wasm_ui = crate::wasm_v2_io::has_any_ui_hook();

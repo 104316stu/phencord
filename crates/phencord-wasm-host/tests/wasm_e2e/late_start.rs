@@ -34,6 +34,8 @@ use crate::helpers::{
 };
 
 const CONNECTION: usize = 7;
+/// Its panel items are popups.
+const NOTIFIER: &str = "relationshipNotifier";
 pub const ME: u64 = 100_000_000_000_000_001;
 
 /// Tells `host` what the Gateway observer hears.
@@ -202,9 +204,10 @@ fn lines(kinds: &[(&str, &dyn Debug)]) -> Vec<String> {
 
 /// What the user sees of plugin `id`.
 fn shown(state: &MockHostState, id: &str) -> Vec<String> {
+   let panel_items = state.panel_items.get(id).filter(|_| id != NOTIFIER);
    lines(&[
       ("panels", &state.v2.panel_snapshots.get(id)),
-      ("panel items", &state.panel_items.get(id)),
+      ("panel items", &panel_items),
       ("menu items", &state.menu_items.get(id)),
       ("badges", &state.badges.get(id)),
       ("css", &state.css.get(id)),
@@ -219,6 +222,7 @@ fn done(state: &MockHostState) -> Vec<String> {
    lines(&[
       ("notices", &state.notices),
       ("toasts", &state.toasts),
+      ("popups", &state.panel_items.get(NOTIFIER)),
       ("typed toasts", &state.v2.typed_toasts),
       ("overlay", &state.v2.overlay_notifications),
       ("speech", &state.narrator_utterances),
@@ -252,7 +256,7 @@ fn plugin_switched_on_later_shows_the_same_and_reports_no_old_news() {
    assert!(
       done(&early)
          .iter()
-         .any(|did| did.contains("Friend Removed")),
+         .any(|did| did.contains("Removed From Server")),
       "the changes are news to plugins"
    );
 
@@ -349,7 +353,7 @@ fn frame_is_laid_out_again_once_a_plugin_that_draws_caught_up() {
    }
    // This one draws and does not ask for a frame itself.
    const ID: &str = "viewIcons";
-   let ids = [ID, "relationshipNotifier"].map(str::to_owned);
+   let ids = [ID, NOTIFIER].map(str::to_owned);
    switch_on(&mut host, &BTreeSet::from(ids));
    assert_eq!(backend.snapshot().refreshes, [ID]);
 

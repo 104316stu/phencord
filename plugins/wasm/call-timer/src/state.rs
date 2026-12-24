@@ -12,6 +12,7 @@ use phencord_sdk::{
    read_bool,
 };
 use serde::Deserialize;
+use serde_json::Value;
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct VoiceStateUpdatePayload {
@@ -19,6 +20,23 @@ pub(crate) struct VoiceStateUpdatePayload {
    pub user_id:    Option<String>,
    #[serde(default, deserialize_with = "deserialize_opt_id")]
    pub channel_id: Option<String>,
+   /// Unix time in seconds. Ignored when it is anything else.
+   #[serde(default)]
+   connected_at:   Value,
+}
+
+impl VoiceStateUpdatePayload {
+   /// Unix time in milliseconds at which the user joined.
+   pub(crate) fn connected_ms(&self) -> Option<u64> {
+      /// Above this it is not in seconds.
+      const MAX_SECONDS: u64 = 100_000_000_000;
+      let at = self
+         .connected_at
+         .as_u64()
+         .or_else(|| self.connected_at.as_str()?.parse().ok())
+         .filter(|&at| at > 0)?;
+      Some(if at > MAX_SECONDS { at } else { at * 1_000 })
+   }
 }
 
 /// Vencord `CallTimer` display formats.

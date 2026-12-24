@@ -301,7 +301,11 @@ impl RpcController {
       if *last != text {
          log::warn!("rpc_ipc: {text}");
          if self.notify_toasts {
-            phencord_backdrop::toast::show_update_toast("Rich Presence", &text);
+            crate::gpui::popups::show(crate::gpui::popups::Popup {
+               title: "Rich Presence".to_owned(),
+               body: text.clone(),
+               ..crate::gpui::popups::Popup::default()
+            });
          }
          *last = text;
       }

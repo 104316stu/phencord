@@ -33,7 +33,6 @@ use state::{
 
 pub const PANEL_ITEM_ID: &str = "call-timer:active";
 pub const BADGE_PREFIX: &str = "call-timer:user:";
-const CALL_ENDED_TOAST_MIN_MS: u64 = 3_000;
 const MAX_VOICE_STATE_ENTRIES: usize = 1024;
 const MAX_HOST_BADGES: usize = 256;
 const MAX_TICK_BADGE_UPSERTS: usize = 64;
@@ -46,7 +45,7 @@ const MAX_TICK_BADGE_UPSERTS: usize = 64;
     tags = ["Voice", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, Time, Notifications, DynamicTheme, UiSurface],
+    needs = [Gateway, Time, DynamicTheme, UiSurface],
 )]
 #[derive(Debug, Default)]
 pub struct CallTimer {
@@ -58,7 +57,7 @@ pub struct CallTimer {
    user_join_order:      VecDeque<String>,
    emitted_badges:       VecDeque<String>,
    last_badge_texts:     BTreeMap<String, String>,
-   last_panel_snapshot:  Option<(String, Option<String>)>,
+   last_panel_text:      Option<String>,
    tick_cursor:          usize,
 }
 
@@ -111,27 +110,36 @@ impl CallTimer {
          })
    }
 
+   /// When the user of `data` joined, on the clock of `now_ms`: Discord tells
+   /// how long ago that was, which counts for calls that were under way before.
+   fn joined_ms(
+      cx: &mut Cx<'_, CallTimerSettings>,
+      data: &VoiceStateUpdatePayload,
+      now_ms: u64,
+   ) -> u64 {
+      let ago = data
+         .connected_ms()
+         .zip(cx.time().unix_ms().ok())
+         .map_or(0, |(joined, now)| now.saturating_sub(joined));
+      now_ms.saturating_sub(ago)
+   }
+
    fn sync_panel_item(&mut self, cx: &mut Cx<'_, CallTimerSettings>, now_ms: u64) {
       let format = cx.settings().format;
       if let Some(start_ms) = self.active_call_start_ms {
          let title = format_call_duration(now_ms.saturating_sub(start_ms), format);
-         let subtitle = self.active_channel_id.clone();
-         if self
-            .last_panel_snapshot
-            .as_ref()
-            .is_some_and(|(t, s)| t == &title && s == &subtitle)
-         {
+         if self.last_panel_text.as_ref() == Some(&title) {
             return;
          }
          let item = UiPanelItem {
             id:        PANEL_ITEM_ID.to_owned(),
             title:     title.clone(),
-            subtitle:  subtitle.clone(),
+            subtitle:  None,
             action_id: None,
          };
-         self.last_panel_snapshot = Some((title, subtitle));
+         self.last_panel_text = Some(title);
          let _ = cx.ui().upsert_panel_item(&item);
-      } else if self.last_panel_snapshot.take().is_some() {
+      } else if self.last_panel_text.take().is_some() {
          let _ = cx.ui().remove_panel_item(PANEL_ITEM_ID);
       }
    }
@@ -210,6 +218,7 @@ impl CallTimer {
       &mut self,
       cx: &mut Cx<'_, CallTimerSettings>,
       user_id: String,
+      join_ms: u64,
       now_ms: u64,
    ) {
       // Preserve original join time on mute, deafen, or stream-toggle updates.
@@ -224,8 +233,8 @@ impl CallTimer {
          self.remove_badge_if_emitted(cx, &format!("{BADGE_PREFIX}{oldest}"));
       }
       self.user_join_order.push_back(user_id.clone());
-      self.user_join_times.insert(user_id.clone(), now_ms);
-      self.sync_user_badge(cx, &user_id, now_ms, now_ms);
+      self.user_join_times.insert(user_id.clone(), join_ms);
+      self.sync_user_badge(cx, &user_id, join_ms, now_ms);
    }
 
    fn record_user_leave(&mut self, cx: &mut Cx<'_, CallTimerSettings>, user_id: &str) {
@@ -313,7 +322,7 @@ impl Plugin for CallTimer {
       self.active_call_start_ms = None;
       self.active_channel_id = None;
       self.active_is_self = false;
-      self.last_panel_snapshot = None;
+      self.last_panel_text = None;
       self.clear_peer_state(cx);
       let _ = cx.ui().remove_panel_item(PANEL_ITEM_ID);
       let _ = cx.ui().clear_css();
@@ -349,7 +358,7 @@ impl Plugin for CallTimer {
       let Ok(data) = serde_json::from_str::<VoiceStateUpdatePayload>(&event.payload_json) else {
          return;
       };
-      let Some(user_id) = data.user_id else {
+      let Some(user_id) = data.user_id.clone() else {
          return;
       };
       let self_id = Self::resolve_current_user_id(cx, event);
@@ -362,7 +371,7 @@ impl Plugin for CallTimer {
                if self.active_channel_id.as_deref() != Some(ch) {
                   self.clear_peer_state(cx);
                   if cx.settings().track_self {
-                     self.active_call_start_ms = Some(now_ms);
+                     self.active_call_start_ms = Some(Self::joined_ms(cx, &data, now_ms));
                      self.active_channel_id = Some(ch.to_owned());
                      self.active_is_self = true;
                      self.sync_panel_item(cx, now_ms);
@@ -373,21 +382,14 @@ impl Plugin for CallTimer {
                self.clear_peer_state(cx);
                self.active_channel_id = None;
                self.active_is_self = false;
-               if let Some(start_ms) = self.active_call_start_ms.take() {
-                  self.sync_panel_item(cx, now_ms);
-                  let elapsed_ms = now_ms.saturating_sub(start_ms);
-                  if elapsed_ms >= CALL_ENDED_TOAST_MIN_MS {
-                     let text = format_call_duration(elapsed_ms, cx.settings().format);
-                     let _ = cx
-                        .ui()
-                        .show_toast("Call Ended", &format!("Voice call duration: {text}"));
-                  }
-               }
+               self.active_call_start_ms = None;
+               self.sync_panel_item(cx, now_ms);
             },
          }
       } else if let Some(ch) = data.channel_id.as_deref() {
          if self.active_channel_id.as_deref() == Some(ch) {
-            self.record_user_join(cx, user_id, now_ms);
+            let join_ms = Self::joined_ms(cx, &data, now_ms);
+            self.record_user_join(cx, user_id, join_ms, now_ms);
          } else {
             self.record_user_leave(cx, &user_id);
          }

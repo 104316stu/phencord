@@ -311,10 +311,11 @@ impl HostBackend for LoaderHostBackend {
    }
 
    fn show_toast(&self, _plugin_id: &str, title: &str, body: &str) -> Result<(), HostError> {
-      #[cfg(not(test))]
-      phencord_backdrop::toast::show_update_toast(title, body);
-      #[cfg(test)]
-      let _ = (title, body);
+      crate::gpui::popups::show(crate::gpui::popups::Popup {
+         title: title.to_owned(),
+         body: body.to_owned(),
+         ..crate::gpui::popups::Popup::default()
+      });
       Ok(())
    }
 
@@ -336,7 +337,9 @@ impl HostBackend for LoaderHostBackend {
    }
 
    fn upsert_panel_item(&self, plugin_id: &str, item: &UiPanelItem) -> Result<(), HostError> {
-      if let Some(res) = super::v2_spoiler_bridge::handle_upsert_panel_item(plugin_id, item) {
+      if let Some(res) = super::v2_spoiler_bridge::handle_upsert_panel_item(plugin_id, item)
+         .or_else(|| super::own_ui_bridge::handle_upsert_panel_item(plugin_id, item))
+      {
          return res;
       }
       self
@@ -347,7 +350,9 @@ impl HostBackend for LoaderHostBackend {
    }
 
    fn remove_panel_item(&self, plugin_id: &str, id: &str) -> Result<(), HostError> {
-      if super::v2_spoiler_bridge::handle_remove_panel_item(plugin_id, id) {
+      if super::v2_spoiler_bridge::handle_remove_panel_item(plugin_id, id)
+         || super::own_ui_bridge::handle_remove_panel_item(plugin_id, id)
+      {
          return Ok(());
       }
       v2_backend_policy::clear_mention_avatars_panel(plugin_id, id);
@@ -418,6 +423,7 @@ impl HostBackend for LoaderHostBackend {
       self.theme_owners.revoke(plugin_id);
       voice_hooks::clear_voice_policies_for(plugin_id);
       super::v2_spoiler_bridge::revoke_plugin(plugin_id);
+      super::own_ui_bridge::revoke_plugin(plugin_id);
       v2_backend_policy::clear_mention_avatars_owner(plugin_id);
       if super::toolbox::is_toolbox_plugin(plugin_id) {
          crate::settings::clear_pending_open();

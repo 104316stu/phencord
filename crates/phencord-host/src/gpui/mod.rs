@@ -27,6 +27,7 @@ mod os_dialogs;
 #[forbid(unsafe_code)] mod page_plugins;
 #[forbid(unsafe_code)] mod page_themes;
 #[forbid(unsafe_code)] mod page_updater;
+#[forbid(unsafe_code)] pub(crate) mod popups;
 mod press;
 mod raw_div;
 #[forbid(unsafe_code)] mod state;
@@ -35,6 +36,7 @@ mod symbols;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod tests_wasm;
 mod ui_kit;
+#[forbid(unsafe_code)] pub(crate) mod voice_timer;
 
 use builder::Builder;
 use cache::cached_config;

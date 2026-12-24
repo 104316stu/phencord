@@ -50,6 +50,7 @@ pub(super) const TAB_ACTIVE_LINE: Hsla = [0.653, 0.86, 0.65, 1.0];
 pub(super) const ALIGN_CENTER: u8 = 4;
 pub(super) const DISPLAY_FLEX: u8 = 1;
 pub(super) const FLEX_DIR_ROW: u8 = 0;
+pub(super) const ALIGN_END: u8 = 3;
 pub(super) const JUSTIFY_END: u8 = 3;
 pub(super) const JUSTIFY_CENTER: u8 = 4;
 pub(super) const JUSTIFY_SPACE_BETWEEN: u8 = 6;

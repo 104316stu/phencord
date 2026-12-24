@@ -15,6 +15,8 @@ pub(crate) struct UserPayload {
    pub global_name: Option<String>,
    #[serde(default)]
    pub username:    Option<String>,
+   #[serde(default)]
+   pub avatar:      Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -41,6 +43,8 @@ pub(crate) struct RelationshipRemovePayload {
 pub(crate) struct GuildPropertiesPayload {
    #[serde(default)]
    pub name: Option<String>,
+   #[serde(default)]
+   pub icon: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -49,6 +53,8 @@ pub(crate) struct GuildPayload {
    pub id:         Option<String>,
    #[serde(default)]
    pub name:       Option<String>,
+   #[serde(default)]
+   pub icon:       Option<String>,
    #[serde(default)]
    pub properties: Option<GuildPropertiesPayload>,
 }
@@ -69,6 +75,8 @@ pub(crate) struct ChannelPayload {
    pub kind:          Option<u64>,
    #[serde(default)]
    pub name:          Option<String>,
+   #[serde(default)]
+   pub icon:          Option<String>,
    #[serde(default)]
    pub recipients:    Option<Vec<UserPayload>>,
    #[serde(default)]

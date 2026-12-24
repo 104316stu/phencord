@@ -338,7 +338,7 @@ fn fit_snapshot_to_budget_handles_large_uniform_and_skewed_ready_in_under_10_ser
    assert!(cost <= MAX_STORE_TOTAL_BUDGET);
    let joined: String = shards.concat();
    let decoded: RelationshipSnapshot = serde_json::from_str(&joined).expect("valid JSON");
-   assert_eq!(decoded, kept);
+   assert_eq!(&decoded, kept.as_ref());
    assert!(!kept.friends.is_empty());
 
    // Heavily skewed: first 3500 tiny entries, last 1000 large UTF-8 entries.
@@ -462,8 +462,8 @@ fn manually_removed_is_isolated_per_account() {
    // Account 2 losing u1 must STILL notify because the block belongs to Account
    // 1.
    harness.dispatch_gateway(&gw_for("2", "RELATIONSHIP_REMOVE", json!({ "id": "u1" })));
-   assert_eq!(harness.host().toasts.len(), 1);
-   assert_eq!(harness.host().toasts[0].0, "Friend Removed");
+   assert_eq!(crate::tests::popup(harness.host_mut()).0, "Friend Removed");
+   harness.host_mut().panel_items.clear();
 
    // Account 1's own baseline + block suppresses Account 1's removal without
    // affecting Account 2.
@@ -481,6 +481,6 @@ fn manually_removed_is_isolated_per_account() {
       json!({ "id": "u1", "type": 2 }),
    ));
    harness.dispatch_gateway(&gw_for("1", "READY", json!({ "relationships": [] })));
-   assert_eq!(harness.host().toasts.len(), 1);
+   assert!(harness.host().panel_items.is_empty());
    harness.disable();
 }

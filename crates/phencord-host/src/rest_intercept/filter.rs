@@ -120,7 +120,7 @@ fn is_api_version_segment(seg: &str) -> bool {
 
 /// Validates raw path bytes, strips `?query` and `#fragment`, rejects traversal
 /// and encoded separators, and strips an optional leading `/api/v<digits>`.
-fn parse_and_normalize(path_bytes: &[u8]) -> Option<(Vec<&str>, Option<&str>)> {
+pub(super) fn parse_and_normalize(path_bytes: &[u8]) -> Option<(Vec<&str>, Option<&str>)> {
    if path_bytes.is_empty() || path_bytes.len() > MAX_PATH_BYTES {
       return None;
    }

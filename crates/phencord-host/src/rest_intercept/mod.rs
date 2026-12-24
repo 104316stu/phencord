@@ -10,6 +10,7 @@
 mod filter;
 mod hook;
 #[cfg(test)] mod hook_tests;
+pub(crate) mod leaving;
 mod state;
 #[cfg(test)] mod tests;
 

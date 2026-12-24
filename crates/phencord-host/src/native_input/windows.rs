@@ -4,6 +4,7 @@
 pub mod actions;
 mod clipboard;
 pub mod no_f1;
+mod reading;
 mod resize;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod tests_typing;
@@ -28,6 +29,7 @@ pub(super) use clipboard::{
    write_clipboard,
    write_image,
 };
+pub(super) use reading::is_reading;
 
 use super::{
    keybinds::{

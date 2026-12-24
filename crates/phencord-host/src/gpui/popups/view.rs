@@ -1,0 +1,172 @@
+//! How a popup looks: Vencord's notification in the colours of Discord.
+
+use super::{
+   Control,
+   Person,
+   Picture,
+   Popup,
+   with_queue,
+};
+use crate::gpui::{
+   actions::Action,
+   builder::Builder,
+   chat_modal,
+   page_history,
+   raw_div::{
+      RawAnyElement,
+      RawDiv,
+   },
+   style::{
+      ALIGN_CENTER,
+      ALIGN_END,
+      BtnSize,
+      BtnVariant,
+      CURSOR_POINTER,
+      JUSTIFY_CENTER,
+      JUSTIFY_END,
+      OVERFLOW_HIDDEN,
+      POSITION_ABSOLUTE,
+      POSITION_RELATIVE,
+      gpui_frac,
+      gpui_px,
+   },
+   symbols::SYMBOLS,
+};
+
+const MARGIN: f32 = 16.0;
+const WIDTH: f32 = 360.0;
+const PADDING: f32 = 16.0;
+const PICTURE_PX: f32 = 48.0;
+const CLOSE_PX: f32 = 24.0;
+/// The space above the buttons, beside the one between all lines.
+const ABOVE_BUTTONS: f32 = 6.0;
+const IMAGE_ID: &str = "pc-popup-picture";
+
+/// About where a popup is: its width and height from the bottom right corner.
+pub(super) const CORNER: [f32; 2] = [WIDTH + MARGIN, 140.0 + MARGIN];
+
+/// The popup on screen, over all of Discord's main window for this frame.
+pub(crate) fn build() -> Option<RawAnyElement> {
+   let (number, popup) = with_queue(|queue| {
+      let shown = queue.popups.front()?;
+      Some((shown.number, shown.popup.clone()))
+   })?;
+   let b = Builder::new(SYMBOLS.get()?);
+   let corner = b.style_div(b.flex(b.raw_div()), |s| {
+      s.position(POSITION_ABSOLUTE);
+      s.inset(0.0, 0.0, 0.0, 0.0);
+      s.size(gpui_frac(1.0), gpui_frac(1.0));
+      s.padding(MARGIN, MARGIN, MARGIN, MARGIN);
+      s.justify_content(JUSTIFY_END);
+      s.align_items(ALIGN_END);
+   });
+   Some(b.div_into_any(b.push_div(corner, card(&b, number, &popup))))
+}
+
+fn card(b: &Builder, number: u64, popup: &Popup) -> RawDiv {
+   let press = |control| Action::Chat(chat_modal::Control::Popup(control));
+   let card = b.style_div(b.flex(b.raw_div()), |s| {
+      s.position(POSITION_RELATIVE);
+      s.width(gpui_px(WIDTH));
+      s.max_size(gpui_frac(1.0), gpui_frac(1.0));
+      s.flex_shrink(0.0);
+      s.gap(12.0, 12.0);
+      s.align_items(ALIGN_CENTER);
+      s.padding(PADDING, PADDING, PADDING, PADDING);
+      s.border_widths(1.0, 1.0, 1.0, 1.0);
+      s.corner_radii(8.0, 8.0, 8.0, 8.0);
+      s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
+      s.bg(b.pal.modal_bg);
+      s.border_color(b.pal.modal_border);
+      s.cursor(CURSOR_POINTER);
+   });
+   let card = b.on_click_action(b.occlude(card), press(Control::Open(number)));
+   let card = b.on_right_mouse_down_action(card, press(Control::Dismiss(number)));
+   let card = match &popup.picture {
+      Some(picture) => b.push_div(card, draw(b, picture)),
+      None => card,
+   };
+
+   let title = b.text_line(&popup.title, 16.0, Some(600.0), b.pal.text_strong);
+   let title = b.style_div(title, |s| {
+      s.line_height(20.0);
+      s.flex_grow(1.0);
+      s.min_width(gpui_px(0.0));
+   });
+   let close = b.style_div(b.flex(b.raw_div()), |s| {
+      s.size(gpui_px(CLOSE_PX), gpui_px(CLOSE_PX));
+      s.flex_shrink(0.0);
+      s.align_items(ALIGN_CENTER);
+      s.justify_content(JUSTIFY_CENTER);
+   });
+   let icon = b.sym.icons.as_ref().map(|icons| icons.close_large);
+   let close = b.push_button(close, b.icon_glyph("pc-popup-close", icon, "✕"));
+   let close = b.on_click_action(close, press(Control::Dismiss(number)));
+   let top = b.push_div(b.push_div(b.h_row(8.0, false, false), title), close);
+
+   let body = b.text_line(&popup.body, 14.0, None, b.pal.text_primary);
+   let text = b.style_div(b.v_stack(4.0), |s| {
+      s.flex_grow(1.0);
+      s.min_width(gpui_px(0.0));
+   });
+   let mut text = b.push_div(b.push_div(text, top), body);
+   if let Some(buttons) = popup.person.and_then(|person| buttons(b, number, person)) {
+      text = b.push_div(text, buttons);
+   }
+   b.push_div(card, text)
+}
+
+/// What else there is to do about `person`; `None` if that is nothing.
+fn buttons(b: &Builder, number: u64, person: Person) -> Option<RawDiv> {
+   let message = person
+      .dm
+      .map(|_| ("pc-popup-message", "Message", Control::Message(number)));
+   let history = page_history::knows(person.id).then_some((
+      "pc-popup-history",
+      "History",
+      Control::History(number),
+   ));
+   if message.is_none() && history.is_none() {
+      return None;
+   }
+   let mut row = b.h_row_auto(8.0, false);
+   for (id, label, control) in message.into_iter().chain(history) {
+      let action = Action::Chat(chat_modal::Control::Popup(control));
+      let button = b.button(id, label, BtnVariant::Secondary, BtnSize::Sm, action);
+      row = b.push_button(row, button);
+   }
+   Some(b.style_div(row, |s| s.margin(ABOVE_BUTTONS, 0.0, 0.0, 0.0)))
+}
+
+fn draw(b: &Builder, picture: &Picture) -> RawDiv {
+   let radius = if picture.is_round {
+      PICTURE_PX / 2.0
+   } else {
+      12.0
+   };
+   let slot = b.style_div(b.flex(b.raw_div()), |s| {
+      s.position(POSITION_RELATIVE);
+      s.size(gpui_px(PICTURE_PX), gpui_px(PICTURE_PX));
+      s.flex_shrink(0.0);
+      s.align_items(ALIGN_CENTER);
+      s.justify_content(JUSTIFY_CENTER);
+      s.corner_radii(radius, radius, radius, radius);
+      s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
+      s.bg(b.pal.card_bg_subtle);
+   });
+   let initials = b.text_line(&picture.initials, 16.0, Some(600.0), b.pal.text_muted);
+   let slot = b.push_div(slot, initials);
+   let image = picture
+      .url
+      .as_deref()
+      .and_then(|url| b.new_img_div(IMAGE_ID, url, PICTURE_PX, radius));
+   let Some(image) = image else {
+      return slot;
+   };
+   let image = b.style_div(image, |s| {
+      s.position(POSITION_ABSOLUTE);
+      s.inset(0.0, 0.0, 0.0, 0.0);
+      s.size(gpui_px(PICTURE_PX), gpui_px(PICTURE_PX));
+   });
+   b.push_div(slot, image)
+}

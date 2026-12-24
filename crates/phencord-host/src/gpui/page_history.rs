@@ -311,6 +311,21 @@ pub(super) fn show_everyone() {
       .start(None);
 }
 
+pub(super) fn show_person(user: u64) {
+   OPENED.store(true, Ordering::Relaxed);
+   LIST
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .start(Some(user.to_string()));
+}
+
+/// Whether there is something to show about `user`.
+pub(super) fn knows(user: u64) -> bool {
+   let user = user.to_string();
+   let rows = current().rows;
+   rows.iter().any(|row| row.user == user)
+}
+
 /// Opens a saved picture with the program for pictures, anything else in the
 /// browser.
 pub(super) fn open_link(url: &str) {

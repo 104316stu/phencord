@@ -5,11 +5,13 @@
 
 mod diff;
 mod gateway;
+mod names;
 mod store;
 mod store_codec;
 
 use std::collections::{
    BTreeMap,
+   BTreeSet,
    HashMap,
    HashSet,
 };
@@ -30,15 +32,32 @@ use gateway::{
    ReadyPayload,
    RelationshipPayload,
    RelationshipRemovePayload,
-   UserPayload,
+};
+use names::{
+   Reader,
+   direct_message,
+   group_display_name,
+   guild_display_name,
+   guild_icon,
+   ready_snapshot,
+   relationship_name,
+   unnamed,
 };
 use phencord_sdk::{
    Cx,
+   CxV2,
    GatewayEvent,
+   HostError,
    Plugin,
    PluginError,
    PluginManifest,
+   PluginManifestV2,
+   PluginV2,
+   StoreQuery,
+   StoreSnapshotEntry,
+   UiPanelItem,
 };
+use serde_json::json;
 use store::{
    STORE_MAX_ACCOUNTS as MAX_ACCOUNTS,
    StoreBookkeeping,
@@ -47,8 +66,11 @@ use store::{
 };
 
 const MAX_MANUAL_REMOVALS: usize = 4096;
+/// Phencord shows this item as a popup, and keeps quiet about what the user
+/// left while it is wanted.
+pub const POPUP_ITEM_ID: &str = "relationshipNotifier:popup";
 
-#[phencord_sdk::plugin(
+#[phencord_sdk::plugin_v2(
     id = "relationshipNotifier",
     name = "RelationshipNotifier",
     description = "Notifies you when a friend, group chat, or server removes you.",
@@ -56,7 +78,19 @@ const MAX_MANUAL_REMOVALS: usize = 4096;
     tags = ["Friends", "Notifications"],
     default_enabled = false,
     requires_restart = false,
-    needs = [LocalStore, Notifications, Gateway],
+    needs = [LocalStore, Notifications, Gateway, UiSurface],
+    needs_v2 = [DiscordStoreRead, Timers],
+    gateway_events = [
+        "READY",
+        "RELATIONSHIP_ADD",
+        "RELATIONSHIP_REMOVE",
+        "GUILD_CREATE",
+        "GUILD_UPDATE",
+        "GUILD_DELETE",
+        "CHANNEL_CREATE",
+        "CHANNEL_DELETE",
+    ],
+    hooks = [GatewayEvent, AsyncCallbacks, TimerCallback],
 )]
 #[derive(Debug, Default)]
 pub struct RelationshipNotifier {
@@ -64,62 +98,11 @@ pub struct RelationshipNotifier {
    snapshots:        BTreeMap<String, RelationshipSnapshot>,
    store_book:       StoreBookkeeping,
    manually_removed: BTreeMap<String, HashSet<String>>,
-}
-
-fn user_display_name(u: &UserPayload) -> Option<&str> {
-   u.global_name
-      .as_deref()
-      .filter(|s| !s.trim().is_empty())
-      .or(u.username.as_deref())
-}
-
-fn relationship_name(
-   rel: &RelationshipPayload,
-   users: &HashMap<String, String>,
-   fallback_id: &str,
-) -> String {
-   let lookup_id = rel.user_id.as_deref().unwrap_or(fallback_id);
-   rel.user
-      .as_ref()
-      .and_then(user_display_name)
-      .or_else(|| users.get(lookup_id).map(String::as_str))
-      .or(rel.nickname.as_deref())
-      .filter(|s| !s.trim().is_empty())
-      .unwrap_or(fallback_id)
-      .to_owned()
-}
-
-fn guild_display_name(guild: &GuildPayload, fallback_id: &str) -> String {
-   guild
-      .properties
-      .as_ref()
-      .and_then(|p| p.name.as_deref())
-      .or(guild.name.as_deref())
-      .filter(|s| !s.trim().is_empty())
-      .unwrap_or(fallback_id)
-      .to_owned()
-}
-
-fn group_display_name(ch: &ChannelPayload, users: &HashMap<String, String>) -> String {
-   if let Some(name) = ch.name.as_deref().filter(|s| !s.trim().is_empty()) {
-      return name.to_owned();
-   }
-   let mut names: Vec<&str> = Vec::new();
-   for recipient in ch.recipients.iter().flatten() {
-      if let Some(name) = user_display_name(recipient) {
-         names.push(name);
-      }
-   }
-   for id in ch.recipient_ids.iter().flatten() {
-      if let Some(name) = id.0.as_deref().and_then(|uid| users.get(uid)) {
-         names.push(name.as_str());
-      }
-   }
-   if names.is_empty() {
-      "Group DM".to_owned()
-   } else {
-      names.join(", ")
-   }
+   /// Direct message channels by person, for each account.
+   dms:              BTreeMap<String, BTreeMap<String, String>>,
+   /// Came without a name just now.
+   to_read:          Vec<StoreQuery>,
+   reader:           Reader,
 }
 
 impl RelationshipNotifier {
@@ -135,6 +118,7 @@ impl RelationshipNotifier {
             .cloned()
          {
             self.manually_removed.remove(&evict);
+            self.dms.remove(&evict);
          }
       }
       let set = self.manually_removed.entry(account.to_owned()).or_default();
@@ -175,15 +159,45 @@ impl RelationshipNotifier {
          };
          self.snapshots.remove(&evict);
          self.manually_removed.remove(&evict);
+         self.dms.remove(&evict);
       }
    }
 
    fn emit_removals(
+      &self,
       cx: &mut Cx<'_, RelationshipNotifierSettings>,
+      account: &str,
       events: &[RelationshipRemovalEvent],
    ) {
-      for (title, body) in removal_notifications(events) {
-         let _ = cx.ui().show_toast(&title, &body);
+      let dms = self.dms.get(account);
+      let (separate, summary) = removal_notifications(events);
+      for event in separate {
+         let about = match event.kind {
+            RelationshipRemovalKind::ServerRemoved => "guild",
+            RelationshipRemovalKind::GroupRemoved => "group",
+            _ => "user",
+         };
+         let popup = json!({
+            "title": event.title,
+            "body": event.body,
+            "about": about,
+            "id": event.id,
+            "name": event.name,
+            "icon": event.icon,
+            "dm": dms.and_then(|dms| dms.get(&event.id)),
+         });
+         let item = UiPanelItem {
+            id:        POPUP_ITEM_ID.to_owned(),
+            title:     popup.to_string(),
+            subtitle:  None,
+            action_id: None,
+         };
+         if cx.ui().upsert_panel_item(&item).is_err() {
+            let _ = cx.ui().show_toast(&event.title, &event.body);
+         }
+      }
+      if let Some(summary) = summary {
+         let _ = cx.ui().show_toast("Relationship Notifier", &summary);
       }
    }
 
@@ -196,7 +210,11 @@ impl RelationshipNotifier {
       mut current: RelationshipSnapshot,
       offline: bool,
    ) -> Vec<RelationshipRemovalEvent> {
+      if let Some(prev) = self.snapshots.get(account) {
+         current.keep_names_of(prev);
+      }
       current.enforce_caps();
+      current.drop_loose_icons();
       let settings = *cx.settings();
       let manual = self.manually_removed.remove(account).unwrap_or_default();
       let events = match self.snapshots.get(account) {
@@ -212,30 +230,39 @@ impl RelationshipNotifier {
          let mut store = cx.store();
          persist_snapshots(&mut store, &self.snapshots, account, &mut self.store_book);
       }
-      Self::emit_removals(cx, &events);
+      self.emit_removals(cx, account, &events);
       events
    }
 
+   /// Lets `mutate` change what is known of `id`. The rest is not looked at, as
+   /// it may be a lot for a short event.
    fn apply_incremental(
       &mut self,
       cx: &mut Cx<'_, RelationshipNotifierSettings>,
       event: &GatewayEvent,
+      id: String,
       mutate: impl FnOnce(&mut RelationshipSnapshot) -> bool,
    ) {
       let account = Self::resolve_account(cx, event);
-      let Some(prev) = self.snapshots.get(&account) else {
+      let Some(snapshot) = self.snapshots.get_mut(&account) else {
          return;
       };
+      let prev = snapshot.only(&id);
       let mut current = prev.clone();
       if !mutate(&mut current) {
          return;
       }
-      current.enforce_caps();
+      let queries = unnamed(&current);
+      current.keep_names_of(&prev);
+      let changed = prev != current;
+      if changed {
+         snapshot.remove(&id);
+         current.enforce_caps();
+         snapshot.extend(current.clone());
+      }
       let settings = *cx.settings();
       let manual = self.manually_removed.remove(&account).unwrap_or_default();
-      let events = diff_relationship_snapshots(prev, &current, &manual, false, settings);
-      let changed = *prev != current;
-      self.put_snapshot(account.clone(), current);
+      let events = diff_relationship_snapshots(&prev, &current, &manual, false, settings);
       if changed {
          self.store_book.dirty_accounts.insert(account.clone());
       }
@@ -243,7 +270,16 @@ impl RelationshipNotifier {
          let mut store = cx.store();
          persist_snapshots(&mut store, &self.snapshots, &account, &mut self.store_book);
       }
-      Self::emit_removals(cx, &events);
+      self.emit_removals(cx, &account, &events);
+      self.to_read.extend(queries);
+   }
+
+   fn save(&mut self, cx: &mut CxV2<'_, RelationshipNotifierSettings>) {
+      let Some(account) = self.store_book.dirty_accounts.first().cloned() else {
+         return;
+      };
+      let mut store = cx.store();
+      persist_snapshots(&mut store, &self.snapshots, &account, &mut self.store_book);
    }
 }
 
@@ -261,6 +297,7 @@ impl Plugin for RelationshipNotifier {
       self.store_book = store_book;
       self.manually_removed.clear();
       self.enabled = true;
+      let _ = cx.ui().remove_panel_item(POPUP_ITEM_ID);
       Ok(())
    }
 
@@ -269,6 +306,8 @@ impl Plugin for RelationshipNotifier {
       self.snapshots.clear();
       self.store_book.clear();
       self.manually_removed.clear();
+      self.dms.clear();
+      self.to_read.clear();
    }
 
    fn on_gateway_event(&mut self, cx: &mut Cx<'_, Self::Settings>, event: &GatewayEvent) {
@@ -280,52 +319,14 @@ impl Plugin for RelationshipNotifier {
             let Ok(ready) = serde_json::from_str::<ReadyPayload>(&event.payload_json) else {
                return;
             };
-            let mut snap = RelationshipSnapshot::default();
-            let users: HashMap<String, String> = ready
-               .users
-               .into_iter()
-               .flatten()
-               .filter_map(|u| {
-                  let name = user_display_name(&u)?.to_owned();
-                  Some((u.id?, name))
-               })
-               .collect();
-            for rel in ready.relationships.into_iter().flatten() {
-               let Some(id) = rel.id.clone() else {
-                  continue;
-               };
-               let name = relationship_name(&rel, &users, &id);
-               match rel.kind {
-                  Some(1) => {
-                     snap.friends.insert(id, name);
-                  },
-                  Some(3) => {
-                     snap.incoming_requests.insert(id, name);
-                  },
-                  Some(4) => {
-                     snap.outgoing_requests.insert(id, name);
-                  },
-                  _ => {},
-               }
-            }
-            for guild in ready.guilds.into_iter().flatten() {
-               let Some(id) = guild.id.clone() else {
-                  continue;
-               };
-               let name = guild_display_name(&guild, &id);
-               snap.guilds.insert(id, name);
-            }
-            for ch in ready.private_channels.into_iter().flatten() {
-               if ch.kind != Some(3) {
-                  continue;
-               }
-               let Some(id) = ch.id.clone() else {
-                  continue;
-               };
-               snap.groups.insert(id, group_display_name(&ch, &users));
-            }
             let account = Self::resolve_account(cx, event);
+            let channels = ready.private_channels.iter().flatten();
+            let dms = channels.filter_map(direct_message).collect();
+            self.dms.insert(account.clone(), dms);
+            let snap = ready_snapshot(ready);
+            let queries = unnamed(&snap);
             self.sync_snapshot(cx, &account, snap, true);
+            self.to_read.extend(queries);
          },
          "RELATIONSHIP_ADD" => {
             let Ok(rel) = serde_json::from_str::<RelationshipPayload>(&event.payload_json) else {
@@ -335,37 +336,29 @@ impl Plugin for RelationshipNotifier {
                return;
             };
             let name = relationship_name(&rel, &HashMap::new(), &id);
+            let avatar = rel.user.as_ref().and_then(|user| user.avatar.clone());
             let kind = rel.kind;
             if kind == Some(2) {
                // Blocking is user-initiated: drop silently without a removal
                // toast.
                let account = Self::resolve_account(cx, event);
                self.mark_manual_removal(&account, &id);
-               self.apply_incremental(cx, event, |cur| {
-                  cur.friends.remove(&id).is_some()
-                     | cur.incoming_requests.remove(&id).is_some()
-                     | cur.outgoing_requests.remove(&id).is_some()
-               });
+               self.apply_incremental(cx, event, id.clone(), |cur| cur.remove(&id));
                return;
             }
             if !matches!(kind, Some(1 | 3 | 4)) {
                return;
             }
-            self.apply_incremental(cx, event, |cur| {
+            self.apply_incremental(cx, event, id.clone(), |cur| {
                cur.friends.remove(&id);
                cur.incoming_requests.remove(&id);
                cur.outgoing_requests.remove(&id);
-               match kind {
-                  Some(1) => {
-                     cur.friends.insert(id, name);
-                  },
-                  Some(3) => {
-                     cur.incoming_requests.insert(id, name);
-                  },
-                  Some(4) => {
-                     cur.outgoing_requests.insert(id, name);
-                  },
-                  _ => return false,
+               let Some(people) = cur.people(kind) else {
+                  return false;
+               };
+               people.insert(id.clone(), name);
+               if let Some(avatar) = avatar {
+                  cur.icons.insert(id, avatar);
                }
                true
             });
@@ -378,13 +371,9 @@ impl Plugin for RelationshipNotifier {
             let Some(id) = rel.id else {
                return;
             };
-            self.apply_incremental(cx, event, |cur| {
-               cur.friends.remove(&id).is_some()
-                  | cur.incoming_requests.remove(&id).is_some()
-                  | cur.outgoing_requests.remove(&id).is_some()
-            });
+            self.apply_incremental(cx, event, id.clone(), |cur| cur.remove(&id));
          },
-         "GUILD_CREATE" => {
+         "GUILD_CREATE" | "GUILD_UPDATE" => {
             let Ok(guild) = serde_json::from_str::<GuildPayload>(&event.payload_json) else {
                return;
             };
@@ -392,13 +381,22 @@ impl Plugin for RelationshipNotifier {
                return;
             };
             let name = guild_display_name(&guild, &id);
-            self.apply_incremental(cx, event, |cur| {
-               if cur.guilds.get(&id).map(String::as_str) != Some(name.as_str()) {
-                  cur.guilds.insert(id, name);
-                  true
-               } else {
-                  false
+            let icon = guild_icon(&guild).map(str::to_owned);
+            let is_update = event.name == "GUILD_UPDATE";
+            self.apply_incremental(cx, event, id.clone(), |cur| {
+               if is_update && !cur.guilds.contains_key(&id) {
+                  return false;
                }
+               if names::is_unnamed(&id, &name) {
+                  // Says nothing new about one that is known.
+                  let is_new = !cur.guilds.contains_key(&id);
+                  if is_new {
+                     cur.guilds.insert(id, name);
+                  }
+                  return is_new;
+               }
+               cur.guilds.entry(id.clone()).or_default();
+               cur.set_name(&StoreQuery::Guild(id), &name, icon.as_deref())
             });
          },
          "GUILD_DELETE" => {
@@ -411,12 +409,17 @@ impl Plugin for RelationshipNotifier {
             let Some(id) = guild.id else {
                return;
             };
-            self.apply_incremental(cx, event, |cur| cur.guilds.remove(&id).is_some());
+            self.apply_incremental(cx, event, id.clone(), |cur| cur.remove(&id));
          },
          "CHANNEL_CREATE" => {
             let Ok(ch) = serde_json::from_str::<ChannelPayload>(&event.payload_json) else {
                return;
             };
+            if let Some((person, channel)) = direct_message(&ch) {
+               let account = Self::resolve_account(cx, event);
+               self.dms.entry(account).or_default().insert(person, channel);
+               return;
+            }
             if ch.kind != Some(3) {
                return;
             }
@@ -424,8 +427,11 @@ impl Plugin for RelationshipNotifier {
                return;
             };
             let name = group_display_name(&ch, &HashMap::new());
-            self.apply_incremental(cx, event, |cur| {
+            self.apply_incremental(cx, event, id.clone(), |cur| {
                if cur.groups.get(&id).map(String::as_str) != Some(name.as_str()) {
+                  if let Some(icon) = ch.icon {
+                     cur.icons.insert(id.clone(), icon);
+                  }
                   cur.groups.insert(id, name);
                   true
                } else {
@@ -443,12 +449,50 @@ impl Plugin for RelationshipNotifier {
             let Some(id) = ch.id else {
                return;
             };
-            self.apply_incremental(cx, event, |cur| cur.groups.remove(&id).is_some());
+            self.apply_incremental(cx, event, id.clone(), |cur| cur.remove(&id));
          },
          _ => {},
       }
    }
 }
 
+impl PluginV2 for RelationshipNotifier {
+   fn manifest_v2() -> PluginManifestV2 {
+      RelationshipNotifier::manifest_v2()
+   }
+
+   fn disable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) {
+      self.reader.stop(cx);
+      cx.with_v1(|v1| self.disable(v1));
+   }
+
+   fn on_gateway_event_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, event: &GatewayEvent) {
+      cx.with_v1(|v1| self.on_gateway_event(v1, event));
+      let queries = std::mem::take(&mut self.to_read);
+      self.reader.plan(cx, queries);
+   }
+
+   fn on_timer(&mut self, cx: &mut CxV2<'_, Self::Settings>, timer_id: u64, _now_ms: u64) {
+      self.reader.on_timer(cx, timer_id);
+   }
+
+   fn on_store_response(
+      &mut self,
+      cx: &mut CxV2<'_, Self::Settings>,
+      req_id: u64,
+      res: Result<&[StoreSnapshotEntry], HostError>,
+   ) {
+      let mut changed = BTreeSet::new();
+      let is_last = self
+         .reader
+         .on_response(cx, req_id, res, &mut self.snapshots, &mut changed);
+      self.store_book.dirty_accounts.append(&mut changed);
+      if is_last {
+         self.save(cx);
+      }
+   }
+}
+
 #[cfg(test)] mod tests;
+#[cfg(test)] mod tests_names;
 #[cfg(test)] mod tests_store;

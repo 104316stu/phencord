@@ -1,0 +1,254 @@
+//! Panel items that Phencord draws in Discord's main window itself: the time
+//! of `callTimer` in the voice panel, and the popups of `relationshipNotifier`.
+//! They need no change of the frozen WIT.
+
+#![forbid(unsafe_code)]
+
+use phencord_sdk::types::{
+   HostError,
+   UiPanelItem,
+};
+use serde::Deserialize;
+
+use super::v2_timers;
+use crate::{
+   gpui::{
+      popups::{
+         self,
+         Person,
+         Picture,
+         Popup,
+      },
+      voice_timer::{
+         self,
+         Change,
+      },
+   },
+   rest_intercept::leaving,
+   wasm_v2_io::deferred::{
+      IO_DIRTY_BUS_RESYNC,
+      IO_DIRTY_UI_REFRESH,
+      IO_DIRTY_UI_SYNC,
+      mark_io_dirty,
+   },
+};
+
+const CALL_TIMER_PLUGIN_ID: &str = "callTimer";
+const CALL_TIMER_PANEL_ID: &str = "call-timer:active";
+const NOTIFIER_PLUGIN_ID: &str = "relationshipNotifier";
+const POPUP_PANEL_ID: &str = "relationshipNotifier:popup";
+const MAX_HASH_BYTES: usize = 64;
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum About {
+   User,
+   Guild,
+   Group,
+}
+
+/// What `relationshipNotifier` puts into the title of its panel item.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PopupPayload {
+   title: String,
+   body:  String,
+   about: About,
+   id:    String,
+   /// Stands for the picture when there is none.
+   name:  Option<String>,
+   /// The hash of the avatar or icon.
+   icon:  Option<String>,
+   /// The channel for direct messages with that person.
+   dm:    Option<String>,
+}
+
+impl PopupPayload {
+   fn into_popup(self) -> Result<Popup, HostError> {
+      let id = self
+         .id
+         .parse::<u64>()
+         .ok()
+         .filter(|&id| id != 0)
+         .ok_or(HostError::InvalidArgument)?;
+      let hash = self.icon.filter(|hash| {
+         (1..=MAX_HASH_BYTES).contains(&hash.len())
+            && hash.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+      });
+      let folder = match self.about {
+         About::User => "avatars",
+         About::Guild => "icons",
+         About::Group => "channel-icons",
+      };
+      let url =
+         hash.map(|hash| format!("https://cdn.discordapp.com/{folder}/{id}/{hash}.png?size=128"));
+      let initials = self.name.as_deref().map(initials).unwrap_or_default();
+      let picture = (url.is_some() || !initials.is_empty()).then_some(Picture {
+         url,
+         initials,
+         is_round: !matches!(self.about, About::Guild),
+      });
+      Ok(Popup {
+         title: self.title,
+         body: self.body,
+         picture,
+         person: matches!(self.about, About::User).then(|| {
+            Person {
+               id,
+               dm: self.dm.and_then(|dm| dm.parse().ok()).filter(|&dm| dm != 0),
+            }
+         }),
+      })
+   }
+}
+
+/// The first letters of the first words, as on servers without an icon.
+fn initials(name: &str) -> String {
+   name
+      .split_whitespace()
+      .filter_map(|word| word.chars().find(|c| c.is_alphanumeric()))
+      .take(3)
+      .collect()
+}
+
+/// Takes the item if Phencord draws it.
+pub(super) fn handle_upsert_panel_item(
+   plugin_id: &str,
+   item: &UiPanelItem,
+) -> Option<Result<(), HostError>> {
+   match (plugin_id, item.id.as_str()) {
+      (CALL_TIMER_PLUGIN_ID, CALL_TIMER_PANEL_ID) => {
+         show_time(Some(&item.title));
+         Some(Ok(()))
+      },
+      (NOTIFIER_PLUGIN_ID, POPUP_PANEL_ID) => Some(show_popup(&item.title)),
+      (_, CALL_TIMER_PANEL_ID | POPUP_PANEL_ID) => Some(Err(HostError::PermissionDenied)),
+      _ => None,
+   }
+}
+
+pub(super) fn handle_remove_panel_item(plugin_id: &str, id: &str) -> bool {
+   match (plugin_id, id) {
+      (CALL_TIMER_PLUGIN_ID, CALL_TIMER_PANEL_ID) => show_time(None),
+      // Its first call: from now on it matters who removes whom.
+      (NOTIFIER_PLUGIN_ID, POPUP_PANEL_ID) => {
+         leaving::watch(true);
+         mark_io_dirty(IO_DIRTY_BUS_RESYNC);
+      },
+      _ => {},
+   }
+   matches!(id, CALL_TIMER_PANEL_ID | POPUP_PANEL_ID)
+}
+
+pub(super) fn revoke_plugin(plugin_id: &str) {
+   match plugin_id {
+      CALL_TIMER_PLUGIN_ID => show_time(None),
+      NOTIFIER_PLUGIN_ID => leaving::watch(false),
+      _ => {},
+   }
+}
+
+fn show_popup(payload: &str) -> Result<(), HostError> {
+   let payload: PopupPayload =
+      serde_json::from_str(payload).map_err(|_| HostError::InvalidArgument)?;
+   let is_own_doing = payload.id.parse().is_ok_and(leaving::was_left);
+   let popup = payload.into_popup()?;
+   if !is_own_doing {
+      popups::show(popup);
+   }
+   Ok(())
+}
+
+fn show_time(text: Option<&str>) {
+   match voice_timer::set(text) {
+      Change::None => {},
+      Change::Text => {
+         if voice_timer::wants_frame() {
+            crate::ui_tap::request_refresh();
+         }
+      },
+      Change::Presence => {
+         // The plugin counts in ticks, which nothing else needs.
+         v2_timers::set_ticking(text.is_some());
+         mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
+      },
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use serde_json::json;
+
+   use super::*;
+
+   fn popup(payload: serde_json::Value) -> Result<Popup, HostError> {
+      serde_json::from_value::<PopupPayload>(payload)
+         .map_err(|_| HostError::InvalidArgument)?
+         .into_popup()
+   }
+
+   #[test]
+   fn popups_show_who_they_are_about() {
+      let person = popup(json!({
+         "title": "Friend Removed", "body": "text", "about": "user",
+         "id": "11", "name": "some one", "icon": "a_0f", "dm": "70",
+      }))
+      .unwrap();
+      assert_eq!(
+         person.person,
+         Some(Person {
+            id: 11,
+            dm: Some(70),
+         })
+      );
+      let picture = person.picture.unwrap();
+      assert!(picture.is_round);
+      assert_eq!(
+         picture.url.unwrap(),
+         "https://cdn.discordapp.com/avatars/11/a_0f.png?size=128"
+      );
+
+      let server = popup(json!({
+         "title": "t", "body": "b", "about": "guild", "id": "12",
+         "name": "The (Big) server here", "icon": null,
+      }))
+      .unwrap();
+      assert_eq!(server.person, None, "a click only takes it away");
+      let picture = server.picture.unwrap();
+      assert_eq!((picture.url, picture.initials.as_str()), (None, "TBs"));
+      assert!(!picture.is_round);
+   }
+
+   #[test]
+   fn popups_never_load_from_elsewhere() {
+      let with = |id: &str, icon: &str| {
+         popup(json!({
+            "title": "t", "body": "b", "about": "guild", "id": id, "name": null, "icon": icon,
+         }))
+      };
+      for icon in ["", "../x", "a.png", "a?b", &"a".repeat(65)] {
+         assert_eq!(with("12", icon).unwrap().picture, None, "{icon}");
+      }
+      for id in ["0", "", "x", "1/2"] {
+         assert_eq!(with(id, "ab"), Err(HostError::InvalidArgument), "{id}");
+      }
+   }
+
+   #[test]
+   fn only_their_plugins_may_use_the_items() {
+      for id in [CALL_TIMER_PANEL_ID, POPUP_PANEL_ID] {
+         let item = UiPanelItem {
+            id:        id.to_owned(),
+            title:     "{}".to_owned(),
+            subtitle:  None,
+            action_id: None,
+         };
+         assert_eq!(
+            handle_upsert_panel_item("other", &item),
+            Some(Err(HostError::PermissionDenied))
+         );
+         assert!(handle_remove_panel_item("other", id));
+      }
+      assert!(!handle_remove_panel_item(CALL_TIMER_PLUGIN_ID, "another"));
+   }
+}

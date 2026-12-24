@@ -335,6 +335,11 @@ pub(crate) fn dispatch_timer(plugin_id: &str, timer_id: u64, now_ms: u64) {
    with_plugins((), |p| p.dispatch_timer(plugin_id, timer_id, now_ms));
 }
 
+/// Tells plugins with `Grant::Time` what time it is.
+pub(crate) fn dispatch_tick(now_ms: u64) {
+   with_plugins((), |p| p.dispatch_tick(now_ms));
+}
+
 #[cfg(test)]
 mod tests {
    use serde_json::json;

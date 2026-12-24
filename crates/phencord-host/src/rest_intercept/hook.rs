@@ -26,6 +26,7 @@ use super::{
       MAX_PATH_BYTES,
       ObservedRestEvent,
    },
+   leaving,
    state,
 };
 
@@ -127,7 +128,7 @@ unsafe fn pre_poll_classify(fut: *mut u8, fut_addr: usize) -> (bool, Option<Clas
       let _ = state::remove_in_flight(fut_addr);
    }
    let active_mask = state::SUBSCRIBED_CLASSES.load(Ordering::Acquire);
-   if active_mask == 0 {
+   if active_mask == 0 && !leaving::is_watched() {
       return (true, None);
    }
    // SAFETY: Because `fut_state == 0`, `fut` still contains the untouched
@@ -147,6 +148,9 @@ unsafe fn pre_poll_classify(fut: *mut u8, fut_addr: usize) -> (bool, Option<Clas
    // SAFETY: `path_ptr` is non-null (`>= 0x10000`) and `path_len <=
    // MAX_PATH_BYTES` from Discord's live Poll #1 `RequestFuture` path slice.
    let path_bytes = unsafe { std::slice::from_raw_parts(path_ptr as *const u8, path_len) };
+   if leaving::is_watched() {
+      leaving::note(method_tag, path_bytes);
+   }
    (
       true,
       filter::classify_request(method_tag, path_bytes, active_mask),
@@ -219,7 +223,8 @@ pub(super) unsafe extern "C-unwind" fn detour_request_future_poll(
    // in flight.
    if state::POISONED.load(Ordering::Relaxed)
       || (state::SUBSCRIBED_CLASSES.load(Ordering::Relaxed) == 0
-         && state::IN_FLIGHT_COUNT.load(Ordering::Relaxed) == 0)
+         && state::IN_FLIGHT_COUNT.load(Ordering::Relaxed) == 0
+         && !leaving::is_watched())
    {
       // SAFETY: Forwarding unchanged arguments straight to the trampoline.
       return unsafe { orig(out, fut, cx) };

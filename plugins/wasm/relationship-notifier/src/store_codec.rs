@@ -1,6 +1,8 @@
 //! Key formatting, lossless UTF-8 sharding, and `O(log N)` snapshot budget
 //! fitting.
 
+use std::borrow::Cow;
+
 use serde::{
    Deserialize,
    Serialize,
@@ -92,19 +94,19 @@ pub(crate) fn encode_json_shards(json: &str) -> Vec<String> {
 
 /// Fits a snapshot within `byte_budget` and `MAX_SHARDS_PER_ACCOUNT` in `<= 10`
 /// serializations.
-pub(crate) fn fit_snapshot_to_budget_counted(
+pub(crate) fn fit_snapshot_to_budget_counted<'a>(
    account_id: &str,
    gen: u64,
-   snap: &RelationshipSnapshot,
+   snap: &'a RelationshipSnapshot,
    byte_budget: usize,
-) -> (RelationshipSnapshot, Vec<String>, usize) {
+) -> (Cow<'a, RelationshipSnapshot>, Vec<String>, usize) {
    let mut serializations = 1usize;
    let first_json = serde_json::to_string(snap).unwrap_or_else(|_| EMPTY_SNAPSHOT_JSON.to_owned());
    let first_shards = encode_json_shards(&first_json);
    if first_shards.len() <= MAX_SHARDS_PER_ACCOUNT
       && shards_cost(account_id, gen, &first_shards) <= byte_budget
    {
-      return (snap.clone(), first_shards, serializations);
+      return (Cow::Borrowed(snap), first_shards, serializations);
    }
 
    let total = snap.total_entries();
@@ -117,7 +119,7 @@ pub(crate) fn fit_snapshot_to_budget_counted(
    if total == 0 || target_json_bytes <= empty_len {
       let empty = RelationshipSnapshot::default();
       return (
-         empty,
+         Cow::Owned(empty),
          encode_json_shards(EMPTY_SNAPSHOT_JSON),
          serializations,
       );
@@ -172,10 +174,10 @@ pub(crate) fn fit_snapshot_to_budget_counted(
    }
 
    match best {
-      Some((kept, shards)) => (kept, shards, serializations),
+      Some((kept, shards)) => (Cow::Owned(kept), shards, serializations),
       None => {
          (
-            RelationshipSnapshot::default(),
+            Cow::Owned(RelationshipSnapshot::default()),
             encode_json_shards(EMPTY_SNAPSHOT_JSON),
             serializations,
          )

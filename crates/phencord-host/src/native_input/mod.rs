@@ -137,6 +137,18 @@ pub fn attached_hwnd() -> *mut std::ffi::c_void {
    windows::attached_hwnd()
 }
 
+/// Whether somebody can read a popup in the bottom right `corner` of Discord's
+/// window and does not point at it.
+pub(crate) fn is_reading(corner: [f32; 2]) -> bool {
+   #[cfg(target_os = "windows")]
+   return windows::is_reading(corner);
+   #[cfg(not(target_os = "windows"))]
+   {
+      let _ = corner;
+      true
+   }
+}
+
 /// Whether this is the thread of Discord's window, which draws it.
 pub fn on_window_thread() -> bool {
    #[cfg(target_os = "windows")]

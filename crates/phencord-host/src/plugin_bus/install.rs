@@ -220,7 +220,8 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
       crate::system_badge::sync_active(want_system_badge, is_final_retry);
    let (rest_busy, rest_failed) = crate::rest_intercept::sync_active(
       effective_needed.contains(HookCaps::REST_INTERCEPT)
-         || crate::wasm_v2_io::subscribed_rest_classes() != 0,
+         || crate::wasm_v2_io::subscribed_rest_classes() != 0
+         || crate::rest_intercept::leaving::is_watched(),
       is_final_retry,
    );
    crate::open_in_app::sync_active(effective_needed.contains(HookCaps::OPEN_URL));

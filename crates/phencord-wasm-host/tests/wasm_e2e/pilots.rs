@@ -97,7 +97,7 @@ fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
    assert!(host.active_grants().is_empty());
 
    let v1_set: BTreeSet<&str> = EXPECTED_V1_PLUGIN_IDS.iter().copied().collect();
-   assert_eq!(v1_set.len(), 27);
+   assert_eq!(v1_set.len(), 26);
    let mut v1_count = 0usize;
    let mut v2_count = 0usize;
    for id in EXPECTED_PILOT_IDS {
@@ -117,7 +117,7 @@ fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
          v2_count += 1;
       }
    }
-   assert_eq!((v1_count, v2_count), (27, 117));
+   assert_eq!((v1_count, v2_count), (26, 118));
 
    let bundle_manifest_path = fx.pilots_dir.join("plugins-manifest.json");
    let bundle_json: Value = serde_json::from_str(
@@ -619,11 +619,7 @@ fn call_timer_e2e() {
    ));
    let snap = backend.snapshot();
    assert!(!snap.panel_items.contains_key("callTimer"));
-   assert_eq!(snap.toasts, vec![(
-      "callTimer".to_owned(),
-      "Call Ended".to_owned(),
-      "Voice call duration: 00:00:05".to_owned()
-   )]);
+   assert!(snap.toasts.is_empty());
 
    host.disable_plugin("callTimer");
    let after = backend.snapshot();

@@ -51,6 +51,11 @@ impl Default for TimerState {
    }
 }
 
+/// Owns the timer behind `host-time::on-tick`; no plugin has an empty id.
+const TICKS: &str = "";
+/// Twice a second, as a second that starts late would otherwise be left out.
+const TICK_INTERVAL_MS: u64 = 500;
+
 static TIMERS: OnceLock<(Mutex<TimerState>, Condvar)> = OnceLock::new();
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
@@ -74,7 +79,11 @@ fn dispatch_due(plugin_id: &str, timer_id: u64) {
          return;
       }
    }
-   super::dispatch_timer(plugin_id, timer_id, now_ms);
+   if plugin_id == TICKS {
+      super::dispatch_tick(now_ms);
+   } else {
+      super::dispatch_timer(plugin_id, timer_id, now_ms);
+   }
 }
 
 fn checked_deadline(now: Instant, interval: Duration) -> Result<Instant, HostError> {
@@ -209,6 +218,14 @@ pub(super) fn set_timer(
    repeating: bool,
 ) -> Result<u64, HostError> {
    set_timer_inner(plugin_id, interval_ms, repeating, MIN_TIMER_INTERVAL_MS)
+}
+
+/// Starts or stops the ticks for plugins with `Grant::Time`.
+pub(super) fn set_ticking(on: bool) {
+   cancel_all_for_plugin(TICKS);
+   if on {
+      let _ = set_timer_inner(TICKS, TICK_INTERVAL_MS, true, TICK_INTERVAL_MS);
+   }
 }
 
 /// Cancels `timer_id` only if owned by `plugin_id`.

@@ -294,3 +294,29 @@ fn reads_method_discriminant_as_single_byte_ignoring_padding_bytes() {
    }
    state::reset_for_tests();
 }
+
+#[test]
+fn leaving_is_noted_without_a_subscriber() {
+   use super::leaving::{
+      self,
+      METHOD_DELETE_TAG,
+   };
+   const ID: u64 = 1_300_000_000_000_000_099;
+
+   let _g = setup();
+   set_subscribed_classes(0);
+   let path = format!("/users/@me/guilds/{ID}");
+   let mut out = vec![0u8; 0x90];
+   let mut send = || {
+      let mut fut = make_future(0, METHOD_DELETE_TAG, &path);
+      // SAFETY: both buffers are as large as the trampolines need.
+      unsafe { detour_request_future_poll(out.as_mut_ptr(), fut.as_mut_ptr(), 0) };
+      leaving::was_left(ID)
+   };
+   assert!(!send(), "nobody asked");
+   leaving::watch(true);
+   assert!(send());
+   leaving::watch(false);
+   assert_eq!(state::in_flight_len(), 0);
+   assert!(drain_observed_events().is_empty());
+}

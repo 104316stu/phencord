@@ -36,7 +36,6 @@ fn manifest_exposes_exact_2_settings_and_grants() {
    assert_eq!(manifest.needs, vec![
       Grant::Gateway,
       Grant::Time,
-      Grant::Notifications,
       Grant::DynamicTheme,
       Grant::UiSurface,
    ]);
@@ -74,7 +73,7 @@ fn formats_stopwatch_and_human_durations() {
 }
 
 #[test]
-fn tracks_self_call_peer_hover_badges_ticks_and_call_ended_toast() {
+fn tracks_self_call_peer_hover_badges_and_ticks() {
    let mut host = MockHost::for_plugin::<CallTimer>();
    host.current_user_id = Some("me".to_owned());
    host.now_ms = 1_000;
@@ -164,17 +163,51 @@ fn tracks_self_call_peer_hover_badges_ticks_and_call_ended_toast() {
    harness.dispatch_gateway(&voice_update("peer-1", None, None));
    assert!(!harness.host().badges.contains_key("call-timer:user:peer-1"));
 
-   // Leaving call after >= 3s shows "Call Ended" toast and removes panel item.
+   // Leaving the call removes the time, without a popup.
    harness.dispatch_gateway(&voice_update("me", None, None));
    assert!(harness.host().panel_items.is_empty());
-   assert_eq!(harness.host().toasts, vec![(
-      "Call Ended".to_owned(),
-      "Voice call duration: 1h 2m 3s".to_owned()
-   )]);
+   assert!(harness.host().toasts.is_empty());
 }
 
 #[test]
-fn suppresses_toast_for_short_calls_honors_track_self_and_hover_toggle_and_clears_on_disable() {
+fn counts_from_when_discord_says_the_call_was_joined() {
+   let mut host = MockHost::for_plugin::<CallTimer>();
+   host.current_user_id = Some("me".to_owned());
+   host.now_ms = 500_000;
+   host.unix_ms = 1_700_000_065_000;
+   let mut harness = TestHarness::<CallTimer>::with_host(host);
+   harness.enable().expect("enable");
+   let joined = |user: &str, at: serde_json::Value| {
+      GatewayEvent {
+         name:            "VOICE_STATE_UPDATE".to_owned(),
+         payload_json:    json!({ "user_id": user, "channel_id": "vc-1", "connected_at": at })
+            .to_string(),
+         current_user_id: None,
+      }
+   };
+   harness.dispatch_gateway(&joined("me", json!(1_700_000_000)));
+   harness.dispatch_gateway(&joined("in-ms", json!(1_700_000_005_000_u64)));
+   harness.dispatch_gateway(&joined("text", json!("1700000060")));
+   for (user, at) in [
+      ("null", json!(null)),
+      ("future", json!(1_800_000_000)),
+      ("odd", json!([1])),
+   ] {
+      harness.dispatch_gateway(&joined(user, at));
+   }
+
+   let host = harness.host();
+   assert_eq!(host.panel_items[PANEL_ITEM_ID].title, "00:01:05");
+   let time = |user: &str| host.badges[&format!("{BADGE_PREFIX}{user}")].text.as_str();
+   assert_eq!(time("in-ms"), "00:01:00");
+   assert_eq!(time("text"), "00:00:05");
+   for user in ["null", "future", "odd"] {
+      assert_eq!(time(user), "00:00:00", "{user}");
+   }
+}
+
+#[test]
+fn honors_track_self_and_hover_toggle_and_clears_on_disable() {
    let mut host = MockHost::for_plugin::<CallTimer>();
    host.current_user_id = Some("me".to_owned());
    host.set_bool("trackSelf", false);
@@ -192,7 +225,7 @@ fn suppresses_toast_for_short_calls_honors_track_self_and_hover_toggle_and_clear
    assert_eq!(harness.plugin().active_channel_id(), None);
    assert!(harness.host().panel_items.is_empty());
 
-   // Re-enable trackSelf and join/leave under 3 seconds -> no toast.
+   // Re-enable trackSelf.
    harness.set_setting("trackSelf", SettingValue::Bool(true));
    harness.dispatch_gateway(&voice_update("me", Some("vc-1"), None));
    harness.host_mut().advance_ms(2_999);

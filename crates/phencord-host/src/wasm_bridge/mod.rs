@@ -15,6 +15,7 @@ mod host_impl;
 mod host_ui;
 mod live;
 mod mention_avatars_bridge;
+mod own_ui_bridge;
 mod registry;
 mod restart;
 mod settings_diff;
@@ -77,6 +78,7 @@ pub(crate) use dispatch::{
    dispatch_gateway_event,
    dispatch_incoming_message,
    dispatch_outgoing_message_outcome,
+   dispatch_tick,
    dispatch_timer,
    evaluate_open_url,
    remember_gateway_event,

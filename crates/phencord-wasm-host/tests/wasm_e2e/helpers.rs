@@ -64,7 +64,6 @@ pub const EXPECTED_V1_PLUGIN_IDS: &[&str] = &[
    "notificationVolume",
    "onePingPerDM",
    "platformIndicators",
-   "relationshipNotifier",
    "secretRingTone",
    "showMeYourName",
    "streamerModeOnStream",
