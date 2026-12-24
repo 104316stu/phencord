@@ -556,10 +556,11 @@ fn pipeline1_and_pipeline2_support_2_0_101686_strides() {
       assert_eq!(
          (
             meta.add(0x1D8).cast::<u64>().read(),
+            *meta.add(0x1EE),
             *meta.add(0x1E9),
             *meta.add(0x1EF)
          ),
-         (u64::MAX, 1, 0xFF)
+         (u64::MAX, 2, 0, 0xFF)
       );
    }
    drop(built);
