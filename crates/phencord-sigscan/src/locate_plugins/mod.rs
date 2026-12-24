@@ -24,6 +24,7 @@ mod composer_hooks;
 mod composer_offsets;
 mod delete_handler;
 mod dm_call_avatar;
+mod embed_script;
 mod message_gates;
 mod presence;
 #[cfg(test)] mod presence_tests;
@@ -78,6 +79,10 @@ pub(crate) use client_actions::ClientActionAnchors;
 pub use client_actions::ClientActionSigs;
 pub(crate) use composer_hooks::ComposerHookAnchors;
 pub use composer_hooks::ComposerHookSigs;
+pub(crate) use embed_script::{
+   EmbedScriptAnchors,
+   locate_document_script,
+};
 pub use message_gates::MessageGateSigs;
 pub(crate) use message_gates::{
    MessageGateAnchors,
@@ -237,6 +242,12 @@ pub struct PluginHookSigs {
    /// reserved optional slots for inlined/ambiguous targets).
    #[serde(default)]
    pub wave3:                       Wave3HookSigs,
+   /// Adds a script to a web view that is about to be built:
+   /// `(sret, builder, text_ptr, text_len) -> sret`, where the text is
+   /// `&'static str`. Powers `FixSpotifyEmbeds` and `BetterYouTubeEmbeds`.
+   /// `None` outside Windows `x86_64`.
+   #[serde(default)]
+   pub document_script_rva:         Option<u64>,
 }
 
 /// Collects `core::panic::Location` descriptor slots pointing to source files
@@ -487,5 +498,6 @@ pub(crate) fn locate_plugin_hooks_from_refs(
       composer: ComposerHookSigs::default(),
       message_gates: MessageGateSigs::default(),
       wave3: Wave3HookSigs::default(),
+      document_script_rva: None,
    })
 }

@@ -1,4 +1,4 @@
-//! Declarative catalog entries (7 specs: `fixCodeblockGap` .. `pinDms`).
+//! Declarative catalog entries (6 specs: `fixCodeblockGap` .. `pinDms`).
 
 use crate::plugins::api::{
    HookCaps,
@@ -16,27 +16,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       [],
       HookCaps::DYNAMIC_THEME,
       [],
-   ),
-   spec!(
-      "fixSpotifyEmbeds.desktop",
-      "FixSpotifyEmbeds",
-      "Fixes spotify embeds being incredibly loud by letting you customise the volume",
-      ["aerosstube"],
-      ["Media", "Customisation"],
-      (false, false, false, false),
-      [],
-      HookCaps::NONE,
-      [s_num!(
-         "volume",
-         "Volume",
-         "The volume % to set for spotify embeds. Anything above 10% is veeeery loud",
-         10.0,
-         0.0,
-         100.0,
-         5.0,
-         "%",
-         false
-      ),],
    ),
    spec!(
       "gifProviderSwitcher",

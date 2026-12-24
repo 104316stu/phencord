@@ -1,14 +1,14 @@
 //! Unified Host-Resident Plugin Registry, Compact Declarative Catalog &
 //! Strictly Lazy Lifecycle Manager.
 //!
-//! Host-resident `Native` plugin (1 total):
+//! Host-resident `Native` plugins (3 total):
 //! - `plugins/fakenitro/mod.rs` — native FakeNitro (emoji/sticker/GoLive/client
 //!   themes)
+//! - `plugins/embeds/mod.rs` — native FixSpotifyEmbeds and BetterYouTubeEmbeds
 //!
 //! Compact declarative catalog (`plugins/catalog/`):
-//! - 24 non-Native user stub entries (`13` `UnsupportedOnPhoenix`, `7`
-//!   `NotYetWorking`, `4` `BuiltIntoDiscord`) preserving all 31 `SettingDef`
-//!   keys
+//! - 16 non-Native user stub entries (`12` `UnsupportedOnPhoenix`, `4`
+//!   `BuiltIntoDiscord`) preserving all 11 `SettingDef` keys
 //! - 1 hidden platform-unavailable marker (`noMiddleClickPaste`)
 //!
 //! **Lazy loading guarantee:** disabled plugins NEVER invoke `on_enable()`,
@@ -21,6 +21,10 @@ pub mod api;
 
 #[path = "../../../../plugins/fakenitro/mod.rs"]
 pub mod fakenitro;
+
+#[forbid(unsafe_code)]
+#[path = "../../../../plugins/embeds/mod.rs"]
+pub(crate) mod embeds;
 
 #[forbid(unsafe_code)] mod availability;
 #[forbid(unsafe_code)] mod catalog;

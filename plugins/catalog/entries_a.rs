@@ -1,4 +1,4 @@
-//! Declarative catalog entries (7 specs: `addAttachments` ..
+//! Declarative catalog entries (6 specs: `addAttachments` ..
 //! `f8break`).
 
 use crate::plugins::api::{
@@ -17,32 +17,6 @@ pub(super) static SPECS: &[PluginSpec] = &[
       [],
       HookCaps(HookCaps::EDIT_MESSAGE.0 | HookCaps::DYNAMIC_THEME.0),
       [],
-   ),
-   spec!(
-      "betterYoutubeEmbeds.desktop",
-      "BetterYouTubeEmbeds",
-      "Block ads & bypass UMG blocks",
-      ["aerosstube"],
-      ["Media", "Utility"],
-      (false, false, false, false),
-      [],
-      HookCaps::NONE,
-      [
-         s_bool!(
-            "fixBlockedEmbeds",
-            "Fix Blocked Embeds",
-            "Restore videos blocked from displaying in Discord, for example by UMG",
-            true,
-            true
-         ),
-         s_bool!(
-            "blockAds",
-            "Block Ads",
-            "Blocks ads in YouTube embeds and WatchTogether. Video may take some seconds to load, due to YouTube's anti-ad measures",
-            true,
-            false
-         ),
-      ],
    ),
    spec!(
       "consoleJanitor",

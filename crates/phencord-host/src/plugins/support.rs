@@ -140,13 +140,11 @@ impl PluginSupport {
 /// unsupported here.
 pub const UNSUPPORTED_ON_PHOENIX_IDS: &[&str] = &[
    "addAttachments",
-   "betterYoutubeEmbeds.desktop",
    "consoleJanitor",
    "consoleShortcuts",
    "crashHandler",
    "f8break",
    "fixCodeblockGap",
-   "fixSpotifyEmbeds.desktop",
    "gifProviderSwitcher",
    "noDevtoolsWarning",
    "permissionFreeWill",
