@@ -5,14 +5,23 @@ use std::{
    cell::Cell,
    ffi::c_void,
    ops::Range,
-   sync::Once,
+   sync::{
+      Once,
+      atomic::{
+         AtomicU32,
+         Ordering,
+      },
+   },
 };
 
 use super::{
-   super::raw::{
-      ElementId,
-      IdPath,
-      shared_str,
+   super::{
+      anchors::EDITED_PREFIX,
+      raw::{
+         ElementId,
+         IdPath,
+         shared_str,
+      },
    },
    MODEL_TEXT_OFF,
    RUN_COLOR_OFF,
@@ -42,6 +51,14 @@ enum Part {
 
 type Parts = Vec<(Range<usize>, Part)>;
 
+/// What of the old versions of a message was not laid out yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Left {
+   /// Texts that did not end.
+   versions: usize,
+   notes:    usize,
+}
+
 /// A message whose text is being laid out. Discord draws the text in pieces,
 /// apart at every link, time or picture in it and before the word next to that,
 /// so most of them have no mark of their own.
@@ -50,8 +67,7 @@ struct Place {
    message: u64,
    /// Where its id is in the ids of the elements around the text.
    depth:   usize,
-   /// Old versions that did not end yet.
-   left:    usize,
+   left:    Left,
 }
 
 thread_local! {
@@ -68,36 +84,53 @@ pub(in crate::ui_tap) fn message_of(id: ElementId<'_>) -> Option<u64> {
 /// Tells that the text of `message` is laid out next, in the component whose id
 /// is the last of `depth` ones.
 pub(in crate::ui_tap) fn enter_message(message: u64, depth: usize) {
-   let left = old_edits::count_in_text(message);
-   PLACE.set((left > 0).then_some(Place {
+   let count = old_edits::count_in_text(message);
+   PLACE.set((count > 0).then_some(Place {
       message,
       depth,
-      left,
+      left: Left {
+         versions: count,
+         notes:    count,
+      },
    }));
 }
 
-/// The parts of `text` in order, and how many old versions do not end in it.
-/// `left` is how many there were before, `None` where that is not known. `None`
-/// if there is no old version in it.
-fn parts(text: &str, mut left: Option<usize>) -> Option<(Parts, Option<usize>)> {
+/// The parts of `text` in order, and what is left behind it. `left` is what was
+/// left before, `None` where that is not known. `None` if there is nothing of
+/// an old version in it.
+fn parts(text: &str, mut left: Option<Left>) -> Option<(Parts, Option<Left>)> {
+   let take_note = |left: &mut Option<Left>| {
+      if let Some(left) = left {
+         left.notes = left.notes.saturating_sub(1);
+      }
+   };
+   // Drawn apart from its version, whatever became of the space before it.
+   if left.is_some_and(|left| left.notes > 0) && text.trim() == NOTE.trim_start() {
+      take_note(&mut left);
+      return Some((vec![(0..text.len(), Part::Note)], left));
+   }
    let mut out = Vec::new();
    let mut at = 0;
-   if text.starts_with(NOTE) {
-      // Drawn apart from its version.
+   if text.starts_with(NOTE) && left.is_none_or(|left| left.notes > 0) {
       out.push((0..NOTE.len(), Part::Note));
       at = NOTE.len();
+      take_note(&mut left);
    }
-   while let Some(found) = text[at..].find(MARK).filter(|_| left != Some(0)) {
+   let is_done = |left: Option<Left>| left.is_some_and(|left| left.versions == 0);
+   while let Some(found) = text[at..].find(MARK).filter(|_| !is_done(left)) {
       let end = at + found + MARK.len();
       out.push((at..end, Part::Old));
       at = end;
-      left = left.map(|left| left - 1);
+      if let Some(left) = &mut left {
+         left.versions -= 1;
+      }
       if text[at..].starts_with(NOTE) {
          out.push((at..at + NOTE.len(), Part::Note));
          at += NOTE.len();
+         take_note(&mut left);
       }
    }
-   if at < text.len() && left.is_some_and(|left| left > 0) {
+   if at < text.len() && left.is_some_and(|left| left.versions > 0) {
       // Goes on in the next piece.
       out.push((at..text.len(), Part::Old));
       at = text.len();
@@ -111,7 +144,8 @@ fn parts(text: &str, mut left: Option<usize>) -> Option<(Parts, Option<usize>)> 
    Some((out, left))
 }
 
-/// The place that a text in the elements `path` is in.
+/// The place that a text in the elements `path` is in. `None` also for
+/// Discord's own "(edited)" there.
 ///
 /// # Safety
 /// `path` must be live.
@@ -121,8 +155,11 @@ unsafe fn place_in(path: Option<IdPath>) -> Option<Place> {
       return None;
    }
    // SAFETY: `path` is live and has that many ids.
-   let id = unsafe { path.get(place.depth - 1) };
-   (id.and_then(message_of) == Some(place.message)).then_some(place)
+   let id = |at| unsafe { path.get(at) };
+   let is_own = (place.depth..path.len())
+      .filter_map(id)
+      .any(|id| id.name.starts_with(EDITED_PREFIX));
+   (!is_own && id(place.depth - 1).and_then(message_of) == Some(place.message)).then_some(place)
 }
 
 /// # Safety
@@ -142,7 +179,11 @@ pub(in crate::ui_tap) unsafe fn dim_old_edits(
       // SAFETY: per the contract. The ids are not changed while they are read.
       unsafe { place_in(IdPath::from_window_stack(window.cast(), id_stack_off?)) }
    });
-   let Some((parts, left)) = parts(text, place.map(|place| place.left)) else {
+   let found = parts(text, place.map(|place| place.left));
+   if let Some(place) = place {
+      log_piece(text, place.left, found.as_ref().map(|(parts, _)| parts));
+   }
+   let Some((parts, left)) = found else {
       return;
    };
    if let (Some(place), Some(left)) = (place, left) {
@@ -178,26 +219,34 @@ pub(in crate::ui_tap) unsafe fn dim_old_edits(
          color.write_unaligned(dim(base, palette.text_primary));
       }
    }
-   let is_apart = text == NOTE;
-   if is_apart {
+   if matches!(parts[..], [(_, Part::Note)]) {
       // SAFETY: the model goes on behind its runs and its text.
       unsafe { shrink(model) };
    }
-   static APART: Once = Once::new();
-   static WITHIN: Once = Once::new();
-   let once = if is_apart { &APART } else { &WITHIN };
-   once.call_once(|| {
-      log::info!(
-         "old edits: coloured {} parts of a text in {} runs{}",
-         parts.len(),
-         runs.len,
-         if is_apart {
-            ", a mark that is drawn apart"
-         } else {
-            ""
-         }
-      );
-   });
+}
+
+/// Logs how Discord cuts the text of the first messages with old versions:
+/// lengths only, nothing of what they say.
+fn log_piece(text: &str, left: Left, parts: Option<&Parts>) {
+   const MAX_LOGGED: u32 = 12;
+   static LOGGED: AtomicU32 = AtomicU32::new(0);
+   if LOGGED.load(Ordering::Relaxed) >= MAX_LOGGED {
+      return;
+   }
+   LOGGED.fetch_add(1, Ordering::Relaxed);
+   let parts: Vec<(usize, Part)> = parts
+      .into_iter()
+      .flatten()
+      .map(|(range, part)| (range.len(), *part))
+      .collect();
+   log::info!(
+      "old edits: a piece of {} bytes, {} of them spaces before it, with {} versions and {} marks \
+       left, has {parts:?}",
+      text.len(),
+      text.len() - text.trim_start().len(),
+      left.versions,
+      left.notes
+   );
 }
 
 /// Draws the whole text as small as Discord's own "(edited)".
@@ -219,7 +268,14 @@ unsafe fn shrink(model: *mut u8) {
 mod tests {
    use super::*;
 
-   fn found(text: &str, left: Option<usize>) -> Vec<(&str, Part)> {
+   fn left(count: usize) -> Option<Left> {
+      Some(Left {
+         versions: count,
+         notes:    count,
+      })
+   }
+
+   fn found(text: &str, left: Option<Left>) -> Vec<(&str, Part)> {
       parts(text, left)
          .unwrap_or_default()
          .0
@@ -231,7 +287,7 @@ mod tests {
    #[test]
    fn tells_old_parts_from_new_ones() {
       let text = format!("a{MARK}{NOTE}\nb{MARK}{NOTE}\nnow");
-      for left in [None, Some(2)] {
+      for left in [None, left(2)] {
          assert_eq!(found(&text, left), [
             (&*format!("a{MARK}"), Part::Old),
             (NOTE, Part::Note),
@@ -250,12 +306,12 @@ mod tests {
       let pieces = [
          ("before the ", Some(Part::Old)),
          (&*last, Some(Part::Old)),
-         (NOTE, Some(Part::Note)),
+         ("(edited)", Some(Part::Note)),
          ("before the ", None),
          ("edithello AFTER", None),
          ("(edited)", None),
       ];
-      let mut left = Some(1);
+      let mut left = left(1);
       for (piece, wanted) in pieces {
          let now = parts(piece, left);
          let found = now.as_ref().map(|(parts, _)| {
@@ -266,15 +322,35 @@ mod tests {
          assert_eq!(found, wanted, "{piece}");
          left = now.map_or(left, |(_, left)| left);
       }
-      assert_eq!(left, Some(0));
+      assert_eq!(
+         left,
+         Some(Left {
+            versions: 0,
+            notes:    0,
+         })
+      );
+   }
+
+   #[test]
+   fn a_mark_apart_is_one_whatever_is_around_it() {
+      let ended = Some(Left {
+         versions: 0,
+         notes:    1,
+      });
+      for text in [NOTE, "(edited)", " (edited) "] {
+         assert_eq!(found(text, ended), [(text, Part::Note)]);
+      }
+      // Only as many as there are old versions, and a space is none yet.
+      assert!(found("(edited)", left(0)).is_empty());
+      assert!(found("\u{200a}", ended).is_empty());
    }
 
    #[test]
    fn a_piece_can_end_one_version_and_begin_the_next() {
       let text = format!("a{MARK}{NOTE}\nb ");
-      let (_, left) = parts(&text, Some(2)).expect("old");
-      assert_eq!(left, Some(1));
-      assert_eq!(found(&text, Some(2))[2], ("\nb ", Part::Old));
+      let (_, after) = parts(&text, left(2)).expect("old");
+      assert_eq!(after, left(1));
+      assert_eq!(found(&text, left(2))[2], ("\nb ", Part::Old));
    }
 
    #[test]

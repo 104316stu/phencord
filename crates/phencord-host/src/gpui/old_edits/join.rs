@@ -3,10 +3,10 @@
 
 use super::Versions;
 
-/// The gap between an old version and its [`NOTE`], of spaces that nobody types
-/// in this order. Discord takes characters without a width out of a text, which
-/// is why these have one.
-pub(crate) const MARK: &str = "\u{200a}\u{a0}\u{200a}";
+/// Stands between an old version and its [`NOTE`], with whose space it is as
+/// wide as a normal one. Nobody types these. Discord takes characters without a
+/// width out of a text, which is why they have one.
+pub(crate) const MARK: &str = "\u{200a}\u{200a}";
 /// What stands behind an old version. The space tells it from Discord's own
 /// "(edited)" where it is drawn apart.
 pub(crate) const NOTE: &str = "\u{200a}(edited)";

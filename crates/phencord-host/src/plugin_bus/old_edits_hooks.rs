@@ -342,7 +342,7 @@ unsafe fn note_other_time(all: *const u8) {
       std::str::from_utf8(std::slice::from_raw_parts(ptr, len))
    };
    if let Ok(text) = text {
-      // The mark would be 3, 2 and 3 bytes, from the end.
+      // The mark would be twice 3 bytes at the end.
       let widths: Vec<usize> = text.chars().rev().take(3).map(char::len_utf8).collect();
       ONCE.call_once(|| {
          log::info!(
