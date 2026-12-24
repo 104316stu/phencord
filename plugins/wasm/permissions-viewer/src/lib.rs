@@ -8,16 +8,14 @@ mod menu;
 mod parse;
 mod perms;
 mod state;
+mod window;
 
 use std::collections::HashMap;
 
 use menu::{
    ITEM_COPY_CHANNEL_PERMS,
    ITEM_COPY_USER_PERMS,
-   ITEM_VIEW_CHANNEL_PERMS,
-   ITEM_VIEW_ROLE_PERMS,
-   ITEM_VIEW_ROLES,
-   ITEM_VIEW_USER_PERMS,
+   ITEM_VIEW_PERMS,
 };
 use parse::{
    ChannelPayload,
@@ -69,6 +67,10 @@ use phencord_sdk::{
    UiPanelItem,
 };
 use state::PermissionsStore;
+use window::{
+   Subject,
+   Window,
+};
 const PANEL_ID: &str = "permissions-viewer";
 const MAX_TOAST_BYTES: usize = 512;
 const MAX_CLIPBOARD_BYTES: usize = 16 * 1024;
@@ -101,6 +103,8 @@ enum PendingQuery {
       channel_id: Option<String>,
       copy:       bool,
    },
+   Window(Subject),
+   WindowUsers(Window),
 }
 
 #[phencord_sdk::plugin_v2(
@@ -112,7 +116,7 @@ enum PendingQuery {
     default_enabled = false,
     requires_restart = false,
     needs = [Gateway, Notifications, UiSurface],
-    needs_v2 = [ContextMenus, ClipboardWrite, DiscordStoreRead],
+    needs_v2 = [ContextMenus, ClipboardWrite, DiscordStoreRead, SettingsPanelSnapshot],
     gateway_events = [
         "READY",
         "GUILD_CREATE",
@@ -301,7 +305,7 @@ impl PluginV2 for PermissionsViewer {
       if !self.enabled {
          return Vec::new();
       }
-      menu::build_items(target)
+      self.build_items(target)
    }
 
    fn on_menu_click(
@@ -314,12 +318,13 @@ impl PluginV2 for PermissionsViewer {
          return;
       }
       match item_id {
-         ITEM_VIEW_USER_PERMS => self.handle_user_perms(cx, target, false),
          ITEM_COPY_USER_PERMS => self.handle_user_perms(cx, target, true),
-         ITEM_VIEW_CHANNEL_PERMS => self.handle_channel_perms(cx, target, false),
          ITEM_COPY_CHANNEL_PERMS => self.handle_channel_perms(cx, target, true),
-         ITEM_VIEW_ROLES => self.handle_view_roles(cx, target),
-         ITEM_VIEW_ROLE_PERMS => self.handle_view_role_perms(cx, target),
+         ITEM_VIEW_PERMS => {
+            if let Some(subject) = self.subject(target) {
+               self.open_window(cx, subject);
+            }
+         },
          _ => {},
       }
    }
@@ -336,6 +341,11 @@ impl PluginV2 for PermissionsViewer {
       if !self.enabled {
          return;
       }
+      let pending = match pending {
+         PendingQuery::Window(subject) => return self.fill_window(cx, subject, res),
+         PendingQuery::WindowUsers(window) => return window::name_users(cx, window, res),
+         pending => pending,
+      };
       let raw = res
          .ok()
          .and_then(|entries| entries.first())
@@ -400,6 +410,7 @@ impl PluginV2 for PermissionsViewer {
                   .show_typed_toast("No cached member data for permissions", ToastKind::Warning);
             }
          },
+         PendingQuery::Window(_) | PendingQuery::WindowUsers(_) => {},
       }
    }
 }

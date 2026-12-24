@@ -37,6 +37,7 @@ use phencord_sdk::{
    DynamicMenuItem,
    GatewayEvent,
    MenuKind,
+   MenuRow,
    MenuTarget,
    Plugin,
    PluginError,
@@ -474,13 +475,12 @@ impl PluginV2 for ShowHiddenThings {
       {
          return Vec::new();
       }
-      vec![DynamicMenuItem {
-         item_id:  MENU_MOD_VIEW.to_owned(),
-         label:    "Mod View".to_owned(),
-         sublabel: None,
-         danger:   false,
-         disabled: false,
-      }]
+      vec![
+         MenuRow::new(MENU_MOD_VIEW, "Mod View")
+            .icon("Moderation")
+            .before_last_group()
+            .build(),
+      ]
    }
 
    fn on_menu_click(

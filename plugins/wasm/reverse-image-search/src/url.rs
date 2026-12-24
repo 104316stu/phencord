@@ -11,68 +11,63 @@ const IMAGE_EXTENSIONS: &[&str] = &[
    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".bmp", ".tiff", ".tif", ".svg",
 ];
 
-/// Supported reverse image search engines.
+/// The engines of the original plugin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SearchEngine {
-   GoogleLens,
-   SauceNao,
-   TinEye,
+   Google,
    Yandex,
+   SauceNao,
    Iqdb,
    Bing,
+   TinEye,
+   ImgOps,
 }
 
 impl SearchEngine {
+   /// In the order of the submenu.
    pub const ALL: &'static [Self] = &[
-      Self::GoogleLens,
-      Self::SauceNao,
-      Self::TinEye,
+      Self::Google,
       Self::Yandex,
+      Self::SauceNao,
       Self::Iqdb,
       Self::Bing,
+      Self::TinEye,
+      Self::ImgOps,
    ];
 
    pub const fn item_id(self) -> &'static str {
       match self {
-         Self::GoogleLens => "phencord-ris-google-lens",
-         Self::SauceNao => "phencord-ris-saucenao",
-         Self::TinEye => "phencord-ris-tineye",
-         Self::Yandex => "phencord-ris-yandex",
-         Self::Iqdb => "phencord-ris-iqdb",
-         Self::Bing => "phencord-ris-bing",
+         Self::Google => "search-image-Google",
+         Self::Yandex => "search-image-Yandex",
+         Self::SauceNao => "search-image-SauceNAO",
+         Self::Iqdb => "search-image-IQDB",
+         Self::Bing => "search-image-Bing",
+         Self::TinEye => "search-image-TinEye",
+         Self::ImgOps => "search-image-ImgOps",
       }
    }
 
    pub const fn display_name(self) -> &'static str {
       match self {
-         Self::GoogleLens => "Google Lens",
-         Self::SauceNao => "SauceNAO",
-         Self::TinEye => "TinEye",
+         Self::Google => "Google",
          Self::Yandex => "Yandex",
+         Self::SauceNao => "SauceNAO",
          Self::Iqdb => "IQDB",
          Self::Bing => "Bing",
-      }
-   }
-
-   pub const fn menu_label(self) -> &'static str {
-      match self {
-         Self::GoogleLens => "Search on Google Lens",
-         Self::SauceNao => "Search on SauceNAO",
-         Self::TinEye => "Search on TinEye",
-         Self::Yandex => "Search on Yandex",
-         Self::Iqdb => "Search on IQDB",
-         Self::Bing => "Search on Bing",
+         Self::TinEye => "TinEye",
+         Self::ImgOps => "ImgOps",
       }
    }
 
    pub const fn url_prefix(self) -> &'static str {
       match self {
-         Self::GoogleLens => "https://lens.google.com/uploadbyurl?url=",
-         Self::SauceNao => "https://saucenao.com/search.php?url=",
-         Self::TinEye => "https://tineye.com/search?url=",
+         Self::Google => "https://lens.google.com/uploadbyurl?url=",
          Self::Yandex => "https://yandex.com/images/search?rpt=imageview&url=",
+         Self::SauceNao => "https://saucenao.com/search.php?url=",
          Self::Iqdb => "https://iqdb.org/?url=",
          Self::Bing => "https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:",
+         Self::TinEye => "https://www.tineye.com/search?url=",
+         Self::ImgOps => "https://imgops.com/start?url=",
       }
    }
 

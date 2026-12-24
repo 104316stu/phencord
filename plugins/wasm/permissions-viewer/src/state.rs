@@ -414,12 +414,8 @@ impl PermissionsStore {
       Some((ch.name.clone(), mask))
    }
 
-   /// Returns a role's name and permission bitmask.
-   pub fn role_info(&self, guild_id: &str, role_id: &str) -> Option<&RoleRecord> {
-      self.guilds.get(guild_id)?.roles.get(role_id)
-   }
-
    /// Lists guild roles sorted according to `order`.
+   #[cfg(test)]
    pub fn sorted_roles(&self, guild_id: &str, order: RoleSortOrder) -> Vec<&RoleRecord> {
       let Some(guild) = self.guilds.get(guild_id) else {
          return Vec::new();
@@ -427,13 +423,5 @@ impl PermissionsStore {
       let mut roles: Vec<&RoleRecord> = guild.roles.values().collect();
       roles.sort_by(|a, b| compare_roles(a, b, order));
       roles
-   }
-
-   pub fn guild_name(&self, guild_id: &str) -> Option<&str> {
-      self
-         .guilds
-         .get(guild_id)
-         .map(|g| g.name.as_str())
-         .filter(|s| !s.is_empty())
    }
 }

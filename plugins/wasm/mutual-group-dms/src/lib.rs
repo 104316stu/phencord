@@ -28,6 +28,7 @@ use phencord_sdk::{
    DynamicMenuItem,
    GatewayEvent,
    MenuKind,
+   MenuRow,
    MenuTarget,
    NavRoute,
    NoSettings,
@@ -501,13 +502,13 @@ impl PluginV2 for MutualGroupDMs {
          .into_iter()
          .take(MAX_MENU_ITEMS)
          .map(|entry| {
-            DynamicMenuItem {
-               item_id:  format!("{MENU_OPEN_PREFIX}{}", entry.id),
-               label:    clamp_utf8(&format!("Open Group DM: {}", entry.name), 120),
-               sublabel: Some(format!("{} members", entry.recipients.len())),
-               danger:   false,
-               disabled: false,
-            }
+            MenuRow::new(
+               format!("{MENU_OPEN_PREFIX}{}", entry.id),
+               clamp_utf8(&format!("Open Group DM: {}", entry.name), 120),
+            )
+            .icon("Group")
+            .before_last_group()
+            .build()
          })
          .collect()
    }
