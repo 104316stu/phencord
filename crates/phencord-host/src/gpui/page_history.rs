@@ -410,7 +410,7 @@ fn row(b: &Builder, selected: bool) -> RawDiv {
    let row = if selected {
       row
    } else {
-      b.hover(row, |s| {
+      b.hover(row, "pc-history-row", |s| {
          s.bg(b.pal.item_bg_hover);
          s.text_color(b.pal.item_text_hover);
       })
