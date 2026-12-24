@@ -109,6 +109,7 @@ struct List {
    large:  Option<viewer::Large>,
 }
 
+pub(super) use bio::written;
 pub(crate) use viewer::close_picture;
 pub(super) use viewer::{
    close_menu,

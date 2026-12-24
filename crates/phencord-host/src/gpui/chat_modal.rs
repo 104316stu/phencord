@@ -7,6 +7,7 @@
 
 mod button;
 mod edits;
+mod form;
 mod languages;
 mod permissions;
 mod permissions_view;
@@ -222,9 +223,16 @@ impl Picker {
    }
 }
 
-/// A time in the local zone, with its date and day of the week.
+/// A time in the local zone, with its date and day of the week, as Discord
+/// writes it.
 pub(crate) fn full_date(unix: i64) -> String {
-   time::shown(unix + (Clock::live().offset)(unix), 'F')
+   form::Form::live().full(unix + (Clock::live().offset)(unix))
+}
+
+/// Learns how Discord writes times from `text`, which is `unix` in full.
+/// Returns whether it is that time.
+pub(crate) fn learn_date(text: &str, unix: i64) -> bool {
+   form::learn(text, unix + (Clock::live().offset)(unix))
 }
 
 /// Runs a control on the open window.

@@ -23,6 +23,7 @@ use std::sync::{
 pub(crate) use dim::dim;
 pub(crate) use join::{
    MARK,
+   NOTE,
    join,
 };
 
@@ -49,7 +50,7 @@ const MAX_MESSAGES: usize = 500;
 const TEXT_PX: f32 = 16.0;
 const LINE_PX: f32 = 22.0;
 const MARK_PX: f32 = 10.0;
-pub(crate) const EDITED: &str = "(edited)";
+const EDITED: &str = "(edited)";
 
 /// The old versions of a message.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -201,6 +202,16 @@ pub(crate) unsafe fn open_on_click(div: *mut u8, id: u64) {
    }
    static FIRST: Once = Once::new();
    FIRST.call_once(|| log::info!("old edits: Discord's own mark opens the history"));
+}
+
+/// Learns how Discord writes times from `text`, by which it wrote the time of
+/// one of the `versions` in full.
+pub(crate) fn learn_date(versions: &Versions, text: &str) {
+   let _ = versions
+      .since
+      .iter()
+      .flatten()
+      .any(|&unix| super::chat_modal::learn_date(text, unix));
 }
 
 /// Whether Discord has to read the text of `id` again.
