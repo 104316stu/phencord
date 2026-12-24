@@ -284,6 +284,13 @@ fn plugin_switched_on_later_shows_the_same_and_reports_no_old_news() {
             assert!(panel.contains("role-icons/200000000000000001/"), "{panel}");
             assert!(panel.contains("role-icons/400000000000000001/"), "{panel}");
          },
+         // They tell Phencord only what is new since the last time.
+         "callTimer" | "forceOwnerCrown" | "memberCount" => {
+            let told = |state: &MockHostState| -> Vec<String> {
+               state.panel_items[id].keys().cloned().collect()
+            };
+            assert_eq!(told(&late), told(&early), "{id}");
+         },
          // Forgets no server the account left while it was on.
          "showHiddenThings" => {
             let badges = |state: &MockHostState| -> Vec<String> {
