@@ -181,6 +181,9 @@ pub enum Ui {
       size:  f32,
       color: Option<UiColor>,
    },
+   /// `ui` with a bubble that says `text` while the mouse is over it. Clicks
+   /// still go to what is around it.
+   Tooltip { ui: Box<Ui>, text: String },
    /// Discord's icon button with a hover tooltip. `icon` is a Mana icon name
    /// such as `Language`, `Copy` or `Bell`; an unknown name shows `fallback`
    /// text instead.
