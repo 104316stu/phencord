@@ -61,9 +61,10 @@ pub const BUDGET_UI_FRAME: CallBudget = CallBudget {
 };
 
 /// Budget for `event`: every plugin that takes it parses all of its payload.
+/// `GUILD_DELETE` is short, and has plugins go over everything they know.
 pub fn gateway_event_budget(event: &GatewayEvent) -> CallBudget {
    let base = match event.name.as_str() {
-      "READY" | "GUILD_CREATE" => BUDGET_GATEWAY_READY,
+      "READY" | "READY_SUPPLEMENTAL" | "GUILD_CREATE" | "GUILD_DELETE" => BUDGET_GATEWAY_READY,
       _ => BUDGET_EVENT,
    };
    base.reading(event.payload_json.len())

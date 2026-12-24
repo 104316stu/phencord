@@ -12,7 +12,7 @@ use phencord_common::PhencordConfig;
 use super::{
    is_wasm_enabled,
    live,
-   settings_diff::diff_plugin_settings,
+   settings_diff::setting_value,
    ui_snapshot,
 };
 
@@ -40,10 +40,11 @@ pub(crate) fn needs_restart(cfg: &PhencordConfig) -> bool {
       || marked_change(cfg)
 }
 
-/// Discord asks once, while it starts, whether to send crash reports.
+/// Discord asks once, while it starts, whether to send crash reports. Safe Mode
+/// for the next start is no other choice.
 fn crash_reports_change(cfg: &PhencordConfig) -> bool {
    crate::plugin_bus::telemetry::crash_reports_block_asked()
-      .is_some_and(|blocked| blocked != crate::bootstrap::should_block_crash_reports_at_boot(cfg))
+      .is_some_and(|blocked| blocked != crate::bootstrap::no_track_blocks_crash_reports(cfg))
 }
 
 /// Whether a plugin that says it needs a restart was switched, or a setting
@@ -64,13 +65,13 @@ fn marked_change(cfg: &PhencordConfig) -> bool {
          return manifest.requires_restart;
       }
       is_on
-         && diff_plugin_settings(boot, cfg, &manifest.id, &manifest.settings)
+         && manifest
+            .settings
             .iter()
-            .any(|(key, _)| {
-               manifest
-                  .settings
-                  .iter()
-                  .any(|setting| setting.key == *key && setting.requires_restart)
+            .filter(|setting| setting.requires_restart)
+            .any(|setting| {
+               let [was, is] = [boot, cfg].map(|cfg| setting_value(cfg, &manifest.id, setting));
+               was != is
             })
    })
 }

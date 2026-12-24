@@ -370,13 +370,16 @@ fn cache_snapshot() -> Arc<AvailabilityCache> {
    {
       return Arc::clone(existing);
    }
-   let platform = current_platform();
-   let scan = current_scan();
    let mut guard = CACHE.write().unwrap_or_else(PoisonError::into_inner);
    if let Some(existing) = guard.as_ref() {
       return Arc::clone(existing);
    }
-   let built = Arc::new(AvailabilityCache::build(platform, scan.as_ref()));
+   // Read under the lock, or what counted before a change could be kept after
+   // it.
+   let built = Arc::new(AvailabilityCache::build(
+      current_platform(),
+      current_scan().as_ref(),
+   ));
    *guard = Some(Arc::clone(&built));
    CACHE_BUILDS.fetch_add(1, Ordering::AcqRel);
    built

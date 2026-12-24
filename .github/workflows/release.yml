@@ -72,18 +72,23 @@ jobs:
 
   test:
     needs: [meta]
-    runs-on: ubuntu-latest
+    # LINUX_RUNNER and WINDOWS_RUNNER are set while the owner's PC takes the builds
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Check source file size limits (500 code / 2000 test lines)
         run: ./scripts/check-file-lines.sh
       - name: Install WebKitGTK dev libraries
+        if: runner.environment == 'github-hosted'
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: clippy
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           prefix-key: v1-rust
           shared-key: ci-linux
@@ -115,7 +120,7 @@ jobs:
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:
           shared-key: dist-macos-${{ matrix.arch }}
@@ -228,13 +233,15 @@ jobs:
     strategy:
       matrix:
         include:
-          - runner: windows-latest
+          - runner: ${{ vars.WINDOWS_RUNNER || 'windows-latest' }}
             target: x86_64-pc-windows-msvc
             arch: x86_64
+          # not on the PC, link.exe of Visual Studio 2022 refuses the arm64 loader (LNK1322)
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             arch: aarch64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     env:
       PHENCORD_BUILD_CHANNEL: ${{ needs.meta.outputs.channel }}
       PHENCORD_BUILD_COMMIT: ${{ needs.meta.outputs.commit }}
@@ -245,10 +252,12 @@ jobs:
         with:
           name: wasm-plugins
           path: dist/wasm-in
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: dist-windows-${{ matrix.arch }}
       - name: Build standalone PhencordInstaller.exe and Windows zip
@@ -271,13 +280,14 @@ jobs:
     strategy:
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - runner: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
             target: x86_64-unknown-linux-gnu
             arch: x86_64
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             arch: aarch64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     env:
       PHENCORD_BUILD_CHANNEL: ${{ needs.meta.outputs.channel }}
       PHENCORD_BUILD_COMMIT: ${{ needs.meta.outputs.commit }}
@@ -289,11 +299,14 @@ jobs:
           name: wasm-plugins
           path: dist/wasm-in
       - name: Install WebKitGTK dev libraries for GUI installer
+        if: runner.environment == 'github-hosted'
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: dist-linux-${{ matrix.arch }}
       - name: Build standalone PhencordInstaller and Linux archive
@@ -313,19 +326,21 @@ jobs:
 
   build-wasm-plugins:
     needs: [meta]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Skip when phencord-wasm-build is not present yet
         if: hashFiles('crates/phencord-wasm-build/Cargo.toml') == ''
         run: |
           echo "Skipping build-wasm-plugins: crates/phencord-wasm-build not present yet." | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        if: hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != ''
         with:
           shared-key: dist-wasm-plugins
       - name: Build and package WASM components
@@ -333,7 +348,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf target/wasm-plugins dist/wasm-release
-          cargo run --release -p phencord-wasm-build -- --out target/wasm-plugins --target-dir target
+          cargo run --release -p phencord-wasm-build -- --out target/wasm-plugins --target-dir "${CARGO_TARGET_DIR:-target}"
           test -f target/wasm-plugins/plugins-manifest.json
           python3 - <<'PY'
           import hashlib, json, pathlib, re, sys
@@ -415,7 +430,8 @@ jobs:
 
   test-wasm-e2e:
     needs: [meta, build-wasm-plugins]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -423,12 +439,13 @@ jobs:
         with:
           name: wasm-plugins-raw
           path: prebuilt-wasm-plugins
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        if: hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted' && hashFiles('wit/phencord-plugin.wit') != '' && hashFiles('crates/phencord-wasm-build/Cargo.toml') != '' && hashFiles('crates/phencord-wasm-host/tests/wasm_e2e.rs') != ''
         with:
           prefix-key: v1-rust
           shared-key: ci-wasm-components

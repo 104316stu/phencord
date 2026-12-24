@@ -245,7 +245,7 @@ fn init_at_boot_inner(
    let start_wasm = sync_wasm && crate::wasm_bridge::choose_for_boot(cfg);
 
    // Attach ONLY the native hooks required by enabled plugins (plus FakeNitro
-   // if installed).
+   // if installed), and the Gateway observer for those switched on later.
    let total_bus_caps = boot_bus_caps(active_caps(), cfg, fakenitro_installed);
    if !total_bus_caps.is_empty() || crate::wasm_bridge::may_start_plugins() {
       crate::plugin_bus::ensure_caps(total_bus_caps);

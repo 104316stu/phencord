@@ -14,9 +14,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{
-   BTreeSet,
-   HashSet,
+use std::{
+   collections::{
+      BTreeSet,
+      HashSet,
+   },
+   ops::Range,
 };
 
 use super::{
@@ -48,8 +51,8 @@ use super::{
 use crate::{
    func_decode::{
       StepOp,
+      arg1_reg,
       decode_func,
-      is_stack_reg,
    },
    image::{
       BinaryImage,
@@ -72,14 +75,16 @@ const PRIVATE_ACCESS_IMM: u32 = 0x31_8E40;
 /// `VIEW_CHANNEL | READ_MESSAGE_HISTORY`, what a guild preview may do.
 const PREVIEW_ACCESS_IMM: u32 = 0x1_0400;
 
-/// Fields of Discord's channel record. The permission answer reads all of them,
-/// the scanner takes it only while it still finds the kind and the id there.
+/// Fields of Discord's channel record. The scanner takes the permission answer
+/// only while it reads all of them there.
 pub const CHANNEL_GUILD_OFF: usize = 0x00;
 pub const CHANNEL_ID_OFF: usize = 0x58;
 pub const CHANNEL_FLAGS_OFF: usize = 0x88;
 pub const CHANNEL_KIND_OFF: usize = 0xBC;
 
-const MEMO_WRAPPER_MAX_SIZE: u64 = 0x400;
+/// `0x120..=0x150` on `2.0.102043`. The only caller takes `0x1D0` and more, and
+/// other arguments: with the wrapper inlined it must not pass for it.
+const MEMO_WRAPPER_MAX_SIZE: u64 = 0x180;
 const CHANNEL_ACCESS_SIZE_RANGE: std::ops::RangeInclusive<u64> = 0x100..=0x800;
 /// Calls between the memo wrapper and the row builder (3 on `2.0.102043`).
 const ROWS_MAX_DEPTH: usize = 6;
@@ -176,16 +181,31 @@ fn is_channel_access(img: &BinaryImage<'_>, f: Func) -> bool {
       && reads_channel_record(img, f)
 }
 
+/// The channel comes as the second argument, its fields are read before the
+/// first call.
 fn reads_channel_record(img: &BinaryImage<'_>, f: Func) -> bool {
-   let steps = decode_func(img, f.0, f.1);
-   [(CHANNEL_KIND_OFF, 2), (CHANNEL_ID_OFF, 8)]
+   let channel = arg1_reg(img);
+   let read: Vec<Range<usize>> = decode_func(img, f.0, f.1)
       .into_iter()
-      .all(|(field, width)| {
-         steps.iter().any(|step| {
-            matches!(step.op, StepOp::Load { offset, size, base, .. }
-               if offset == field as i64 && size == width && !is_stack_reg(img.arch, base))
-         })
+      .take_while(|step| !matches!(step.op, StepOp::Call { .. }))
+      .filter_map(|step| {
+         match step.op {
+            StepOp::Load {
+               base, offset, size, ..
+            } if base == channel => {
+               let start = usize::try_from(offset).ok()?;
+               Some(start..start + usize::from(size))
+            },
+            _ => None,
+         }
       })
+      .collect();
+   // Only one bit of the flags is asked for, a load of its byte is enough.
+   let flag = CHANNEL_FLAGS_OFF + 1;
+   read.contains(&(CHANNEL_ID_OFF..CHANNEL_ID_OFF + 8))
+      && read.contains(&(CHANNEL_KIND_OFF..CHANNEL_KIND_OFF + 2))
+      && read.iter().any(|field| field.start == CHANNEL_GUILD_OFF)
+      && read.iter().any(|field| field.contains(&flag))
 }
 
 /// Searches the calls of `root` level by level and returns the wanted function

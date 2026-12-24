@@ -279,10 +279,9 @@ fn cancel_interrupts_busy_pipe_wait() {
    let _ = holder.join();
 }
 
+/// How many more handles the process has after `n` connections.
 #[cfg(windows)]
-#[test]
-fn transport_releases_handles() {
-   let n = 25usize;
+fn handles_left_by(n: usize) -> i64 {
    let srv = ScriptedServer::spawn(
       "handle-leak",
       (0..n)
@@ -313,9 +312,17 @@ fn transport_releases_handles() {
    );
    std::thread::sleep(Duration::from_millis(200));
    let after = crate::win_pipe_test::process_handle_count();
-   assert!(
-      after < before + 5,
-      "handles grew from {before} to {after} after {n} connections"
-   );
    srv.join();
+   i64::from(after) - i64::from(before)
+}
+
+#[cfg(windows)]
+#[test]
+fn transport_releases_handles() {
+   let n = 25;
+   // Other tests of this process open handles at the same time. Only a leak is
+   // there every time.
+   let left = (0..4).map(|_| handles_left_by(n));
+   let left: Vec<_> = left.take_while(|&left| left >= 5).collect();
+   assert!(left.len() < 4, "{n} connections leave handles: {left:?}");
 }

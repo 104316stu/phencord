@@ -606,7 +606,7 @@ fn lists_are_refreshed_through_the_client_of_the_account() {
    let _env = EnvGuard::full();
    let announce = fake_announce_games as *const () as usize;
    // SAFETY: The recording wrapper of the tests does not call the address.
-   assert!(unsafe { super::refresh_lists(announce) });
+   unsafe { super::refresh_lists(announce) };
    jobs::on_ui_thread();
    assert_eq!(recorded_calls(), [(
       "refresh_lists".to_owned(),

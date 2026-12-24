@@ -71,7 +71,7 @@ pub struct DearrowSettings {
    #[setting(
         key = "replaceElements",
         label = "Replace Elements",
-        description = "Choose which elements of the embed will be replaced",
+        description = "Choose which elements of the embed will be replaced. Applies to messages loaded from now on.",
         default = "0",
         options = [
             ("Everything (Titles & Thumbnails)", "0"),

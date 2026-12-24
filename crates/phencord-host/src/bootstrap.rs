@@ -378,9 +378,10 @@ fn apply_backdrop_for_active_mode(
 /// Evaluates synchronously at boot whether `DISCORD_DESKTOP_CRASH_REPORTS=0`
 /// should be applied before Discord spawns background threads.
 pub(crate) fn should_block_crash_reports_at_boot(cfg: &PhencordConfig) -> bool {
-   if cfg.safe_mode {
-      return false;
-   }
+   !cfg.safe_mode && no_track_blocks_crash_reports(cfg)
+}
+
+pub(crate) fn no_track_blocks_crash_reports(cfg: &PhencordConfig) -> bool {
    let no_track_enabled = std::iter::once("noTrack")
       .chain(plugins::legacy_aliases("noTrack").iter().copied())
       .find_map(|id| cfg.plugins.get(id).copied())

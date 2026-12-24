@@ -257,8 +257,11 @@ fn deliverable_non_responder_fails_closed() {
    let tid_c = Arc::clone(&tid_slot);
    let worker = thread::spawn(move || {
       tid_c.store(current_tid(), Ordering::Release);
+      // Never asleep. The signal is blocked while its handler runs, and a
+      // thread back in a syscall a moment later would pass for one that blocks
+      // it.
       while !stop_c.load(Ordering::Acquire) {
-         thread::sleep(Duration::from_millis(1));
+         std::hint::spin_loop();
       }
    });
    let _worker_guard = StopJoinGuard::new(Arc::clone(&stop), vec![worker]);

@@ -10,13 +10,12 @@ use super::{
 /// Tells the client of the signed-in account that the pictures of no game at
 /// all changed. That changes nothing, but its worker then goes over the lists
 /// on screen (channels, members, friends) instead of waiting for the next real
-/// change. `false` where the client is out of reach, the lists follow with that
-/// change then.
+/// change. Where the client is out of reach, the lists follow with that change.
 ///
 /// # Safety
 /// `announce_games` must be the live address of the scanner's
 /// `announce_games_rva`.
-pub(crate) unsafe fn refresh_lists(announce_games: usize) -> bool {
+pub(crate) unsafe fn refresh_lists(announce_games: usize) {
    let job = move || {
       app::with_app_update(|app_ptr, addrs| {
          #[cfg(test)]
@@ -28,7 +27,7 @@ pub(crate) unsafe fn refresh_lists(announce_games: usize) -> bool {
          unsafe { announce_no_games(app_ptr, addrs, announce_games) }
       });
    };
-   jobs::enqueue_with_owner(None, Box::new(job)) == jobs::EnqueueStatus::Queued
+   let _ = jobs::enqueue_unowned(Box::new(job));
 }
 
 /// # Safety

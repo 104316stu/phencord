@@ -138,6 +138,9 @@ static STAMP: AtomicU64 = AtomicU64::new(1 << 40);
 /// What Discord keeps a finished list under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ListKey {
+   /// The address of Discord's `State`. Every signed-in account has its own,
+   /// with its own finished lists.
+   pub(super) state:    usize,
    pub(super) guild:    u64,
    pub(super) selected: Option<u64>,
    pub(super) flag:     u8,
@@ -147,7 +150,9 @@ pub(super) struct ListKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BuiltWith {
    generation: u32,
-   occupied:   u64,
+   /// `None` when nobody could tell who is in voice: such a list has the empty
+   /// channels, too.
+   occupied:   Option<u64>,
 }
 
 /// The finished lists. Discord asks for them on several threads, which share
@@ -204,10 +209,10 @@ pub(super) struct Rebuild {
 }
 
 /// The list for `key` when it was not built since the last change.
-pub(super) fn outdated(key: ListKey, occupied: &[u64]) -> Option<Rebuild> {
+pub(super) fn outdated(key: ListKey, occupied: Option<&[u64]>) -> Option<Rebuild> {
    let with = BuiltWith {
       generation: GENERATION.load(Ordering::Acquire),
-      occupied:   fingerprint(occupied),
+      occupied:   occupied.map(fingerprint),
    };
    let built = BUILT.lock().unwrap_or_else(PoisonError::into_inner);
    (!built.contains(&(key, with))).then_some(Rebuild { key, with })

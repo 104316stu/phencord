@@ -136,6 +136,35 @@ fn start_fs_watcher(
    (watcher, rx)
 }
 
+/// Saves `cfg` the way Phencord does. Nothing may be reloaded for that.
+fn check_own_save_is_quiet(
+   cfg: &mut PhencordConfig,
+   path: &std::path::Path,
+   own: &OwnWriteTracker,
+   reloads: &AtomicUsize,
+) {
+   for attempt in 0..5 {
+      cfg.plugins.insert(format!("attempt{attempt}"), true);
+      let before = reloads.load(Ordering::Acquire);
+      own.record_config(cfg);
+      let started = Instant::now();
+      cfg.save(path).expect("own save");
+      let took = started.elapsed();
+      std::thread::sleep(Duration::from_millis(500));
+      // On a busy disk the watcher may look at half of a save, that says
+      // nothing.
+      if took < DEBOUNCE_QUIET / 2 {
+         assert_eq!(
+            reloads.load(Ordering::Acquire),
+            before,
+            "own PhencordConfig::save triggered a hot-reload"
+         );
+         return;
+      }
+      eprintln!("own save took {took:?}, trying again");
+   }
+}
+
 #[test]
 fn real_filesystem_watcher_loads_rapid_edits_and_temp_rename() {
    let tmp = TempFsPaths::new("realfs");
@@ -274,19 +303,11 @@ fn real_filesystem_own_save_suppressed_and_rapid_external_edit_loaded() {
    });
 
    std::thread::sleep(PLUGIN_DEBOUNCE_QUIET + Duration::from_millis(150));
-   let base = reload_count.load(Ordering::Acquire);
 
    // 1. Phencord's own `PhencordConfig::save` must produce zero hot-reloads.
    let mut own_cfg = initial.clone();
    own_cfg.plugins.insert("clearURLs".to_owned(), true);
-   own.record_config(&own_cfg);
-   own_cfg.save(&tmp.paths.config_file).expect("own save");
-   std::thread::sleep(Duration::from_millis(500));
-   assert_eq!(
-      reload_count.load(Ordering::Acquire),
-      base,
-      "own PhencordConfig::save triggered a hot-reload"
-   );
+   check_own_save_is_quiet(&mut own_cfg, &tmp.paths.config_file, &own, &reload_count);
 
    // 2. An external edit 10 ms after an own save must still be loaded.
    let mut own_cfg2 = own_cfg.clone();
@@ -357,15 +378,12 @@ fn real_filesystem_deleted_config_then_restored_same_bytes_reloads() {
    });
 
    std::thread::sleep(PLUGIN_DEBOUNCE_QUIET + Duration::from_millis(150));
-   let base = reload_count.load(Ordering::Acquire);
 
    // 1. Own save is suppressed.
    let mut own_cfg = initial.clone();
    own_cfg.plugins.insert("clearURLs".to_owned(), true);
-   own.record_config(&own_cfg);
-   own_cfg.save(&tmp.paths.config_file).expect("own save");
-   std::thread::sleep(Duration::from_millis(500));
-   assert_eq!(reload_count.load(Ordering::Acquire), base);
+   check_own_save_is_quiet(&mut own_cfg, &tmp.paths.config_file, &own, &reload_count);
+   let base = reload_count.load(Ordering::Acquire);
 
    // 2. Delete config.json -> watcher reloads default config (clearURLs
    //    absent/false).

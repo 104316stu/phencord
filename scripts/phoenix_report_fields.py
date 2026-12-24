@@ -242,7 +242,8 @@ PH_CHANNEL_LIST_V52_REQUIRED_FIELDS = (
     "announce_games_rva",
     "leaves_channel_rva",
 )
-# Discord Phoenix for Windows ARM64 has both inlined.
+# Discord Phoenix for Windows ARM64 has both (0x808b650 and 0xb318248 on
+# 2.0.102043), the scanner does not find them there yet.
 PH_CHANNEL_LIST_V52_NOT_ON_WIN_ARM64_FIELDS = frozenset({
     "channel_list_update_rva",
     "announce_games_rva",

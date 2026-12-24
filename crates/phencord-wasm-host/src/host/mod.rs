@@ -9,6 +9,7 @@ mod discovery_index;
 mod dispatch;
 mod dispatch_v2;
 mod drawn;
+mod hand_over;
 mod inbox;
 mod live;
 mod slot;
@@ -273,9 +274,7 @@ impl WasmPluginHost {
          .get(id)
          .ok_or_else(|| HostInitError::PluginNotFound(id.to_owned()))?;
       if slot.choose()? {
-         if slot.reads_session() {
-            slot.catch_up(&self.live.session_events());
-         }
+         self.live.tell_accounts([slot]);
          self.live.start(slot)?;
       }
       Ok(())
@@ -311,18 +310,12 @@ impl WasmPluginHost {
    /// is one to start.
    ///
    /// From here on the grants of a chosen plugin count, and gateway events wait
-   /// for it, after those that describe the accounts Discord is connected with.
+   /// for it.
    pub fn choose(&mut self, enabled_ids: &BTreeSet<String>) -> bool {
       let mut chosen = false;
-      let mut session = None;
       for (id, slot) in self.slots.iter() {
          if enabled_ids.contains(id) {
-            if slot.choose() == Ok(true) {
-               chosen = true;
-               if slot.reads_session() {
-                  slot.catch_up(session.get_or_insert_with(|| self.live.session_events()));
-               }
-            }
+            chosen |= slot.choose() == Ok(true);
          } else if !slot.status().is_off() {
             self.live.stop(slot);
          }

@@ -36,6 +36,11 @@ const LIB: &str = "libdiscord/crates/channels/src/lib.rs";
 const LIST_HUB: &str = "libdiscord/crates/api/src/list_hub.rs";
 const GAME_ART: &str = "libdiscord/crates/client/src/ops/game_art.rs";
 const WORKSPACE: &str = "discord-desktop-workspace/src/nav/workspace_new.rs";
+/// What the permission answer reads of a channel.
+const GUILD: Op = Op::Read(8, 0x00);
+const ID: Op = Op::Read(8, 0x58);
+const FLAGS: Op = Op::Read(1, 0x89);
+const KIND: Op = Op::Read(2, 0xBC);
 /// A kind of change next to the tag of one that carries no data.
 const CHANGE_WITHOUT_DATA: [u64; 2] = [0x4C, 1 << 63 | 1];
 
@@ -48,9 +53,10 @@ enum Op {
    /// Use of a `core::panic::Location` of this source file.
    Loc(&'static str),
    Imm(u32),
-   /// `u16` and `u64` fields of the second argument.
-   ReadKind(u32),
-   ReadId(u32),
+   /// A field of so many bytes off the second argument.
+   Read(u8, u32),
+   /// The same off anything else.
+   ReadOther(u8, u32),
    /// Keeps the third argument and hands the second one on as the first.
    UpdateArgs,
    /// Keeps the first (0) or the second (1) argument in another register.
@@ -108,9 +114,12 @@ fn encode(format: BinaryFormat, arch: Arch, op: Op, pc: u64, target: u64) -> Vec
             0x72A0_0008 | ((v >> 16) << 5),
          ])
       },
-      // ldrh w19, [x1, #off]; ldr x20, [x1, #off]
-      (Arch::Arm64, Op::ReadKind(off)) => words(&[0x7940_0033 | ((off / 2) << 10)]),
-      (Arch::Arm64, Op::ReadId(off)) => words(&[0xF940_0034 | ((off / 8) << 10)]),
+      // ldr(b|h) (w|x)19, [x1 | x21, #off]
+      (Arch::Arm64, Op::Read(width, off) | Op::ReadOther(width, off)) => {
+         let base = if matches!(op, Op::Read(..)) { 1 } else { 21 };
+         let scale = width.trailing_zeros();
+         words(&[0x3940_0013 | (scale << 30) | ((off >> scale) << 10) | (base << 5)])
+      },
       // mov x20, x2; mov x0, x1
       (Arch::Arm64, Op::UpdateArgs) => words(&[0xAA02_03F4, 0xAA01_03E0]),
       // mov x19, x0 | mov x20, x1
@@ -129,9 +138,21 @@ fn encode(format: BinaryFormat, arch: Arch, op: Op, pc: u64, target: u64) -> Vec
       (Arch::X64, Op::TailJump(_)) => [&[0xE9][..], &rel32(pc, 5, target)].concat(),
       (Arch::X64, Op::Loc(_)) => [&[0x48, 0x8D, 0x15][..], &rel32(pc, 7, target)].concat(),
       (Arch::X64, Op::Imm(v)) => [&[0xB8][..], &v.to_le_bytes()].concat(),
-      // movzx ebx, word ptr [rsi + off]; mov r12, [rsi + off]
-      (Arch::X64, Op::ReadKind(off)) => [&[0x0F, 0xB7, 0x9E][..], &off.to_le_bytes()].concat(),
-      (Arch::X64, Op::ReadId(off)) => [&[0x4C, 0x8B, 0xA6][..], &off.to_le_bytes()].concat(),
+      // mov(zx) (e|r)bx, [rdx | rsi | rdi + off]
+      (Arch::X64, Op::Read(width, off) | Op::ReadOther(width, off)) => {
+         let load: &[u8] = match width {
+            1 => &[0x0F, 0xB6],
+            2 => &[0x0F, 0xB7],
+            4 => &[0x8B],
+            _ => &[0x48, 0x8B],
+         };
+         let base = match op {
+            Op::ReadOther(..) => 0x9F,
+            _ if format == BinaryFormat::Pe => 0x9A,
+            _ => 0x9E,
+         };
+         [load, &[base], &off.to_le_bytes()].concat()
+      },
       // mov ebx, r8d; mov rcx, rdx | mov ebp, edx; mov rdi, rsi
       (Arch::X64, Op::UpdateArgs) if format == BinaryFormat::Pe => {
          vec![0x44, 0x89, 0xC3, 0x48, 0x89, 0xD1]
@@ -291,17 +312,22 @@ impl Names {
 fn channel_list(selectors: &'static str) -> Prog {
    vec![
       ("access", vec![
-         Op::ReadKind(0xBC),
-         Op::ReadId(0x58),
+         GUILD,
+         FLAGS,
+         KIND,
+         ID,
          Op::Imm(0x4_000A),
          Op::Imm(0x31_8E40),
          Op::Pad(0x100),
+         Op::Call("cache_allowed"),
          Op::Imm(0x1_0400),
       ]),
       // Another function with the answer for private channels inlined.
       ("access_of_other_user", vec![
-         Op::ReadKind(0xBC),
-         Op::ReadId(0x58),
+         GUILD,
+         FLAGS,
+         KIND,
+         ID,
          Op::Imm(0x4_000A),
          Op::Imm(0x31_8E40),
          Op::Pad(0x100),
@@ -387,7 +413,7 @@ fn channel_list(selectors: &'static str) -> Prog {
          Op::FollowThird,
          Op::GotCall("cache_allowed"),
          Op::Loc(WORKSPACE),
-         Op::ReadKind(0xBC),
+         KIND,
          Op::Imm(13),
          Op::Imm(2),
          Op::Pad(0x100),
@@ -398,7 +424,7 @@ fn channel_list(selectors: &'static str) -> Prog {
          Op::Keep(1),
          Op::FollowThird,
          Op::Loc(WORKSPACE),
-         Op::ReadKind(0xBC),
+         KIND,
          Op::Imm(19),
          Op::Imm(2),
          Op::Pad(0x100),
@@ -478,8 +504,41 @@ fn takes_nothing_when_the_cache_is_not_certain() {
    assert_nothing_found(&program, "two readers of the cache");
 
    let mut program = channel_list(SELECTORS);
-   body(&mut program, "memo").push(Op::Pad(0x400));
+   body(&mut program, "memo").push(Op::Pad(0x180));
    assert_nothing_found(&program, "a reader that is no small wrapper");
+}
+
+#[test]
+fn takes_nothing_when_the_wrapper_is_part_of_its_caller() {
+   let mut program = channel_list(SELECTORS);
+   let wrapper = body(&mut program, "memo").clone();
+   program.retain(|(name, _)| *name != "memo");
+   let caller = body(&mut program, "view_model");
+   caller.retain(|op| *op != Op::Call("memo"));
+   caller.extend(wrapper);
+   // As small as it was without the wrapper.
+   caller.push(Op::Pad(0x1A0));
+   assert_nothing_found(&program, "a caller with the wrapper inside");
+}
+
+#[test]
+fn passes_over_a_function_with_the_permission_answer_inside() {
+   let mut program = channel_list(SELECTORS);
+   let near = body(&mut program, "access_of_other_user");
+   for op in near.iter_mut() {
+      if let Op::Read(width, off) = *op {
+         *op = Op::ReadOther(width, off);
+      }
+   }
+   near.push(Op::Imm(0x1_0400));
+   for (format, arch) in targets() {
+      let (sigs, names) = scan(format, arch, &program);
+      assert_eq!(
+         sigs.channel_access_rva,
+         names.at("access"),
+         "{format:?}/{arch:?}"
+      );
+   }
 }
 
 #[test]
@@ -501,17 +560,24 @@ fn takes_nothing_when_the_permission_answer_is_not_certain() {
       assert_nothing_found(&program, "a permission answer without its constants");
    }
 
-   for (field, moved) in [
-      (Op::ReadKind(0xBC), Op::ReadKind(0xC4)),
-      (Op::ReadId(0x58), Op::ReadId(0x60)),
-   ] {
-      let mut program = channel_list(SELECTORS);
-      for op in body(&mut program, "access") {
-         if *op == field {
-            *op = moved;
+   for field in [GUILD, ID, FLAGS, KIND] {
+      let Op::Read(width, off) = field else {
+         unreachable!()
+      };
+      let mut late = channel_list(SELECTORS);
+      body(&mut late, "access").retain(|op| *op != field);
+      body(&mut late, "access").push(field);
+      assert_nothing_found(&late, "a field read after another function was asked");
+
+      for elsewhere in [Op::Read(width, off + 8), Op::ReadOther(width, off)] {
+         let mut program = channel_list(SELECTORS);
+         for op in body(&mut program, "access") {
+            if *op == field {
+               *op = elsewhere;
+            }
          }
+         assert_nothing_found(&program, "a channel record laid out differently");
       }
-      assert_nothing_found(&program, "a channel record laid out differently");
    }
 
    let mut program = channel_list(SELECTORS);
@@ -624,7 +690,7 @@ fn leaving_a_channel_is_taken_only_when_it_is_certain() {
       Op::Keep(1),
       Op::FollowThird,
       Op::Loc(WORKSPACE),
-      Op::ReadKind(0xBC),
+      KIND,
       Op::Imm(13),
       Op::Imm(2),
       Op::Pad(0x100),

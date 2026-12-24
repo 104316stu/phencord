@@ -150,8 +150,8 @@ pub(super) fn is_leaving() -> bool {
 /// Runs `ask`, whose answer Discord keeps for the whole client, as if no list
 /// was being built.
 pub(crate) fn outside_listing(ask: impl FnOnce() -> u64) -> u64 {
-   let listing = LISTING.with_borrow(Option::is_some);
-   let _scope = listing.then(|| ListingScope::enter(None));
+   let listing = LISTING.try_with(|listing| listing.borrow().is_some());
+   let _scope = listing.unwrap_or(false).then(|| ListingScope::enter(None));
    ask()
 }
 
@@ -317,11 +317,12 @@ unsafe extern "C-unwind" fn detour_channel_list(
       unsafe {
          let occupied = active_filter().and_then(|filter| occupied_channels(state, guild, filter));
          let key = ListKey {
+            state: state as usize,
             guild,
             selected: ((*key).selected_tag == 1).then(|| (*key).selected_id),
             flag: (*key).flag,
          };
-         outdated(key, occupied.as_deref().unwrap_or_default())
+         outdated(key, occupied.as_deref())
       }
    } else {
       None

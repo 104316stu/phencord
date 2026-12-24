@@ -37,7 +37,17 @@ pub(crate) struct PresencePayload {
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct ReadyPayload {
    #[serde(default)]
-   pub presences: Option<Vec<PresencePayload>>,
+   pub presences:     Option<Vec<PresencePayload>>,
+   #[serde(default)]
+   pub relationships: Option<Vec<RelationshipPayload>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct RelationshipPayload {
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   pub id:   Option<String>,
+   #[serde(default, rename = "type")]
+   pub kind: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]

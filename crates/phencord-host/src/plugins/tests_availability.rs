@@ -294,6 +294,9 @@ pub(super) fn sample_scan_report_full() -> ScanReport {
             channel_list_memo_rva: Some(0x8E0),
             channel_list_rows_rva: Some(0x8F0),
             channel_access_rva: Some(0x900),
+            channel_list_update_rva: Some(0x910),
+            announce_games_rva: Some(0x920),
+            leaves_channel_rva: Some(0x930),
             ..Wave3HookSigs::default()
          },
          ..PluginHookSigs::default()
@@ -985,6 +988,27 @@ fn from_report_checks_every_field_and_multi_field_conjunction() {
          "channel list perms",
          |r| r.fake_nitro.as_mut().unwrap().channel_perms_rva = None,
          |s| !s.channel_list && s.gateway_dispatch,
+      ),
+      (
+         "channel list update",
+         |r| {
+            r.plugin_hooks
+               .as_mut()
+               .unwrap()
+               .wave3
+               .channel_list_update_rva = None
+         },
+         |s| !s.channel_list_refresh && s.channel_list,
+      ),
+      (
+         "channel list announcement",
+         |r| r.plugin_hooks.as_mut().unwrap().wave3.announce_games_rva = None,
+         |s| !s.channel_list_refresh && s.channel_list,
+      ),
+      (
+         "channel page",
+         |r| r.plugin_hooks.as_mut().unwrap().wave3.leaves_channel_rva = None,
+         |s| !s.channel_page && s.channel_list,
       ),
       (
          "message_gates jump_gate",

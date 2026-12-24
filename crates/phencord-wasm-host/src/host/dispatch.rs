@@ -38,8 +38,8 @@ use crate::{
       MAX_VOICE_DECISION_VOLUME,
    },
    session::{
+      LongEvent,
       MAX_PART_BYTES,
-      parts,
    },
 };
 
@@ -94,36 +94,41 @@ impl LivePlugins {
    /// for a plugin.
    ///
    /// ABI v2 plugins receive only events listed in `gateway_events`. A long
-   /// `READY`, `READY_SUPPLEMENTAL` or `GUILD_CREATE` reaches plugins in parts,
-   /// and a part too long for their budget is skipped, it would only trip the
-   /// circuit breaker.
+   /// `READY`, `READY_SUPPLEMENTAL` or `GUILD_CREATE` reaches plugins in parts.
    pub fn queue_gateway_event(&self, event: GatewayEvent) -> bool {
+      let event = LongEvent::new(event).map(Arc::new).map_err(Arc::new);
+      let name = match &event {
+         Ok(long) => long.whole().name.as_str(),
+         Err(short) => short.name.as_str(),
+      };
+      // The servers of a long account come by themselves.
+      let brings_servers = event.is_ok() && name == "READY";
       let mut waits = false;
-      for event in parts(event) {
-         waits |= self.queue_part(event);
+      for slot in self.slots().values() {
+         if slot.subscribes_to_gateway_event(name)
+            || brings_servers && slot.subscribes_to_gateway_event("GUILD_CREATE")
+         {
+            waits |= slot.push(match &event {
+               Ok(long) => Message::Long(Arc::clone(long)),
+               Err(short) => Message::Event(Arc::clone(short)),
+            });
+         }
       }
       waits
    }
 
-   fn queue_part(&self, event: GatewayEvent) -> bool {
-      if is_oversized_gateway_event(&event.name, event.payload_json.len()) {
-         if self.should_warn_oversized_gateway(&event.name) {
-            log::warn!(
-               "skipping oversized {} gateway event ({} bytes > {MAX_PART_BYTES} byte limit) for WASM plugins",
-               event.name,
-               event.payload_json.len(),
-            );
-         }
-         return false;
+   /// Whether plugins get `part` of an event. One too long for their budget
+   /// would only trip the circuit breaker.
+   pub(super) fn can_be_read(&self, part: &GatewayEvent) -> bool {
+      let len = part.payload_json.len();
+      let oversized = is_oversized_gateway_event(&part.name, len);
+      if oversized && self.should_warn_oversized_gateway(&part.name) {
+         log::warn!(
+            "skipping oversized {} gateway event ({len} bytes > {MAX_PART_BYTES} byte limit) for WASM plugins",
+            part.name,
+         );
       }
-      let event = Arc::new(event);
-      let mut waits = false;
-      for slot in self.slots().values() {
-         if slot.subscribes_to_gateway_event(&event.name) {
-            waits |= slot.push(Message::Event(Arc::clone(&event)));
-         }
-      }
-      waits
+      !oversized
    }
 
    /// Chains outgoing message inspection across active plugins holding
@@ -359,7 +364,7 @@ impl LivePlugins {
 
       let max_len = max_modified_message_len(initial.len());
       for slot in self.listeners(grant, hook) {
-         let outcome = self.call(&slot, |inst, wd| call(inst, wd, &current));
+         let outcome = self.call_about(&slot, &current, |inst, wd| call(inst, wd, &current));
          if apply_verdict_step(
             slot.id(),
             outcome,

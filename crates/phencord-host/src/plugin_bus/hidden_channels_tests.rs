@@ -120,6 +120,7 @@ thread_local! {
    /// The time the last list was asked for with.
    static ASKED_AT: Cell<u64> = const { Cell::new(0) };
    static PANICS: Cell<bool> = const { Cell::new(false) };
+   static PERMS_PANIC: Cell<bool> = const { Cell::new(false) };
    /// Runs once in the middle of the next build.
    static DURING_BUILD: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
    /// Views told to go on, and whether they had to build their list anew.
@@ -142,13 +143,14 @@ fn rights_elsewhere(channel: &Channel) -> u64 {
    // SAFETY: The detour of this very signature, in front of `perms` below. It
    // passes both arguments on and reads none.
    unsafe {
-      let detour: unsafe extern "C" fn(*const u8, u64) -> u64 = std::mem::transmute(detour);
+      let detour: unsafe extern "C-unwind" fn(*const u8, u64) -> u64 = std::mem::transmute(detour);
       detour(channel.0.as_ptr(), channel.id())
    }
 }
 
 /// Discord keeps this answer for everybody.
-unsafe extern "C" fn perms(channel: *const u8, _: u64) -> u64 {
+unsafe extern "C-unwind" fn perms(channel: *const u8, _: u64) -> u64 {
+   assert!(!PERMS_PANIC.get(), "the answer for everybody fails");
    // SAFETY: Called with the records of `rights_elsewhere` only.
    unsafe { (detours().access)(std::ptr::null(), channel) }
 }
@@ -224,6 +226,8 @@ unsafe extern "C-unwind" fn leaves(channel: *const c_void, guild: u64, cx: *cons
 
 /// Holds the policy and the detours of one test.
 struct Discord {
+   /// The account whose list is asked for.
+   account: Cell<usize>,
    /// What an unset `selected_id` holds, never the same.
    garbage: Cell<u64>,
    _lock:   MutexGuard<'static, ()>,
@@ -239,6 +243,7 @@ impl Discord {
       let (_, perms_slot) = channel_perms_hook();
       perms_slot.store(perms as *const () as usize, Ordering::Release);
       let discord = Self {
+         account: Cell::new(0),
          garbage: Cell::new(0xDEAD),
          _lock:   lock,
       };
@@ -269,9 +274,10 @@ impl Discord {
          flag:         1,
       };
       let words = (key.selected_tag as usize, key.selected_id as usize);
-      // SAFETY: The arguments `list` and `rows` above expect.
-      let answer =
-         unsafe { (detours().list)(std::ptr::null(), GUILD, &raw const key, NOW, 11, 12, 13, 14) };
+      let state = self.account.get() as *const c_void;
+      // SAFETY: The arguments `list` and `rows` above expect. No filter reads
+      // the `State` at such an address.
+      let answer = unsafe { (detours().list)(state, GUILD, &raw const key, NOW, 11, 12, 13, 14) };
       assert_eq!(answer, ThreeWords([words.0, words.1, 3]));
       LISTED.with_borrow(Clone::clone)
    }
@@ -328,6 +334,7 @@ impl Drop for Discord {
       DETOURS.set(None);
       CHANNELS.with_borrow_mut(Vec::clear);
       PANICS.set(false);
+      PERMS_PANIC.set(false);
       DURING_BUILD.set(None);
       set_announce_games_for_tests(0);
       let (_, perms_slot) = channel_perms_hook();
@@ -449,16 +456,32 @@ fn list_is_built_anew_once_after_every_change() {
 }
 
 #[test]
+fn every_account_has_lists_of_its_own() {
+   Discord::run(server(), |discord| {
+      discord.policy(POLICY_SHOW_HIDDEN_CHANNELS);
+      for account in [1, 2] {
+         discord.account.set(account);
+         discord.open(None);
+         assert!(discord.asked_at() < LONG_AGO, "account {account}");
+         discord.open(None);
+         assert_eq!(discord.asked_at(), NOW, "account {account} again");
+      }
+   });
+}
+
+#[test]
 fn list_is_built_anew_when_people_join_or_leave() {
    Discord::run(Vec::new(), |discord| {
       discord.policy(POLICY_SHOW_HIDDEN_VOICE_IN_USE);
       let key = ListKey {
+         state:    0,
          guild:    GUILD,
          selected: None,
          flag:     1,
       };
-      let build = |occupied: &[u64]| outdated(key, occupied).map(Rebuild::done).is_some();
-      for occupied in [&[2][..], &[2, 13], &[13], &[]] {
+      let build = |occupied: Option<&[u64]>| outdated(key, occupied).map(Rebuild::done).is_some();
+      // As long as nobody can tell, the empty channels are in it, too.
+      for occupied in [None, Some(&[][..]), Some(&[2]), Some(&[2, 13]), Some(&[13])] {
          assert!(build(occupied), "{occupied:?}");
          assert!(!build(occupied), "{occupied:?} again");
       }
@@ -569,6 +592,12 @@ fn failure_in_discord_does_not_open_channels_to_the_rest() {
       let left = catch_unwind(AssertUnwindSafe(|| discord.leaves(&hidden)));
       assert!(left.is_err());
       assert_eq!(rights_elsewhere(&hidden), 0);
+
+      PANICS.set(false);
+      PERMS_PANIC.set(true);
+      let built = catch_unwind(AssertUnwindSafe(|| discord.open(None)));
+      assert!(built.is_err(), "Discord has to notice the failure itself");
+      assert_eq!(rights_now(&hidden), CONNECT);
    });
 }
 

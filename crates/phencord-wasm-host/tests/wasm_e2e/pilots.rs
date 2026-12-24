@@ -119,6 +119,16 @@ fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
    }
    assert_eq!((v1_count, v2_count), (27, 118));
 
+   // These raise the restart banner, so they have to work only after one.
+   let mut marked = Vec::new();
+   for id in EXPECTED_PILOT_IDS {
+      let manifest = host.manifest(id).unwrap();
+      let settings = manifest.settings.iter().filter(|s| s.requires_restart);
+      marked.extend(manifest.requires_restart.then(|| (*id).to_owned()));
+      marked.extend(settings.map(|s| format!("{id}.{}", s.key)));
+   }
+   assert_eq!(marked, ["noTrack.enableSentry"]);
+
    let bundle_manifest_path = fx.pilots_dir.join("plugins-manifest.json");
    let bundle_json: Value = serde_json::from_str(
       &fs::read_to_string(&bundle_manifest_path).expect("read plugins-manifest.json"),

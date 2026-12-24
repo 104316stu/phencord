@@ -34,6 +34,7 @@ fn gateway_connections_track_signed_in_accounts_without_retired_native_plugins()
    dispatch_gateway_event_from(2, "READY", &json!({ "user": { "id": "22" } }));
    assert_eq!(api::current_user_id(), Some(11));
    assert_eq!(signed_in_accounts(), [11, 22]);
+   assert_eq!([1, 2, 3].map(account_of_state), [Some(11), Some(22), None]);
    assert!(api::is_own_account(11) && api::is_own_account(22));
    assert!(api::is_foreign_user(33) && !api::is_own_account(33));
 }

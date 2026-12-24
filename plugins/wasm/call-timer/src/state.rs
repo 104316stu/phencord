@@ -97,7 +97,7 @@ impl Settings for CallTimerSettings {
                "Show how long a user has been connected when hovering over them in a voice channel"
                   .to_owned(),
             kind:             SettingKind::Bool(true),
-            requires_restart: true,
+            requires_restart: false,
          },
       ]
    }

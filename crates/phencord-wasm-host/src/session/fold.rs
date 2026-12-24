@@ -222,12 +222,15 @@ impl Account {
             }
          },
          "CHANNEL_CREATE" | "CHANNEL_UPDATE" if id(&data, "guild_id").is_none() => {
+            self.take_lazy_channel(id(&data, "id"));
             self.change_private_channel(data);
          },
          "CHANNEL_DELETE" if id(&data, "guild_id").is_none() => {
+            self.take_lazy_channel(id(&data, "id"));
             remove(list(&mut self.ready, "private_channels"), "id", &data, "id");
          },
          "CHANNEL_RECIPIENT_ADD" | "CHANNEL_RECIPIENT_REMOVE" => {
+            self.take_lazy_channel(id(&data, "channel_id"));
             self.change_recipients(event == "CHANNEL_RECIPIENT_ADD", &data);
          },
          "PRESENCE_UPDATE" => self.change_presence(data),
@@ -288,6 +291,23 @@ impl Account {
          self.change_presence(presence);
       }
       self.supplemental.get_or_insert_default();
+   }
+
+   /// `READY_SUPPLEMENTAL` brings some conversations later. One that changes
+   /// joins those of `READY`.
+   fn take_lazy_channel(&mut self, id: Option<&str>) {
+      let lazy = self
+         .supplemental
+         .as_mut()
+         .and_then(|supplemental| supplemental.get_mut("lazy_private_channels"))
+         .and_then(Value::as_array_mut);
+      let (Some(lazy), Some(id)) = (lazy, id) else {
+         return;
+      };
+      if let Some(at) = find(lazy, "id", id) {
+         let channel = lazy.remove(at);
+         list(&mut self.ready, "private_channels").push(channel);
+      }
    }
 
    fn change_private_channel(&mut self, mut data: Object) {
@@ -435,8 +455,25 @@ fn change_guild(about: &mut Object, data: Object) {
 /// Changes one of the lists of a server.
 fn change_guild_list(event: &str, about: &mut Object, mut data: Object) {
    match event {
-      "CHANNEL_CREATE" | "CHANNEL_UPDATE" => update(list(about, "channels"), "id", data),
-      "CHANNEL_DELETE" => remove(list(about, "channels"), "id", &data, "id"),
+      "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "CHANNEL_DELETE" => {
+         // Plugins read these after `channels`.
+         if let Some(Value::Object(partial)) = about.get_mut("partial_updates") {
+            remove(list(partial, "channels"), "id", &data, "id");
+         }
+         if event == "CHANNEL_DELETE" {
+            remove(list(about, "channels"), "id", &data, "id");
+         } else {
+            update(list(about, "channels"), "id", data);
+         }
+      },
+      // Discord names only open threads.
+      "THREAD_UPDATE"
+         if data
+            .get("thread_metadata")
+            .is_some_and(|m| m["archived"] == true) =>
+      {
+         remove(list(about, "threads"), "id", &data, "id");
+      },
       "THREAD_CREATE" | "THREAD_UPDATE" => update(list(about, "threads"), "id", data),
       "THREAD_DELETE" => remove(list(about, "threads"), "id", &data, "id"),
       "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {

@@ -265,7 +265,7 @@ fn seeds_ready_presence_annotates_messages_and_manages_badges_and_css() {
 
    harness.dispatch_gateway(&gw_event(
       "VOICE_STATE_UPDATE",
-      json!({ "user_id": "u-voice-1", "channel_id": null }),
+      json!({ "guild_id": "g-voice-1", "user_id": "u-voice-1", "channel_id": null }),
    ));
    assert!(harness.host().badges.is_empty());
    assert_eq!(harness.dispatch_incoming(&msg), Verdict::Pass);
@@ -405,4 +405,112 @@ fn people_in_voice_at_sign_in_come_with_ready_supplemental() {
    let badges = &harness.host().badges;
    assert_eq!(badges["uvs:profile:99"].text, "🔊 Lobby");
    assert_eq!(badges["uvs:profile:98"].text, "🔊 No Access");
+}
+
+fn told_to(account: &str, name: &str, payload: Value) -> GatewayEvent {
+   GatewayEvent {
+      current_user_id: Some(account.to_owned()),
+      ..gw_event(name, payload)
+   }
+}
+
+fn in_voice(harness: &TestHarness<UserVoiceShow>) -> Vec<&str> {
+   let badges = harness.host().badges.keys();
+   badges
+      .filter_map(|id| id.strip_prefix("uvs:profile:"))
+      .collect()
+}
+
+#[test]
+fn people_who_left_are_not_in_voice_any_more() {
+   let mut harness = TestHarness::<UserVoiceShow>::new();
+   harness.enable().expect("enable");
+   let states = |users: &[&str]| -> Value {
+      let state = |user: &&str| json!({ "user_id": user, "channel_id": "771" });
+      users.iter().map(state).collect()
+   };
+   let ready = json!({ "guilds": [{ "id": "1" }, { "id": "2" }] });
+   harness.dispatch_gateway(&told_to("42", "READY", ready.clone()));
+   harness.dispatch_gateway(&told_to(
+      "42",
+      "READY_SUPPLEMENTAL",
+      json!({ "guilds": [
+         { "id": "1", "voice_states": states(&["10", "11", "12", "13"]) },
+         { "id": "2", "voice_states": states(&["20", "21"]) }
+      ] }),
+   ));
+   harness.dispatch_gateway(&told_to(
+      "43",
+      "READY_SUPPLEMENTAL",
+      json!({ "guilds": [{ "id": "3", "voice_states": states(&["30"]) }] }),
+   ));
+   assert_eq!(in_voice(&harness), [
+      "10", "11", "12", "13", "20", "21", "30"
+   ]);
+
+   // Servers that are not open report several people at once.
+   harness.dispatch_gateway(&told_to(
+      "42",
+      "VOICE_STATE_UPDATE_BATCH",
+      json!({ "voice_states": [
+         { "guild_id": "1", "user_id": "10", "channel_id": null },
+         { "guild_id": "2", "user_id": "22", "channel_id": "771" }
+      ] }),
+   ));
+   harness.dispatch_gateway(&told_to(
+      "42",
+      "PASSIVE_UPDATE_V2",
+      json!({ "guild_id": "1", "updated_voice_states": states(&["14"]),
+         "removed_voice_states": ["11"], "updated_channels": [], "updated_members": [] }),
+   ));
+   assert_eq!(in_voice(&harness), [
+      "12", "13", "14", "20", "21", "22", "30"
+   ]);
+
+   // Whoever went over to another server is still in voice there.
+   harness.dispatch_gateway(&told_to(
+      "42",
+      "VOICE_STATE_UPDATE",
+      json!({ "guild_id": "2", "user_id": "12", "channel_id": "772" }),
+   ));
+   harness.dispatch_gateway(&told_to(
+      "42",
+      "PASSIVE_UPDATE_V2",
+      json!({ "guild_id": "1", "removed_voice_states": ["12", "13"] }),
+   ));
+   assert_eq!(in_voice(&harness), ["12", "14", "20", "21", "22", "30"]);
+
+   // The other account is in this server, too, and stays there.
+   harness.dispatch_gateway(&told_to(
+      "43",
+      "VOICE_STATE_UPDATE",
+      json!({ "guild_id": "2", "user_id": "23", "channel_id": "771" }),
+   ));
+   harness.dispatch_gateway(&told_to("42", "GUILD_DELETE", json!({ "id": "2" })));
+   assert_eq!(in_voice(&harness), ["14", "23", "30"]);
+
+   // One account connects anew, meanwhile everybody left.
+   harness.dispatch_gateway(&told_to("42", "READY", ready));
+   assert_eq!(in_voice(&harness), ["23", "30"]);
+}
+
+#[test]
+fn many_text_channels_do_not_push_out_the_names_of_voice_channels() {
+   let mut harness = TestHarness::<UserVoiceShow>::new();
+   harness.enable().expect("enable");
+   let guilds: Vec<Value> = (0..200)
+      .map(|guild| {
+         let channel = |n: u64| {
+            let (kind, name) = if n < 10 { (2, "voice") } else { (0, "text") };
+            json!({ "id": guild * 100 + n, "type": kind, "name": format!("{name} {n}") })
+         };
+         json!({ "id": guild, "channels": (0..50).map(channel).collect::<Value>() })
+      })
+      .collect();
+   harness.dispatch_gateway(&gw_event("READY", json!({ "guilds": guilds })));
+   harness.dispatch_gateway(&gw_event(
+      "READY_SUPPLEMENTAL",
+      json!({ "guilds": [{ "id": "0", "voice_states": [{ "user_id": "99", "channel_id": "7" }] }] }),
+   ));
+   assert_eq!(harness.host().badges["uvs:profile:99"].text, "🔊 voice 7");
 }

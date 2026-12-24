@@ -200,14 +200,26 @@ pub(super) fn apply_plugin_scan_rules(
         "readAllNotificationsButton" if !s.actions_mark_guilds => {
             push_unique(scan_missing, "the Discord mark-guilds-read action hooks");
         }
+        "showHiddenChannels" if !s.channel_list => {
+            push_unique(scan_missing, "the server channel list hooks");
+        }
         "showHiddenChannels" => {
-            if !s.channel_list {
-                push_unique(scan_missing, "the server channel list hooks");
-            } else if !(actions_platform_supported(platform) && s.actions_store) {
-                partial_notes.push(
-                    "Discord's list of people in voice channels cannot be read here, so \"Only voice and stage channels with users connected\" also shows the empty ones. A change here may take up to a minute to show in the channel list."
-                        .to_owned(),
-                );
+            let store = actions_platform_supported(platform) && s.actions_store;
+            for (note, applies) in [
+                (
+                    "Discord's list of people in voice channels cannot be read here, so \"Only voice and stage channels with users connected\" also shows the empty ones.",
+                    !store,
+                ),
+                (
+                    "A change here may take up to a minute to show in the channel list.",
+                    !(store && s.channel_list_refresh),
+                ),
+                (
+                    "The page of a hidden text channel closes by itself after a moment.",
+                    !s.channel_page,
+                ),
+            ] {
+                partial_notes.extend(applies.then(|| note.to_owned()));
             }
         }
         "noMaskedUrlPaste" if !s.masked_url_paste => {

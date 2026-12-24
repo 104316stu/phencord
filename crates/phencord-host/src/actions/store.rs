@@ -376,7 +376,7 @@ pub(super) fn execute_read_under_guard<R>(
       let state_ptr = lock_ptr + LOCK_TO_STATE_OFF;
 
       let guard = StoreReadGuard::acquire(lock_ptr, loc, lock_fn, unlock_fn)?;
-      let ready_uid = crate::plugins::api::current_user_id();
+      let ready_uid = crate::plugins::account_of_state(state_ptr);
       let allowed =
          validate_current_user_gate(cfg!(target_os = "macos"), &MAC_STATE, ready_uid, || {
             store_read::read_current_user(state_ptr, st).map(|u| u.id)
@@ -405,19 +405,21 @@ pub(super) fn execute_read_under_guard<R>(
 /// `None` where the layout of `State` is not known or not yet verified.
 ///
 /// # Safety
-/// `state_ptr` must be the `State` Discord itself borrows for the call the
-/// current hook sits in.
+/// `state_ptr` must be null or the `State` Discord itself borrows for the call
+/// the current hook sits in.
 pub(crate) unsafe fn occupied_voice_channels(state_ptr: usize, guild_id: u64) -> Option<Vec<u64>> {
    let addrs = store_addrs()?;
    addrs.guilds_off?;
+   if state_ptr < 0x10000 {
+      return None;
+   }
    // SAFETY: Discord's borrow of `State` outlives this call.
    let mut ids: Vec<u64> = unsafe {
-      let allowed = validate_current_user_gate(
-         cfg!(target_os = "macos"),
-         &MAC_STATE,
-         crate::plugins::api::current_user_id(),
-         || store_read::read_current_user(state_ptr, &addrs).map(|u| u.id),
-      );
+      let ready_uid = crate::plugins::account_of_state(state_ptr);
+      let allowed =
+         validate_current_user_gate(cfg!(target_os = "macos"), &MAC_STATE, ready_uid, || {
+            store_read::read_current_user(state_ptr, &addrs).map(|u| u.id)
+         });
       if !allowed {
          return None;
       }

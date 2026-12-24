@@ -174,6 +174,7 @@ fn plugin_or_setting_that_says_so_asks_for_a_restart() {
       move |cfg: &mut PhencordConfig| cfg.set_plugin_setting("memberCount", key, json!(value))
    };
    assert!(with(&set("early", true)));
+   assert!(!with(&set("early", false)), "the default, as at the start");
    assert!(!with(&set("live", true)));
    assert!(!with(&|cfg| {
       set("early", true)(cfg);
@@ -184,6 +185,19 @@ fn plugin_or_setting_that_says_so_asks_for_a_restart() {
    choose_for_boot(&off);
    set("early", true)(&mut off);
    assert!(!needs_restart(&off), "the plugin is off");
+
+   let mut stored = boot.clone();
+   set("early", false)(&mut stored);
+   choose_for_boot(&stored);
+   assert!(
+      !needs_restart(&boot),
+      "`Reset to Defaults` changed no value"
+   );
+
+   let mut damaged = boot.clone();
+   damaged.set_plugin_setting("memberCount", "early", json!("true"));
+   choose_for_boot(&damaged);
+   assert!(!needs_restart(&boot), "the plugin saw the default");
 }
 
 #[test]
@@ -200,6 +214,9 @@ fn other_choice_about_crash_reports_asks_for_a_restart() {
    assert!(!needs_restart(&blocked));
    assert!(needs_restart(&sent));
    assert!(needs_restart(&off));
+   let mut safe = blocked.clone();
+   safe.safe_mode = true;
+   assert!(!needs_restart(&safe), "Safe Mode changes no plugin");
    telemetry::apply_crash_reports_at_boot(false);
    assert!(needs_restart(&blocked));
    assert!(!needs_restart(&sent));

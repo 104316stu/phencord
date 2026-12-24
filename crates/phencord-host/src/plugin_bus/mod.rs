@@ -9,7 +9,8 @@
 //! **Strict lazy loading invariant:** calling [`init`] only stores resolved
 //! RVAs and attaches **zero** inline hooks. Individual hook pairs are attached
 //! on demand via [`ensure_caps`] only when at least one enabled plugin
-//! (including `FakeNitro`) requires that capability.
+//! (including `FakeNitro`) requires that capability. The Gateway observer is
+//! there for plugins switched on later, too.
 
 #[forbid(unsafe_code)] mod alert_queue;
 mod audio_voice;

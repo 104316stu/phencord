@@ -253,6 +253,7 @@ def validate_wave3(
     is_elf = expect["format"] == "elf"
     is_osx_arm64 = expect["format"] == "macho" and expect["arch"] == "arm64"
     is_win_arm64 = expect["format"] == "pe" and expect["arch"] == "arm64"
+    is_linux_arm64 = is_elf and expect["arch"] == "arm64"
     w3 = ph.get("wave3")
     if w3 is None:
         if schema_int >= SCHEMA_V43:
@@ -289,7 +290,7 @@ def validate_wave3(
             if is_osx_arm64 or n not in PH_SCHEMA_V50_MACOS_ARM64_ONLY_FIELDS
         )
         require_fields(w3, req_50, "plugin_hooks.wave3", errors)
-    if schema_int >= SCHEMA_V52 and not is_elf:
+    if schema_int >= SCHEMA_V52 and not is_linux_arm64:
         req_52 = tuple(
             n for n in PH_CHANNEL_LIST_V52_REQUIRED_FIELDS
             if not is_win_arm64 or n not in PH_CHANNEL_LIST_V52_NOT_ON_WIN_ARM64_FIELDS
@@ -414,6 +415,10 @@ def validate_report(
         fn_count = len(FAKE_NITRO_FIELDS) - len(missing_fn)
         if fn_count < int(expect["fake_nitro_min"]):
             errors.append(f"fake_nitro resolved {fn_count}/17 (min {expect['fake_nitro_min']}); missing={missing_fn}")
+        # The hooks of the channel list are not attached without it.
+        is_linux_x64 = expect["format"] == "elf" and expect["arch"] == "x64"
+        if schema_int >= SCHEMA_V52 and is_linux_x64 and "channel_perms_rva" in missing_fn:
+            errors.append("fake_nitro.channel_perms_rva must be a positive integer")
     if "plugin_hooks" in ok_sections:
         validate_plugin_hooks(ok_sections["plugin_hooks"], expect, schema_int, errors)
     act_core = act_raw = act_eff = rest_ic_ok = 0
