@@ -3,8 +3,8 @@
 //! on and draws the mark.
 //!
 //! Deleted messages are saved in the storage of the plugin. After a restart
-//! those Discord still has are marked again, and the others are drawn as text
-//! where they were, see [`missing`].
+//! those Discord still has are marked again, and the others are drawn where
+//! they were, see [`missing`].
 
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
@@ -36,7 +36,10 @@ use known::{
    Known,
    Place,
 };
-use missing::Missing;
+use missing::{
+   Missing,
+   Sent,
+};
 use phencord_sdk::{
    Cx,
    CxV2,
@@ -325,6 +328,11 @@ impl KeepDeleted {
       }
       // One byte more than is drawn shows that there is more.
       let bytes = missing::MAX_BYTES / ids.len() + 1;
+      // The whole row is red already if the message before them is.
+      let on_red = self
+         .deleted
+         .get(&place.1)
+         .is_some_and(|m| m.look == Look::Red);
       let now = i64::try_from(cx.time().unix_ms().unwrap_or(0) / 1_000).unwrap_or(0);
       let shown: Vec<Missing> = ids
          .into_iter()
@@ -338,11 +346,19 @@ impl KeepDeleted {
             Some(Missing {
                text: text_of(self.log.get(id)?, bytes)?,
                time: missing::when(local(sent), local(now)),
-               red:  self.deleted.get(&id)?.look == Look::Red,
+               red: !on_red && self.deleted.get(&id)?.look == Look::Red,
+               sent,
             })
          })
          .collect();
-      missing::draw(&shown, more)
+      let before = self.known.messages.get(&place).map(|text| {
+         Sent {
+            user: text.user,
+            name: &text.name,
+            at:   missing::sent_at(place.1),
+         }
+      });
+      missing::draw(before, &shown, more)
    }
 
    /// The deleted message a menu was opened on.

@@ -12,6 +12,7 @@ mod callbacks;
 #[forbid(unsafe_code)] mod chat_modal;
 #[forbid(unsafe_code)] mod dispatch;
 #[forbid(unsafe_code)] mod dispatch_async;
+#[forbid(unsafe_code)] pub(crate) mod lost_message;
 #[forbid(unsafe_code)] mod modal;
 #[forbid(unsafe_code)] mod modal_fakenitro;
 #[forbid(unsafe_code)] mod modal_plugin;

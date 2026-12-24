@@ -41,6 +41,7 @@ use super::{
    frames::wrapper_depths,
 };
 use crate::{
+   gpui::lost_message,
    plugins::api::MouseButton as HostMouseButton,
    wasm_v2_io::{
       self,
@@ -351,6 +352,13 @@ fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>) {
             if plugin_id == "keepDeleted" && i.icon_name == "KeepDeleted:overlay" =>
          {
             node.fill(DELETED_OVERLAY);
+         },
+         UiOp::PushElement(UiElement::Column(message))
+            if plugin_id == "keepDeleted" && lost_message::is_one(&message) =>
+         {
+            if let Some(elem) = lost_message::build(&message) {
+               let _ = node.push_element(elem);
+            }
          },
          UiOp::PushElement(el) => {
             if let Some(ui) = convert_ui_element(plugin_id, &el) {
