@@ -98,15 +98,6 @@ pub fn has_text(line: &str) -> bool {
    line.split('\t').nth(2).is_some_and(|name| !name.is_empty())
 }
 
-/// Whether the host can give the message back to Discord: not without knowing
-/// who wrote it.
-pub fn can_come_back(line: &str) -> bool {
-   let mut fields = line.split('\t').skip(1);
-   let look = fields.next().unwrap_or_default();
-   let mut user = || fields.nth(2).is_some_and(|user| user != "0");
-   look.ends_with(WITH_JSON) || (look.ends_with(WITH_USER) && user())
-}
-
 /// What the message says; of its text at most about `bytes`.
 pub fn text_of(line: &str, bytes: usize) -> Option<Text> {
    let mut fields = line.splitn(3, '\t').skip(1);

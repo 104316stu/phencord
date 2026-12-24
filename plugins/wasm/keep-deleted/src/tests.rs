@@ -453,6 +453,8 @@ fn lines_of_the_first_version_are_read() {
    say(&mut h, 1, "x");
    assert_eq!(draw(&mut h, 1).0, ["u2", "14:00", "a\nb\n[a.png]"]);
    assert_eq!(kinds(&mut h, 1), ["R:0:0:"]);
+   page_came(&mut h);
+   assert_eq!(draw(&mut h, 1), none(), "the host gives them back, too");
 }
 
 fn page_came(h: &mut TestHarnessV2<KeepDeleted>) {
