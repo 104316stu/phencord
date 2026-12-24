@@ -27,6 +27,7 @@ use crate::{
          Popup,
       },
       spotify_player,
+      voice_hover,
       voice_timer::{
          self,
          Change,
@@ -43,6 +44,7 @@ use crate::{
 
 const CALL_TIMER_PLUGIN_ID: &str = "callTimer";
 const CALL_TIMER_PANEL_ID: &str = "call-timer:active";
+const CALL_PEOPLE_PANEL_ID: &str = "call-timer:people";
 const NOTIFIER_PLUGIN_ID: &str = "relationshipNotifier";
 const POPUP_PANEL_ID: &str = "relationshipNotifier:popup";
 const LOGGER_PLUGIN_ID: &str = "messageLogger";
@@ -53,6 +55,16 @@ const SPOTIFY_PLUGIN_ID: &str = "spotifyControls";
 const SPOTIFY_PANEL_ID: &str = "spotifyControls:player";
 const MAX_OLD_EDITS: usize = 20;
 const MAX_HASH_BYTES: usize = 64;
+
+/// What `callTimer` puts into the title of its panel item about others.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallPeople {
+   human:  bool,
+   reset:  bool,
+   /// Who joined when, in milliseconds since 1970; `null` for who left.
+   people: Vec<(String, Option<u64>)>,
+}
 
 /// What `memberCount` puts into the title of its panel item.
 #[derive(Debug, Deserialize)]
@@ -169,6 +181,7 @@ pub(super) fn handle_upsert_panel_item(
          show_time(Some(&item.title));
          Some(Ok(()))
       },
+      (CALL_TIMER_PLUGIN_ID, CALL_PEOPLE_PANEL_ID) => Some(show_call_people(&item.title)),
       (NOTIFIER_PLUGIN_ID, POPUP_PANEL_ID) => Some(show_popup(&item.title)),
       (LOGGER_PLUGIN_ID, OLD_EDITS_PANEL_ID) => Some(show_old_edits(&item.title)),
       (MEMBERS_PLUGIN_ID, MEMBERS_PANEL_ID) => Some(show_members(&item.title)),
@@ -181,6 +194,7 @@ pub(super) fn handle_upsert_panel_item(
 pub(super) fn handle_remove_panel_item(plugin_id: &str, id: &str) -> bool {
    match (plugin_id, id) {
       (CALL_TIMER_PLUGIN_ID, CALL_TIMER_PANEL_ID) => show_time(None),
+      (CALL_TIMER_PLUGIN_ID, CALL_PEOPLE_PANEL_ID) => hide_call_people(),
       // Its first call: from now on it matters who removes whom.
       (NOTIFIER_PLUGIN_ID, POPUP_PANEL_ID) => {
          leaving::watch(true);
@@ -199,6 +213,7 @@ fn is_drawn(id: &str) -> bool {
    matches!(
       id,
       CALL_TIMER_PANEL_ID
+         | CALL_PEOPLE_PANEL_ID
          | POPUP_PANEL_ID
          | OLD_EDITS_PANEL_ID
          | MEMBERS_PANEL_ID
@@ -208,12 +223,39 @@ fn is_drawn(id: &str) -> bool {
 
 pub(super) fn revoke_plugin(plugin_id: &str) {
    match plugin_id {
-      CALL_TIMER_PLUGIN_ID => show_time(None),
+      CALL_TIMER_PLUGIN_ID => {
+         show_time(None);
+         hide_call_people();
+      },
       NOTIFIER_PLUGIN_ID => leaving::watch(false),
       LOGGER_PLUGIN_ID => forget_old_edits(),
       MEMBERS_PLUGIN_ID => hide_members(),
       SPOTIFY_PLUGIN_ID => hide_player(),
       _ => {},
+   }
+}
+
+fn show_call_people(payload: &str) -> Result<(), HostError> {
+   let told: CallPeople = serde_json::from_str(payload).map_err(|_| HostError::InvalidArgument)?;
+   let people = told
+      .people
+      .into_iter()
+      .map(|(id, at)| {
+         Ok((
+            id.parse::<u64>().map_err(|_| HostError::InvalidArgument)?,
+            at,
+         ))
+      })
+      .collect::<Result<Vec<_>, HostError>>()?;
+   if voice_hover::set(told.human, told.reset, people) {
+      mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
+   }
+   Ok(())
+}
+
+fn hide_call_people() {
+   if voice_hover::turn_off() {
+      mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
    }
 }
 
@@ -395,9 +437,11 @@ mod tests {
          }
       };
       let members = json!({ "list": true, "voice": true, "guilds": [["x", 1, 2, 3]] });
+      let people = json!({ "human": true, "reset": false, "people": [["-", 1]] });
       let player = json!({ "hoverControls": true });
       for (plugin, id, title) in [
          (MEMBERS_PLUGIN_ID, MEMBERS_PANEL_ID, members),
+         (CALL_TIMER_PLUGIN_ID, CALL_PEOPLE_PANEL_ID, people),
          (SPOTIFY_PLUGIN_ID, SPOTIFY_PANEL_ID, player),
       ] {
          let item = item(id, title);

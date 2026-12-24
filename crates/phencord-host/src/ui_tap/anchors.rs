@@ -56,6 +56,10 @@ pub(crate) const CHANNEL_LIST: &str = "channel-list-box";
 pub(crate) const DM_LIST: &str = "dm-list-box";
 /// The column of the member list. Not yet seen on screen.
 pub(crate) const MEMBER_LIST: &str = "member-list-aside";
+/// The card shown for a person in a voice channel, and the picture in it. Not
+/// yet seen on screen.
+pub(crate) const VOICE_CARD: &str = "voice-user-popout-card";
+pub(crate) const VOICE_CARD_AVATAR: &str = "voice-user-header-avatar";
 pub(crate) const RTC_STATUS_BLOCK: &str = "rtc-status-block";
 pub(crate) const RTC_CHANNEL_LINE: &str = "rtc-channel-line";
 pub(crate) const RTC_STATUS_BOX: &str = "rtc-status-box";

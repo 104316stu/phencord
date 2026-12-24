@@ -41,6 +41,7 @@ mod symbols;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod tests_wasm;
 mod ui_kit;
+#[forbid(unsafe_code)] pub(crate) mod voice_hover;
 #[forbid(unsafe_code)] pub(crate) mod voice_timer;
 
 use builder::Builder;

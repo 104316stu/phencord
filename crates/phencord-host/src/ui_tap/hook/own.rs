@@ -87,6 +87,25 @@ pub(super) unsafe fn add(
             unsafe { insert_child(div, children_len(div).saturating_sub(1), elem) };
          }
       },
+      anchors::VOICE_CARD => {
+         // SAFETY: as above.
+         unsafe { found(2, id.name, div) };
+         let around = path.into_iter().flat_map(|p| {
+            (0..p.len())
+               .rev()
+               // SAFETY: `path` is live and `i < len`.
+               .filter_map(move |i| unsafe { p.get(i) }.and_then(|id| id.number))
+         });
+         if let Some(elem) = gpui::voice_hover::build(view(), around) {
+            // SAFETY: as above.
+            unsafe { insert_child(div, 0, elem) };
+         }
+      },
+      anchors::VOICE_CARD_AVATAR => {
+         if let Some(number) = id.number {
+            gpui::voice_hover::is_about(number);
+         }
+      },
       anchors::CHANNEL_LIST => gpui::member_count::opened(id.number),
       anchors::DM_LIST => gpui::member_count::opened(None),
       anchors::MEMBER_LIST => {
