@@ -519,8 +519,9 @@ pub(crate) fn draws_main_window() -> bool {
 
 fn apply_wanted_locked(theme_changed: bool) {
    let wanted_plugins = WANTED_PLUGINS.load(Ordering::Acquire);
-   let wanted_wasm_ui =
-      crate::wasm_v2_io::has_any_ui_hook() || crate::gpui::voice_timer::is_shown();
+   let wanted_wasm_ui = crate::wasm_v2_io::has_any_ui_hook()
+      || crate::gpui::voice_timer::is_shown()
+      || crate::gpui::old_edits::is_any();
    let wanted_theme = WANTED_THEME.load(Ordering::Acquire) && !element_rules_poisoned();
    let wanted = wanted_plugins || wanted_theme || wanted_wasm_ui;
    let was_live = ACTIVE.load(Ordering::Acquire);
