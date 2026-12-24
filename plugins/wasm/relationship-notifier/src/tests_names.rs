@@ -109,6 +109,10 @@ fn servers_without_a_name_get_the_one_discord_knows() {
    let mut harness = Harness::with_host(host);
    harness.enable().expect("enable");
    hear(&mut harness, "READY", &ready(&ids[2..39]));
+   let timer = harness.plugin().held.timer.expect("no timer");
+   harness.dispatch_timer(timer, 0);
+   let request = harness.plugin().held.request().expect("not asked");
+   harness.dispatch_store_response(request, Ok(&[]));
    let events = popup(&harness);
    assert_eq!(
       events["body"],

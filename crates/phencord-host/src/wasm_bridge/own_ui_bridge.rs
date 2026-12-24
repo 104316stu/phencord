@@ -1,5 +1,6 @@
 //! Panel items that Phencord draws in Discord's main window itself: the time
-//! of `callTimer` in the voice panel, and the popups of `relationshipNotifier`.
+//! of `callTimer` in the voice panel, the popups of `relationshipNotifier`, and
+//! the former texts of `messageLogger`.
 //! They need no change of the frozen WIT.
 
 #![forbid(unsafe_code)]
@@ -13,6 +14,7 @@ use serde::Deserialize;
 use super::v2_timers;
 use crate::{
    gpui::{
+      old_edits,
       popups::{
          self,
          Person,
@@ -38,7 +40,19 @@ const CALL_TIMER_PLUGIN_ID: &str = "callTimer";
 const CALL_TIMER_PANEL_ID: &str = "call-timer:active";
 const NOTIFIER_PLUGIN_ID: &str = "relationshipNotifier";
 const POPUP_PANEL_ID: &str = "relationshipNotifier:popup";
+const LOGGER_PLUGIN_ID: &str = "messageLogger";
+const OLD_EDITS_PANEL_ID: &str = "messageLogger:edits";
+const MAX_OLD_EDITS: usize = 20;
 const MAX_HASH_BYTES: usize = 64;
+
+/// What `messageLogger` puts into the title of its panel item.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OldEdits {
+   id:  String,
+   /// The oldest text first.
+   old: Vec<String>,
+}
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -123,7 +137,10 @@ pub(super) fn handle_upsert_panel_item(
          Some(Ok(()))
       },
       (NOTIFIER_PLUGIN_ID, POPUP_PANEL_ID) => Some(show_popup(&item.title)),
-      (_, CALL_TIMER_PANEL_ID | POPUP_PANEL_ID) => Some(Err(HostError::PermissionDenied)),
+      (LOGGER_PLUGIN_ID, OLD_EDITS_PANEL_ID) => Some(show_old_edits(&item.title)),
+      (_, CALL_TIMER_PANEL_ID | POPUP_PANEL_ID | OLD_EDITS_PANEL_ID) => {
+         Some(Err(HostError::PermissionDenied))
+      },
       _ => None,
    }
 }
@@ -136,16 +153,38 @@ pub(super) fn handle_remove_panel_item(plugin_id: &str, id: &str) -> bool {
          leaving::watch(true);
          mark_io_dirty(IO_DIRTY_BUS_RESYNC);
       },
+      (LOGGER_PLUGIN_ID, OLD_EDITS_PANEL_ID) => forget_old_edits(),
       _ => {},
    }
-   matches!(id, CALL_TIMER_PANEL_ID | POPUP_PANEL_ID)
+   matches!(
+      id,
+      CALL_TIMER_PANEL_ID | POPUP_PANEL_ID | OLD_EDITS_PANEL_ID
+   )
 }
 
 pub(super) fn revoke_plugin(plugin_id: &str) {
    match plugin_id {
       CALL_TIMER_PLUGIN_ID => show_time(None),
       NOTIFIER_PLUGIN_ID => leaving::watch(false),
+      LOGGER_PLUGIN_ID => forget_old_edits(),
       _ => {},
+   }
+}
+
+fn show_old_edits(payload: &str) -> Result<(), HostError> {
+   let OldEdits { id, mut old } =
+      serde_json::from_str(payload).map_err(|_| HostError::InvalidArgument)?;
+   let id = id.parse().map_err(|_| HostError::InvalidArgument)?;
+   old.drain(..old.len().saturating_sub(MAX_OLD_EDITS));
+   if old_edits::set(id, old) {
+      mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
+   }
+   Ok(())
+}
+
+fn forget_old_edits() {
+   if old_edits::clear() {
+      mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
    }
 }
 
@@ -242,7 +281,7 @@ mod tests {
 
    #[test]
    fn only_their_plugins_may_use_the_items() {
-      for id in [CALL_TIMER_PANEL_ID, POPUP_PANEL_ID] {
+      for id in [CALL_TIMER_PANEL_ID, POPUP_PANEL_ID, OLD_EDITS_PANEL_ID] {
          let item = UiPanelItem {
             id:        id.to_owned(),
             title:     "{}".to_owned(),

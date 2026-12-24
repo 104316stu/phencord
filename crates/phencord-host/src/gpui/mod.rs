@@ -19,6 +19,7 @@ mod callbacks;
 #[forbid(unsafe_code)] mod modal_plugin_wasm;
 #[forbid(unsafe_code)] mod modal_theme;
 #[forbid(unsafe_code)] mod net_backup;
+pub(crate) mod old_edits;
 #[cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
 mod os_dialogs;
 #[forbid(unsafe_code)] mod page_backup;

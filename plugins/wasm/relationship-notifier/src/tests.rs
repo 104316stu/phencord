@@ -302,9 +302,9 @@ fn sharded_store_persists_large_snapshots_and_detects_offline_removals_after_res
       assert_eq!(events.len(), 1);
       assert_eq!(events[0].id, "user_0500");
       assert!(events[0].offline);
+      assert_eq!(events[0].title, "Friend Removed");
       plugin.disable(&mut cx);
    }
-   assert_eq!(popup(&host).0, "Friend Removed");
 
    // Corrupt shard is dropped and cleaned up without leaving zombie keys on
    // reload.

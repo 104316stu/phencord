@@ -438,3 +438,44 @@ pub(super) fn sort_friend_request_entries(entries: &mut [[u8; 32]], mode: u8) {
       }
    });
 }
+
+#[cfg(test)]
+mod tests {
+   use std::{
+      collections::BTreeMap,
+      path::Path,
+   };
+
+   /// The `POLICY_*` constants in `source`, by name.
+   fn policies(source: &str) -> BTreeMap<&str, &str> {
+      source
+         .lines()
+         .filter_map(|line| line.trim_start().split_once("const POLICY_"))
+         .filter_map(|(_, rest)| rest.split_once(": u32 = "))
+         .map(|(name, bit)| (name, bit.trim_end_matches(';')))
+         .collect()
+   }
+
+   #[test]
+   fn plugins_send_the_bits_the_host_expects() {
+      let here = policies(include_str!("wave3_policy.rs"));
+      let mut bits: Vec<_> = here.values().collect();
+      bits.sort_unstable();
+      bits.dedup();
+      assert_eq!(bits.len(), here.len(), "two policies share a bit");
+
+      let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/wasm");
+      let mut compared = 0;
+      for plugin in std::fs::read_dir(plugins).unwrap() {
+         let file = plugin.unwrap().path().join("src/lib.rs");
+         let Ok(source) = std::fs::read_to_string(&file) else {
+            continue;
+         };
+         for (name, bit) in policies(&source) {
+            assert_eq!(here.get(name), Some(&bit), "{name} in {}", file.display());
+            compared += 1;
+         }
+      }
+      assert!(compared > 20, "{compared}");
+   }
+}

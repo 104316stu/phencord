@@ -68,6 +68,29 @@ pub(super) fn clamp_img_metrics(size_px: f32, radius_px: f32) -> (f32, f32) {
    (size, radius)
 }
 
+/// Changes the style of a `Div` of Discord.
+///
+/// # Safety
+/// `div` must be a live `Div` that is not laid out yet.
+pub(super) unsafe fn style_live_div(div: *mut RawDiv, f: impl FnOnce(&mut StyleMut<'_>)) -> bool {
+   let Some((style_mut, st)) = super::symbols::SYMBOLS
+      .get()
+      .and_then(|s| s.div_style_mut.zip(s.style))
+   else {
+      return false;
+   };
+   // SAFETY: per the contract; `div_style_mut` returns the valid, unique style
+   // of `div`.
+   unsafe {
+      let ptr = style_mut(div);
+      if ptr.is_null() {
+         return false;
+      }
+      f(&mut StyleMut::new(ptr, st));
+   }
+   true
+}
+
 impl Builder {
    pub(super) fn new(sym: &'static GpuiSymbols) -> Self {
       Self {
@@ -107,8 +130,10 @@ impl Builder {
       d
    }
 
-   /// How `d` looks while the mouse is over it.
-   pub(super) fn hover(&self, mut d: RawDiv, f: impl FnOnce(&mut StyleMut<'_>)) -> RawDiv {
+   /// How `d` looks while the mouse is over it. Discord draws anew for the
+   /// mouse only what has an id: the same in each frame, once per parent.
+   pub(super) fn hover(&self, d: RawDiv, id: &str, f: impl FnOnce(&mut StyleMut<'_>)) -> RawDiv {
+      let mut d = self.with_id(d, id);
       if let (Some(inter_fn), Some(st)) = (self.sym.div_interactivity, self.sym.style) {
          // SAFETY: `d` is a live `Div` of this frame.
          let inter = unsafe { inter_fn(&raw mut d) };

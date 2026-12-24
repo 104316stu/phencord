@@ -1,4 +1,4 @@
-//! Settings schema, bounded RAM-only LRU state, and pure helpers for
+//! Settings schema, bounded LRU state, and pure helpers for
 //! `MessageLogger`.
 
 use std::collections::{
@@ -9,9 +9,14 @@ use std::collections::{
 use phencord_sdk::Settings;
 use serde_json::Value;
 
-/// All 6 configurable settings for `MessageLogger`, matching the native plugin
-/// keys.
-#[derive(Clone, Debug, PartialEq, Eq, Settings)]
+use crate::disk::{
+   field_text,
+   push_field,
+};
+
+/// The settings of `MessageLogger`, with the keys of the native plugin, and the
+/// two limits for what is saved.
+#[derive(Clone, Debug, PartialEq, Settings)]
 pub struct MessageLoggerSettings {
    #[setting(
       key = "logEdits",
@@ -34,6 +39,13 @@ pub struct MessageLoggerSettings {
       default = true
    )]
    pub ignore_bots:     bool,
+   #[setting(
+      key = "ignoreSelf",
+      label = "Ignore Self",
+      description = "Whether to ignore messages by yourself",
+      default = false
+   )]
+   pub ignore_self:     bool,
    #[setting(
       key = "ignoreUsers",
       label = "Ignore Users",
@@ -58,6 +70,27 @@ pub struct MessageLoggerSettings {
       placeholder = "123456789012345678, ..."
    )]
    pub ignore_guilds:   String,
+   #[setting(
+      key = "keepHours",
+      label = "Keep Hours",
+      description = "How many hours to keep logged messages on disk. Older ones are deleted when Discord starts.",
+      default = 24.0,
+      min = 1.0,
+      max = 8760.0,
+      step = 1.0,
+      unit = "h"
+   )]
+   pub keep_hours:      f64,
+   #[setting(
+      key = "maxEntries",
+      label = "Maximum Entries",
+      description = "Maximum number of logged messages to keep on disk (oldest are dropped first). They never take more than 440 KB.",
+      default = 5000.0,
+      min = 1.0,
+      max = 5000.0,
+      step = 1.0
+   )]
+   pub max_entries:     f64,
 }
 
 pub(crate) fn escape_logger_markdown(s: &str) -> String {
@@ -68,6 +101,16 @@ pub(crate) fn escape_logger_markdown(s: &str) -> String {
 
 pub(crate) const MAX_TOTAL_HISTORY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ID_BYTES: usize = 64;
+/// Old versions of one message that are saved.
+const MAX_SAVED_EDITS_BYTES: usize = 16 * 1024;
+/// Start of the lines of other people's messages and of own ones.
+const LINE_OTHER: &str = "1";
+const LINE_OWN: &str = "2";
+
+/// Whether a line of the log is about an own message.
+pub(crate) fn is_own_line(line: &str) -> bool {
+   line.split('\t').next() == Some(LINE_OWN)
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct EditHistoryEntry {
@@ -78,6 +121,10 @@ pub(crate) struct EditHistoryEntry {
 pub(crate) struct LoggedMessage {
    pub(crate) id:             String,
    pub(crate) latest_content: String,
+   /// When Discord says it was edited, to the second; empty if it was not.
+   pub(crate) edited_at:      String,
+   /// Written by a signed-in account.
+   pub(crate) own:            bool,
    pub(crate) edits:          Vec<EditHistoryEntry>,
 }
 
@@ -87,6 +134,50 @@ impl LoggedMessage {
          self.id.len().saturating_add(self.latest_content.len()),
          |acc, e| acc.saturating_add(e.content.len()),
       )
+   }
+
+   /// The message as a line of the log, with the newest of its old versions.
+   pub(crate) fn to_line(&self) -> String {
+      let mut left = MAX_SAVED_EDITS_BYTES;
+      let kept = self
+         .edits
+         .iter()
+         .rev()
+         .take_while(|e| {
+            let fits = e.content.len() <= left;
+            left = left.saturating_sub(e.content.len());
+            fits
+         })
+         .count();
+      let mut line = if self.own { LINE_OWN } else { LINE_OTHER }.to_owned();
+      push_field(&mut line, &self.edited_at);
+      push_field(&mut line, &self.latest_content);
+      for edit in &self.edits[self.edits.len() - kept..] {
+         push_field(&mut line, &edit.content);
+      }
+      line
+   }
+
+   pub(crate) fn from_line(id: String, line: &str) -> Option<Self> {
+      let mut fields = line.split('\t');
+      let own = match fields.next()? {
+         LINE_OWN => true,
+         LINE_OTHER => false,
+         _ => return None,
+      };
+      Some(Self {
+         id,
+         own,
+         edited_at: field_text(fields.next()?),
+         latest_content: field_text(fields.next()?),
+         edits: fields
+            .map(|f| {
+               EditHistoryEntry {
+                  content: field_text(f),
+               }
+            })
+            .collect(),
+      })
    }
 }
 
@@ -189,6 +280,16 @@ impl MessageLoggerState {
       self.touch(id);
       edits
    }
+}
+
+/// When a message was edited, to the second, empty if it was not. Discord
+/// writes the rest of the time in more than one way.
+pub(crate) fn edited_second(msg: &Value) -> String {
+   msg.get("edited_timestamp")
+      .and_then(Value::as_str)
+      .and_then(|t| t.get(..19))
+      .unwrap_or_default()
+      .to_owned()
 }
 
 pub(crate) fn json_str_id(val: &Value) -> Option<String> {

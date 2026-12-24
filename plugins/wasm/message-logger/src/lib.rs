@@ -3,8 +3,16 @@
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
 #![deny(unsafe_code)]
 
+mod disk;
+mod own;
 mod state;
 
+use std::collections::VecDeque;
+
+use disk::{
+   DiskLog,
+   Limits,
+};
 use phencord_sdk::{
    Cx,
    Plugin,
@@ -22,6 +30,7 @@ use state::{
    EditHistoryEntry,
    LoggedMessage,
    MessageLoggerState,
+   edited_second,
    escape_logger_markdown,
    json_str_id,
    msg_author_id,
@@ -35,6 +44,10 @@ pub(crate) const MESSAGE_LOGGER_MAX_EDITS_PER_MSG: usize = 32;
 const MESSAGE_LOGGER_MAX_ENTRY_BYTES: usize = 4096;
 const MESSAGE_LOGGER_MAX_HISTORY_CHARS: usize = 2000;
 const MESSAGE_LOGGER_MAX_VERSION_CHARS: usize = 1000;
+/// What of the log is read when the plugin starts and by each call after that,
+/// so that no call takes too long.
+const READ_AT_START_BYTES: usize = 96 * 1_024;
+const READ_PER_CALL_BYTES: usize = 8 * 1_024;
 /// Invisible (word joiner); tells an old version from text of the author.
 const HISTORY_MARK: char = '\u{2060}';
 const HISTORY_BLOCK_END: &str = " *(edited)*\u{2060}\n";
@@ -46,17 +59,25 @@ const HISTORY_EMBED_COLOR: u64 = 0xFAA61A;
 #[phencord_sdk::plugin(
     id = "messageLogger",
     name = "MessageLogger",
-    description = "Temporarily logs edited messages of other users.",
+    description = "Logs edited messages, also over restarts.",
     authors = ["aerosstube"],
     tags = ["Chat", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, IncomingMessage, DynamicTheme],
+    needs = [Gateway, IncomingMessage, DynamicTheme, LocalStore, Time, UiSurface],
 )]
 #[derive(Debug)]
 pub struct MessageLogger {
    enabled: bool,
    state:   MessageLoggerState,
+   /// Messages with old versions, as they are on disk.
+   log:     DiskLog,
+   /// Something of the log is not on disk yet.
+   unsaved: bool,
+   /// Own messages whose old versions the host has, the last sent at the end,
+   /// and those it still gets.
+   shown:   VecDeque<u64>,
+   to_show: Vec<u64>,
 }
 
 impl Default for MessageLogger {
@@ -70,6 +91,52 @@ impl MessageLogger {
       Self {
          enabled: false,
          state:   MessageLoggerState::with_capacity(capacity),
+         log:     DiskLog::default(),
+         unsaved: false,
+         shown:   VecDeque::new(),
+         to_show: Vec::new(),
+      }
+   }
+
+   fn read_log(&mut self, cx: &mut Cx<'_, MessageLoggerSettings>, bytes: usize) {
+      if self.log.is_ready() {
+         return;
+      }
+      let now = cx.time().unix_ms().unwrap_or(0) / 1_000;
+      let limits = Limits::new(now, cx.settings().keep_hours, cx.settings().max_entries);
+      let _ = self.log.read(&mut cx.store(), bytes, limits);
+      if self.log.is_ready() {
+         self.unsaved = true;
+         self.show_all_own(cx);
+      }
+   }
+
+   /// The host writes the file on another thread, so this may run in a hook.
+   fn write_log(&mut self, cx: &mut Cx<'_, MessageLoggerSettings>) {
+      if self.unsaved {
+         self.unsaved = !self.log.write(&mut cx.store());
+      }
+   }
+
+   fn save(&mut self, cx: &mut Cx<'_, MessageLoggerSettings>, id: &str, own: bool) {
+      let (Some(entry), Ok(number)) = (self.state.entries.get_mut(id), id.parse()) else {
+         return;
+      };
+      entry.own = own;
+      let now = cx.time().unix_ms().unwrap_or(0) / 1_000;
+      self.log.put(number, now, entry.to_line());
+      self.unsaved = true;
+      self.write_log(cx);
+   }
+
+   /// Takes a message from the log that this session has not seen yet.
+   fn recall(&mut self, id: &str) {
+      if self.state.entries.contains_key(id) {
+         return;
+      }
+      let saved = id.parse().ok().and_then(|number| self.log.get(number));
+      if let Some(entry) = saved.and_then(|line| LoggedMessage::from_line(id.to_owned(), line)) {
+         self.state.upsert(entry);
       }
    }
 
@@ -139,19 +206,21 @@ impl Plugin for MessageLogger {
    }
 
    fn enable(&mut self, cx: &mut Cx<'_, Self::Settings>) -> Result<(), PluginError> {
-      // Strictly RAM-only cache: never persists private messages/DMs via
-      // `LocalStore`.
       self.enabled = true;
+      self.read_log(cx, READ_AT_START_BYTES);
+      self.write_log(cx);
       let css = Self::build_css(cx.settings());
       cx.ui().set_css(css)?;
       Ok(())
    }
 
    fn disable(&mut self, cx: &mut Cx<'_, Self::Settings>) {
-      // Wipe RAM cache completely on disable — never dump private DMs/messages
-      // to disk.
+      self.write_log(cx);
       self.enabled = false;
       self.state.clear();
+      self.log = DiskLog::default();
+      self.unsaved = false;
+      self.hide_own(cx);
       let _ = cx.ui().clear_css();
       let _ = cx.ui().clear_semantic_tokens();
    }
@@ -167,6 +236,19 @@ impl Plugin for MessageLogger {
       }
       let css = Self::build_css(cx.settings());
       let _ = cx.ui().set_css(css);
+      if !cx.settings().log_edits || cx.settings().ignore_self {
+         self.hide_own(cx);
+      } else if self.shown.is_empty() && self.to_show.is_empty() {
+         self.show_all_own(cx);
+      }
+   }
+
+   fn on_tick(&mut self, cx: &mut Cx<'_, Self::Settings>, _now_ms: u64) {
+      if self.enabled {
+         self.read_log(cx, READ_PER_CALL_BYTES);
+         self.write_log(cx);
+         self.show_waiting(cx);
+      }
    }
 
    fn on_incoming_message(
@@ -177,6 +259,7 @@ impl Plugin for MessageLogger {
       if !self.enabled {
          return Verdict::Pass;
       }
+      self.read_log(cx, READ_PER_CALL_BYTES);
       let Ok(mut msg) = serde_json::from_str::<Value>(payload_json) else {
          return Verdict::Pass;
       };
@@ -184,9 +267,8 @@ impl Plugin for MessageLogger {
       if Self::should_ignore(&msg, &settings) {
          return Verdict::Pass;
       }
-      // Own messages stay untouched: their stored text fills the edit box and
-      // would be sent.
-      if Self::is_msg_self(&msg, cx) {
+      let own = Self::is_msg_self(&msg, cx);
+      if own && settings.ignore_self {
          return Verdict::Pass;
       }
       let Some(id) = msg.get("id").and_then(json_str_id) else {
@@ -204,6 +286,8 @@ impl Plugin for MessageLogger {
          .map(|s| truncate_utf8_bytes(s, MESSAGE_LOGGER_MAX_ENTRY_BYTES))
          .unwrap_or_default();
 
+      self.recall(&id);
+
       // Skip edit recording when `"content"` field is absent (e.g. embed-only
       // `MESSAGE_UPDATE`).
       let Some(raw_content) = raw_content_opt else {
@@ -213,16 +297,24 @@ impl Plugin for MessageLogger {
          return Verdict::Pass;
       };
 
-      if !self.state.entries.contains_key(&id) {
-         // First sighting: store in bounded RAM-only LRU cache without
-         // modifying payload.
+      let edited_at = edited_second(&msg);
+      let Some(known) = self.state.entries.get_mut(&id) else {
+         // First sighting: remember it without modifying the payload.
          self.state.upsert(LoggedMessage {
             id,
             latest_content: incoming_content,
+            edited_at,
+            own,
             edits: Vec::new(),
          });
          return Verdict::Pass;
+      };
+      let changed = known.latest_content != incoming_content;
+      // After a restart Discord may show an older copy from its cache first.
+      if changed && edited_at < known.edited_at {
+         return Verdict::Pass;
       }
+      known.edited_at = known.edited_at.clone().max(edited_at);
 
       let edits = self.state.record_content_update(
          &id,
@@ -233,7 +325,19 @@ impl Plugin for MessageLogger {
 
       // Shown only where we know the author is someone else, and again on every
       // parse (channel reload, disk cache) so the history does not vanish.
-      if edits.is_empty() || !settings.log_edits || !Self::is_foreign_author(&msg, cx) {
+      if edits.is_empty() || !settings.log_edits {
+         return Verdict::Pass;
+      }
+      if !own && !Self::is_foreign_author(&msg, cx) {
+         return Verdict::Pass;
+      }
+      if changed {
+         self.save(cx, &id, own);
+      }
+      // Own messages stay untouched: their stored text fills the edit box and
+      // would be sent. The host draws their old versions.
+      if own {
+         self.show_own(cx, &id, &edits, changed);
          return Verdict::Pass;
       }
       let Some(obj) = msg.as_object_mut() else {

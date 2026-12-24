@@ -109,7 +109,7 @@ pub(super) fn field(b: &Builder) -> RawDiv {
       s.corner_radii(4.0, 4.0, 4.0, 4.0);
       s.cursor(CURSOR_POINTER);
    });
-   let clear = b.hover(clear, |s| s.bg(b.pal.item_bg_hover));
+   let clear = b.hover(clear, "pc-history-clear", |s| s.bg(b.pal.item_bg_hover));
    let cross = icon(b, "XSmall", 16.0, b.pal.icon)
       .unwrap_or_else(|| b.text_line("×", 16.0, None, b.pal.text_muted));
    b.push_div(
