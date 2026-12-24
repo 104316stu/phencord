@@ -22,7 +22,7 @@ pub(crate) fn join(versions: &Versions, now: &str) -> String {
       }
       all.push('\n');
    }
-   all.push_str(now);
+   all.push_str(&now.replace(MARK, ""));
    all
 }
 
@@ -135,6 +135,7 @@ mod tests {
       assert_eq!(join(&versions(&[], &[]), "now"), "now");
       let sly = versions(&[&format!("x{MARK}y")], &[None, Some(5)]);
       assert_eq!(join(&sly, ""), format!("xy {MARK}<t:5:F>\n"));
+      assert_eq!(join(&sly, MARK), join(&sly, ""));
    }
 
    #[test]

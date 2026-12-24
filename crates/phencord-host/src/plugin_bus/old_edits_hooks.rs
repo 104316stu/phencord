@@ -257,7 +257,13 @@ unsafe extern "C-unwind" fn detour_lower(
    // SAFETY: Published before the function was patched.
    let orig: LowerFn = unsafe { std::mem::transmute(ORIG_LOWER.load(Ordering::Acquire)) };
    // SAFETY: Discord's own arguments; `message` is live during the call.
-   unsafe { reading(message, || orig(row, message, a2, a3)).0 }
+   let (result, done, id) = unsafe { reading(message, || orig(row, message, a2, a3)) };
+   // Some rows only get their text here. If not this one, `detour_prepare`
+   // told already.
+   if let Some(done) = done {
+      old_edits::was_read(id, Some(&done.versions));
+   }
+   result
 }
 
 /// The text with the old versions of the message being read, if it is that of
