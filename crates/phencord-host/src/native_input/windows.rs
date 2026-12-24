@@ -16,10 +16,13 @@ use std::{
    cell::Cell,
    ffi::c_void,
    ptr,
-   sync::atomic::{
-      AtomicBool,
-      AtomicUsize,
-      Ordering,
+   sync::{
+      LazyLock,
+      atomic::{
+         AtomicBool,
+         AtomicUsize,
+         Ordering,
+      },
    },
 };
 
@@ -66,6 +69,7 @@ const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_SYSKEYUP: u32 = 0x0105;
 const WM_MBUTTONDOWN: u32 = 0x0207;
 const WM_IME_CHAR: u32 = 0x0286;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_PHENCORD_REFRESH: u32 = 0x8000 + 0x0417; // WM_APP + 0x417
 const WM_PHENCORD_SYNC_NO_F1: u32 = 0x8000 + 0x0418; // WM_APP + 0x418
 
@@ -318,6 +322,11 @@ unsafe extern "system" fn subclass_proc(
    }
 }
 
+/// For tests that move the mouse by messages only: Windows says that it left at
+/// once then, since the real one is elsewhere.
+static KEEP_HOVER: LazyLock<bool> =
+   LazyLock::new(|| std::env::var_os("PHENCORD_KEEP_HOVER").is_some());
+
 /// Takes a key or focus message of `hwnd`. Returns whether Discord must not
 /// get it.
 ///
@@ -347,6 +356,7 @@ unsafe fn handle_key(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) 
             handle_win_key_down(wparam, lparam, allow_dispatch);
             false
          },
+         WM_MOUSELEAVE => *KEEP_HOVER,
          WM_MBUTTONDOWN => super::is_no_middle_click_paste_active(),
          WM_KEYDOWN => {
             let settings_open = ensure_settings_open_for_key_event();
