@@ -320,18 +320,18 @@ pub(super) fn classify_app_menu(summary: &AppMenuSummary, item_count: usize) -> 
       }
    }
 
-   if summary.is_of_channel() {
-      if is_fresh_latest(
+   if summary.is_of_channel()
+      && is_fresh_latest(
          LAST_CHANNEL_SEQ.load(Ordering::Acquire),
          LAST_CHANNEL_TS_MS.load(Ordering::Acquire),
          now,
-      ) {
-         let ch = LAST_CHANNEL_ID.load(Ordering::Acquire);
-         if ch != 0 {
-            let mut t = MenuTarget::new(MenuKind::Channel);
-            t.channel_id = Some(ch);
-            return vec![t];
-         }
+      )
+   {
+      let ch = LAST_CHANNEL_ID.load(Ordering::Acquire);
+      if ch != 0 {
+         let mut t = MenuTarget::new(MenuKind::Channel);
+         t.channel_id = Some(ch);
+         return vec![t];
       }
    }
 

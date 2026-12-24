@@ -238,6 +238,7 @@ pub(super) unsafe fn release_local_rc(
 ///
 /// # Safety
 /// The same as for [`release_local_rc`].
+#[cfg(test)]
 pub(super) unsafe fn release_local_action_rc(rc_ptr: *mut u8) {
    // SAFETY: the caller upholds the contract.
    unsafe { release_local_rc(rc_ptr, menu_action_drop) };

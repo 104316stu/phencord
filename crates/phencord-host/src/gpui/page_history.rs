@@ -51,6 +51,7 @@ use super::{
       ALIGN_CENTER,
       CURSOR_POINTER,
       OVERFLOW_HIDDEN,
+      POSITION_ABSOLUTE,
       gpui_frac,
       gpui_px,
    },
@@ -388,47 +389,56 @@ fn icon(b: &Builder, name: &'static str, px: f32, color: Hsla) -> Option<RawDiv>
    Some(b.push_any(icon_slot(b, px), icon))
 }
 
+/// Of what waits for the mouse. Discord could leave out what has none at all,
+/// and then never notice the mouse on it.
+const FAINT: f32 = 0.01;
+
 /// A row like those of Discord above the direct messages.
 fn row(b: &Builder, selected: bool) -> RawDiv {
-   let color = if selected {
-      b.pal.item_text_active
-   } else {
-      b.pal.item_text
-   };
-   let row = b.style_div(b.flex(b.raw_div()), |s| {
+   let row = b.style_div(b.raw_div(), |s| {
       s.size(gpui_frac(1.0), gpui_px(38.0));
+      s.cursor(CURSOR_POINTER);
+   });
+   let row = b.label(row, "History");
+   let row = if selected {
+      let bg = Some(b.pal.item_bg_active);
+      b.push_div(row, row_content(b, b.pal.item_text_active, bg))
+   } else {
+      // An icon takes no other colour under the mouse, so the whole content is
+      // there twice.
+      let idle = row_content(b, b.pal.text_muted, None);
+      let idle = b.hover(idle, "pc-history-idle", |s| s.opacity(0.0));
+      let bg = Some(b.pal.item_bg_hover);
+      let lit = b.style_div(row_content(b, b.pal.item_text_hover, bg), |s| {
+         s.opacity(FAINT);
+      });
+      let lit = b.hover(lit, "pc-history-lit", |s| s.opacity(1.0));
+      b.push_div(b.push_div(row, idle), lit)
+   };
+   // 40 below the row above, as Discord's.
+   let slot = b.style_div(b.raw_div(), |s| {
+      s.width(gpui_frac(1.0));
+      s.padding(1.0, 0.0, 0.0, 8.0);
+   });
+   b.push_div(slot, b.on_click_action(row, Action::HistoryOpen))
+}
+
+/// The icon and the name, over all of the row.
+fn row_content(b: &Builder, color: Hsla, bg: Option<Hsla>) -> RawDiv {
+   let content = b.style_div(b.flex(b.raw_div()), |s| {
+      s.position(POSITION_ABSOLUTE);
+      s.inset(0.0, 0.0, 0.0, 0.0);
+      s.size(gpui_frac(1.0), gpui_frac(1.0));
       s.padding(0.0, 8.0, 0.0, 8.0);
       s.gap(12.0, 0.0);
       s.align_items(ALIGN_CENTER);
       s.corner_radii(8.0, 8.0, 8.0, 8.0);
-      s.cursor(CURSOR_POINTER);
-      s.text_color(color);
-      if selected {
-         s.bg(b.pal.item_bg_active);
+      if let Some(bg) = bg {
+         s.bg(bg);
       }
    });
-   let row = if selected {
-      row
-   } else {
-      b.hover(row, "pc-history-row", |s| {
-         s.bg(b.pal.item_bg_hover);
-         s.text_color(b.pal.item_text_hover);
-      })
-   };
-   let row = b.push_div(b.label(row, "History"), clock(b, 20.0, color));
-   // Without a colour of its own, to follow the row under the mouse.
-   let name = b.style_div(b.raw_div(), |s| {
-      s.font_size(16.0);
-      s.line_height(22.0);
-      s.font_weight(500.0);
-   });
-   let row = b.push_div(row, b.push_str(name, "History"));
-   // As far from the edge, and from the row above, as Discord's.
-   let slot = b.style_div(b.raw_div(), |s| {
-      s.width(gpui_frac(1.0));
-      s.padding(2.0, 0.0, 0.0, 8.0);
-   });
-   b.push_div(slot, b.on_click_action(row, Action::HistoryOpen))
+   let content = b.push_div(content, clock(b, 20.0, color));
+   b.push_div(content, b.text_line("History", 16.0, Some(500.0), color))
 }
 
 #[cfg(test)]

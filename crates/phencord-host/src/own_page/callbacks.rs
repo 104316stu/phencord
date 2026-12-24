@@ -16,14 +16,18 @@ use super::{
    ICON,
    Mode,
    NAME,
+   ORIG_NOTIFY,
    ORIG_REGISTER,
    ORIG_TITLE,
    PAGE,
    PATH,
    Page,
+   REDRAW,
    REGISTERED,
    TITLE,
    TYPE_ID,
+   VIEW,
+   drawn_with,
    is_open,
    layout::{
       LinkQuery,
@@ -31,6 +35,7 @@ use super::{
       PageKind,
       Route,
    },
+   now,
 };
 use crate::{
    actions::WorkspaceRef,
@@ -198,6 +203,7 @@ pub(super) unsafe extern "C" fn render(
    app: usize,
 ) -> *mut RawAnyElement {
    static DRAWN: AtomicBool = AtomicBool::new(false);
+   static AGAIN: AtomicBool = AtomicBool::new(false);
    // SAFETY: Discord's `&AnyView` starts with the id of its entity, and `app`
    // is the one it draws with.
    unsafe { crate::actions::note_entity_used(app, *view) };
@@ -217,10 +223,35 @@ pub(super) unsafe extern "C" fn render(
          }
       );
    }
+   if let Some(ms) = REDRAW.done(now()) {
+      if !AGAIN.swap(true, Ordering::Relaxed) {
+         log::info!("history page: drawn again {ms} ms after it was asked to");
+      }
+   }
    // SAFETY: room for an `AnyElement`. The page opens only once elements can be
    // built, so there is always one.
    unsafe { out.write(list.unwrap_or_else(crate::gpui::empty_element)) };
    out
+}
+
+/// `App::notify`: an element under the mouse asks for the view it is in to be
+/// drawn again, which for our page has to be the workspace.
+pub(super) unsafe extern "C-unwind" fn notify(app: usize, low: u32, high: u32) {
+   type Notify = unsafe extern "C-unwind" fn(usize, u32, u32);
+   // SAFETY: published before the function was patched; Discord's arguments,
+   // and then the workspace that shows the page.
+   unsafe {
+      let orig: Notify = std::mem::transmute(ORIG_NOTIFY.load(Ordering::Acquire));
+      orig(app, low, high);
+      if let Some([low, high]) = drawn_with([low, high]) {
+         orig(app, low, high);
+         let _ = catch_unwind(|| {
+            if REDRAW.ask(now()) {
+               crate::ui_tap::request_refresh();
+            }
+         });
+      }
+   }
 }
 
 /// Names our page in the title bar, for which Discord knows no name, and
@@ -249,6 +280,7 @@ pub(super) unsafe extern "C-unwind" fn title_info(
       // Another window may show another page at the same time.
       if SEEN_IN.load(Ordering::Relaxed) == workspace {
          SEEN_IN.store(0, Ordering::Relaxed);
+         VIEW.store(0, Ordering::Relaxed);
          let _ = catch_unwind(|| crate::gpui::history_page_open(false));
       }
       return ret;

@@ -11,13 +11,17 @@
 mod callbacks;
 mod layout;
 
-use std::sync::{
-   OnceLock,
-   atomic::{
-      AtomicBool,
-      AtomicUsize,
-      Ordering,
+use std::{
+   sync::{
+      OnceLock,
+      atomic::{
+         AtomicBool,
+         AtomicU64,
+         AtomicUsize,
+         Ordering,
+      },
    },
+   time::Instant,
 };
 
 use layout::{
@@ -61,13 +65,15 @@ enum Mode {
 }
 
 impl Mode {
-   fn parse(value: Option<&str>) -> Self {
-      match value.map(str::trim) {
+   /// What `PHENCORD_HISTORY_PAGE` asks for; `None` for no page at all.
+   fn parse(value: Option<&str>) -> Option<Self> {
+      Some(match value.map(str::trim) {
+         Some("off") => return None,
          Some("log") => Self::Log,
          Some("empty") => Self::Empty,
          Some("framed") => Self::Full { framed: true },
          _ => Self::Full { framed: false },
-      }
+      })
    }
 }
 
@@ -99,6 +105,11 @@ static PAGE: OnceLock<Page> = OnceLock::new();
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 static ORIG_REGISTER: AtomicUsize = AtomicUsize::new(0);
 static ORIG_TITLE: AtomicUsize = AtomicUsize::new(0);
+static ORIG_NOTIFY: AtomicUsize = AtomicUsize::new(0);
+/// The entity whose id the open page has, and the workspace it is in; 0 while
+/// it is closed.
+static VIEW: AtomicU64 = AtomicU64::new(0);
+static WORKSPACE: AtomicU64 = AtomicU64::new(0);
 
 struct Live<'a>(&'a BinaryImage<'static>);
 
@@ -111,14 +122,13 @@ impl Memory for Live<'_> {
 /// Prepares the page and waits for Discord to register its own.
 ///
 /// # Safety
-/// `sigs` must be the scan of `image`, the running Discord, before its `main`.
-pub(crate) unsafe fn install(image: &BinaryImage<'static>, sigs: &PageSigs) {
-   // Off until it is known to work.
-   let Ok(mode) = std::env::var("PHENCORD_HISTORY_PAGE") else {
-      log::info!("history page: absent, not switched on");
+/// `sigs` and `notify`, `App::notify`, must be from the scan of `image`, the
+/// running Discord, before its `main`.
+pub(crate) unsafe fn install(image: &BinaryImage<'static>, sigs: &PageSigs, notify: Option<u64>) {
+   let Some(mode) = Mode::parse(std::env::var("PHENCORD_HISTORY_PAGE").ok().as_deref()) else {
+      log::info!("history page: absent, switched off");
       return;
    };
-   let mode = Mode::parse(Some(&mode));
    let missing = sigs.missing();
    if !missing.is_empty() {
       log::warn!(
@@ -145,7 +155,20 @@ pub(crate) unsafe fn install(image: &BinaryImage<'static>, sigs: &PageSigs) {
          &ORIG_REGISTER,
       )
    };
+   // SAFETY: as above. The page works without, but for the mouse.
+   let follows_mouse = hooked
+      && notify.is_some()
+      && unsafe {
+         hook(
+            at(notify),
+            callbacks::notify as *const () as usize,
+            &ORIG_NOTIFY,
+         )
+      };
    if hooked {
+      if !follows_mouse {
+         log::warn!("history page: nothing on it lights up under the mouse");
+      }
       log::info!("history page: ready ({mode:?}), waits for Discord to register its pages");
    }
 }
@@ -160,7 +183,7 @@ unsafe fn hook(target: usize, detour: usize, orig: &AtomicUsize) -> bool {
          true
       },
       Err(error) => {
-         log::warn!("history page: absent, a hook failed: {error}");
+         log::warn!("history page: a hook failed: {error}");
          false
       },
    }
@@ -273,6 +296,10 @@ unsafe fn show(workspace: usize, cx: usize, app: usize) {
          handler:  page.counts as *const [usize; 2],
          vtable:   page.handler,
       });
+      // `cx` has the id of the workspace after the app.
+      let workspace_id = std::ptr::read((cx + size_of::<usize>()) as *const [u32; 2]);
+      WORKSPACE.store(packed(workspace_id), Ordering::Relaxed);
+      VIEW.store(packed(entity), Ordering::Relaxed);
       std::mem::transmute::<usize, Deselect>(page.deselect)(workspace, 0, 0, cx);
       std::mem::transmute::<usize, Show>(page.show)(workspace, &raw mut *entry, cx);
       log::info!(
@@ -284,6 +311,72 @@ unsafe fn show(workspace: usize, cx: usize, app: usize) {
          }
       );
    }
+}
+
+const fn packed([low, high]: [u32; 2]) -> u64 {
+   low as u64 | (high as u64) << 32
+}
+
+/// What has to be drawn again when the entity `id` changed: the workspace, for
+/// the one the page has its id from. Drawing the workspace draws the page.
+fn drawn_with(id: [u32; 2]) -> Option<[u32; 2]> {
+   let view = VIEW.load(Ordering::Relaxed);
+   (view != 0 && view == packed(id)).then(|| {
+      let workspace = WORKSPACE.load(Ordering::Relaxed);
+      [workspace as u32, (workspace >> 32) as u32]
+   })
+}
+
+/// Whether the page is drawn again after its workspace was asked to be. If it
+/// is not, only drawing the whole window helps.
+struct Redraw {
+   /// Since when it is waited for, in milliseconds; 0 when it is not.
+   asked:     AtomicU64,
+   needs_all: AtomicBool,
+}
+
+static REDRAW: Redraw = Redraw::new();
+
+impl Redraw {
+   /// Many frames: a window in the background draws few.
+   const PATIENCE: u64 = 150;
+
+   const fn new() -> Self {
+      Self {
+         asked:     AtomicU64::new(0),
+         needs_all: AtomicBool::new(false),
+      }
+   }
+
+   /// Notes that the workspace was asked at `now`; returns whether the whole
+   /// window has to be, too.
+   fn ask(&self, now: u64) -> bool {
+      let asked = self.asked.load(Ordering::Relaxed);
+      if asked == 0 {
+         self.asked.store(now.max(1), Ordering::Relaxed);
+      } else if now.saturating_sub(asked) > Self::PATIENCE
+         && !self.needs_all.swap(true, Ordering::Relaxed)
+      {
+         log::info!("history page: not drawn with the workspace, asks for the whole window");
+      }
+      self.needs_all.load(Ordering::Relaxed)
+   }
+
+   /// Notes that the page is drawn; returns how long that took, if it was
+   /// asked for.
+   fn done(&self, now: u64) -> Option<u64> {
+      match self.asked.swap(0, Ordering::Relaxed) {
+         0 => None,
+         asked => Some(now.saturating_sub(asked)),
+      }
+   }
+}
+
+/// Milliseconds since the first call.
+fn now() -> u64 {
+   static START: OnceLock<Instant> = OnceLock::new();
+   let passed = START.get_or_init(Instant::now).elapsed();
+   u64::try_from(passed.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Whether ours is the page `workspace` shows.
