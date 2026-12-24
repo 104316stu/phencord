@@ -340,3 +340,51 @@ pub(crate) fn rewrite_upload_filename(original: &str) -> Option<String> {
    }
    push_policy.and_then(|p| ui_bridge::apply_upload_filename_policy(&p, original))
 }
+
+#[cfg(test)]
+mod tests {
+   use phencord_sdk::MenuRow;
+
+   use super::*;
+
+   fn add(rows: &mut Vec<MenuItemSpec>, first: usize, row: MenuRow) {
+      let item = row.build();
+      let style = MenuRowStyle::decode(item.sublabel.as_deref());
+      let spec = MenuItemSpec::new(item.item_id, item.label, None, |_| {});
+      add_menu_row(rows, first, spec, style);
+   }
+
+   #[test]
+   fn rows_of_one_submenu_share_a_parent_within_their_plugin() {
+      let engine = |id: &str| {
+         MenuRow::new(id, id)
+            .after(&["copy-native-link"])
+            .in_submenu("search", "Search", None)
+      };
+      let mut rows = Vec::new();
+      add(&mut rows, 0, engine("a"));
+      add(
+         &mut rows,
+         0,
+         MenuRow::new("alone", "Alone").group_end(&["privacy"]),
+      );
+      add(&mut rows, 0, engine("b"));
+      // The next plugin starts at 2 and has a submenu of its own.
+      add(&mut rows, 2, engine("c"));
+      let shape: Vec<(&str, usize)> = rows
+         .iter()
+         .map(|row| (row.id.as_str(), row.children.len()))
+         .collect();
+      assert_eq!(shape, [("search", 2), ("alone", 0), ("search", 1)]);
+      assert_eq!(rows[0].label, "Search");
+      assert_eq!(
+         rows[0].place,
+         MenuPlace::After(vec!["copy-native-link".to_owned()])
+      );
+      assert_eq!(rows[0].children[1].id, "b");
+      assert_eq!(
+         rows[1].place,
+         MenuPlace::GroupEnd(vec!["privacy".to_owned()])
+      );
+   }
+}
