@@ -592,6 +592,11 @@ pub(crate) fn bootstrap_entry() {
       unsafe { actions::init(base_live, act_sigs) };
       rest_intercept::init(base_live, &act_sigs.rest);
    }
+   // SAFETY: `report.pages` was found in this image; Discord's `main()` waits.
+   #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+   unsafe {
+      crate::own_page::install(&image, &report.pages);
+   }
    if let Ok(menu_sigs) = &report.menus {
       // SAFETY: `base_live` and `menu_sigs` were verified against the live
       // Discord Phoenix image.

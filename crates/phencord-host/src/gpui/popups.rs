@@ -231,7 +231,7 @@ fn follow(control: Control, person: Person) {
       },
       Control::History(_) => {
          super::page_history::show_person(person.id);
-         let _ = crate::actions::open_history_page();
+         let _ = crate::own_page::open();
       },
       Control::Dismiss(_) => {},
    }

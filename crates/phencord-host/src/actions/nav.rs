@@ -171,14 +171,6 @@ pub(crate) fn navigate(
    follow(full_url)
 }
 
-/// Opens Discord's Quests page, where the personal history is shown.
-pub(crate) fn open_history_page() -> bool {
-   matches!(
-      follow("discord://-/quest-home".to_owned()),
-      NavigateStatus::Queued
-   )
-}
-
 fn follow(full_url: String) -> NavigateStatus {
    let Some(addrs) = app::addrs_if_ready() else {
       return NavigateStatus::Unavailable;

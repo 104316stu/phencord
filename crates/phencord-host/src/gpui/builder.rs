@@ -126,6 +126,19 @@ impl Builder {
       d
    }
 
+   /// What programs that read the screen call `d`.
+   pub(super) fn label(&self, mut d: RawDiv, label: &'static str) -> RawDiv {
+      if let Some(inter_fn) = self.sym.div_interactivity {
+         // SAFETY: `d` is a live `Div` of this frame.
+         let inter = unsafe { inter_fn(&raw mut d) };
+         if !inter.is_null() {
+            // SAFETY: `inter` is its live `Interactivity`.
+            unsafe { crate::ui_tap::own_label(inter, label) };
+         }
+      }
+      d
+   }
+
    pub(super) fn push_div(&self, mut parent: RawDiv, mut child: RawDiv) -> RawDiv {
       let mut out = RawDiv::zeroed();
       unsafe { (self.sym.div_child_div)(&raw mut out, &raw mut parent, &raw mut child) };

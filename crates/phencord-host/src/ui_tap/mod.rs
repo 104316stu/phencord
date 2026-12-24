@@ -62,6 +62,7 @@ pub(crate) use listen::{
 };
 #[allow(unused_imports)] pub use node::AncestorInfo;
 pub use node::UiNode;
+pub(crate) use node::own_label;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use node_fixture::{

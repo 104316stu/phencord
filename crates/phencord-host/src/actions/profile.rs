@@ -44,6 +44,47 @@ pub(super) struct RawWeakEntity {
    type_id:  [u64; 2],
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+impl RawWeakEntity {
+   pub(super) const fn id(&self) -> [u32; 2] {
+      [self.id_lo, self.id_hi]
+   }
+
+   /// What is to be released.
+   pub(super) const fn map(&self) -> usize {
+      self.weak_ptr
+   }
+
+   pub(super) fn is_of_type(&self, type_id: &[u8]) -> bool {
+      type_id == self.type_id.map(u64::to_le_bytes).as_flattened()
+   }
+
+   /// The same reference once more, not counted: to lend it to Discord.
+   pub(super) const fn duplicate(&self) -> Self {
+      Self { ..*self }
+   }
+
+   /// Copies a reference Discord lends, if it is one.
+   ///
+   /// # Safety
+   /// `at` must be valid for reads of a `WeakEntity`.
+   pub(super) unsafe fn read(at: usize) -> Option<Self> {
+      // SAFETY: per the contract.
+      let weak = unsafe { std::ptr::read_unaligned(at as *const Self) };
+      (weak.id_lo != 0 && weak.weak_ptr >= 0x10000 && weak.weak_ptr != usize::MAX).then_some(weak)
+   }
+
+   #[cfg(test)]
+   pub(super) const fn for_tests([id_lo, id_hi]: [u32; 2], type_id: [u64; 2]) -> Self {
+      Self {
+         id_lo,
+         id_hi,
+         weak_ptr: usize::MAX,
+         type_id,
+      }
+   }
+}
+
 /// The `TypeId` behind the weak pointer in the buffer of `window_workspace`.
 #[cfg(any(
    all(target_os = "macos", target_arch = "aarch64"),
@@ -118,6 +159,57 @@ fn has_profile_core_addrs(a: &ResolvedActions) -> bool {
       && a.window_workspace.is_some()
       && a.windows_slot_layout().is_some()
       && a.platform_state_layout().is_some()
+}
+
+/// The `Workspace` of the main window, to be released, and its window.
+///
+/// # Safety
+/// Only on Discord's UI thread, inside `with_app_update`, whose arguments these
+/// are.
+#[cfg(any(
+   all(target_os = "macos", target_arch = "aarch64"),
+   all(target_os = "windows", target_arch = "x86_64"),
+))]
+pub(super) unsafe fn weak_workspace(
+   app_ptr: usize,
+   a: &ResolvedActions,
+) -> Option<(RawWeakEntity, usize)> {
+   let ws_fn = a.window_workspace?;
+   // SAFETY: per the contract; `ws_fn` and the layouts come from the scan.
+   unsafe {
+      let entry = resolve_active_entry(app_ptr, a)?;
+      let mut weak_ws = OutBuf::<0x40>::new();
+      if a.window_workspace_takes_window_id {
+         super::abi::call_sret_3(
+            ws_fn,
+            weak_ws.as_mut_ptr(),
+            entry.win_ver as usize,
+            entry.win_idx as usize,
+            app_ptr,
+         );
+      } else {
+         super::abi::call_sret_2(ws_fn, weak_ws.as_mut_ptr(), entry.entry_addr, app_ptr);
+      }
+      if !weak_ws.check_canary("window_workspace") {
+         return None;
+      }
+      let (id_lo, id_hi, weak_ptr) =
+         decode_weak_workspace(&weak_ws.data, a.window_workspace_takes_window_id)?;
+      if id_lo == 0 || weak_ptr < 0x10000 || weak_ptr == usize::MAX {
+         return None;
+      }
+      let Some(type_id) = decode_type_id(&weak_ws.data, a.window_workspace_takes_window_id) else {
+         release_weak_entity_ref(weak_ptr);
+         return None;
+      };
+      let weak = RawWeakEntity {
+         id_lo,
+         id_hi,
+         weak_ptr,
+         type_id,
+      };
+      Some((weak, entry.window_ptr))
+   }
 }
 
 /// Invokes the triple-OS `open_user_profile` thunk with the exact platform
@@ -264,9 +356,6 @@ fn open(user_id: u64, guild_id: Option<u64>, card_at: Option<[f32; 2]>) -> bool 
                   return;
                }
             }
-            let Some(ws_fn) = a.window_workspace else {
-               return;
-            };
             // SAFETY: Running on Discord's UI thread inside `with_app_update`.
             // `open_fn_addr` (`0x8d103ac` macOS arm64, `0x09510177` Win64 PE,
             // `0x137d4b29` Linux ELF on `2.0.101686`) and `drop_fn_addr`
@@ -274,46 +363,12 @@ fn open(user_id: u64, guild_id: Option<u64>, card_at: Option<[f32; 2]>) -> bool 
             // `view_server_profile_menu_rva` and verified against the live
             // process image.
             unsafe {
-               let Some(entry) = resolve_active_entry(app_ptr, a) else {
+               let Some((weak, window_ptr)) = weak_workspace(app_ptr, a) else {
                   return;
                };
-               let mut weak_ws = OutBuf::<0x40>::new();
-               if a.window_workspace_takes_window_id {
-                  super::abi::call_sret_3(
-                     ws_fn,
-                     weak_ws.as_mut_ptr(),
-                     entry.win_ver as usize,
-                     entry.win_idx as usize,
-                     app_ptr,
-                  );
-               } else {
-                  super::abi::call_sret_2(ws_fn, weak_ws.as_mut_ptr(), entry.entry_addr, app_ptr);
-               }
-               if !weak_ws.check_canary("window_workspace") {
-                  return;
-               }
-               let Some((id_lo, id_hi, weak_ptr)) =
-                  decode_weak_workspace(&weak_ws.data, a.window_workspace_takes_window_id)
-               else {
-                  return;
-               };
-               if id_lo == 0 || weak_ptr < 0x10000 || weak_ptr == usize::MAX {
-                  return;
-               }
-               let Some(type_id) =
-                  decode_type_id(&weak_ws.data, a.window_workspace_takes_window_id)
-               else {
-                  release_weak_entity_ref(weak_ptr);
-                  return;
-               };
-               let weak = RawWeakEntity {
-                  id_lo,
-                  id_hi,
-                  weak_ptr,
-                  type_id,
-               };
+               let weak_ptr = weak.weak_ptr;
                if card_at.is_some_and(|at| {
-                  super::profile_card::open(user_id, at, entry.window_ptr, app_ptr, &weak)
+                  super::profile_card::open(user_id, at, window_ptr, app_ptr, &weak)
                }) {
                   release_weak_entity_ref(weak_ptr);
                   return;
@@ -329,7 +384,7 @@ fn open(user_id: u64, guild_id: Option<u64>, card_at: Option<[f32; 2]>) -> bool 
                   guild_val,
                   guild_tag,
                   guild_val,
-                  entry.window_ptr,
+                  window_ptr,
                   &raw const app_ptr,
                );
                if sret.check_canary("open_user_profile") {

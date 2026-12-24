@@ -14,6 +14,12 @@ pub(crate) mod menus;
 pub(crate) mod narrator;
 mod native_input;
 pub(crate) mod open_in_app;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+mod own_page;
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[forbid(unsafe_code)]
+#[path = "own_page/absent.rs"]
+mod own_page;
 pub(crate) mod plugin_bus;
 pub(crate) mod plugins;
 pub(crate) mod rest_intercept;

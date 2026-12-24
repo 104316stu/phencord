@@ -167,7 +167,7 @@ pub(super) fn dispatch_action(action: Action, window: *mut c_void, app: *mut c_v
       },
       Action::HistoryOpen => {
          super::page_history::show_everyone();
-         let _ = crate::actions::open_history_page();
+         let _ = crate::own_page::open();
       },
       Action::ClosePluginModal => {
          close_modal();

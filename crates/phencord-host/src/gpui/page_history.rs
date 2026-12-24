@@ -1,5 +1,5 @@
-//! Personal: the list of the `profileHistory` plugin, drawn in place of the
-//! contents of Discord's Quests page.
+//! Personal: the list of the `profileHistory` plugin, on a page of its own
+//! (`crate::own_page`), and the row that leads there.
 
 mod bio;
 mod diff;
@@ -76,8 +76,6 @@ pub(crate) const PANEL_OPEN: &str = "open";
 const PANEL_UPDATE: &str = "update";
 /// Panel that shows everyone, for a click that opens the page by itself.
 const PANEL_EVERYONE: &str = "everyone";
-/// Panel that gives the page back to Quests.
-const PANEL_QUESTS: &str = "quests";
 /// Rows shown at first, and added by "Show older".
 const PAGE: usize = 30;
 
@@ -87,9 +85,6 @@ struct Request {
    user:    Option<String>,
    #[serde(default)]
    avatars: bool,
-   /// Whether Quests keeps its own row, and the page when opened from there.
-   #[serde(default)]
-   quests:  bool,
 }
 
 /// Cheap to clone, so that a frame is drawn from a copy: other threads never
@@ -130,24 +125,8 @@ fn current() -> List {
    LIST.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-/// Whether Quests is still reachable by its own row.
-static KEEP_QUESTS: AtomicBool = AtomicBool::new(false);
-/// Whether the page was last opened for the history.
-static OPENED: AtomicBool = AtomicBool::new(false);
-/// Whether the title bar names the page.
+/// Whether the page is open.
 static ON_PAGE: AtomicBool = AtomicBool::new(false);
-
-/// Parts of Discord's window the history is drawn in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Part {
-   /// Below the page's own header, until the whole content is known.
-   Page,
-   /// The whole content, with a header.
-   Content,
-   /// The icon in front of the name of the page.
-   TitleIcon,
-   Row,
-}
 
 /// Whether a picture is shown large.
 pub(crate) fn is_picture_open() -> bool {
@@ -161,34 +140,24 @@ pub(crate) fn is_picture_open() -> bool {
 
 /// Whether the history is on screen.
 pub(crate) fn is_shown() -> bool {
-   replaces_quests() && ON_PAGE.load(Ordering::Relaxed)
+   ON_PAGE.load(Ordering::Relaxed)
 }
 
-/// Whether the Quests page shows the history.
-pub(crate) fn replaces_quests() -> bool {
-   !KEEP_QUESTS.load(Ordering::Relaxed) || OPENED.load(Ordering::Relaxed)
-}
-
-/// Follows the name of the page in the title bar, which tells when the page is
-/// left. Returns the name to show instead.
-///
-/// `text` is what is drawn: the element around it has the same as its label,
-/// but only while a program for accessibility is connected to Discord.
-pub(crate) fn title(text: &str) -> Option<&'static str> {
-   let on = text == "Quests";
-   if ON_PAGE.swap(on, Ordering::Relaxed) != on {
-      log::info!("history: page {}", if on { "opened" } else { "left" });
-      if !on {
-         stop_typing();
-         let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
-         list.large = None;
-         list.scroll.forget();
-         drop(list);
-         native_input::sync_typing();
-      }
-      crate::ui_tap::request_refresh();
+/// Follows whether Discord shows the page, told with every title bar drawn.
+pub(crate) fn page_open(on: bool) {
+   if ON_PAGE.swap(on, Ordering::Relaxed) == on {
+      return;
    }
-   is_shown().then_some("History")
+   log::info!("history: page {}", if on { "opened" } else { "left" });
+   if !on {
+      stop_typing();
+      let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
+      list.large = None;
+      list.scroll.forget();
+      drop(list);
+      native_input::sync_typing();
+   }
+   crate::ui_tap::request_refresh();
 }
 
 /// Takes a panel of the plugin. Returns `None` for any other panel, else
@@ -201,26 +170,12 @@ pub(crate) fn publish(
    stored: impl Fn() -> BTreeMap<String, String>,
    offset: impl Fn(i64) -> i64,
 ) -> Option<bool> {
-   if plugin_id != PLUGIN_ID
-      || !matches!(
-         panel_id,
-         PANEL_OPEN | PANEL_UPDATE | PANEL_EVERYONE | PANEL_QUESTS
-      )
-   {
+   if plugin_id != PLUGIN_ID || !matches!(panel_id, PANEL_OPEN | PANEL_UPDATE | PANEL_EVERYONE) {
       return None;
    }
    let Ok(request) = serde_json::from_str::<Request>(json) else {
       return Some(false);
    };
-   KEEP_QUESTS.store(request.quests, Ordering::Relaxed);
-   match panel_id {
-      PANEL_OPEN | PANEL_EVERYONE => OPENED.store(true, Ordering::Relaxed),
-      PANEL_QUESTS => {
-         OPENED.store(false, Ordering::Relaxed);
-         return Some(true);
-      },
-      _ => {},
-   }
    let seed = PhencordPaths::resolve()
       .ok()
       .and_then(|p| std::fs::read(p.root.join("plugin-data").join("history-seed.json")).ok())
@@ -316,7 +271,6 @@ pub(super) fn show_more() {
 }
 
 pub(super) fn show_everyone() {
-   OPENED.store(true, Ordering::Relaxed);
    LIST
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
@@ -324,7 +278,6 @@ pub(super) fn show_everyone() {
 }
 
 pub(super) fn show_person(user: u64) {
-   OPENED.store(true, Ordering::Relaxed);
    LIST
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
@@ -365,56 +318,50 @@ pub(super) fn show_tab(index: u8) {
    }
 }
 
-/// A part for this frame, or `None` when Discord's own belongs there.
-pub(crate) fn build(part: Part) -> Option<RawAnyElement> {
-   let on_page = ON_PAGE.load(Ordering::Relaxed);
+/// The page: a header like those of Discord, and the list below it.
+pub(crate) fn build_page() -> Option<RawAnyElement> {
    let b = Builder::new(SYMBOLS.get()?);
-   let div = match part {
-      Part::Row => row(&b, is_shown()),
-      _ if !replaces_quests() => return None,
-      Part::Page => viewer::with_picture(&b, view::page(&b, true)),
-      // The same box holds the other pages.
-      _ if !on_page => return None,
-      Part::Content => {
-         let bar = b.style_div(b.h_row(8.0, false, false), |s| {
-            s.size(gpui_frac(1.0), gpui_px(49.0));
-            s.flex_shrink(0.0);
-            s.padding(0.0, view::GUTTER, 0.0, view::GUTTER);
-            s.border_widths(0.0, 0.0, 1.0, 0.0);
-            s.border_color(b.pal.divider);
-         });
-         let bar = b.push_div(bar, clock(&b, 20.0, b.pal.text_strong));
-         let bar = b.push_div(
-            bar,
-            b.text_line("History", 16.0, Some(600.0), b.pal.text_strong),
-         );
-         let line = b.style_div(b.raw_div(), |s| {
-            s.size(gpui_px(1.0), gpui_px(24.0));
-            s.flex_shrink(0.0);
-            s.margin(0.0, 4.0, 0.0, 4.0);
-            s.bg(b.pal.divider);
-         });
-         let bar = view::tools(&b, b.push_div(bar, line));
-         let all = b.style_div(b.flex_col(b.flex(b.raw_div())), |s| {
-            s.size(gpui_frac(1.0), gpui_frac(1.0));
-            s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
-         });
-         let slot = b.style_div(b.raw_div(), |s| {
-            s.width(gpui_frac(1.0));
-            s.min_height(gpui_px(0.0));
-            s.flex_grow(1.0);
-            s.flex_shrink(1.0);
-            s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
-         });
-         let all = b.push_div(
-            b.push_div(all, bar),
-            b.push_div(slot, view::page(&b, false)),
-         );
-         viewer::with_picture(&b, all)
-      },
-      Part::TitleIcon => clock(&b, 18.0, b.pal.text_primary),
-   };
-   Some(b.div_into_any(div))
+   let bar = b.style_div(b.h_row(8.0, false, false), |s| {
+      s.size(gpui_frac(1.0), gpui_px(49.0));
+      s.flex_shrink(0.0);
+      s.padding(0.0, view::GUTTER, 0.0, view::GUTTER);
+      s.border_widths(0.0, 0.0, 1.0, 0.0);
+      s.border_color(b.pal.divider);
+   });
+   let bar = b.push_div(bar, clock(&b, 20.0, b.pal.text_strong));
+   let bar = b.push_div(
+      bar,
+      b.text_line("History", 16.0, Some(600.0), b.pal.text_strong),
+   );
+   let line = b.style_div(b.raw_div(), |s| {
+      s.size(gpui_px(1.0), gpui_px(24.0));
+      s.flex_shrink(0.0);
+      s.margin(0.0, 4.0, 0.0, 4.0);
+      s.bg(b.pal.divider);
+   });
+   let bar = view::tools(&b, b.push_div(bar, line));
+   let all = b.style_div(b.flex_col(b.flex(b.raw_div())), |s| {
+      s.size(gpui_frac(1.0), gpui_frac(1.0));
+      s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
+   });
+   let slot = b.style_div(b.raw_div(), |s| {
+      s.width(gpui_frac(1.0));
+      s.min_height(gpui_px(0.0));
+      s.flex_grow(1.0);
+      s.flex_shrink(1.0);
+      s.overflow(OVERFLOW_HIDDEN, OVERFLOW_HIDDEN);
+   });
+   let all = b.push_div(b.push_div(all, bar), b.push_div(slot, view::page(&b)));
+   Some(b.div_into_any(viewer::with_picture(&b, all)))
+}
+
+/// The row that leads to the page, or `None` where there is no page.
+pub(crate) fn build_row() -> Option<RawAnyElement> {
+   if !crate::own_page::is_available() {
+      return None;
+   }
+   let b = Builder::new(SYMBOLS.get()?);
+   Some(b.div_into_any(row(&b, is_shown())))
 }
 
 fn clock(b: &Builder, px: f32, color: Hsla) -> RawDiv {
@@ -444,23 +391,38 @@ fn icon(b: &Builder, name: &'static str, px: f32, color: Hsla) -> Option<RawDiv>
 /// A row like those of Discord above the direct messages.
 fn row(b: &Builder, selected: bool) -> RawDiv {
    let color = if selected {
-      b.pal.text_strong
+      b.pal.item_text_active
    } else {
-      b.pal.text_muted
+      b.pal.item_text
    };
-   let mut row = b.style_div(b.flex(b.raw_div()), |s| {
+   let row = b.style_div(b.flex(b.raw_div()), |s| {
       s.size(gpui_frac(1.0), gpui_px(38.0));
       s.padding(0.0, 8.0, 0.0, 8.0);
       s.gap(12.0, 0.0);
       s.align_items(ALIGN_CENTER);
       s.corner_radii(8.0, 8.0, 8.0, 8.0);
       s.cursor(CURSOR_POINTER);
+      s.text_color(color);
       if selected {
-         s.bg([0.0, 0.0, 1.0, 0.08]);
+         s.bg(b.pal.item_bg_active);
       }
    });
-   row = b.push_div(row, clock(b, 20.0, color));
-   row = b.push_div(row, b.text_line("History", 16.0, Some(500.0), color));
+   let row = if selected {
+      row
+   } else {
+      b.hover(row, |s| {
+         s.bg(b.pal.item_bg_hover);
+         s.text_color(b.pal.item_text_hover);
+      })
+   };
+   let row = b.push_div(b.label(row, "History"), clock(b, 20.0, color));
+   // Without a colour of its own, to follow the row under the mouse.
+   let name = b.style_div(b.raw_div(), |s| {
+      s.font_size(16.0);
+      s.line_height(22.0);
+      s.font_weight(500.0);
+   });
+   let row = b.push_div(row, b.push_str(name, "History"));
    // As far from the edge, and from the row above, as Discord's.
    let slot = b.style_div(b.raw_div(), |s| {
       s.width(gpui_frac(1.0));

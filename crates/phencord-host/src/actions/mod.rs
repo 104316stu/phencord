@@ -22,6 +22,8 @@ mod nav;
 mod notice;
 mod notify;
 mod ops;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+mod pages;
 mod profile;
 mod profile_card;
 mod rest;
@@ -111,7 +113,6 @@ pub(crate) use jobs::{
 pub(crate) use lists::refresh_lists;
 pub(crate) use nav::{
    navigate,
-   open_history_page,
    open_url,
    validate_open_url,
 };
@@ -125,6 +126,12 @@ pub(crate) use ops::{
    mark_guilds_read,
    restore_status_on_disable,
    set_status,
+};
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub(crate) use pages::{
+   WorkspaceRef,
+   note_entity_used,
+   with_workspace,
 };
 use phencord_sigscan::ActionSigs;
 #[cfg_attr(test, allow(unused_imports))]
