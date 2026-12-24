@@ -42,6 +42,8 @@ use crate::{
 
 const STRIKE_PX: f32 = 24.0;
 const PICTURE_PX: f32 = 20.0;
+/// See the one of the row of the history: what waits for the mouse is drawn.
+const FAINT: f32 = 0.01;
 const HIDE_MEDIA: &str = "hideAttachments";
 /// The room for the bubble on the left of the button.
 const BUBBLE_PX: f32 = 220.0;
@@ -95,9 +97,15 @@ pub(crate) fn build(ui: &Ui, plugin: usize, extra: Extra) -> Option<RawAnyElemen
       // The button is still there for the click and the tooltip.
       let button = b.ui_div(&ui.clone().color(UiColor::Clear), plugin)?;
       let button = b.style_div(button, |s| s.position(POSITION_RELATIVE));
-      let picture = b.vencord_icon(icon, PICTURE_PX, b.pal.icon);
-      let place = centred(&b, b.flex(b.raw_div()));
-      return Some(b.div_into_any(b.push_div(button, b.push_div(place, picture))));
+      // A picture takes no other colour under the mouse, so it is there twice.
+      let place = |color| {
+         let picture = b.vencord_icon(icon, PICTURE_PX, color);
+         b.push_div(centred(&b, b.flex(b.raw_div())), picture)
+      };
+      let idle = b.hover(place(b.pal.icon), "pc-media-idle", |s| s.opacity(0.0));
+      let lit = b.style_div(place(b.pal.icon_hover), |s| s.opacity(FAINT));
+      let lit = b.hover(lit, "pc-media-lit", |s| s.opacity(1.0));
+      return Some(b.div_into_any(b.push_div(b.push_div(button, idle), lit)));
    }
    let button = b.ui_div(ui, plugin)?;
    let button = match extra {

@@ -348,13 +348,15 @@ impl Builder {
                   Some((rgba(c)?, rgba(hover)?))
                })
                .unwrap_or_else(fg_icon);
+            // The box Discord's own icon buttons have under the mouse.
+            let bg = hsla_to_rgba_u32(self.pal.item_bg_active).map(|lit| [0, lit, lit]);
             let mut btn = self.icon_button_styled(
                &id,
                icon,
                fallback,
                "",
                *size,
-               None,
+               bg,
                Some(fg),
                Action::Noop,
             );
