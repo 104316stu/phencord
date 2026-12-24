@@ -1,5 +1,5 @@
 //! End-to-end tests running all 144 compiled `.wasm` plugins inside Wasmtime
-//! Pulley64 (27 `@0.1.0` + 113 `@0.3.0`).
+//! Pulley64 (26 `@0.1.0` + 118 `@0.3.0`).
 
 #![forbid(unsafe_code)]
 
@@ -100,7 +100,7 @@ fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
    assert!(host.active_grants().is_empty());
 
    let v1_set: BTreeSet<&str> = EXPECTED_V1_PLUGIN_IDS.iter().copied().collect();
-   assert_eq!(v1_set.len(), 27);
+   assert_eq!(v1_set.len(), 26);
    let mut v1_count = 0usize;
    let mut v2_count = 0usize;
    for id in EXPECTED_PILOT_IDS {
@@ -120,7 +120,7 @@ fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
          v2_count += 1;
       }
    }
-   assert_eq!((v1_count, v2_count), (27, 117));
+   assert_eq!((v1_count, v2_count), (26, 118));
 
    // These raise the restart banner, so they have to work only after one.
    let mut marked = Vec::new();
