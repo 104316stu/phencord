@@ -21,10 +21,6 @@
 //! - `media_pip_gate_1_rva` (`0x8cd6f64`): returns 6-byte packed `PipSettings`
 //!   (`enabled: Option<bool>` at byte 5 + config bits at bytes 0..4), not
 //!   `bool`
-//! - `timeout_perm_gate_rva` (`0xdb11718`): returns 16-byte `(bool, u64)`
-//!   (`sret` on Win64) and leaves `until` uninitialized when not timed out;
-//!   requires `get_member_communication_disabled_until` to avoid false timeout
-//!   icons
 //! - `link_open_checked_rva` (`0xb3f1d08`): 7-arg `sret` returning a
 //!   `0x90+`-byte tagged union with owned `String` and `rustc`-specific
 //!   discriminants
@@ -200,7 +196,6 @@ pub(super) unsafe fn install_part2(
 pub(super) fn count_deferred_present(sigs: &Wave3HookSigs) -> usize {
    let scalar = [
       sigs.media_pip_gate_1_rva,
-      sigs.timeout_perm_gate_rva,
       sigs.link_open_checked_rva,
       sigs.gif_picker_front_page_rva,
       sigs.gif_picker_front_page_poll_rva,

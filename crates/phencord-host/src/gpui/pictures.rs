@@ -60,10 +60,12 @@ pub(crate) enum Icon {
    Repeat,
    Shuffle,
    Voice,
+   MediaHide,
+   MediaShow,
 }
 
 impl Icon {
-   const ALL: [Self; 7] = [
+   const ALL: [Self; 9] = [
       Self::Play,
       Self::Pause,
       Self::Previous,
@@ -71,6 +73,8 @@ impl Icon {
       Self::Repeat,
       Self::Shuffle,
       Self::Voice,
+      Self::MediaHide,
+      Self::MediaShow,
    ];
 
    /// The name in the address, which is also the id of the element.
@@ -83,6 +87,8 @@ impl Icon {
          Self::Repeat => "pc-icon-repeat",
          Self::Shuffle => "pc-icon-shuffle",
          Self::Voice => "pc-icon-voice",
+         Self::MediaHide => "pc-icon-media-hide",
+         Self::MediaShow => "pc-icon-media-show",
       }
    }
 
@@ -96,6 +102,8 @@ impl Icon {
          Self::Repeat => include_bytes!("pictures/repeat.png"),
          Self::Shuffle => include_bytes!("pictures/shuffle.png"),
          Self::Voice => include_bytes!("pictures/voice.png"),
+         Self::MediaHide => include_bytes!("pictures/media-hide.png"),
+         Self::MediaShow => include_bytes!("pictures/media-show.png"),
       }
    }
 
@@ -213,6 +221,11 @@ fn picture(path: &str) -> Option<Arc<[u8]>> {
    let icon = Icon::ALL.into_iter().find(|icon| icon.name() == kind)?;
    let rgba = u32::from_str_radix(rest, 16).ok()?;
    icon.png(rgba).map(Into::into)
+}
+
+/// Whether Discord can get pictures from here.
+pub(super) fn are_served() -> bool {
+   base().is_some()
 }
 
 impl Builder {

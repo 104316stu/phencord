@@ -18,6 +18,7 @@ mod mention_avatars_bridge;
 mod own_ui_bridge;
 mod registry;
 mod restart;
+mod server_hints_bridge;
 mod settings_diff;
 mod snapshot;
 mod store;

@@ -483,6 +483,19 @@ fn ui_tap_matching_op_bounds_and_action_slot_roundtrip() {
       )
       .is_none()
    );
+   let icon = |tooltip: Option<&str>| {
+      let icon = UiIconSpec {
+         icon_name: "Clock".into(),
+         size_px:   None,
+         color:     None,
+         tooltip:   tooltip.map(str::to_owned),
+      };
+      ui_bridge::convert_ui_element("p1", &UiElement::Leaf(UiLeafElement::Icon(icon))).unwrap()
+   };
+   assert!(matches!(icon(Some("Late")), Ui::Tooltip { text, .. } if text == "Late"));
+   for none in [None, Some(" ")] {
+      assert!(matches!(icon(none), Ui::Icon { .. }));
+   }
    let btn = ui_bridge::convert_ui_element(
       "p1",
       &UiElement::Leaf(UiLeafElement::Button(UiButtonSpec {

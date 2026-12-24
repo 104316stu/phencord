@@ -110,6 +110,15 @@ impl Queue {
          .map(|shown| shown.popup)
    }
 
+   /// Gives the popup on screen all of its time again. Returns whether it had
+   /// less.
+   fn wait(&mut self) -> bool {
+      self
+         .popups
+         .front_mut()
+         .is_some_and(|shown| std::mem::replace(&mut shown.left, SHOWN_FOR) != SHOWN_FOR)
+   }
+
    /// Lets `time` pass for the popup on screen. Returns whether it went away.
    fn pass(&mut self, time: Duration) -> bool {
       let Some(shown) = self.popups.front_mut() else {
@@ -184,13 +193,19 @@ fn count_down() {
          continue;
       }
       let passes = crate::native_input::is_reading(view::CORNER);
-      let (went_away, is_empty) = with_queue(|queue| {
-         let went_away = passes && queue.pass(STEP);
+      let (is_changed, is_empty) = with_queue(|queue| {
+         // The bar below it moves.
+         let is_changed = if passes {
+            queue.pass(STEP);
+            true
+         } else {
+            queue.wait()
+         };
          let is_empty = queue.popups.is_empty();
          queue.is_counting = !is_empty;
-         (went_away, is_empty)
+         (is_changed, is_empty)
       });
-      if went_away {
+      if is_changed {
          crate::ui_tap::request_refresh();
       }
       if is_empty {
@@ -267,6 +282,17 @@ mod tests {
       assert!(!queue.pass(STEP), "the next one has all of its time");
       assert!(queue.pass(SHOWN_FOR));
       assert!(!queue.pass(SHOWN_FOR));
+   }
+
+   #[test]
+   fn the_time_starts_anew_after_somebody_looked_away() {
+      let mut queue = Queue::new();
+      assert!(!queue.wait());
+      queue.push(popup("a"));
+      assert!(!queue.wait(), "nothing passed yet");
+      queue.pass(STEP);
+      assert!(queue.wait());
+      assert!(!queue.pass(SHOWN_FOR - STEP));
    }
 
    #[test]

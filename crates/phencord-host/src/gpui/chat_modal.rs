@@ -10,6 +10,7 @@ mod languages;
 mod permissions;
 mod permissions_view;
 mod sending;
+mod stream_preview;
 mod time;
 mod translation;
 mod view;
@@ -37,6 +38,7 @@ pub(crate) use button::{
 pub(crate) use permissions::publish as publish_permissions;
 use phencord_common::PhencordPaths;
 pub(crate) use sending::translate_sent;
+pub(crate) use stream_preview::open as open_stream_preview;
 pub(crate) use time::Key;
 use time::{
    Field,
@@ -50,6 +52,7 @@ use super::{
       cached_config,
       mutate_config_save_only,
    },
+   notices,
    popups,
    spotify_player,
    symbols::supports_floating_modal,
@@ -101,6 +104,12 @@ pub(crate) enum Control {
    Popup(popups::Control),
    /// Not in a window either: the Spotify player.
    Player(spotify_player::Control),
+   /// Goes to the group with this id.
+   OpenGroup(u64),
+   /// The notice with this number at the top of the window.
+   DismissNotice(u64),
+   /// The button in the settings of the plugin.
+   OpenTranslate,
    /// A part of the date and time.
    Part(u8),
    Calendar,
@@ -142,6 +151,8 @@ enum Window {
    Permissions {
       chosen: u16,
    },
+   /// The preview last asked for.
+   StreamPreview,
 }
 
 /// What else a control does, apart from changing the window.
@@ -378,6 +389,12 @@ pub(super) fn run(pressed: Control) {
       Control::DismissTranslation(message) => return translation::dismiss(message),
       Control::Popup(control) => return popups::run(control),
       Control::Player(control) => return spotify_player::run(control),
+      Control::OpenGroup(id) => {
+         let _ = crate::actions::navigate(&format!("/channels/@me/{id}"), |_, _| true);
+         return;
+      },
+      Control::DismissNotice(number) => return notices::dismiss(number),
+      Control::OpenTranslate => return show(Window::Translate),
       Control::DismissAlert => {
          let on = !setting(TRANSLATE, ALERT_DISMISSED, false);
          save(TRANSLATE, ALERT_DISMISSED, on.into());

@@ -221,24 +221,31 @@ impl Builder {
       let Some(icon) = super::ui_kit::icon_id("CircleInformation") else {
          return d;
       };
-      let mut cover = self.icon_button_styled(
-         id,
-         Some(icon),
-         "",
-         "",
-         height,
-         None,
-         Some((0, 0)),
-         Action::Noop,
-      );
+      // Without a click of its own, so that clicks go on to what is below.
+      let mut cover = self.icon_glyph(id, Some(icon), "");
+      if let Some(off) = self.sym.button_icon_only_off {
+         cover.put(off, 1u8);
+      }
+      for off in [self.sym.button_fg_off, self.sym.button_hover_fg_off] {
+         if let Some(off) = off {
+            cover.put(off, 1u32);
+            cover.put(off + 4, 0u32);
+         }
+      }
+      if let Some(off) = self.sym.button_height_off {
+         cover.put(off, 1u32);
+         cover.put(off + 4, height);
+      }
       if let Some(off) = self.sym.button_min_width_off {
          cover.put(off, 1u32);
          cover.put(off + 4, width);
       }
       self.set_owned_label(&mut cover, text);
-      let place = self.style_div(self.raw_div(), |s| {
+      let place = self.style_div(self.flex(self.raw_div()), |s| {
          s.position(POSITION_ABSOLUTE);
          s.inset(0.0, 0.0, 0.0, 0.0);
+         s.align_items(ALIGN_CENTER);
+         s.justify_content(JUSTIFY_CENTER);
       });
       let d = self.style_div(d, |s| s.position(POSITION_RELATIVE));
       self.push_div(d, self.push_button(place, cover))

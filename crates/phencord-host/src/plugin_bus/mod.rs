@@ -43,6 +43,12 @@ mod own_text;
 mod presence;
 mod presence_loop;
 #[forbid(unsafe_code)] mod retry;
+#[forbid(unsafe_code)] pub(crate) mod server_hints;
+#[cfg_attr(
+   not(all(target_os = "windows", target_arch = "x86_64")),
+   allow(dead_code)
+)]
+mod server_hints_hooks;
 mod shiki_hook;
 #[cfg(test)] mod shiki_hook_tests;
 mod spoiler_reveal;

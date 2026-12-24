@@ -140,6 +140,26 @@ pub(super) unsafe fn add(
             gpui::voice_hover::is_about(number);
          }
       },
+      anchors::APP_BODY if gpui::notices::is_any() => {
+         // SAFETY: as above.
+         unsafe { found(4, id.name, div) };
+         if let Some(elem) = gpui::notices::build() {
+            // SAFETY: as above.
+            unsafe {
+               if gpui::notices::make_room(div) {
+                  insert_child(div, usize::MAX, elem);
+               }
+            }
+         }
+      },
+      anchors::PROFILE_BODY => {
+         // SAFETY: as above.
+         unsafe { found(3, id.name, div) };
+         if let Some(elem) = gpui::mutual_groups::build(view()) {
+            // SAFETY: as above.
+            unsafe { insert_child(div, usize::MAX, elem) };
+         }
+      },
       anchors::CHANNEL_LIST => gpui::member_count::opened(id.number),
       anchors::DM_LIST => gpui::member_count::opened(None),
       anchors::MEMBER_LIST => {

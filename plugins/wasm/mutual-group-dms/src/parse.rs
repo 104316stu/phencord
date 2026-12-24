@@ -27,10 +27,6 @@ pub(crate) fn validate_snowflake(raw: Option<&str>) -> Option<&str> {
    .then_some(s)
 }
 
-pub(crate) fn is_snowflake_u64(value: u64) -> bool {
-   value >= 10_000_000_000_000_000
-}
-
 fn deserialize_bounded_vec<'de, D, T, const CAP: usize>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
    D: Deserializer<'de>,
@@ -122,6 +118,8 @@ pub(crate) struct ChannelPayload {
    pub kind:          Option<u8>,
    #[serde(default)]
    pub name:          Option<String>,
+   #[serde(default)]
+   pub icon:          Option<String>,
    #[serde(
       default,
       deserialize_with = "deserialize_bounded_vec::<_, _, MAX_RECIPIENTS_PER_CHANNEL>"

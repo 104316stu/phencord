@@ -462,7 +462,7 @@ fn manually_removed_is_isolated_per_account() {
    // Account 2 losing u1 must STILL notify because the block belongs to Account
    // 1.
    harness.dispatch_gateway(&gw_for("2", "RELATIONSHIP_REMOVE", json!({ "id": "u1" })));
-   assert_eq!(crate::tests::popup(harness.host_mut()).0, "Friend Removed");
+   assert_eq!(crate::tests::popup(harness.host_mut()).0, "user");
    harness.host_mut().panel_items.clear();
 
    // Account 1's own baseline + block suppresses Account 1's removal without

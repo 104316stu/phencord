@@ -198,24 +198,38 @@ pub(crate) fn convert_mouse_binding(plugin_id: &str, b: &UiMouseBinding) -> UiMo
    )
 }
 
+fn with_tooltip(ui: Ui, text: Option<&str>) -> Ui {
+   match text.filter(|text| !text.trim().is_empty()) {
+      Some(text) => {
+         Ui::Tooltip {
+            ui:   Box::new(ui),
+            text: text.to_owned(),
+         }
+      },
+      None => ui,
+   }
+}
+
 /// Converts a validated WIT v0.2 `UiLeafElement` into a host `Ui`.
 fn convert_leaf(plugin_id: &str, leaf: &UiLeafElement) -> Option<Ui> {
    Some(match leaf {
       UiLeafElement::Text(t) => {
-         Ui::Text {
+         let ui = Ui::Text {
             text:   t.text.clone(),
             color:  t.color.as_ref().map(convert_ui_color),
             size:   t.font_size_px,
             weight: t.bold.then_some(600.0),
-         }
+         };
+         with_tooltip(ui, t.tooltip.as_deref())
       },
       UiLeafElement::Icon(i) => {
          let icon = allowlisted_icon_name(&i.icon_name)?;
-         Ui::Icon {
+         let ui = Ui::Icon {
             icon,
             size: i.size_px.unwrap_or(16.0),
             color: i.color.as_ref().map(convert_ui_color),
-         }
+         };
+         with_tooltip(ui, i.tooltip.as_deref())
       },
       UiLeafElement::IconButton(b) => {
          let icon = allowlisted_icon_name(&b.icon_name)?;

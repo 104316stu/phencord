@@ -79,6 +79,7 @@ pub(crate) struct Wave3Anchors {
    wave4_mention_subfuncs: super::wave4_mention_subfuncs::Wave4MentionSubfuncAnchors,
    channel_list:           super::channel_list::ChannelListAnchors,
    dm_pins:                super::dm_pins::DmPinAnchors,
+   server_hints:           super::server_hints::ServerHintAnchors,
 }
 
 pub(super) fn direct_and_slots(img: &BinaryImage<'_>, needle: &[u8]) -> HashSet<u64> {
@@ -117,6 +118,7 @@ impl Wave3Anchors {
          ),
          channel_list:           super::channel_list::ChannelListAnchors::collect(img),
          dm_pins:                super::dm_pins::DmPinAnchors::collect(img),
+         server_hints:           super::server_hints::ServerHintAnchors::collect(img),
       }
    }
 
@@ -146,6 +148,7 @@ impl Wave3Anchors {
       self.wave4_mention_subfuncs.extend_targets(out);
       self.channel_list.extend_targets(out);
       self.dm_pins.extend_targets(out);
+      self.server_hints.extend_targets(out);
    }
 }
 
@@ -307,6 +310,7 @@ pub(crate) fn locate_wave3_with_gpui(
    );
    super::channel_list::populate_channel_list(img, &anchors.channel_list, all_refs, &mut sigs);
    super::dm_pins::populate_dm_pins(img, &anchors.dm_pins, all_refs, &mut sigs);
+   super::server_hints::populate_server_hints(img, &anchors.server_hints, all_refs, &mut sigs);
    sigs
 }
 

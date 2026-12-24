@@ -123,6 +123,11 @@ pub(crate) fn opened(guild: Option<u64>) {
    }
 }
 
+/// The server whose channels are shown.
+pub(crate) fn open_server() -> Option<u64> {
+   Some(OPEN.load(Ordering::Acquire)).filter(|&guild| guild != 0)
+}
+
 fn thousands(number: u64) -> String {
    let digits = number.to_string();
    let mut out = String::new();

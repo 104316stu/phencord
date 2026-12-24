@@ -525,7 +525,11 @@ fn apply_wanted_locked(theme_changed: bool) {
       || crate::gpui::old_edits::is_any()
       || crate::gpui::member_count::is_on()
       || crate::gpui::spotify_player::is_on()
-      || crate::gpui::voice_hover::is_on();
+      || crate::gpui::voice_hover::is_on()
+      || crate::gpui::mutual_groups::is_on()
+      || crate::gpui::notices::is_any()
+      // Needs to know which server is open.
+      || crate::plugin_bus::server_hints::shows_crowns();
    let wanted_theme = WANTED_THEME.load(Ordering::Acquire) && !element_rules_poisoned();
    let wanted = wanted_plugins || wanted_theme || wanted_wasm_ui;
    let was_live = ACTIVE.load(Ordering::Acquire);

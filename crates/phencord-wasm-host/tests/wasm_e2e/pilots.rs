@@ -9,18 +9,21 @@ use std::{
    sync::Arc,
 };
 
-use phencord_sdk::types::{
-   GatewayEvent,
-   NumberRange,
-   SettingKind,
-   SettingValue,
-   SoundDecision,
-   SoundPlayEvent,
-   UiActionEvent,
-   Verdict,
-   VoiceDecision,
-   VoiceEvent,
-   VoiceJoinCheck,
+use phencord_sdk::{
+   MenuKind,
+   MenuTarget,
+   types::{
+      GatewayEvent,
+      NumberRange,
+      SettingKind,
+      SettingValue,
+      SoundDecision,
+      SoundPlayEvent,
+      Verdict,
+      VoiceDecision,
+      VoiceEvent,
+      VoiceJoinCheck,
+   },
 };
 use phencord_wasm_host::{
    MockHostBackend,
@@ -641,26 +644,35 @@ fn call_timer_e2e() {
 fn bigger_stream_preview_e2e() {
    let (mut host, backend) = host_with_pilot("biggerStreamPreview");
    host.enable_plugin("biggerStreamPreview").expect("enable");
-
-   let snap = backend.snapshot();
-   let css = snap.css.get("biggerStreamPreview").expect("css emitted");
-   assert!(css.contains("--phencord-stream-preview-enlarge: 1"));
+   let target = MenuTarget {
+      kind:       MenuKind::User,
+      guild_id:   None,
+      channel_id: None,
+      message_id: None,
+      user_id:    Some("7".to_owned()),
+      role_id:    None,
+      query_text: None,
+      url:        None,
+   };
+   let rows = host.dispatch_build_menu_items("biggerStreamPreview", &target);
+   assert!(rows.is_empty(), "nobody streams");
+   host.dispatch_gateway_event(&gw(
+      "VOICE_STATE_UPDATE",
+      json!({ "user_id": "7", "channel_id": "3", "guild_id": "1", "self_stream": true }),
+      Some("me"),
+   ));
+   let rows = host.dispatch_build_menu_items("biggerStreamPreview", &target);
+   assert_eq!(rows[0].label, "View Stream Preview");
+   host.dispatch_menu_click("biggerStreamPreview", &rows[0].item_id, &target);
    assert_eq!(
-      snap.menu_items["biggerStreamPreview"]["bigger-stream-preview:enlarge"].label,
-      "Enlarge Stream Preview"
+      backend.snapshot().panel_items["biggerStreamPreview"]["biggerStreamPreview:open"].title,
+      "guild:1:3:7"
    );
-
-   host.dispatch_ui_action(&UiActionEvent {
-      action_id:    "biggerStreamPreview.enlarge".to_owned(),
-      target_id:    Some(
-         "https://media.discordapp.net/stream/preview.jpg?width=320&format=webp".to_owned(),
-      ),
-      payload_json: None,
-   });
-   assert!(host.is_active("biggerStreamPreview"));
-
    host.disable_plugin("biggerStreamPreview");
-   let after = backend.snapshot();
-   assert!(!after.menu_items.contains_key("biggerStreamPreview"));
-   assert_eq!(after.css.get("biggerStreamPreview"), None);
+   assert!(
+      !backend
+         .snapshot()
+         .panel_items
+         .contains_key("biggerStreamPreview")
+   );
 }

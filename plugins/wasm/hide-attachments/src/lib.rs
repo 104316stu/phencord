@@ -459,7 +459,7 @@ impl PluginV2 for HideAttachments {
                UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(UiTextSpec {
                   text:         "Media Hidden".to_owned(),
                   color:        Some(UiColor::SemanticToken("text-muted".to_owned())),
-                  font_size_px: Some(14.0),
+                  font_size_px: Some(16.0),
                   bold:         false,
                   tooltip:      None,
                }))),

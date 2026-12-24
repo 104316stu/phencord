@@ -31,6 +31,8 @@ mod message_gates;
 mod presence;
 #[cfg(test)] mod presence_tests;
 mod profile_card;
+mod server_hints;
+#[cfg(test)] mod server_hints_tests;
 mod taskbar_badge;
 mod telemetry;
 #[cfg(test)] mod tests;
@@ -94,6 +96,12 @@ pub use presence::PresenceLoopSigs;
 use serde::{
    Deserialize,
    Serialize,
+};
+pub use server_hints::{
+   CROWN_OFF as MEMBER_CROWN_OFF,
+   MAX_MEMBER_ROWS,
+   TOOLTIP_GUILD_OFF,
+   TOOLTIP_PAUSED_OFF,
 };
 pub(crate) use taskbar_badge::anchor_vas as taskbar_badge_anchor_vas;
 pub use telemetry::{

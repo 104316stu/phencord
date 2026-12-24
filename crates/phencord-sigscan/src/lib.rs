@@ -65,9 +65,13 @@ pub use locate_plugins::{
    ClientActionSigs,
    CodePatch,
    ComposerHookSigs,
+   MAX_MEMBER_ROWS,
+   MEMBER_CROWN_OFF,
    MessageGateSigs,
    PluginHookSigs,
    PresenceLoopSigs,
+   TOOLTIP_GUILD_OFF,
+   TOOLTIP_PAUSED_OFF,
    Wave3HookSigs,
 };
 pub use locate_settings::{

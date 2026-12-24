@@ -28,6 +28,7 @@ use crate::{
    MAX_CACHED_GUILDS,
    MAX_CACHED_MEMBERS,
    PANEL_ID,
+   PAUSED_ITEM_ID,
    ShowHiddenThings,
    extract_prefixed_id,
    hidden_things_ui_targets,
@@ -220,7 +221,10 @@ fn parses_iso8601_and_tracks_hidden_metadata() {
    ));
 
    // Discord's own row for the Mod View is shown in every server.
-   assert_eq!(h.host().wave3_client_policy, Some((1 << 12, None, None)));
+   assert_eq!(
+      h.host().wave3_client_policy,
+      Some((1 << 11 | 1 << 12, None, None))
+   );
    assert!(h.host().menu_contributors.is_empty());
 
    // Turning off settings hides each surface immediately.
@@ -247,7 +251,10 @@ fn parses_iso8601_and_tracks_hidden_metadata() {
 
    // Disable cleans everything up.
    h.set_setting("showModView", SettingValue::Bool(true));
-   assert_eq!(h.host().wave3_client_policy, Some((1 << 12, None, None)));
+   assert_eq!(
+      h.host().wave3_client_policy,
+      Some((1 << 11 | 1 << 12, None, None))
+   );
    h.disable();
    assert_eq!(h.host().wave3_client_policy, Some((0, None, None)));
    assert!(h.host().ui_targets.is_empty());
@@ -409,6 +416,12 @@ fn handles_guild_update_and_expires_invites_disabled_until() {
        UiOp::PushElement(UiElement::Row(s)) if matches!(&s.children[1], UiLeafElement::Text(t) if t.text == "Invites paused")
    ));
 
+   // Phencord knows it as well, with the time.
+   assert_eq!(
+      h.host().v1.panel_items[PAUSED_ITEM_ID].title,
+      json!({ "reset": true, "servers": [[GUILD_1, ts]] }).to_string()
+   );
+
    // Past timestamp is NOT flagged as paused.
    h.host_mut().v1.unix_ms = ts + 1_000;
    assert!(
@@ -458,6 +471,12 @@ fn handles_guild_update_and_expires_invites_disabled_until() {
       h.dispatch_ui(&node(&format!("rail-guild-{GUILD_1}")))
          .is_empty()
    );
+   assert_eq!(
+      h.host().v1.panel_items[PAUSED_ITEM_ID].title,
+      json!({ "reset": true, "servers": [] }).to_string()
+   );
+   h.set_setting("showInvitesPaused", SettingValue::Bool(false));
+   assert!(!h.host().v1.panel_items.contains_key(PAUSED_ITEM_ID));
 }
 
 #[test]

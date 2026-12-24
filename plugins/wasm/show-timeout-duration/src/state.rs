@@ -37,12 +37,6 @@ pub(crate) fn is_snowflake(raw: &str) -> bool {
       && raw.parse::<u64>().is_ok_and(|n| n > 0)
 }
 
-/// Checks whether a numeric `u64` falls in the Discord snowflake range (`>=
-/// 10^16`, 17..=20 digits).
-pub(crate) fn is_snowflake_u64(value: u64) -> bool {
-   value >= 10_000_000_000_000_000
-}
-
 fn deserialize_bounded_members<'de, D>(deserializer: D) -> Result<Vec<MemberPayload>, D::Error>
 where
    D: Deserializer<'de>,
@@ -91,7 +85,9 @@ where
 #[derive(Deserialize)]
 pub(crate) struct UserRef {
    #[serde(default, deserialize_with = "deserialize_opt_id")]
-   pub id: Option<String>,
+   pub id:       Option<String>,
+   #[serde(default)]
+   pub username: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -134,10 +130,62 @@ pub(crate) struct MessagePayload {
    pub author:   Option<UserRef>,
 }
 
-/// Bounded LRU/FIFO cache mapping `message_id -> (author_id, guild_id)`.
+/// A page of messages has 50, a search 25.
+const MAX_REST_MESSAGES: usize = 100;
+
+/// Reads the messages Discord loaded for a channel.
+pub(crate) fn parse_messages(body: &str) -> Vec<MessagePayload> {
+   let mut messages: Vec<MessagePayload> = serde_json::from_str(body).unwrap_or_default();
+   messages.truncate(MAX_REST_MESSAGES);
+   messages
+}
+
+/// `GUILD_MEMBER_LIST_UPDATE`: the part of the member list that is shown.
+#[derive(Deserialize)]
+pub(crate) struct MemberListPayload {
+   #[serde(default, deserialize_with = "deserialize_opt_id")]
+   pub guild_id: Option<String>,
+   #[serde(default)]
+   pub ops:      Vec<MemberListOp>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct MemberListOp {
+   #[serde(default)]
+   items: Option<Vec<MemberListItem>>,
+   #[serde(default)]
+   item:  Option<MemberListItem>,
+}
+
+#[derive(Deserialize)]
+struct MemberListItem {
+   /// A heading has none.
+   #[serde(default)]
+   member: Option<MemberPayload>,
+}
+
+impl MemberListPayload {
+   pub(crate) fn members(&self) -> impl Iterator<Item = &MemberPayload> {
+      self
+         .ops
+         .iter()
+         .flat_map(|op| op.items.iter().flatten().chain(&op.item))
+         .filter_map(|item| item.member.as_ref())
+   }
+}
+
+/// Who wrote a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Author {
+   pub id:    String,
+   pub name:  Option<String>,
+   pub guild: Option<String>,
+}
+
+/// The authors of the messages seen last.
 #[derive(Debug, Default)]
 pub struct MsgAuthorCache {
-   entries: BTreeMap<String, (String, Option<String>)>,
+   entries: BTreeMap<String, Author>,
    order:   VecDeque<String>,
 }
 
@@ -146,67 +194,40 @@ impl MsgAuthorCache {
       self.entries.len()
    }
 
-   pub fn clear(&mut self) {
-      self.entries.clear();
-      self.order.clear();
-   }
-
-   pub fn record(&mut self, msg: &MessagePayload) {
-      let Some(msg_id) = msg.id.as_deref().filter(|s| is_snowflake(s)) else {
+   /// `guild` is where the message is, if that is known.
+   pub fn record(&mut self, msg: &MessagePayload, guild: Option<&str>) {
+      let Some(msg_id) = msg.id.as_deref().filter(|id| is_snowflake(id)) else {
          return;
       };
-      let Some(author_id) = msg
+      let Some((author, id)) = msg
          .author
          .as_ref()
-         .and_then(|u| u.id.as_deref())
-         .filter(|s| is_snowflake(s))
+         .and_then(|author| Some((author, author.id.as_deref().filter(|id| is_snowflake(id))?)))
       else {
          return;
       };
-      let guild_id = msg
-         .guild_id
-         .as_deref()
-         .filter(|s| is_snowflake(s))
-         .map(str::to_owned);
-      if let Some(existing) = self.entries.get_mut(msg_id) {
-         existing.0 = author_id.to_owned();
-         if guild_id.is_some() {
-            existing.1 = guild_id;
+      let guild = msg.guild_id.as_deref().or(guild).map(str::to_owned);
+      let known = self.entries.get(msg_id);
+      let author = Author {
+         id:    id.to_owned(),
+         name:  author.username.clone(),
+         guild: guild.or_else(|| known?.guild.clone()),
+      };
+      if known.is_none() {
+         while self.entries.len() >= MAX_MSG_AUTHORS {
+            let Some(oldest) = self.order.pop_front() else {
+               break;
+            };
+            self.entries.remove(&oldest);
          }
-         if let Some(pos) = self.order.iter().position(|k| k == msg_id) {
-            if pos + 1 != self.order.len() {
-               if let Some(id) = self.order.remove(pos) {
-                  self.order.push_back(id);
-               }
-            }
-         }
-         return;
+         self.order.push_back(msg_id.to_owned());
       }
-      while self.entries.len() >= MAX_MSG_AUTHORS {
-         let Some(oldest) = self.order.pop_front() else {
-            break;
-         };
-         self.entries.remove(&oldest);
-      }
-      self.order.push_back(msg_id.to_owned());
-      self
-         .entries
-         .insert(msg_id.to_owned(), (author_id.to_owned(), guild_id));
+      self.entries.insert(msg_id.to_owned(), author);
    }
 
-   pub fn lookup(&self, msg_id: &str) -> Option<(&str, Option<&str>)> {
-      self
-         .entries
-         .get(msg_id)
-         .map(|(uid, gid)| (uid.as_str(), gid.as_deref()))
+   pub fn lookup(&self, msg_id: u64) -> Option<&Author> {
+      self.entries.get(&msg_id.to_string())
    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TimeoutRecord {
-   pub guild_id:      String,
-   pub user_id:       String,
-   pub expires_at_ms: u64,
 }
 
 #[derive(Debug, Default)]
@@ -228,12 +249,6 @@ impl TimeoutStore {
    #[cfg(test)]
    pub fn guild_count(&self) -> usize {
       self.guilds.len()
-   }
-
-   pub fn clear(&mut self) {
-      self.guilds.clear();
-      self.entries.clear();
-      self.order.clear();
    }
 
    fn track_guild(&mut self, guild_id: &str) -> bool {
@@ -366,21 +381,5 @@ impl TimeoutStore {
          },
       };
       exp.checked_sub(now_ms).filter(|&rem| rem > 0)
-   }
-
-   /// Returns active timeout records sorted deterministically.
-   pub fn active_records(&self, now_ms: u64) -> Vec<TimeoutRecord> {
-      self
-         .entries
-         .iter()
-         .filter(|(_, &exp)| exp > now_ms)
-         .map(|((guild_id, user_id), &expires_at_ms)| {
-            TimeoutRecord {
-               guild_id: guild_id.clone(),
-               user_id: user_id.clone(),
-               expires_at_ms,
-            }
-         })
-         .collect()
    }
 }

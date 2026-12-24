@@ -20,7 +20,9 @@ mod callbacks;
 #[forbid(unsafe_code)] mod modal_plugin_settings;
 #[forbid(unsafe_code)] mod modal_plugin_wasm;
 #[forbid(unsafe_code)] mod modal_theme;
+#[forbid(unsafe_code)] pub(crate) mod mutual_groups;
 #[forbid(unsafe_code)] mod net_backup;
+pub(crate) mod notices;
 pub(crate) mod old_edits;
 #[cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
 mod os_dialogs;
@@ -63,6 +65,7 @@ pub(crate) use chat_modal::{
    clicked as chat_button_clicked,
    drawn as chat_window_drawn,
    is_open as chat_window_is_open,
+   open_stream_preview,
    publish_permissions,
    translate_sent,
 };

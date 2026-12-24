@@ -8,6 +8,11 @@
 
 use std::{
    ffi::c_void,
+   hash::{
+      DefaultHasher,
+      Hash as _,
+      Hasher as _,
+   },
    sync::OnceLock,
 };
 
@@ -49,6 +54,8 @@ use crate::{
 /// strips button mouse listeners and lets clicks fall through to their host
 /// container.
 pub(crate) const UI_ICON_ID_PREFIX: &str = "phencord-ui-icon-";
+/// Of a text that brings no size.
+const TEXT_PX: f32 = 14.0;
 /// Prefix on `ElementId`s of theme-injected `::before` / `::after` pseudo
 /// containers so `ui_tap` excludes them from `:nth-child` counts.
 pub(crate) const THEME_PSEUDO_ID_PREFIX: &str = "phencord-theme-pseudo-";
@@ -233,6 +240,15 @@ pub(crate) fn icon_name(name: &str) -> Option<&'static str> {
    names.iter().map(String::as_str).find(|n| *n == name)
 }
 
+/// The same for a text that counts, and one of a few, as ids are kept for good.
+fn tooltip_id(text: &str) -> String {
+   let mut hash = DefaultHasher::new();
+   for c in text.chars().filter(|c| !c.is_ascii_digit()) {
+      c.hash(&mut hash);
+   }
+   format!("{UI_ICON_ID_PREFIX}tip-{:03x}", hash.finish() & 0xFFF)
+}
+
 /// How high Discord's own second lines are, such as the status under a name:
 /// 14 px for a text of 12 px. Otherwise a text is as high as those around it.
 fn second_line(px: f32) -> f32 {
@@ -299,6 +315,18 @@ impl Builder {
             });
             self.push_button(wrap, btn)
          },
+         Ui::Tooltip { ui, text } => {
+            let [width, height] = match &**ui {
+               Ui::Text { text, size, .. } => {
+                  let px = size.unwrap_or(TEXT_PX);
+                  [Self::text_width(text, px), second_line(px)]
+               },
+               Ui::Icon { size, .. } => [*size; 2],
+               _ => return self.ui_div(ui, plugin),
+            };
+            let d = self.ui_div(ui, plugin)?;
+            self.with_tooltip(d, &tooltip_id(text), text, width, height)
+         },
          Ui::IconButton {
             icon,
             fallback,
@@ -314,7 +342,7 @@ impl Builder {
                .and_then(|c| {
                   // A colour that tells a state stays under the mouse.
                   let hover = match c {
-                     UiColor::Rgb(_) => c,
+                     UiColor::Rgb(_) | UiColor::Clear => c,
                      _ => UiColor::Strong,
                   };
                   Some((rgba(c)?, rgba(hover)?))
@@ -369,7 +397,11 @@ impl Builder {
             });
             for child in children {
                let mut child_div = self.ui_div(child, plugin)?;
-               if let Ui::Text { size: Some(px), .. } = child {
+               let line = match child {
+                  Ui::Tooltip { ui, .. } => ui,
+                  _ => child,
+               };
+               if let Ui::Text { size: Some(px), .. } = line {
                   if column && *gap <= 0.0 {
                      child_div = self.style_div(child_div, |s| s.line_height(second_line(*px)));
                   }
@@ -443,6 +475,21 @@ fn color_from(pal: &LivePalette, color: UiColor) -> Hsla {
          let [h, s, l, a] = pal.text_primary;
          [h, s, l, a * ICON_ALPHA]
       },
+      UiColor::Clear => [0.0; 4],
       UiColor::Rgb(rgb) => rgba_u32_to_hsla((rgb << 8) | 0xFF),
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn a_text_that_counts_keeps_its_bubble() {
+      let id = tooltip_id("alice has 2h 3m remaining in timeout.");
+      assert_eq!(id, tooltip_id("alice has 1h 59m remaining in timeout."));
+      assert_ne!(id, tooltip_id("5 servers"));
+      // Clicks go through elements with such an id.
+      assert!(id.starts_with(UI_ICON_ID_PREFIX));
    }
 }

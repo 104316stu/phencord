@@ -70,6 +70,8 @@ use store::{
    persist_snapshots,
 };
 
+/// Above what happened, as in Vencord.
+const POPUP_TITLE: &str = "Relationship Notifier";
 const MAX_MANUAL_REMOVALS: usize = 4096;
 /// Phencord shows this item as a popup, and keeps quiet about what the user
 /// left while it is wanted.
@@ -184,12 +186,13 @@ impl RelationshipNotifier {
             _ => "user",
          };
          let popup = json!({
-            "title": event.title,
+            "title": POPUP_TITLE,
             "body": event.body,
             "about": about,
             "id": event.id,
             "name": event.name,
             "icon": event.icon,
+            "notice": cx.settings().notices,
             "dm": dms.and_then(|dms| dms.get(&event.id)),
          });
          let item = UiPanelItem {
@@ -199,11 +202,11 @@ impl RelationshipNotifier {
             action_id: None,
          };
          if cx.ui().upsert_panel_item(&item).is_err() {
-            let _ = cx.ui().show_toast(&event.title, &event.body);
+            let _ = cx.ui().show_toast(POPUP_TITLE, &event.body);
          }
       }
       if let Some(summary) = summary {
-         let _ = cx.ui().show_toast("Relationship Notifier", &summary);
+         let _ = cx.ui().show_toast(POPUP_TITLE, &summary);
       }
    }
 
