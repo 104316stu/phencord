@@ -13,6 +13,7 @@ use std::{
    sync::{
       Arc,
       LazyLock,
+      Mutex,
       PoisonError,
       RwLock,
       atomic::{
@@ -308,11 +309,27 @@ static WASM_UI_TABLE: LazyLock<RwLock<Option<Arc<WasmUiTable>>>> =
    LazyLock::new(|| RwLock::new(None));
 static WASM_UI_GEN: AtomicU64 = AtomicU64::new(0);
 
-/// Publishes a new compiled [`WasmUiTable`] and bumps the generation counter.
+type Targets = BTreeMap<String, Vec<WitUiTarget>>;
+
+/// What the published table was built from.
+static PUBLISHED: Mutex<Option<(Targets, Targets)>> = Mutex::new(None);
+
+/// Publishes a new compiled [`WasmUiTable`] and bumps the generation counter,
+/// unless the targets are the same. What was learned about the elements of
+/// Discord is lost with a new generation, so that the next frame lacks what
+/// plugins add to them.
 pub(super) fn publish(
-   ui_targets: &BTreeMap<String, Vec<WitUiTarget>>,
-   ui_text_scopes: &BTreeMap<String, Vec<WitUiTarget>>,
+   ui_targets: &Targets,
+   ui_text_scopes: &Targets,
 ) {
+   let mut published = PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner);
+   if published
+      .as_ref()
+      .is_some_and(|(targets, scopes)| targets == ui_targets && scopes == ui_text_scopes)
+   {
+      return;
+   }
+   *published = Some((ui_targets.clone(), ui_text_scopes.clone()));
    let next = WasmUiTable::build(ui_targets, ui_text_scopes).map(Arc::new);
    *WASM_UI_TABLE
       .write()

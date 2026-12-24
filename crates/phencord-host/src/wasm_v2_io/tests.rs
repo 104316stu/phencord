@@ -1377,6 +1377,10 @@ fn parent_of_child_helper_and_wasm_ui_table_indexing() {
    .unwrap();
    backend::set_ui_text_scopes("p1", &[UiTarget::Leaf(UiLeafTarget::Id("msg".into()))]).unwrap();
    assert!(super::ui_table_generation() > before);
+   // The same again keeps what was learned about the elements of Discord.
+   let before = super::ui_table_generation();
+   backend::set_ui_text_scopes("p1", &[UiTarget::Leaf(UiLeafTarget::Id("msg".into()))]).unwrap();
+   assert_eq!(super::ui_table_generation(), before);
    let table = super::ui_table().unwrap();
    assert_eq!(table.parent_hits.len(), 1);
    assert_eq!(table.parent_hits[0].depth, 4);
