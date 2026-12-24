@@ -63,10 +63,13 @@ use serde::Deserialize;
 
 /// Matches `phencord_host::plugin_bus::wave3_policy`.
 pub const POLICY_KEEP_DELETED: u32 = 1 << 29;
-/// Automation id of a message: `chat-messages-<channel>-<message>`.
+/// Id of a message on Discord 2.0.102170, with the message as its number.
+const ROW: &str = "msg";
+/// Automation id of a message before that:
+/// `chat-messages-<channel>-<message>`.
 const MESSAGE_PREFIX: &str = "chat-messages-";
-/// Its place among the targets.
-const ROW_TARGET: u16 = 0;
+/// The places of these two among the targets.
+const ROW_TARGETS: std::ops::Range<u16> = 0..2;
 /// The same on Discord 2.0.101686: `message-row-<message>`.
 const OLD_ROW_PREFIX: &str = "message-row-";
 /// The host paints a row red for this name.
@@ -359,7 +362,14 @@ impl KeepDeleted {
    }
 }
 
-/// The channel and the message of a row.
+/// The message of a row with the id [`ROW`].
+fn row_message(node: &UiNodeSnapshot) -> Option<u64> {
+   node
+      .id_number
+      .filter(|_| node.id_name.as_deref() == Some(ROW))
+}
+
+/// The channel and the message of a row whose id has both.
 fn row_place(node: &UiNodeSnapshot) -> Option<Place> {
    [&node.automation_id, &node.id_name]
       .into_iter()
@@ -398,9 +408,14 @@ impl PluginV2 for KeepDeleted {
    }
 
    fn enable_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>) -> Result<(), PluginError> {
+      let prefix = |prefix: &str| UiLeafTarget::IdOrAutomationPrefix(prefix.to_owned());
       cx.ui_tap().set_ui_targets(
-         &[MESSAGE_PREFIX, OLD_ROW_PREFIX]
-            .map(|prefix| UiTarget::Leaf(UiLeafTarget::IdOrAutomationPrefix(prefix.to_owned()))),
+         &[
+            UiLeafTarget::Id(ROW.to_owned()),
+            prefix(MESSAGE_PREFIX),
+            prefix(OLD_ROW_PREFIX),
+         ]
+         .map(UiTarget::Leaf),
       )?;
       cx.ui_tap().register_menu_contributor(&[
          MenuKind::Message,
@@ -479,13 +494,20 @@ impl PluginV2 for KeepDeleted {
       if !self.enabled || self.deleted.is_empty() {
          return Vec::new();
       }
-      let place = row_place(node);
-      let Some(id) = place.map(|p| p.1).or_else(|| old_row_message(node)) else {
+      let message = row_message(node);
+      let place = match message {
+         Some(id) => self.known.channel_of(id).map(|channel| (channel, id)),
+         None => row_place(node),
+      };
+      let id = message
+         .or(place.map(|p| p.1))
+         .or_else(|| old_row_message(node));
+      let Some(id) = id else {
          return Vec::new();
       };
       let mut ops = Vec::new();
       // An element with both names is asked about twice.
-      if let Some(place) = place.filter(|_| node.matched_target_idx == ROW_TARGET) {
+      if let Some(place) = place.filter(|_| ROW_TARGETS.contains(&node.matched_target_idx)) {
          let in_channel = (place.0, 0)..=(place.0, u64::MAX);
          if self.places.range(in_channel).next().is_some() {
             self.note_drawn(place);

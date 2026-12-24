@@ -68,6 +68,14 @@ fn marks_only_deleted_rows() {
    message.automation_id = Some("chat-messages-100000000000000001-2".to_owned());
    assert!(h.dispatch_ui(&message).is_empty(), "the channel is not it");
    assert!(h.dispatch_ui(&row("chat-messages-section")).is_empty());
+   let mut message = row("msg");
+   message.id_number = Some(100000000000000001);
+   assert_eq!(h.dispatch_ui(&message).len(), 1, "as on 2.0.102170");
+   message.id_number = Some(100000000000000002);
+   assert!(h.dispatch_ui(&message).is_empty());
+   message = row("chat-item");
+   message.id_number = Some(100000000000000001);
+   assert!(h.dispatch_ui(&message).is_empty(), "not a message");
    h.disable();
    assert!(
       h.dispatch_ui(&row("message-row-100000000000000001"))
@@ -155,7 +163,11 @@ fn remove(h: &mut TestHarnessV2<KeepDeleted>, n: u64) {
 /// Draws a message; returns the texts below it and whether it is marked.
 fn draw(h: &mut TestHarnessV2<KeepDeleted>, n: u64) -> (Vec<String>, bool) {
    let mut node = row("msg");
-   node.automation_id = Some(format!("chat-messages-{CHANNEL}-{}", BASE + n));
+   if h.plugin().known.channel_of(BASE + n).is_some() {
+      node.id_number = Some(BASE + n);
+   } else {
+      node.automation_id = Some(format!("chat-messages-{CHANNEL}-{}", BASE + n));
+   }
    let (mut texts, mut red) = (Vec::new(), false);
    for op in h.dispatch_ui(&node) {
       match op {
@@ -234,7 +246,7 @@ fn deleted_messages_stand_where_they_were_after_a_restart() {
    let mut node = row(&format!("message-row-{}", BASE + 1));
    node.automation_id = Some(format!("chat-messages-{CHANNEL}-{}", BASE + 1));
    assert_eq!(h.dispatch_ui(&node).len(), 2);
-   node.matched_target_idx = 1;
+   node.matched_target_idx = 2;
    assert!(h.dispatch_ui(&node).is_empty(), "not drawn twice");
 
    let mut h = restart(&mut h, 25 * 3_600);
