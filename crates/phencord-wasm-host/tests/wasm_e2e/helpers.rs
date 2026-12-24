@@ -66,6 +66,7 @@ pub const EXPECTED_V1_PLUGIN_IDS: &[&str] = &[
    "platformIndicators",
    "secretRingTone",
    "showMeYourName",
+   "spotifyControls",
    "streamerModeOnStream",
    "textReplace",
    "unindent",

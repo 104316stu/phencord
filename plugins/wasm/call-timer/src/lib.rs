@@ -75,13 +75,12 @@ struct People {
    known:  BTreeMap<String, Person>,
    order:  VecDeque<String>,
    /// What Phencord does not know yet, `None` for somebody who left.
-   untold: Vec<(String, Option<u64>)>,
+   untold: BTreeMap<String, Option<u64>>,
 }
 
 impl People {
    fn tell(&mut self, id: String, joined_ms: Option<u64>) {
-      self.untold.retain(|(known, _)| *known != id);
-      self.untold.push((id, joined_ms));
+      self.untold.insert(id, joined_ms);
    }
 
    fn leave(&mut self, id: &str) {
@@ -191,7 +190,9 @@ impl CallTimer {
       } else if self.people.untold.is_empty() {
          return;
       }
-      let untold = std::mem::take(&mut self.people.untold);
+      let untold: Vec<_> = std::mem::take(&mut self.people.untold)
+         .into_iter()
+         .collect();
       let mut anew = anew;
       let mut parts = untold.chunks(MAX_PEOPLE_PER_ITEM);
       loop {

@@ -97,7 +97,7 @@ fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
    assert!(host.active_grants().is_empty());
 
    let v1_set: BTreeSet<&str> = EXPECTED_V1_PLUGIN_IDS.iter().copied().collect();
-   assert_eq!(v1_set.len(), 26);
+   assert_eq!(v1_set.len(), 27);
    let mut v1_count = 0usize;
    let mut v2_count = 0usize;
    for id in EXPECTED_PILOT_IDS {
@@ -117,7 +117,7 @@ fn zero_wasmtime_discovery_loads_all_140_plugins_and_schemas() {
          v2_count += 1;
       }
    }
-   assert_eq!((v1_count, v2_count), (26, 118));
+   assert_eq!((v1_count, v2_count), (27, 117));
 
    // These raise the restart banner, so they have to work only after one.
    let mut marked = Vec::new();

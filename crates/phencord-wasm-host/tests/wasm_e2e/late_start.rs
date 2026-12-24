@@ -278,6 +278,11 @@ fn plugin_switched_on_later_shows_the_same_and_reports_no_old_news() {
 
    for id in &ids {
       match id.as_str() {
+         // Tells the host only of the servers with new numbers.
+         "memberCount" => {
+            let item = shown(&late, id).concat();
+            assert!(item.contains("200000000000000000"), "{item}");
+         },
          // Its panels hold only what is new since the last ones.
          "mentionAvatars" => {
             let panel = shown(&late, id).concat();
@@ -477,9 +482,10 @@ fn long_account_shows_the_same_as_a_short_one() {
          .iter()
          .filter(|id| shown(parts, id) != shown(whole, id))
          .collect();
-      // The panels of the first hold only what is new since the last ones, and
-      // the second waits for an answer of Discord before it shows more servers.
-      let known = ["mentionAvatars", "serverInfo"];
+      // The panels of the first two hold only what is new since the last ones,
+      // and the third waits for an answer of Discord before it shows more
+      // servers.
+      let known = ["memberCount", "mentionAvatars", "serverInfo"];
       assert!(
          others.iter().all(|id| known.contains(&id.as_str())),
          "{event}: {others:?}"
