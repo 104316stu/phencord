@@ -127,7 +127,8 @@ fn line(b: &Builder, entry: &Entry, index: usize, chosen: bool) -> Option<RawDiv
       }
    });
    if !chosen {
-      row = b.hover(row, |s| s.bg(b.pal.item_bg_hover));
+      let id = format!("pc-chat-perm-line-{index}");
+      row = b.hover(row, &id, |s| s.bg(b.pal.item_bg_hover));
    }
    if entry.kind == Kind::User {
       if let Some(url) = entry.picture() {
