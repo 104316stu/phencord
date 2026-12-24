@@ -258,7 +258,7 @@ unsafe extern "C" fn restart_mouse_down(
    });
 }
 
-pub(super) unsafe extern "C" fn action_mouse_down(
+unsafe extern "C" fn action_mouse_down(
    self_ptr: *const u64,
    _event: *const c_void,
    phase: u8,
@@ -266,7 +266,23 @@ pub(super) unsafe extern "C" fn action_mouse_down(
    window: *mut c_void,
    app: *mut c_void,
 ) {
-   if phase == 0 || self_ptr.is_null() || hitbox.is_null() || window.is_null() {
+   if phase != 0 {
+      // SAFETY: forwards the arguments of this call.
+      unsafe { run_action(self_ptr, hitbox, window, app) };
+   }
+}
+
+/// Runs the action whose id is at `self_ptr` while the mouse is over `hitbox`.
+///
+/// # Safety
+/// The pointers must be null or the ones Discord passed to a mouse listener.
+pub(super) unsafe fn run_action(
+   self_ptr: *const u64,
+   hitbox: *const c_void,
+   window: *mut c_void,
+   app: *mut c_void,
+) {
+   if self_ptr.is_null() || hitbox.is_null() || window.is_null() {
       return;
    }
    let _ = std::panic::catch_unwind(|| {

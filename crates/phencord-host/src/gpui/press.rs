@@ -3,14 +3,17 @@
 
 use std::{
    ffi::c_void,
-   sync::atomic::{
-      AtomicU64,
-      Ordering,
+   sync::{
+      Once,
+      atomic::{
+         AtomicU64,
+         Ordering,
+      },
    },
 };
 
 use super::{
-   callbacks::action_mouse_down,
+   callbacks::run_action,
    raw_div::RcFnVtbl,
    symbols::SYMBOLS,
 };
@@ -19,28 +22,33 @@ use super::{
 pub(super) static PRESS_VTBL: RcFnVtbl = RcFnVtbl::sized(press as *const c_void, 0, 1);
 pub(super) static RELEASE_VTBL: RcFnVtbl = RcFnVtbl::sized(release as *const c_void, 0, 1);
 
-/// `DispatchPhase::Capture`, in which every listener is called before the
-/// first one is in the other phase.
-const CAPTURE: u8 = 0;
+/// `gpui::DispatchPhase`. Every listener is called with `CAPTURE` first, the
+/// ones at the back before those in front, and then with `BUBBLE`, the ones in
+/// front first. The numbers are in the opposite order.
+const BUBBLE: u8 = 0;
+const CAPTURE: u8 = 1;
 
 /// Id of the action the button was pressed on; ids start at 1.
 static PRESSED: AtomicU64 = AtomicU64::new(0);
 
-/// A new press begins. The last one may have ended where nothing listens.
-fn forget() {
-   PRESSED.store(0, Ordering::Relaxed);
+/// Notes that the button was pressed on `id`.
+fn note_press(id: u64, phase: u8, is_over: impl FnOnce() -> bool) {
+   if phase == CAPTURE {
+      // A new press; the last one may have ended where nothing listens.
+      PRESSED.store(0, Ordering::Relaxed);
+   } else if phase == BUBBLE && is_over() {
+      // The element in front is asked first and keeps the press.
+      let _ = PRESSED.compare_exchange(0, id, Ordering::Relaxed, Ordering::Relaxed);
+   }
 }
 
-/// The innermost element is asked first and keeps the press.
-fn pressed_on(id: u64) {
-   let _ = PRESSED.compare_exchange(0, id, Ordering::Relaxed, Ordering::Relaxed);
-}
-
-/// Whether the press began on `id`. It counts once.
-fn released_on(id: u64) -> bool {
-   PRESSED
-      .compare_exchange(id, 0, Ordering::Relaxed, Ordering::Relaxed)
-      .is_ok()
+/// Whether letting go completes a click on `id`. A press counts once.
+fn completes_click(id: u64, phase: u8, is_over: impl FnOnce() -> bool) -> bool {
+   phase == BUBBLE
+      && is_over()
+      && PRESSED
+         .compare_exchange(id, 0, Ordering::Relaxed, Ordering::Relaxed)
+         .is_ok()
 }
 
 /// Whether the mouse is over the element of a listener.
@@ -66,53 +74,91 @@ unsafe extern "C" fn press(
    window: *mut c_void,
    _app: *mut c_void,
 ) {
-   if phase == CAPTURE {
-      forget();
+   if self_ptr.is_null() {
       return;
    }
    // SAFETY: Discord passes the live `MouseDownEvent`, or null, and the live
    // hitbox and window; `self_ptr` is the pinned id of the action.
    unsafe {
-      if !self_ptr.is_null() && !crate::ui_tap::is_right_button(event) && is_over(hitbox, window) {
-         pressed_on(*self_ptr);
-      }
+      note_press(*self_ptr, phase, || {
+         !crate::ui_tap::is_right_button(event) && is_over(hitbox, window)
+      });
    }
 }
 
 unsafe extern "C" fn release(
    self_ptr: *const u64,
-   event: *const c_void,
+   _event: *const c_void,
    phase: u8,
    hitbox: *const c_void,
    window: *mut c_void,
    app: *mut c_void,
 ) {
-   if phase == CAPTURE || self_ptr.is_null() {
+   if self_ptr.is_null() {
       return;
    }
-   // SAFETY: as in `press`; the action takes the same arguments.
+   // SAFETY: as in `press`.
    unsafe {
-      if is_over(hitbox, window) && released_on(*self_ptr) {
-         action_mouse_down(self_ptr, event, phase, hitbox, window, app);
+      if completes_click(*self_ptr, phase, || is_over(hitbox, window)) {
+         static FIRST: Once = Once::new();
+         FIRST.call_once(|| log::info!("press: took the first click"));
+         run_action(self_ptr, hitbox, window, app);
       }
    }
 }
 
 #[cfg(test)]
-#[test]
-fn a_click_needs_its_press_and_counts_once() {
-   forget();
-   assert!(!released_on(7), "pressed somewhere else");
-   pressed_on(7);
-   pressed_on(8);
-   assert!(!released_on(8), "the innermost element keeps the press");
-   assert!(released_on(7));
-   assert!(!released_on(7));
+mod tests {
+   use super::*;
 
-   // Let go beside the element; the next press starts anew.
-   pressed_on(7);
-   forget();
-   pressed_on(8);
-   assert!(!released_on(7));
-   assert!(released_on(8));
+   /// Two rows of the same person (7), and a button (9) in front of a cover
+   /// (8).
+   const ELEMENTS: [(u64, &str); 4] = [(7, "row"), (7, "other row"), (8, "cover"), (9, "button")];
+
+   /// Asks the elements as `gpui::Window::dispatch_mouse_event` does.
+   fn dispatch(mut listener: impl FnMut(u64, &'static str, u8)) {
+      for (id, place) in ELEMENTS {
+         listener(id, place, CAPTURE);
+      }
+      for (id, place) in ELEMENTS.into_iter().rev() {
+         listener(id, place, BUBBLE);
+      }
+   }
+
+   fn press_on(over: &[&str]) {
+      dispatch(|id, place, phase| note_press(id, phase, || over.contains(&place)));
+   }
+
+   fn let_go_on(over: &[&str]) -> Vec<u64> {
+      let mut clicked = Vec::new();
+      dispatch(|id, place, phase| {
+         if completes_click(id, phase, || over.contains(&place)) {
+            clicked.push(id);
+         }
+      });
+      clicked
+   }
+
+   #[test]
+   fn a_click_is_a_press_and_a_release_on_the_same_element() {
+      for row in ["row", "other row"] {
+         press_on(&[row]);
+         assert_eq!(let_go_on(&[row]), [7]);
+         assert!(let_go_on(&[row]).is_empty(), "a press counts once");
+      }
+
+      press_on(&["cover", "button"]);
+      assert_eq!(
+         let_go_on(&["cover", "button"]),
+         [9],
+         "only the one in front"
+      );
+
+      press_on(&["row"]);
+      assert!(let_go_on(&["button"]).is_empty());
+      press_on(&["row"]);
+      assert!(let_go_on(&[]).is_empty());
+      press_on(&[]);
+      assert!(let_go_on(&["row"]).is_empty(), "the earlier press is over");
+   }
 }
