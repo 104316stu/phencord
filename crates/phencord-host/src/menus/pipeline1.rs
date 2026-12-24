@@ -29,6 +29,7 @@ use super::MenuAddrs;
 use super::arrange::{
    Entry,
    arrange,
+   leave_out,
 };
 #[cfg(any(
    all(target_os = "windows", target_arch = "x86_64"),
@@ -220,6 +221,7 @@ unsafe extern "C-unwind" fn convert_app_menu_detour(
          // refs via RAII `Drop` even if `orig` unwinds across `C-unwind`.
          let mut built = Vec::new();
          let mut places = Vec::new();
+         let mut without = Vec::new();
          for target in &targets {
             for prep in registry::collect_prepared_items(target, &existing_ids, &existing_labels) {
                existing_ids.insert(prep.id.clone());
@@ -227,6 +229,7 @@ unsafe extern "C-unwind" fn convert_app_menu_detour(
                if let Some(item) = layout::build_app_api_menu_item(&prep) {
                   built.push(item);
                   places.push(prep.place);
+                  without.extend(prep.without);
                } else {
                   registry::release_slot(prep.slot_id);
                }
@@ -234,7 +237,7 @@ unsafe extern "C-unwind" fn convert_app_menu_detour(
          }
          if !built.is_empty() {
             let stride = layout::app_item_stride();
-            let order = arrange(&summary.rows, &places);
+            let order = leave_out(arrange(&summary.rows, &places), &summary.rows, &without);
             let total_len = order.len();
             let mut tmp = vec![0u64; (total_len * stride).div_ceil(8)];
             let tmp_ptr = tmp.as_mut_ptr().cast::<u8>();

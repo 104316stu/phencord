@@ -53,6 +53,8 @@ pub const ALLOWED_GATEWAY_EVENTS: &[&str] = &[
    "MESSAGE_REACTION_REMOVE",
    "MESSAGE_REACTION_REMOVE_ALL",
    "MESSAGE_REACTION_REMOVE_EMOJI",
+   // From the host: it put the deleted messages of a channel into a page.
+   "PHENCORD_MESSAGE_PAGE",
    "RELATIONSHIP_ADD",
    "RELATIONSHIP_REMOVE",
    "RELATIONSHIP_UPDATE",

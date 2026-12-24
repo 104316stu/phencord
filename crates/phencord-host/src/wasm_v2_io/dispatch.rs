@@ -255,6 +255,7 @@ fn add_menu_row(
 ) {
    let icon = |name: Option<String>| name.as_deref().and_then(crate::gpui::icon_name);
    row.icon = icon(style.icon);
+   row.without = style.without;
    let place = match style.place {
       MenuRowPlace::End => MenuPlace::End,
       MenuRowPlace::Before(anchors) => MenuPlace::Before(anchors),
