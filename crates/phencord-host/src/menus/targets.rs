@@ -197,6 +197,26 @@ pub(super) struct AppMenuSummary {
    pub(super) image_url:             Option<String>,
 }
 
+/// The rows with an id in the menus of channels and threads. `Mark Unread` is
+/// there for every channel without new messages.
+const CHANNEL_ROW_IDS: &[&str] = &[
+   "mark-channel-unread",
+   "mute-thread",
+   "report-call",
+   "thread-notification-settings",
+];
+
+impl AppMenuSummary {
+   fn is_of_channel(&self) -> bool {
+      !self.has_named_item_ids
+         || (!self.existing_ids.is_empty()
+            && self
+               .existing_ids
+               .iter()
+               .all(|id| CHANNEL_ROW_IDS.contains(&id.as_str())))
+   }
+}
+
 /// Classifies a root Pipeline 1 menu using stable non-localized item IDs first
 /// (`Message`, `ChatImage`, `Guild`) and fresh latest-builder captures for
 /// auto-ID menus (`Role`, `SearchResult`, `Channel`) so classification works
@@ -298,7 +318,9 @@ pub(super) fn classify_app_menu(summary: &AppMenuSummary, item_count: usize) -> 
             }];
          }
       }
+   }
 
+   if summary.is_of_channel() {
       if is_fresh_latest(
          LAST_CHANNEL_SEQ.load(Ordering::Acquire),
          LAST_CHANNEL_TS_MS.load(Ordering::Acquire),

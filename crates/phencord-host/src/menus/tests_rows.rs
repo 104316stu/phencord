@@ -41,6 +41,11 @@ use super::{
       SubmenuFnVtable,
       submenu_drop,
    },
+   targets::{
+      AppMenuSummary,
+      classify_app_menu,
+      record_channel_target,
+   },
    tests::{
       HostedMenuBuf,
       LIVE_TEST_ALLOCS,
@@ -114,6 +119,25 @@ fn rows_go_where_they_ask_to() {
       Ours(0),
       Ours(4),
    ]);
+}
+
+#[test]
+fn channels_are_known_with_and_without_new_messages() {
+   let _g = MenuTestGuard::new();
+   let menu = |ids: &[&str]| {
+      record_channel_target(70);
+      let summary = AppMenuSummary {
+         has_named_item_ids: !ids.is_empty(),
+         existing_ids: ids.iter().map(|&id| id.to_owned()).collect(),
+         ..AppMenuSummary::default()
+      };
+      let targets = classify_app_menu(&summary, 9);
+      targets.first().and_then(|t| t.channel_id)
+   };
+   assert_eq!(menu(&[]), Some(70));
+   assert_eq!(menu(&["mark-channel-unread"]), Some(70));
+   assert_eq!(menu(&["mark-channel-unread", "report-call"]), Some(70));
+   assert_eq!(menu(&["mark-channel-unread", "something-else"]), None);
 }
 
 #[test]

@@ -180,18 +180,17 @@ pub(super) fn classify_hosted_menu(
    menu_id: &str,
    existing_ids: &HashSet<String>,
 ) -> Option<MenuTarget> {
-   if let Some((is_member, uid_str)) = menu_id
-      .strip_prefix("member-menu-")
-      .map(|s| (true, s))
-      .or_else(|| menu_id.strip_prefix("user-menu-").map(|s| (false, s)))
+   if let Some(uid) = menu_id
+      .strip_prefix("user-menu-")
+      .or_else(|| menu_id.strip_prefix("member-menu-"))
    {
       let mut t = MenuTarget::new(MenuKind::User);
-      t.user_id = uid_str.parse::<u64>().ok();
-      if is_member {
-         #[cfg(not(test))]
-         crate::actions::request_active_channel_refresh_if_stale();
-         t.guild_id = crate::actions::active_guild_id();
-      }
+      t.user_id = uid.parse::<u64>().ok();
+      // `2.0.102170` has one id for the menus of members and of everybody else.
+      // The server is the open one, so the user need not be in it.
+      #[cfg(not(test))]
+      crate::actions::request_active_channel_refresh_if_stale();
+      t.guild_id = crate::actions::active_guild_id();
       t.menu_id = Some(menu_id.to_owned());
       return Some(t);
    }

@@ -85,7 +85,7 @@ impl PermissionsViewer {
       }
       let row = MenuRow::new(ITEM_VIEW_PERMS, "View Permissions").icon("Shield");
       let row = match target.kind {
-         MenuKind::User => row.group_end(&["roles", "=Roles"]),
+         MenuKind::User => row.group_end(&["roles", "=Roles", "=Role", "=No Roles"]),
          MenuKind::Channel => {
             row.group_end(&[
                "mute-channel",

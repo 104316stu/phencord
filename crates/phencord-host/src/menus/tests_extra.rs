@@ -221,13 +221,14 @@ fn member_menu_prefix_and_explicit_nsfw_flag_are_handled_accurately() {
    assert_eq!(member_in_guild.user_id, Some(777888));
    assert_eq!(member_in_guild.guild_id, Some(987_654_321_098_765_432));
 
-   // `user-menu-<uid>` opens from DMs/Friends/Inbox as well, so it must NOT
-   // inherit a background active guild ID.
-   let user_menu = classify_hosted_menu("user-menu-777888", &HashSet::new()).expect("user menu");
-   assert_eq!(user_menu.kind, MenuKind::User);
-   assert_eq!(user_menu.user_id, Some(777888));
-   assert_eq!(user_menu.guild_id, None);
+   // `2.0.102170` calls the menus of members `user-menu-<uid>` as well. In
+   // direct messages no server is open.
+   let user_menu = || classify_hosted_menu("user-menu-777888", &HashSet::new()).expect("user menu");
+   assert_eq!(user_menu().kind, MenuKind::User);
+   assert_eq!(user_menu().user_id, Some(777888));
+   assert_eq!(user_menu().guild_id, Some(987_654_321_098_765_432));
    crate::actions::reset_active_channel_for_tests();
+   assert_eq!(user_menu().guild_id, None);
 
    // Explicit `orig_nsfw` (`0` = Some(false), `1` = Some(true)) must NOT be
    // overwritten; only `2` (`None`) accepts the plugin's default `include_nsfw`
