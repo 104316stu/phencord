@@ -29,7 +29,7 @@ pub struct VolumeBoosterSettings {
       default = 2.0,
       min = 1.0,
       max = 5.0,
-      step = 1.0,
+      step = 0.5,
       unit = "x"
    )]
    pub multiplier: f64,
@@ -211,7 +211,7 @@ mod tests {
             default_val: 2.0,
             min:         1.0,
             max:         5.0,
-            step:        1.0,
+            step:        0.5,
             unit:        "x".to_owned(),
          })
       );

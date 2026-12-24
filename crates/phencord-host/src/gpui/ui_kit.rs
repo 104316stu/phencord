@@ -314,7 +314,7 @@ impl Builder {
                .and_then(|c| {
                   // A colour that tells a state stays under the mouse.
                   let hover = match c {
-                     UiColor::Rgb(_) => c,
+                     UiColor::Rgb(_) | UiColor::Clear => c,
                      _ => UiColor::Strong,
                   };
                   Some((rgba(c)?, rgba(hover)?))
@@ -443,6 +443,7 @@ fn color_from(pal: &LivePalette, color: UiColor) -> Hsla {
          let [h, s, l, a] = pal.text_primary;
          [h, s, l, a * ICON_ALPHA]
       },
+      UiColor::Clear => [0.0; 4],
       UiColor::Rgb(rgb) => rgba_u32_to_hsla((rgb << 8) | 0xFF),
    }
 }

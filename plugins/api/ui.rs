@@ -62,6 +62,8 @@ pub enum UiColor {
    Error,
    /// The icons of Discord's own buttons.
    Icon,
+   /// Cannot be seen.
+   Clear,
    Rgb(u32),
 }
 

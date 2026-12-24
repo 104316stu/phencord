@@ -5,6 +5,7 @@ use phencord_common::PhencordConfig;
 use super::{
    actions::Action,
    builder::Builder,
+   chat_modal,
    raw_div::RawDiv,
    style::{
       BtnSize,
@@ -149,6 +150,34 @@ pub(super) fn format_number_setting(v: f64) -> String {
    }
 }
 
+/// A setting that is not just a field, as in Vencord.
+#[derive(Debug, PartialEq, Eq)]
+enum Special {
+   Hidden,
+   Button(&'static str, chat_modal::Control),
+}
+
+/// `setting` returns the chosen value of a setting of the same plugin.
+fn special<'a>(plugin_id: &str, key: &str, setting: impl Fn(&str) -> &'a str) -> Option<Special> {
+   if plugin_id != "translate" {
+      return None;
+   }
+   let is_hidden = match key {
+      // They are in the window.
+      "receivedInput" | "receivedOutput" | "sentInput" | "sentOutput" => true,
+      "deeplApiKey" => !matches!(setting("service"), "deepl" | "deepl-pro"),
+      "kagiSession" => setting("service") != "kagi",
+      "manageTranslateSettings" => {
+         return Some(Special::Button(
+            "Customize translation languages & Auto-Translate",
+            chat_modal::Control::OpenTranslate,
+         ));
+      },
+      _ => false,
+   };
+   is_hidden.then_some(Special::Hidden)
+}
+
 /// Appends the Vencord-style `"Settings"` heading, typed controls, divider, and
 /// `"Reset to Defaults"` button to a plugin modal body.
 pub(super) fn append_plugin_settings_section(
@@ -165,6 +194,19 @@ pub(super) fn append_plugin_settings_section(
 
    body = b.push_div(body, b.section_heading("Settings"));
    for s in controls {
+      match special(plugin_id, s.key, |key| {
+         cfg.plugin_setting_str(plugin_id, key, "")
+      }) {
+         Some(Special::Hidden) => continue,
+         Some(Special::Button(label, control)) => {
+            let id = format!("pc-ps-{plugin_id}-{}", s.key);
+            let action = Action::Chat(control);
+            let button = b.button(&id, label, BtnVariant::Primary, BtnSize::Sm, action);
+            body = b.push_div(body, b.push_button(b.h_row_auto(0.0, false), button));
+            continue;
+         },
+         None => {},
+      }
       let ctl_id = format!("pc-ps-{plugin_id}-{}", s.key);
       let desc_owned;
       let desc_str = if s.requires_restart {
@@ -313,4 +355,25 @@ pub(super) fn append_plugin_settings_section(
       ),
    );
    b.push_div(body, reset_row)
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn translate_shows_what_the_service_needs() {
+      let hidden = |service: &'static str| {
+         ["sentOutput", "service", "deeplApiKey", "kagiSession"]
+            .map(|key| special("translate", key, |_| service) == Some(Special::Hidden))
+      };
+      assert_eq!(hidden(""), [true, false, true, true]);
+      assert_eq!(hidden("deepl-pro"), [true, false, false, true]);
+      assert_eq!(hidden("kagi"), [true, false, true, false]);
+      assert!(matches!(
+         special("translate", "manageTranslateSettings", |_| ""),
+         Some(Special::Button(..))
+      ));
+      assert_eq!(special("other", "sentOutput", |_| ""), None);
+   }
 }
