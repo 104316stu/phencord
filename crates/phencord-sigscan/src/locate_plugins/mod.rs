@@ -28,6 +28,8 @@ mod dm_pins;
 #[cfg(test)] mod dm_pins_tests;
 mod embed_script;
 mod message_gates;
+mod old_edits;
+#[cfg(test)] mod old_edits_tests;
 mod presence;
 #[cfg(test)] mod presence_tests;
 mod profile_card;
@@ -91,6 +93,16 @@ pub use message_gates::MessageGateSigs;
 pub(crate) use message_gates::{
    MessageGateAnchors,
    locate_message_gates,
+};
+pub use old_edits::{
+   MAX_EDIT_ROWS,
+   MESSAGE_ID_OFF,
+   NOTE_COLOR_OFF,
+   NOTE_STYLE_SIZE,
+   NOTE_TEXT_LEN_OFF,
+   NOTE_TEXT_PTR_OFF,
+   PARSE_ID_OFF,
+   PARSE_KIND_OFF,
 };
 pub use presence::PresenceLoopSigs;
 use serde::{

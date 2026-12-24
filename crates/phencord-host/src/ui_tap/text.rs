@@ -1,6 +1,13 @@
 //! [`UiText`]: a text Discord just prepared for layout, as `on_ui_text` sees it.
 
+mod old_edits;
+
 use std::marker::PhantomData;
+
+pub(super) use old_edits::{
+   dim_old_edits,
+   note_edited,
+};
 
 use super::{
    TapSyms,

@@ -16,6 +16,7 @@ use super::{
       RIGHT_MD_VTBL,
    },
    press::{
+      KEEP_VTBL,
       PRESS_VTBL,
       RELEASE_VTBL,
    },
@@ -89,6 +90,66 @@ pub(super) unsafe fn style_live_div(div: *mut RawDiv, f: impl FnOnce(&mut StyleM
       f(&mut StyleMut::new(ptr, st));
    }
    true
+}
+
+/// Adds a listener to the ones of `div` at `vec_off`.
+///
+/// # Safety
+/// `div` must be a live `Div` that is not laid out yet, `vec_off` one of the
+/// offsets in `sym` or `None`, and `data` what `vtbl` expects, for good.
+unsafe fn listen_on(
+   sym: &GpuiSymbols,
+   div: *mut RawDiv,
+   vec_off: Option<usize>,
+   data: *const c_void,
+   vtbl: &'static RcFnVtbl,
+) {
+   let (Some(inter_fn), Some(vec_off), Some(grow_fn)) =
+      (sym.div_interactivity, vec_off, sym.raw_vec_grow)
+   else {
+      return;
+   };
+   // SAFETY: per the contract; there is a `Vec` of fat pointers at `vec_off`.
+   unsafe {
+      let inter = inter_fn(div);
+      if inter.is_null() {
+         return;
+      }
+      let vec_ptr = inter.add(vec_off);
+      let cap = vec_ptr.cast::<usize>().read_unaligned();
+      let len = vec_ptr.add(0x10).cast::<usize>().read_unaligned();
+      if len == cap {
+         grow_fn(vec_ptr.cast());
+      }
+      let buf = vec_ptr
+         .add(0x08)
+         .cast::<*mut [*const c_void; 2]>()
+         .read_unaligned();
+      if !buf.is_null() {
+         buf.add(len).write([data, (vtbl as *const RcFnVtbl).cast()]);
+         vec_ptr.add(0x10).cast::<usize>().write_unaligned(len + 1);
+      }
+   }
+}
+
+/// Runs `action` when the button is pressed on a `Div` of Discord and let go
+/// there.
+///
+/// # Safety
+/// `div` must be a live `Div` that is not laid out yet.
+pub(super) unsafe fn click_live_div(div: *mut RawDiv, action: Action) {
+   let Some(sym) = super::symbols::SYMBOLS.get() else {
+      return;
+   };
+   if sym.mouse_down_vec_off.is_none() || sym.mouse_up_vec_off.is_none() {
+      return;
+   }
+   let data = box_ptr_for_action(action).cast();
+   // SAFETY: forwarded contract; the action is never freed.
+   unsafe {
+      listen_on(sym, div, sym.mouse_down_vec_off, data, &PRESS_VTBL);
+      listen_on(sym, div, sym.mouse_up_vec_off, data, &RELEASE_VTBL);
+   }
 }
 
 impl Builder {
@@ -212,29 +273,8 @@ impl Builder {
       data: *const c_void,
       vtbl: &'static RcFnVtbl,
    ) -> RawDiv {
-      if let (Some(inter_fn), Some(vec_off), Some(grow_fn)) =
-         (self.sym.div_interactivity, vec_off, self.sym.raw_vec_grow)
-      {
-         let inter = unsafe { inter_fn(&raw mut d) };
-         if !inter.is_null() {
-            unsafe {
-               let vec_ptr = inter.add(vec_off);
-               let cap = vec_ptr.cast::<usize>().read_unaligned();
-               let len = vec_ptr.add(0x10).cast::<usize>().read_unaligned();
-               if len == cap {
-                  grow_fn(vec_ptr.cast());
-               }
-               let buf = vec_ptr
-                  .add(0x08)
-                  .cast::<*mut [*const c_void; 2]>()
-                  .read_unaligned();
-               if !buf.is_null() {
-                  buf.add(len).write([data, (vtbl as *const RcFnVtbl).cast()]);
-                  vec_ptr.add(0x10).cast::<usize>().write_unaligned(len + 1);
-               }
-            }
-         }
-      }
+      // SAFETY: `d` is a live `Div` of this builder.
+      unsafe { listen_on(self.sym, &raw mut d, vec_off, data, vtbl) };
       d
    }
 
@@ -265,6 +305,12 @@ impl Builder {
    pub(super) fn on_right_mouse_down_action(&self, d: RawDiv, action: Action) -> RawDiv {
       let ptr = box_ptr_for_action(action);
       self.on_mouse_down_data(d, ptr.cast(), &RIGHT_MD_VTBL)
+   }
+
+   /// Lets a press of the left button on `d` do nothing at all. The mouse still
+   /// hovers over what is below, unlike with `occlude`.
+   pub(super) fn keep_presses(&self, d: RawDiv) -> RawDiv {
+      self.on_mouse_down_vtable(d, &KEEP_VTBL)
    }
 
    pub(super) fn on_mouse_down_close(&self, d: RawDiv) -> RawDiv {

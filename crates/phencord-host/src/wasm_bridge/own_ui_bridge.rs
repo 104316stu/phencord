@@ -69,6 +69,8 @@ const GROUPS_PANEL_ID: &str = "mutualGroupDMs:profile";
 const PREVIEW_PLUGIN_ID: &str = "biggerStreamPreview";
 const PREVIEW_PANEL_ID: &str = "biggerStreamPreview:open";
 const MAX_OLD_EDITS: usize = 20;
+/// 2015-01-01, from which the ids of messages count.
+const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
 const MAX_HASH_BYTES: usize = 64;
 
 /// What `callTimer` puts into the title of its panel item about others.
@@ -131,9 +133,36 @@ struct MutualGroup {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OldEdits {
-   id:  String,
+   id:     String,
+   /// Whether they are shown above the text.
+   inline: bool,
    /// The oldest text first.
-   old: Vec<String>,
+   old:    Vec<String>,
+   /// Since when each of them was there, and then the text of now, in Unix
+   /// seconds. 0 is not known, null is when the message was sent.
+   since:  Vec<Option<i64>>,
+}
+
+impl OldEdits {
+   fn into_versions(mut self, now: String) -> Result<(u64, old_edits::Versions), HostError> {
+      let id: u64 = self.id.parse().map_err(|_| HostError::InvalidArgument)?;
+      if self.since.len() != self.old.len() + 1 {
+         return Err(HostError::InvalidArgument);
+      }
+      let extra = self.old.len().saturating_sub(MAX_OLD_EDITS);
+      self.old.drain(..extra);
+      let sent = ((id >> 22) as i64 + DISCORD_EPOCH_MS) / 1_000;
+      let since = self.since[extra..]
+         .iter()
+         .map(|since| Some(since.unwrap_or(sent)).filter(|&unix| unix > 0))
+         .collect();
+      Ok((id, old_edits::Versions {
+         old: self.old,
+         since,
+         now,
+         inline: self.inline,
+      }))
+   }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -226,7 +255,9 @@ pub(super) fn handle_upsert_panel_item(
       },
       (CALL_TIMER_PLUGIN_ID, CALL_PEOPLE_PANEL_ID) => Some(show_call_people(&item.title)),
       (NOTIFIER_PLUGIN_ID, POPUP_PANEL_ID) => Some(show_popup(&item.title)),
-      (LOGGER_PLUGIN_ID, OLD_EDITS_PANEL_ID) => Some(show_old_edits(&item.title)),
+      (LOGGER_PLUGIN_ID, OLD_EDITS_PANEL_ID) => {
+         Some(show_old_edits(&item.title, item.subtitle.as_deref()))
+      },
       (MEMBERS_PLUGIN_ID, MEMBERS_PANEL_ID) => Some(show_members(&item.title)),
       (SPOTIFY_PLUGIN_ID, SPOTIFY_PANEL_ID) => Some(show_player(&item.title)),
       (GROUPS_PLUGIN_ID, GROUPS_PANEL_ID) => Some(show_groups(&item.title)),
@@ -403,13 +434,13 @@ fn hide_player() {
    }
 }
 
-fn show_old_edits(payload: &str) -> Result<(), HostError> {
-   let OldEdits { id, mut old } =
-      serde_json::from_str(payload).map_err(|_| HostError::InvalidArgument)?;
-   let id = id.parse().map_err(|_| HostError::InvalidArgument)?;
-   old.drain(..old.len().saturating_sub(MAX_OLD_EDITS));
-   if old_edits::set(id, old) {
-      mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
+fn show_old_edits(payload: &str, now: Option<&str>) -> Result<(), HostError> {
+   let told: OldEdits = serde_json::from_str(payload).map_err(|_| HostError::InvalidArgument)?;
+   let (id, versions) = told.into_versions(now.unwrap_or_default().to_owned())?;
+   let is_first = !old_edits::is_any();
+   if old_edits::set(id, versions) {
+      let hooks = if is_first { IO_DIRTY_BUS_RESYNC } else { 0 };
+      mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH | hooks);
    }
    Ok(())
 }
@@ -504,6 +535,47 @@ mod tests {
       }
       for id in ["0", "", "x", "1/2"] {
          assert_eq!(with(id, "ab"), Err(HostError::InvalidArgument), "{id}");
+      }
+   }
+
+   #[test]
+   fn old_edits_come_with_their_times() {
+      let read = |json: serde_json::Value| {
+         serde_json::from_value::<OldEdits>(json)
+            .map_err(|_| HostError::InvalidArgument)?
+            .into_versions("now".to_owned())
+      };
+      // Sent five seconds after Discord's ids began.
+      let id = (5_000_u64 << 22).to_string();
+      let told = json!({
+         "id": id, "inline": true, "old": ["a", "b"], "since": [null, 0, 1_798_106_400],
+      });
+      let (id, versions) = read(told).unwrap();
+      assert_eq!(id, 5_000 << 22);
+      assert_eq!(versions.old, ["a", "b"]);
+      assert_eq!(versions.since, [
+         Some(1_420_070_405),
+         None,
+         Some(1_798_106_400)
+      ]);
+      assert!(versions.inline && versions.now == "now");
+
+      let count = MAX_OLD_EDITS + 5;
+      let many = json!({
+         "id": "1", "inline": false,
+         "old": vec!["x"; count], "since": (1..=count + 1).collect::<Vec<_>>(),
+      });
+      let (_, versions) = read(many).unwrap();
+      assert_eq!(versions.old.len(), MAX_OLD_EDITS);
+      assert_eq!(versions.since.len(), MAX_OLD_EDITS + 1);
+      assert_eq!(versions.since[0], Some(6), "the oldest ones go");
+
+      for wrong in [
+         json!({ "id": "x", "inline": true, "old": [], "since": [1] }),
+         json!({ "id": "1", "inline": true, "old": ["a"], "since": [1] }),
+         json!({ "id": "1", "old": ["a"] }),
+      ] {
+         assert_eq!(read(wrong), Err(HostError::InvalidArgument));
       }
    }
 

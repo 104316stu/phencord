@@ -21,6 +21,8 @@ use super::{
 // `size = 0`, as the action behind both listeners is never freed.
 pub(super) static PRESS_VTBL: RcFnVtbl = RcFnVtbl::sized(press as *const c_void, 0, 1);
 pub(super) static RELEASE_VTBL: RcFnVtbl = RcFnVtbl::sized(release as *const c_void, 0, 1);
+/// Keeps the left button from everything else, also from what is in front.
+pub(super) static KEEP_VTBL: RcFnVtbl = RcFnVtbl::sized(keep as *const c_void, 0, 1);
 
 /// `gpui::DispatchPhase`. Every listener is called with `CAPTURE` first, the
 /// ones at the back before those in front, and then with `BUBBLE`, the ones in
@@ -83,6 +85,22 @@ unsafe extern "C" fn press(
       note_press(*self_ptr, phase, || {
          !crate::ui_tap::is_right_button(event) && is_over(hitbox, window)
       });
+   }
+}
+
+unsafe extern "C" fn keep(
+   _self_ptr: *const u64,
+   event: *const c_void,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *mut c_void,
+   app: *mut c_void,
+) {
+   // SAFETY: as in `press`; `app` is live during the call as well.
+   unsafe {
+      if phase == CAPTURE && !crate::ui_tap::is_right_button(event) && is_over(hitbox, window) {
+         crate::ui_tap::stop_propagation(app);
+      }
    }
 }
 

@@ -18,10 +18,12 @@ use serde_json::{
 use super::{
    MESSAGE_LOGGER_MAX_EDITS_PER_MSG,
    MessageLogger,
-   own::versions_json,
+   shown::versions_json,
    state::{
+      EditHistoryEntry,
       LoggedMessage,
       MAX_TOTAL_HISTORY_BYTES,
+      unix_seconds,
    },
    strip_rendered_history,
 };
@@ -73,7 +75,6 @@ fn manifest_matches_native_spec_and_grants() {
    assert_eq!(manifest.needs, vec![
       Grant::Gateway,
       Grant::IncomingMessage,
-      Grant::DynamicTheme,
       Grant::LocalStore,
       Grant::Time,
       Grant::UiSurface
@@ -123,19 +124,15 @@ fn message_logger_tracks_edits_filters_and_lru() {
    });
    assert!(dispatch_json(&mut harness, m1).is_none());
 
-   // Edit event -> inline edit history prepended.
+   // Edit event -> the host shows the old version, the text stays.
    let m1_edit = json!({
        "id": "101", "channel_id": "1", "guild_id": "7",
        "author": { "id": "42", "username": "Alice" },
        "content": "hello rust",
        "edited_timestamp": "2026-05-01T12:00:00.000Z"
    });
-   let out = dispatch_json(&mut harness, m1_edit).expect("edit history rendered");
-   assert_eq!(
-      out["content"],
-      "\u{2060}hello world *(edited)*\u{2060}\nhello rust"
-   );
-   assert!(out.get("_phencord_message_logger").is_none());
+   assert!(dispatch_json(&mut harness, m1_edit).is_none());
+   assert_eq!(told(&harness), (101, vec!["hello world".to_owned()]));
 
    // LRU eviction check (capacity = 2): insert 102 and 103 -> 101 evicted.
    let m2 = json!({ "id": "102", "channel_id": "1", "author": { "id": "42", "username": "A" }, "content": "two" });
@@ -154,7 +151,7 @@ fn message_logger_tracks_edits_filters_and_lru() {
           "author": { "id": "42", "username": "A" },
           "content": format!("rev-{step}")
       });
-      assert!(dispatch_json(&mut harness, edit).is_some());
+      assert!(dispatch_json(&mut harness, edit).is_none());
    }
    let entry = harness
       .plugin()
@@ -173,15 +170,15 @@ fn message_logger_tracks_edits_filters_and_lru() {
    assert!(saved.contains("hello world") && saved.contains("rev-44"));
    assert!(!saved.contains("two") && !saved.contains("beep"));
 
-   // disable clears RAM cache and CSS cleanly.
+   // disable forgets everything.
    harness.disable();
    assert!(harness.plugin().state.entries.is_empty());
    assert!(harness.plugin().state.order.is_empty());
-   assert!(harness.host().css.is_none());
+   assert!(harness.host().panel_items.is_empty());
 }
 
-/// What the host was told last about an own message.
-fn own_edits(harness: &TestHarness<MessageLogger>) -> (u64, Vec<String>) {
+/// What the host was told last.
+fn told(harness: &TestHarness<MessageLogger>) -> (u64, Vec<String>) {
    let item = harness
       .host()
       .panel_items
@@ -195,15 +192,16 @@ fn own_edits(harness: &TestHarness<MessageLogger>) -> (u64, Vec<String>) {
 }
 
 #[test]
-fn message_logger_never_changes_own_messages_or_unknown_account() {
+fn message_logger_never_changes_messages() {
    let mut harness = make_harness(None, Some("42"), true);
    assert!(dispatch_json(&mut harness, msg("900", "42", "own v1")).is_none());
    assert!(dispatch_json(&mut harness, msg("900", "42", "own v2")).is_none());
-   assert_eq!(own_edits(&harness), (900, vec!["own v1".to_owned()]));
+   assert_eq!(told(&harness), (900, vec!["own v1".to_owned()]));
 
    let mut unknown = make_harness(None, None, false);
    assert!(dispatch_json(&mut unknown, msg("901", "7", "a")).is_none());
    assert!(dispatch_json(&mut unknown, msg("901", "7", "b")).is_none());
+   assert!(unknown.host().panel_items.is_empty(), "whose is it?");
 }
 
 #[test]
@@ -217,58 +215,90 @@ fn logger_leaves_every_signed_in_account_alone() {
 
    assert!(dispatch_json(&mut harness, msg("905", "43", "second v1")).is_none());
    assert!(dispatch_json(&mut harness, msg("905", "43", "second v2")).is_none());
-   assert_eq!(own_edits(&harness), (905, vec!["second v1".to_owned()]));
+   assert_eq!(told(&harness), (905, vec!["second v1".to_owned()]));
 }
 
 #[test]
-fn message_logger_keeps_long_current_text_whole_and_survives_reparse() {
+fn what_earlier_releases_wrote_is_taken_out() {
    let mut harness = make_harness(None, Some("42"), true);
-   let old = "o".repeat(1900);
-   let new = format!("{}END", "n".repeat(3990));
-   assert!(dispatch_json(&mut harness, msg("902", "7", &old)).is_none());
-   let edited = dispatch_json(&mut harness, msg("902", "7", &new)).expect("edited");
-   let content = edited["content"].as_str().expect("string content");
-   assert!(content.ends_with(&new));
-   assert!(content.starts_with("\u{2060}o"));
-
    assert!(dispatch_json(&mut harness, msg("903", "7", "first\nline")).is_none());
-   let out = dispatch_json(&mut harness, msg("903", "7", "second")).expect("edited");
-   let rendered = out["content"].as_str().expect("string").to_owned();
-   assert_eq!(rendered, "\u{2060}first\nline *(edited)*\u{2060}\nsecond");
+   assert!(dispatch_json(&mut harness, msg("903", "7", "second")).is_none());
 
-   // Channel reload keeps history.
-   let reload = dispatch_json(&mut harness, msg("903", "7", "second")).expect("reload");
-   assert_eq!(reload["content"], rendered.as_str());
-
-   // Cached copy with our own rendering does not duplicate history.
-   let cached = dispatch_json(&mut harness, msg("903", "7", &rendered)).expect("cached");
-   assert_eq!(cached["content"], rendered.as_str());
-   assert_eq!(strip_rendered_history(&rendered), "second");
+   let written = "\u{2060}first\nline *(edited)*\u{2060}\nsecond";
+   let cached = dispatch_json(&mut harness, msg("903", "7", written)).expect("cached");
+   assert_eq!(cached["content"], "second");
+   assert_eq!(told(&harness), (903, vec!["first\nline".to_owned()]));
    assert_eq!(
       strip_rendered_history("~~old~~ *(edited)*\nsecond"),
       "second",
-      "earlier releases"
+      "still earlier"
    );
+
+   let mut with_embeds = msg("903", "7", "second");
+   with_embeds["embeds"] = json!([
+      { "title": "Edit History", "color": 0xFAA61A, "description": "• first" },
+      { "title": "Edit History", "color": 1 },
+   ]);
+   let out = dispatch_json(&mut harness, with_embeds).expect("cached");
+   assert_eq!(out["embeds"].as_array().map(Vec::len), Some(1));
+   assert_eq!(out["content"], "second");
 }
 
 #[test]
-fn message_logger_skips_empty_versions_and_keeps_one_history_embed() {
-   let mut harness = make_harness(None, Some("42"), false);
-   assert!(
-      harness
-         .host()
-         .css
-         .as_deref()
-         .is_some_and(|css| css.contains("border-left"))
-   );
-
+fn tells_since_when_each_version_was_there() {
+   let mut harness = make_harness(None, Some("42"), true);
+   let sent = |harness: &TestHarness<MessageLogger>| {
+      let item = &harness.host().panel_items["messageLogger:edits"];
+      let json = serde_json::from_str::<Value>(&item.title).expect("valid json");
+      (json, item.subtitle.clone().expect("the text now"))
+   };
    assert!(dispatch_json(&mut harness, msg("904", "7", "")).is_none());
-   assert!(dispatch_json(&mut harness, msg("904", "7", "a caption")).is_none());
-   let edited = dispatch_json(&mut harness, msg("904", "7", "better caption")).expect("embed");
-   assert_eq!(edited["embeds"].as_array().map(Vec::len), Some(1));
-   let again = dispatch_json(&mut harness, edited).expect("re-parse");
-   assert_eq!(again["embeds"].as_array().map(Vec::len), Some(1));
-   assert_eq!(again["content"], "better caption");
+   assert!(dispatch_json(&mut harness, edited("904", "a", 1)).is_none());
+   assert!(harness.host().panel_items.is_empty(), "there was no text");
+   assert!(dispatch_json(&mut harness, edited("904", "b", 2)).is_none());
+   assert!(dispatch_json(&mut harness, edited("904", "c", 3)).is_none());
+   let at = 1_798_106_400;
+   let (json, now) = sent(&harness);
+   assert_eq!(json["old"], json!(["a", "b"]));
+   assert_eq!(json["since"], json!([at + 1, at + 2, at + 3]));
+   assert_eq!(json["inline"], true);
+   assert_eq!(now, "c");
+
+   harness.set_setting("inlineEdits", SettingValue::Bool(false));
+   assert_eq!(sent(&harness).0["inline"], false);
+   let mut harness = restart(harness, 60);
+   assert_eq!(sent(&harness).0["since"], json!([at + 1, at + 2, at + 3]));
+   harness.disable();
+}
+
+#[test]
+fn knows_unix_time() {
+   for (second, unix) in [
+      ("", None),
+      ("?", Some(0)),
+      ("2026-13-", Some(0)),
+      ("1970-01-02T00:00:01", Some(86_401)),
+      ("2000-02-29T00:00:00", Some(951_782_400)),
+      ("2024-03-01T12:30:15", Some(1_709_296_215)),
+      ("2026-12-31T23:59:59", Some(1_798_761_599)),
+   ] {
+      assert_eq!(unix_seconds(second), unix, "{second}");
+   }
+}
+
+#[test]
+fn reads_the_log_of_earlier_releases() {
+   let read = |line| LoggedMessage::from_line("5".to_owned(), line).expect("a message");
+   let old = read("2\t2026-12-24T10:00:01\tnow\ta\tb");
+   assert!(old.own);
+   let versions: Vec<_> = old.edits.iter().map(|e| e.content.as_str()).collect();
+   assert_eq!(versions, ["a", "b"]);
+   let sent: Value = serde_json::from_str(&versions_json(5, &old, true)).expect("valid json");
+   assert_eq!(sent["since"], json!([0, 0, 1_798_106_401]));
+   let again = read(&old.to_line());
+   assert_eq!((again.own, again.edits.len()), (true, 2));
+   assert_eq!(again.edits[1].since, "?");
+   assert!(LoggedMessage::from_line("5".to_owned(), "9\t\ta").is_none());
 }
 
 #[test]
@@ -366,27 +396,21 @@ fn edits_are_back_after_a_restart() {
    let mut harness = make_harness(None, Some("42"), true);
    harness.host_mut().unix_ms = 1_800_000_000_000;
    assert!(dispatch_json(&mut harness, msg("950", "7", "a\\n\tb\nc")).is_none());
-   assert!(dispatch_json(&mut harness, edited("950", "second", 1)).is_some());
+   assert!(dispatch_json(&mut harness, edited("950", "second", 1)).is_none());
 
    let mut harness = restart(harness, 3_600);
    // Discord's cache may still have the first version.
    assert!(dispatch_json(&mut harness, msg("950", "7", "a\\n\tb\nc")).is_none());
-   let out = dispatch_json(&mut harness, edited("950", "second", 1)).expect("history");
-   assert_eq!(
-      out["content"],
-      "\u{2060}a\\n\tb\nc *(edited)*\u{2060}\nsecond"
-   );
+   assert!(dispatch_json(&mut harness, edited("950", "second", 1)).is_none());
+   assert_eq!(told(&harness), (950, vec!["a\\n\tb\nc".to_owned()]));
    // Edited while Discord was closed.
-   let out = dispatch_json(&mut harness, edited("950", "third", 5)).expect("history");
-   assert!(
-      out["content"]
-         .as_str()
-         .is_some_and(|c| c.contains("second *(edited)*"))
-   );
+   assert!(dispatch_json(&mut harness, edited("950", "third", 5)).is_none());
+   assert_eq!(told(&harness).1, ["a\\n\tb\nc", "second"]);
 
    let mut harness = restart(harness, 25 * 3_600);
    assert!(harness.host().store.is_empty(), "24 hours are over");
    assert!(dispatch_json(&mut harness, edited("950", "third", 5)).is_none());
+   assert!(harness.host().panel_items.is_empty());
 }
 
 #[test]
@@ -448,16 +472,16 @@ fn own_edits_go_to_the_host_and_are_back_after_a_restart() {
          assert_eq!(harness.dispatch_incoming(&m.to_string()), Verdict::Pass);
       }
    }
-   assert_eq!(own_edits(&harness), (701, vec!["*701* v0".to_owned()]));
+   assert_eq!(told(&harness), (701, vec!["*701* v0".to_owned()]));
    harness.disable();
    assert!(harness.host().panel_items.is_empty(), "off takes them away");
 
    let mut harness = restart(harness, 60);
    assert_eq!(harness.plugin().shown.len(), 2, "all of them");
-   assert_eq!(own_edits(&harness), (701, vec!["*701* v0".to_owned()]));
+   assert_eq!(told(&harness), (701, vec!["*701* v0".to_owned()]));
    let m = msg("701", "42", " *701* v2").to_string();
    assert_eq!(harness.dispatch_incoming(&m), Verdict::Pass);
-   assert_eq!(own_edits(&harness).1, ["*701* v0", "*701* v1"]);
+   assert_eq!(told(&harness).1, ["*701* v0", "*701* v1"]);
 
    for (key, off) in [("logEdits", false), ("ignoreSelf", true)] {
       harness.set_setting(key, SettingValue::Bool(off));
@@ -471,13 +495,27 @@ fn own_edits_go_to_the_host_and_are_back_after_a_restart() {
 }
 
 #[test]
-fn own_versions_fit_into_what_the_host_takes() {
-   let entry = |content: String| super::state::EditHistoryEntry { content };
+fn versions_fit_into_what_the_host_takes() {
+   let entry = |content: String| {
+      EditHistoryEntry {
+         content,
+         since: "2026-12-24T10:00:01".to_owned(),
+      }
+   };
+   let message = |edits: &[EditHistoryEntry]| {
+      LoggedMessage {
+         id:             "5".to_owned(),
+         latest_content: "now".to_owned(),
+         edited_at:      String::new(),
+         own:            true,
+         edits:          edits.to_vec(),
+      }
+   };
    let long: Vec<_> = (0..32)
       .map(|i| entry(format!("{i} {}", "\"\\\n🎉".repeat(400))))
       .collect();
    for edits in [&long[..], &long[..1]] {
-      let sent = versions_json(u64::MAX, edits);
+      let sent = versions_json(u64::MAX, &message(edits), false);
       assert!(sent.len() <= 2 * 1_024, "{}", sent.len());
       let v: Value = serde_json::from_str(&sent).expect("valid json");
       let newest = v["old"].as_array().and_then(|o| o.last()).cloned();
@@ -485,31 +523,33 @@ fn own_versions_fit_into_what_the_host_takes() {
       assert!(newest.is_some_and(|n| n.as_str().is_some_and(|n| n.starts_with(start))));
    }
    let few = [entry("a".to_owned()), entry(" b ".to_owned())];
-   assert_eq!(versions_json(5, &few), r#"{"id":"5","old":["a","b"]}"#);
-   assert_eq!(versions_json(5, &[]), r#"{"id":"5","old":[]}"#);
+   assert_eq!(
+      versions_json(5, &message(&few), true),
+      r#"{"id":"5","inline":true,"old":["a","b"],"since":[1798106401,1798106401,null]}"#
+   );
 }
 
 #[test]
-fn only_the_newest_own_messages_go_to_the_host() {
+fn only_the_newest_messages_go_to_the_host() {
    let mut harness = make_harness(None, Some("42"), true);
-   for id in 1_000..1_250 {
+   for id in 1_000..1_550 {
       for text in ["one", "two"] {
          harness.dispatch_incoming(&msg(&id.to_string(), "42", text).to_string());
       }
    }
    let mut harness = restart(harness, 60);
    assert_eq!(harness.plugin().shown.len(), 20, "some at once");
-   for _ in 0..20 {
+   for _ in 0..40 {
       harness.tick(0);
    }
    let mut shown: Vec<u64> = harness.plugin().shown.iter().copied().collect();
    shown.sort_unstable();
-   assert_eq!(shown, (1_050..1_250).collect::<Vec<u64>>());
+   assert_eq!(shown, (1_050..1_550).collect::<Vec<u64>>());
    // The host forgets the first one now, and gets it again when it is read.
    for text in ["one", "two"] {
       harness.dispatch_incoming(&msg("2000", "42", text).to_string());
    }
    assert!(!harness.plugin().shown.contains(&1_050));
    harness.dispatch_incoming(&msg("1050", "42", "two").to_string());
-   assert_eq!(own_edits(&harness), (1_050, vec!["one".to_owned()]));
+   assert_eq!(told(&harness), (1_050, vec!["one".to_owned()]));
 }

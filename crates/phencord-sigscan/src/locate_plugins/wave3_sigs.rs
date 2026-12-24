@@ -248,10 +248,25 @@ pub struct Wave3HookSigs {
    pub timeout_until_rva:                  Option<u64>,
    /// The current time for that: `() -> u64` (`showHiddenThings`).
    pub timeout_now_rva:                    Option<u64>,
+   /// Find the row that was prepared before for a message, null if it has to be
+   /// prepared anew: `(&before, &app, _, &message, ..) -> row`
+   /// (`messageLogger`).
+   pub edit_reuse_rvas:                    Vec<u64>,
+   /// Prepares what a message looks like: `(sret; &message, ..)` with 15
+   /// arguments (`messageLogger`).
+   pub edit_prepare_rva:                   Option<u64>,
+   /// Changes that for some rows: `(&row, &message, _, _)` (`messageLogger`).
+   pub edit_lower_rva:                     Option<u64>,
+   /// Reads the text of a message, unless it did before: `(sret; &cache, &key,
+   /// &text, bool)` (`messageLogger`).
+   pub edit_parse_rva:                     Option<u64>,
+   /// Adds a piece of text with something about it: `(&all, text, len, &style,
+   /// &about)` (`messageLogger`).
+   pub edit_note_rva:                      Option<u64>,
 }
 
 impl Wave3HookSigs {
-   pub const TOTAL_FIELDS: usize = 77;
+   pub const TOTAL_FIELDS: usize = 81;
    pub const TOTAL_OFFSET_FIELDS: usize = 11;
 
    /// Returns every scalar Wave 3/4 RVA field paired with its optional RVA.
@@ -382,6 +397,10 @@ impl Wave3HookSigs {
          ("guild_tooltip_rva", self.guild_tooltip_rva),
          ("timeout_until_rva", self.timeout_until_rva),
          ("timeout_now_rva", self.timeout_now_rva),
+         ("edit_prepare_rva", self.edit_prepare_rva),
+         ("edit_lower_rva", self.edit_lower_rva),
+         ("edit_parse_rva", self.edit_parse_rva),
+         ("edit_note_rva", self.edit_note_rva),
       ]
    }
 

@@ -4,7 +4,7 @@
 #![deny(unsafe_code)]
 
 mod disk;
-mod own;
+mod shown;
 mod state;
 
 use std::collections::VecDeque;
@@ -21,21 +21,15 @@ use phencord_sdk::{
    SettingValue,
    Verdict,
 };
-use serde_json::{
-   Value,
-   json,
-};
+use serde_json::Value;
 pub use state::MessageLoggerSettings;
 use state::{
-   EditHistoryEntry,
    LoggedMessage,
    MessageLoggerState,
    edited_second,
-   escape_logger_markdown,
    json_str_id,
    msg_author_id,
    parse_id_list,
-   truncate_chars,
    truncate_utf8_bytes,
 };
 
@@ -48,10 +42,11 @@ const MESSAGE_LOGGER_MAX_VERSION_CHARS: usize = 1000;
 /// so that no call takes too long.
 const READ_AT_START_BYTES: usize = 96 * 1_024;
 const READ_PER_CALL_BYTES: usize = 8 * 1_024;
-/// Invisible (word joiner); tells an old version from text of the author.
+/// Earlier releases wrote the old versions into the text of the message, and
+/// Discord may have saved that. This is around each: invisible (word joiner).
 const HISTORY_MARK: char = '\u{2060}';
 const HISTORY_BLOCK_END: &str = " *(edited)*\u{2060}\n";
-/// End of an old version in earlier releases.
+/// End of an old version in still earlier releases.
 const HISTORY_LINE_SUFFIX: &str = "~~ *(edited)*";
 const HISTORY_EMBED_TITLE: &str = "Edit History";
 const HISTORY_EMBED_COLOR: u64 = 0xFAA61A;
@@ -64,7 +59,7 @@ const HISTORY_EMBED_COLOR: u64 = 0xFAA61A;
     tags = ["Chat", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, IncomingMessage, DynamicTheme, LocalStore, Time, UiSurface],
+    needs = [Gateway, IncomingMessage, LocalStore, Time, UiSurface],
 )]
 #[derive(Debug)]
 pub struct MessageLogger {
@@ -74,8 +69,8 @@ pub struct MessageLogger {
    log:     DiskLog,
    /// Something of the log is not on disk yet.
    unsaved: bool,
-   /// Own messages whose old versions the host has, the last sent at the end,
-   /// and those it still gets.
+   /// Messages whose old versions the host has, the last sent at the end, and
+   /// those it still gets.
    shown:   VecDeque<u64>,
    to_show: Vec<u64>,
 }
@@ -107,7 +102,7 @@ impl MessageLogger {
       let _ = self.log.read(&mut cx.store(), bytes, limits);
       if self.log.is_ready() {
          self.unsaved = true;
-         self.show_all_own(cx);
+         self.show_all(cx);
       }
    }
 
@@ -188,14 +183,6 @@ impl MessageLogger {
          .as_deref()
          .is_some_and(|id| cx.gateway().is_foreign_user(id).unwrap_or(false))
    }
-
-   fn build_css(settings: &MessageLoggerSettings) -> &'static str {
-      if settings.inline_edits {
-         ".messagelogger-edited, [data-ml-edited=\"true\"] { opacity: 0.75; text-decoration: line-through; }"
-      } else {
-         ".messagelogger-edited, [data-ml-edited=\"true\"] { border-left: 2px solid #faa61a; padding-left: 6px; }"
-      }
-   }
 }
 
 impl Plugin for MessageLogger {
@@ -209,8 +196,6 @@ impl Plugin for MessageLogger {
       self.enabled = true;
       self.read_log(cx, READ_AT_START_BYTES);
       self.write_log(cx);
-      let css = Self::build_css(cx.settings());
-      cx.ui().set_css(css)?;
       Ok(())
    }
 
@@ -220,26 +205,21 @@ impl Plugin for MessageLogger {
       self.state.clear();
       self.log = DiskLog::default();
       self.unsaved = false;
-      self.hide_own(cx);
-      let _ = cx.ui().clear_css();
-      let _ = cx.ui().clear_semantic_tokens();
+      self.hide_all(cx);
    }
 
    fn on_setting_changed(
       &mut self,
       cx: &mut Cx<'_, Self::Settings>,
-      _key: &str,
+      key: &str,
       _value: &SettingValue,
    ) {
       if !self.enabled {
          return;
       }
-      let css = Self::build_css(cx.settings());
-      let _ = cx.ui().set_css(css);
-      if !cx.settings().log_edits || cx.settings().ignore_self {
-         self.hide_own(cx);
-      } else if self.shown.is_empty() && self.to_show.is_empty() {
-         self.show_all_own(cx);
+      if matches!(key, "logEdits" | "ignoreSelf" | "inlineEdits") {
+         self.hide_all(cx);
+         self.show_all(cx);
       }
    }
 
@@ -276,30 +256,31 @@ impl Plugin for MessageLogger {
       };
 
       // Text as the server sent it: a copy from Discord's disk cache may carry
-      // our earlier rendering.
-      let raw_content_opt = msg
-         .get("content")
-         .and_then(Value::as_str)
-         .map(|s| strip_rendered_history(s).to_owned());
-      let incoming_content = raw_content_opt
-         .as_deref()
-         .map(|s| truncate_utf8_bytes(s, MESSAGE_LOGGER_MAX_ENTRY_BYTES))
-         .unwrap_or_default();
+      // what earlier releases wrote.
+      let is_cleaned = remove_rendered_history(&mut msg);
+      let verdict = || {
+         match serde_json::to_string(&msg) {
+            Ok(cleaned) if is_cleaned => Verdict::Modified(cleaned),
+            _ => Verdict::Pass,
+         }
+      };
+      let content = msg.get("content").and_then(Value::as_str);
 
       self.recall(&id);
 
       // Skip edit recording when `"content"` field is absent (e.g. embed-only
       // `MESSAGE_UPDATE`).
-      let Some(raw_content) = raw_content_opt else {
+      let Some(content) = content else {
          if self.state.entries.contains_key(&id) {
             self.state.touch(&id);
          }
-         return Verdict::Pass;
+         return verdict();
       };
+      let incoming_content = truncate_utf8_bytes(content, MESSAGE_LOGGER_MAX_ENTRY_BYTES);
 
       let edited_at = edited_second(&msg);
-      let Some(known) = self.state.entries.get_mut(&id) else {
-         // First sighting: remember it without modifying the payload.
+      let Some(known) = self.state.entries.get(&id) else {
+         // First sighting: only remember it.
          self.state.upsert(LoggedMessage {
             id,
             latest_content: incoming_content,
@@ -307,85 +288,32 @@ impl Plugin for MessageLogger {
             own,
             edits: Vec::new(),
          });
-         return Verdict::Pass;
+         return verdict();
       };
       let changed = known.latest_content != incoming_content;
       // After a restart Discord may show an older copy from its cache first.
       if changed && edited_at < known.edited_at {
-         return Verdict::Pass;
+         return verdict();
       }
-      known.edited_at = known.edited_at.clone().max(edited_at);
-
-      let edits = self.state.record_content_update(
+      let has_edits = self.state.record_content_update(
          &id,
          incoming_content,
+         edited_at,
          settings.log_edits,
          MESSAGE_LOGGER_MAX_EDITS_PER_MSG,
       );
-
-      // Shown only where we know the author is someone else, and again on every
-      // parse (channel reload, disk cache) so the history does not vanish.
-      if edits.is_empty() || !settings.log_edits {
-         return Verdict::Pass;
-      }
-      if !own && !Self::is_foreign_author(&msg, cx) {
-         return Verdict::Pass;
-      }
-      if changed {
-         self.save(cx, &id, own);
-      }
-      // Own messages stay untouched: their stored text fills the edit box and
-      // would be sent. The host draws their old versions.
-      if own {
-         self.show_own(cx, &id, &edits, changed);
-         return Verdict::Pass;
-      }
-      let Some(obj) = msg.as_object_mut() else {
-         return Verdict::Pass;
-      };
-      if settings.inline_edits {
-         let rendered = format!("{}{raw_content}", render_history_lines(&edits));
-         obj.insert("content".to_owned(), Value::String(rendered));
-      } else {
-         let history = render_history_embed(&edits);
-         let embeds = obj
-            .entry("embeds".to_owned())
-            .or_insert_with(|| Value::Array(Vec::new()));
-         if let Some(arr) = embeds.as_array_mut() {
-            arr.retain(|e| !is_history_embed(e));
-            arr.push(history);
+      if has_edits && settings.log_edits && (own || Self::is_foreign_author(&msg, cx)) {
+         if changed {
+            self.save(cx, &id, own);
          }
+         // Again on every parse, as the host forgets the oldest ones.
+         self.show(cx, &id, changed);
       }
-      serde_json::to_string(&msg).map_or(Verdict::Pass, Verdict::Modified)
+      verdict()
    }
 }
 
-/// Old versions as they were written, each marked as edited, newest last, at
-/// most `MESSAGE_LOGGER_MAX_HISTORY_CHARS`. Only old versions are shortened or
-/// dropped, never the current text.
-fn render_history_lines(edits: &[EditHistoryEntry]) -> String {
-   let mut blocks: Vec<String> = Vec::new();
-   let mut used = 0;
-   for edit in edits.iter().rev() {
-      let old = truncate_chars(edit.content.trim(), MESSAGE_LOGGER_MAX_VERSION_CHARS);
-      let mut old = old.replace(HISTORY_MARK, "");
-      // A cut or open code block would swallow everything after it.
-      if old.matches("```").count() % 2 == 1 {
-         old.push_str("\n```");
-      }
-      let block = format!("{HISTORY_MARK}{old}{HISTORY_BLOCK_END}");
-      used += block.chars().count();
-      if used > MESSAGE_LOGGER_MAX_HISTORY_CHARS {
-         break;
-      }
-      blocks.push(block);
-   }
-   blocks.reverse();
-   blocks.concat()
-}
-
-/// Removes the old versions `render_history_lines` put in front of a message
-/// text, also in the form of earlier releases.
+/// Removes what earlier releases put in front of the text of a message.
 pub fn strip_rendered_history(content: &str) -> &str {
    let mut rest = content;
    loop {
@@ -409,18 +337,23 @@ pub fn strip_rendered_history(content: &str) -> &str {
    }
 }
 
-fn render_history_embed(edits: &[EditHistoryEntry]) -> Value {
-   let history_raw = edits
-      .iter()
-      .map(|e| format!("• {}", escape_logger_markdown(&e.content)))
-      .collect::<Vec<_>>()
-      .join("\n");
-   json!({
-       "type": "rich",
-       "title": HISTORY_EMBED_TITLE,
-       "description": truncate_chars(&history_raw, MESSAGE_LOGGER_MAX_HISTORY_CHARS),
-       "color": HISTORY_EMBED_COLOR,
-   })
+/// Takes out of a message what earlier releases added. Returns whether there
+/// was something.
+fn remove_rendered_history(msg: &mut Value) -> bool {
+   let mut found = false;
+   if let Some(Value::String(content)) = msg.get_mut("content") {
+      let len = strip_rendered_history(content).len();
+      if len < content.len() {
+         content.drain(..content.len() - len);
+         found = true;
+      }
+   }
+   if let Some(Value::Array(embeds)) = msg.get_mut("embeds") {
+      let count = embeds.len();
+      embeds.retain(|embed| !is_history_embed(embed));
+      found |= embeds.len() < count;
+   }
+   found
 }
 
 fn is_history_embed(embed: &Value) -> bool {
