@@ -226,6 +226,12 @@ pub(crate) fn icon_id(name: &str) -> Option<u16> {
    u16::try_from(names.iter().position(|n| n == name)?).ok()
 }
 
+/// How high Discord's own second lines are, such as the status under a name:
+/// 16 px for a text of 12 px. Otherwise a text is as high as those around it.
+fn second_line(px: f32) -> f32 {
+   (px * 4.0 / 3.0).round()
+}
+
 impl Builder {
    pub(super) fn ui_div(&self, ui: &Ui, plugin: usize) -> Option<RawDiv> {
       Some(match ui {
@@ -355,7 +361,13 @@ impl Builder {
                }
             });
             for child in children {
-               d = self.push_div(d, self.ui_div(child, plugin)?);
+               let mut child_div = self.ui_div(child, plugin)?;
+               if let Ui::Text { size: Some(px), .. } = child {
+                  if column && *gap <= 0.0 {
+                     child_div = self.style_div(child_div, |s| s.line_height(second_line(*px)));
+                  }
+               }
+               d = self.push_div(d, child_div);
             }
             d
          },
