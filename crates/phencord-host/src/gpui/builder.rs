@@ -282,7 +282,7 @@ impl Builder {
       &self,
       id: &'static str,
       url: &str,
-      size_px: Option<f32>,
+      size: Option<[f32; 2]>,
       radius_px: f32,
    ) -> Option<(
       unsafe extern "C" fn(*mut RawDiv, *mut RawDiv, *mut RawImg) -> *mut RawDiv,
@@ -299,7 +299,9 @@ impl Builder {
       ) else {
          return None;
       };
-      let (size, radius) = clamp_img_metrics(size_px.unwrap_or(1024.0), radius_px);
+      let [width, height] = size.unwrap_or([1024.0; 2]);
+      let (width, _) = clamp_img_metrics(width, 0.0);
+      let (height, radius) = clamp_img_metrics(height, radius_px);
       let handle = unsafe { from_url(url.as_ptr(), url.len()) };
       if handle.is_null() {
          return None;
@@ -309,8 +311,8 @@ impl Builder {
          into_elem(&raw mut raw_img, handle, id.as_ptr(), id.len());
          // `StyleRefinement` is embedded inline at offset 0 of `gpui::Img`.
          let mut style = StyleMut::new(raw_img.as_mut_ptr(), st);
-         match size_px {
-            Some(_) => style.size(gpui_px(size), gpui_px(size)),
+         match size {
+            Some(_) => style.size(gpui_px(width), gpui_px(height)),
             None => style.width(gpui_frac(1.0)),
          }
          style.corner_radii(radius, radius, radius, radius);
@@ -329,7 +331,18 @@ impl Builder {
       size_px: f32,
       radius_px: f32,
    ) -> Option<RawDiv> {
-      self.img_div(id, url, Some(size_px), radius_px)
+      self.new_img_div_of(id, url, [size_px; 2], radius_px)
+   }
+
+   /// [`Self::new_img_div`] with a width and height of its own.
+   pub(super) fn new_img_div_of(
+      &self,
+      id: &'static str,
+      url: &str,
+      size: [f32; 2],
+      radius_px: f32,
+   ) -> Option<RawDiv> {
+      self.img_div(id, url, Some(size), radius_px)
    }
 
    /// [`Self::new_img_div`] for an image as wide as what it is in.
@@ -347,10 +360,10 @@ impl Builder {
       &self,
       id: &'static str,
       url: &str,
-      size_px: Option<f32>,
+      size: Option<[f32; 2]>,
       radius_px: f32,
    ) -> Option<RawDiv> {
-      let (child_img, mut raw_img) = self.prepare_img(id, url, size_px, radius_px)?;
+      let (child_img, mut raw_img) = self.prepare_img(id, url, size, radius_px)?;
       let mut parent = self.raw_div();
       let mut out = RawDiv::zeroed();
       unsafe { child_img(&raw mut out, &raw mut parent, &raw mut raw_img) };
@@ -368,7 +381,7 @@ impl Builder {
       size_px: f32,
       radius_px: f32,
    ) -> Option<RawDiv> {
-      let (child_img, mut raw_img) = self.prepare_img(id, url, Some(size_px), radius_px)?;
+      let (child_img, mut raw_img) = self.prepare_img(id, url, Some([size_px; 2]), radius_px)?;
       let mut out = RawDiv::zeroed();
       unsafe { child_img(&raw mut out, &raw mut parent, &raw mut raw_img) };
       Some(out)

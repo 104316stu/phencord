@@ -10,6 +10,7 @@ mod languages;
 mod permissions;
 mod permissions_view;
 mod sending;
+mod stream_preview;
 mod time;
 mod translation;
 mod view;
@@ -37,6 +38,7 @@ pub(crate) use button::{
 pub(crate) use permissions::publish as publish_permissions;
 use phencord_common::PhencordPaths;
 pub(crate) use sending::translate_sent;
+pub(crate) use stream_preview::open as open_stream_preview;
 pub(crate) use time::Key;
 use time::{
    Field,
@@ -146,6 +148,8 @@ enum Window {
    Permissions {
       chosen: u16,
    },
+   /// The preview last asked for.
+   StreamPreview,
 }
 
 /// What else a control does, apart from changing the window.

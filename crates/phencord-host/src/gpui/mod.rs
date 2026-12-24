@@ -64,6 +64,7 @@ pub(crate) use chat_modal::{
    clicked as chat_button_clicked,
    drawn as chat_window_drawn,
    is_open as chat_window_is_open,
+   open_stream_preview,
    publish_permissions,
    translate_sent,
 };

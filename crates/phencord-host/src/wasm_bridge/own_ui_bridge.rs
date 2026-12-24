@@ -29,6 +29,7 @@ use crate::{
          Shared,
       },
       old_edits,
+      open_stream_preview,
       popups::{
          self,
          Person,
@@ -64,6 +65,8 @@ const SPOTIFY_PLUGIN_ID: &str = "spotifyControls";
 const SPOTIFY_PANEL_ID: &str = "spotifyControls:player";
 const GROUPS_PLUGIN_ID: &str = "mutualGroupDMs";
 const GROUPS_PANEL_ID: &str = "mutualGroupDMs:profile";
+const PREVIEW_PLUGIN_ID: &str = "biggerStreamPreview";
+const PREVIEW_PANEL_ID: &str = "biggerStreamPreview:open";
 const MAX_OLD_EDITS: usize = 20;
 const MAX_HASH_BYTES: usize = 64;
 
@@ -223,6 +226,9 @@ pub(super) fn handle_upsert_panel_item(
       (MEMBERS_PLUGIN_ID, MEMBERS_PANEL_ID) => Some(show_members(&item.title)),
       (SPOTIFY_PLUGIN_ID, SPOTIFY_PANEL_ID) => Some(show_player(&item.title)),
       (GROUPS_PLUGIN_ID, GROUPS_PANEL_ID) => Some(show_groups(&item.title)),
+      (PREVIEW_PLUGIN_ID, PREVIEW_PANEL_ID) => {
+         Some(open_stream_preview(&item.title).ok_or(HostError::Unavailable))
+      },
       (_, id) if is_drawn(id) => Some(Err(HostError::PermissionDenied)),
       _ => server_hints_bridge::handle_upsert(plugin_id, item),
    }
@@ -257,6 +263,7 @@ fn is_drawn(id: &str) -> bool {
          | MEMBERS_PANEL_ID
          | SPOTIFY_PANEL_ID
          | GROUPS_PANEL_ID
+         | PREVIEW_PANEL_ID
    )
 }
 

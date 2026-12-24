@@ -24,6 +24,7 @@ use super::{
    languages,
    permissions,
    permissions_view,
+   stream_preview,
 };
 use crate::{
    gpui::{
@@ -119,6 +120,7 @@ pub(crate) fn build() -> Option<RawAnyElement> {
       Window::Translate => translate(&b, &config),
       Window::AutoTranslateOn => auto_translate_on(&b, &config),
       Window::Timestamps(picker) => timestamps(&b, &picker, Clock::live())?,
+      Window::StreamPreview => stream_preview::window(&b)?,
       Window::Permissions { chosen } => {
          permissions_view::window(&b, &*permissions::shown()?, usize::from(chosen))?
       },
