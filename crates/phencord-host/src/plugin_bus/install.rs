@@ -339,6 +339,11 @@ fn sync_caps_locked(needed: HookCaps, is_final_retry: bool) -> RetryOutcome {
                ph.remove_message_rva,
                &mut bus_outcome,
             );
+            super::message_page_hook::sync_hook(
+               base_live,
+               ph.message_page.as_ref(),
+               &mut bus_outcome,
+            );
          }
          if w3_summary.installed > 0 {
             ATTACHED_CAPS.fetch_or(HookCaps::CLIENT_GATES.0, Ordering::AcqRel);

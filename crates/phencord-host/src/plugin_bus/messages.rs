@@ -615,6 +615,7 @@ pub fn dispatch_incoming_json(raw: &[u8]) -> Option<Vec<u8>> {
    let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(slice) else {
       return current;
    };
+   super::keep_deleted::note_ignored(&mut val);
    let own = crate::plugins::signed_in_accounts();
    if run_keeping_own_text(&mut val, &own, crate::plugins::dispatch_incoming_message) {
       if let Ok(bytes) = serde_json::to_vec(&val) {

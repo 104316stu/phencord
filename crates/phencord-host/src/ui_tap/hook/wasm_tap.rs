@@ -333,10 +333,34 @@ fn build_node_snapshot(node: &UiNode<'_>, matched_target_idx: u16) -> UiNodeSnap
 /// Background of a deleted message: Discord's `red-430` at 15 %.
 const DELETED_OVERLAY: u32 = 0xF047_4726;
 
-/// Runs what a plugin wants done to `node`. `at_start` counts what plugins put
-/// at the start of it: the next one goes behind, so that the buttons in the
-/// chat bar are in the order of Vencord, by the names of the plugins.
-fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>, at_start: &mut usize) {
+fn is_overlay(op: &UiOp) -> bool {
+   matches!(op, UiOp::PushElement(UiElement::Leaf(UiLeafElement::Icon(i)))
+      if i.icon_name == "KeepDeleted:overlay")
+}
+
+/// Remembers whether the message of a row is marked, for its pictures.
+fn mark_deleted(row: &UiNodeSnapshot, ops: &[UiOp]) {
+   let id = row.id_number;
+   if let Some(id) = id.filter(|_| row.id_name.as_deref() == Some("msg")) {
+      if crate::theme_paint::gray::mark(id, ops.iter().any(is_overlay)) {
+         crate::theme_paint::hook_pictures();
+      }
+   }
+}
+
+/// What plugins have done to an element so far.
+#[derive(Default)]
+struct Done {
+   /// Counts what they put at the start of it: the next one goes behind, so
+   /// that the buttons in the chat bar are in the order of Vencord, by the
+   /// names of the plugins.
+   at_start: usize,
+   /// Nobody else may add anything.
+   closed:   bool,
+}
+
+/// Runs what a plugin wants done to `node`.
+fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>, done: &mut Done) {
    for op in ops {
       match op {
          UiOp::Hide => {
@@ -358,6 +382,13 @@ fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>, at_start
          {
             node.fill(DELETED_OVERLAY);
          },
+         // The toolbar of a deleted message has only the button after this.
+         UiOp::PushElement(UiElement::Leaf(UiLeafElement::Icon(i)))
+            if plugin_id == "keepDeleted" && i.icon_name == "KeepDeleted:only" =>
+         {
+            while !node.is_empty() && node.remove(node.len() - 1) {}
+            done.closed = true;
+         },
          UiOp::PushElement(UiElement::Column(message))
             if plugin_id == "keepDeleted" && lost_message::is_one(&message) =>
          {
@@ -373,7 +404,7 @@ fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>, at_start
          UiOp::InsertElement(ins) => {
             if let Some(ui) = convert_ui_element(plugin_id, &ins.element) {
                let index = match ins.index {
-                  0 => *at_start,
+                  0 => done.at_start,
                   index => index as usize,
                };
                let is_in = match crate::gpui::chat_button_extra(plugin_id, &ins.element) {
@@ -381,7 +412,7 @@ fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>, at_start
                   None => node.insert(index, &ui),
                };
                if ins.index == 0 && is_in {
-                  *at_start += 1;
+                  done.at_start += 1;
                }
             }
          },
@@ -533,8 +564,11 @@ pub(super) unsafe fn call_wasm_ui_hits(
       hits.dedup();
    }
 
-   let mut at_start = 0;
+   let mut done = Done::default();
    for hit in hits {
+      if done.closed {
+         break;
+      }
       let Some(plugin_id) = wtable.plugin_id(hit.plugin_idx) else {
          continue;
       };
@@ -556,8 +590,11 @@ pub(super) unsafe fn call_wasm_ui_hits(
       let res = catch_unwind(AssertUnwindSafe(|| {
          let ops = wasm_v2_io::dispatch_on_ui(plugin_id, &snap, &mut frame_ops);
          WASM_FRAME_OPS.with(|c| c.set(frame_ops));
+         if plugin_id == "keepDeleted" {
+            mark_deleted(&snap, &ops);
+         }
          if !ops.is_empty() {
-            apply_ui_ops(plugin_id, &mut node, ops, &mut at_start);
+            apply_ui_ops(plugin_id, &mut node, ops, &mut done);
          }
       }));
       if res.is_err() {

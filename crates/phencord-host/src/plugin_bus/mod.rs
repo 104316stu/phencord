@@ -38,6 +38,8 @@ mod mac_notifications;
 mod mention_avatars_cache;
 mod mention_avatars_hook;
 mod message_gates;
+mod message_page;
+mod message_page_hook;
 mod messages;
 mod own_text;
 mod presence;
@@ -98,6 +100,11 @@ use phencord_sigscan::{
 };
 
 use crate::plugins::api::HookCaps;
+
+/// Whether deleted messages stay in their channels.
+pub(crate) fn keeps_deleted() -> bool {
+   wave3_policy::is_policy_enabled(wave3_policy::POLICY_KEEP_DELETED)
+}
 
 /// Synchronizes macOS OS notification sound interception for dynamic scale
 /// updates.
