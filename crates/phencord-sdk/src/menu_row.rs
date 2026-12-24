@@ -99,7 +99,10 @@ impl MenuRowStyle {
             Some('a') => style.place = MenuRowPlace::After(parts()),
             Some('g') => style.place = MenuRowPlace::GroupEnd(parts()),
             Some('l') => style.place = MenuRowPlace::BeforeLastGroup,
-            Some('x') => style.without = parts(),
+            Some('x') => {
+               style.without = parts();
+               style.without.retain(|id| !id.is_empty());
+            },
             Some('p') => {
                let mut parts = value.split(PART);
                if let (Some(id), Some(label)) = (parts.next(), parts.next()) {

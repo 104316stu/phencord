@@ -15,6 +15,8 @@ const TEXT_VA: u64 = 0x1_4000_1000;
 const RODATA_VA: u64 = 0x1_4010_0000;
 const NAMES_AT: u64 = 0x20;
 const TABLE_AT: u64 = 0x80;
+/// The one of the second function.
+const TABLE2_AT: u64 = 0xC0;
 const POLL: usize = 0;
 const POLL_LEN: usize = 0x400;
 const CALLBACK: usize = 0x400;
@@ -65,7 +67,7 @@ fn call(at: usize, to: usize) -> Vec<u8> {
    code
 }
 
-fn poll(at: usize, case: &Case) -> (Vec<u8>, [usize; 4]) {
+fn poll(at: usize, table: u64, case: &Case) -> (Vec<u8>, [usize; 4]) {
    let name = |code: &Vec<u8>, off: u64| lea(at + code.len(), RODATA_VA + NAMES_AT + off);
    let mut code = vec![0x0F, 0xB6, 0x82, 0x12, 0x03, 0, 0]; // movzx eax, [rdx+312h]
    code.extend([0x48, 0x8B, 0x42, 0x18]); // mov rax, [rdx+18h]
@@ -76,7 +78,7 @@ fn poll(at: usize, case: &Case) -> (Vec<u8>, [usize; 4]) {
    for off in [LIMIT, PRELOAD] {
       code.extend(name(&code, off));
    }
-   code.extend(lea(at + code.len(), RODATA_VA + TABLE_AT));
+   code.extend(lea(at + code.len(), RODATA_VA + table));
    let mut jumps = [at + code.len(); 4];
    for (jump, off) in jumps[1..].iter_mut().zip(case.order) {
       *jump = at + code.len();
@@ -91,11 +93,13 @@ fn poll(at: usize, case: &Case) -> (Vec<u8>, [usize; 4]) {
 
 fn locate(case: &Case) -> Option<MessagePageSigs> {
    let mut text = vec![0xCC; END + POLL_LEN];
-   let (code, jumps) = poll(POLL, case);
+   let (code, jumps) = poll(POLL, TABLE_AT, case);
    text[POLL..POLL + code.len()].copy_from_slice(&code);
+   let mut tables = vec![(TABLE_AT, jumps)];
    if case.twice {
-      let (code, _) = poll(END, case);
+      let (code, jumps) = poll(END, TABLE2_AT, case);
       text[END..].copy_from_slice(&code);
+      tables.push((TABLE2_AT, jumps));
    }
    let mut code = vec![0x48, 0x89, 0xCE]; // mov rsi, rcx
    code.extend(call(CALLBACK + code.len(), OTHER));
@@ -112,10 +116,11 @@ fn locate(case: &Case) -> Option<MessagePageSigs> {
 
    let mut rodata = vec![0; 0x100];
    rodata[NAMES_AT as usize..][..TEXTS.len()].copy_from_slice(TEXTS);
-   let table = RODATA_VA + TABLE_AT;
-   for (entry, jump) in jumps.into_iter().enumerate() {
-      rodata[TABLE_AT as usize + 4 * entry..][..4]
-         .copy_from_slice(&rel(table, TEXT_VA + jump as u64));
+   for (table, jumps) in tables {
+      for (entry, jump) in jumps.into_iter().enumerate() {
+         rodata[table as usize + 4 * entry..][..4]
+            .copy_from_slice(&rel(RODATA_VA + table, TEXT_VA + jump as u64));
+      }
    }
    let section = |name: &str, va, bytes, executable| {
       Section {
