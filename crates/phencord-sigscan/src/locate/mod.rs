@@ -30,13 +30,14 @@ use crate::{
    locate_fakenitro::FakeNitroSigs,
    locate_gpui::GpuiSigs,
    locate_menus::MenuSigs,
+   locate_pages::PageSigs,
    locate_plugins::PluginHookSigs,
    locate_settings::SettingsSigs,
 };
 
 /// Increment whenever `ScanReport` fields or located values change so stale
 /// disk caches auto-refresh.
-pub const SCAN_SCHEMA_VERSION: u32 = 58;
+pub const SCAN_SCHEMA_VERSION: u32 = 59;
 
 pub(super) const ACCESS_EXPERIMENTS: &[&str] = &[
    "2026-11-phoenix-app-access",
@@ -115,6 +116,8 @@ pub struct ScanReport {
    pub actions:        Result<ActionSigs, String>,
    #[serde(default = "default_missing_menus")]
    pub menus:          Result<MenuSigs, String>,
+   #[serde(default)]
+   pub pages:          PageSigs,
 }
 
 fn default_missing_plugin_hooks() -> Result<PluginHookSigs, String> {

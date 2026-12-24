@@ -8,6 +8,7 @@ use phencord_sigscan::{
    ComposerHookSigs,
    MenuSigs,
    MessageGateSigs,
+   PageSigs,
    RestActionSigs,
    ScanReport,
    Wave3HookSigs,
@@ -146,6 +147,26 @@ pub(crate) fn format_menus_report(menus: &Result<MenuSigs, String>) -> String {
 pub(crate) fn print_extended_reports(report: &ScanReport) {
    print!("{}", format_actions_report(report.format, &report.actions));
    print!("{}", format_menus_report(&report.menus));
+   print!("{}", format_pages_report(&report.pages));
+}
+
+/// Formats the `pages` section of `phencord check`: Discord's page registry,
+/// known on Windows x64 only.
+fn format_pages_report(pages: &PageSigs) -> String {
+   let missing = pages.missing();
+   let status = if missing.is_empty() {
+      "[OK]  "
+   } else {
+      "[WARN]"
+   };
+   let mut out = format!("{status} pages        -> {} missing\n", missing.len());
+   for (name, val) in pages.all_fields() {
+      let _ = match val {
+         Some(v) => writeln!(out, "       [OK]   {name:<34} = {v:#x}"),
+         None => writeln!(out, "       [WARN] {name:<34} = NONE"),
+      };
+   }
+   out
 }
 
 pub(crate) fn format_message_gates_report(mg: &MessageGateSigs) -> String {
