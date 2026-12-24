@@ -127,6 +127,11 @@ pub(in crate::plugins) const CAP_SCAN_CHECKS: &[CapCheck] = &[
       |s| s.rest_intercept,
       "the REST intercept hooks",
    ),
+   (
+      HookCaps::EMBED_PLAYER,
+      |s| s.embed_player,
+      "the embed player hook",
+   ),
 ];
 
 pub(super) fn push_unique<T: PartialEq>(out: &mut Vec<T>, val: T) {
@@ -203,6 +208,9 @@ pub(in crate::plugins) fn evaluate(
    }
    if caps.contains(HookCaps::SYSTEM_BADGE) && !platform.has_desktop_os_hooks() {
       push_unique(&mut os_missing, "an OS system badge hook");
+   }
+   if caps.contains(HookCaps::EMBED_PLAYER) && platform.os != TargetOs::Windows {
+      push_unique(&mut os_missing, "the embed player hook");
    }
    if !os_missing.is_empty() {
       return unavail(platform, UnavailabilityKind::Os, &os_missing);

@@ -345,6 +345,10 @@ pub(crate) fn cmd_check(app_arg: Option<PathBuf>, json_out: bool) -> Result<()> 
             p.remove_message_rva.map(|r| format!("{r:#x}")),
          );
          println!(
+            "       embeds       -> document_script={:?}",
+            p.document_script_rva.map(|r| format!("{r:#x}")),
+         );
+         println!(
             "       wave2_ui     -> expand_roles={:?}, typing_anim=({:?}, {:?}), loading_quotes=({:?}, branch={:?}), mosaic=({:?}, single={:?}, grow={:?})",
             p.expand_roles_rva.map(|r| format!("{r:#x}")),
             p.typing_dots_anim_patch

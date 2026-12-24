@@ -20,6 +20,7 @@ use phencord_sdk::{
    GatewayEvent,
    HostError,
    MenuKind,
+   MenuRow,
    MenuTarget,
    Plugin,
    PluginError,
@@ -299,13 +300,11 @@ impl PluginV2 for AutoRing {
       } else {
          return Vec::new();
       };
-      vec![DynamicMenuItem {
-         item_id:  MENU_TOGGLE_ID.to_owned(),
-         label:    label.to_owned(),
-         sublabel: None,
-         danger:   false,
-         disabled: false,
-      }]
+      vec![
+         MenuRow::new(MENU_TOGGLE_ID, label)
+            .icon("PhoneCall")
+            .build(),
+      ]
    }
 
    fn on_menu_click(

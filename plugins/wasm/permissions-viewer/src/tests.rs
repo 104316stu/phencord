@@ -65,6 +65,7 @@ fn manifest_matches_catalog_exactly() {
       GrantV2::ContextMenus,
       GrantV2::ClipboardWrite,
       GrantV2::DiscordStoreRead,
+      GrantV2::SettingsPanelSnapshot,
    ]);
    assert!(m.hooks.contains(ImplementedHooks::GATEWAY_EVENT));
    assert!(m.hooks.contains(ImplementedHooks::MENU_CONTRIBUTOR));
@@ -284,7 +285,7 @@ fn gateway_updates_role_sort_order_menus_toast_panel_and_clipboard() {
    h.set_setting("permissionsSortOrder", SettingValue::String("1".to_owned()));
    let user_t = target(MenuKind::User, Some(gid), Some(cid), Some(uid), None);
    let items = h.dispatch_build_menu_items(&user_t);
-   assert_eq!(items.len(), 2);
+   assert_eq!(items.len(), 1);
    assert_eq!(items[0].label, "View Permissions");
    h.dispatch_menu_click(ITEM_COPY_USER_PERMS, &user_t);
    assert_eq!(h.host().typed_toasts.len(), 1);
@@ -292,13 +293,6 @@ fn gateway_updates_role_sort_order_menus_toast_panel_and_clipboard() {
    assert!(h.host().v1.panel_items.contains_key(PANEL_ID));
    assert_eq!(h.host().clipboard_writes.len(), 1);
    assert!(h.host().clipboard_writes[0].contains("via Helpers"));
-
-   // View Roles menu on guild.
-   let guild_t = target(MenuKind::Guild, Some(gid), None, None, None);
-   let guild_items = h.dispatch_build_menu_items(&guild_t);
-   assert_eq!(guild_items[0].label, "View Roles");
-   h.dispatch_menu_click(ITEM_VIEW_ROLES, &guild_t);
-   assert!(h.host().typed_toasts[1].0.contains("Phencord Lab roles"));
 
    // Role deletion and channel deletion clean up permissions.
    h.dispatch_gateway(&gw(
@@ -470,10 +464,6 @@ fn role_tie_break_uses_numeric_snowflake_order_and_handles_admin_lowest_first() 
          .map(|(m, _)| m),
       Some(ALL_PERMISSIONS)
    );
-   let guild_t = target(MenuKind::Guild, Some(gid), None, None, None);
-   h.dispatch_menu_click(ITEM_VIEW_ROLES, &guild_t);
-   assert!(h.host().typed_toasts[0].0.starts_with("Renamed roles"));
-
    // Uncached channel menu click hydrates permission_overwrites from
    // StoreChannel JSON ("kind").
    let cid = "400000000000000001";
@@ -523,13 +513,16 @@ fn disable_cancels_inflight_store_reads_and_ignores_stale_responses() {
    let ch_copy = target(MenuKind::Channel, Some(gid), Some(cid_copy), None, None);
    let ch_view = target(MenuKind::Channel, Some(gid), Some(cid_view), None, None);
    h.dispatch_menu_click(ITEM_COPY_CHANNEL_PERMS, &ch_copy);
-   h.dispatch_menu_click(ITEM_VIEW_CHANNEL_PERMS, &ch_view);
+   h.dispatch_menu_click(ITEM_VIEW_PERMS, &ch_view);
 
    assert_eq!(h.host().store_reads.len(), 2);
    let (req_copy, queries_copy) = h.host().store_reads[0].clone();
    let (req_view, queries_view) = h.host().store_reads[1].clone();
    assert_eq!(queries_copy, vec![StoreQuery::Channel(cid_copy.to_owned())]);
-   assert_eq!(queries_view, vec![StoreQuery::Channel(cid_view.to_owned())]);
+   assert_eq!(queries_view, vec![
+      StoreQuery::Channel(cid_view.to_owned()),
+      StoreQuery::GuildRoles(gid.to_owned())
+   ]);
    assert!(h.host().cancelled_requests.is_empty());
 
    h.disable();
@@ -704,7 +697,7 @@ fn menus_resolve_missing_guild_id_and_warn_when_ambiguous() {
    // Channel menu appears and resolves cached guild_id when target.guild_id is
    // None.
    let ch_t = target(MenuKind::Channel, None, Some(cid_a), None, None);
-   assert_eq!(h.dispatch_build_menu_items(&ch_t).len(), 2);
+   assert_eq!(h.dispatch_build_menu_items(&ch_t).len(), 1);
    h.dispatch_menu_click(ITEM_COPY_CHANNEL_PERMS, &ch_t);
    assert!(
       h.host()
@@ -716,7 +709,7 @@ fn menus_resolve_missing_guild_id_and_warn_when_ambiguous() {
 
    // Uncached channel with guild_id: None falls back to StoreQuery::Channel.
    let uncached_ch_t = target(MenuKind::Channel, None, Some(cid_uncached), None, None);
-   assert_eq!(h.dispatch_build_menu_items(&uncached_ch_t).len(), 2);
+   assert_eq!(h.dispatch_build_menu_items(&uncached_ch_t).len(), 1);
    h.dispatch_menu_click(ITEM_COPY_CHANNEL_PERMS, &uncached_ch_t);
    let (req_id, queries) = h.host().store_reads.last().unwrap().clone();
    assert_eq!(queries, vec![StoreQuery::Channel(cid_uncached.to_owned())]);
@@ -743,21 +736,19 @@ fn menus_resolve_missing_guild_id_and_warn_when_ambiguous() {
    // Role menu appears and resolves unique owning guild when guild_id is None.
    let role_t = target(MenuKind::Role, None, None, None, Some(rid_a));
    assert_eq!(h.dispatch_build_menu_items(&role_t).len(), 1);
-   h.dispatch_menu_click(ITEM_VIEW_ROLE_PERMS, &role_t);
-   let role_toast = h.host().typed_toasts.last().unwrap();
-   assert_eq!(role_toast.1, ToastKind::Info);
-   assert!(role_toast.0.contains("Role @Helper"));
+   h.dispatch_menu_click(ITEM_VIEW_PERMS, &role_t);
+   assert_eq!(h.host().store_reads.last().unwrap().1, vec![
+      StoreQuery::GuildRoles(gid_a.to_owned()),
+      StoreQuery::Guild(gid_a.to_owned())
+   ]);
 
-   // Ambiguous role across two guilds warns cleanly instead of guessing.
+   // A role of two servers has no entry: nobody can tell which one it is.
    let amb_role_t = target(MenuKind::Role, None, None, None, Some(rid_shared));
-   h.dispatch_menu_click(ITEM_VIEW_ROLE_PERMS, &amb_role_t);
-   let amb_role_toast = h.host().typed_toasts.last().unwrap();
-   assert_eq!(amb_role_toast.1, ToastKind::Warning);
-   assert_eq!(amb_role_toast.0, "No cached data for this role");
+   assert!(h.dispatch_build_menu_items(&amb_role_t).is_empty());
 
    // User menu resolves via channel_id even when user is in multiple guilds.
    let user_via_ch = target(MenuKind::User, None, Some(cid_a), Some(uid_shared), None);
-   assert_eq!(h.dispatch_build_menu_items(&user_via_ch).len(), 2);
+   assert_eq!(h.dispatch_build_menu_items(&user_via_ch).len(), 1);
    h.dispatch_menu_click(ITEM_COPY_USER_PERMS, &user_via_ch);
    let shared_report = h.host().clipboard_writes.last().unwrap();
    assert!(shared_report.contains("via Helper"));
@@ -765,7 +756,7 @@ fn menus_resolve_missing_guild_id_and_warn_when_ambiguous() {
    // User menu resolves via unambiguous cached guild membership when both
    // guild_id and channel_id are None.
    let user_unique = target(MenuKind::User, None, None, Some(uid_unique), None);
-   assert_eq!(h.dispatch_build_menu_items(&user_unique).len(), 2);
+   assert_eq!(h.dispatch_build_menu_items(&user_unique).len(), 1);
    h.dispatch_menu_click(ITEM_COPY_USER_PERMS, &user_unique);
    assert!(
       h.host()
@@ -779,7 +770,7 @@ fn menus_resolve_missing_guild_id_and_warn_when_ambiguous() {
    // not guess.
    let prev_clips = h.host().clipboard_writes.len();
    let user_amb = target(MenuKind::User, None, None, Some(uid_shared), None);
-   assert_eq!(h.dispatch_build_menu_items(&user_amb).len(), 2);
+   assert!(h.dispatch_build_menu_items(&user_amb).is_empty());
    h.dispatch_menu_click(ITEM_COPY_USER_PERMS, &user_amb);
    assert_eq!(h.host().clipboard_writes.len(), prev_clips);
    let amb_user_toast = h.host().typed_toasts.last().unwrap();
@@ -842,4 +833,153 @@ fn ready_tolerates_null_guilds_and_seeds_merged_members_aligned_by_index() {
          .evaluate_user_permissions(gid, other_uid, None, RoleSortOrder::HighestFirst)
          .is_some()
    );
+}
+
+fn answer(h: &mut TestHarnessV2<PermissionsViewer>, parts: &[Option<String>]) {
+   let (request, queries) = h.host().store_reads.last().unwrap().clone();
+   assert_eq!(queries.len(), parts.len());
+   let entries: Vec<StoreSnapshotEntry> = parts
+      .iter()
+      .enumerate()
+      .map(|(index, json)| {
+         StoreSnapshotEntry {
+            query_index:   index as u16,
+            found:         json.is_some(),
+            snapshot_json: json.clone(),
+         }
+      })
+      .collect();
+   h.dispatch_store_response(request, Ok(&entries));
+}
+
+fn shown(h: &TestHarnessV2<PermissionsViewer>) -> serde_json::Value {
+   serde_json::from_str(&h.host().panel_snapshots["permissionsViewer:window"]).unwrap()
+}
+
+const GUILD: &str = "100000000000000001";
+const OWNER: &str = "200000000000000099";
+const MEMBER: &str = "200000000000000001";
+const CHANNEL: &str = "400000000000000001";
+
+fn roles() -> Option<String> {
+   Some(format!(
+      r#"[{{"id":"{GUILD}","name":"@everyone","position":0,"permissions":"1024","color":0}},
+          {{"id":"300000000000000001","name":"Low","position":1,"permissions":"2048","color":255}},
+          {{"id":"300000000000000002","name":"High","position":5,"permissions":"4","color":null}}]"#
+   ))
+}
+
+fn guild() -> Option<String> {
+   Some(format!(
+      r#"{{"id":"{GUILD}","name":"Lab","owner_id":"{OWNER}","icon":null}}"#
+   ))
+}
+
+#[test]
+fn the_window_of_a_member_has_the_roles_from_the_highest_on() {
+   let mut h = TestHarnessV2::<PermissionsViewer>::new();
+   h.enable().unwrap();
+   let menu = target(MenuKind::User, Some(GUILD), None, Some(MEMBER), None);
+   let row = h.dispatch_build_menu_items(&menu).remove(0);
+   let style = phencord_sdk::MenuRowStyle::decode(row.sublabel.as_deref());
+   assert_eq!(style.icon.as_deref(), Some("Shield"));
+   assert!(matches!(
+      style.place,
+      phencord_sdk::MenuRowPlace::GroupEnd(rows) if rows[0] == "roles"
+   ));
+
+   h.dispatch_menu_click(&row.item_id, &menu);
+   let member = r#"{"user_id":"200000000000000001","nick":"Nick","roles":["300000000000000001","300000000000000002"]}"#;
+   let user = r#"{"id":"200000000000000001","username":"name","avatar":"abc"}"#;
+   answer(&mut h, &[
+      roles(),
+      guild(),
+      Some(member.to_owned()),
+      Some(user.to_owned()),
+   ]);
+   let window = shown(&h);
+   assert_eq!(window["title"], "Nick Permissions");
+   let entries = window["entries"].as_array().unwrap();
+   let names: Vec<_> = entries
+      .iter()
+      .map(|e| e["name"].as_str().unwrap())
+      .collect();
+   assert_eq!(names, ["High", "Low", "@everyone"]);
+   assert_eq!(entries[1]["color"], 255);
+   assert!(entries[0].get("color").is_none() && entries[2].get("color").is_none());
+   assert_eq!(entries[1]["allow"], 2048);
+   assert_eq!(entries[1]["deny"], !2048u64);
+
+   // The owner needs no roles, and somebody else is no member.
+   let menu = target(MenuKind::User, Some(GUILD), None, Some(OWNER), None);
+   h.dispatch_menu_click(&row.item_id, &menu);
+   answer(&mut h, &[roles(), guild(), None, None]);
+   let window = shown(&h);
+   assert_eq!(window["title"], "Unknown User Permissions");
+   assert_eq!(window["entries"][1]["kind"], "owner");
+   let menu = target(MenuKind::User, Some(GUILD), None, Some(MEMBER), None);
+   h.dispatch_menu_click(&row.item_id, &menu);
+   answer(&mut h, &[roles(), guild(), None, None]);
+   assert_eq!(shown(&h), window);
+   assert_eq!(h.host().typed_toasts.len(), 1);
+}
+
+#[test]
+fn the_window_of_a_channel_has_its_overwrites_with_the_names_of_members() {
+   let mut h = TestHarnessV2::<PermissionsViewer>::new();
+   h.enable().unwrap();
+   let menu = target(MenuKind::Channel, None, Some(CHANNEL), None, None);
+   h.dispatch_menu_click(ITEM_VIEW_PERMS, &menu);
+   let channel = Some(format!(
+      r#"{{"id":"{CHANNEL}","guild_id":"{GUILD}","name":"staff","permission_overwrites":[
+         {{"id":"{MEMBER}","kind":1,"allow":"1024","deny":"0"}},
+         {{"id":"{GUILD}","kind":0,"allow":"0","deny":"1024"}},
+         {{"id":"300000000000000002","kind":0,"allow":"1024","deny":"2048"}}]}}"#
+   ));
+   // First which server it is in, then its roles, then the members.
+   answer(&mut h, std::slice::from_ref(&channel));
+   answer(&mut h, &[channel, roles()]);
+   assert_eq!(h.host().store_reads.last().unwrap().1, vec![
+      StoreQuery::User(MEMBER.to_owned())
+   ]);
+   answer(&mut h, &[Some(
+      r#"{"username":"name","avatar":"abc"}"#.to_owned(),
+   )]);
+   let window = shown(&h);
+   assert_eq!(window["title"], "staff Permissions");
+   let entries = window["entries"].as_array().unwrap();
+   let names: Vec<_> = entries
+      .iter()
+      .map(|e| e["name"].as_str().unwrap())
+      .collect();
+   assert_eq!(names, ["High", "@everyone", "name"]);
+   assert_eq!(entries[2]["avatar"], "200000000000000001/abc");
+   assert_eq!(
+      (&entries[0]["allow"], &entries[0]["deny"]),
+      (&1024.into(), &2048.into())
+   );
+
+   // A direct message has no permissions.
+   let menu = target(MenuKind::Channel, None, Some(CHANNEL), None, None);
+   h.dispatch_menu_click(ITEM_VIEW_PERMS, &menu);
+   answer(&mut h, &[Some(format!(
+      r#"{{"id":"{CHANNEL}","guild_id":null}}"#
+   ))]);
+   assert_eq!(h.host().typed_toasts.len(), 1);
+}
+
+#[test]
+fn a_role_opens_the_window_of_its_server() {
+   let mut h = TestHarnessV2::<PermissionsViewer>::new();
+   h.enable().unwrap();
+   let role = "300000000000000001";
+   let menu = target(MenuKind::Role, Some(GUILD), None, None, Some(role));
+   h.dispatch_menu_click(ITEM_VIEW_PERMS, &menu);
+   answer(&mut h, &[roles(), guild()]);
+   let window = shown(&h);
+   assert_eq!(
+      (&window["title"], &window["chosen"]),
+      (&"Lab Permissions".into(), &1.into())
+   );
+   assert_eq!(window["entries"].as_array().unwrap().len(), 3);
 }

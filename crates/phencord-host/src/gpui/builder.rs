@@ -68,6 +68,29 @@ pub(super) fn clamp_img_metrics(size_px: f32, radius_px: f32) -> (f32, f32) {
    (size, radius)
 }
 
+/// Changes the style of a `Div` of Discord.
+///
+/// # Safety
+/// `div` must be a live `Div` that is not laid out yet.
+pub(super) unsafe fn style_live_div(div: *mut RawDiv, f: impl FnOnce(&mut StyleMut<'_>)) -> bool {
+   let Some((style_mut, st)) = super::symbols::SYMBOLS
+      .get()
+      .and_then(|s| s.div_style_mut.zip(s.style))
+   else {
+      return false;
+   };
+   // SAFETY: per the contract; `div_style_mut` returns the valid, unique style
+   // of `div`.
+   unsafe {
+      let ptr = style_mut(div);
+      if ptr.is_null() {
+         return false;
+      }
+      f(&mut StyleMut::new(ptr, st));
+   }
+   true
+}
+
 impl Builder {
    pub(super) fn new(sym: &'static GpuiSymbols) -> Self {
       Self {

@@ -209,6 +209,42 @@ unsafe fn before_div(window: *mut c_void, closure: *const usize) -> bool {
    unsafe { before_div_with(window, closure, syms) }
 }
 
+/// Shows what a message said before, if `div` is the box of its text. That has
+/// no id, but is the first thing inside the component with the id
+/// `message-content-<message>`.
+///
+/// # Safety
+/// `div` must be a live `Div` that is not laid out yet, and `window` the one it
+/// is laid out in.
+unsafe fn add_old_edits(div: *mut u8, window: *mut c_void, syms: &'static TapSyms) {
+   let Some(off) = syms.window_id_stack_off else {
+      return;
+   };
+   // SAFETY: `off` is verified for this Discord, and `window` is live.
+   let Some(path) = (unsafe { IdPath::from_window_stack(window.cast(), off) }) else {
+      return;
+   };
+   let depth = path.len();
+   if STACK.with_borrow(|s| s.last().is_some_and(|f| f.stack_len == depth)) {
+      return;
+   }
+   // SAFETY: the stack is not changed while it is read.
+   let id = unsafe { path.get(depth - 1) };
+   let message = id.and_then(|id| {
+      let rest = id.name.strip_prefix("message-content")?;
+      id.number
+         .or_else(|| rest.strip_prefix('-')?.parse::<u64>().ok())
+   });
+   if let Some(elem) = message.and_then(crate::gpui::old_edits::build) {
+      // SAFETY: `div` is live and not laid out yet; `elem` was built for this
+      // frame.
+      unsafe {
+         crate::gpui::old_edits::wrap_children(div);
+         super::raw::insert_child(div, 0, elem);
+      }
+   }
+}
+
 /// Core of [`before_div`], taking `syms` explicitly so tests can replay real
 /// `Div` byte buffers.
 unsafe fn before_div_with(
@@ -257,6 +293,9 @@ unsafe fn before_div_with(
    if let Some(id) = id {
       // SAFETY: `div` is live and not laid out yet, in the live `window`.
       unsafe { own::add(id.name, path, div, window) };
+   } else if crate::gpui::old_edits::is_any() {
+      // SAFETY: as above.
+      unsafe { add_old_edits(div, window, syms) };
    }
    let table = table();
    let has_wasm_ui = crate::wasm_v2_io::has_any_ui_hook();

@@ -24,6 +24,7 @@ mod dm_call_avatar_hook;
 )]
 mod dm_pins_hooks;
 #[cfg(test)] mod dm_pins_tests;
+mod embed_script_hook;
 mod gif_picker_hook;
 #[forbid(unsafe_code)] mod hidden_channels;
 mod hidden_channels_hooks;

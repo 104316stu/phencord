@@ -1,7 +1,7 @@
 //! Compact declarative catalog of non-Native Discord Phoenix plugin stubs and
 //! hidden platform-unavailable metadata.
 //!
-//! Preserves all 18 non-Native user catalog entries (`14`
+//! Preserves all 16 non-Native user catalog entries (`12`
 //! `UnsupportedOnPhoenix`, `0` `NotYetWorking`, `4` `BuiltIntoDiscord`) plus
 //! the hidden `noMiddleClickPaste` marker, without compiling individual stub
 //! modules.
@@ -32,34 +32,6 @@ macro_rules! s_str {
          kind:             $crate::plugins::api::SettingKind::String {
             default:     $default,
             placeholder: $ph,
-         },
-         requires_restart: $restart,
-      }
-   };
-}
-
-macro_rules! s_num {
-   (
-      $key:expr,
-      $label:expr,
-      $desc:expr,
-      $def:expr,
-      $min:expr,
-      $max:expr,
-      $step:expr,
-      $unit:expr,
-      $restart:expr
-   ) => {
-      $crate::plugins::api::SettingDef {
-         key:              $key,
-         label:            $label,
-         description:      $desc,
-         kind:             $crate::plugins::api::SettingKind::Number {
-            default: $def,
-            min:     $min,
-            max:     $max,
-            step:    $step,
-            unit:    $unit,
          },
          requires_restart: $restart,
       }
@@ -123,7 +95,7 @@ impl NativePlugin for CatalogPlugin {
    }
 }
 
-/// All 18 non-Native declarative catalog entries (`14` `UnsupportedOnPhoenix`,
+/// All 16 non-Native declarative catalog entries (`12` `UnsupportedOnPhoenix`,
 /// `0` `NotYetWorking`, `4` `BuiltIntoDiscord`).
 pub fn non_native_plugins() -> Vec<Box<dyn NativePlugin>> {
    let mut out: Vec<Box<dyn NativePlugin>> =
@@ -146,7 +118,7 @@ pub fn hidden_unavailable_plugins() -> Vec<Box<dyn NativePlugin>> {
       .collect()
 }
 
-/// All catalog plugins registered alongside `FakeNitro` (18 non-Native user
+/// All catalog plugins registered alongside `FakeNitro` (16 non-Native user
 /// entries + 1 hidden platform-unavailable marker).
 pub fn plugins() -> Vec<Box<dyn NativePlugin>> {
    let mut out = non_native_plugins();
@@ -154,7 +126,7 @@ pub fn plugins() -> Vec<Box<dyn NativePlugin>> {
    out
 }
 
-/// Returns references to the 18 non-Native declarative catalog specs.
+/// Returns references to the 16 non-Native declarative catalog specs.
 #[cfg(test)]
 pub fn non_native_specs() -> Vec<&'static PluginSpec> {
    entries_a::SPECS

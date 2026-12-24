@@ -9,6 +9,7 @@ pub mod context;
 pub mod context_v2;
 pub mod context_v2_wave3;
 pub mod helpers;
+pub mod menu_row;
 pub mod plugin;
 pub mod plugin_v2;
 pub mod plugin_v2_cached;
@@ -74,6 +75,12 @@ pub use helpers::{
    filter_url_query_params,
    json_id_str,
    normalize_whitespace,
+};
+pub use menu_row::{
+   MenuRow,
+   MenuRowParent,
+   MenuRowPlace,
+   MenuRowStyle,
 };
 pub use phencord_sdk_macros::{
    Settings,

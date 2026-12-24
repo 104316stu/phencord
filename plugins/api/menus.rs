@@ -95,6 +95,23 @@ pub type MenuClickHandler = Arc<dyn Fn(MenuTarget) + Send + Sync + 'static>;
 /// context menu.
 pub type MenuContributor = Arc<dyn Fn(&MenuTarget) -> Vec<MenuItemSpec> + Send + Sync + 'static>;
 
+/// Where a row goes among Discord's own rows. An anchor is the id of one of
+/// them (`copy-text`), or its visible label after a `=` (`=Mute Channel`) for
+/// the rows that have no id. The first anchor the menu has counts; without any
+/// the row goes to the end of the last group but one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum MenuPlace {
+   /// Below all other rows.
+   #[default]
+   End,
+   /// Directly below the anchor.
+   After(Vec<String>),
+   /// At the end of the group the anchor is in.
+   GroupEnd(Vec<String>),
+   /// At the end of the last group but one, above `Copy ID`.
+   BeforeLastGroup,
+}
+
 /// Specification for one native context-menu row.
 #[allow(dead_code)]
 #[derive(Clone)]
@@ -109,6 +126,10 @@ pub struct MenuItemSpec {
    pub icon:     Option<&'static str>,
    /// Render row with Discord's red danger styling.
    pub danger:   bool,
+   /// Where the row goes among Discord's own rows.
+   pub place:    MenuPlace,
+   /// The rows of its submenu. A row with a submenu is not clickable itself.
+   pub children: Vec<Self>,
    /// Callback executed on click (only while the owning plugin remains active).
    pub on_click: MenuClickHandler,
 }
@@ -126,6 +147,8 @@ impl MenuItemSpec {
          label: label.into(),
          icon,
          danger: false,
+         place: MenuPlace::End,
+         children: Vec::new(),
          on_click: Arc::new(on_click),
       }
    }
@@ -134,6 +157,12 @@ impl MenuItemSpec {
    #[allow(dead_code)]
    pub fn danger(mut self) -> Self {
       self.danger = true;
+      self
+   }
+
+   /// Puts the row somewhere else than at the end.
+   pub fn at(mut self, place: MenuPlace) -> Self {
+      self.place = place;
       self
    }
 }

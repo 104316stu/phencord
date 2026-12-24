@@ -164,6 +164,9 @@ impl HookCaps {
    /// Read-only observer hook on Discord's `RequestFuture` poll/drop lifecycle
    /// for allowlisted REST responses.
    pub const REST_INTERCEPT: Self = Self(1 << 27);
+   /// Add a script to the web view that plays embeds (`FixSpotifyEmbeds`,
+   /// `BetterYouTubeEmbeds`).
+   pub const EMBED_PLAYER: Self = Self(1 << 28);
 
    #[inline]
    pub const fn union(self, other: Self) -> Self {

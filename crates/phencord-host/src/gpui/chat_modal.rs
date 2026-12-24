@@ -7,6 +7,8 @@
 
 mod button;
 mod languages;
+mod permissions;
+mod permissions_view;
 mod sending;
 mod time;
 mod translation;
@@ -32,6 +34,7 @@ pub(crate) use button::{
    build as build_button,
    extra as button_extra,
 };
+pub(crate) use permissions::publish as publish_permissions;
 use phencord_common::PhencordPaths;
 pub(crate) use sending::translate_sent;
 pub(crate) use time::Key;
@@ -104,6 +107,8 @@ pub(crate) enum Control {
    Style(u8),
    Copy,
    Insert,
+   /// A role or member in the window with the permissions.
+   Entry(u16),
 }
 
 /// The window for a time.
@@ -130,6 +135,10 @@ enum Window {
    /// Tells that auto translate was turned on.
    AutoTranslateOn,
    Timestamps(Picker),
+   /// The permissions last published, with one of the entries chosen.
+   Permissions {
+      chosen: u16,
+   },
 }
 
 /// What else a control does, apart from changing the window.
@@ -200,6 +209,10 @@ fn control(open: &mut Option<Window>, control: Control, clock: Clock) -> Effect 
       (Control::DisableAutoTranslate, _) => {
          *open = None;
          return Effect::Set(TRANSLATE, AUTO_TRANSLATE, false);
+      },
+      (Control::Entry(entry), Some(Window::Permissions { chosen })) => {
+         *chosen = entry;
+         return Effect::None;
       },
       (_, window) => window,
    };

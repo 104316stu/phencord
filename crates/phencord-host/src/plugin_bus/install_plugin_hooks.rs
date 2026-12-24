@@ -383,6 +383,17 @@ pub(super) unsafe fn attach_plugin_hooks(
       }
    }
 
+   if missing.contains(HookCaps::EMBED_PLAYER) {
+      // SAFETY: `document_script_rva` is a validated entry of
+      // `with_document_script`.
+      if unsafe {
+         super::embed_script_hook::attach(base_live, ph.document_script_rva, &mut outcome)
+      } {
+         newly_attached = newly_attached.union(HookCaps::EMBED_PLAYER);
+         log::info!("plugin_bus: lazily attached EMBED_PLAYER hook (with_document_script)");
+      }
+   }
+
    if missing.contains(HookCaps::EXPAND_ROLES) {
       // SAFETY: `compute_visible_roles` is a validated `sret` entry matching
       // `detour_expand_roles`.

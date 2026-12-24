@@ -20,7 +20,7 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
 
    // Every CAP_SCAN_CHECKS row must flip a spec carrying that cap to
    // UnavailableOnPlatform.
-   assert_eq!(CAP_SCAN_CHECKS.len(), 16);
+   assert_eq!(CAP_SCAN_CHECKS.len(), 17);
    assert!(CAP_SCAN_CHECKS.iter().any(|&(cap, check, _)| {
       cap == HookCaps::REST_INTERCEPT
          && check(&full)
@@ -31,6 +31,16 @@ fn table_driven_cap_scan_checks_and_dedicated_scan_rules() {
    }));
    type RuleCase = (&'static str, fn(&mut ScanAvailability), &'static str);
    let cases: &[RuleCase] = &[
+      (
+         "fixSpotifyEmbeds.desktop",
+         |s| s.embed_player = false,
+         "embed player hook",
+      ),
+      (
+         "betterYoutubeEmbeds.desktop",
+         |s| s.embed_player = false,
+         "embed player hook",
+      ),
       (
          "textReplace",
          |s| s.outgoing_message = false,

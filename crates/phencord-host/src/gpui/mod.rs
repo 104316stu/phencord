@@ -19,6 +19,7 @@ mod callbacks;
 #[forbid(unsafe_code)] mod modal_plugin_wasm;
 #[forbid(unsafe_code)] mod modal_theme;
 #[forbid(unsafe_code)] mod net_backup;
+pub(crate) mod old_edits;
 #[cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
 mod os_dialogs;
 #[forbid(unsafe_code)] mod page_backup;
@@ -56,6 +57,7 @@ pub(crate) use chat_modal::{
    clicked as chat_button_clicked,
    drawn as chat_window_drawn,
    is_open as chat_window_is_open,
+   publish_permissions,
    translate_sent,
 };
 #[cfg(target_os = "windows")]
@@ -150,6 +152,7 @@ pub(crate) use ui_kit::{
    build_ui,
    capture_default_style_template,
    icon_id,
+   icon_name,
    push_child,
    ui_color,
 };

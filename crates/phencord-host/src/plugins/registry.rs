@@ -18,6 +18,7 @@ use super::{
       PluginSpec,
    },
    catalog,
+   embeds,
 };
 
 /// Returns `true` when the native `NoF1` plugin is currently enabled (always
@@ -89,7 +90,8 @@ pub(super) struct Registry {
 
 impl Registry {
    fn build() -> Self {
-      let plugins: Vec<Box<dyn NativePlugin>> = catalog::plugins();
+      let mut plugins: Vec<Box<dyn NativePlugin>> = embeds::plugins();
+      plugins.extend(catalog::plugins());
 
       let mut by_id = HashMap::with_capacity(plugins.len());
       for (idx, p) in plugins.iter().enumerate() {

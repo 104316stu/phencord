@@ -6,6 +6,7 @@ use phencord_sdk::{
    CxV2,
    DynamicMenuItem,
    MenuKind,
+   MenuRow,
    MenuTarget,
    StoreQuery,
    ToastKind,
@@ -13,20 +14,16 @@ use phencord_sdk::{
 
 use crate::{
    MAX_PENDING_CHANNELS,
-   MAX_TOAST_BYTES,
    PendingQuery,
    PermissionsViewer,
    PermissionsViewerSettings,
-   RoleSortOrder,
-   format_toast_summary,
+   window::Subject,
 };
 
-pub(crate) const ITEM_VIEW_USER_PERMS: &str = "phencord-pv-view-user-perms";
+/// The id of the entry in Vencord.
+pub(crate) const ITEM_VIEW_PERMS: &str = "perm-viewer-permissions";
 pub(crate) const ITEM_COPY_USER_PERMS: &str = "phencord-pv-copy-user-perms";
-pub(crate) const ITEM_VIEW_CHANNEL_PERMS: &str = "phencord-pv-view-channel-perms";
 pub(crate) const ITEM_COPY_CHANNEL_PERMS: &str = "phencord-pv-copy-channel-perms";
-pub(crate) const ITEM_VIEW_ROLES: &str = "phencord-pv-view-roles";
-pub(crate) const ITEM_VIEW_ROLE_PERMS: &str = "phencord-pv-view-role-perms";
 
 pub(crate) fn validate_snowflake(raw: Option<&str>) -> Option<&str> {
    let s = raw?.trim();
@@ -40,70 +37,71 @@ pub(crate) fn opt_snowflake_valid(raw: Option<&str>) -> bool {
    raw.is_none() || validate_snowflake(raw).is_some()
 }
 
-pub(crate) fn build_items(target: &MenuTarget) -> Vec<DynamicMenuItem> {
-   if !opt_snowflake_valid(target.guild_id.as_deref()) {
-      return Vec::new();
-   }
-   match target.kind {
-      MenuKind::User if validate_snowflake(target.user_id.as_deref()).is_some() => {
-         vec![
-            DynamicMenuItem {
-               item_id:  ITEM_VIEW_USER_PERMS.to_owned(),
-               label:    "View Permissions".to_owned(),
-               sublabel: None,
-               danger:   false,
-               disabled: false,
-            },
-            DynamicMenuItem {
-               item_id:  ITEM_COPY_USER_PERMS.to_owned(),
-               label:    "Copy Permissions".to_owned(),
-               sublabel: None,
-               danger:   false,
-               disabled: false,
-            },
-         ]
-      },
-      MenuKind::Channel if validate_snowflake(target.channel_id.as_deref()).is_some() => {
-         vec![
-            DynamicMenuItem {
-               item_id:  ITEM_VIEW_CHANNEL_PERMS.to_owned(),
-               label:    "View Permissions".to_owned(),
-               sublabel: None,
-               danger:   false,
-               disabled: false,
-            },
-            DynamicMenuItem {
-               item_id:  ITEM_COPY_CHANNEL_PERMS.to_owned(),
-               label:    "Copy Permissions".to_owned(),
-               sublabel: None,
-               danger:   false,
-               disabled: false,
-            },
-         ]
-      },
-      MenuKind::Guild if validate_snowflake(target.guild_id.as_deref()).is_some() => {
-         vec![DynamicMenuItem {
-            item_id:  ITEM_VIEW_ROLES.to_owned(),
-            label:    "View Roles".to_owned(),
-            sublabel: None,
-            danger:   false,
-            disabled: false,
-         }]
-      },
-      MenuKind::Role if validate_snowflake(target.role_id.as_deref()).is_some() => {
-         vec![DynamicMenuItem {
-            item_id:  ITEM_VIEW_ROLE_PERMS.to_owned(),
-            label:    "View Permissions".to_owned(),
-            sublabel: None,
-            danger:   false,
-            disabled: false,
-         }]
-      },
-      _ => Vec::new(),
-   }
-}
-
 impl PermissionsViewer {
+   /// What the entry in this menu opens the window about, if there is
+   /// anything to show.
+   pub(crate) fn subject(&self, target: &MenuTarget) -> Option<Subject> {
+      if !opt_snowflake_valid(target.guild_id.as_deref()) {
+         return None;
+      }
+      let guild = validate_snowflake(target.guild_id.as_deref()).map(str::to_owned);
+      match target.kind {
+         MenuKind::User => {
+            let user = validate_snowflake(target.user_id.as_deref())?;
+            Some(Subject::Member {
+               guild: self.resolve_user_guild_id(target, user)?,
+               user:  user.to_owned(),
+            })
+         },
+         MenuKind::Channel => {
+            let channel = validate_snowflake(target.channel_id.as_deref())?;
+            Some(Subject::Channel {
+               guild:   guild.or_else(|| self.store.channel_guild_id(channel).map(str::to_owned)),
+               channel: channel.to_owned(),
+            })
+         },
+         MenuKind::Guild => {
+            Some(Subject::Guild {
+               guild: guild?,
+               role:  None,
+            })
+         },
+         MenuKind::Role => {
+            let role = validate_snowflake(target.role_id.as_deref())?;
+            let owner = || self.store.find_guild_for_role(role).map(str::to_owned);
+            Some(Subject::Guild {
+               guild: guild.or_else(owner)?,
+               role:  Some(role.to_owned()),
+            })
+         },
+         _ => None,
+      }
+   }
+
+   /// `View Permissions` where Vencord has it.
+   pub(crate) fn build_items(&self, target: &MenuTarget) -> Vec<DynamicMenuItem> {
+      if self.subject(target).is_none() {
+         return Vec::new();
+      }
+      let row = MenuRow::new(ITEM_VIEW_PERMS, "View Permissions").icon("Shield");
+      let row = match target.kind {
+         MenuKind::User => row.group_end(&["roles", "=Roles", "=Role", "=No Roles"]),
+         MenuKind::Channel => {
+            row.group_end(&[
+               "mute-channel",
+               "unmute-channel",
+               "=Mute Channel",
+               "=Unmute Channel",
+               "=Mute Category",
+               "=Unmute Category",
+            ])
+         },
+         MenuKind::Guild => row.group_end(&["privacy"]),
+         _ => row,
+      };
+      vec![row.build()]
+   }
+
    fn resolve_user_guild_id(&self, target: &MenuTarget, user_id: &str) -> Option<String> {
       if let Some(gid) = validate_snowflake(target.guild_id.as_deref()) {
          return Some(gid.to_owned());
@@ -196,66 +194,5 @@ impl PermissionsViewer {
       let _ = cx
          .system()
          .show_typed_toast("No cached channel data for permissions", ToastKind::Warning);
-   }
-
-   pub(crate) fn handle_view_roles(
-      &self,
-      cx: &mut CxV2<'_, PermissionsViewerSettings>,
-      target: &MenuTarget,
-   ) {
-      let Some(gid) = validate_snowflake(target.guild_id.as_deref()) else {
-         return;
-      };
-      let order = RoleSortOrder::from_setting(&cx.settings().permissions_sort_order);
-      let roles = self.store.sorted_roles(gid, order);
-      if roles.is_empty() {
-         let _ = cx
-            .system()
-            .show_typed_toast("No cached roles for this server", ToastKind::Warning);
-         return;
-      }
-      let gname = self.store.guild_name(gid).unwrap_or(gid);
-      let names: Vec<&str> = roles.iter().take(10).map(|r| r.name.as_str()).collect();
-      let extra = roles.len().saturating_sub(names.len());
-      let summary = if extra > 0 {
-         format!(
-            "{gname} roles ({}): {}, +{extra} more",
-            roles.len(),
-            names.join(", ")
-         )
-      } else {
-         format!("{gname} roles ({}): {}", roles.len(), names.join(", "))
-      };
-      self.notify_and_panel(cx, &format!("{gname} Roles"), &summary, None);
-   }
-
-   pub(crate) fn handle_view_role_perms(
-      &self,
-      cx: &mut CxV2<'_, PermissionsViewerSettings>,
-      target: &MenuTarget,
-   ) {
-      if !opt_snowflake_valid(target.guild_id.as_deref()) {
-         return;
-      }
-      let Some(rid) = validate_snowflake(target.role_id.as_deref()) else {
-         return;
-      };
-      let Some(gid) = validate_snowflake(target.guild_id.as_deref())
-         .or_else(|| self.store.find_guild_for_role(rid))
-      else {
-         let _ = cx
-            .system()
-            .show_typed_toast("No cached data for this role", ToastKind::Warning);
-         return;
-      };
-      let Some(role) = self.store.role_info(gid, rid) else {
-         let _ = cx
-            .system()
-            .show_typed_toast("No cached data for this role", ToastKind::Warning);
-         return;
-      };
-      let header = format!("Role @{}", role.name);
-      let toast = format_toast_summary(&header, role.permissions, MAX_TOAST_BYTES);
-      self.notify_and_panel(cx, &header, &toast, None);
    }
 }
