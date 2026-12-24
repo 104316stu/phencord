@@ -6,6 +6,7 @@
 //! references held by Discord/GPUI are never overwritten in place across
 //! reloads or threads.
 
+mod mode;
 mod palette;
 
 use std::{
@@ -43,10 +44,7 @@ use palette::{
 };
 use phencord_hook::InlineHook;
 use phencord_sigscan::ManaThemeSigs;
-use phencord_themes::{
-   ThemeEngine,
-   ThemeMode,
-};
+use phencord_themes::ThemeEngine;
 
 pub(super) const MAX_SEM_BYTES: usize = 0x4000;
 const MAX_THEME_BYTES: usize = 0x400;
@@ -84,7 +82,6 @@ static THEME_BYTES: AtomicUsize = AtomicUsize::new(0x180);
 static GEN_SEQ: AtomicU64 = AtomicU64::new(1);
 static WANT_GEN: AtomicU64 = AtomicU64::new(0);
 static BACKDROP_OPACITY_BITS: AtomicU32 = AtomicU32::new(0);
-static LAST_MODE_SEM: AtomicUsize = AtomicUsize::new(0);
 
 // Single atomic pointer fast path: published with `Release`, read with
 // `Acquire` -> no torn reads.
@@ -209,25 +206,6 @@ unsafe fn resolve_semantic_ptr(orig_theme: *const u8) -> Option<*const u8> {
 }
 
 #[inline]
-unsafe fn sync_detected_mode(orig_sem: *const u8) -> ThemeMode {
-   let eng = ThemeEngine::global();
-   let addr = orig_sem as usize;
-   if LAST_MODE_SEM.load(Ordering::Relaxed) == addr {
-      return eng.active_mode();
-   }
-   // SAFETY: `orig_sem` was validated by `resolve_semantic_ptr`.
-   let Some(mode) = (unsafe { detect_theme_mode(orig_sem) }) else {
-      return eng.active_mode();
-   };
-   LAST_MODE_SEM.store(addr, Ordering::Relaxed);
-   if eng.set_active_mode(mode) {
-      log::info!("mana_theme: detected Discord appearance mode {mode:?}");
-      crate::ui_tap::on_theme_mode_changed();
-   }
-   mode
-}
-
-#[inline]
 unsafe fn intercept_theme(orig_theme: *const u8) -> *const u8 {
    if orig_theme.is_null() {
       return orig_theme;
@@ -248,13 +226,17 @@ unsafe fn intercept_theme(orig_theme: *const u8) -> *const u8 {
    };
 
    // SAFETY: `orig_sem` points at Discord's unmodified semantic table.
-   let mode = unsafe { sync_detected_mode(orig_sem) };
+   let mode = unsafe { detect_theme_mode(orig_sem) };
+   let is_of_window = mode.is_none_or(mode::saw);
+   let mode = mode.unwrap_or_else(|| ThemeEngine::global().active_mode());
 
    let want_gen = WANT_GEN.load(Ordering::Acquire);
    if want_gen == 0 {
       // Passthrough mode (native Onyx/Dark/Ash/Light/Nitro theme): lock-free
       // snapshot on theme change.
-      unsafe { maybe_capture_live_palette(orig_sem, 0) };
+      if is_of_window {
+         unsafe { maybe_capture_live_palette(orig_sem, 0) };
+      }
       return orig_theme;
    }
 
@@ -309,7 +291,9 @@ unsafe fn intercept_theme(orig_theme: *const u8) -> *const u8 {
       unsafe { ThemeEngine::global().apply_to_semantic_table_for_mode(mode, sem_dst, backdrop_op) };
    if applied == 0 {
       // `sem_buf` drops cleanly here; no allocation is leaked on passthrough.
-      unsafe { maybe_capture_live_palette(orig_sem, 0) };
+      if is_of_window {
+         unsafe { maybe_capture_live_palette(orig_sem, 0) };
+      }
       let entry: &'static FastEntry = Box::leak(Box::new(FastEntry {
          orig_theme: orig_theme as usize,
          orig_sem:   orig_sem as usize,
@@ -323,7 +307,9 @@ unsafe fn intercept_theme(orig_theme: *const u8) -> *const u8 {
 
    let sem_leaked: &'static mut [Align16] = Box::leak(sem_buf);
    let sem_ptr = sem_leaked.as_ptr().cast::<u8>();
-   unsafe { maybe_capture_live_palette(sem_ptr, want_gen) };
+   if is_of_window {
+      unsafe { maybe_capture_live_palette(sem_ptr, want_gen) };
+   }
 
    let mut theme_buf = vec![Align16([0u8; 16]); theme_bytes.div_ceil(16)].into_boxed_slice();
    let theme_dst = theme_buf.as_mut_ptr().cast::<u8>();
