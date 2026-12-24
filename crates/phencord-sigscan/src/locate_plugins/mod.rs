@@ -102,6 +102,7 @@ pub use message_page::{
    PAGE_ANCHOR_OFF,
    PAGE_CHANNEL_OFF,
    PAGE_LIMIT_FROM_STATE,
+   PAGE_PARSE_FAILED,
    PAGE_PART_OFF,
 };
 pub use presence::PresenceLoopSigs;

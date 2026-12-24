@@ -31,6 +31,7 @@ struct Case {
    twice:  bool,
    copies: [u8; 11],
    zeroes: bool,
+   fails:  [u8; 11],
 }
 
 impl Default for Case {
@@ -42,6 +43,7 @@ impl Default for Case {
          twice:  false,
          copies: COPIES_READ.try_into().unwrap(),
          zeroes: true,
+         fails:  FAILS.try_into().unwrap(),
       }
    }
 }
@@ -106,6 +108,7 @@ fn locate(case: &Case) -> Option<MessagePageSigs> {
    code.push(0xC3);
    text[CALLBACK..CALLBACK + code.len()].copy_from_slice(&code);
    text[PARSE..PARSE + 11].copy_from_slice(&case.copies);
+   text[PARSE + 0x60..PARSE + 0x6B].copy_from_slice(&case.fails);
 
    let mut rodata = vec![0; 0x100];
    rodata[NAMES_AT as usize..][..TEXTS.len()].copy_from_slice(TEXTS);
@@ -189,6 +192,10 @@ fn anything_else_is_none() {
       zeroes: false,
       ..Case::default()
    };
+   let fails = Case {
+      fails: [0x90; 11],
+      ..Case::default()
+   };
    for (what, case) in [
       ("elf", elf),
       ("two of them", twice),
@@ -196,6 +203,7 @@ fn anything_else_is_none() {
       ("limit elsewhere", limit),
       ("the body is not copied", copies),
       ("the body is made in another way", zeroes),
+      ("errors are written in another way", fails),
    ] {
       assert_eq!(locate(&case), None, "{what}");
    }

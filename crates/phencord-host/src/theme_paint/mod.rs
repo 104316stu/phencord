@@ -493,7 +493,7 @@ unsafe fn is_gray(
       // SAFETY: As above, and `i` is below the length.
       let ids = (0..path.len()).filter_map(|i| unsafe { path.get(i) });
       let ids = ids.map(|id| (id.name, id.number));
-      Some(gray::is_gray(bounds, corners, ids, crate::actions::mouse()))
+      Some(gray::is_gray(bounds, corners, ids, crate::actions::mouse))
    })
    .ok()
    .flatten()

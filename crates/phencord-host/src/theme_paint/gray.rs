@@ -56,7 +56,7 @@ fn is_on([x, y, width, height]: [f32; 4], [at_x, at_y]: [f32; 2]) -> bool {
    (x..x + width).contains(&at_x) && (y..y + height).contains(&at_y)
 }
 
-/// Whether the picture at `bounds` belongs to a deleted message; `path` has the
+/// Whether a picture belongs to a deleted message; `path` has the
 /// ids of the elements around it, the outermost first.
 fn is_deleted<'a>(path: impl Iterator<Item = (&'a str, Option<u64>)>) -> bool {
    let mut inside = false;
@@ -72,17 +72,17 @@ fn is_deleted<'a>(path: impl Iterator<Item = (&'a str, Option<u64>)>) -> bool {
 }
 
 /// Whether to paint the picture at `bounds` (left, top, width, height) grey,
-/// with the mouse at `mouse`.
+/// `mouse` tells where the mouse is.
 pub(super) fn is_gray<'a>(
    bounds: [f32; 4],
    corners: [f32; 4],
    path: impl Iterator<Item = (&'a str, Option<u64>)>,
-   mouse: Option<[f32; 2]>,
+   mouse: impl FnOnce() -> Option<[f32; 2]>,
 ) -> bool {
    if is_round(bounds, corners) || !is_deleted(path) {
       return false;
    }
-   let hovered = mouse.is_some_and(|mouse| is_on(bounds, mouse));
+   let hovered = mouse().is_some_and(|mouse| is_on(bounds, mouse));
    let mut painted = PAINTED.lock().unwrap_or_else(PoisonError::into_inner);
    painted.retain(|(known, _)| *known != bounds);
    if painted.len() == MAX_PAINTED {
@@ -123,7 +123,7 @@ mod tests {
       let bounds = [100.0, 200.0, 300.0, 150.0];
       let gray = |message: u64, inner: &'static str, corners: f32, mouse| {
          let path = [("chat", None), (ROW, Some(message)), (inner, None)];
-         is_gray(bounds, [corners; 4], path.into_iter(), mouse)
+         is_gray(bounds, [corners; 4], path.into_iter(), || mouse)
       };
       assert!(!mark(7, false) && !any());
       assert!(mark(7, true), "the first one");

@@ -375,18 +375,19 @@ struct UserHead<'a> {
 }
 
 /// A page with the deleted messages in it.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Merged {
+   /// Empty if nothing was added.
    pub body:  String,
    /// The messages that were added.
    pub added: Vec<u64>,
 }
 
-/// Adds `lines`, the newest first, to the page `body`. None if none belongs
-/// into it or the page is not what is expected.
+/// Adds `lines`, the newest first, to the page `body`. None if the page is not
+/// what is expected.
 pub(super) fn merge(body: &str, page: Page, lines: &[Line]) -> Option<Merged> {
    if lines.is_empty() {
-      return None;
+      return Some(Merged::default());
    }
    let real: Vec<&RawValue> = serde_json::from_str(body).ok()?;
    let mut ids = Vec::with_capacity(real.len());
@@ -410,7 +411,7 @@ pub(super) fn merge(body: &str, page: Page, lines: &[Line]) -> Option<Merged> {
       .take(page.room(ids.len()))
       .collect();
    if added.is_empty() {
-      return None;
+      return Some(Merged::default());
    }
    let mut all: Vec<(u64, &RawValue)> = ids.into_iter().zip(real).collect();
    all.extend(added.iter().map(|(id, message)| (*id, &**message)));

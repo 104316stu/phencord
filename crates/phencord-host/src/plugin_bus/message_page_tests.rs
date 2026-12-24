@@ -40,7 +40,11 @@ fn lost(ids: &[u64]) -> Vec<Line> {
 
 /// The ids of the merged page, and whether each was added.
 fn merged(real: &[u64], page: Page, added: &[u64]) -> Option<Vec<(u64, bool)>> {
-   let merged = merge(&body(real), page, &lost(added))?;
+   let merged = merge(&body(real), page, &lost(added)).unwrap();
+   if merged.added.is_empty() {
+      assert!(merged.body.is_empty());
+      return None;
+   }
    let all: Vec<Value> = serde_json::from_str(&merged.body).unwrap();
    let marked = |m: &Value| m.get("phencord_deleted").is_some();
    assert_eq!(all.iter().filter(|m| marked(m)).count(), merged.added.len());
@@ -167,7 +171,8 @@ fn text_of_others_stays_text() {
    assert_eq!(all[1]["phencord_deleted"], "R");
    for broken in ["", "{", "[]", r#"{"content":"no author"}"#] {
       lines[0].rest = broken.to_owned();
-      assert!(merge(&body(&[30]), page(Part::Latest, 50), &lines).is_none());
+      let all = merge(&body(&[30]), page(Part::Latest, 50), &lines).unwrap();
+      assert!(all.added.is_empty(), "{broken}");
    }
 }
 

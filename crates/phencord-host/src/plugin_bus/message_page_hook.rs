@@ -28,6 +28,7 @@ use phencord_sigscan::{
    PAGE_ANCHOR_OFF,
    PAGE_CHANNEL_OFF,
    PAGE_LIMIT_FROM_STATE,
+   PAGE_PARSE_FAILED,
    PAGE_PART_OFF,
 };
 
@@ -63,6 +64,8 @@ static ORIG_PARSE: AtomicUsize = AtomicUsize::new(0);
 static STATE_OFF: AtomicUsize = AtomicUsize::new(0);
 static LOGGED_MISSING: AtomicBool = AtomicBool::new(false);
 static LOGGED_SHAPE: AtomicBool = AtomicBool::new(false);
+/// Discord could not read a page with deleted messages in it.
+static BROKEN: AtomicBool = AtomicBool::new(false);
 static LOGGED_OTHER: AtomicBool = AtomicBool::new(false);
 /// How many pages came through, and how many messages were put into them.
 static PAGES: AtomicUsize = AtomicUsize::new(0);
@@ -209,7 +212,8 @@ unsafe extern "C-unwind" fn detour_poll(
    unsafe { orig(out, future, cx) }
 }
 
-/// The answer with the deleted messages of the page in it.
+/// The answer with the deleted messages of the page in it; None if it is left
+/// alone and the plugin has to draw them.
 fn with_deleted(page: Page, body: &str) -> Option<Merged> {
    let hours = store_view::number_setting(PLUGIN, "keepHours").unwrap_or(DEFAULT_KEEP_HOURS);
    let now = SystemTime::now()
@@ -217,8 +221,13 @@ fn with_deleted(page: Page, body: &str) -> Option<Merged> {
       .map_or(0, |d| d.as_secs());
    let oldest = now.saturating_sub((hours * 3_600.0) as u64);
    let lines = store_view::with_entries(PLUGIN, |entries| lines_of(entries, page.channel, oldest))?;
-   let merged = merge(body, page, &lines);
-   let added = merged.as_ref().map_or(0, |merged| merged.added.len());
+   let Some(merged) = merge(body, page, &lines) else {
+      if !LOGGED_SHAPE.swap(true, Ordering::Relaxed) {
+         log::warn!("message_page: an answer looks unexpected, left alone");
+      }
+      return None;
+   };
+   let added = merged.added.len();
    let pages = PAGES.fetch_add(1, Ordering::Relaxed) + 1;
    let all = ADDED.fetch_add(added, Ordering::Relaxed) + added;
    let part = match page.part {
@@ -235,12 +244,29 @@ fn with_deleted(page: Page, body: &str) -> Option<Merged> {
          lines.len()
       );
    }
-   if let Some(merged) = &merged {
-      super::keep_deleted::remember(&merged.added);
-   }
-   let data = serde_json::json!({ "channel_id": page.channel.to_string() });
+   Some(merged)
+}
+
+/// Discord has read the page.
+fn was_read(channel: u64, added: &[u64]) {
+   super::keep_deleted::remember(added);
+   let data = serde_json::json!({ "channel_id": channel.to_string() });
    crate::wasm_bridge::dispatch_gateway_event(PAGE_EVENT, &data);
-   merged
+}
+
+/// Lets Discord read `body`. None if it cannot; `out` may be written again
+/// then.
+///
+/// # Safety
+/// `orig` must be the function the scanner found, `out` a slot for its result.
+unsafe fn read_instead(orig: ParseFn, out: *mut c_void, body: &str) -> Option<*mut c_void> {
+   let read = StrRead::new(body);
+   // SAFETY: Same shape as the reader of Discord. The result owns all it holds:
+   // the answer itself is freed right after this call, too.
+   let result = unsafe { orig(out, &raw const read) };
+   // SAFETY: `orig` has written the result to `out`.
+   let head = unsafe { out.cast::<u64>().read_unaligned() };
+   (head != PAGE_PARSE_FAILED).then_some(result)
 }
 
 unsafe extern "C-unwind" fn detour_parse(out: *mut c_void, read: *const StrRead) -> *mut c_void {
@@ -254,6 +280,7 @@ unsafe extern "C-unwind" fn detour_parse(out: *mut c_void, read: *const StrRead)
    {
       log::info!("message_page: messages were read outside of a page, left alone");
    }
+   let page = page.filter(|_| !BROKEN.load(Ordering::Relaxed));
    let merged = page.and_then(|page| {
       panic::catch_unwind(AssertUnwindSafe(|| {
          // SAFETY: Discord passes a reader that outlives this call.
@@ -271,16 +298,22 @@ unsafe extern "C-unwind" fn detour_parse(out: *mut c_void, read: *const StrRead)
       .ok()
       .flatten()
    });
-   match merged {
-      Some(merged) => {
-         let read = StrRead::new(&merged.body);
-         // SAFETY: Same shape as the reader of Discord. The result owns all it
-         // holds: the answer itself is freed right after this call, too.
-         unsafe { orig(out, &raw const read) }
-      },
-      // SAFETY: Forwards the original arguments.
-      None => unsafe { orig(out, read) },
+   if let Some(merged) = merged.as_ref().filter(|merged| !merged.added.is_empty()) {
+      // SAFETY: `out` is the slot Discord passes for the result.
+      if let Some(result) = unsafe { read_instead(orig, out, &merged.body) } {
+         let _ = panic::catch_unwind(|| was_read(page.map_or(0, |p| p.channel), &merged.added));
+         return result;
+      }
+      // Read once more without them. Only the box of the error is lost.
+      BROKEN.store(true, Ordering::Relaxed);
+      log::error!("message_page: Discord could not read a page with deleted messages, now off");
    }
+   // SAFETY: Forwards the original arguments.
+   let result = unsafe { orig(out, read) };
+   if let Some(page) = page.filter(|_| merged.is_some_and(|merged| merged.added.is_empty())) {
+      let _ = panic::catch_unwind(|| was_read(page.channel, &[]));
+   }
+   result
 }
 
 #[cfg(test)]
@@ -320,6 +353,25 @@ mod tests {
       assert_eq!(read(3, 0, 1), None, "only one message is wanted");
       assert_eq!(read(0, 1, 50), None, "done");
       assert_eq!(read(4, 0, 50), None);
+   }
+
+   #[test]
+   fn a_page_discord_cannot_read_is_noticed() {
+      unsafe extern "C-unwind" fn parse(out: *mut c_void, read: *const StrRead) -> *mut c_void {
+         // SAFETY: The test passes both.
+         unsafe {
+            let is_page = (*read).len > 2;
+            let head = if is_page { 1 } else { PAGE_PARSE_FAILED };
+            out.cast::<u64>().write(head);
+         }
+         out
+      }
+      let mut out = 0_u64;
+      // SAFETY: `out` is live and has room for what `parse` writes.
+      let mut is_read =
+         |body| unsafe { read_instead(parse, (&raw mut out).cast(), body) }.is_some();
+      assert!(is_read("[{}]"));
+      assert!(!is_read("[]"));
    }
 
    #[test]

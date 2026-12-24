@@ -74,6 +74,13 @@ const COPIES_READ: &[u8] = &[
    0x0F, 0x10, 0x02, 0x0F, 0x10, 0x4A, 0x10, 0x0F, 0x10, 0x52, 0x20,
 ];
 const COPIES_WITHIN: usize = 0x40;
+/// `mov [rsi+8], rax` and `mov qword [rsi], -1`: how it says that it failed,
+/// with the result in `rsi`.
+const FAILS: &[u8] = &[
+   0x48, 0x89, 0x46, 0x08, 0x48, 0xC7, 0x06, 0xFF, 0xFF, 0xFF, 0xFF,
+];
+/// First word of a result that is an error.
+pub const PAGE_PARSE_FAILED: u64 = u64::MAX;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessagePageSigs {
@@ -241,8 +248,9 @@ fn parser_of(img: &BinaryImage<'_>, callback: u64) -> Option<u64> {
    let end = callback + own.len() as u64;
    let calls = func_calls(img, callback, end);
    let &(_, parse) = calls.iter().find(|&&(at, _)| at == call)?;
-   let head = code(parse, PARSE_SIZE)?.get(..COPIES_WITHIN)?;
-   memchr::memmem::find(head, COPIES_READ)?;
+   let parser = code(parse, PARSE_SIZE)?;
+   memchr::memmem::find(parser.get(..COPIES_WITHIN)?, COPIES_READ)?;
+   memchr::memmem::find(parser, FAILS)?;
    (calls.len() == 2).then_some(parse)
 }
 
