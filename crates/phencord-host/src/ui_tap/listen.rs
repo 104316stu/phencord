@@ -300,6 +300,17 @@ fn app_propagate_off() -> Option<usize> {
    SYMS.get().and_then(|s| s.app_propagate_off)
 }
 
+/// Keeps the event being dispatched from the listeners that are not called yet.
+///
+/// # Safety
+/// `app` must be null or the live `App` a listener was called with.
+pub(crate) unsafe fn stop_propagation(app: *mut c_void) {
+   if let Some(off) = app_propagate_off().filter(|_| !app.is_null()) {
+      // SAFETY: `off` is the verified `App::propagate_event`, a `bool`.
+      unsafe { *app.cast::<u8>().add(off) = 0 };
+   }
+}
+
 fn is_plugin_active(plugin: usize) -> bool {
    #[cfg(test)]
    if let Some(active) = test_rt::try_is_active(plugin) {

@@ -170,6 +170,14 @@ pub(super) unsafe fn add(
             unsafe { insert_child(div, 0, elem) };
          }
       },
-      _ => {},
+      name => {
+         let message = name
+            .strip_prefix(anchors::EDITED_PREFIX)
+            .and_then(|rest| id.number.or_else(|| rest.parse().ok()));
+         if let Some(message) = message {
+            // SAFETY: as above.
+            unsafe { gpui::old_edits::open_on_click(div, message) };
+         }
+      },
    }
 }

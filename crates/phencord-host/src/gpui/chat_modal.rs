@@ -6,6 +6,7 @@
 //! nor change its own settings.
 
 mod button;
+mod edits;
 mod languages;
 mod permissions;
 mod permissions_view;
@@ -119,8 +120,11 @@ pub(crate) enum Control {
    Style(u8),
    Copy,
    Insert,
-   /// A role or member in the window with the permissions.
+   /// A role or member in the window with the permissions, or a version in the
+   /// one with the edits.
    Entry(u16),
+   /// The edits of the message with this id.
+   OpenEdits(u64),
 }
 
 /// The window for a time.
@@ -153,6 +157,11 @@ enum Window {
    },
    /// The preview last asked for.
    StreamPreview,
+   /// What a message said before, with one of the versions chosen.
+   Edits {
+      message: u64,
+      chosen:  u16,
+   },
 }
 
 /// What else a control does, apart from changing the window.
@@ -213,6 +222,11 @@ impl Picker {
    }
 }
 
+/// A time in the local zone, with its date and day of the week.
+pub(crate) fn full_date(unix: i64) -> String {
+   time::shown(unix + (Clock::live().offset)(unix), 'F')
+}
+
 /// Runs a control on the open window.
 fn control(open: &mut Option<Window>, control: Control, clock: Clock) -> Effect {
    let window = match (control, open.as_mut()) {
@@ -224,7 +238,10 @@ fn control(open: &mut Option<Window>, control: Control, clock: Clock) -> Effect 
          *open = None;
          return Effect::Set(TRANSLATE, AUTO_TRANSLATE, false);
       },
-      (Control::Entry(entry), Some(Window::Permissions { chosen })) => {
+      (
+         Control::Entry(entry),
+         Some(Window::Permissions { chosen } | Window::Edits { chosen, .. }),
+      ) => {
          *chosen = entry;
          return Effect::None;
       },
@@ -395,6 +412,7 @@ pub(super) fn run(pressed: Control) {
       },
       Control::DismissNotice(number) => return notices::dismiss(number),
       Control::OpenTranslate => return show(Window::Translate),
+      Control::OpenEdits(message) => return edits::open(message),
       Control::DismissAlert => {
          let on = !setting(TRANSLATE, ALERT_DISMISSED, false);
          save(TRANSLATE, ALERT_DISMISSED, on.into());

@@ -26,6 +26,8 @@ pub(crate) const REPLY_BAR: &str = "reply-bar";
 pub(crate) const REPLY_BAR_PREFIX: &str = "reply-bar-";
 pub(crate) const REPLY_AVATAR_PREFIX: &str = "reply-avatar-";
 pub(crate) const REPLY_NAME_PREFIX: &str = "reply-name-";
+/// Discord's own "(edited)" of the message whose id follows.
+pub(crate) const EDITED_PREFIX: &str = "edited-";
 pub(crate) const REPLY_EDITED_PREFIX: &str = "reply-edited-";
 pub(crate) const CHAT_ROW_PREFIX: &str = "chat-row-";
 

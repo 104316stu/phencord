@@ -21,6 +21,7 @@ use super::{
    STYLES,
    TRANSLATE,
    Window,
+   edits,
    languages,
    permissions,
    permissions_view,
@@ -121,6 +122,7 @@ pub(crate) fn build() -> Option<RawAnyElement> {
       Window::AutoTranslateOn => auto_translate_on(&b, &config),
       Window::Timestamps(picker) => timestamps(&b, &picker, Clock::live())?,
       Window::StreamPreview => stream_preview::window(&b)?,
+      Window::Edits { message, chosen } => edits::window(&b, message, usize::from(chosen))?,
       Window::Permissions { chosen } => {
          permissions_view::window(&b, &*permissions::shown()?, usize::from(chosen))?
       },
