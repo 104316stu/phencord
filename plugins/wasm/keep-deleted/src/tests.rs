@@ -147,9 +147,11 @@ const CHANNEL: u64 = 900;
 /// Sent on 24 December 2026.
 const BASE: u64 = (1_798_120_800_000 - 1_420_070_400_000) << 22;
 
+/// The first hundred are from different people, the others from one.
 fn say(h: &mut TestHarnessV2<KeepDeleted>, n: u64, content: &str) {
+   let user = n.min(100);
    let m = format!(
-      r#"{{"id":"{}","channel_id":"{CHANNEL}","author":{{"id":"7","username":"u{n}","global_name":null}},"content":"{content}"}}"#,
+      r#"{{"id":"{}","channel_id":"{CHANNEL}","author":{{"id":"{user}","username":"u{n}","global_name":null,"avatar":"a_{user}"}},"content":"{content}"}}"#,
       BASE + n
    );
    h.dispatch_incoming(&m);
@@ -160,27 +162,47 @@ fn remove(h: &mut TestHarnessV2<KeepDeleted>, n: u64) {
    delete(h, &format!(r#"{{"id":"{}"}}"#, BASE + n));
 }
 
-/// Draws a message; returns the texts below it and whether it is marked.
-fn draw(h: &mut TestHarnessV2<KeepDeleted>, n: u64) -> (Vec<String>, bool) {
+fn draw_row(h: &mut TestHarnessV2<KeepDeleted>, n: u64) -> Vec<UiOp> {
    let mut node = row("msg");
    if h.plugin().known.channel_of(BASE + n).is_some() {
       node.id_number = Some(BASE + n);
    } else {
       node.automation_id = Some(format!("chat-messages-{CHANNEL}-{}", BASE + n));
    }
+   h.dispatch_ui(&node)
+}
+
+/// What the host is told about the messages drawn below one.
+fn kinds(h: &mut TestHarnessV2<KeepDeleted>, n: u64) -> Vec<String> {
+   let kind = |op| {
+      let UiOp::PushElement(UiElement::Column(b)) = op else {
+         return None;
+      };
+      let Some(UiLeafElement::Icon(icon)) = b.children.into_iter().next() else {
+         panic!("no kind");
+      };
+      icon
+         .icon_name
+         .strip_prefix("KeepDeleted:lost:")
+         .map(str::to_owned)
+   };
+   draw_row(h, n).into_iter().filter_map(kind).collect()
+}
+
+/// Draws a message; returns the texts below it and whether it is marked.
+fn draw(h: &mut TestHarnessV2<KeepDeleted>, n: u64) -> (Vec<String>, bool) {
    let (mut texts, mut red) = (Vec::new(), false);
-   for op in h.dispatch_ui(&node) {
+   for op in draw_row(h, n) {
       match op {
          UiOp::PushElement(UiElement::Leaf(UiLeafElement::Icon(_))) => red = true,
-         UiOp::PushElement(UiElement::Row(b) | UiElement::Column(b)) => {
-            texts.extend(b.children.into_iter().map(|c| {
+         UiOp::PushElement(UiElement::Column(b)) => {
+            texts.extend(b.children.into_iter().skip(1).map(|c| {
                match c {
                   UiLeafElement::Text(t) => t.text,
                   other => panic!("{other:?}"),
                }
             }));
          },
-         UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(t))) => texts.push(t.text),
          UiOp::Hide => texts.push("hidden".to_owned()),
          other => panic!("{other:?}"),
       }
@@ -227,25 +249,24 @@ fn deleted_messages_stand_where_they_were_after_a_restart() {
    assert!(!red);
    assert_eq!(texts, [
       "u2",
-      "Today at 14:00",
-      "text 2",
-      "second\\line",
+      "14:00",
+      "text 2\nsecond\\line",
       "u3",
-      "Today at 14:00",
-      "text 3",
-      "second\\line"
+      "14:00",
+      "text 3\nsecond\\line"
    ]);
+   assert_eq!(kinds(&mut h, 1), ["R:0:2:a_2", "R:1:3:a_3"]);
    assert_eq!((draw(&mut h, 4), draw(&mut h, 5)), (none(), none()));
 
    // Discord had one in its own cache after all.
    say(&mut h, 3, "text 3");
    assert_eq!(draw(&mut h, 3), (Vec::new(), true));
    assert_eq!(draw(&mut h, 1).0[0], "u2");
-   assert_eq!(draw(&mut h, 1).0.len(), 4);
+   assert_eq!(draw(&mut h, 1).0.len(), 3);
    // The same element, found by its other name.
    let mut node = row(&format!("message-row-{}", BASE + 1));
    node.automation_id = Some(format!("chat-messages-{CHANNEL}-{}", BASE + 1));
-   assert_eq!(h.dispatch_ui(&node).len(), 2);
+   assert_eq!(h.dispatch_ui(&node).len(), 1);
    node.matched_target_idx = 2;
    assert!(h.dispatch_ui(&node).is_empty(), "not drawn twice");
 
@@ -346,7 +367,7 @@ fn a_large_log_is_read_bit_by_bit_and_never_logged() {
    say(&mut h, 0, "there");
    let (texts, _) = draw(&mut h, 0);
    assert_eq!(texts[0], "94 more deleted messages");
-   assert!(texts.iter().any(|t| t == "u1500"));
+   assert!(texts.iter().any(|t| t == "u1495"));
    // Clearing many takes more than one call, also on disk.
    let target = MenuTarget {
       kind:       MenuKind::Channel,
@@ -384,4 +405,41 @@ fn what_a_message_says_is_read_as_discord_shows_it() {
    assert!(read(r#"{"id":"1","channel_id":"2","author":{"id":"7"},"content":null}"#).is_none());
    let hidden = r#"{"id":"1","channel_id":"2","author":{"id":"7"},"content":"x","flags":64}"#;
    assert!(crate::known::read(hidden).is_none(), "ephemeral");
+}
+
+#[test]
+fn messages_of_one_author_stand_together() {
+   let mut h = started();
+   for n in 101..=106 {
+      say(&mut h, n, "x");
+   }
+   for n in [102, 103, 105] {
+      remove(&mut h, n);
+   }
+   let mut h = restart(&mut h, 60);
+   for n in [101, 104, 105, 106] {
+      say(&mut h, n, "x");
+   }
+   assert_eq!(kinds(&mut h, 101), ["R", "R"], "the author is above");
+   remove(&mut h, 101);
+   assert_eq!(kinds(&mut h, 101), ["P", "P"], "the row is red already");
+   // Without knowing who wrote the one above.
+   let mut h = restart(&mut h, 60);
+   say(&mut h, 1, "x");
+   assert_eq!(kinds(&mut h, 1), ["R:0:100:a_100", "R", "R", "R"]);
+}
+
+#[test]
+fn lines_of_the_first_version_are_read() {
+   let mut h = TestHarnessV2::<KeepDeleted>::new();
+   h.host_mut().v1.unix_ms = 1_798_120_860_000;
+   let line = format!(
+      "0\n{}\t1798120800\t{CHANNEL}\tR\tu2\t[a.png]\ta\\nb",
+      BASE + 2
+   );
+   h.host_mut().v1.store.insert("log.0".to_owned(), line);
+   h.enable().unwrap();
+   say(&mut h, 1, "x");
+   assert_eq!(draw(&mut h, 1).0, ["u2", "14:00", "a\nb\n[a.png]"]);
+   assert_eq!(kinds(&mut h, 1), ["R:0:0:"]);
 }

@@ -1,11 +1,11 @@
 //! How deleted messages are drawn that Discord itself does not have any more,
-//! after a restart. They stand below the message before them, as text: a plugin
-//! cannot give a message back to Discord.
+//! after a restart. They stand below the message before them, and the host
+//! draws them: a plugin cannot give a message back to Discord.
 
 use phencord_sdk::{
    UiBoxSpec,
-   UiColor,
    UiElement,
+   UiIconSpec,
    UiLeafElement,
    UiOp,
    UiTextSpec,
@@ -20,87 +20,118 @@ use crate::known::{
 pub const MAX_SHOWN: usize = 6;
 /// Text drawn below one message; each frame it has to be made anew.
 pub const MAX_BYTES: usize = 6_000;
-/// The host takes 512 bytes per text and 16 texts per column.
-const MAX_LINE_BYTES: usize = 500;
-const MAX_LINES: usize = 15;
+/// The host takes 512 bytes per text and 16 children per column: the kind, name
+/// and time are the others.
+const MAX_PART_BYTES: usize = 500;
+const MAX_PARTS: usize = 13;
+const LOST: &str = "KeepDeleted:lost:";
 
-fn text(text: String, color: &str, size: Option<f32>, bold: bool) -> UiLeafElement {
-   UiLeafElement::Text(UiTextSpec {
-      text,
-      color: Some(UiColor::SemanticToken(color.to_owned())),
-      font_size_px: size,
-      bold,
-      tooltip: None,
-   })
-}
+/// Discord shows the author again after this many seconds.
+const GROUP_SECS: i64 = 7 * 60;
 
-/// Cuts a message into texts the host takes.
-fn lines(message: &Text, mut left: usize) -> Vec<String> {
-   let mut out = Vec::new();
-   let all = message.content.split('\n').chain(message.extra.split('\n'));
-   for mut line in all.filter(|line| !line.trim().is_empty()) {
-      while !line.is_empty() {
-         if out.len() == MAX_LINES || left == 0 {
-            out.push("…".to_owned());
-            return out;
-         }
-         let mut part = cut(line, MAX_LINE_BYTES.min(left));
-         if part.is_empty() {
-            left = 0;
-            continue;
-         }
-         if part.len() < line.len() {
-            part = part.rfind(' ').map_or(part, |at| &part[..=at]);
-         }
-         left -= part.len();
-         line = &line[part.len()..];
-         out.push(part.trim_end().to_owned());
-      }
-   }
-   out
-}
-
-/// A deleted message with the time to show; `red` as it is marked.
+/// A deleted message with the time to show; `red` if it needs a background.
 pub struct Missing {
    pub text: Text,
+   pub sent: i64,
    pub time: String,
    pub red:  bool,
 }
 
-/// Draws `missing` at the end of a message; `more` were left out before them.
-pub fn draw(missing: &[Missing], more: usize) -> Vec<UiOp> {
-   let mut ops = Vec::with_capacity(missing.len() * 2 + 1);
+/// The author and the time of a message.
+#[derive(Clone, Copy)]
+pub struct Sent<'a> {
+   pub user: u64,
+   pub name: &'a str,
+   pub at:   i64,
+}
+
+impl Sent<'_> {
+   /// Whether a message right after this one is shown without its author.
+   fn is_followed_by(self, next: Sent<'_>) -> bool {
+      let same = if self.user == 0 || next.user == 0 {
+         !self.name.is_empty() && self.name == next.name
+      } else {
+         self.user == next.user
+      };
+      same && next.at - self.at < GROUP_SECS
+   }
+}
+
+/// An element for the host, which draws it like a message of Discord; see
+/// `phencord_host::gpui::lost_message`.
+fn element<'a>(kind: &str, texts: impl IntoIterator<Item = &'a str>) -> UiOp {
+   let icon = UiLeafElement::Icon(UiIconSpec {
+      icon_name: format!("{LOST}{kind}"),
+      size_px:   None,
+      color:     None,
+      tooltip:   None,
+   });
+   let texts = texts.into_iter().map(|text| {
+      UiLeafElement::Text(UiTextSpec {
+         text:         text.to_owned(),
+         color:        None,
+         font_size_px: None,
+         bold:         false,
+         tooltip:      None,
+      })
+   });
+   UiOp::PushElement(UiElement::Column(UiBoxSpec {
+      gap_px:     None,
+      padding_px: None,
+      children:   std::iter::once(icon).chain(texts).collect(),
+   }))
+}
+
+/// All a message says, at most about `bytes` of it.
+fn body(message: &Text, bytes: usize) -> String {
+   let mut out = cut(&message.content, bytes).to_owned();
+   if out.len() < message.content.len() {
+      out.push('…');
+   } else if !message.extra.is_empty() {
+      if !out.is_empty() {
+         out.push('\n');
+      }
+      out.push_str(&message.extra);
+   }
+   out
+}
+
+/// Cuts a text into parts the host takes and joins again.
+fn parts(mut text: &str) -> impl Iterator<Item = &str> {
+   std::iter::from_fn(move || {
+      let part = cut(text, MAX_PART_BYTES);
+      text = &text[part.len()..];
+      (!part.is_empty()).then_some(part)
+   })
+   .take(MAX_PARTS)
+}
+
+/// Draws `missing` at the end of the message `before` them; `more` were left
+/// out between.
+pub fn draw(before: Option<Sent<'_>>, missing: &[Missing], more: usize) -> Vec<UiOp> {
+   let mut ops = Vec::with_capacity(missing.len() + 1);
+   let mut last = before;
    if more > 0 {
       let hint = format!("{more} more deleted messages");
-      ops.push(UiOp::PushElement(UiElement::Leaf(text(
-         hint,
-         "text-muted",
-         Some(12.0),
-         false,
-      ))));
+      ops.push(element("hint", [hint.as_str()]));
+      last = None;
    }
-   for one in missing {
-      let color = if one.red {
-         "text-danger"
-      } else {
-         "text-normal"
+   for (number, one) in missing.iter().enumerate() {
+      let sent = Sent {
+         user: one.text.user,
+         name: &one.text.name,
+         at:   one.sent,
       };
-      ops.push(UiOp::PushElement(UiElement::Row(UiBoxSpec {
-         gap_px:     Some(8.0),
-         padding_px: None,
-         children:   vec![
-            text(one.text.name.clone(), "text-strong", None, true),
-            text(one.time.clone(), "text-muted", Some(12.0), false),
-         ],
-      })));
-      ops.push(UiOp::PushElement(UiElement::Column(UiBoxSpec {
-         gap_px:     Some(2.0),
-         padding_px: None,
-         children:   lines(&one.text, MAX_BYTES / missing.len())
-            .into_iter()
-            .map(|line| text(line, color, None, false))
-            .collect(),
-      })));
+      let look = if one.red { "R" } else { "P" };
+      let text = body(&one.text, MAX_BYTES / missing.len());
+      if last.is_some_and(|last| last.is_followed_by(sent)) {
+         ops.push(element(look, parts(&text)));
+      } else {
+         let kind = format!("{look}:{number}:{}:{}", one.text.user, one.text.avatar);
+         let author = [cut(&one.text.name, MAX_PART_BYTES), one.time.as_str()];
+         ops.push(element(&kind, author.into_iter().chain(parts(&text))));
+      }
+      last = Some(sent);
    }
    ops
 }
@@ -111,14 +142,14 @@ pub fn sent_at(id: u64) -> i64 {
    i64::try_from(((id >> 22) + DISCORD_EPOCH_MS) / 1_000).unwrap_or(0)
 }
 
-/// `Today at 14:05`; both times are local ones, in seconds.
+/// `14:05` for today; both times are local ones, in seconds.
 pub fn when(sent: i64, now: i64) -> String {
    const DAY: i64 = 86_400;
    let clock = sent.rem_euclid(DAY) / 60;
    let clock = format!("{:02}:{:02}", clock / 60, clock % 60);
    let day = sent.div_euclid(DAY);
    match now.div_euclid(DAY) - day {
-      0 => format!("Today at {clock}"),
+      0 => clock,
       1 => format!("Yesterday at {clock}"),
       _ => {
          let (y, m, d) = date(day);
@@ -147,7 +178,7 @@ mod tests {
    #[test]
    fn times_read_like_discords() {
       let at = |d: i64, h: i64, m: i64| d * 86_400 + h * 3_600 + m * 60;
-      assert_eq!(when(at(20_811, 9, 5), at(20_811, 23, 0)), "Today at 09:05");
+      assert_eq!(when(at(20_811, 9, 5), at(20_811, 23, 0)), "09:05");
       assert_eq!(
          when(at(20_811, 23, 59), at(20_812, 0, 1)),
          "Yesterday at 23:59"
@@ -158,31 +189,30 @@ mod tests {
 
    #[test]
    fn long_messages_stay_within_what_the_host_takes() {
-      let message = Text {
-         name:    String::new(),
+      let mut message = Text {
          content: "wörter 🎉 ".repeat(900),
-         extra:   "[a.png]".to_owned(),
-      };
-      let all = lines(&message, MAX_BYTES);
-      assert!(all.len() <= MAX_LINES + 1);
-      assert!(all.iter().all(|l| l.len() <= 512));
-      assert_eq!(all.last().map(String::as_str), Some("…"));
-      assert_eq!(lines(&message, 0), ["…"]);
-      assert_eq!(
-         lines(
-            &Text {
-               name:    String::new(),
-               content: "a\n\nb".to_owned(),
-               extra:   "[c]".to_owned(),
-            },
-            100
-         ),
-         ["a", "b", "[c]"]
-      );
-      let emoji = Text {
-         content: "🎉".repeat(300),
+         extra: "[a.png]".to_owned(),
          ..Text::default()
       };
-      assert_eq!(lines(&emoji, 6), ["🎉", "…"], "never within a character");
+      let text = body(&message, MAX_BYTES);
+      assert!(text.ends_with('…') && text.len() <= MAX_BYTES + 3);
+      let all: Vec<&str> = parts(&text).collect();
+      assert!(all.len() <= MAX_PARTS && all.iter().all(|p| p.len() <= 512));
+      assert_eq!(all.concat(), text, "nothing is lost");
+      message.content = "a\n\nb".to_owned();
+      assert_eq!(body(&message, 100), "a\n\nb\n[a.png]");
+      message.content.clear();
+      assert_eq!(body(&message, 100), "[a.png]");
+   }
+
+   #[test]
+   fn the_author_is_shown_again_after_a_while() {
+      let sent = |user, name, at| Sent { user, name, at };
+      let first = sent(1, "a", 1_000);
+      assert!(first.is_followed_by(sent(1, "b", 1_419)));
+      assert!(!first.is_followed_by(sent(1, "a", 1_420)));
+      assert!(!first.is_followed_by(sent(2, "a", 1_001)));
+      assert!(first.is_followed_by(sent(0, "a", 1_001)), "an old line");
+      assert!(!sent(0, "", 1).is_followed_by(sent(0, "", 1)));
    }
 }
