@@ -22,6 +22,7 @@ mod server_hints_bridge;
 mod settings_diff;
 mod snapshot;
 mod store;
+pub(crate) mod store_view;
 mod toolbox;
 mod v2_backend_policy;
 mod v2_backend_wave3;
@@ -262,6 +263,9 @@ impl WasmBridgeState {
          .backend
          .get_or_insert_with(|| Arc::new(LoaderHostBackend::new(Arc::clone(&self.config))))
          .clone();
+      if created_backend {
+         store_view::set(Some(Arc::clone(&backend)));
+      }
       let host = self
          .host
          .get_or_insert_with(|| WasmPluginHost::new(Arc::clone(&backend) as Arc<_>));
@@ -742,6 +746,7 @@ pub(crate) fn reset_for_tests() {
       let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
       st.drop_host();
       st.backend = None;
+      store_view::set(None);
       st.last_config_gen = 0;
       st.last_rejected = 0;
       st.last_forbidden = 0;

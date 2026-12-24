@@ -49,6 +49,8 @@ pub const TARGET_MOSAIC: u16 = 8;
 
 /// An embed with a frame of its own; GIFs and players have other ids.
 const EMBED_ARTICLE: &str = "embed-article-";
+/// The box around an embed that plays something, such as a YouTube video.
+const EMBED_BOX: &str = "el";
 
 const MESSAGE_PREFIXES: &[&str] = &[
    "message-row-",
@@ -346,20 +348,16 @@ impl HideAttachments {
 
    /// Whether `node` is the one element of the message to say "Media Hidden".
    fn says_hidden(&mut self, msg: u64, node: &UiNodeSnapshot) -> bool {
-      let name = match node.matched_target_idx {
-         TARGET_MOSAIC => "mosaic",
-         TARGET_EMBED => {
-            match node.id_name.as_deref() {
-               Some(id) if id.starts_with(EMBED_ARTICLE) => id,
-               _ => return false,
-            }
-         },
+      let name = match (node.matched_target_idx, node.id_name.as_deref()) {
+         (TARGET_MOSAIC, _) => "mosaic".to_owned(),
+         (TARGET_EMBED, Some(id)) if id.starts_with(EMBED_ARTICLE) => id.to_owned(),
+         (TARGET_EMBED, Some(EMBED_BOX)) => format!("{EMBED_BOX}-{}", node.id_number.unwrap_or(0)),
          _ => return false,
       };
       if self.notices.len() > MAX_HIDDEN {
          self.notices.clear();
       }
-      self.notices.entry(msg).or_insert_with(|| name.to_owned()) == name
+      self.notices.entry(msg).or_insert_with(|| name.clone()) == &name
    }
 
    pub fn apply_enable(&mut self, cx: &mut CxV2<'_, NoSettings>) -> Result<(), PluginError> {
@@ -453,17 +451,23 @@ impl PluginV2 for HideAttachments {
       self.note_view(msg, node.view_id, true);
       if self.is_hidden(msg) {
          self.log_kind(cx, node);
-         if node.child_count == 1 && self.says_hidden(msg, node) {
-            return vec![
-               UiOp::RemoveChild(0),
-               UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(UiTextSpec {
+         let is_box = node.matched_target_idx == TARGET_EMBED
+            && node.id_name.as_deref() == Some(EMBED_BOX);
+         if (node.child_count == 1 || is_box) && self.says_hidden(msg, node) {
+            let mut ops: Vec<UiOp> = (0..node.child_count)
+               .rev()
+               .map(UiOp::RemoveChild)
+               .collect();
+            ops.push(UiOp::PushElement(UiElement::Leaf(UiLeafElement::Text(
+               UiTextSpec {
                   text:         "Media Hidden".to_owned(),
                   color:        Some(UiColor::SemanticToken("text-muted".to_owned())),
                   font_size_px: Some(16.0),
                   bold:         false,
                   tooltip:      None,
-               }))),
-            ];
+               },
+            ))));
+            return ops;
          }
          vec![UiOp::Hide]
       } else {

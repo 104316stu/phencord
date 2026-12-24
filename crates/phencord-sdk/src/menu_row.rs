@@ -40,10 +40,12 @@ pub struct MenuRowParent {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MenuRowStyle {
    /// Name of a Mana icon (`Language`, `Copy`, ...).
-   pub icon:   Option<String>,
+   pub icon:    Option<String>,
    /// The place of the row, or of its parent when it is in a submenu.
-   pub place:  MenuRowPlace,
-   pub parent: Option<MenuRowParent>,
+   pub place:   MenuRowPlace,
+   pub parent:  Option<MenuRowParent>,
+   /// Ids of Discord's own rows that the menu is shown without.
+   pub without: Vec<String>,
 }
 
 impl MenuRowStyle {
@@ -74,6 +76,9 @@ impl MenuRowStyle {
          let icon = parent.icon.as_deref().unwrap_or_default();
          field('p', &[&parent.id, &parent.label, icon]);
       }
+      if !self.without.is_empty() {
+         field('x', &[&anchors(&self.without)]);
+      }
       out
    }
 
@@ -94,6 +99,10 @@ impl MenuRowStyle {
             Some('a') => style.place = MenuRowPlace::After(parts()),
             Some('g') => style.place = MenuRowPlace::GroupEnd(parts()),
             Some('l') => style.place = MenuRowPlace::BeforeLastGroup,
+            Some('x') => {
+               style.without = parts();
+               style.without.retain(|id| !id.is_empty());
+            },
             Some('p') => {
                let mut parts = value.split(PART);
                if let (Some(id), Some(label)) = (parts.next(), parts.next()) {
@@ -194,6 +203,14 @@ impl MenuRow {
       self
    }
 
+   /// Leaves these rows of Discord out of a menu of a message, server, channel
+   /// or role that has this row.
+   #[must_use]
+   pub fn without(mut self, ids: &[&str]) -> Self {
+      self.style.without = owned(ids);
+      self
+   }
+
    pub fn build(self) -> DynamicMenuItem {
       let plain = self.style == MenuRowStyle::default();
       DynamicMenuItem {
@@ -227,6 +244,7 @@ mod tests {
             .after(&["open-native-link"])
             .in_submenu("search-image", "Search Image", Some("MagnifyingGlass")),
          MenuRow::new("a", "A").in_submenu("more", "More", None),
+         MenuRow::new("a", "A").without(&["edit", "reply"]),
       ];
       for row in styles {
          let style = row.style.clone();

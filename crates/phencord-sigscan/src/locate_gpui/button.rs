@@ -16,6 +16,9 @@ use crate::{
    locate_settings::resolve_real_call,
 };
 
+/// Size of a `SharedString`.
+const TEXT_BYTES: usize = 0x18;
+
 pub(super) struct ButtonSigs {
    pub(super) button_new_va:        u64,
    pub(super) action_row_va:        u64,
@@ -26,6 +29,7 @@ pub(super) struct ButtonSigs {
    pub(super) button_icon_only_off: Option<usize>,
    pub(super) button_icon_size_off: Option<usize>,
    pub(super) button_tooltip_off:   Option<usize>,
+   pub(super) button_tip_text_off:  Option<usize>,
    pub(super) button_label_off:     Option<usize>,
    pub(super) button_min_width_off: Option<usize>,
    pub(super) button_bg_off:        Option<usize>,
@@ -122,6 +126,8 @@ pub(super) fn locate_button_and_action_row(
    let mut ffff_reg: Option<u8> = None;
    let mut icon_off: Option<usize> = None;
    let mut button_tooltip_off: Option<usize> = None;
+   let mut ff_reg: Option<u8> = None;
+   let mut none_offs: HashSet<usize> = HashSet::new();
    let mut zero_u32_offs: Vec<usize> = Vec::new();
    let mut button_label_off: Option<usize> = None;
    let mut neg1_reg: Option<u8> = None;
@@ -181,6 +187,11 @@ pub(super) fn locate_button_and_action_row(
             if value == 0xFFFF {
                ffff_reg = Some(reg);
             }
+            if value == 0xFF {
+               ff_reg = Some(reg);
+            } else if Some(reg) == ff_reg {
+               ff_reg = None;
+            }
             if value == 0xFFFF_FFFF || value == u64::MAX {
                neg1_reg = Some(reg);
             } else if Some(reg) == neg1_reg {
@@ -209,6 +220,9 @@ pub(super) fn locate_button_and_action_row(
                && (0x100..=0x260).contains(&offset)
             {
                button_label_off = Some((offset as usize) - 0x10);
+            }
+            if size == 1 && (imm == Some(0xFF) || (ff_reg.is_some() && reg == ff_reg)) {
+               none_offs.insert(offset as usize);
             }
             // On which side the tooltip is, none without it. `0xffff` too, but
             // well past the icon.
@@ -257,6 +271,12 @@ pub(super) fn locate_button_and_action_row(
          _ => {},
       }
    }
+
+   // Eight optional texts follow the label. `Button::render` takes the sixth
+   // for the tooltip, else the label.
+   let button_tip_text_off = button_label_off
+      .filter(|label| (1..=8).all(|at| none_offs.contains(&(label + at * TEXT_BYTES))))
+      .map(|label| label + 6 * TEXT_BYTES);
 
    zero_u32_offs.sort_unstable();
    zero_u32_offs.dedup();
@@ -309,6 +329,7 @@ pub(super) fn locate_button_and_action_row(
       button_icon_only_off,
       button_icon_size_off,
       button_tooltip_off,
+      button_tip_text_off,
       button_label_off,
       button_min_width_off,
       button_bg_off,

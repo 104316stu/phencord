@@ -226,10 +226,22 @@ impl Builder {
          return d;
       };
       // Without a click of its own, so that clicks go on to what is below.
-      let mut cover = self.icon_glyph(id, Some(icon), "");
-      if let Some(off) = self.sym.button_icon_only_off {
-         cover.put(off, 1u8);
-      }
+      // With an icon only it is as wide as high, and says its label.
+      let mut cover = match self.sym.button_tip_text_off {
+         Some(off) => {
+            let mut cover = self.icon_glyph(id, None, "");
+            self.set_owned_text(&mut cover, off, text);
+            cover
+         },
+         None => {
+            let mut cover = self.icon_glyph(id, Some(icon), "");
+            if let Some(off) = self.sym.button_icon_only_off {
+               cover.put(off, 1u8);
+            }
+            self.set_owned_label(&mut cover, text);
+            cover
+         },
+      };
       for off in [self.sym.button_fg_off, self.sym.button_hover_fg_off] {
          if let Some(off) = off {
             cover.put(off, 1u32);
@@ -244,7 +256,6 @@ impl Builder {
          cover.put(off, 1u32);
          cover.put(off + 4, width);
       }
-      self.set_owned_label(&mut cover, text);
       self.set_tooltip_side(&mut cover, TooltipSide::Bottom);
       let place = self.style_div(self.flex(self.raw_div()), |s| {
          s.position(POSITION_ABSOLUTE);

@@ -141,6 +141,8 @@ pub struct GpuiSigs {
    #[serde(default)]
    pub button_tooltip_off:        Option<usize>,
    #[serde(default)]
+   pub button_tip_text_off:       Option<usize>,
+   #[serde(default)]
    pub button_label_off:          Option<usize>,
    #[serde(default)]
    pub button_min_width_off:      Option<usize>,
@@ -466,6 +468,7 @@ pub fn locate_gpui_from_refs(
       button_icon_only_off: btn.button_icon_only_off,
       button_icon_size_off: btn.button_icon_size_off,
       button_tooltip_off: btn.button_tooltip_off,
+      button_tip_text_off: btn.button_tip_text_off,
       button_label_off: btn.button_label_off,
       button_min_width_off: btn.button_min_width_off,
       button_bg_off: btn.button_bg_off,

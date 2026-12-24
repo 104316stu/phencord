@@ -63,6 +63,8 @@ pub(crate) struct PreparedMenuItem {
    pub(super) icon:    Option<&'static str>,
    pub(super) danger:  bool,
    pub(super) place:   MenuPlace,
+   /// Ids of Discord's own rows to leave out.
+   pub(super) without: Vec<String>,
    /// Whether the row opens a submenu; `slot_id` is one of `submenu` then.
    pub(super) submenu: bool,
    pub(super) slot_id: u64,
@@ -372,6 +374,7 @@ pub(super) fn prepare_row(
       icon: item.icon,
       danger: item.danger,
       place: item.place,
+      without: item.without,
       submenu,
       slot_id,
    }

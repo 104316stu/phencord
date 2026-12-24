@@ -243,6 +243,8 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
    pl_wave3.extend_targets(&mut all_targets);
    let pl_embed_script = locate_plugins::EmbedScriptAnchors::collect(img);
    pl_embed_script.extend_targets(&mut all_targets);
+   let pl_message_page = locate_plugins::MessagePageAnchors::collect(img);
+   pl_message_page.extend_targets(&mut all_targets);
 
    let action_anchors = locate_actions::ActionAnchors::collect(img);
    action_anchors.extend_targets(&mut all_targets);
@@ -498,6 +500,7 @@ pub fn locate_all(img: &BinaryImage<'_>) -> ScanReport {
          );
          hooks.document_script_rva =
             locate_plugins::locate_document_script(img, &pl_embed_script, &refs);
+         hooks.message_page = locate_plugins::locate_message_page(img, &pl_message_page, &refs);
          hooks
       }),
       actions,

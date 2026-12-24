@@ -28,6 +28,7 @@ mod dm_pins;
 #[cfg(test)] mod dm_pins_tests;
 mod embed_script;
 mod message_gates;
+mod message_page;
 mod old_edits;
 #[cfg(test)] mod old_edits_tests;
 mod presence;
@@ -93,6 +94,18 @@ pub use message_gates::MessageGateSigs;
 pub(crate) use message_gates::{
    MessageGateAnchors,
    locate_message_gates,
+};
+pub(crate) use message_page::{
+   MessagePageAnchors,
+   locate_message_page,
+};
+pub use message_page::{
+   MessagePageSigs,
+   PAGE_ANCHOR_OFF,
+   PAGE_CHANNEL_OFF,
+   PAGE_LIMIT_FROM_STATE,
+   PAGE_PARSE_FAILED,
+   PAGE_PART_OFF,
 };
 pub use old_edits::{
    MAX_EDIT_ROWS,
@@ -171,6 +184,9 @@ pub struct PluginHookSigs {
    #[serde(default)]
    pub delete_handler_rva:          Option<u64>,
    pub remove_message_rva:          Option<u64>,
+   /// How Discord loads a page of messages. Powers `KeepDeleted`.
+   #[serde(default)]
+   pub message_page:                Option<MessagePageSigs>,
    /// Voice channel join guard `should_skip_voice_join(window, channel_id,
    /// flag, app) -> bool`. Powers `VoiceChatDoubleClick` (`vcDoubleClick`).
    pub voice_join_guard_rva:        Option<u64>,
@@ -499,6 +515,7 @@ pub(crate) fn locate_plugin_hooks_from_refs(
       delete_handler_rva,
       remove_message_rva: delete_handler_rva
          .and_then(|rva| delete_handler::locate_remove(img, rva)),
+      message_page: None,
       voice_join_guard_rva,
       experiments_page_vis_rva,
       presence_update_rva,

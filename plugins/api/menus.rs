@@ -132,6 +132,8 @@ pub struct MenuItemSpec {
    pub place:    MenuPlace,
    /// The rows of its submenu. A row with a submenu is not clickable itself.
    pub children: Vec<Self>,
+   /// Ids of Discord's own rows to leave out of the menu.
+   pub without:  Vec<String>,
    /// Callback executed on click (only while the owning plugin remains active).
    pub on_click: MenuClickHandler,
 }
@@ -151,6 +153,7 @@ impl MenuItemSpec {
          danger: false,
          place: MenuPlace::End,
          children: Vec::new(),
+         without: Vec::new(),
          on_click: Arc::new(on_click),
       }
    }

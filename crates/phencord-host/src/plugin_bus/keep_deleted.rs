@@ -37,12 +37,19 @@ use super::{
       is_policy_enabled,
    },
 };
+use crate::wasm_bridge::store_view::{
+   self,
+   Ignored,
+};
 
 const MAX_SEEN: usize = 16_384;
 /// A delete carries three ids.
 const MAX_DELETE_LEN: usize = 1_024;
 const MAX_MESSAGE_LEN: usize = 2 * 1024 * 1024;
 const FLAG_EPHEMERAL: u64 = 1 << 6;
+/// In Vencord one plugin logs edits and deletes; here this one has the settings
+/// for whom to leave out.
+const SETTINGS_OF: &str = "messageLogger";
 /// Success result of the handler.
 const HANDLED: i64 = -2;
 
@@ -80,17 +87,24 @@ impl Seen {
 #[derive(Deserialize)]
 struct MessageHead<'a> {
    #[serde(borrow)]
-   id:      &'a str,
-   #[serde(rename = "author")]
-   _author: AuthorHead<'a>,
+   id:         &'a str,
+   #[serde(borrow)]
+   author:     AuthorHead<'a>,
    #[serde(default)]
-   flags:   u64,
+   flags:      u64,
+   #[serde(default, borrow)]
+   channel_id: Option<&'a str>,
+   /// Not in the pages of a channel.
+   #[serde(default, borrow)]
+   guild_id:   Option<&'a str>,
 }
 
 #[derive(Deserialize)]
 struct AuthorHead<'a> {
-   #[serde(borrow, rename = "id")]
-   _id: &'a str,
+   #[serde(borrow)]
+   id:  &'a str,
+   #[serde(default)]
+   bot: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -102,14 +116,57 @@ struct DeleteHead<'a> {
 /// Remembers the id of a parsed message.
 pub(super) fn record_message(raw: &[u8]) {
    if raw.len() <= MAX_MESSAGE_LEN {
-      if let Some(id) = message_id(raw) {
+      let ignored = store_view::ignored(SETTINGS_OF);
+      if let Some(id) = message_id(raw, &ignored) {
          SEEN.lock().unwrap_or_else(PoisonError::into_inner).add(id);
       }
    }
 }
 
-fn message_id(raw: &[u8]) -> Option<u64> {
+/// Deleted messages Discord got back: it finds out by itself that the server
+/// does not have them.
+pub(super) fn remember(ids: &[u64]) {
+   let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+   for &id in ids {
+      seen.add(id);
+   }
+}
+
+/// Tells the plugin with a field of the message that it is not kept, so that
+/// it is not saved either. Discord ignores fields it does not know.
+pub(super) fn note_ignored(message: &mut serde_json::Value) {
+   if !is_policy_enabled(POLICY_KEEP_DELETED) {
+      return;
+   }
+   let id = message.get("id").and_then(serde_json::Value::as_str);
+   let Some(id) = id.and_then(|id| id.parse().ok()) else {
+      return;
+   };
+   let is_seen = {
+      let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+      seen.ids.contains(&id)
+   };
+   if let Some(fields) = message.as_object_mut().filter(|_| !is_seen) {
+      fields.insert("phencord_ignored".to_owned(), true.into());
+   }
+}
+
+fn message_id(raw: &[u8], ignored: &Ignored) -> Option<u64> {
    let msg: MessageHead<'_> = serde_json::from_slice(raw).ok()?;
+   let author = msg.author.id;
+   let is_own = || {
+      author
+         .parse()
+         .is_ok_and(crate::plugins::api::is_own_account)
+   };
+   let among = [Some(author), msg.channel_id, msg.guild_id];
+   let is_listed = among
+      .iter()
+      .zip(&ignored.ids)
+      .any(|(id, ids)| id.is_some_and(|id| ids.split(',').any(|listed| listed.trim() == id)));
+   if is_listed || (ignored.bots && msg.author.bot == Some(true)) || (ignored.own && is_own()) {
+      return None;
+   }
    // "Dismiss message" removes ephemeral ones.
    (msg.flags & FLAG_EPHEMERAL == 0)
       .then(|| msg.id.parse().ok())
@@ -192,11 +249,20 @@ pub(super) unsafe fn sync_hook(
    }
 }
 
+/// Whether the user cleared this message: then Discord may take it out.
+fn is_cleared(id: u64) -> bool {
+   let cleared = |entries: &_| super::message_page::is_cleared(entries, id);
+   store_view::with_entries("keepDeleted", cleared).unwrap_or(false)
+}
+
 unsafe extern "C" fn detour_remove(channel: *mut c_void, id: u64) -> u8 {
    let keep = is_policy_enabled(POLICY_KEEP_DELETED)
       && panic::catch_unwind(|| {
-         let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
-         seen.ids.contains(&id)
+         let is_seen = {
+            let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+            seen.ids.contains(&id)
+         };
+         is_seen && !is_cleared(id)
       })
       .unwrap_or(false);
    if keep {
@@ -275,12 +341,32 @@ mod tests {
 
    #[test]
    fn only_messages_are_remembered() {
+      let message_id = |raw: &[u8]| super::message_id(raw, &Ignored::default());
       assert_eq!(message_id(&message(7, 2)), Some(7));
       assert_eq!(message_id(br#"{"id":"7"}"#), None);
       assert_eq!(message_id(b"[]"), None);
       let flagged = |flags| format!(r#"{{"id":"7","author":{{"id":"2"}},"flags":{flags}}}"#);
       assert_eq!(message_id(flagged(4).as_bytes()), Some(7));
       assert_eq!(message_id(flagged(64).as_bytes()), None, "ephemeral");
+   }
+
+   #[test]
+   fn whom_the_user_ignores_is_not_kept() {
+      let raw = br#"{"id":"7","author":{"id":"2","bot":true},"channel_id":"3","guild_id":"4"}"#;
+      let kept = |ids: [&str; 3], bots| {
+         let ignored = Ignored {
+            bots,
+            own: false,
+            ids: ids.map(str::to_owned),
+         };
+         message_id(raw, &ignored).is_some()
+      };
+      assert!(kept(["", "", ""], false));
+      assert!(kept(["3,22", "2, 4", "2"], false));
+      assert!(!kept(["", "", ""], true));
+      assert!(!kept(["1, 2", "", ""], false));
+      assert!(!kept(["", "3", ""], false));
+      assert!(!kept(["", "", "5,4 "], false));
    }
 
    #[test]
