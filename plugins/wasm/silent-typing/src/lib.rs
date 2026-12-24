@@ -61,6 +61,13 @@ impl Settings for SilentTypingSettings {
    fn schema() -> Vec<SettingDef> {
       vec![
          SettingDef {
+            key:              "showIcon".to_owned(),
+            label:            "Show Icon".to_owned(),
+            description:      "Show an icon for toggling the plugin".to_owned(),
+            kind:             SettingKind::Bool(true),
+            requires_restart: false,
+         },
+         SettingDef {
             key:              "isEnabled".to_owned(),
             label:            "Is Enabled".to_owned(),
             description:      "Toggle functionality".to_owned(),
@@ -78,13 +85,6 @@ impl Settings for SilentTypingSettings {
             }),
             requires_restart: false,
          },
-         SettingDef {
-            key:              "showIcon".to_owned(),
-            label:            "Show Icon".to_owned(),
-            description:      "Show a button in the chat bar that turns this on and off".to_owned(),
-            kind:             SettingKind::Bool(false),
-            requires_restart: false,
-         },
       ]
    }
 
@@ -93,7 +93,7 @@ impl Settings for SilentTypingSettings {
          is_enabled:                read_bool(reader, "isEnabled", true),
          show_typing_in:            read_string(reader, "showTypingIn", ""),
          legacy_disabled_locations: reader.get_string("disabledLocations"),
-         legacy_show_icon:          reader.get_bool("showIcon").unwrap_or(false),
+         legacy_show_icon:          read_bool(reader, "showIcon", true),
          legacy_context_menu:       reader.get_bool("contextMenu").unwrap_or(false),
       }
    }

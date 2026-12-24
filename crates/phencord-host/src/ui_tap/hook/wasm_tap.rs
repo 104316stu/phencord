@@ -332,7 +332,10 @@ fn build_node_snapshot(node: &UiNode<'_>, matched_target_idx: u16) -> UiNodeSnap
 /// Background of a deleted message: Discord's `red-430` at 15 %.
 const DELETED_OVERLAY: u32 = 0xF047_4726;
 
-fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>) {
+/// Runs what a plugin wants done to `node`. `at_start` counts what plugins put
+/// at the start of it: the next one goes behind, so that the buttons in the
+/// chat bar are in the order of Vencord, by the names of the plugins.
+fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>, at_start: &mut usize) {
    for op in ops {
       match op {
          UiOp::Hide => {
@@ -359,11 +362,17 @@ fn apply_ui_ops(plugin_id: &str, node: &mut UiNode<'_>, ops: Vec<UiOp>) {
          },
          UiOp::InsertElement(ins) => {
             if let Some(ui) = convert_ui_element(plugin_id, &ins.element) {
-               let index = ins.index as usize;
-               let _ = match crate::gpui::chat_button_extra(plugin_id, &ins.element) {
+               let index = match ins.index {
+                  0 => *at_start,
+                  index => index as usize,
+               };
+               let is_in = match crate::gpui::chat_button_extra(plugin_id, &ins.element) {
                   Some(extra) => node.insert_chat_button(index, &ui, extra),
                   None => node.insert(index, &ui),
                };
+               if ins.index == 0 && is_in {
+                  *at_start += 1;
+               }
             }
          },
          UiOp::AttachClick(b) => {
@@ -514,6 +523,7 @@ pub(super) unsafe fn call_wasm_ui_hits(
       hits.dedup();
    }
 
+   let mut at_start = 0;
    for hit in hits {
       let Some(plugin_id) = wtable.plugin_id(hit.plugin_idx) else {
          continue;
@@ -537,7 +547,7 @@ pub(super) unsafe fn call_wasm_ui_hits(
          let ops = wasm_v2_io::dispatch_on_ui(plugin_id, &snap, &mut frame_ops);
          WASM_FRAME_OPS.with(|c| c.set(frame_ops));
          if !ops.is_empty() {
-            apply_ui_ops(plugin_id, &mut node, ops);
+            apply_ui_ops(plugin_id, &mut node, ops, &mut at_start);
          }
       }));
       if res.is_err() {

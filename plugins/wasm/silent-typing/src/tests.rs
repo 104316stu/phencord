@@ -221,9 +221,14 @@ fn manifest_matches_native_spec() {
    assert!(m.hooks.contains(ImplementedHooks::UI_LAYOUT));
    assert!(m.hooks.contains(ImplementedHooks::UI_ACTION));
    assert_eq!(m.base.settings.len(), 3);
-   assert_eq!(m.base.settings[0].key, "isEnabled");
-   assert_eq!(m.base.settings[1].key, "showTypingIn");
-   assert_eq!(m.base.settings[2].key, "showIcon");
+   for (setting, key) in m
+      .base
+      .settings
+      .iter()
+      .zip(["showIcon", "isEnabled", "showTypingIn"])
+   {
+      assert_eq!(setting.key, key);
+   }
 }
 
 #[test]
@@ -309,8 +314,7 @@ fn the_icon_toggles_hiding() {
 
    let mut h = TestHarnessV2::<SilentTypingPlugin>::new();
    h.enable().unwrap();
-   assert!(h.host().ui_targets.is_empty(), "off by default");
-   h.set_setting("showIcon", SettingValue::Bool(true));
+   // On by default.
    assert_eq!(h.host().ui_targets.len(), 1);
    h.dispatch_ui_action(&UiActionEvent {
       action_id:    "silentTyping.toggle".to_owned(),
