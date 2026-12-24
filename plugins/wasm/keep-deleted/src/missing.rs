@@ -1,6 +1,6 @@
 //! How deleted messages are drawn that Discord itself does not have any more,
-//! after a restart. They stand below the message before them, and the host
-//! draws them: a plugin cannot give a message back to Discord.
+//! after a restart, and that the host has not given back yet or cannot. They
+//! stand below the message before them, and the host draws them.
 
 use phencord_sdk::{
    UiBoxSpec,
@@ -11,7 +11,7 @@ use phencord_sdk::{
    UiTextSpec,
 };
 
-use crate::known::{
+use crate::kept::{
    Text,
    cut,
 };

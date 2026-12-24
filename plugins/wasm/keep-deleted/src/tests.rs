@@ -3,9 +3,13 @@
 #![forbid(unsafe_code)]
 
 use phencord_sdk::{
+   DynamicMenuItem,
    GatewayEvent,
    MenuKind,
+   MenuRowStyle,
    MenuTarget,
+   UiActionEvent,
+   UiAncestorInfo,
    UiElement,
    UiLeafElement,
    UiNodeSnapshot,
@@ -273,6 +277,10 @@ fn deleted_messages_stand_where_they_were_after_a_restart() {
    let mut h = restart(&mut h, 25 * 3_600);
    say(&mut h, 1, "there");
    assert_eq!(draw(&mut h, 1), none(), "24 hours are over");
+   assert!(h.host().v1.store.values().all(|v| !v.contains("text")));
+   say(&mut h, 2, "text 2");
+   assert_eq!(draw(&mut h, 2).0, ["hidden"], "Discord still had it");
+   let h = restart(&mut h, 8 * 24 * 3_600);
    assert!(h.host().v1.store.is_empty());
 }
 
@@ -392,7 +400,10 @@ fn a_large_log_is_read_bit_by_bit_and_never_logged() {
 
 #[test]
 fn what_a_message_says_is_read_as_discord_shows_it() {
-   let read = |json: &str| crate::known::read(json).and_then(|(_, text)| text);
+   let read = |json: &str| {
+      let json = crate::kept::read(json)?.json?;
+      crate::kept::text(&json, usize::MAX)
+   };
    let text = read(
       r#"{"id":"1","channel_id":"2","author":{"id":"7","username":"u","global_name":"U"},"member":{"nick":"N"},
       "mentions":[{"id":"8","username":"x","global_name":"X"}],"attachments":[{"filename":"a.png"}],"sticker_items":[{"name":"s"}],
@@ -404,7 +415,7 @@ fn what_a_message_says_is_read_as_discord_shows_it() {
    assert_eq!(text.extra, "[a.png]\n[Sticker: s]");
    assert!(read(r#"{"id":"1","channel_id":"2","author":{"id":"7"},"content":null}"#).is_none());
    let hidden = r#"{"id":"1","channel_id":"2","author":{"id":"7"},"content":"x","flags":64}"#;
-   assert!(crate::known::read(hidden).is_none(), "ephemeral");
+   assert!(crate::kept::read(hidden).is_none(), "ephemeral");
 }
 
 #[test]
@@ -442,4 +453,155 @@ fn lines_of_the_first_version_are_read() {
    say(&mut h, 1, "x");
    assert_eq!(draw(&mut h, 1).0, ["u2", "14:00", "a\nb\n[a.png]"]);
    assert_eq!(kinds(&mut h, 1), ["R:0:0:"]);
+}
+
+fn page_came(h: &mut TestHarnessV2<KeepDeleted>) {
+   h.dispatch_gateway(&GatewayEvent {
+      name:            "PHENCORD_MESSAGE_PAGE".to_owned(),
+      payload_json:    format!(r#"{{"channel_id":"{CHANNEL}"}}"#),
+      current_user_id: None,
+   });
+}
+
+/// The host reads the same file in its tests.
+#[test]
+fn a_message_is_written_as_the_host_reads_it() {
+   let mut h = started();
+   h.dispatch_incoming(&format!(
+      r#"{{"id":"{BASE}","channel_id":"{CHANNEL}","type":19,"flags":0,"pinned":false,"embeds":[],"components":[],"edited_timestamp":null,
+      "author":{{"id":"7","username":"u","global_name":"U","avatar":"a_7","discriminator":"0","public_flags":0,"primary_guild":null}},
+      "member":{{"nick":"N","roles":[]}},"mentions":[{{"id":"8","username":"x","global_name":"X","avatar":null,"member":{{}}}}],
+      "attachments":[{{"filename":"a.png"}}],"message_reference":{{"message_id":"5"}},"referenced_message":null,"nonce":"9",
+      "content":"a \"b\"\n\\ <@8>"}}"#
+   ));
+   remove(&mut h, 0);
+   assert_eq!(
+      h.host().v1.store["log.0"],
+      include_str!("../testdata/log.txt")
+   );
+}
+
+#[test]
+fn messages_the_host_gave_back_are_marked_and_not_drawn_again() {
+   let mut h = started();
+   for n in 1..=4 {
+      say(&mut h, n, "x");
+   }
+   remove(&mut h, 2);
+   remove(&mut h, 3);
+   let mut h = restart(&mut h, 60);
+   say(&mut h, 1, "x");
+   assert_eq!(draw(&mut h, 1).0.len(), 6, "from Discord's own cache");
+   page_came(&mut h);
+   assert_eq!(draw(&mut h, 1), none());
+   for (n, look) in [(2, "R"), (3, "P"), (5, "R")] {
+      let id = BASE + n;
+      h.dispatch_incoming(&format!(
+         r#"{{"id":"{id}","channel_id":"{CHANNEL}","author":{{"id":"{n}","username":"u"}},"content":"x","phencord_deleted":"{look}"}}"#
+      ));
+   }
+   assert_eq!(draw(&mut h, 2), (Vec::new(), true));
+   assert_eq!(draw(&mut h, 5), (Vec::new(), true), "not in the log yet");
+   assert!(
+      h.host().v1.store.values().all(|v| !v.contains("phencord")),
+      "the mark is not saved"
+   );
+}
+
+#[test]
+fn long_parts_are_left_out_and_lines_stay_whole() {
+   let read = |json: String| crate::kept::read(&json).unwrap().json.unwrap();
+   let message = |rest: &str| {
+      format!(r#"{{"id":"1","channel_id":"2","author":{{"id":"7","username":"u"}},{rest}}}"#)
+   };
+   let long = "x".repeat(9_000);
+   let json = read(message(&format!(
+      r#""content":"c","attachments":[{{"url":"{long}"}}],"embeds":[{{"title":"t"}}],"poll":{{"a":
+      1}}"#
+   )));
+   assert_eq!(
+      json,
+      r#"{"author":{"id":"7","username":"u"},"content":"c","embeds":[{"title":"t"}]}"#
+   );
+   let json = read(message(&format!(
+      r#""content":"{}","embeds":[{{}}]"#,
+      "\\u0001".repeat(16_000)
+   )));
+   assert!(
+      json.len() < 41_000 && !json.contains("embeds"),
+      "{}",
+      json.len()
+   );
+   assert!(json.bytes().all(|b| !b.is_ascii_control()));
+}
+
+#[test]
+fn the_toolbar_of_a_deleted_message_only_clears_it() {
+   let mut h = started();
+   for n in [1, 2] {
+      say(&mut h, n, "x");
+   }
+   remove(&mut h, 2);
+   let bar = |n: u64| {
+      let mut bar = row("bar");
+      bar.matched_target_idx = 3;
+      bar.ancestors = vec![UiAncestorInfo {
+         id_name:       Some("msg".to_owned()),
+         id_number:     Some(BASE + n),
+         automation_id: None,
+         label:         None,
+      }];
+      bar
+   };
+   assert!(h.dispatch_ui(&bar(1)).is_empty());
+   let ops = h.dispatch_ui(&bar(2));
+   let [
+      UiOp::PushElement(UiElement::Leaf(UiLeafElement::Icon(only))),
+      UiOp::PushElement(UiElement::Leaf(UiLeafElement::IconButton(button))),
+   ] = &ops[..]
+   else {
+      panic!("{ops:?}");
+   };
+   assert_eq!(only.icon_name, "KeepDeleted:only");
+   assert_eq!(button.tooltip.as_deref(), Some("Clear history"));
+   h.dispatch_ui_action(&UiActionEvent {
+      action_id:    button.action_id.clone(),
+      target_id:    button.target_id.clone(),
+      payload_json: None,
+   });
+   assert!(h.dispatch_ui(&bar(2)).is_empty());
+   assert_eq!(draw(&mut h, 2).0, ["hidden"]);
+}
+
+#[test]
+fn the_menu_of_a_deleted_message_loses_what_does_nothing() {
+   let mut h = started();
+   say(&mut h, 1, "x");
+   remove(&mut h, 1);
+   let target = MenuTarget {
+      kind:       MenuKind::Message,
+      guild_id:   None,
+      channel_id: Some(CHANNEL.to_string()),
+      message_id: Some((BASE + 1).to_string()),
+      user_id:    None,
+      role_id:    None,
+      query_text: None,
+      url:        None,
+   };
+   let items = h.dispatch_build_menu_items(&target);
+   let without = |item: &DynamicMenuItem| MenuRowStyle::decode(item.sublabel.as_deref()).without;
+   let all: Vec<String> = items.iter().flat_map(without).collect();
+   assert_eq!(all.len(), 10);
+   assert!(all.iter().any(|id| id == "reply") && all.iter().all(|id| id != "copy-text"));
+}
+
+#[test]
+fn whom_the_user_ignores_is_not_read() {
+   let read = |field: &str| {
+      let json =
+         format!(r#"{{"id":"1","channel_id":"2","author":{{"id":"7"}},"content":"x"{field}}}"#);
+      crate::kept::read(&json).is_some()
+   };
+   assert!(read(""));
+   assert!(!read(r#","phencord_ignored":true"#));
 }

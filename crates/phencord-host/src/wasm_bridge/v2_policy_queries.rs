@@ -453,6 +453,7 @@ pub(crate) fn gateway_event_bit(event: &str) -> Option<u64> {
       "TYPING_START" => 33,
       "GUILD_MEMBER_ADD" => 34,
       "USER_UPDATE" => 35,
+      "PHENCORD_MESSAGE_PAGE" => 36,
       _ => return None,
    };
    Some(1u64 << idx)

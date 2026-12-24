@@ -39,6 +39,29 @@ pub(super) fn arrange<'a>(
    out
 }
 
+/// Takes Discord's rows with these ids out of `order`, and the separators that
+/// have nothing left to separate.
+pub(super) fn leave_out(order: Vec<Entry>, rows: &[RowInfo], ids: &[String]) -> Vec<Entry> {
+   if ids.is_empty() {
+      return order;
+   }
+   let is_line = |entry: &Entry| matches!(*entry, Entry::Native(n) if rows[n].separator);
+   let is_left_out = |entry: &Entry| {
+      let Entry::Native(n) = *entry else {
+         return false;
+      };
+      rows[n].id.as_ref().is_some_and(|id| ids.contains(id))
+   };
+   let mut out: Vec<Entry> = Vec::with_capacity(order.len());
+   for entry in order.into_iter().filter(|entry| !is_left_out(entry)) {
+      if !is_line(&entry) || out.last().is_some_and(|last| !is_line(last)) {
+         out.push(entry);
+      }
+   }
+   out.pop_if(|last| is_line(last));
+   out
+}
+
 /// The index of Discord's row that follows a plugin row of this place.
 fn row_below(rows: &[RowInfo], place: &MenuPlace) -> usize {
    let found = match place {

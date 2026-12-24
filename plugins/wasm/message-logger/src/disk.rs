@@ -22,6 +22,8 @@ const BLOCK_BYTES: usize = 8 * 1024;
 pub const MAX_LOG_BYTES: usize = 440 * 1024;
 /// Blocks written by one call.
 const WRITES_PER_CALL: usize = 4;
+/// So long a trace of a line stays, in seconds.
+const TRACE_SECS: u64 = 7 * 24 * 3_600;
 
 /// What is kept over a restart.
 #[derive(Clone, Copy, Debug)]
@@ -29,6 +31,8 @@ pub struct Limits {
    /// Unix time in seconds; older lines are dropped.
    pub oldest:    u64,
    pub max_lines: usize,
+   /// What to keep of an older line for a while.
+   pub trace:     Option<fn(&str) -> Option<String>>,
 }
 
 impl Limits {
@@ -36,7 +40,17 @@ impl Limits {
       Self {
          oldest:    now.saturating_sub((hours * 3_600.0) as u64),
          max_lines: max_lines as usize,
+         trace:     None,
       }
+   }
+
+   /// The text of a line logged at `logged`, or what is left of it.
+   fn apply(self, logged: u64, text: &str) -> Option<String> {
+      if logged >= self.oldest {
+         return Some(text.to_owned());
+      }
+      let trace = self.trace.filter(|_| logged + TRACE_SECS >= self.oldest)?;
+      trace(text)
    }
 }
 
@@ -105,7 +119,7 @@ impl DiskLog {
          self.read += 1;
          if let Ok(Some(text)) = store.get(&key(slot)) {
             done += text.len();
-            self.take_block(slot, &text, limits.oldest, &mut found);
+            self.take_block(slot, &text, limits, &mut found);
          }
       }
       if self.read == SLOTS && !self.ready {
@@ -115,7 +129,7 @@ impl DiskLog {
       found
    }
 
-   fn take_block(&mut self, slot: u32, text: &str, oldest: u64, found: &mut Vec<u64>) {
+   fn take_block(&mut self, slot: u32, text: &str, limits: Limits, found: &mut Vec<u64>) {
       let mut lines = text.split('\n');
       let number = lines.next().and_then(|n| n.parse::<u32>().ok());
       let Some(number) = number.filter(|n| n % SLOTS == slot) else {
@@ -129,10 +143,12 @@ impl DiskLog {
          let (Some(id), Some(logged)) = (number_in(), number_in()) else {
             continue;
          };
-         if logged < oldest {
+         let text = parts.next().unwrap_or_default();
+         let Some(kept) = limits.apply(logged, text) else {
             block.dirty = true;
             continue;
-         }
+         };
+         block.dirty |= kept != text;
          // The newer one of two counts.
          if let Some(known) = self.lines.get_mut(&id) {
             known.logged = known.logged.min(logged);
@@ -144,7 +160,7 @@ impl DiskLog {
          }
          let line = Line {
             logged,
-            text: parts.next().unwrap_or_default().to_owned(),
+            text: kept,
             block: Some(number),
          };
          found.push(id);
@@ -312,6 +328,7 @@ impl DiskLog {
 }
 
 /// Appends `field` to a line of a log, whatever characters it has.
+#[allow(dead_code, reason = "keepDeleted does without")]
 pub fn push_field(line: &mut String, field: &str) {
    if !line.is_empty() {
       line.push('\t');

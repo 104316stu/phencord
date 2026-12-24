@@ -73,6 +73,19 @@ pub(crate) struct LoaderHostBackend {
 }
 
 impl LoaderHostBackend {
+   /// Runs `f` on the entries of `plugin`, if they are loaded.
+   pub(crate) fn with_entries<R>(
+      &self,
+      plugin: &str,
+      f: impl FnOnce(&BTreeMap<String, String>) -> R,
+   ) -> Option<R> {
+      let cache = self
+         .store_cache
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      cache.get(plugin)?.as_ref().ok().map(f)
+   }
+
    pub(crate) fn new(config: Arc<RwLock<Arc<PhencordConfig>>>) -> Self {
       Self {
          config,

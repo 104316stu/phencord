@@ -3,7 +3,8 @@
 //! on and draws the mark.
 //!
 //! Deleted messages are saved in the storage of the plugin. After a restart
-//! those Discord still has are marked again, and the others are drawn where
+//! those Discord still has are marked again. The host puts the others into the
+//! pages Discord loads; until that happened in a channel they are drawn where
 //! they were, see [`missing`].
 
 #![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
@@ -11,12 +12,16 @@
 
 #[path = "../../message-logger/src/disk.rs"] mod disk;
 mod entry;
+mod kept;
 mod known;
+mod menu;
 mod missing;
+mod shown;
 
 use std::collections::{
    BTreeSet,
    HashMap,
+   HashSet,
    VecDeque,
 };
 
@@ -27,33 +32,28 @@ use disk::{
 use entry::{
    Look,
    Message,
-   has_text,
    head_of,
    line_of,
-   text_of,
+   line_with,
+   trace_of,
 };
-use known::{
-   Known,
-   Place,
-};
-use missing::{
-   Missing,
-   Sent,
-};
+use kept::Place;
+use known::Known;
 use phencord_sdk::{
    Cx,
    CxV2,
    DynamicMenuItem,
    GatewayEvent,
    MenuKind,
-   MenuRow,
    MenuTarget,
+   ParentTarget,
    Plugin,
    PluginError,
    PluginManifest,
    PluginManifestV2,
    PluginV2,
    Settings,
+   UiActionEvent,
    UiElement,
    UiIconSpec,
    UiLeafElement,
@@ -74,27 +74,21 @@ const ROW: &str = "msg";
 const MESSAGE_PREFIX: &str = "chat-messages-";
 /// The places of these two among the targets.
 const ROW_TARGETS: std::ops::Range<u16> = 0..2;
+/// A button in the toolbar of a message, and the place of the toolbar.
+const BAR_CHILD: &str = "bar-text-{}-{}";
+const BAR_TARGET: u16 = 3;
 /// The same on Discord 2.0.101686: `message-row-<message>`.
 const OLD_ROW_PREFIX: &str = "message-row-";
+/// The host has put the deleted messages of a channel into a page of it.
+const PAGE_EVENT: &str = "PHENCORD_MESSAGE_PAGE";
 /// The host paints a row red for this name.
 const OVERLAY: &str = "KeepDeleted:overlay";
-const MENU_TOGGLE: &str = "keepDeleted.toggle";
-const MENU_CLEAR: &str = "keepDeleted.clear";
-const MENU_CLEAR_CHANNEL: &str = "keepDeleted.clearChannel";
-const MENU_CLEAR_BELOW: &str = "keepDeleted.clearBelow";
 const MAX_DELETED: usize = 6_144;
 /// What of the log is read when the plugin starts and by each call after that,
 /// so that no call takes too long.
 const READ_AT_START_BYTES: usize = 96 * 1_024;
 const READ_PER_CALL_BYTES: usize = 8 * 1_024;
 const TIMER_MS: u64 = 1_000;
-/// So often the messages around a deleted one have to be drawn without it
-/// until it counts as gone, and so often if it was the last one.
-const DRAWN_WITHOUT: u8 = 2;
-const DRAWN_WITHOUT_LAST: u8 = 8;
-/// Limits for what one call does.
-const MAX_RUN: usize = 64;
-const MAX_LOOKED_AT: usize = 500;
 const SAVED_PER_CALL: usize = 40;
 
 #[derive(Clone, Debug, PartialEq, Settings)]
@@ -128,6 +122,11 @@ struct Deleted {
    channel_id: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct Page {
+   channel_id: String,
+}
+
 #[phencord_sdk::plugin_v2(
     id = "keepDeleted",
     name = "KeepDeleted",
@@ -136,25 +135,27 @@ struct Deleted {
     tags = ["Chat", "Utility"],
     default_enabled = false,
     requires_restart = false,
-    needs = [Gateway, IncomingMessage, LocalStore, Time],
+    needs = [Gateway, IncomingMessage, LocalStore, Time, UiSurface],
     needs_v2 = [ClientPolicy, UiTapLayout, ContextMenus, Timers, LocalTimezone],
-    gateway_events = ["MESSAGE_DELETE"],
-    hooks = [GatewayEvent, IncomingMessage, UiLayout, MenuContributor, TimerCallback],
+    gateway_events = ["MESSAGE_DELETE", "PHENCORD_MESSAGE_PAGE"],
+    hooks = [GatewayEvent, IncomingMessage, UiLayout, UiAction, MenuContributor, TimerCallback],
 )]
 #[derive(Debug, Default)]
 pub struct KeepDeleted {
-   enabled: bool,
-   deleted: HashMap<u64, Message>,
-   shown:   bool,
-   order:   VecDeque<u64>,
+   enabled:  bool,
+   deleted:  HashMap<u64, Message>,
+   shown:    bool,
+   order:    VecDeque<u64>,
    /// The deleted messages by channel.
-   places:  BTreeSet<Place>,
-   known:   Known,
-   log:     DiskLog,
+   places:   BTreeSet<Place>,
+   /// Channels the host has given their deleted messages back to.
+   restored: HashSet<u64>,
+   known:    Known,
+   log:      DiskLog,
    /// Something of the log is not on disk yet.
-   unsaved: bool,
-   to_save: Vec<u64>,
-   timer:   Option<u64>,
+   unsaved:  bool,
+   to_save:  Vec<u64>,
+   timer:    Option<u64>,
 }
 
 type Ctx<'a> = CxV2<'a, KeepDeletedSettings>;
@@ -195,13 +196,12 @@ impl KeepDeleted {
          return;
       };
       let said = self.known.messages.get(&(message.channel, id));
-      let text = said
-         .filter(|text| !text.name.is_empty())
-         .cloned()
-         .or_else(|| text_of(self.log.get(id)?, usize::MAX))
-         .unwrap_or_default();
+      let line = match (said.filter(|json| !json.is_empty()), self.log.get(id)) {
+         (None, Some(old)) => line_with(message, old),
+         (json, _) => line_of(message, json.map_or("", String::as_str)),
+      };
       let now = cx.time().unix_ms().unwrap_or(0) / 1_000;
-      self.log.put(id, now, line_of(message, &text));
+      self.log.put(id, now, line);
       self.unsaved = true;
    }
 
@@ -210,7 +210,8 @@ impl KeepDeleted {
    fn sync_log(&mut self, cx: &mut Ctx<'_>, bytes: usize) {
       if !self.log.is_ready() {
          let now = cx.time().unix_ms().unwrap_or(0) / 1_000;
-         let limits = Limits::new(now, cx.settings().keep_hours, cx.settings().max_entries);
+         let mut limits = Limits::new(now, cx.settings().keep_hours, cx.settings().max_entries);
+         limits.trace = Some(trace_of);
          let found = self.log.read(&mut cx.store(), bytes, limits);
          self.unsaved |= self.log.is_ready();
          for &id in &found {
@@ -235,147 +236,6 @@ impl KeepDeleted {
       } else if let Some(timer) = self.timer.take_if(|_| !busy) {
          let _ = cx.system().cancel_timer(timer);
       }
-   }
-
-   /// Whether Discord shows the message, as far as is known.
-   fn is_there(&self, id: u64) -> bool {
-      self
-         .deleted
-         .get(&id)
-         .is_none_or(|m| !m.missing && m.look != Look::Gone)
-   }
-
-   /// The next message after `place` that is on screen, or would be.
-   fn next_there(&self, (channel, id): Place) -> u64 {
-      self
-         .known
-         .messages
-         .range((channel, id.saturating_add(1))..=(channel, u64::MAX))
-         .map(|(&(_, next), _)| next)
-         .find(|&next| self.is_there(next))
-         .unwrap_or(u64::MAX)
-   }
-
-   /// Deleted messages between `place` and the next one, that Discord does not
-   /// have; the newest first.
-   fn missing_after(&self, place: Place) -> impl Iterator<Item = u64> + '_ {
-      let start = (place.0, place.1.saturating_add(1));
-      let end = (place.0, self.next_there(place).max(start.1));
-      self
-         .places
-         .range(start..end)
-         .rev()
-         .take(MAX_LOOKED_AT)
-         .map(|&(_, id)| id)
-         .filter(|id| {
-            self
-               .deleted
-               .get(id)
-               .is_some_and(|m| m.missing && m.look != Look::Gone)
-         })
-         .filter(|&id| self.log.get(id).is_some_and(has_text))
-   }
-
-   /// Discord drew `place`. A deleted message it should have drawn next to it,
-   /// but did not a few times, is gone: a new list from the server came without
-   /// it.
-   fn note_drawn(&mut self, place: Place) {
-      if !self.known.messages.contains_key(&place) {
-         self.known.add(place, None);
-      }
-      if let Some(message) = self.deleted.get_mut(&place.1) {
-         message.missing = false;
-         message.before = 0;
-         message.after = 0;
-         return;
-      }
-      let (channel, id) = place;
-      let mut last = true;
-      let mut next = Vec::new();
-      let after = (channel, id.saturating_add(1))..=(channel, u64::MAX);
-      for (&(_, other), _) in self.known.messages.range(after).take(MAX_RUN) {
-         if !self.deleted.contains_key(&other) {
-            last = false;
-            break;
-         }
-         next.push(other);
-      }
-      for other in next {
-         if let Some(message) = self.deleted.get_mut(&other) {
-            message.before = message.before.saturating_add(1);
-            message.missing |= if last {
-               message.before >= DRAWN_WITHOUT_LAST
-            } else {
-               message.before >= DRAWN_WITHOUT && message.after >= DRAWN_WITHOUT
-            };
-         }
-      }
-      let before = self.known.messages.range((channel, 0)..place).rev();
-      for (&(_, other), _) in before.take(MAX_RUN) {
-         let Some(message) = self.deleted.get_mut(&other) else {
-            break;
-         };
-         message.after = message.after.saturating_add(1);
-      }
-   }
-
-   /// Draws the deleted messages after `place` that Discord does not have.
-   fn draw_missing(&self, cx: &mut Ctx<'_>, place: Place) -> Vec<UiOp> {
-      let mut ids: Vec<u64> = self.missing_after(place).take(100).collect();
-      let more = ids.len().saturating_sub(missing::MAX_SHOWN);
-      ids.truncate(missing::MAX_SHOWN);
-      if ids.is_empty() {
-         return Vec::new();
-      }
-      // One byte more than is drawn shows that there is more.
-      let bytes = missing::MAX_BYTES / ids.len() + 1;
-      // The whole row is red already if the message before them is.
-      let on_red = self
-         .deleted
-         .get(&place.1)
-         .is_some_and(|m| m.look == Look::Red);
-      let now = i64::try_from(cx.time().unix_ms().unwrap_or(0) / 1_000).unwrap_or(0);
-      let shown: Vec<Missing> = ids
-         .into_iter()
-         .rev()
-         .filter_map(|id| {
-            let sent = missing::sent_at(id);
-            let mut local = |at: i64| {
-               let offset = cx.system().local_utc_offset_at(at).ok().flatten();
-               at + i64::from(offset.unwrap_or(0))
-            };
-            Some(Missing {
-               text: text_of(self.log.get(id)?, bytes)?,
-               time: missing::when(local(sent), local(now)),
-               red: !on_red && self.deleted.get(&id)?.look == Look::Red,
-               sent,
-            })
-         })
-         .collect();
-      let before = self.known.messages.get(&place).map(|text| {
-         Sent {
-            user: text.user,
-            name: &text.name,
-            at:   missing::sent_at(place.1),
-         }
-      });
-      missing::draw(before, &shown, more)
-   }
-
-   /// The deleted message a menu was opened on.
-   fn menu_message(&self, target: &MenuTarget) -> Option<u64> {
-      let id = target.message_id.as_deref()?.parse().ok()?;
-      self.deleted.contains_key(&id).then_some(id)
-   }
-
-   /// Deleted messages still shown in the channel a menu was opened on.
-   fn in_channel(&self, target: &MenuTarget) -> impl Iterator<Item = u64> + '_ {
-      let channel = target.channel_id.as_deref().and_then(|c| c.parse().ok());
-      self
-         .deleted
-         .iter()
-         .filter(move |(_, m)| Some(m.channel) == channel && m.look != Look::Gone)
-         .map(|(&id, _)| id)
    }
 }
 
@@ -432,7 +292,14 @@ impl PluginV2 for KeepDeleted {
             prefix(MESSAGE_PREFIX),
             prefix(OLD_ROW_PREFIX),
          ]
-         .map(UiTarget::Leaf),
+         .map(UiTarget::Leaf)
+         .into_iter()
+         .chain([UiTarget::ParentOf(ParentTarget {
+            child: UiLeafTarget::IdOrAutomation(BAR_CHILD.to_owned()),
+            // Each button has an element of its own.
+            depth: 2,
+         })])
+         .collect::<Vec<_>>(),
       )?;
       cx.ui_tap().register_menu_contributor(&[
          MenuKind::Message,
@@ -463,7 +330,18 @@ impl PluginV2 for KeepDeleted {
    }
 
    fn on_gateway_event_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, event: &GatewayEvent) {
-      if !self.enabled || event.name != "MESSAGE_DELETE" {
+      if !self.enabled {
+         return;
+      }
+      if event.name == PAGE_EVENT {
+         let page = serde_json::from_str::<Page>(&event.payload_json).ok();
+         let channel = page.and_then(|page| page.channel_id.parse().ok());
+         if channel.is_some_and(|channel| self.restored.insert(channel)) {
+            let _ = cx.ui().request_refresh();
+         }
+         return;
+      }
+      if event.name != "MESSAGE_DELETE" {
          return;
       }
       let Ok(deleted) = serde_json::from_str::<Deleted>(&event.payload_json) else {
@@ -490,8 +368,12 @@ impl PluginV2 for KeepDeleted {
       if !self.log.is_ready() {
          self.sync_log(cx, READ_PER_CALL_BYTES);
       }
-      if let Some((place, text)) = known::read(payload_json) {
-         self.known.add(place, text);
+      if let Some(kept::Read { place, json, look }) = kept::read(payload_json) {
+         self.known.add(place, json);
+         // The log may not be read that far yet.
+         if let Some(look) = look {
+            self.mark(place.1, place.0, look);
+         }
          if let Some(message) = self.deleted.get_mut(&place.1) {
             message.missing = false;
             message.before = 0;
@@ -510,6 +392,13 @@ impl PluginV2 for KeepDeleted {
    fn on_ui(&mut self, cx: &mut CxV2<'_, Self::Settings>, node: &UiNodeSnapshot) -> Vec<UiOp> {
       if !self.enabled || self.deleted.is_empty() {
          return Vec::new();
+      }
+      if node.matched_target_idx == BAR_TARGET {
+         let message = node
+            .ancestors
+            .iter()
+            .find_map(|a| a.id_number.filter(|_| a.id_name.as_deref() == Some(ROW)));
+         return message.map_or_else(Vec::new, |id| self.toolbar(id));
       }
       let message = row_message(node);
       let place = match message {
@@ -552,40 +441,19 @@ impl PluginV2 for KeepDeleted {
       ops
    }
 
+   fn on_ui_action_v2(&mut self, cx: &mut CxV2<'_, Self::Settings>, action: &UiActionEvent) {
+      let id = action.target_id.as_deref().and_then(|id| id.parse().ok());
+      if let Some(id) = id.filter(|_| self.enabled && action.action_id == menu::MENU_CLEAR) {
+         self.clear(cx, id);
+      }
+   }
+
    fn build_menu_items(
       &mut self,
       _cx: &mut CxV2<'_, Self::Settings>,
       target: &MenuTarget,
    ) -> Vec<DynamicMenuItem> {
-      match target.kind {
-         MenuKind::Message => {
-            let mut rows = Vec::new();
-            if self.menu_message(target).is_some() {
-               rows.push(MenuRow::new(MENU_TOGGLE, "Toggle Deleted Highlight").icon("Eye"));
-               rows.push(
-                  MenuRow::new(MENU_CLEAR, "Clear Message History")
-                     .icon("PaperClock")
-                     .danger(),
-               );
-            }
-            if menu_place(target).is_some_and(|p| self.missing_after(p).next().is_some()) {
-               rows.push(
-                  MenuRow::new(MENU_CLEAR_BELOW, "Clear Deleted Messages Below")
-                     .icon("PaperClock")
-                     .danger(),
-               );
-            }
-            rows.into_iter().map(MenuRow::build).collect()
-         },
-         MenuKind::Channel | MenuKind::User if self.in_channel(target).next().is_some() => {
-            let row = MenuRow::new(MENU_CLEAR_CHANNEL, "Clear Message Log")
-               .icon("PaperClock")
-               .danger()
-               .group_end(&["mark-channel-read", "mark-channel-unread", "=Mark As Read"]);
-            vec![row.build()]
-         },
-         _ => Vec::new(),
-      }
+      self.menu_items(target)
    }
 
    fn on_menu_click(
@@ -594,34 +462,8 @@ impl PluginV2 for KeepDeleted {
       item_id: &str,
       target: &MenuTarget,
    ) {
-      let ids: Vec<u64> = match item_id {
-         MENU_TOGGLE | MENU_CLEAR => self.menu_message(target).into_iter().collect(),
-         MENU_CLEAR_CHANNEL => self.in_channel(target).collect(),
-         MENU_CLEAR_BELOW => {
-            menu_place(target)
-               .map(|place| self.missing_after(place).collect())
-               .unwrap_or_default()
-         },
-         _ => return,
-      };
-      for id in ids {
-         if let Some(message) = self.deleted.get_mut(&id) {
-            message.look = match (item_id, message.look) {
-               (MENU_TOGGLE, Look::Plain) => Look::Red,
-               (MENU_TOGGLE, _) => Look::Plain,
-               _ => Look::Gone,
-            };
-            self.to_save.push(id);
-         }
-      }
-      self.sync_log(cx, READ_PER_CALL_BYTES);
-      let _ = cx.ui().request_refresh();
+      self.clicked(cx, item_id, target);
    }
-}
-
-fn menu_place(target: &MenuTarget) -> Option<Place> {
-   let number = |id: &Option<String>| id.as_deref()?.parse().ok();
-   Some((number(&target.channel_id)?, number(&target.message_id)?))
 }
 
 #[cfg(test)] mod tests;

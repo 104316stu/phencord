@@ -19,6 +19,7 @@ use super::{
       },
       RowInfo,
       arrange,
+      leave_out,
    },
    image_url,
    layout::{
@@ -122,6 +123,39 @@ fn rows_go_where_they_ask_to() {
       Ours(0),
       Ours(4),
    ]);
+}
+
+#[test]
+fn rows_of_discord_can_be_left_out() {
+   let rows = [
+      row("reactions", "add reaction"),
+      line(),
+      row("edit", "edit message"),
+      row("reply", "reply"),
+      line(),
+      row("copy-text", "copy text"),
+      row("", "reply"),
+      line(),
+      row("delete", "delete message"),
+   ];
+   let order = || arrange(&rows, [&MenuPlace::Before(anchors(&["delete"]))]);
+   assert_eq!(leave_out(order(), &rows, &[]), order());
+   assert_eq!(
+      leave_out(order(), &rows, &anchors(&["edit", "reply", "delete", "no"])),
+      [
+         Native(0),
+         Native(1),
+         Native(5),
+         Native(6),
+         Native(7),
+         Ours(0)
+      ]
+   );
+   let order = arrange(&rows, []);
+   assert_eq!(
+      leave_out(order, &rows, &anchors(&["reactions", "delete"])),
+      [Native(2), Native(3), Native(4), Native(5), Native(6)]
+   );
 }
 
 #[test]
