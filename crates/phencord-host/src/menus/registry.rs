@@ -25,11 +25,13 @@ use std::{
    },
 };
 
+use super::submenu;
 use crate::plugins::api::menus::{
    MenuClickHandler,
    MenuContributor,
    MenuItemSpec,
    MenuKind,
+   MenuPlace,
    MenuTarget,
    SearchQueryPolicy,
    SearchQuerySnapshot,
@@ -57,6 +59,9 @@ pub(crate) struct PreparedMenuItem {
    pub(super) label:   String,
    pub(super) icon:    Option<&'static str>,
    pub(super) danger:  bool,
+   pub(super) place:   MenuPlace,
+   /// Whether the row opens a submenu; `slot_id` is one of `submenu` then.
+   pub(super) submenu: bool,
    pub(super) slot_id: u64,
 }
 
@@ -121,6 +126,7 @@ pub(super) fn register_contributor(
 /// Unregisters every menu contributor, pending callback slot, search policy,
 /// and motion flag owned by `plugin_id`.
 pub(super) fn unregister_plugin(plugin_id: &'static str) {
+   submenu::remove_plugin(plugin_id);
    let mut reg = lock_reg();
    reg.contributors.retain(|c| c.plugin_id != plugin_id);
    reg.slots.retain(|_, slot| slot.plugin_id != plugin_id);
@@ -284,19 +290,10 @@ pub(super) fn collect_prepared_items(
    let mut seen_ids: HashSet<String> = existing_ids.clone();
    let mut seen_labels: HashSet<String> = existing_labels.clone();
    let mut prepared = Vec::new();
-   let mut reg = lock_reg();
-   if reg.slots.len() >= MAX_LIVE_SLOTS {
-      // Evict the oldest half of slot IDs if Discord never drops an orphaned
-      // menu.
-      let mut keys: Vec<u64> = reg.slots.keys().copied().collect();
-      keys.sort_unstable();
-      for k in keys.into_iter().take(MAX_LIVE_SLOTS / 2) {
-         reg.slots.remove(&k);
-      }
-   }
 
    for (plugin_id, items) in grouped {
-      for item in items {
+      let submenus = target.kind.is_pipeline1();
+      for item in items.into_iter().flat_map(|item| flatten(item, submenus)) {
          if prepared.len() >= MAX_ITEMS_PER_MENU {
             break;
          }
@@ -310,22 +307,71 @@ pub(super) fn collect_prepared_items(
          }
          seen_ids.insert(item.id.clone());
          seen_labels.insert(norm_label);
-         let slot_id = NEXT_SLOT_ID.fetch_add(1, Ordering::Relaxed);
-         reg.slots.insert(slot_id, ClickSlot {
-            plugin_id,
-            target: target.clone(),
-            on_click: item.on_click,
-         });
-         prepared.push(PreparedMenuItem {
-            id: item.id,
-            label: item.label,
-            icon: item.icon,
-            danger: item.danger,
-            slot_id,
-         });
+         prepared.push(prepare_row(plugin_id, target, item));
       }
    }
    prepared
+}
+
+/// The row itself, or the rows of its submenu where the menu can have none.
+fn flatten(item: MenuItemSpec, submenus: bool) -> Vec<MenuItemSpec> {
+   if submenus || item.children.is_empty() {
+      return vec![item];
+   }
+   let MenuItemSpec {
+      label,
+      icon,
+      place,
+      children,
+      ..
+   } = item;
+   children
+      .into_iter()
+      .map(|mut child| {
+         child.label = format!("{label}: {}", child.label);
+         child.icon = child.icon.or(icon);
+         child.place = place.clone();
+         child
+      })
+      .collect()
+}
+
+/// Registers what a row does and returns what is drawn of it.
+pub(super) fn prepare_row(
+   plugin_id: &'static str,
+   target: &MenuTarget,
+   item: MenuItemSpec,
+) -> PreparedMenuItem {
+   let slot_id = NEXT_SLOT_ID.fetch_add(1, Ordering::Relaxed);
+   let submenu = !item.children.is_empty();
+   if submenu {
+      submenu::insert(slot_id, plugin_id, target.clone(), item.children);
+   } else {
+      let mut reg = lock_reg();
+      if reg.slots.len() >= MAX_LIVE_SLOTS {
+         // Evict the oldest half of slot IDs if Discord never drops an orphaned
+         // menu.
+         let mut keys: Vec<u64> = reg.slots.keys().copied().collect();
+         keys.sort_unstable();
+         for k in keys.into_iter().take(MAX_LIVE_SLOTS / 2) {
+            reg.slots.remove(&k);
+         }
+      }
+      reg.slots.insert(slot_id, ClickSlot {
+         plugin_id,
+         target: target.clone(),
+         on_click: item.on_click,
+      });
+   }
+   PreparedMenuItem {
+      id: item.id,
+      label: item.label,
+      icon: item.icon,
+      danger: item.danger,
+      place: item.place,
+      submenu,
+      slot_id,
+   }
 }
 
 /// Invokes a registered click slot iff its owning plugin is still active.
@@ -354,6 +400,9 @@ pub(super) fn invoke_slot(slot_id: u64) -> bool {
 
 /// Releases a callback slot when Discord drops the menu item's `RcBox`.
 pub(super) fn release_slot(slot_id: u64) -> bool {
+   if submenu::release(slot_id) {
+      return true;
+   }
    lock_reg().slots.remove(&slot_id).is_some()
 }
 

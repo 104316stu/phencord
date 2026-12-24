@@ -16,6 +16,8 @@ use std::{
 };
 
 use super::{
+   arrange::RowInfo,
+   image_url,
    layout,
    registry::normalize_menu_label,
 };
@@ -189,6 +191,10 @@ pub(super) struct AppMenuSummary {
    pub(super) has_chat_image_action: bool,
    pub(super) has_guild_action:      bool,
    pub(super) has_named_item_ids:    bool,
+   /// Every row in Discord's order.
+   pub(super) rows:                  Vec<RowInfo>,
+   /// The address of the clicked image.
+   pub(super) image_url:             Option<String>,
 }
 
 /// Classifies a root Pipeline 1 menu using stable non-localized item IDs first
@@ -227,7 +233,9 @@ pub(super) fn classify_app_menu(summary: &AppMenuSummary, item_count: usize) -> 
       };
       let mut out = vec![make(MenuKind::Message)];
       if summary.has_chat_image_action {
-         out.push(make(MenuKind::ChatImage));
+         let mut image = make(MenuKind::ChatImage);
+         image.url.clone_from(&summary.image_url);
+         out.push(image);
       }
       return out;
    }
@@ -333,14 +341,27 @@ pub(super) unsafe fn inspect_app_items(items_ptr: *const u8, items_len: usize) -
          let (label_off, id_off) = match tag {
             2 => (0xB0usize, 0xC8usize), // MenuItem::Action (MenuItemMeta @ +0x20)
             0 | 1 | 3 => (0xC0usize, 0xD8usize), // MenuItem::Submenu (MenuItemMeta @ +0x30)
-            _ => continue,
+            _ => {
+               sum.rows.push(RowInfo {
+                  separator: tag == 4,
+                  ..RowInfo::default()
+               });
+               continue;
+            },
          };
+         let mut row = RowInfo::default();
          if let Some(id) = layout::read_shared_str(it.add(id_off)) {
             if !id.is_empty() {
                sum.has_named_item_ids = true;
                sum.existing_ids.insert(id.to_owned());
+               row.id = Some(id.to_owned());
             }
             if tag == 2 {
+               if id == image_url::COPY_LINK_ROW {
+                  let rc = it.add(0x10).cast::<usize>().read();
+                  let vtable = it.add(0x18).cast::<usize>().read();
+                  sum.image_url = image_url::owned_by_closure(rc, vtable);
+               }
                match id {
                   "reply" | "add-reaction" | "copy-text" | "forward" => {
                      sum.has_msg_action = true;
@@ -360,9 +381,11 @@ pub(super) unsafe fn inspect_app_items(items_ptr: *const u8, items_len: usize) -
          if let Some(label) = layout::read_shared_str(it.add(label_off)) {
             let norm = normalize_menu_label(label);
             if !norm.is_empty() {
-               sum.existing_labels.insert(norm);
+               sum.existing_labels.insert(norm.clone());
+               row.label = Some(norm);
             }
          }
+         sum.rows.push(row);
       }
    }
    sum

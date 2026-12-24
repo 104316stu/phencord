@@ -150,6 +150,7 @@ pub(crate) use ui_kit::{
    build_ui,
    capture_default_style_template,
    icon_id,
+   icon_name,
    push_child,
    ui_color,
 };

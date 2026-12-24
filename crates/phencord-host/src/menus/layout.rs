@@ -23,10 +23,18 @@ pub(super) use super::alloc::{
    owned_shared_string,
    read_shared_str,
    release_local_action_rc,
+   release_local_rc,
    set_allocator,
    write_shared_string,
 };
-use super::registry::PreparedMenuItem;
+use super::{
+   registry::PreparedMenuItem,
+   submenu::{
+      SUBMENU_VT,
+      submenu_drop,
+   },
+};
+use crate::gpui::SharedString;
 
 pub(super) const APP_ITEM_SIZE: usize = 0x210;
 pub(super) const MAX_APP_ITEM_SIZE: usize = 0x220;
@@ -165,30 +173,46 @@ pub(super) static HOSTED_MENU_VT: HostedActionFnVtable = HostedActionFnVtable {
    call:      hosted_menu_call,
 };
 
-/// Temporary Pipeline 1 `app_api::menu::MenuItem::Action` with RAII cleanup of
-/// local strong refs.
+/// Where `MenuItemMeta` starts in a `MenuItem::Action` and in a
+/// `MenuItem::Submenu`, and where the label and the id are in it.
+const ACTION_META: usize = 0x20;
+const SUBMENU_META: usize = 0x30;
+const META_LABEL: usize = 0x90;
+const META_ID: usize = 0xA8;
+
+/// Temporary Pipeline 1 `app_api::menu::MenuItem` with RAII cleanup of local
+/// strong refs.
 pub(super) struct BuiltAppMenuItem {
    pub(super) buf: AppMenuItemStorage,
+   meta:           usize,
    rc_ptr:         *mut u8,
+   drop_payload:   unsafe extern "C" fn(*mut u8),
+}
+
+impl BuiltAppMenuItem {
+   /// Hands the item over to Discord, which drops it.
+   pub(super) fn into_owned(self) -> AppMenuItemStorage {
+      std::mem::ManuallyDrop::new(self).buf
+   }
 }
 
 impl Drop for BuiltAppMenuItem {
    fn drop(&mut self) {
-      // SAFETY: `self.buf` holds owned `SharedString`s at `+0xB0`/`+0xC8` and
-      // `self.rc_ptr` holds one local strong ref allocated in
+      // SAFETY: `self.buf` holds owned `SharedString`s for the label and the id
+      // and `self.rc_ptr` holds one local strong ref, all made in
       // `build_app_api_menu_item`.
       unsafe {
-         let base = self.buf.as_ptr();
-         drop_owned_shared_string(base.add(0xB0));
-         drop_owned_shared_string(base.add(0xC8));
-         release_local_action_rc(self.rc_ptr);
+         let meta = self.buf.as_ptr().add(self.meta);
+         drop_owned_shared_string(meta.add(META_LABEL));
+         drop_owned_shared_string(meta.add(META_ID));
+         release_local_rc(self.rc_ptr, self.drop_payload);
       }
    }
 }
 
-/// Builds a temporary Pipeline 1 `app_api::menu::MenuItem::Action` matching the
-/// active `app_item_stride()` (`0x210` on `2.0.101081`, `0x220` on
-/// `2.0.101686+`).
+/// Builds a temporary Pipeline 1 `app_api::menu::MenuItem` matching the active
+/// `app_item_stride()` (`0x210` on `2.0.101081`, `0x220` on `2.0.101686+`): a
+/// `Submenu` when the row has one, else an `Action`.
 pub(super) fn build_app_api_menu_item(item: &PreparedMenuItem) -> Option<BuiltAppMenuItem> {
    let label_ss = owned_shared_string(&item.label)?;
    let Some(id_ss) = owned_shared_string(&item.id) else {
@@ -205,53 +229,87 @@ pub(super) fn build_app_api_menu_item(item: &PreparedMenuItem) -> Option<BuiltAp
       return None;
    };
 
-   let stride = app_item_stride();
-   let icon_id = item.icon.and_then(crate::gpui::icon_id);
    let mut buf = AppMenuItemStorage::zeroed();
+   let meta = if item.submenu {
+      SUBMENU_META
+   } else {
+      ACTION_META
+   };
    // SAFETY: `buf` is 8-byte aligned and `MAX_APP_ITEM_SIZE` (`0x220`) bytes;
    // every typed write hits an aligned offset matching
-   // `app_api::menu::MenuItem::Action` on Windows x64 & macOS arm64.
+   // `app_api::menu::MenuItem` on Windows x64 & macOS arm64.
    unsafe {
       let base = buf.as_mut_ptr();
-      base.cast::<u64>().write(2); // MenuItem::Action
-      base.add(8).cast::<u64>().write(1); // Action::WithWindow
-      base.add(0x10).cast::<usize>().write(rc_ptr as usize);
-      base
-         .add(0x18)
-         .cast::<usize>()
-         .write((&raw const APP_MENU_VT) as usize);
-
-      let meta = base.add(0x20);
-      if let Some(icon) = icon_id {
-         meta.cast::<u64>().write(5); // Leading::Icon
-         meta.add(8).cast::<u16>().write(icon);
+      if item.submenu {
+         base.cast::<u64>().write(1); // MenuItem::Submenu, rows from Fn(&mut App)
+         base.add(8).cast::<usize>().write(rc_ptr as usize);
+         base
+            .add(0x10)
+            .cast::<usize>()
+            .write((&raw const SUBMENU_VT) as usize);
+         base.add(0x18).cast::<u64>().write(2); // no action of its own
       } else {
-         meta.cast::<u64>().write(0xFFFF_FFFF_FFFF_FFFE); // Leading::None
+         base.cast::<u64>().write(2); // MenuItem::Action
+         base.add(8).cast::<u64>().write(1); // Action::WithWindow
+         base.add(0x10).cast::<usize>().write(rc_ptr as usize);
+         base
+            .add(0x18)
+            .cast::<usize>()
+            .write((&raw const APP_MENU_VT) as usize);
       }
+      write_item_meta(base.add(meta), item, label_ss, id_ss);
+   }
+
+   Some(BuiltAppMenuItem {
+      buf,
+      meta,
+      rc_ptr,
+      drop_payload: if item.submenu {
+         submenu_drop
+      } else {
+         menu_action_drop
+      },
+   })
+}
+
+/// Writes a `MenuItemMeta` as Discord's own constructor does, with the icon in
+/// the place of `MenuItem::icon()`: Discord draws it at the end of the row.
+///
+/// # Safety
+/// `meta` must point at the zeroed, 8-byte-aligned `MenuItemMeta` of an item of
+/// `app_item_stride()` bytes.
+unsafe fn write_item_meta(
+   meta: *mut u8,
+   item: &PreparedMenuItem,
+   label: SharedString,
+   id: SharedString,
+) {
+   // `2.0.101686+` (`0x220`-byte `MenuItem`): tail shifted by +0x10/+0x11.
+   let (icons, danger, last) = if app_item_stride() >= MAX_APP_ITEM_SIZE {
+      (0x1D8, 0x1E9, 0x1EF)
+   } else {
+      (0x1C8, 0x1D8, 0x1DE)
+   };
+   // SAFETY: the caller upholds the contract above.
+   unsafe {
+      meta.cast::<u64>().write(0xFFFF_FFFF_FFFF_FFFE); // Leading::None
       meta.add(0x38).cast::<usize>().write(0);
       meta.add(0x40).cast::<usize>().write(8);
       meta.add(0x48).cast::<usize>().write(0);
       *meta.add(0x68) = 2;
       *meta.add(0x88) = 0xFF;
-      write_shared_string(meta.add(0x90), label_ss);
-      write_shared_string(meta.add(0xA8), id_ss);
+      write_shared_string(meta.add(META_LABEL), label);
+      write_shared_string(meta.add(META_ID), id);
       for off in [0xC0, 0xD8, 0xF0, 0x108, 0x120, 0x138, 0x158] {
          *meta.add(off) = 0xFF;
       }
-      if stride >= MAX_APP_ITEM_SIZE {
-         // `2.0.101686+` (`0x220`-byte `MenuItem`): tail shifted by
-         // +0x10/+0x11.
-         meta.add(0x1D8).cast::<u64>().write(u64::MAX);
-         *meta.add(0x1E9) = u8::from(item.danger);
-         *meta.add(0x1EF) = 0xFF;
-      } else {
-         meta.add(0x1C8).cast::<u64>().write(u64::MAX);
-         *meta.add(0x1D8) = u8::from(item.danger);
-         *meta.add(0x1DE) = 0xFF;
+      meta.add(icons).cast::<u64>().write(u64::MAX);
+      if let Some(icon) = item.icon.and_then(crate::gpui::icon_id) {
+         meta.add(icons).cast::<u16>().write(icon);
       }
+      *meta.add(danger) = u8::from(item.danger);
+      *meta.add(last) = 0xFF;
    }
-
-   Some(BuiltAppMenuItem { buf, rc_ptr })
 }
 
 /// Appends a Pipeline 2 `leyline::hosted::menu::MenuItem::Row` (`0xE0` or
@@ -373,4 +431,29 @@ pub(super) unsafe fn append_hosted_menu_item(menu: *mut u8, item: &PreparedMenuI
       *len_ptr += 1;
    }
    true
+}
+
+/// Moves the last row of `Menu.items` up to index `to`.
+///
+/// # Safety
+/// `menu` must point to a valid mutable `leyline::hosted::menu::Menu`.
+pub(super) unsafe fn move_last_hosted_item(menu: *mut u8, to: usize) {
+   let stride = hosted_item_stride();
+   let mut item = HostedMenuItemBuf([0u8; MAX_HOSTED_ITEM_SIZE]);
+   // SAFETY: `Menu.items` holds `len` initialized items of `stride` bytes; the
+   // items only change places, so each still has one owner.
+   unsafe {
+      let ptr = menu.add(8).cast::<*mut u8>().read();
+      let len = menu.add(0x10).cast::<usize>().read();
+      let Some(last) = len
+         .checked_sub(1)
+         .filter(|&last| to < last && !ptr.is_null())
+      else {
+         return;
+      };
+      let dst = ptr.add(to * stride);
+      std::ptr::copy_nonoverlapping(ptr.add(last * stride), item.0.as_mut_ptr(), stride);
+      std::ptr::copy(dst, dst.add(stride), (last - to) * stride);
+      std::ptr::copy_nonoverlapping(item.0.as_ptr(), dst, stride);
+   }
 }

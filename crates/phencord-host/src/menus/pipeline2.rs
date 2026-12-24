@@ -34,6 +34,12 @@ use super::targets::{
    record_expr_picker_meta,
 };
 use super::{
+   arrange::{
+      Entry,
+      RowInfo,
+      arrange,
+   },
+   image_url,
    layout::{
       self,
       HOSTED_ITEM_SIZE,
@@ -253,7 +259,7 @@ pub(super) unsafe fn inject_into_hosted_menu(menu: *mut u8) -> usize {
    }
    // SAFETY: `menu` is a live `leyline::hosted::menu::Menu`: `+0x08` items ptr,
    // `+0x10` len, `+0x58` `id: SharedString`.
-   let (menu_id, existing_ids, existing_labels) = unsafe {
+   let (menu_id, existing_ids, existing_labels, rows, url) = unsafe {
       let Some(menu_id) = layout::read_shared_str(menu.add(0x58)) else {
          return 0;
       };
@@ -269,39 +275,68 @@ pub(super) unsafe fn inject_into_hosted_menu(menu: *mut u8) -> usize {
       let delta = stride.saturating_sub(HOSTED_ITEM_SIZE);
       let mut existing_ids = HashSet::new();
       let mut existing_labels = HashSet::new();
+      let mut rows = Vec::with_capacity(len);
+      let mut url = None;
       for i in 0..len {
          let it = ptr.add(i * stride);
-         if *it.add(0x30 + delta) == 0x1A {
+         let kind = *it.add(0x30 + delta);
+         let mut info = RowInfo {
+            separator: kind == 0x1B,
+            ..RowInfo::default()
+         };
+         if kind == 0x1A {
             let row = it.add(0x38 + delta).cast::<*const u8>().read();
             if (row as usize) > 0x10000 {
                if let Some(rid) = layout::read_shared_str(row.add(0x70)) {
                   if !rid.is_empty() {
                      existing_ids.insert(rid.to_owned());
+                     info.id = Some(rid.to_owned());
+                  }
+                  if rid == image_url::COPY_LINK_ROW {
+                     let rc = row.add(0x100).cast::<usize>().read();
+                     let vtable = row.add(0x108).cast::<usize>().read();
+                     url = image_url::owned_by_closure(rc, vtable);
                   }
                }
                if let Some(lbl) = layout::read_shared_str(row.add(0x88)) {
                   let norm = normalize_menu_label(lbl);
                   if !norm.is_empty() {
-                     existing_labels.insert(norm);
+                     existing_labels.insert(norm.clone());
+                     info.label = Some(norm);
                   }
                }
             }
          }
+         rows.push(info);
       }
-      (menu_id.to_owned(), existing_ids, existing_labels)
+      (menu_id.to_owned(), existing_ids, existing_labels, rows, url)
    };
 
-   let Some(target) = classify_hosted_menu(&menu_id, &existing_ids) else {
+   let Some(mut target) = classify_hosted_menu(&menu_id, &existing_ids) else {
       return 0;
    };
+   if target.kind == MenuKind::MediaViewer {
+      target.url = url;
+   }
    let prepared = registry::collect_prepared_items(&target, &existing_ids, &existing_labels);
    let mut injected = 0usize;
-   for item in &prepared {
+   let mut failed = 0usize;
+   let order = arrange(&rows, prepared.iter().map(|item| &item.place));
+   for (at, entry) in order.into_iter().enumerate() {
+      let Entry::Ours(ours) = entry else {
+         continue;
+      };
+      let item = &prepared[ours];
       // SAFETY: `menu` is a valid mutable `Menu` backed by Discord's allocator.
-      if unsafe { layout::append_hosted_menu_item(menu, item) } {
-         injected += 1;
-      } else {
-         registry::release_slot(item.slot_id);
+      // The rows above `at` are in place already.
+      unsafe {
+         if layout::append_hosted_menu_item(menu, item) {
+            layout::move_last_hosted_item(menu, at - failed);
+            injected += 1;
+         } else {
+            registry::release_slot(item.slot_id);
+            failed += 1;
+         }
       }
    }
    injected

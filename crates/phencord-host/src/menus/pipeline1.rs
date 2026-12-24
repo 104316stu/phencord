@@ -26,6 +26,14 @@ use super::MenuAddrs;
    all(target_os = "windows", target_arch = "x86_64"),
    all(target_os = "macos", target_arch = "aarch64")
 ))]
+use super::arrange::{
+   Entry,
+   arrange,
+};
+#[cfg(any(
+   all(target_os = "windows", target_arch = "x86_64"),
+   all(target_os = "macos", target_arch = "aarch64")
+))]
 use super::layout;
 #[cfg(any(
    all(target_os = "windows", target_arch = "x86_64"),
@@ -211,12 +219,14 @@ unsafe extern "C-unwind" fn convert_app_menu_detour(
          // Each `BuiltAppMenuItem` drops its local `SharedString` and `RcBox`
          // refs via RAII `Drop` even if `orig` unwinds across `C-unwind`.
          let mut built = Vec::new();
+         let mut places = Vec::new();
          for target in &targets {
             for prep in registry::collect_prepared_items(target, &existing_ids, &existing_labels) {
                existing_ids.insert(prep.id.clone());
                existing_labels.insert(normalize_menu_label(&prep.label));
                if let Some(item) = layout::build_app_api_menu_item(&prep) {
                   built.push(item);
+                  places.push(prep.place);
                } else {
                   registry::release_slot(prep.slot_id);
                }
@@ -224,7 +234,8 @@ unsafe extern "C-unwind" fn convert_app_menu_detour(
          }
          if !built.is_empty() {
             let stride = layout::app_item_stride();
-            let total_len = items_len + built.len();
+            let order = arrange(&summary.rows, &places);
+            let total_len = order.len();
             let mut tmp = vec![0u64; (total_len * stride).div_ceil(8)];
             let tmp_ptr = tmp.as_mut_ptr().cast::<u8>();
             // SAFETY: `tmp` is 8-byte aligned (`Vec<u64>`) and borrows
@@ -232,13 +243,12 @@ unsafe extern "C-unwind" fn convert_app_menu_detour(
             // (`0x210` or `0x220`) only for the duration of `orig`; `built`
             // drops afterward on both normal return and `C-unwind`.
             return unsafe {
-               std::ptr::copy_nonoverlapping(items_ptr, tmp_ptr, items_len * stride);
-               for (idx, item) in built.iter().enumerate() {
-                  std::ptr::copy_nonoverlapping(
-                     item.buf.as_ptr(),
-                     tmp_ptr.add((items_len + idx) * stride),
-                     stride,
-                  );
+               for (idx, entry) in order.iter().enumerate() {
+                  let item = match *entry {
+                     Entry::Native(native) => items_ptr.add(native * stride),
+                     Entry::Ours(ours) => built[ours].buf.as_ptr(),
+                  };
+                  std::ptr::copy_nonoverlapping(item, tmp_ptr.add(idx * stride), stride);
                }
                orig(out, tmp_ptr as *const u8, total_len, prefix_ptr, prefix_len)
             };
