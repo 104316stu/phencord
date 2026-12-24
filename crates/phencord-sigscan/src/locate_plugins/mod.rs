@@ -110,7 +110,7 @@ pub use message_page::{
 pub use old_edits::{
    MAX_EDIT_ROWS,
    MESSAGE_ID_OFF,
-   NOTE_COLOR_OFF,
+   NOTE_BOX_OFF,
    NOTE_STYLE_SIZE,
    NOTE_TEXT_LEN_OFF,
    NOTE_TEXT_PTR_OFF,

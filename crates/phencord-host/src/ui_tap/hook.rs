@@ -61,6 +61,7 @@ use super::{
       Names,
       Table,
    },
+   text,
    theme_rules::{
       self,
       FrameSnap,
@@ -230,12 +231,11 @@ unsafe fn add_old_edits(div: *mut u8, window: *mut c_void, syms: &'static TapSym
    }
    // SAFETY: the stack is not changed while it is read.
    let id = unsafe { path.get(depth - 1) };
-   let message = id.and_then(|id| {
-      let rest = id.name.strip_prefix("message-content")?;
-      id.number
-         .or_else(|| rest.strip_prefix('-')?.parse::<u64>().ok())
-   });
-   if let Some(elem) = message.and_then(crate::gpui::old_edits::build) {
+   let Some(message) = id.and_then(text::message_of) else {
+      return;
+   };
+   text::enter_message(message, depth);
+   if let Some(elem) = crate::gpui::old_edits::build(message) {
       // SAFETY: `div` is live and not laid out yet; `elem` was built for this
       // frame.
       unsafe {

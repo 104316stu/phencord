@@ -75,8 +75,8 @@ impl Versions {
 struct Message {
    id:       u64,
    versions: Arc<Versions>,
-   /// Discord read the text with these versions in it.
-   in_text:  bool,
+   /// How many of them are in the text that Discord read.
+   in_text:  usize,
 }
 
 #[derive(Default)]
@@ -108,7 +108,7 @@ impl State {
 
    fn remove(&mut self, at: usize) {
       let gone = self.messages.remove(at);
-      if gone.in_text {
+      if gone.in_text > 0 {
          self.mark_stale(gone.id);
       }
    }
@@ -145,7 +145,7 @@ pub(crate) fn set(id: u64, versions: Versions) -> bool {
          state.messages.push(Message {
             id,
             versions: Arc::new(versions),
-            in_text: false,
+            in_text: 0,
          });
       }
       true
@@ -205,13 +205,19 @@ pub(crate) unsafe fn open_on_click(div: *mut u8, id: u64) {
 }
 
 /// Learns how Discord writes times from `text`, by which it wrote the time of
-/// one of the `versions` in full.
-pub(crate) fn learn_date(versions: &Versions, text: &str) {
-   let _ = versions
+/// one of the `versions` in full. Returns whether it is one of them.
+pub(crate) fn learn_date(versions: &Versions, text: &str) -> bool {
+   versions
       .since
       .iter()
       .flatten()
-      .any(|&unix| super::chat_modal::learn_date(text, unix));
+      .any(|&unix| super::chat_modal::learn_date(text, unix))
+}
+
+/// How many old versions are in the text of the message `id` as Discord read
+/// it.
+pub(crate) fn count_in_text(id: u64) -> usize {
+   with_state(|state| state.find(id).map_or(0, |message| message.in_text))
 }
 
 /// Whether Discord has to read the text of `id` again.
@@ -232,7 +238,7 @@ pub(crate) fn was_read(id: u64, versions: Option<&Arc<Versions>>) {
          (None, read) => read.is_none(),
       };
       if let Some(message) = known {
-         message.in_text = versions.is_some();
+         message.in_text = versions.map_or(0, |read| read.old.len());
       }
       // Without the versions in it, reading it once more would not help.
       if is_current || versions.is_none() {
@@ -247,7 +253,7 @@ pub(crate) fn build(id: u64) -> Option<RawAnyElement> {
    let versions = with_state(|state| {
       state
          .find(id)
-         .filter(|message| message.versions.inline && !message.in_text)
+         .filter(|message| message.versions.inline && message.in_text == 0)
          .map(|message| Arc::clone(&message.versions))
    })?;
    let b = Builder::new(SYMBOLS.get()?);
