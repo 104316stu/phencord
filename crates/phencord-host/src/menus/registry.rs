@@ -25,7 +25,10 @@ use std::{
    },
 };
 
-use super::submenu;
+use super::{
+   layout,
+   submenu,
+};
 use crate::plugins::api::menus::{
    MenuClickHandler,
    MenuContributor,
@@ -292,7 +295,7 @@ pub(super) fn collect_prepared_items(
    let mut prepared = Vec::new();
 
    for (plugin_id, items) in grouped {
-      let submenus = target.kind.is_pipeline1();
+      let submenus = target.kind.is_pipeline1() || layout::hosted_has_submenus();
       for item in items.into_iter().flat_map(|item| flatten(item, submenus)) {
          if prepared.len() >= MAX_ITEMS_PER_MENU {
             break;

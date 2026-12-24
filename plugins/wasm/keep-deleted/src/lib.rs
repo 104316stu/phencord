@@ -46,6 +46,7 @@ use phencord_sdk::{
    DynamicMenuItem,
    GatewayEvent,
    MenuKind,
+   MenuRow,
    MenuTarget,
    Plugin,
    PluginError,
@@ -556,29 +557,32 @@ impl PluginV2 for KeepDeleted {
       _cx: &mut CxV2<'_, Self::Settings>,
       target: &MenuTarget,
    ) -> Vec<DynamicMenuItem> {
-      let item = |id: &str, label: &str, danger| {
-         DynamicMenuItem {
-            item_id: id.to_owned(),
-            label: label.to_owned(),
-            sublabel: None,
-            danger,
-            disabled: false,
-         }
-      };
       match target.kind {
          MenuKind::Message => {
-            let mut items = Vec::new();
+            let mut rows = Vec::new();
             if self.menu_message(target).is_some() {
-               items.push(item(MENU_TOGGLE, "Toggle Deleted Highlight", false));
-               items.push(item(MENU_CLEAR, "Clear Message History", true));
+               rows.push(MenuRow::new(MENU_TOGGLE, "Toggle Deleted Highlight").icon("Eye"));
+               rows.push(
+                  MenuRow::new(MENU_CLEAR, "Clear Message History")
+                     .icon("PaperClock")
+                     .danger(),
+               );
             }
             if menu_place(target).is_some_and(|p| self.missing_after(p).next().is_some()) {
-               items.push(item(MENU_CLEAR_BELOW, "Clear Deleted Messages Below", true));
+               rows.push(
+                  MenuRow::new(MENU_CLEAR_BELOW, "Clear Deleted Messages Below")
+                     .icon("PaperClock")
+                     .danger(),
+               );
             }
-            items
+            rows.into_iter().map(MenuRow::build).collect()
          },
          MenuKind::Channel | MenuKind::User if self.in_channel(target).next().is_some() => {
-            vec![item(MENU_CLEAR_CHANNEL, "Clear Message Log", true)]
+            let row = MenuRow::new(MENU_CLEAR_CHANNEL, "Clear Message Log")
+               .icon("PaperClock")
+               .danger()
+               .group_end(&["mark-channel-read", "mark-channel-unread", "=Mark As Read"]);
+            vec![row.build()]
          },
          _ => Vec::new(),
       }

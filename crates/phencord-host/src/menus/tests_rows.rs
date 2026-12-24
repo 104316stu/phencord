@@ -24,6 +24,8 @@ use super::{
    layout::{
       self,
       AppActionFnVtable,
+      HOSTED_ITEM_SIZE,
+      HostedActionFnVtable,
       MAX_APP_ITEM_SIZE,
       MAX_HOSTED_ITEM_SIZE,
       ROW_DATA_SIZE,
@@ -38,6 +40,7 @@ use super::{
    registry,
    submenu::{
       self,
+      HostedSubmenuFnVtable,
       SubmenuFnVtable,
       submenu_drop,
    },
@@ -146,6 +149,8 @@ fn a_menu_without_groups_or_rows_takes_rows_at_the_end() {
    assert_eq!(arrange(&[], [&lost]), [Ours(0)]);
    assert_eq!(arrange(&[row("a", "a")], [&lost]), [Native(0), Ours(0)]);
    assert_eq!(arrange(&[row("a", "a")], []), [Native(0)]);
+   let above = MenuPlace::Before(anchors(&["a"]));
+   assert_eq!(arrange(&[row("a", "a")], [&above]), [Ours(0), Native(0)]);
 }
 
 fn search_image(clicked: &Arc<AtomicUsize>, place: MenuPlace) -> MenuItemSpec {
@@ -249,13 +254,9 @@ unsafe fn hosted_row(id: &'static str, label: &'static str) -> *mut u8 {
 }
 
 #[test]
-fn hosted_menus_take_rows_between_their_own_and_submenus_flat() {
+fn hosted_menus_take_rows_between_their_own_and_old_ones_no_submenus() {
    let _g = MenuTestGuard::new();
-   layout::set_layout_strides(
-      Some(MAX_APP_ITEM_SIZE),
-      Some(MAX_HOSTED_ITEM_SIZE),
-      Some(0x80),
-   );
+   layout::set_layout_strides(Some(MAX_APP_ITEM_SIZE), Some(HOSTED_ITEM_SIZE), Some(0x80));
    registry::set_active_override_for_tests("flat", Some(true));
    register_contributor(
       "flat",
@@ -271,20 +272,20 @@ fn hosted_menus_take_rows_between_their_own_and_submenus_flat() {
    // SAFETY: `menu` and its items follow the hosted layouts, and all is freed
    // as Discord would.
    unsafe {
-      let items = test_discord_alloc(3 * MAX_HOSTED_ITEM_SIZE, 8);
-      std::ptr::write_bytes(items, 0, 3 * MAX_HOSTED_ITEM_SIZE);
+      let items = test_discord_alloc(3 * HOSTED_ITEM_SIZE, 8);
+      std::ptr::write_bytes(items, 0, 3 * HOSTED_ITEM_SIZE);
       let native = [
          hosted_row("save-image", "Save Image"),
          hosted_row("share-image", "Share"),
       ];
       for (at, row) in [(0, native[0]), (2, native[1])] {
-         *items.add(at * MAX_HOSTED_ITEM_SIZE + 0x38) = 0x1A;
+         *items.add(at * HOSTED_ITEM_SIZE + 0x30) = 0x1A;
          items
-            .add(at * MAX_HOSTED_ITEM_SIZE + 0x40)
+            .add(at * HOSTED_ITEM_SIZE + 0x38)
             .cast::<*mut u8>()
             .write(row);
       }
-      *items.add(MAX_HOSTED_ITEM_SIZE + 0x38) = 0x1B;
+      *items.add(HOSTED_ITEM_SIZE + 0x30) = 0x1B;
       menu.as_mut_ptr().cast::<usize>().write(3);
       menu.as_mut_ptr().add(8).cast::<*mut u8>().write(items);
       menu.as_mut_ptr().add(0x10).cast::<usize>().write(3);
@@ -304,12 +305,12 @@ fn hosted_menus_take_rows_between_their_own_and_submenus_flat() {
       );
       let mut labels = Vec::new();
       for at in 0..len {
-         let item = items.add(at * MAX_HOSTED_ITEM_SIZE);
-         if *item.add(0x38) != 0x1A {
+         let item = items.add(at * HOSTED_ITEM_SIZE);
+         if *item.add(0x30) != 0x1A {
             labels.push("-".to_owned());
             continue;
          }
-         let row = item.add(0x40).cast::<*mut u8>().read();
+         let row = item.add(0x38).cast::<*mut u8>().read();
          labels.push(read_shared_str(row.add(0x88)).unwrap_or("?").to_owned());
          drop_owned_shared_string(row.add(0x70));
          drop_owned_shared_string(row.add(0x88));
@@ -324,9 +325,87 @@ fn hosted_menus_take_rows_between_their_own_and_submenus_flat() {
          "Share",
          "Last",
       ]);
-      test_discord_dealloc(items, cap * MAX_HOSTED_ITEM_SIZE, 8);
+      test_discord_dealloc(items, cap * HOSTED_ITEM_SIZE, 8);
    }
    assert_eq!(registry::pending_slot_count(), 0);
+   assert_eq!(LIVE_TEST_ALLOCS.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn hosted_submenus_open_a_menu_of_their_own() {
+   let _g = MenuTestGuard::new();
+   layout::set_layout_strides(
+      Some(MAX_APP_ITEM_SIZE),
+      Some(MAX_HOSTED_ITEM_SIZE),
+      Some(0x80),
+   );
+   registry::set_active_override_for_tests("hosted", Some(true));
+   let clicked = Arc::new(AtomicUsize::new(0));
+   let of = Arc::clone(&clicked);
+   register_contributor(
+      "hosted",
+      &[MenuKind::MediaViewer],
+      Arc::new(move |_| vec![search_image(&of, MenuPlace::End)]),
+   );
+   let mut target = MenuTarget::new(MenuKind::MediaViewer);
+   target.message_id = Some(7);
+   let prepared = registry::collect_prepared_items(&target, &HashSet::new(), &HashSet::new());
+   assert_eq!((prepared.len(), prepared[0].submenu), (1, true));
+   let mut menu = HostedMenuBuf::zeroed();
+   // SAFETY: `menu` follows the hosted layout, and all is freed as Discord
+   // would.
+   unsafe {
+      assert!(layout::append_hosted_menu_item(
+         menu.as_mut_ptr(),
+         &prepared[0]
+      ));
+      let cap = menu.as_ptr().cast::<usize>().read();
+      let item = menu.as_ptr().add(8).cast::<*mut u8>().read();
+      let row = item.add(0x40).cast::<*mut u8>().read();
+      assert_eq!((*item.add(0x18), *item.add(0x38)), (2, 0x1A));
+      assert_eq!(read_shared_str(row.add(0x88)), Some("Search Image"));
+      assert_eq!(row.add(0x100).cast::<usize>().read(), 0);
+      let rc = item.add(0x20).cast::<*mut u8>().read();
+      let vtable = item.add(0x28).cast::<*const HostedSubmenuFnVtable>().read();
+      let null = std::ptr::null_mut();
+
+      let opened = ((*vtable).call)(rc.add(16), null, null);
+      let base = opened.as_ptr();
+      assert_eq!(read_shared_str(base.add(0x58)), Some("phencord-submenu"));
+      assert_eq!(
+         (*base.add(0x70), base.add(0x20).cast::<usize>().read()),
+         (0xFF, 8)
+      );
+      let (cap_in, items, len) = (
+         base.cast::<usize>().read(),
+         base.add(8).cast::<*mut u8>().read(),
+         base.add(0x10).cast::<usize>().read(),
+      );
+      assert_eq!((cap_in, len, registry::pending_slot_count()), (2, 2, 2));
+      for (at, label) in ["Google", "Yandex"].into_iter().enumerate() {
+         let item = items.add(at * MAX_HOSTED_ITEM_SIZE);
+         assert_eq!(item.add(0x20).cast::<usize>().read(), 0);
+         let row = item.add(0x40).cast::<*mut u8>().read();
+         assert_eq!(read_shared_str(row.add(0x88)), Some(label));
+         let click = row.add(0x100).cast::<*mut u8>().read();
+         let click_vt = row.add(0x108).cast::<*const HostedActionFnVtable>().read();
+         ((*click_vt).call)(click.add(16), std::ptr::null(), null, null);
+         assert_eq!(clicked.load(Ordering::SeqCst), at + 1);
+         drop_owned_shared_string(row.add(0x70));
+         drop_owned_shared_string(row.add(0x88));
+         release_local_action_rc(click);
+         test_discord_dealloc(row, ROW_DATA_SIZE, 8);
+      }
+      test_discord_dealloc(items, cap_in * MAX_HOSTED_ITEM_SIZE, 8);
+      assert_eq!(registry::pending_slot_count(), 0);
+
+      drop_owned_shared_string(row.add(0x70));
+      drop_owned_shared_string(row.add(0x88));
+      release_local_rc(rc, submenu_drop);
+      test_discord_dealloc(row, ROW_DATA_SIZE, 8);
+      test_discord_dealloc(item, cap * MAX_HOSTED_ITEM_SIZE, 8);
+   }
+   assert_eq!(submenu::live_count(), 0);
    assert_eq!(LIVE_TEST_ALLOCS.load(Ordering::SeqCst), 0);
 }
 

@@ -257,6 +257,7 @@ fn add_menu_row(
    row.icon = icon(style.icon);
    let place = match style.place {
       MenuRowPlace::End => MenuPlace::End,
+      MenuRowPlace::Before(anchors) => MenuPlace::Before(anchors),
       MenuRowPlace::After(anchors) => MenuPlace::After(anchors),
       MenuRowPlace::GroupEnd(anchors) => MenuPlace::GroupEnd(anchors),
       MenuRowPlace::BeforeLastGroup => MenuPlace::BeforeLastGroup,

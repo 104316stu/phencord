@@ -12,6 +12,7 @@ mod alloc;
 #[forbid(unsafe_code)] mod arrange;
 #[forbid(unsafe_code)] mod dm;
 mod extras;
+mod hosted;
 mod image_url;
 mod layout;
 mod pipeline1;

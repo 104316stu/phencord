@@ -7,8 +7,6 @@ use phencord_sdk::{
    Grant,
    GrantV2,
    ImplementedHooks,
-   MenuKind,
-   MenuTarget,
    RestInterceptClass,
    RestInterceptEvent,
    SettingKind,
@@ -96,10 +94,8 @@ fn manifest_matches_catalog_exactly() {
    assert!(m.base.needs.contains(&Grant::Time));
    assert!(m.needs_v2.contains(&GrantV2::DiscordRestIntercept));
    assert!(m.needs_v2.contains(&GrantV2::UiTapLayout));
-   assert!(m.needs_v2.contains(&GrantV2::ContextMenus));
    assert!(m.needs_v2.contains(&GrantV2::ClientPolicy));
    assert!(m.hooks.contains(ImplementedHooks::GATEWAY_EVENT));
-   assert!(m.hooks.contains(ImplementedHooks::MENU_CONTRIBUTOR));
    assert!(m.hooks.contains(ImplementedHooks::ASYNC_CALLBACKS));
    assert!(m.gateway_events.iter().any(|e| e == "GUILD_UPDATE"));
 }
@@ -123,7 +119,6 @@ fn parses_iso8601_and_tracks_hidden_metadata() {
    assert_eq!(h.host().rest_intercept_subs, vec![
       RestInterceptClass::UserProfile
    ]);
-   assert_eq!(h.host().menu_contributors, vec![MenuKind::User]);
 
    h.dispatch_gateway(&gw(
       "READY",
@@ -224,47 +219,9 @@ fn parses_iso8601_and_tracks_hidden_metadata() {
        UiOp::PushElement(UiElement::Row(s)) if matches!(&s.children[1], UiLeafElement::Text(t) if t.text.contains("30s slowmode"))
    ));
 
-   // User Mod View context menu works and emits metadata toast.
+   // Discord's own row for the Mod View is shown in every server.
    assert_eq!(h.host().wave3_client_policy, Some((1 << 12, None, None)));
-   let user_target = MenuTarget {
-      kind:       MenuKind::User,
-      guild_id:   Some(GUILD_1.to_owned()),
-      channel_id: None,
-      message_id: None,
-      user_id:    Some(USER_1.to_owned()),
-      role_id:    None,
-      query_text: None,
-      url:        None,
-   };
-   let items = h.dispatch_build_menu_items(&user_target);
-   assert_eq!(items.len(), 1);
-   assert_eq!(items[0].label, "Mod View");
-   h.dispatch_menu_click(&items[0].item_id, &user_target);
-   assert!(
-      h.host()
-         .typed_toasts
-         .last()
-         .unwrap()
-         .0
-         .contains("Timeout until: 2026-12-20T00:00:00Z")
-   );
-
-   // With only one tracked guild, Mod View resolves cached member data even
-   // when target.guild_id is None.
-   let no_guild_target = MenuTarget {
-      guild_id: None,
-      ..user_target.clone()
-   };
-   assert_eq!(h.dispatch_build_menu_items(&no_guild_target).len(), 1);
-   h.dispatch_menu_click(&items[0].item_id, &no_guild_target);
-   assert!(
-      h.host()
-         .typed_toasts
-         .last()
-         .unwrap()
-         .0
-         .contains("Timeout until: 2026-12-20T00:00:00Z")
-   );
+   assert!(h.host().menu_contributors.is_empty());
 
    // Turning off settings hides each surface immediately.
    h.set_setting("showTimeouts", SettingValue::Bool(false));
@@ -278,8 +235,6 @@ fn parses_iso8601_and_tracks_hidden_metadata() {
       h.dispatch_ui(&node(&format!("member-row-{USER_1}-0")))
          .is_empty()
    );
-   assert!(h.dispatch_build_menu_items(&user_target).is_empty());
-   assert!(h.host().menu_contributors.is_empty());
    assert_eq!(h.host().wave3_client_policy, Some((0, None, None)));
 
    // Advancing clock expires timeout.
@@ -595,55 +550,6 @@ fn extracts_last_snowflake_for_channel_row_and_isolates_members_per_guild() {
    assert!(
       h.dispatch_ui(&node(&format!("member-row-{USER_1}-0")))
          .is_empty()
-   );
-
-   // Mod View honors guild_id scoping too.
-   let g1_target = MenuTarget {
-      kind:       MenuKind::User,
-      guild_id:   Some("111111111111111111".to_owned()),
-      channel_id: None,
-      message_id: None,
-      user_id:    Some(USER_1.to_owned()),
-      role_id:    None,
-      query_text: None,
-      url:        None,
-   };
-   let g2_target = MenuTarget {
-      guild_id: Some(GUILD_2.to_owned()),
-      ..g1_target.clone()
-   };
-   h.dispatch_menu_click("phencord-show-mod-view", &g1_target);
-   assert!(
-      h.host()
-         .typed_toasts
-         .last()
-         .unwrap()
-         .0
-         .contains("Timeout until:")
-   );
-   h.dispatch_menu_click("phencord-show-mod-view", &g2_target);
-   assert!(
-      !h.host()
-         .typed_toasts
-         .last()
-         .unwrap()
-         .0
-         .contains("Timeout until:")
-   );
-   // Missing guild_id must not leak guild 1's timeout once multiple guilds are
-   // tracked.
-   let amb_target = MenuTarget {
-      guild_id: None,
-      ..g1_target.clone()
-   };
-   h.dispatch_menu_click("phencord-show-mod-view", &amb_target);
-   assert!(
-      !h.host()
-         .typed_toasts
-         .last()
-         .unwrap()
-         .0
-         .contains("Timeout until:")
    );
 
    // Clearing timeout in guild 1 leaves a separate timeout in guild 2 intact.

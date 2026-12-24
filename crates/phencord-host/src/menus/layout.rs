@@ -11,21 +11,27 @@ use std::sync::atomic::{
    Ordering,
 };
 
-pub(super) use super::alloc::{
-   MenuActionPayload,
-   alloc_action_rc,
-   app_menu_call,
-   discord_alloc,
-   discord_dealloc,
-   drop_owned_shared_string,
-   hosted_menu_call,
-   menu_action_drop,
-   owned_shared_string,
-   read_shared_str,
-   release_local_action_rc,
-   release_local_rc,
-   set_allocator,
-   write_shared_string,
+#[cfg(test)]
+pub(super) use super::hosted::HostedActionFnVtable;
+pub(super) use super::{
+   alloc::{
+      MenuActionPayload,
+      alloc_action_rc,
+      app_menu_call,
+      discord_alloc,
+      drop_owned_shared_string,
+      menu_action_drop,
+      owned_shared_string,
+      read_shared_str,
+      release_local_action_rc,
+      release_local_rc,
+      set_allocator,
+      write_shared_string,
+   },
+   hosted::{
+      append_hosted_menu_item,
+      move_last_hosted_item,
+   },
 };
 use super::{
    registry::PreparedMenuItem,
@@ -85,6 +91,11 @@ pub(super) fn hosted_item_stride() -> usize {
    HOSTED_ITEM_STRIDE.load(Ordering::Acquire)
 }
 
+/// Whether the place of a submenu in a hosted menu item is known.
+pub(super) fn hosted_has_submenus() -> bool {
+   hosted_item_stride() == MAX_HOSTED_ITEM_SIZE
+}
+
 pub(super) fn msg_target_msg_off() -> usize {
    MSG_TARGET_MSG_OFF.load(Ordering::Acquire)
 }
@@ -129,12 +140,6 @@ impl AppMenuItemStorage {
    }
 }
 
-/// 8-byte-aligned backing storage sized for the largest supported
-/// `leyline::hosted::menu::MenuItem` (`0xE8` B).
-#[repr(C, align(8))]
-#[derive(Clone, Copy)]
-struct HostedMenuItemBuf([u8; MAX_HOSTED_ITEM_SIZE]);
-
 #[repr(C)]
 pub(super) struct AppActionFnVtable {
    pub(super) drop_fn:   unsafe extern "C" fn(*mut u8),
@@ -152,25 +157,6 @@ pub(super) static APP_MENU_VT: AppActionFnVtable = AppActionFnVtable {
    call_once: app_menu_call,
    call_mut:  app_menu_call,
    call:      app_menu_call,
-};
-
-#[repr(C)]
-pub(super) struct HostedActionFnVtable {
-   pub(super) drop_fn:   unsafe extern "C" fn(*mut u8),
-   pub(super) size:      usize,
-   pub(super) align:     usize,
-   pub(super) call_once: unsafe extern "C" fn(*const u8, *const u8, *mut u8, *mut u8),
-   pub(super) call_mut:  unsafe extern "C" fn(*const u8, *const u8, *mut u8, *mut u8),
-   pub(super) call:      unsafe extern "C" fn(*const u8, *const u8, *mut u8, *mut u8),
-}
-
-pub(super) static HOSTED_MENU_VT: HostedActionFnVtable = HostedActionFnVtable {
-   drop_fn:   menu_action_drop,
-   size:      std::mem::size_of::<MenuActionPayload>(),
-   align:     std::mem::align_of::<MenuActionPayload>(),
-   call_once: hosted_menu_call,
-   call_mut:  hosted_menu_call,
-   call:      hosted_menu_call,
 };
 
 /// Where `MenuItemMeta` starts in a `MenuItem::Action` and in a
@@ -309,151 +295,5 @@ unsafe fn write_item_meta(
       }
       *meta.add(danger) = u8::from(item.danger);
       *meta.add(last) = 0xFF;
-   }
-}
-
-/// Appends a Pipeline 2 `leyline::hosted::menu::MenuItem::Row` (`0xE0` or
-/// `0xE8` B + `Box<RowData 0x178>`) onto `Menu.items` (`menu + 0x00`),
-/// transferring full ownership to Discord.
-///
-/// # Safety
-/// `menu` must point to a valid mutable `leyline::hosted::menu::Menu` whose
-/// `items` `Vec` uses Discord's allocator.
-pub(super) unsafe fn append_hosted_menu_item(menu: *mut u8, item: &PreparedMenuItem) -> bool {
-   if menu.is_null() {
-      return false;
-   }
-   let Some(id_ss) = owned_shared_string(&item.id) else {
-      return false;
-   };
-   let Some(label_ss) = owned_shared_string(&item.label) else {
-      // SAFETY: release `id_ss` on partial failure.
-      unsafe { drop_owned_shared_string((&raw const id_ss).cast()) };
-      return false;
-   };
-   let Some(rc_ptr) = alloc_action_rc(item.slot_id) else {
-      // SAFETY: release both owned strings on partial failure.
-      unsafe {
-         drop_owned_shared_string((&raw const id_ss).cast());
-         drop_owned_shared_string((&raw const label_ss).cast());
-      }
-      return false;
-   };
-   let Some(row_ptr) = discord_alloc(ROW_DATA_SIZE, 8) else {
-      // SAFETY: release owned strings and `rc_ptr` on allocation failure.
-      unsafe {
-         drop_owned_shared_string((&raw const id_ss).cast());
-         drop_owned_shared_string((&raw const label_ss).cast());
-         release_local_action_rc(rc_ptr);
-      }
-      return false;
-   };
-
-   let stride = hosted_item_stride();
-   let delta = stride.saturating_sub(HOSTED_ITEM_SIZE);
-
-   // SAFETY: `menu` is a valid mutable `Menu`; grow `Menu.items` BEFORE
-   // committing `RowData` so an allocation failure can unwind cleanly with zero
-   // leaks.
-   let dst_slot = unsafe {
-      let cap = menu.cast::<usize>().read();
-      let ptr = menu.add(8).cast::<*mut u8>().read();
-      let len = menu.add(0x10).cast::<usize>().read();
-      if len >= cap {
-         let new_cap = cap.saturating_mul(2).max(4);
-         let Some(new_buf) = discord_alloc(new_cap * stride, 8) else {
-            drop_owned_shared_string((&raw const id_ss).cast());
-            drop_owned_shared_string((&raw const label_ss).cast());
-            release_local_action_rc(rc_ptr);
-            discord_dealloc(row_ptr, ROW_DATA_SIZE, 8);
-            return false;
-         };
-         if len > 0 && !ptr.is_null() {
-            std::ptr::copy_nonoverlapping(ptr, new_buf, len * stride);
-         }
-         if cap > 0 && !ptr.is_null() {
-            discord_dealloc(ptr, cap * stride, 8);
-         }
-         menu.cast::<usize>().write(new_cap);
-         menu.add(8).cast::<*mut u8>().write(new_buf);
-         new_buf.add(len * stride)
-      } else {
-         ptr.add(len * stride)
-      }
-   };
-
-   let icon_id = item.icon.and_then(crate::gpui::icon_id);
-   // SAFETY: `row_ptr` is an 8-byte-aligned `ROW_DATA_SIZE`-byte allocation,
-   // `hosted` is 8-byte aligned, and `dst_slot` points to an uninitialized
-   // `stride`-byte slot.
-   unsafe {
-      std::ptr::write_bytes(row_ptr, 0, ROW_DATA_SIZE);
-      row_ptr.cast::<u64>().write(0xFFFF_FFFF_FFFF_FFFE);
-      row_ptr.add(0x38).cast::<usize>().write(0);
-      row_ptr.add(0x40).cast::<usize>().write(8);
-      row_ptr.add(0x48).cast::<usize>().write(0);
-      *row_ptr.add(0x68) = 0xFF;
-      write_shared_string(row_ptr.add(0x70), id_ss);
-      write_shared_string(row_ptr.add(0x88), label_ss);
-      for off in [0xA0, 0xB8, 0xD0, 0xE8] {
-         *row_ptr.add(off) = 0xFF;
-      }
-      row_ptr.add(0x100).cast::<usize>().write(rc_ptr as usize);
-      row_ptr
-         .add(0x108)
-         .cast::<usize>()
-         .write((&raw const HOSTED_MENU_VT) as usize);
-      row_ptr.add(0x160).cast::<u64>().write(u64::MAX);
-      if let Some(icon) = icon_id {
-         row_ptr.add(0x160).cast::<u16>().write(icon);
-      }
-      *row_ptr.add(0x168) = 0; // selection_kind = None
-      *row_ptr.add(0x16E) = 0; // disabled = false
-      *row_ptr.add(0x16F) = 2; // close_on_select = None (auto-dismiss)
-      *row_ptr.add(0x170) = if item.danger { 2 } else { 0 }; // 0 = Default, 2 = Danger
-
-      let mut hosted = HostedMenuItemBuf([0u8; MAX_HOSTED_ITEM_SIZE]);
-      hosted.0[0x18] = 2;
-      hosted.0[0x30 + delta] = 0x1A; // HostedMenuItem::Row
-      hosted
-         .0
-         .as_mut_ptr()
-         .add(0x38 + delta)
-         .cast::<*mut u8>()
-         .write(row_ptr);
-      hosted.0[0x68 + delta] = 0xFF;
-      hosted.0[0x80 + delta] = 0;
-      hosted.0[0xD8 + delta] = 0xFF;
-      hosted.0[0xD9 + delta] = 0x00;
-
-      std::ptr::copy_nonoverlapping(hosted.0.as_ptr(), dst_slot, stride);
-      let len_ptr = menu.add(0x10).cast::<usize>();
-      *len_ptr += 1;
-   }
-   true
-}
-
-/// Moves the last row of `Menu.items` up to index `to`.
-///
-/// # Safety
-/// `menu` must point to a valid mutable `leyline::hosted::menu::Menu`.
-pub(super) unsafe fn move_last_hosted_item(menu: *mut u8, to: usize) {
-   let stride = hosted_item_stride();
-   let mut item = HostedMenuItemBuf([0u8; MAX_HOSTED_ITEM_SIZE]);
-   // SAFETY: `Menu.items` holds `len` initialized items of `stride` bytes; the
-   // items only change places, so each still has one owner.
-   unsafe {
-      let ptr = menu.add(8).cast::<*mut u8>().read();
-      let len = menu.add(0x10).cast::<usize>().read();
-      let Some(last) = len
-         .checked_sub(1)
-         .filter(|&last| to < last && !ptr.is_null())
-      else {
-         return;
-      };
-      let dst = ptr.add(to * stride);
-      std::ptr::copy_nonoverlapping(ptr.add(last * stride), item.0.as_mut_ptr(), stride);
-      std::ptr::copy(dst, dst.add(stride), (last - to) * stride);
-      std::ptr::copy_nonoverlapping(item.0.as_ptr(), dst, stride);
    }
 }

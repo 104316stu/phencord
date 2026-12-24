@@ -104,6 +104,8 @@ pub enum MenuPlace {
    /// Below all other rows.
    #[default]
    End,
+   /// Directly above the anchor.
+   Before(Vec<String>),
    /// Directly below the anchor.
    After(Vec<String>),
    /// At the end of the group the anchor is in.
