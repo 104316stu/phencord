@@ -172,7 +172,8 @@ fn who_is_only_known_by_name_is_looked_for() {
    let all = merge(&body(&[30]), page(Part::Latest, 50), &lines).unwrap();
    let all: Vec<Value> = serde_json::from_str(&all.body).unwrap();
    let author = |id: u64| {
-      let message = all.iter().find(|m| m["id"] == id.to_string())?;
+      let id = id.to_string();
+      let message = all.iter().find(|m| m["id"] == *id)?;
       Some(message["author"].clone())
    };
    assert_eq!(author(10), author(30), "as in the page");

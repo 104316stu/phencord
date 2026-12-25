@@ -72,8 +72,8 @@ fn open_marks(text: &str) -> Vec<usize> {
    let mut at = 0;
    while at < text.len() {
       let rest = &text[at..];
-      if rest.starts_with('\\') {
-         let next = rest[1..].chars().next().map_or(0, char::len_utf8);
+      if let Some(escaped) = rest.strip_prefix('\\') {
+         let next = escaped.chars().next().map_or(0, char::len_utf8);
          at += 1 + next;
          continue;
       }

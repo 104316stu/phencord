@@ -111,7 +111,7 @@ fn size_in(window: Option<[f32; 2]>) -> [f32; 2] {
    let fits = window.map_or(1.0, |[width, height]| {
       (width * PART / SIZE[0]).min(height * PART / SIZE[1])
    });
-   let scale = fits.min(MAX_WIDTH / SIZE[0]).max(0.1);
+   let scale = fits.clamp(0.1, MAX_WIDTH / SIZE[0]);
    SIZE.map(|side| (side * scale).round())
 }
 

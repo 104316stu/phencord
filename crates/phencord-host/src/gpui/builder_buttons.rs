@@ -242,11 +242,10 @@ impl Builder {
             cover
          },
       };
-      for off in [self.sym.button_fg_off, self.sym.button_hover_fg_off] {
-         if let Some(off) = off {
-            cover.put(off, 1u32);
-            cover.put(off + 4, 0u32);
-         }
+      let colors = [self.sym.button_fg_off, self.sym.button_hover_fg_off];
+      for off in colors.into_iter().flatten() {
+         cover.put(off, 1u32);
+         cover.put(off + 4, 0u32);
       }
       if let Some(off) = self.sym.button_height_off {
          cover.put(off, 1u32);
