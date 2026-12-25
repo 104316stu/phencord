@@ -460,7 +460,11 @@ where
    }
 }
 
-fn spawn_detached_relaunch(wait_pid: u32, relaunch_target: &Path) -> Result<()> {
+/// Starts `relaunch_target` once the process `wait_pid` has ended: two of
+/// Discord cannot have the same account open. On Windows, a script named by
+/// `PHENCORD_RELAUNCH` is run instead, for setups that start Discord with
+/// settings of their own.
+pub(super) fn spawn_detached_relaunch(wait_pid: u32, relaunch_target: &Path) -> Result<()> {
    #[cfg(target_os = "macos")]
    {
       let script = if relaunch_target.extension().and_then(|e| e.to_str()) == Some("app")
@@ -505,11 +509,13 @@ fn spawn_detached_relaunch(wait_pid: u32, relaunch_target: &Path) -> Result<()> 
       let clean = phencord_common::windows_shell::strip_verbatim_prefix(relaunch_target);
       // Pass PID and executable strictly via environment variables (zero
       // command-line interpolation).
-      let ps_script = "Wait-Process -Id ([int]$env:PHENCORD_WAIT_PID) -Timeout 15 -ErrorAction SilentlyContinue; Start-Process -FilePath $env:PHENCORD_RELAUNCH_EXE";
+      let ps_script = "Wait-Process -Id ([int]$env:PHENCORD_WAIT_PID) -Timeout 15 -ErrorAction SilentlyContinue; if ($env:PHENCORD_RELAUNCH -and (Test-Path -LiteralPath $env:PHENCORD_RELAUNCH)) { & $env:PHENCORD_RELAUNCH } else { Start-Process -FilePath $env:PHENCORD_RELAUNCH_EXE }";
       Command::new("powershell.exe")
          .args([
             "-NoProfile",
             "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
             "-WindowStyle",
             "Hidden",
             "-Command",

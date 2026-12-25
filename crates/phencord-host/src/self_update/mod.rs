@@ -93,6 +93,12 @@ impl Drop for InFlightGuard {
    }
 }
 
+/// Opens Discord again as soon as this process has ended.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn relaunch_after_exit() -> anyhow::Result<()> {
+   swap::spawn_detached_relaunch(std::process::id(), &platform::current_relaunch_target()?)
+}
+
 pub(crate) fn is_update_in_flight() -> bool {
    UPDATE_IN_FLIGHT.load(Ordering::Acquire)
 }

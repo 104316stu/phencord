@@ -369,10 +369,10 @@ pub(super) fn relaunch_discord() {
    }
    #[cfg(not(target_os = "macos"))]
    {
-      if let Ok(exe) = std::env::current_exe() {
-         let clean = phencord_common::windows_shell::strip_verbatim_prefix(&exe);
-         let _ = Command::new(clean).spawn();
-         std::process::exit(0);
+      super::cache::flush_pending_config_save();
+      match crate::self_update::relaunch_after_exit() {
+         Ok(()) => std::process::exit(0),
+         Err(err) => log::error!("restart: {err:#}"),
       }
    }
 }
