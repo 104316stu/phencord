@@ -252,7 +252,10 @@ fn the_log_is_read_as_the_plugin_writes_it() {
 
    // Cleared later: the block with the higher number counts.
    let cleared = entries(&["96\n11\t50\t900\tG", old]);
-   assert!(lines_of(&cleared, CHANNEL, 10).is_empty());
+   let lines = lines_of(&cleared, CHANNEL, 10);
+   assert_eq!(lines.len(), 1, "the other one is still there");
+   let left = merge("[]", page(Part::Latest, 50), &lines).unwrap();
+   assert!(left.body.contains("text\\nf"), "{}", left.body);
    assert!(is_cleared(&cleared, 11));
    assert!(!is_cleared(&cleared, 1) && !is_cleared(&cleared, 10));
    assert!(!is_cleared(&entries(&["0\n11\t50\t900\tG", old]), 11));

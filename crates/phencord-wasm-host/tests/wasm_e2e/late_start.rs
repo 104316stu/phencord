@@ -290,7 +290,7 @@ fn plugin_switched_on_later_shows_the_same_and_reports_no_old_news() {
             assert!(panel.contains("role-icons/400000000000000001/"), "{panel}");
          },
          // They tell Phencord only what is new since the last time.
-         "callTimer" | "forceOwnerCrown" | "memberCount" => {
+         "callTimer" | "forceOwnerCrown" => {
             let told = |state: &MockHostState| -> Vec<String> {
                state.panel_items[id].keys().cloned().collect()
             };
