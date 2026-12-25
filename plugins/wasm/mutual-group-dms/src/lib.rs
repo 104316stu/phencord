@@ -48,7 +48,10 @@ use serde_json::json;
 
 const GROUP_DM_CHANNEL_TYPE: u8 = 3;
 const MENU_OPEN_PREFIX: &str = "phencord-mgdm-open:";
-const MAX_VISIBLE_ROWS: usize = 6;
+/// As many as fit into one panel item.
+const GROUPS_PER_ITEM: usize = 6;
+/// Phencord shows no more of them.
+const MAX_GROUPS: usize = 96;
 const MAX_MENU_ITEMS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -241,32 +244,46 @@ impl MutualGroupDMs {
    }
 
    /// Tells Phencord that `person` shares `groups` with the account, or only
-   /// that the plugin is on.
+   /// that the plugin is on. A panel item is short, so many groups go into
+   /// several, one after the other.
    fn tell(
       cx: &mut CxV2<'_, NoSettings>,
       person: Option<&str>,
       groups: &[&GroupDmEntry],
    ) -> Result<(), HostError> {
-      let shown: Vec<_> = groups
-         .iter()
-         .take(MAX_VISIBLE_ROWS)
-         .map(|group| {
-            json!({
-               "id": group.id,
-               "name": group.name,
-               "icon": group.icon,
-               // The account itself is not among the recipients.
-               "members": group.recipients.len() + 1,
+      let shown = &groups[..groups.len().min(MAX_GROUPS)];
+      let mut from = 0;
+      loop {
+         let part = &shown[from..shown.len().min(from + GROUPS_PER_ITEM)];
+         let part: Vec<_> = part
+            .iter()
+            .map(|group| {
+               json!({
+                  "id": group.id,
+                  "name": group.name,
+                  "icon": group.icon,
+                  // The account itself is not among the recipients.
+                  "members": group.recipients.len() + 1,
+               })
             })
-         })
-         .collect();
-      let title = json!({ "person": person, "count": groups.len(), "groups": shown });
-      cx.ui().upsert_panel_item(&UiPanelItem {
-         id:        PANEL_ID.to_owned(),
-         title:     title.to_string(),
-         subtitle:  None,
-         action_id: None,
-      })
+            .collect();
+         let title = json!({
+            "person": person,
+            "count": groups.len(),
+            "from": from,
+            "groups": part,
+         });
+         cx.ui().upsert_panel_item(&UiPanelItem {
+            id:        PANEL_ID.to_owned(),
+            title:     title.to_string(),
+            subtitle:  None,
+            action_id: None,
+         })?;
+         from += GROUPS_PER_ITEM;
+         if from >= shown.len() {
+            return Ok(());
+         }
+      }
    }
 }
 

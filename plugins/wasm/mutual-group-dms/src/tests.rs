@@ -129,14 +129,14 @@ fn tracks_group_dms_renders_profile_list_and_navigates_via_menu() {
    h.dispatch_rest_intercept(&profile(alice, false, 200));
    assert_eq!(
       told(&h),
-      json!({ "person": alice, "count": 2, "groups": [
+      json!({ "person": alice, "count": 2, "from": 0, "groups": [
          { "id": "500000000000000001", "name": "Weekend Trip", "icon": "abc", "members": 3 },
          { "id": "500000000000000002", "name": "alice", "icon": null, "members": 3 },
       ] })
    );
    for (id, bot) in [(self_id, false), (alice, true)] {
       h.dispatch_rest_intercept(&profile(id, bot, 200));
-      assert_eq!(told(&h), json!({ "person": id, "count": 0, "groups": [] }));
+      assert_eq!(told(&h), json!({ "person": id, "count": 0, "from": 0, "groups": [] }));
    }
 
    // Context menu lists mutual Group DMs and navigates safely on click.
@@ -205,9 +205,11 @@ fn caps_visible_rows_and_evicts_past_channel_cap() {
 
    h.dispatch_rest_intercept(&profile(target_uid, false, 200));
    assert_eq!(told(&h)["count"], json!(MAX_CHANNELS));
+   // The last one of several.
+   assert_eq!(told(&h)["from"], json!(MAX_GROUPS - GROUPS_PER_ITEM));
    assert_eq!(
       told(&h)["groups"].as_array().unwrap().len(),
-      MAX_VISIBLE_ROWS
+      GROUPS_PER_ITEM
    );
    // A panel item may not have more.
    assert!(h.host().v1.panel_items[PANEL_ID].title.len() < 2_048);

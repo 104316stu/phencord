@@ -54,6 +54,7 @@ use super::{
       cached_config,
       mutate_config_save_only,
    },
+   mutual_groups,
    notices,
    popups,
    spotify_player,
@@ -108,6 +109,8 @@ pub(crate) enum Control {
    Player(spotify_player::Control),
    /// Goes to the group with this id.
    OpenGroup(u64),
+   /// Shows all groups in the profile in this view, or only the first ones.
+   MoreGroups(u64),
    /// The notice with this number at the top of the window.
    DismissNotice(u64),
    /// The button in the settings of the plugin.
@@ -418,6 +421,7 @@ pub(super) fn run(pressed: Control) {
          let _ = crate::actions::navigate(&format!("/channels/@me/{id}"), |_, _| true);
          return;
       },
+      Control::MoreGroups(view) => return mutual_groups::toggle_all(view),
       Control::DismissNotice(number) => return notices::dismiss(number),
       Control::OpenTranslate => return show(Window::Translate),
       Control::OpenEdits(message) => return edits::open(message),

@@ -30,6 +30,7 @@ use super::{
    raw_div::{
       RawAnyElement,
       RawDiv,
+      intern,
    },
    style::{
       ALIGN_CENTER,
@@ -42,16 +43,10 @@ use super::{
 };
 
 const PICTURE_PX: f32 = 40.0;
-const ROW_IDS: [&str; MAX_GROUPS] = [
-   "pc-group-0",
-   "pc-group-1",
-   "pc-group-2",
-   "pc-group-3",
-   "pc-group-4",
-   "pc-group-5",
-];
+/// Shown until one asks for all of them.
+const FIRST_GROUPS: usize = 6;
 /// More are only counted.
-pub(crate) const MAX_GROUPS: usize = 6;
+pub(crate) const MAX_GROUPS: usize = 96;
 /// An answer may come this long before the profile is first drawn.
 const BEFORE: Duration = Duration::from_millis(1_500);
 /// and this long after it.
@@ -86,6 +81,8 @@ struct Profile {
    shared: Option<Shared>,
    /// Another person was asked for meanwhile.
    unsure: bool,
+   /// All groups are shown.
+   all:    bool,
 }
 
 #[derive(Debug)]
@@ -116,8 +113,27 @@ impl Profiles {
       self.told = Some((now, shared));
    }
 
-   /// What to show in the profile in `view`, which is being drawn.
-   fn of(&mut self, view: u64, now: Instant) -> Option<&Shared> {
+   /// The groups after the first `from` that were told of `person`.
+   fn tell_more(&mut self, person: u64, from: usize, groups: &[Group]) {
+      let told = self.told.as_mut().map(|(_, shared)| shared);
+      let shown = self.views.iter_mut().filter_map(|p| p.shared.as_mut());
+      for shared in told.into_iter().chain(shown) {
+         if shared.person == person && shared.groups.len() == from {
+            let room = MAX_GROUPS.saturating_sub(from);
+            shared.groups.extend(groups.iter().take(room).cloned());
+         }
+      }
+   }
+
+   fn toggle_all(&mut self, view: u64) {
+      if let Some(profile) = self.views.iter_mut().find(|p| p.view == view) {
+         profile.all = !profile.all;
+      }
+   }
+
+   /// What to show in the profile in `view`, which is being drawn, and whether
+   /// all of it.
+   fn of(&mut self, view: u64, now: Instant) -> Option<(&Shared, bool)> {
       self
          .views
          .retain(|p| now.duration_since(p.last) < CLOSED_AFTER);
@@ -135,6 +151,7 @@ impl Profiles {
                last: now,
                shared: None,
                unsure: false,
+               all: false,
             });
             self.views.len() - 1
          });
@@ -147,10 +164,12 @@ impl Profiles {
             .take_if(|(at, _)| *at + BEFORE >= since && *at <= since + AFTER)
             .map(|(_, shared)| shared);
       }
+      let all = profile.all;
       profile
          .shared
          .as_ref()
          .filter(|shared| !profile.unsure && !shared.groups.is_empty())
+         .map(|shared| (shared, all))
    }
 }
 
@@ -184,6 +203,19 @@ pub(crate) fn tell(shared: Shared) {
    PLACE.refresh();
 }
 
+/// More groups of the person of the last [`tell`], after the first `from`.
+pub(crate) fn tell_more(person: u64, from: usize, groups: &[Group]) {
+   with_profiles(|profiles| profiles.tell_more(person, from, groups));
+   PLACE.refresh();
+}
+
+/// The line below the groups was clicked.
+pub(super) fn toggle_all(view: u64) {
+   with_profiles(|profiles| profiles.toggle_all(view));
+   PLACE.wake();
+   PLACE.refresh();
+}
+
 /// The groups for the profile that is being laid out in `view`.
 pub(crate) fn build(view: Option<u64>) -> Option<RawAnyElement> {
    if !is_on() {
@@ -191,7 +223,10 @@ pub(crate) fn build(view: Option<u64>) -> Option<RawAnyElement> {
    }
    PLACE.seen(view);
    let view = view?;
-   let shared = with_profiles(|profiles| profiles.of(view, Instant::now()).cloned())?;
+   let (shared, all) = with_profiles(|profiles| {
+      let (shared, all) = profiles.of(view, Instant::now())?;
+      Some((shared.clone(), all))
+   })?;
    static FIRST: Once = Once::new();
    FIRST.call_once(|| {
       log::info!("mutualGroupDMs: shows {} groups in a profile", shared.count);
@@ -209,17 +244,28 @@ pub(crate) fn build(view: Option<u64>) -> Option<RawAnyElement> {
       list,
       b.text_line(&title, 14.0, Some(600.0), b.pal.text_strong),
    );
-   for (group, id) in shared.groups.iter().zip(ROW_IDS) {
-      list = b.push_div(list, row(&b, id, group));
+   let shown = if all { MAX_GROUPS } else { FIRST_GROUPS };
+   for (at, group) in shared.groups.iter().take(shown).enumerate() {
+      list = b.push_div(list, row(&b, intern(&format!("pc-group-{at}")), group));
    }
-   if shared.count > shared.groups.len().min(MAX_GROUPS) {
-      let more = format!(
-         "+{} more",
-         shared.count - shared.groups.len().min(MAX_GROUPS)
-      );
-      list = b.push_div(list, b.text_line(&more, 12.0, None, b.pal.text_muted));
+   if shared.groups.len() > FIRST_GROUPS {
+      let label = if all {
+         "Show less".to_owned()
+      } else {
+         format!("Show {} more", shared.groups.len() - FIRST_GROUPS)
+      };
+      list = b.push_div(list, more(&b, &label, view));
    }
    Some(b.div_into_any(list))
+}
+
+fn more(b: &Builder, label: &str, view: u64) -> RawDiv {
+   let line = b.text_line(label, 12.0, Some(500.0), b.pal.text_muted);
+   let line = b.style_div(line, |s| {
+      s.flex_shrink(0.0);
+      s.cursor(CURSOR_POINTER);
+   });
+   b.on_click_action(line, Action::Chat(chat_modal::Control::MoreGroups(view)))
 }
 
 fn row(b: &Builder, id: &'static str, group: &Group) -> RawDiv {
@@ -279,7 +325,7 @@ mod tests {
    }
 
    fn person(profiles: &mut Profiles, view: u64, now: Instant) -> Option<u64> {
-      profiles.of(view, now).map(|shared| shared.person)
+      profiles.of(view, now).map(|(shared, _)| shared.person)
    }
 
    #[test]
@@ -296,6 +342,29 @@ mod tests {
       assert_eq!(person(&mut profiles, 3, at(10_500)), Some(8));
       profiles.tell(shared(9), at(20_000));
       assert_eq!(person(&mut profiles, 4, at(30_000)), None, "too old");
+   }
+
+   #[test]
+   fn all_groups_are_shown_when_asked_for() {
+      let (mut profiles, now) = (Profiles::new(), Instant::now());
+      let group = shared(7).groups;
+      profiles.tell(shared(7), now);
+      profiles.tell_more(7, 1, &group);
+      let seen = |profiles: &mut Profiles, view| {
+         let (shared, all) = profiles.of(view, now).unwrap();
+         (shared.groups.len(), all)
+      };
+      assert_eq!(seen(&mut profiles, 1), (2, false));
+      profiles.tell_more(7, 2, &group);
+      profiles.tell_more(8, 3, &group);
+      profiles.tell_more(7, 5, &group);
+      assert_eq!(seen(&mut profiles, 1), (3, false), "only what follows");
+      profiles.toggle_all(1);
+      assert_eq!(seen(&mut profiles, 1), (3, true));
+      profiles.tell(shared(7), now);
+      assert_eq!(seen(&mut profiles, 1), (1, true), "told anew, still open");
+      profiles.toggle_all(1);
+      assert_eq!(seen(&mut profiles, 1), (1, false));
    }
 
    #[test]

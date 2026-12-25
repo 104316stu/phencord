@@ -115,6 +115,9 @@ struct MutualGroups {
    person: Option<String>,
    #[serde(default)]
    count:  usize,
+   /// How many groups came before these.
+   #[serde(default)]
+   from:   usize,
    #[serde(default)]
    groups: Vec<MutualGroup>,
 }
@@ -399,11 +402,15 @@ fn show_groups(payload: &str) -> Result<(), HostError> {
       mark_io_dirty(IO_DIRTY_UI_SYNC | IO_DIRTY_UI_REFRESH);
    }
    if let Some(person) = person {
-      mutual_groups::tell(Shared {
-         person,
-         count: told.count.max(groups.len()),
-         groups,
-      });
+      if told.from == 0 {
+         mutual_groups::tell(Shared {
+            person,
+            count: told.count.max(groups.len()),
+            groups,
+         });
+      } else {
+         mutual_groups::tell_more(person, told.from, &groups);
+      }
    }
    Ok(())
 }
