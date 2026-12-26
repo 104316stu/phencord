@@ -144,6 +144,9 @@ pub const MAX_THEME_TOKENS: usize = 64;
 /// Maximum UI badges owned by a single plugin.
 pub const MAX_BADGES: usize = 256;
 /// Maximum UI panel items owned by a single plugin.
+/// Longer than other addresses may be: a translator gets the whole message in
+/// it, with each letter of some languages as six.
+pub const MAX_HTTP_URL_BYTES: usize = 24 * 1024;
 pub const MAX_PANEL_ITEMS: usize = 16;
 /// Maximum UI menu items owned by a single plugin.
 pub const MAX_MENU_ITEMS: usize = 32;

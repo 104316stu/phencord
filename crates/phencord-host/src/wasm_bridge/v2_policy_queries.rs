@@ -391,7 +391,7 @@ pub(crate) fn gateway_event_bit(event: &str) -> Option<u64> {
       "PASSIVE_UPDATE_V2" => 36,
       "MESSAGE_ACK" => 37,
       "GUILD_MEMBERS_CHUNK" => 38,
-      "PHENCORD_MESSAGE_PAGE" => 36,
+      "PHENCORD_MESSAGE_PAGE" => 39,
       _ => return None,
    };
    Some(1u64 << idx)

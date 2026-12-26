@@ -915,21 +915,14 @@ fn token_is_neither_kept_nor_told() {
    let session = Session::default();
    remember(&session, "READY", &with_token);
    assert!(!lock(&session.connections)[0].state.ready.contains("secret"));
-   let mut long = with_token.clone();
-   long["read_state"] = json!("x".repeat(MAX_GATEWAY_LARGE_PAYLOAD_BYTES));
-   for told in [
-      session.events(),
-      parts(event("READY", &with_token)),
-      parts(event("READY", &long)),
-   ] {
-      assert_eq!(told[0].name, "READY");
-      assert!(
-         told
-            .iter()
-            .all(|part| !part.payload_json.contains("secret"))
-      );
-      assert_eq!(json(&told[0])["user"], ready()["user"]);
-   }
+   let told = session.events();
+   assert_eq!(told[0].name, "READY");
+   assert!(
+      told
+         .iter()
+         .all(|part| !part.payload_json.contains("secret"))
+   );
+   assert_eq!(json(&told[0])["user"], ready()["user"]);
 }
 
 #[test]

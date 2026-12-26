@@ -13,7 +13,10 @@ use std::{
 use phencord_sdk::types::HostError;
 
 use crate::{
-   limits::TokenBucket,
+   limits::{
+      MAX_HTTP_URL_BYTES,
+      TokenBucket,
+   },
    security_v2::{
       has_ctrl_or_bidi,
       is_public_hostname,
@@ -24,9 +27,6 @@ use crate::{
 pub const MAX_HTTP_HEADERS: usize = 8;
 pub const MAX_HTTP_HEADER_NAME_BYTES: usize = 64;
 pub const MAX_HTTP_HEADER_VALUE_BYTES: usize = 1_024;
-/// Longer than other addresses may be: a translator gets the whole message in
-/// it, with each letter of some languages as six.
-pub const MAX_HTTP_URL_BYTES: usize = 24 * 1024;
 pub const MAX_HTTP_REQUEST_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_HTTP_RESPONSE_BODY_BYTES: usize = 512 * 1024;
 pub const MAX_HTTP_ERROR_BODY_BYTES: usize = 16 * 1024;

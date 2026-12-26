@@ -83,10 +83,9 @@ pub(super) fn reset_frame_ops_if_root(stack_len: usize, is_workspace_root: bool)
    if stack_len == 0 {
       let now = Instant::now();
       let should_reset = WASM_FRAME_RESET_AT.with(|last| {
-         match last.get() {
-            None => true,
-            Some(prev) => now.saturating_duration_since(prev) >= FRAME_RESET_GAP,
-         }
+         last
+            .get()
+            .is_none_or(|prev| now.saturating_duration_since(prev) >= FRAME_RESET_GAP)
       });
       if should_reset {
          WASM_FRAME_OPS.with(|c| c.set(0));

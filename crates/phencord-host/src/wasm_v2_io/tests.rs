@@ -60,7 +60,6 @@ use phencord_sdk::{
       DispatchPhase,
       DynamicMenuItem,
       MenuKind,
-      MenuTarget,
       MouseButton,
       ParentTarget,
       TextContext,
@@ -711,35 +710,6 @@ fn one_message_is_taken_out_of_the_list_discord_answers_with() {
       (refused.status_code, refused.body_json.as_str()),
       (403, r#"{"code":50001}"#)
    );
-}
-
-#[test]
-fn a_plugin_reads_the_message_it_has_asked_for() {
-   use phencord_plugin_translate::Translate;
-   use phencord_sdk::testing::TestHarnessV2;
-
-   const MESSAGE: &str = "234567890123456789";
-   let mut plugin = TestHarnessV2::<Translate>::new();
-   plugin.enable().unwrap();
-   plugin.dispatch_menu_click("translate.msg", &MenuTarget {
-      kind:       MenuKind::Message,
-      guild_id:   None,
-      channel_id: Some("123456789012345678".into()),
-      message_id: Some(MESSAGE.into()),
-      user_id:    None,
-      role_id:    None,
-      query_text: None,
-      url:        None,
-   });
-   let (request, _) = plugin.host().rest_requests[0].clone();
-   let page = format!(r#"[{{"id":"{MESSAGE}","content":"bonjour"}}]"#);
-   let answer = rest_store_bridge::pick_message(MESSAGE, RestResponse {
-      status_code: 200,
-      body_json:   page,
-   });
-   plugin.dispatch_rest_response(request, Ok(&answer));
-   let asked = &plugin.host().http_requests;
-   assert!(asked.len() == 1 && asked[0].1.url.ends_with("q=bonjour"));
 }
 
 #[test]

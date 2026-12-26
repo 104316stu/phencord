@@ -23,6 +23,7 @@ mod frames;
 mod own;
 mod reply;
 mod slots;
+mod text_box;
 mod text_detour;
 mod wasm_tap;
 mod wasm_tap_text;
@@ -62,7 +63,6 @@ use super::{
       Names,
       Table,
    },
-   text,
    theme_rules::{
       self,
       FrameSnap,
@@ -212,44 +212,6 @@ unsafe fn before_div(window: *mut c_void, closure: *const usize) -> bool {
    unsafe { before_div_with(window, closure, syms) }
 }
 
-/// The id Discord gives to elements that have a name only for screen readers.
-const UNNAMED: &str = "el";
-
-/// Shows what a message said before, if `div` is the box of its text. That has
-/// no id of its own, but is the first thing inside the component with the id
-/// `message-content-<message>`.
-///
-/// # Safety
-/// `div` must be a live `Div` that is not laid out yet, and `window` the one it
-/// is laid out in.
-unsafe fn add_old_edits(div: *mut u8, window: *mut c_void, syms: &'static TapSyms) {
-   let Some(off) = syms.window_id_stack_off else {
-      return;
-   };
-   // SAFETY: `off` is verified for this Discord, and `window` is live.
-   let Some(path) = (unsafe { IdPath::from_window_stack(window.cast(), off) }) else {
-      return;
-   };
-   let depth = path.len();
-   if STACK.with_borrow(|s| s.last().is_some_and(|f| f.stack_len == depth)) {
-      return;
-   }
-   // SAFETY: the stack is not changed while it is read.
-   let id = unsafe { path.get(depth - 1) };
-   let Some(message) = id.and_then(text::message_of) else {
-      return;
-   };
-   text::enter_message(message, depth);
-   if let Some(elem) = crate::gpui::old_edits::build(message) {
-      // SAFETY: `div` is live and not laid out yet; `elem` was built for this
-      // frame.
-      unsafe {
-         crate::gpui::old_edits::wrap_children(div);
-         super::raw::insert_child(div, 0, elem);
-      }
-   }
-}
-
 /// Core of [`before_div`], taking `syms` explicitly so tests can replay real
 /// `Div` byte buffers.
 unsafe fn before_div_with(
@@ -300,9 +262,9 @@ unsafe fn before_div_with(
       unsafe { own::add(id, path, div, window) };
    }
    // With `keep_boxes`, the box of a text has a name for screen readers.
-   if id.is_none_or(|id| id.name == UNNAMED) && crate::gpui::old_edits::is_any() {
+   if id.is_none_or(|id| id.name == text_box::UNNAMED) && crate::gpui::old_edits::is_any() {
       // SAFETY: as above.
-      unsafe { add_old_edits(div, window, syms) };
+      unsafe { text_box::add_old_edits(div, window, syms) };
    }
    if let Some(id) = id.filter(|_| backdrop::is_shown_in(window as usize)) {
       // SAFETY: `inter` is the live `Interactivity` of `div`, not yet laid out.

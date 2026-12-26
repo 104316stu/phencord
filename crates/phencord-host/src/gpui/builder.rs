@@ -266,31 +266,17 @@ impl Builder {
       d
    }
 
-   fn on_mouse_down_data(&self, d: RawDiv, data: *const c_void, vtbl: &'static RcFnVtbl) -> RawDiv {
+   pub(super) fn on_mouse_down_data(
+      &self,
+      d: RawDiv,
+      data: *const c_void,
+      vtbl: &'static RcFnVtbl,
+   ) -> RawDiv {
       self.listen(d, self.sym.mouse_down_vec_off, data, vtbl)
    }
 
-   /// Adds a listener with a value of its own, which Discord frees with it.
-   /// `vtbl` must expect a `T`.
-   pub(super) fn on_mouse_down_value<T: Copy>(
-      &self,
-      d: RawDiv,
-      value: T,
-      vtbl: &'static RcFnVtbl,
-   ) -> RawDiv {
-      if self.sym.mouse_down_vec_off.is_none() {
-         return d;
-      }
-      let Some(data) = crate::ui_tap::alloc_raw(size_of::<T>(), align_of::<T>()) else {
-         return d;
-      };
-      // SAFETY: just allocated with the layout of `T`.
-      unsafe { data.cast::<T>().write(value) };
-      self.on_mouse_down_data(d, data.cast(), vtbl)
-   }
-
    /// Adds a listener to the ones at `vec_off`.
-   fn listen(
+   pub(super) fn listen(
       &self,
       mut d: RawDiv,
       vec_off: Option<usize>,
@@ -309,16 +295,6 @@ impl Builder {
    pub(super) fn on_mouse_down_action(&self, d: RawDiv, action: Action) -> RawDiv {
       let ptr = box_ptr_for_action(action);
       self.on_mouse_down_data(d, ptr.cast(), &ACTION_MD_VTBL)
-   }
-
-   /// Runs `action` when the button is pressed on `d` and let go there.
-   pub(super) fn on_click_action(&self, d: RawDiv, action: Action) -> RawDiv {
-      if self.sym.mouse_up_vec_off.is_none() {
-         return self.on_left_mouse_down_action(d, action);
-      }
-      let ptr = box_ptr_for_action(action).cast();
-      let d = self.on_mouse_down_data(d, ptr, &PRESS_VTBL);
-      self.listen(d, self.sym.mouse_up_vec_off, ptr, &RELEASE_VTBL)
    }
 
    pub(super) fn on_left_mouse_down_action(&self, d: RawDiv, action: Action) -> RawDiv {
