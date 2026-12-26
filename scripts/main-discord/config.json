@@ -1,0 +1,148 @@
+{
+  "holiday": {
+    "year": 2027
+  },
+  "fake_nitro": {
+    "enabled": false
+  },
+  "plugins": {
+    "autoRing": true,
+    "biggerStreamPreview": true,
+    "callTimer": true,
+    "characterCounter": false,
+    "disableCallIdle": true,
+    "experiments": true,
+    "forceOwnerCrown": true,
+    "friendInvites": true,
+    "hideAttachments": true,
+    "hideSoundboardMute": true,
+    "keepDeleted": true,
+    "memberCount": true,
+    "messageLogger": true,
+    "mutualGroupDMs": true,
+    "newGuildSettings": true,
+    "noAds": true,
+    "noTrack": true,
+    "openInApp": true,
+    "permissionsViewer": true,
+    "profileHistory": true,
+    "relationshipNotifier": true,
+    "reverseImageSearch": true,
+    "sendTimestamps": true,
+    "showHiddenChannels": true,
+    "showHiddenThings": true,
+    "showTimeoutDuration": true,
+    "silentTyping": true,
+    "spotifyControls": true,
+    "superReactionTweaks": true,
+    "translate": true,
+    "validUser": true,
+    "voiceMessages": true,
+    "volumeBooster": true,
+    "betterYoutubeEmbeds.desktop": true,
+    "fixSpotifyEmbeds.desktop": true,
+    "lastOnline": true,
+    "voiceDownload": true,
+    "pinDms": true
+  },
+  "plugin_settings": {
+    "autoRing": {
+      "keepOwnCallsRinging": false,
+      "maxDuration": 30,
+      "minGap": 10,
+      "notify": true
+    },
+    "callTimer": {
+      "format": "stopwatch",
+      "showInHoverCard": true
+    },
+    "memberCount": {
+      "memberList": true,
+      "toolTip": true,
+      "voiceActivity": true
+    },
+    "messageLogger": {
+      "ignoreBots": false,
+      "ignoreChannels": "",
+      "ignoreGuilds": "",
+      "ignoreUsers": "",
+      "inlineEdits": true,
+      "logEdits": true
+    },
+    "newGuildSettings": {
+      "events": true,
+      "everyone": true,
+      "guild": true,
+      "highlights": true,
+      "messages": "2",
+      "role": true,
+      "showAllChannels": true
+    },
+    "noAds": {
+      "nitroPromos": true,
+      "quests": true,
+      "shopMarketing": true,
+      "questsTab": true
+    },
+    "noTrack": {
+      "disableAnalytics": true
+    },
+    "openInApp": {
+      "epic": true,
+      "itunes": true,
+      "spotify": true,
+      "steam": true,
+      "tidal": true
+    },
+    "profileHistory": {
+      "avatars": true,
+      "sidebar": true
+    },
+    "relationshipNotifier": {
+      "friendRequestCancels": true,
+      "friends": true,
+      "groups": true,
+      "offlineRemovals": true,
+      "servers": true
+    },
+    "sendTimestamps": {
+      "replaceMessageContents": true
+    },
+    "showHiddenChannels": {
+      "channelFilter": "0",
+      "showMode": "0"
+    },
+    "showHiddenThings": {
+      "showInvitesPaused": true,
+      "showModView": true,
+      "showTimeouts": true
+    },
+    "showTimeoutDuration": {
+      "displayStyle": "ssalggnikool"
+    },
+    "silentTyping": {
+      "isEnabled": true,
+      "showTypingIn": "",
+      "showIcon": true
+    },
+    "superReactionTweaks": {
+      "superReactByDefault": true,
+      "superReactionPlayingLimit": 10,
+      "unlimitedSuperReactionPlaying": false
+    },
+    "translate": {
+      "autoTranslate": false,
+      "receivedInput": "auto",
+      "receivedOutput": "en",
+      "sentInput": "auto",
+      "sentOutput": "en",
+      "service": "google"
+    },
+    "volumeBooster": {
+      "multiplier": 2.0
+    },
+    "fixSpotifyEmbeds.desktop": {
+      "volume": "7.98"
+    }
+  }
+}

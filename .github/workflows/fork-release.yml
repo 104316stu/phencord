@@ -85,6 +85,11 @@ jobs:
           PHENCORD_BUILD_CHANNEL: beta
           PHENCORD_BUILD_COMMIT: ${{ steps.number.outputs.commit }}
         run: ./scripts/package-windows.ps1 -Target x86_64-pc-windows-msvc -WasmDir dist/wasm-in
+      - name: Pack the setup for the usual Discord
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Compress-Archive -Path scripts/main-discord/*, scripts/install-main.ps1 -DestinationPath dist/phencord-main-discord.zip
       - name: Publish
         shell: bash
         env:
@@ -94,8 +99,26 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-files
-          cp dist/PhencordInstaller-windows-x86_64.exe dist/phencord-windows-x86_64.zip dist/wasm-in/* release-files/
+          cp dist/PhencordInstaller-windows-x86_64.exe dist/phencord-windows-x86_64.zip dist/phencord-main-discord.zip dist/wasm-in/* release-files/
           (cd release-files && sha256sum -- * | sed 's/ \*/  /' > /tmp/checksums && mv /tmp/checksums checksums.sha256)
           gh release create "v$VERSION" release-files/* --target "$GITHUB_SHA" --latest \
             --title "Phencord v$VERSION" \
-            --notes "Built from $GITHUB_SHA, on top of Phencord $UPSTREAM. To install it, run PhencordInstaller-windows-x86_64.exe."
+            --notes "Built from $GITHUB_SHA, on top of Phencord $UPSTREAM. To add it to your usual Discord, see Install in the README. PhencordInstaller-windows-x86_64.exe makes a Discord of its own instead."
+      - name: Try the setup as people run it
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:LOCALAPPDATA = "$env:RUNNER_TEMP\pc\Local"
+          $env:APPDATA = "$env:RUNNER_TEMP\pc\Roaming"
+          $root = "$env:LOCALAPPDATA\Discord"
+          New-Item -ItemType Directory -Force "$root\phoenix-2.0.1", $env:APPDATA | Out-Null
+          "x" | Set-Content "$root\Discord.exe", "$root\phoenix-2.0.1\Discord.exe"
+          "distribution = `"phoenix`"" | Set-Content "$root\launcher_settings.toml"
+          Get-Content scripts/install-main.ps1 -Raw | Invoke-Expression
+          $dest = "$env:LOCALAPPDATA\PhencordMain"
+          foreach ($name in "phencord\phencord.exe", "phencord\phencord.dll", "phencord\launch.ps1", "phencord-home\config.json") {
+            if (-not (Test-Path "$dest\$name")) { throw "$name is missing" }
+          }
+          $plugins = @(Get-ChildItem "$dest\phencord-home\plugins\builtin\*.wasm").Count
+          if ($plugins -lt 100) { throw "only $plugins plugins" }
+          "$plugins plugins"

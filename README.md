@@ -104,7 +104,24 @@ With all plugins on, Discord opens 0.3 seconds later on Windows and 0.1 seconds 
 
 ## Install
 
-> Phencord needs its own copy of Discord Phoenix. It does not work yet with a Phoenix you turned on inside your regular Discord.
+### In your usual Discord on Windows
+
+1. Your Discord has to be the new one: open its settings, search for Phoenix and choose **Switch to Phoenix**.
+2. Open **PowerShell** from the Start menu, paste this line and press Enter.
+
+   ```powershell
+   irm https://raw.githubusercontent.com/104316stu/phencord/main/scripts/install-main.ps1 | iex
+   ```
+
+3. Quit Discord with a right-click on its icon beside the clock, and open it again as always.
+
+Discord's files stay as they are. Your Discord shortcuts start it together with Phencord, and if that goes wrong, Discord opens without it. A set of plugins is on from the start. To put the shortcuts back:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PhencordMain\phencord\install-main.ps1" -Undo
+```
+
+### In a Discord of its own
 
 1. Get the installer for [Windows](https://github.com/104316stu/phencord/releases/latest/download/PhencordInstaller-windows-x86_64.exe), [macOS](https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-macos-universal.dmg) or [Linux](https://github.com/aerosstube/phencord/releases/latest/download/PhencordInstaller-linux-x86_64) and open it.
 2. Click **Download and install**. Discord Phoenix comes straight from Discord, 240 to 370 MB.
@@ -160,7 +177,7 @@ No, and [its author has no plans for it](https://github.com/Vendicated/Vencord/i
 
 ### Will I have two Discords?
 
-Yes. The new one is called Discord Development. Your regular one works as before.
+Only with the installer. The new one is called Discord Development, and your regular one works as before. With the PowerShell line above, Phencord goes into the Discord you have.
 
 ### Can I bring my Vencord settings?
 
