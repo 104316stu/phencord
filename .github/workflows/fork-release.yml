@@ -1,0 +1,101 @@
+name: Release of this fork
+
+# Every push to main becomes a release that installed copies update to. Its number follows the one of upstream:
+# 0.3.10 becomes 0.3.10001, 0.3.10002 and so on, 0.3.11 becomes 0.3.11003.
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+  workflow_dispatch:
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plugins:
+    if: github.repository != 'aerosstube/phencord'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: fork-plugins
+      - name: Build and package the plugins
+        run: |
+          set -euo pipefail
+          cargo run --release -p phencord-wasm-build -- --out target/wasm-plugins --target-dir target
+          mkdir -p dist
+          cp target/wasm-plugins/plugins-manifest.json dist/
+          { echo plugins-manifest.json; (cd target/wasm-plugins && ls -- *.wasm | LC_ALL=C sort); } > files.txt
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=0644 --verbatim-files-from \
+            -cf - -C target/wasm-plugins -T files.txt | gzip -n > dist/phencord-plugins-wasm.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wasm-plugins
+          path: dist/*
+
+  windows:
+    needs: [plugins]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: wasm-plugins
+          path: dist/wasm-in
+      - name: Number this release
+        id: number
+        shell: bash
+        run: |
+          set -euo pipefail
+          UPSTREAM="$(awk -F'"' '/^\[workspace\.package\]/{p=1; next} /^\[/{p=0} p && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
+          [[ "$UPSTREAM" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]
+          VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] * 1000 + GITHUB_RUN_NUMBER))"
+          sed -i "0,/^version *= *\"$UPSTREAM\"/s//version = \"$VERSION\"/" Cargo.toml
+          grep -q "^version = \"$VERSION\"" Cargo.toml
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "upstream=$UPSTREAM" >> "$GITHUB_OUTPUT"
+          echo "commit=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: fork-windows
+      - name: Build the installer
+        shell: pwsh
+        env:
+          PHENCORD_BUILD_CHANNEL: beta
+          PHENCORD_BUILD_COMMIT: ${{ steps.number.outputs.commit }}
+        run: ./scripts/package-windows.ps1 -Target x86_64-pc-windows-msvc -WasmDir dist/wasm-in
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.number.outputs.version }}
+          UPSTREAM: ${{ steps.number.outputs.upstream }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-files
+          cp dist/PhencordInstaller-windows-x86_64.exe dist/phencord-windows-x86_64.zip dist/wasm-in/* release-files/
+          (cd release-files && sha256sum -- * | sed 's/ \*/  /' > /tmp/checksums && mv /tmp/checksums checksums.sha256)
+          gh release create "v$VERSION" release-files/* --target "$GITHUB_SHA" --latest \
+            --title "Phencord v$VERSION" \
+            --notes "Built from $GITHUB_SHA, on top of Phencord $UPSTREAM. To install it, run PhencordInstaller-windows-x86_64.exe."
