@@ -5,6 +5,13 @@
 //! hot-reload watching, native plugins, and the lazy WASM plugin bridge.
 //! Loaded by the thin `phencord-loader` `cdylib` entrypoint via [`boot`].
 
+// The history page, old versions of messages and what they need are for Windows
+// only so far, so elsewhere much of it is not used.
+#![cfg_attr(
+   not(all(target_os = "windows", target_arch = "x86_64")),
+   allow(dead_code, unused_imports)
+)]
+
 pub(crate) mod actions;
 #[forbid(unsafe_code)] mod boot_gate;
 mod bootstrap;

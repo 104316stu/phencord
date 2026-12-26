@@ -93,6 +93,7 @@ pub(crate) fn send(command: Command) {
 }
 
 fn work(commands: &mpsc::Receiver<Command>, told: impl Fn(Option<Playing>)) {
+   #[allow(clippy::default_constructed_unit_structs)] // It has fields on Windows.
    let mut spotify = os::Spotify::default();
    let mut wait = Duration::ZERO;
    loop {

@@ -36,11 +36,6 @@ static OPEN_USER_PROFILE_DROP: AtomicUsize = AtomicUsize::new(0);
 /// `WeakEntity<Workspace>` prefix passed by reference to `open_user_profile`
 /// (`+0x00 id_lo`, `+0x04 id_hi`, `+0x08 weak_ptr`, `+0x10..+0x20` the entity's
 /// `TypeId`). Discord compares the type and opens nothing when it differs.
-#[cfg(any(
-   all(target_os = "macos", target_arch = "aarch64"),
-   all(target_os = "windows", target_arch = "x86_64"),
-   test,
-))]
 #[repr(C)]
 pub(super) struct RawWeakEntity {
    id_lo:    u32,
