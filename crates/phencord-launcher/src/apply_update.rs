@@ -8,6 +8,7 @@
 //! version needs in Discord's program, so that Discord does not wait for that
 //! when it starts.
 
+#[path = "apply_update_relaunch.rs"] mod relaunch;
 #[path = "apply_update_wasm.rs"] pub(crate) mod wasm;
 
 use std::{
@@ -19,10 +20,6 @@ use std::{
    path::{
       Path,
       PathBuf,
-   },
-   process::{
-      Command,
-      Stdio,
    },
    sync::{
       atomic::{
@@ -48,6 +45,7 @@ use phencord_updater::{
    ArchiveTarget,
    validate_binary_magic,
 };
+pub(crate) use relaunch::relaunch_target;
 use wasm::{
    cleanup_contained_staged_file,
    prepare_wasm_stage,
@@ -449,61 +447,6 @@ where
       }
    }
    Ok(())
-}
-
-pub(crate) fn relaunch_target(target: &Path) -> Result<()> {
-   if !target.exists() {
-      bail!("relaunch target does not exist: {}", target.display());
-   }
-
-   #[cfg(target_os = "macos")]
-   {
-      if target.extension().and_then(|e| e.to_str()) == Some("app") && target.is_dir() {
-         Command::new("/usr/bin/open")
-            .args(["-n", "-a"])
-            .arg(target)
-            .env_remove("PHENCORD_SAFE_MODE")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .with_context(|| format!("failed to relaunch app {}", target.display()))?;
-         return Ok(());
-      }
-      Command::new(target)
-         .env_remove("PHENCORD_SAFE_MODE")
-         .stdin(Stdio::null())
-         .stdout(Stdio::null())
-         .stderr(Stdio::null())
-         .spawn()
-         .with_context(|| format!("failed to relaunch {}", target.display()))?;
-      Ok(())
-   }
-
-   #[cfg(target_os = "windows")]
-   {
-      let clean = phencord_common::windows_shell::strip_verbatim_prefix(target);
-      Command::new(&clean)
-         .env_remove("PHENCORD_SAFE_MODE")
-         .stdin(Stdio::null())
-         .stdout(Stdio::null())
-         .stderr(Stdio::null())
-         .spawn()
-         .with_context(|| format!("failed to relaunch {}", clean.display()))?;
-      Ok(())
-   }
-
-   #[cfg(all(unix, not(target_os = "macos")))]
-   {
-      Command::new(target)
-         .env_remove("PHENCORD_SAFE_MODE")
-         .stdin(Stdio::null())
-         .stdout(Stdio::null())
-         .stderr(Stdio::null())
-         .spawn()
-         .with_context(|| format!("failed to relaunch {}", target.display()))?;
-      Ok(())
-   }
 }
 
 fn run_apply_update_with_paths(parsed: &ApplyUpdateArgs, paths: &PhencordPaths) -> Result<()> {

@@ -13,6 +13,7 @@ use phencord_common::{
       self,
       HookState,
    },
+   windows_shell::own_start_script,
 };
 use phencord_updater::{
    BUILD_CHANNEL,
@@ -152,17 +153,21 @@ pub(crate) fn run_full_update_check(
    );
    let channel = UpdateChannel::parse(&upd_cfg.channel);
    let rel_res = check_release(&upd_cfg.github_repo, channel);
-   let upstream_ver = fetch_phoenix_manifest_for_channel(
-      current_discord_platform(),
-      current_discord_arch(),
-      &installed.channel,
-   )
-   .map(|m| m.version)
-   .map_err(|e| {
-      log::debug!("self_update: upstream Phoenix manifest check skipped: {e:#}");
-      e
-   })
-   .ok();
+   let upstream_ver = if own_start_script().is_some() {
+      None
+   } else {
+      fetch_phoenix_manifest_for_channel(
+         current_discord_platform(),
+         current_discord_arch(),
+         &installed.channel,
+      )
+      .map(|m| m.version)
+      .map_err(|e| {
+         log::debug!("self_update: upstream Phoenix manifest check skipped: {e:#}");
+         e
+      })
+      .ok()
+   };
 
    let (release_ref, err_str) = match &rel_res {
       Ok(rel) => (Some(rel), None),

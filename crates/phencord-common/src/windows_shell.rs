@@ -41,6 +41,17 @@ pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
    path.to_path_buf()
 }
 
+/// The script named by `PHENCORD_RELAUNCH`, which starts a Discord whose files
+/// are not changed together with Phencord. Such a Discord is the usual one: it
+/// is started with this script again, and it keeps itself up to date.
+pub fn own_start_script() -> Option<PathBuf> {
+   if !cfg!(windows) {
+      return None;
+   }
+   let script = PathBuf::from(std::env::var_os("PHENCORD_RELAUNCH")?);
+   script.is_file().then_some(script)
+}
+
 /// Formats the Control Panel `UninstallString` invoking `phencord.exe uninstall
 /// --app <exe>`.
 pub fn format_uninstall_command(launcher_exe: &Path, phoenix_exe: &Path) -> String {

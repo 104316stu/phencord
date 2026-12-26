@@ -430,7 +430,16 @@ pub(crate) fn start_combined_update(paths: PhencordPaths) -> bool {
    )
 }
 
+/// The usual Discord has an updater of its own, which looks after its folders.
+fn refuse_discord_that_updates_itself() -> Result<()> {
+   if phencord_common::windows_shell::own_start_script().is_some() {
+      bail!("This Discord updates itself. Restart it to get the newest one.");
+   }
+   Ok(())
+}
+
 fn run_discord_update(paths: &PhencordPaths) -> Result<()> {
+   refuse_discord_that_updates_itself()?;
    let exe = env::current_exe().context("failed to resolve current Discord executable path")?;
    let install_root = detect_live_phoenix_install_root(&exe)?;
    ensure_install_root_writable(&install_root)?;
@@ -454,6 +463,7 @@ fn run_discord_update(paths: &PhencordPaths) -> Result<()> {
 }
 
 fn run_combined_update(paths: &PhencordPaths) -> Result<()> {
+   refuse_discord_that_updates_itself()?;
    let exe = env::current_exe().context("failed to resolve current Discord executable path")?;
    let install_root = detect_live_phoenix_install_root(&exe)?;
    ensure_install_root_writable(&install_root)?;
